@@ -275,6 +275,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     return view.incident_detail(ids[0])["common_incident_lifecycle"]
                 self.assertEqual(lifecycle()["status"],"not_all_resolved_observed")
                 self.assertEqual(lifecycle()["resolved_count"],0)
+                self.assertEqual(lifecycle()["retention"],{"status":"held","recheck_not_before":None})
                 self.assertEqual(lifecycle()["parent_id"],created[0])
                 for t in (1420,1480,1540,1600,1660,1720):
                     current=[replace(a,observed_at=t,utilization=20,interference=2,noise=-95),
@@ -292,6 +293,22 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual((done["status"],done["child_count"],done["resolved_count"]),
                                  ("all_children_resolved_observed",2,2))
                 self.assertEqual((done["first_resolved_at"],done["last_resolved_at"]),(1540,1720))
+                self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
+                # A newer operator review extends the minimum boundary;
+                # a broken reference cannot establish it. No holds released.
+                with store.lock,store._db(store.root/"core.db") as db:
+                    terminal_rev=db.execute("SELECT evidence_rev FROM rf_incidents WHERE incident_id=?",
+                                            (ids[0],)).fetchone()[0]
+                    db.execute("INSERT INTO rf_incident_reviews VALUES(?,?,?,?,?,?,?,?)",
+                               ("retention-fixture",ids[0],terminal_rev,"fixture",1800,"inconclusive","other","UNKNOWN"))
+                self.assertEqual(lifecycle()["retention"],{"status":"held","recheck_not_before":1800+365*86400+1})
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("UPDATE rf_incident_reviews SET evidence_rev=999999 WHERE request_id='retention-fixture'")
+                self.assertEqual(lifecycle()["retention"],{"status":"held","recheck_not_before":None})
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
+                    db.execute("DELETE FROM rf_incident_reviews WHERE request_id='retention-fixture'")
+                self.assertEqual(lifecycle(),done)
                 self.assertEqual(done["service_impact"],"unverified")
                 self.assertFalse(done["verified"])
                 self.assertNotIn(a.radio_id,json.dumps(done))
@@ -320,6 +337,27 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"common incident membership mismatch"):
                     restore_new(corrupt,p/"refused")
                 self.assertFalse((p/"refused").exists())
+
+    def test_common_retention_preview_boundaries(self):
+        import sqlite3
+        from awqm.common_incidents import _retention_preview,MAX_INT,RETENTION_SECONDS
+        from contextlib import closing
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""CREATE TABLE rf_incident_reviews(incident_id TEXT,evidence_rev INTEGER,at INTEGER);
+                CREATE TABLE rf_incident_events(incident_id TEXT,revision INTEGER,at INTEGER);""")
+            children=[("a",1),("b",1)]
+            self.assertEqual(_retention_preview(db,children,100),100+RETENTION_SECONDS+1)
+            db.execute("INSERT INTO rf_incident_events VALUES('a',2,90)")
+            db.execute("INSERT INTO rf_incident_reviews VALUES('a',2,99)")
+            self.assertEqual(_retention_preview(db,children,100),100+RETENTION_SECONDS+1)
+            db.execute("UPDATE rf_incident_reviews SET at=101")
+            self.assertEqual(_retention_preview(db,children,100),101+RETENTION_SECONDS+1)
+            db.execute("UPDATE rf_incident_reviews SET at=89")
+            self.assertIsNone(_retention_preview(db,children,100))
+            db.execute("UPDATE rf_incident_reviews SET at='bad'")
+            self.assertIsNone(_retention_preview(db,children,100))
+            self.assertIsNone(_retention_preview(db,children,MAX_INT))
+            self.assertIsNone(_retention_preview(db,children,None))
 
     def test_attestation_generation_and_current_quality_are_required(self):
         self.frame["_field_connection"]="fixture:4"

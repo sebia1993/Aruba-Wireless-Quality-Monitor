@@ -12,6 +12,7 @@ from .controller_load_review import review_common_groups
 TABLES={"rf_common_incidents","rf_common_incident_children"}
 MAX_PAIRS=100
 MAX_INT=2**63-1
+RETENTION_SECONDS=365*86400
 
 def _integer(value):
     return type(value) is int and 0<=value<=MAX_INT
@@ -196,6 +197,29 @@ def _validated_parent(c,row):
         raise ValueError("common incident child identity mismatch")
     return children
 
+def _retention_preview(c,children,last_resolved_at):
+    """Minimum review age only; never authorize retirement or release holds.
+
+    Existing retention keeps each closed incident for more than 365 days
+    after its final observation or most recent operator review. A parent
+    must preserve every child at least that long. Unknown evidence keeps
+    the group held without a calculated boundary.
+    """
+    anchor=last_resolved_at
+    if not _integer(anchor):return None
+    for child,_ in children:
+        review=c.execute("""SELECT r.at,r.evidence_rev,e.at FROM rf_incident_reviews r
+            LEFT JOIN rf_incident_events e ON e.incident_id=r.incident_id AND e.revision=r.evidence_rev
+            WHERE r.incident_id=? ORDER BY r.at DESC,r.rowid DESC LIMIT 1""",(child,)).fetchone()
+        if review is None:continue
+        at,rev,event_at=review
+        if (not _integer(at) or not _integer(rev) or rev<1 or
+                not _integer(event_at) or at<event_at):return None
+        anchor=max(anchor,at)
+    # Existing cutoff uses strictly earlier (<), not <=.
+    if anchor>MAX_INT-RETENTION_SECONDS-1:return None
+    return anchor+RETENTION_SECONDS+1
+
 def lifecycle_for_child(c,ident):
     """Historical resolution evidence for one immutable group, not live RF state.
 
@@ -210,7 +234,8 @@ def lifecycle_for_child(c,ident):
     result={"parent_id":parent if _ident(parent) else None,
             "status":"unavailable","child_count":None,"resolved_count":None,
             "first_resolved_at":None,"last_resolved_at":None,
-            "service_impact":"unverified","verified":False}
+            "service_impact":"unverified","verified":False,
+            "retention":{"status":"held","recheck_not_before":None}}
     row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
     if row is None:return result
     try:children=_validated_parent(c,row)
@@ -238,6 +263,8 @@ def lifecycle_for_child(c,ident):
                   child_count=len(children),resolved_count=len(resolved),
                   first_resolved_at=min(resolved) if resolved else None,
                   last_resolved_at=max(resolved) if resolved else None)
+    if len(resolved)==len(children):
+        result["retention"]["recheck_not_before"]=_retention_preview(c,children,max(resolved))
     return result
 
 

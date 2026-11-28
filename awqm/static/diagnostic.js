@@ -351,6 +351,17 @@ async function openIncident(id){
           out.append(el("p","첫 정상화: "+kst(group.first_resolved_at)+" · 마지막 기록: "+kst(group.last_resolved_at)));
         }
         out.append(el("p",group.status==="all_children_resolved_observed"?"최초 집단 전체의 정상화 이력 확보":"전체 정상화 기록 미확보"));
+        const retention=group.retention;
+        if(retention&&retention.status==="held"){
+          out.append(el("p","상위·하위 Incident 참조 보호 유지 (삭제 승인 아님)"));
+          const at=retention.recheck_not_before;
+          if(group.status==="all_children_resolved_observed"&&Number.isSafeInteger(at)&&
+              Number.isSafeInteger(group.last_resolved_at)&&at>group.last_resolved_at&&at<=8640000000000){
+            out.append(el("p","365일 최소 보존기간 재검토 가능 시각: "+kst(at)));
+          }else{
+            out.append(el("p","최소 보존기간 재검토 시각: 미확인"));
+          }
+        }
       }else{out.append(el("p","정상화 기록 확인 불가"));}
       out.append(el("p","과거 하위 관측 기록의 집계입니다. 현재 정상, 서비스 복구, 원인 확정 또는 상위 Incident 종료를 뜻하지 않습니다."));
     }
