@@ -151,11 +151,20 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 reading=Reading(COMMAND,"success",1365,data,generation=3,target=bss[i])
                 neighbors.ingest(reading,"w1",snap,index,quality,1365)
             views=neighbors.publish(radios,[snap],quality,1365)
-            self.frame["resource_validation"]["until"]=1900
-            self.frame["readings"][CPU]=replace(self.frame["readings"][CPU],observed_at=1335)
+            self.frame["resource_validation"].update(approved_at=100,until=1900)
+            history=ControllerLoadHistory()
+            prior_radios=[replace(r,observed_at=400,utilization=20,interference=2,noise=-95) for r in radios]
+            prior_quality={r.radio_id:dict(quality[r.radio_id],observed_at=400,status="NORMAL",
+                incident_id=None,valid_until=2000) for r in prior_radios}
+            self.frame["readings"][CPU]=replace(self.frame["readings"][CPU],observed_at=380,data=42)
+            self.frame["readings"][DATAPATH]=replace(self.frame["readings"][DATAPATH],observed_at=400)
+            self.assertEqual(review_controller_load("w1",self.frame,replace(snap,observed_at=400),
+                prior_radios,prior_quality,400,history)["reason"],"cpu_screen_not_met")
+            self.frame["readings"][CPU]=replace(self.frame["readings"][CPU],observed_at=1335,data=70)
             self.frame["readings"][DATAPATH]=replace(self.frame["readings"][DATAPATH],observed_at=1360)
-            result=review_controller_load("w1",self.frame,snap,radios,quality,1365,
+            result=review_controller_load("w1",self.frame,snap,radios,quality,1365,history,
                                           neighbor_views=views)
+            self.assertEqual((result["baseline"],result["rf_baseline"]),("observed","observed"))
             common=result["common_incident_review"]
             self.assertEqual(common["status"],"review_pairs")
             ids=sorted(q["incident_id"] for q in quality.values())
@@ -296,6 +305,32 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(lifecycle()["resolved_count"],0)
                 self.assertEqual(lifecycle()["retention"],{"status":"held","recheck_not_before":None})
                 self.assertEqual(lifecycle()["parent_id"],created[0])
+                expected_prior={"resource":result["baseline_observation"],"rf":result["rf_baseline_observation"]}
+                self.assertEqual(lifecycle()["pre_risk_observation"],expected_prior)
+                self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"]["pre_risk_observation"],expected_prior)
+                # Stored comparisons may not be replayed from a different
+                # group or outside the original pre-risk interval.
+                with store.lock,store._db(store.root/"core.db") as db:
+                    original_prior=db.execute("SELECT evidence FROM rf_common_incidents WHERE parent_id=?",
+                                              (created[0],)).fetchone()[0]
+                    bad=json.loads(original_prior)
+                    bad["pre_risk"]["rf"]["radio_count"]=3
+                    db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",
+                               (json.dumps(bad),created[0]))
+                    with self.assertRaisesRegex(ValueError,"common incident pre-risk comparison invalid"):
+                        validate_links(db)
+                self.assertIsNone(lifecycle()["pre_risk_observation"])
+                with store.lock,store._db(store.root/"core.db") as db:
+                    # Legacy parents without the optional comparison remain valid.
+                    legacy=json.loads(original_prior)
+                    del legacy["pre_risk"]
+                    db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",
+                               (json.dumps(legacy),created[0]))
+                    validate_links(db)
+                self.assertIsNone(lifecycle()["pre_risk_observation"])
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",
+                               (original_prior,created[0]))
                 initial=lifecycle()["initial_observation"]
                 self.assertEqual(initial,dict(code="CL01",confidence="low",radio_at=1360,
                     window_start=1335,window_end=1365,pairs=common["pairs"],
@@ -346,6 +381,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(view.incident_list(1,"open",0,1721,query=query)["total"],0)
                 self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
                 self.assertEqual(done["initial_observation"],initial)
+                self.assertEqual(done["pre_risk_observation"],expected_prior)
                 # A newer operator review extends the minimum boundary;
                 # a broken reference cannot establish it. No holds released.
                 with store.lock,store._db(store.root/"core.db") as db:
@@ -415,6 +451,22 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"common incident membership mismatch"):
                     restore_new(corrupt,p/"refused")
                 self.assertFalse((p/"refused").exists())
+
+    def test_pre_risk_parent_projection_boundaries(self):
+        from awqm.common_incidents import project_pre_risk
+        resource=dict(risk_first_at=1000,cpu_at=670,datapath_at=700,cpu_percent=42,
+                      datapath_max_1s_percent=25,datapath_max_4s_percent=20)
+        rf=dict(radio_at=700,radio_count=2,prior_positive_risk_radio_count=0,
+                prior_policy_normal_radio_count=2,current_positive_risk_radio_count=2)
+        self.assertEqual(project_pre_risk(dict(resource,private="fixture"),rf,1000,2),
+                         {"resource":resource,"rf":rf})
+        for changes in ({"cpu_at":669},{"datapath_at":701},{"risk_first_at":999},
+                        {"cpu_percent":True},{"cpu_percent":float("nan")}):
+            self.assertIsNone(project_pre_risk(dict(resource,**changes),rf,1000,2))
+        for changes in ({"radio_at":669},{"radio_count":3},{"prior_positive_risk_radio_count":1},
+                        {"current_positive_risk_radio_count":1},{"prior_policy_normal_radio_count":True}):
+            self.assertIsNone(project_pre_risk(resource,dict(rf,**changes),1000,2))
+        self.assertIsNone(project_pre_risk(resource,rf,1000,3))
 
     def test_common_retention_preview_boundaries(self):
         import sqlite3

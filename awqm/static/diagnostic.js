@@ -413,6 +413,25 @@ async function openIncident(id){
                 "% · "+kst(initial.datapath_at)),
               table(["하위 Incident 쌍","RF 후보","중첩 MHz","관측 범위"],pairs.map(p=>[
                 p.incident_ids.join(" / "),p.rf_candidate,p.overlap_mhz,kst(p.window_start)+" ~ "+kst(p.window_end)])));
+            const prior=group.pre_risk_observation,r=prior?.resource,f=prior?.rf;
+            const counts=[f?.radio_count,f?.prior_positive_risk_radio_count,
+              f?.prior_policy_normal_radio_count,f?.current_positive_risk_radio_count];
+            if(r&&f&&safeTime(r.risk_first_at)&&r.risk_first_at<=initial.radio_at&&
+                [r.cpu_at,r.datapath_at,f.radio_at].every(t=>safeTime(t)&&
+                  t>=r.risk_first_at-900&&t<=r.risk_first_at-300)&&
+                Math.max(r.cpu_at,r.datapath_at,f.radio_at)-Math.min(r.cpu_at,r.datapath_at,f.radio_at)<=30&&
+                [r.cpu_percent,r.datapath_max_1s_percent,r.datapath_max_4s_percent].every(percent)&&
+                counts.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=members.length)&&
+                f.radio_count===members.length&&f.current_positive_risk_radio_count===members.length&&
+                f.prior_positive_risk_radio_count+f.prior_policy_normal_radio_count<=members.length){
+              out.append(el("h4","장애 전 5~15분 동일 Radio 집단 비교"),
+                el("p","과거 저장 관측 · 낮은 신뢰도 · 원인 및 서비스 영향 미확정"),
+                el("p","CPU "+r.cpu_percent+"% ("+kst(r.cpu_at)+") → "+initial.cpu_percent+"%"),
+                el("p","Datapath 1초·4초 최대 "+r.datapath_max_1s_percent+"% / "+r.datapath_max_4s_percent+
+                  "% ("+kst(r.datapath_at)+") → "+initial.datapath_max_1s_percent+"% / "+initial.datapath_max_4s_percent+"%"),
+                el("p","동일 Radio "+f.radio_count+"개 · 이전 위험 관측 "+f.prior_positive_risk_radio_count+
+                  "개 / 정책 정상 관측 "+f.prior_policy_normal_radio_count+"개 · "+kst(f.radio_at)));
+            }else{out.append(el("p","장애 전 동일 Radio 집단 비교 근거 미확인"));}
           }else{out.append(el("p","공통 Incident 최초 자원·RF 쌍 근거 확인 불가"));}
         }else{out.append(el("p","최초 집단 구성 확인 불가"));}
 

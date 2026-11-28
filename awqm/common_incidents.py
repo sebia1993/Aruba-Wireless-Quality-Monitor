@@ -53,6 +53,30 @@ def _resource_window_valid(evidence,radio_at,pairs):
     return (all(type(v) in (int,float) and 0<=v<=100 for v in resources)
             and resources[0]>=70)
 
+def project_pre_risk(resource,rf,first_at,count):
+    """Freeze only the aligned pre-risk comparison for the entire parent cohort.
+
+    The live review already checks connection, approval, epoch and exact
+    Radio membership. Recheck its bounded public contract at capture and
+    historical restore; never reconstruct missing prior measurements.
+    """
+    if not isinstance(resource,dict) or not isinstance(rf,dict):return None
+    if not _integer(first_at) or first_at<300 or not _integer(count) or count<2:return None
+    if type(resource.get("risk_first_at")) is not int or resource["risk_first_at"]!=first_at:return None
+    times=[resource.get("cpu_at"),resource.get("datapath_at"),rf.get("radio_at")]
+    if (not all(_integer(t) and first_at-900<=t<=first_at-300 for t in times)
+            or max(times)-min(times)>30):return None
+    metrics=("cpu_percent","datapath_max_1s_percent","datapath_max_4s_percent")
+    if not all(type(resource.get(k)) in (int,float) and 0<=resource[k]<=100 for k in metrics):return None
+    keys=("radio_count","prior_positive_risk_radio_count","prior_policy_normal_radio_count",
+          "current_positive_risk_radio_count")
+    if not all(_integer(rf.get(k)) and rf[k]<=count for k in keys):return None
+    if (rf["radio_count"]!=count or rf["current_positive_risk_radio_count"]!=count
+            or rf["prior_positive_risk_radio_count"]+rf["prior_policy_normal_radio_count"]>count):return None
+    return {"resource":{k:resource[k] for k in ("risk_first_at","cpu_at","datapath_at",*metrics)},
+            "rf":{k:rf[k] for k in ("radio_at",*keys)}}
+
+
 def _child_identity_valid(rows):
     """The original group must still identify distinct same-site APs."""
     if any(not isinstance(r[0],str) or r[0].count(":")<2
@@ -154,6 +178,14 @@ class CommonIncidents:
                 evidence={"version":1,"confidence":"low","service_impact":"unverified",
                           "verified":False,"pairs":links,"cpu_at":times[0],"datapath_at":times[1],
                           **resources,"children":[[i,r[3]] for i,r in zip(ids,rows)]}
+                # An aggregate comparison across additional risk Radios is
+                # not evidence for this disjoint subset. Only an exact full
+                # cohort may carry the pre-risk resource and RF comparison.
+                if (review.get("baseline")=="observed" and review.get("rf_baseline")=="observed"
+                        and type(review.get("radio_count")) is int and review["radio_count"]==len(ids)):
+                    prior=project_pre_risk(review.get("baseline_observation"),
+                        review.get("rf_baseline_observation"),min(r[1] for r in rows),len(ids))
+                    if prior is not None:evidence["pre_risk"]=prior
                 c.execute("INSERT INTO rf_common_incidents VALUES(?,?,?,?,?)",
                           (parent,radio_at,group["window_start"],group["window_end"],
                            json.dumps(evidence,sort_keys=True,allow_nan=False)))
@@ -195,6 +227,11 @@ def _validated_parent(c,row):
         FROM rf_incidents WHERE incident_id=?""",(i,)).fetchone() for i,_ in children]
     if any(r is None for r in rows) or not _child_identity_valid(rows):
         raise ValueError("common incident child identity mismatch")
+    if "pre_risk" in e:
+        prior=e["pre_risk"]
+        if (not isinstance(prior,dict) or project_pre_risk(prior.get("resource"),prior.get("rf"),
+                min(r[1] for r in rows),len(children))!=prior):
+            raise ValueError("common incident pre-risk comparison invalid")
     return children
 
 def project_initial_observation(observation,ids):
@@ -264,7 +301,7 @@ def lifecycle_for_child(c,ident):
             "status":"unavailable","child_count":None,"resolved_count":None,
             "first_resolved_at":None,"last_resolved_at":None,
             "service_impact":"unverified","verified":False,
-            "members":None,"initial_observation":None,
+            "members":None,"initial_observation":None,"pre_risk_observation":None,
             "retention":{"status":"held","recheck_not_before":None}}
     row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
     if row is None:return result
@@ -300,7 +337,8 @@ def lifecycle_for_child(c,ident):
     initial=project_initial_observation(dict(evidence,code="CL01",radio_at=row[1],
         window_start=row[2],window_end=row[3]),[child for child,_ in children])
     if initial is None:return result
-    result.update(initial_observation=initial,members=members,status=("all_children_resolved_observed" if len(resolved)==len(children)
+    result.update(initial_observation=initial,pre_risk_observation=evidence.get("pre_risk"),
+                  members=members,status=("all_children_resolved_observed" if len(resolved)==len(children)
                           else "not_all_resolved_observed"),
                   child_count=len(children),resolved_count=len(resolved),
                   first_resolved_at=min(resolved) if resolved else None,
