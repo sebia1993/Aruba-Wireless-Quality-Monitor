@@ -349,13 +349,19 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual([m["incident_id"] for m in expected_members],ids)
                 self.assertEqual(lifecycle()["members"],expected_members)
                 self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"]["members"],expected_members)
-                for t in (1420,1480,1540,1600,1660,1720):
+                for t in (1420,1480,1540,1600,1660,1720,1780):
                     current=[replace(a,observed_at=t,utilization=20,interference=2,noise=-95),
                              replace(b,observed_at=t,utilization=20 if t>=1600 else 90,
                                      interference=2 if t>=1600 else 30,noise=-95)]
                     store.save_batch(current)
-                    ledger.evaluate(current,[replace(snap,observed_at=t)],t,
+                    current_snap=replace(snap,observed_at=t)
+                    current_quality=ledger.evaluate(current,[current_snap],t,
                                     {r.radio_id:t for r in current})
+                    self.frame["readings"][CPU]=replace(self.frame["readings"][CPU],observed_at=t-10,data=40)
+                    self.frame["readings"][DATAPATH]=replace(self.frame["readings"][DATAPATH],observed_at=t)
+                    recovery=review_controller_load("w1",self.frame,current_snap,current,current_quality,t,history)
+                    if t<1780:
+                        self.assertFalse(parents.capture_recovery("w1",created[0],history,t))
                     if t==1540:
                         partial=lifecycle()
                         self.assertEqual((partial["status"],partial["resolved_count"]),
@@ -365,6 +371,40 @@ class ControllerLoadReviewTests(unittest.TestCase):
                                                 if m["resolved_at"] is not None),[1540])
                         self.assertEqual([m["initial_revision"] for m in partial["members"]],
                                          [m["initial_revision"] for m in expected_members])
+                self.assertEqual(recovery["status"],"recovery_observation")
+                self.assertFalse(parents.capture_recovery("w2",created[0],history,1780))
+                self.assertFalse(parents.capture_recovery("w1",created[0],history,1781))
+                original_cohort=dict(history.recovery["cohort"])
+                key=next(iter(original_cohort))
+                ctx,_=history.recovery["cohort"][key]
+                history.recovery["cohort"][key]=(ctx,"f"*32)
+                self.assertFalse(parents.capture_recovery("w1",created[0],history,1780))
+                history.recovery["cohort"]=original_cohort
+                self.assertTrue(parents.capture_recovery("w1",created[0],history,1780))
+                self.assertFalse(parents.capture_recovery("w1",created[0],history,1780))
+                post=lifecycle()["post_recovery_observation"]
+                self.assertEqual((post["first_resolved_at"],post["resolved_at"],post["radio_at"],
+                                  post["cpu_percent"]),(1540,1720,1780,40))
+                self.assertEqual(CommonIncidents(store).store.root,store.root)
+                self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"]["post_recovery_observation"],post)
+                with store.lock,store._db(store.root/"core.db") as db:
+                    validate_links(db)
+                    original_post=db.execute("SELECT evidence FROM rf_common_incidents WHERE parent_id=?",
+                                             (created[0],)).fetchone()[0]
+                    bad=json.loads(original_post)
+                    bad["post_recovery"]["terminal"][0][1]+=1
+                    db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",
+                               (json.dumps(bad),created[0]))
+                    with self.assertRaisesRegex(ValueError,"common incident post-recovery comparison invalid"):
+                        validate_links(db)
+                self.assertIsNone(lifecycle()["post_recovery_observation"])
+                bad_post=verified_backup(store,p/"invalid-post",include_aggregates=False)
+                with self.assertRaisesRegex(ValueError,"common incident post-recovery comparison invalid"):
+                    restore_new(bad_post,p/"invalid-post-restore")
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",
+                               (original_post,created[0]))
+                self.assertEqual(lifecycle()["post_recovery_observation"],post)
                 from awqm.incident_reports import summary,incident_csv,incident_html
                 from awqm.reporting import timestamp
                 import csv,io
@@ -451,6 +491,23 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"common incident membership mismatch"):
                     restore_new(corrupt,p/"refused")
                 self.assertFalse((p/"refused").exists())
+
+    def test_post_recovery_parent_projection_boundaries(self):
+        from awqm.common_incidents import project_post_recovery
+        terminal=[["a"*32,4,1300],["b"*32,5,1360]]
+        obs=dict(status="recovery_observation",code="CL01",verified=False,service_impact="unverified",
+            first_resolved_at=1300,resolved_at=1360,radio_count=2,ap_count=2,
+            cpu_at=1630,datapath_at=1660,radio_at=1660,cpu_percent=40,
+            datapath_max_1s_percent=25,datapath_max_4s_percent=20)
+        expected=dict(obs,terminal=terminal)
+        self.assertEqual(project_post_recovery(dict(obs,private="fixture"),terminal,1200,2),expected)
+        for changes in ({"cpu_at":1360},{"radio_at":1661},{"cpu_at":1629},
+                        {"resolved_at":1359},{"first_resolved_at":1301},
+                        {"radio_count":3},{"cpu_percent":True},{"cpu_percent":float("nan")},
+                        {"verified":True},{"service_impact":"confirmed"}):
+            self.assertIsNone(project_post_recovery(dict(obs,**changes),terminal,1200,2))
+        self.assertIsNone(project_post_recovery(obs,terminal,1300,2))
+        self.assertIsNone(project_post_recovery(obs,terminal,1200,3))
 
     def test_pre_risk_parent_projection_boundaries(self):
         from awqm.common_incidents import project_pre_risk

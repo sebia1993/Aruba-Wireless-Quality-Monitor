@@ -36,6 +36,7 @@ class ControllerLoadHistory:
         self.radio_frames={}
         self.radio_blocked_through=None
         self.recovery=None
+        self.recovery_observation=None
 
     def context(self,scope,now):
         if self.scope!=scope or (self.last_now is not None and now<self.last_now):
@@ -360,6 +361,9 @@ def review_common_pairs(records,radio_ids,quality,views,context,times,now,expire
 
 
 def review_controller_load(controller,frame,snapshot,radios,quality,now,history=None,neighbor_views=None):
+    # Private handoff for the exact accepted recovery frame, never exported
+    # with Radio IDs. Clear on every evaluation, including early failures.
+    if history is not None:history.recovery_observation=None
     def withheld(reason):
         return {"status":"not_evaluated","reason":reason}
     if not frame or not frame.get("connected") or not snapshot or snapshot.controller!=controller:
@@ -453,7 +457,9 @@ def review_controller_load(controller,frame,snapshot,radios,quality,now,history=
     recovery=history.after_recovery(rf_records,quality,resource,snapshot.observed_at,
         expires,270 if snapshot.field_profile=="safe" else 90) if history is not None else None
     if cpu_value<70 or len(aps)<2:
-        if recovery is not None and now<recovery["valid_until"]:return recovery
+        if recovery is not None and now<recovery["valid_until"]:
+            history.recovery_observation=dict(recovery,risk_observation=dict(recovery["risk_observation"]))
+            return recovery
         return withheld("cpu_screen_not_met" if cpu_value<70 else "distinct_persistent_aps_required")
     other_normals=[(ap,until) for ap,until in normal_radios.values() if ap not in aps]
     if other_normals:

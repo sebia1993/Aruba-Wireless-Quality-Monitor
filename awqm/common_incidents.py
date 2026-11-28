@@ -7,7 +7,7 @@ of parent lifecycles and operational presentation need their own integration.
 import json
 from uuid import uuid4
 from .incidents import IDENT
-from .controller_load_review import review_common_groups
+from .controller_load_review import ControllerLoadHistory,review_common_groups
 
 TABLES={"rf_common_incidents","rf_common_incident_children"}
 MAX_PAIRS=100
@@ -75,6 +75,51 @@ def project_pre_risk(resource,rf,first_at,count):
             or rf["prior_positive_risk_radio_count"]+rf["prior_policy_normal_radio_count"]>count):return None
     return {"resource":{k:resource[k] for k in ("risk_first_at","cpu_at","datapath_at",*metrics)},
             "rf":{k:rf[k] for k in ("radio_at",*keys)}}
+
+
+def project_post_recovery(observation,terminal,initial_at,count):
+    """Bounded historical comparison; no service or continuous-soak claim."""
+    if not isinstance(observation,dict) or not _integer(initial_at):return None
+    if not _integer(count) or count<2 or len(terminal)!=count:return None
+    if any(not _integer(t) or t<=initial_at for _,_,t in terminal):return None
+    first,last=min(t for _,_,t in terminal),max(t for _,_,t in terminal)
+    if (observation.get("status")!="recovery_observation" or observation.get("code")!="CL01"
+            or observation.get("verified") is not False
+            or observation.get("service_impact")!="unverified"
+            or not all(_integer(observation.get(k)) for k in
+                       ("first_resolved_at","resolved_at","radio_count","ap_count"))
+            or observation["first_resolved_at"]!=first or observation["resolved_at"]!=last
+            or observation["radio_count"]!=count or observation["ap_count"]!=count):return None
+    times=[observation.get(k) for k in ("cpu_at","datapath_at","radio_at")]
+    if (not all(_integer(t) and last<t<=last+300 for t in times)
+            or max(times)-min(times)>30):return None
+    metrics=("cpu_percent","datapath_max_1s_percent","datapath_max_4s_percent")
+    if not all(type(observation.get(k)) in (int,float) and 0<=observation[k]<=100 for k in metrics):return None
+    return {**{k:observation[k] for k in ("status","code","verified","service_impact",
+        "first_resolved_at","resolved_at","radio_count","ap_count","cpu_at",
+        "datapath_at","radio_at",*metrics)},"terminal":[list(r) for r in terminal]}
+
+
+def _terminal_references(c,children,window_end):
+    """Require exact terminal snapshots and immutable RESOLVED events."""
+    refs=[]
+    for child,initial_revision in children:
+        row=c.execute("""SELECT state,ended_at,last_at,evidence_rev,evidence
+            FROM rf_incidents WHERE incident_id=?""",(child,)).fetchone()
+        if row is None:return None
+        state,end,last,revision,payload=row
+        if (state!="RESOLVED" or not _integer(end) or end<=window_end or end!=last
+                or not _integer(revision) or revision<=initial_revision):return None
+        event=c.execute("""SELECT at,state,evidence FROM rf_incident_events
+            WHERE incident_id=? AND revision=?""",(child,revision)).fetchone()
+        if event!=(end,"RESOLVED",payload):return None
+        try:e=json.loads(payload)
+        except (ValueError,TypeError,RecursionError):return None
+        if (not isinstance(e,dict) or not _integer(e.get("observed_at"))
+                or e["observed_at"]!=end or e.get("risk_status")!="RESOLVED"
+                or e.get("service_impact")!="unverified"):return None
+        refs.append([child,revision,end])
+    return refs
 
 
 def _child_identity_valid(rows):
@@ -194,6 +239,57 @@ class CommonIncidents:
                 parents.append(parent)
         return parents
 
+    def capture_recovery(self,controller,parent,history,now):
+        """Append the first exact post-resolution comparison, once.
+
+        Only consume the private accepted frame from the same controller
+        evaluation; a public aggregate with the same count is insufficient.
+        Initial evidence, membership and all existing retention holds stay
+        unchanged. This API is not yet wired into operational collection.
+        """
+        if (not _ident(parent) or not _integer(now)
+                or not isinstance(history,ControllerLoadHistory)
+                or history.last_now!=now or not history.scope
+                or history.scope[0]!=controller):return False
+        observation=history.recovery_observation
+        state=history.recovery
+        if (not isinstance(observation,dict) or not state
+                or not _integer(observation.get("valid_until"))
+                or now>=observation["valid_until"]
+                or state["last_at"]!=observation.get("radio_at")):return False
+        with self.store.lock,self.store._db(self.store.root/"core.db") as c:
+            row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
+            if row is None:return False
+            try:children=_validated_parent(c,row)
+            except ValueError:return False
+            evidence=json.loads(row[4])
+            if "post_recovery" in evidence:return False
+            risk=observation.get("risk_observation")
+            if not isinstance(risk,dict) or risk!=state["risk"]:return False
+            if (risk.get("radio_at")!=row[1] or any(risk.get(k)!=evidence.get(k) for k in
+                    ("cpu_at","datapath_at","cpu_percent","datapath_max_1s_percent",
+                     "datapath_max_4s_percent"))):return False
+            terminal=_terminal_references(c,children,row[3])
+            if terminal is None:return False
+            # Compare exact private physical Radio/Incident membership and
+            # explicit per-member resolution times to the committed ledger.
+            expected={}
+            for child,_,end in terminal:
+                radio,owner=c.execute("SELECT radio_id,controller FROM rf_incidents WHERE incident_id=?",
+                                      (child,)).fetchone()
+                if owner!=controller or radio in expected:return False
+                expected[radio]=(child,end)
+            if set(state["cohort"])!=set(expected) or set(state["resolved"])!=set(expected):return False
+            if any(state["cohort"][r][1]!=i or state["resolved"][r]!=end
+                   for r,(i,end) in expected.items()):return False
+            projected=project_post_recovery(observation,terminal,row[1],len(children))
+            if projected is None:return False
+            evidence["post_recovery"]=projected
+            c.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",
+                      (json.dumps(evidence,sort_keys=True,allow_nan=False),parent))
+            return True
+
+
 def validate_links(c):
     """Read-only logical validation of copied core, not just file integrity."""
     if not schema(c):return
@@ -232,6 +328,12 @@ def _validated_parent(c,row):
         if (not isinstance(prior,dict) or project_pre_risk(prior.get("resource"),prior.get("rf"),
                 min(r[1] for r in rows),len(children))!=prior):
             raise ValueError("common incident pre-risk comparison invalid")
+    if "post_recovery" in e:
+        post=e["post_recovery"]
+        terminal=_terminal_references(c,children,end)
+        if (terminal is None or not isinstance(post,dict) or
+                project_post_recovery(post,terminal,at,len(children))!=post):
+            raise ValueError("common incident post-recovery comparison invalid")
     return children
 
 def project_initial_observation(observation,ids):
@@ -302,6 +404,7 @@ def lifecycle_for_child(c,ident):
             "first_resolved_at":None,"last_resolved_at":None,
             "service_impact":"unverified","verified":False,
             "members":None,"initial_observation":None,"pre_risk_observation":None,
+            "post_recovery_observation":None,
             "retention":{"status":"held","recheck_not_before":None}}
     row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
     if row is None:return result
@@ -338,6 +441,7 @@ def lifecycle_for_child(c,ident):
         window_start=row[2],window_end=row[3]),[child for child,_ in children])
     if initial is None:return result
     result.update(initial_observation=initial,pre_risk_observation=evidence.get("pre_risk"),
+                  post_recovery_observation=evidence.get("post_recovery"),
                   members=members,status=("all_children_resolved_observed" if len(resolved)==len(children)
                           else "not_all_resolved_observed"),
                   child_count=len(children),resolved_count=len(resolved),

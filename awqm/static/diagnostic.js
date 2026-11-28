@@ -432,6 +432,24 @@ async function openIncident(id){
                 el("p","동일 Radio "+f.radio_count+"개 · 이전 위험 관측 "+f.prior_positive_risk_radio_count+
                   "개 / 정책 정상 관측 "+f.prior_policy_normal_radio_count+"개 · "+kst(f.radio_at)));
             }else{out.append(el("p","장애 전 동일 Radio 집단 비교 근거 미확인"));}
+            const post=group.post_recovery_observation;
+            if(post&&post.status==="recovery_observation"&&post.code==="CL01"&&post.verified===false&&
+                post.service_impact==="unverified"&&group.status==="all_children_resolved_observed"&&
+                safeTime(post.resolved_at)&&post.resolved_at===group.last_resolved_at&&
+                post.first_resolved_at===group.first_resolved_at&&
+                post.radio_count===members.length&&post.ap_count===members.length&&
+                [post.cpu_at,post.datapath_at,post.radio_at].every(t=>safeTime(t)&&
+                    t>post.resolved_at&&t<=post.resolved_at+300)&&
+                Math.max(post.cpu_at,post.datapath_at,post.radio_at)-Math.min(post.cpu_at,post.datapath_at,post.radio_at)<=30&&
+                [post.cpu_percent,post.datapath_max_1s_percent,post.datapath_max_4s_percent].every(percent)){
+              out.append(el("h4","마지막 RF 정상화 기록 후 5분 내 동일 집단 비교"),
+                el("p","과거 저장 관측 · 연속 정상 또는 서비스 복구 확인 아님"),
+                el("p","CPU "+initial.cpu_percent+"% → "+post.cpu_percent+"% ("+kst(post.cpu_at)+")"),
+                el("p","Datapath 1초·4초 최대 "+initial.datapath_max_1s_percent+"% / "+
+                  initial.datapath_max_4s_percent+"% → "+post.datapath_max_1s_percent+"% / "+
+                  post.datapath_max_4s_percent+"% ("+kst(post.datapath_at)+")"),
+                el("p","동일 Radio "+post.radio_count+"개 · "+kst(post.radio_at)));
+            }else{out.append(el("p","정상화 이후 동일 집단 비교 근거 미확인"));}
           }else{out.append(el("p","공통 Incident 최초 자원·RF 쌍 근거 확인 불가"));}
         }else{out.append(el("p","최초 집단 구성 확인 불가"));}
 
