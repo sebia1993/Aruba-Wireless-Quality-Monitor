@@ -2,6 +2,7 @@
 import csv,io,html
 from datetime import datetime
 from .reporting import KST,timestamp,cell
+from .incidents import IDENT
 
 STATES={"DETECTED":"최초 위험 관측","PERSISTENT":"지속 위험 관측","RECOVERING":"회복 관측 중",
     "RESOLVED":"RF 정책 정상화","TRANSIENT":"일시 위험","UNCONFIRMED":"현재 확인 불가",
@@ -23,6 +24,51 @@ def metric(value,unit):
 def names(evidence):
     return ", ".join(CANDIDATES.get(c["code"],"미확인 후보") for c in evidence.get("candidates",[])) or "원인 미확인"
 
+def _common_group(detail):
+    """Bounded privacy-minimized projection of validated historical detail."""
+    group=detail.get("common_incident_lifecycle")
+    if group is None:return None
+    unavailable={"status":"unavailable"}
+    if not isinstance(group,dict):return unavailable
+    parent=group.get("parent_id")
+    if not isinstance(parent,str) or not IDENT.fullmatch(parent):return unavailable
+    if group.get("verified") is not False or group.get("service_impact")!="unverified":return unavailable
+    members=group.get("members")
+    status=group.get("status")
+    if (status not in ("not_all_resolved_observed","all_children_resolved_observed")
+            or not isinstance(members,list) or not 2<=len(members)<=201
+            or type(group.get("child_count")) is not int or group["child_count"]!=len(members)):
+        return unavailable
+    ids=set();resolved=[];projected=[]
+    def valid_time(value):
+        if type(value) is not int or value<0:return False
+        try:timestamp(value)
+        except (ValueError,OverflowError,OSError):return False
+        return True
+    for member in members:
+        if not isinstance(member,dict):return unavailable
+        ident,rev,at=(member.get(k) for k in ("incident_id","initial_revision","resolved_at"))
+        if (not isinstance(ident,str) or not IDENT.fullmatch(ident) or ident in ids
+                or ident==parent or type(rev) is not int or not 1<=rev<=2**63-1
+                or (at is not None and not valid_time(at))):return unavailable
+        ids.add(ident)
+        if at is not None:resolved.append(at)
+        projected.append({"incident_id":ident,"initial_revision":rev,"resolved_at":at})
+    first=min(resolved) if resolved else None
+    last=max(resolved) if resolved else None
+    if (detail.get("incident_id") not in ids or type(group.get("resolved_count")) is not int
+            or group["resolved_count"]!=len(resolved)
+            or group.get("first_resolved_at")!=first or group.get("last_resolved_at")!=last
+            or (status=="all_children_resolved_observed")!=(len(resolved)==len(members))):
+        return unavailable
+    retention=group.get("retention")
+    recheck=retention.get("recheck_not_before") if isinstance(retention,dict) and retention.get("status")=="held" else None
+    if recheck is not None and (not valid_time(recheck) or len(resolved)!=len(members) or recheck<=last):
+        recheck=None
+    return {"status":status,"parent_id":parent,"members":projected,
+            "child_count":len(members),"resolved_count":len(resolved),
+            "first_resolved_at":first,"last_resolved_at":last,"recheck_not_before":recheck}
+
 def summary(detail):
     first=datetime.fromtimestamp(detail["first_at"],KST)
     weekday="월화수목금토일"[first.weekday()]
@@ -43,6 +89,14 @@ def summary(detail):
     repeat=detail.get("repeat_observation")
     if repeat:
         lines.insert(-1,f'  * 30분 이내 반복 RF 위험 관측 : 이전 RF 정책 정상화 후 {repeat["gap_seconds"]}초 (별도 관측 사건, 동일 원인 및 서비스 장애 미확인)')
+    group=_common_group(detail)
+    if group is not None:
+        if group["status"]=="unavailable":
+            lines.insert(-1,"  * 공통 Incident 최초 집단 근거 확인 불가 (구성원 및 정상화 이력 미표시)")
+        else:
+            lines.insert(-1,f'  * 공통 Incident {group["parent_id"]} : 최초 집단 {group["child_count"]}개 / 명시적 RF 정상화 기록 {group["resolved_count"]}개 (현재 정상 및 서비스 영향 미확인)')
+            lines.insert(-1,f'  * 집단 최초/마지막 RF 정상화 기록 : {time_label(group["first_resolved_at"])} / {time_label(group["last_resolved_at"])}')
+            lines.insert(-1,f'  * 최소 보존기간 재검토 가능 시각 : {time_label(group["recheck_not_before"])} (삭제 승인 아님)')
     reviews=detail.get("reviews",[])
     if reviews:
         r=reviews[0]
@@ -57,7 +111,9 @@ def summary(detail):
 HEADERS=("record_type","incident_id","ap_name","controller","band","revision","observed_at_kst",
     "state","utilization_percent","interference_percent","noise_dbm","quality_score","candidates",
     "neighbor_evidence","client_correlation_evidence","review_verdict","review_reason","review_candidate","service_impact","truncated",
-    "event_at_kst")
+    "event_at_kst","common_parent_id","common_status","common_child_count","common_resolved_count",
+    "common_first_resolved_at_kst","common_last_resolved_at_kst","common_recheck_not_before_kst",
+    "common_member_id","common_initial_revision","common_member_resolved_at_kst")
 
 def rows(detail):
     common={"incident_id":detail["incident_id"],"ap_name":detail["ap_name"],"controller":detail["controller"],
@@ -81,6 +137,26 @@ def rows(detail):
     for x in detail["reviews"]:
         yield dict(common,record_type="review",revision=x["revision"],event_at_kst=time_label(x["at"]),
             review_verdict=x["verdict"],review_reason=x["reason"],review_candidate=x["candidate"])
+
+    group=_common_group(detail)
+    if group is not None:
+        # Keep parent/member rows separate from per-Radio metrics and reviews.
+        # Only explicitly projected opaque identifiers and historical times.
+        context={"incident_id":detail["incident_id"],"service_impact":"unverified",
+                 "common_status":group["status"]}
+        if group["status"]=="unavailable":
+            yield dict(context,record_type="common_group")
+        else:
+            context["common_parent_id"]=group["parent_id"]
+            yield dict(context,record_type="common_group",
+                common_child_count=group["child_count"],common_resolved_count=group["resolved_count"],
+                common_first_resolved_at_kst=time_label(group["first_resolved_at"]),
+                common_last_resolved_at_kst=time_label(group["last_resolved_at"]),
+                common_recheck_not_before_kst=time_label(group["recheck_not_before"]))
+            for member in group["members"]:
+                yield dict(context,record_type="common_member",
+                    common_member_id=member["incident_id"],common_initial_revision=member["initial_revision"],
+                    common_member_resolved_at_kst=time_label(member["resolved_at"]))
 
 def incident_csv(detail):
     out=io.StringIO(newline="")

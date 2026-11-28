@@ -300,6 +300,12 @@ class ControllerLoadReviewTests(unittest.TestCase):
                                                 if m["resolved_at"] is not None),[1540])
                         self.assertEqual([m["initial_revision"] for m in partial["members"]],
                                          [m["initial_revision"] for m in expected_members])
+                from awqm.incident_reports import summary,incident_csv,incident_html
+                from awqm.reporting import timestamp
+                import csv,io
+                def report_rows():
+                    return list(csv.DictReader(io.StringIO(incident_csv(
+                        view.incident_detail(ids[0])).decode("utf-8-sig"))))
                 done=lifecycle()
                 self.assertEqual((done["status"],done["child_count"],done["resolved_count"]),
                                  ("all_children_resolved_observed",2,2))
@@ -322,6 +328,23 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
                     db.execute("DELETE FROM rf_incident_reviews WHERE request_id='retention-fixture'")
                 self.assertEqual(lifecycle(),done)
+                report=view.incident_detail(ids[0])
+                records=report_rows()
+                group_row=next(r for r in records if r["record_type"]=="common_group")
+                self.assertEqual(group_row["common_parent_id"],created[0])
+                self.assertEqual(group_row["common_resolved_count"],"2")
+                self.assertEqual(group_row["common_last_resolved_at_kst"],timestamp(1720))
+                members=[r for r in records if r["record_type"]=="common_member"]
+                self.assertEqual([r["common_member_id"] for r in members],ids)
+                self.assertEqual({r["common_member_resolved_at_kst"] for r in members},
+                                 {timestamp(1540),timestamp(1720)})
+                self.assertTrue(all(not r["ap_name"] and not r["utilization_percent"]
+                                    and r["service_impact"]=="unverified" for r in members))
+                self.assertIn("삭제 승인 아님",summary(report))
+                self.assertIn(created[0],incident_html(report).decode("utf-8"))
+                for forbidden in (a.radio_id,b.radio_id,"fixture:3"):
+                    self.assertNotIn(forbidden,incident_csv(report).decode("utf-8-sig"))
+                    self.assertNotIn(forbidden,incident_html(report).decode("utf-8"))
                 self.assertEqual(done["service_impact"],"unverified")
                 self.assertFalse(done["verified"])
                 self.assertNotIn(a.radio_id,json.dumps(done))
@@ -337,6 +360,11 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(lifecycle()["status"],"unavailable")
                 self.assertIsNone(lifecycle()["resolved_count"])
                 self.assertIsNone(lifecycle()["members"])
+                failed_rows=[r for r in report_rows() if r["record_type"].startswith("common_")]
+                self.assertEqual(len(failed_rows),1)
+                self.assertEqual(failed_rows[0]["common_status"],"unavailable")
+                self.assertEqual(failed_rows[0]["common_parent_id"],"")
+                self.assertIn("구성원 및 정상화 이력 미표시",summary(view.incident_detail(ids[0])))
                 with store.lock,store._db(store.root/"core.db") as db:
                     db.execute("UPDATE rf_incident_events SET at=? WHERE incident_id=? AND revision=?",
                                (terminal[1],ids[0],terminal[0]))
