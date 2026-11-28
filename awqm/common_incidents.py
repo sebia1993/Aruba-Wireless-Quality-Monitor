@@ -197,6 +197,35 @@ def _validated_parent(c,row):
         raise ValueError("common incident child identity mismatch")
     return children
 
+def project_initial_observation(observation,ids):
+    """Allowlisted historical CL01 resource and RF pair evidence only.
+
+    The caller must obtain this from a validated immutable parent.
+    Never infer a current state, verified cause or service impact.
+    """
+    if not isinstance(observation,dict):return None
+    at,start,end=(observation.get(k) for k in ("radio_at","window_start","window_end"))
+    pairs=observation.get("pairs")
+    if (not all(_integer(t) for t in (at,start,end))
+            or not start<=at<=end or end-start>30
+            or observation.get("code")!="CL01" or observation.get("confidence")!="low"
+            or not _pairs_valid(pairs,at)
+            or not _resource_window_valid(observation,at,pairs)):
+        return None
+    groups=review_common_groups(pairs)
+    if groups["withheld_components"] or len(groups["groups"])!=1:return None
+    group=groups["groups"][0]
+    if (group["incident_ids"]!=sorted(ids)
+            or (group["window_start"],group["window_end"])!=(start,end)):return None
+    result={k:observation[k] for k in ("code","confidence","radio_at","window_start",
+        "window_end","cpu_at","cpu_percent","datapath_at","datapath_max_1s_percent",
+        "datapath_max_4s_percent")}
+    result["pairs"]=[dict(incident_ids=list(pair["incident_ids"]),
+        rf_candidate=pair["rf_candidate"],overlap_mhz=pair["overlap_mhz"],
+        window_start=pair["window_start"],window_end=pair["window_end"]) for pair in pairs]
+    return result
+
+
 def _retention_preview(c,children,last_resolved_at):
     """Minimum review age only; never authorize retirement or release holds.
 
@@ -235,7 +264,8 @@ def lifecycle_for_child(c,ident):
             "status":"unavailable","child_count":None,"resolved_count":None,
             "first_resolved_at":None,"last_resolved_at":None,
             "service_impact":"unverified","verified":False,
-            "members":None,"retention":{"status":"held","recheck_not_before":None}}
+            "members":None,"initial_observation":None,
+            "retention":{"status":"held","recheck_not_before":None}}
     row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
     if row is None:return result
     try:children=_validated_parent(c,row)
@@ -264,7 +294,13 @@ def lifecycle_for_child(c,ident):
         member["resolved_at"]=end
     # Publish the complete immutable membership only after every child has
     # been checked. No private Radio identity, reviewer or live status.
-    result.update(members=members,status=("all_children_resolved_observed" if len(resolved)==len(children)
+    # Read the same immutable, already validated payload, not current WLC
+    # state or latest child evidence. Project only approved historical fields.
+    evidence=json.loads(row[4])
+    initial=project_initial_observation(dict(evidence,code="CL01",radio_at=row[1],
+        window_start=row[2],window_end=row[3]),[child for child,_ in children])
+    if initial is None:return result
+    result.update(initial_observation=initial,members=members,status=("all_children_resolved_observed" if len(resolved)==len(children)
                           else "not_all_resolved_observed"),
                   child_count=len(children),resolved_count=len(resolved),
                   first_resolved_at=min(resolved) if resolved else None,

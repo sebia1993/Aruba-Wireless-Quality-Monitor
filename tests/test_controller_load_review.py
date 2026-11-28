@@ -296,6 +296,17 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(lifecycle()["resolved_count"],0)
                 self.assertEqual(lifecycle()["retention"],{"status":"held","recheck_not_before":None})
                 self.assertEqual(lifecycle()["parent_id"],created[0])
+                initial=lifecycle()["initial_observation"]
+                self.assertEqual(initial,dict(code="CL01",confidence="low",radio_at=1360,
+                    window_start=1335,window_end=1365,pairs=common["pairs"],
+                    **{k:result[k] for k in ("cpu_at","cpu_percent","datapath_at",
+                        "datapath_max_1s_percent","datapath_max_4s_percent")}))
+                self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"]["initial_observation"],initial)
+                from awqm.common_incidents import project_initial_observation
+                self.assertEqual(project_initial_observation(dict(initial,private="fixture:3"),ids),initial)
+                for change in ({"cpu_percent":True},{"window_end":1366},{"pairs":[]},{"radio_at":1366}):
+                    self.assertIsNone(project_initial_observation(dict(initial,**change),ids))
+                self.assertIsNone(project_initial_observation(initial,ids[:1]))
                 with store.lock,store._db(store.root/"core.db") as db:
                     expected_members=[{"incident_id":i,"initial_revision":rev,"resolved_at":None}
                         for i,rev in db.execute("""SELECT child_id,evidence_rev FROM rf_common_incident_children
@@ -334,6 +345,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(view.incident_list(1,"closed",0,1721,query=query)["total"],2)
                 self.assertEqual(view.incident_list(1,"open",0,1721,query=query)["total"],0)
                 self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
+                self.assertEqual(done["initial_observation"],initial)
                 # A newer operator review extends the minimum boundary;
                 # a broken reference cannot establish it. No holds released.
                 with store.lock,store._db(store.root/"core.db") as db:
@@ -381,6 +393,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(lifecycle()["status"],"unavailable")
                 self.assertIsNone(lifecycle()["resolved_count"])
                 self.assertIsNone(lifecycle()["members"])
+                self.assertIsNone(lifecycle()["initial_observation"])
                 failed_rows=[r for r in report_rows() if r["record_type"].startswith("common_")]
                 self.assertEqual(len(failed_rows),1)
                 self.assertEqual(failed_rows[0]["common_status"],"unavailable")

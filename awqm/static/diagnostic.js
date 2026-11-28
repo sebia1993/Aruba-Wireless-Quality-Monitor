@@ -385,6 +385,35 @@ async function openIncident(id){
             list.append(row);
           }
           out.append(list);
+          const initial=group.initial_observation;
+          const safeTime=t=>Number.isSafeInteger(t)&&t>=0&&t<=8640000000000;
+          const percent=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0&&v<=100;
+          const ids=new Set(members.map(m=>m.incident_id));
+          const pairs=initial?.pairs;
+          if(initial?.code==="CL01"&&initial.confidence==="low"&&
+              [initial.window_start,initial.window_end,initial.radio_at,initial.cpu_at,
+                initial.datapath_at].every(safeTime)&&
+              initial.window_end-initial.window_start<=30&&
+              [initial.radio_at,initial.cpu_at,initial.datapath_at].every(t=>t>=initial.window_start&&t<=initial.window_end)&&
+              [initial.cpu_percent,initial.datapath_max_1s_percent,initial.datapath_max_4s_percent].every(percent)&&
+              initial.cpu_percent>=70&&Array.isArray(pairs)&&pairs.length<=100&&
+              pairs.length===members.length*(members.length-1)/2&&
+              pairs.every(p=>p&&Array.isArray(p.incident_ids)&&p.incident_ids.length===2&&
+                p.incident_ids.every(i=>ids.has(i))&&p.incident_ids[0]<p.incident_ids[1]&&
+                ["RF05","RF06"].includes(p.rf_candidate)&&Number.isSafeInteger(p.overlap_mhz)&&
+                p.overlap_mhz>0&&p.overlap_mhz<=160&&safeTime(p.window_start)&&safeTime(p.window_end)&&
+                p.window_start>=initial.window_start&&p.window_end<=initial.window_end&&
+                [initial.radio_at,initial.cpu_at,initial.datapath_at].every(t=>t>=p.window_start&&t<=p.window_end))&&
+              new Set(pairs.map(p=>p.incident_ids.join(":"))).size===pairs.length){
+            out.append(el("h4","공통 Incident 최초 저장 근거"),
+              el("p","CL01 · 낮은 신뢰도 · 과거 관측 (현재 WLC 부하·원인·서비스 영향 미확정)"),
+              el("p",kst(initial.window_start)+" ~ "+kst(initial.window_end)+" · Radio "+kst(initial.radio_at)),
+              el("p","CPU "+initial.cpu_percent+"% · "+kst(initial.cpu_at)+
+                " / Datapath 1초·4초 최대 "+initial.datapath_max_1s_percent+"% / "+initial.datapath_max_4s_percent+
+                "% · "+kst(initial.datapath_at)),
+              table(["하위 Incident 쌍","RF 후보","중첩 MHz","관측 범위"],pairs.map(p=>[
+                p.incident_ids.join(" / "),p.rf_candidate,p.overlap_mhz,kst(p.window_start)+" ~ "+kst(p.window_end)])));
+          }else{out.append(el("p","공통 Incident 최초 자원·RF 쌍 근거 확인 불가"));}
         }else{out.append(el("p","최초 집단 구성 확인 불가"));}
 
         const retention=group.retention;
