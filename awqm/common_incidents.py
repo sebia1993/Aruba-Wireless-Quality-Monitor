@@ -235,17 +235,20 @@ def lifecycle_for_child(c,ident):
             "status":"unavailable","child_count":None,"resolved_count":None,
             "first_resolved_at":None,"last_resolved_at":None,
             "service_impact":"unverified","verified":False,
-            "retention":{"status":"held","recheck_not_before":None}}
+            "members":None,"retention":{"status":"held","recheck_not_before":None}}
     row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
     if row is None:return result
     try:children=_validated_parent(c,row)
     except ValueError:return result
     resolved=[]
+    members=[]
     for child,initial_revision in children:
         snapshot=c.execute("""SELECT state,ended_at,last_at,evidence_rev,evidence
             FROM rf_incidents WHERE incident_id=?""",(child,)).fetchone()
         if snapshot is None:return result
         state,end,last,revision,payload=snapshot
+        member={"incident_id":child,"initial_revision":initial_revision,"resolved_at":None}
+        members.append(member)
         if state!="RESOLVED":continue
         if (not _integer(end) or end<=row[3] or end!=last or
                 not _integer(revision) or revision<=initial_revision):return result
@@ -258,7 +261,10 @@ def lifecycle_for_child(c,ident):
                 or e["observed_at"]!=end or e.get("risk_status")!="RESOLVED"
                 or e.get("service_impact")!="unverified"):return result
         resolved.append(end)
-    result.update(status=("all_children_resolved_observed" if len(resolved)==len(children)
+        member["resolved_at"]=end
+    # Publish the complete immutable membership only after every child has
+    # been checked. No private Radio identity, reviewer or live status.
+    result.update(members=members,status=("all_children_resolved_observed" if len(resolved)==len(children)
                           else "not_all_resolved_observed"),
                   child_count=len(children),resolved_count=len(resolved),
                   first_resolved_at=min(resolved) if resolved else None,

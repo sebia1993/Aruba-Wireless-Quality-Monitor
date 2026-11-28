@@ -277,6 +277,13 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(lifecycle()["resolved_count"],0)
                 self.assertEqual(lifecycle()["retention"],{"status":"held","recheck_not_before":None})
                 self.assertEqual(lifecycle()["parent_id"],created[0])
+                with store.lock,store._db(store.root/"core.db") as db:
+                    expected_members=[{"incident_id":i,"initial_revision":rev,"resolved_at":None}
+                        for i,rev in db.execute("""SELECT child_id,evidence_rev FROM rf_common_incident_children
+                            WHERE parent_id=? ORDER BY child_id""",(created[0],))]
+                self.assertEqual([m["incident_id"] for m in expected_members],ids)
+                self.assertEqual(lifecycle()["members"],expected_members)
+                self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"]["members"],expected_members)
                 for t in (1420,1480,1540,1600,1660,1720):
                     current=[replace(a,observed_at=t,utilization=20,interference=2,noise=-95),
                              replace(b,observed_at=t,utilization=20 if t>=1600 else 90,
@@ -289,10 +296,16 @@ class ControllerLoadReviewTests(unittest.TestCase):
                         self.assertEqual((partial["status"],partial["resolved_count"]),
                                          ("not_all_resolved_observed",1))
                         self.assertEqual(partial["last_resolved_at"],1540)
+                        self.assertEqual(sorted(m["resolved_at"] for m in partial["members"]
+                                                if m["resolved_at"] is not None),[1540])
+                        self.assertEqual([m["initial_revision"] for m in partial["members"]],
+                                         [m["initial_revision"] for m in expected_members])
                 done=lifecycle()
                 self.assertEqual((done["status"],done["child_count"],done["resolved_count"]),
                                  ("all_children_resolved_observed",2,2))
                 self.assertEqual((done["first_resolved_at"],done["last_resolved_at"]),(1540,1720))
+                self.assertEqual(sorted(m["resolved_at"] for m in done["members"]),[1540,1720])
+                self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"],done)
                 self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
                 # A newer operator review extends the minimum boundary;
                 # a broken reference cannot establish it. No holds released.
@@ -312,6 +325,8 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(done["service_impact"],"unverified")
                 self.assertFalse(done["verified"])
                 self.assertNotIn(a.radio_id,json.dumps(done))
+                self.assertNotIn(b.radio_id,json.dumps(done))
+                self.assertNotIn("fixture:3",json.dumps(done))
                 # Even a RESOLVED snapshot cannot prove recovery if its
                 # exact terminal event is missing or inconsistent.
                 with store.lock,store._db(store.root/"core.db") as db:
@@ -321,6 +336,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                                (terminal[1]+1,ids[0],terminal[0]))
                 self.assertEqual(lifecycle()["status"],"unavailable")
                 self.assertIsNone(lifecycle()["resolved_count"])
+                self.assertIsNone(lifecycle()["members"])
                 with store.lock,store._db(store.root/"core.db") as db:
                     db.execute("UPDATE rf_incident_events SET at=? WHERE incident_id=? AND revision=?",
                                (terminal[1],ids[0],terminal[0]))

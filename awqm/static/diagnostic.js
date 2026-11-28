@@ -351,6 +351,33 @@ async function openIncident(id){
           out.append(el("p","첫 정상화: "+kst(group.first_resolved_at)+" · 마지막 기록: "+kst(group.last_resolved_at)));
         }
         out.append(el("p",group.status==="all_children_resolved_observed"?"최초 집단 전체의 정상화 이력 확보":"전체 정상화 기록 미확보"));
+        // Each link uses the existing authenticated detail route. Never
+        // render a partial or inconsistent membership as the original group.
+        const members=group.members;
+        const membersValid=Array.isArray(members)&&members.length===group.child_count&&
+          members.every(m=>m&&typeof m.incident_id==="string"&&/^[0-9a-f]{32}$/.test(m.incident_id)&&
+            Number.isSafeInteger(m.initial_revision)&&m.initial_revision>=1&&
+            (m.resolved_at===null||(Number.isSafeInteger(m.resolved_at)&&m.resolved_at>=0&&m.resolved_at<=8640000000000)))&&
+          new Set(members.map(m=>m.incident_id)).size===members.length&&members.some(m=>m.incident_id===id);
+        const recorded=membersValid?members.filter(m=>m.resolved_at!==null).map(m=>m.resolved_at):[];
+        if(membersValid&&recorded.length===group.resolved_count&&
+          (recorded.length?(Math.min(...recorded)===group.first_resolved_at&&Math.max(...recorded)===group.last_resolved_at):
+            group.first_resolved_at===null&&group.last_resolved_at===null)){
+          out.append(el("h4","최초 집단 하위 Incident"));
+          const list=el("ul");
+          for(const member of members){
+            const row=el("li",member.incident_id+" · 최초 근거 #"+member.initial_revision+" · "+
+              (member.resolved_at===null?"정상화 기록 미확보":"RF 정상화 기록 "+kst(member.resolved_at)));
+            if(member.incident_id!==id){
+              const link=el("button","하위 Incident 상세");
+              link.addEventListener("click",()=>openIncident(member.incident_id));
+              row.append(link);
+            }else{row.append(el("span"," · 현재 조회"));}
+            list.append(row);
+          }
+          out.append(list);
+        }else{out.append(el("p","최초 집단 구성 확인 불가"));}
+
         const retention=group.retention;
         if(retention&&retention.status==="held"){
           out.append(el("p","상위·하위 Incident 참조 보호 유지 (삭제 승인 아님)"));
