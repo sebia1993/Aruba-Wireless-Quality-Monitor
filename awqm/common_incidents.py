@@ -274,6 +274,21 @@ def lifecycle_for_child(c,ident):
     return result
 
 
+def search_member_ids(c,parent):
+    """Exact opaque parent lookup inside the authenticated incident read.
+
+    No partial membership on damaged evidence, no raw Radio identity, and
+    no new write or live request. A legacy DB or unknown ID has no match.
+    """
+    if not _ident(parent):raise ValueError("invalid common incident ID")
+    if not schema(c):return []
+    row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
+    if row is None:return []
+    try:children=_validated_parent(c,row)
+    except ValueError as exc:raise RuntimeError("common incident search unavailable") from exc
+    return [i for i,_ in children]
+
+
 def held_children(c,ids):
     """Until parent lifecycle is implemented, never retire referenced children."""
     if not schema(c):return set()

@@ -184,6 +184,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as dst:
                 p=Path(dst)
                 before=verified_backup(store,p/"before",include_aggregates=False)
+                self.assertEqual(view.incident_list(1,"all",0,1366,query="parent:"+"f"*32)["total"],0)
                 parents=CommonIncidents(store)
                 invalid=deepcopy(result)
                 invalid["common_incident_review"]["group_review"]["groups"][0]["pair_count"]=2
@@ -219,6 +220,22 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(len(created),1)
                 self.assertEqual(parents.capture("w1",result,1365),created)
                 self.assertEqual(CommonIncidents(store).capture("w1",result,1365),created)
+                # The authenticated list uses exact verified membership and
+                # preserves ordinary time, state and pagination filters.
+                query="parent:"+created[0]
+                matches=view.incident_list(1,"all",0,1366,query=query,size=1)
+                second=view.incident_list(2,"all",0,1366,query=query.upper(),size=1)
+                self.assertEqual((matches["total"],second["total"]),(2,2))
+                self.assertEqual(sorted([matches["rows"][0]["incident_id"],
+                    second["rows"][0]["incident_id"]]),ids)
+                self.assertEqual(view.incident_list(1,"closed",0,1366,query=query)["total"],0)
+                self.assertEqual(view.incident_list(1,"open",0,1366,query=query)["total"],2)
+                self.assertEqual(view.incident_list(1,"all",1361,1366,query=query)["total"],0)
+                self.assertEqual(view.incident_list(1,"all",0,1366,query=ids[0])["total"],1)
+                self.assertNotIn(a.radio_id,json.dumps(matches))
+                for bad in ("parent:","parent:"+created[0][:-1],"parent:' OR 1=1"):
+                    with self.assertRaises(ValueError):
+                        view.incident_list(1,"all",0,1366,query=bad)
                 with store.lock,store._db(store.root/"core.db") as db,readonly(before/"core.db") as old:
                     validate_links(db)
                     self.assertFalse(backup_matches(db,old,ids[0]))
@@ -261,6 +278,8 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",(bad,created[0]))
                 self.assertEqual(parents.capture("w1",result,1365),[])
                 self.assertEqual(view.incident_detail(ids[0])["common_incident_lifecycle"]["status"],"unavailable")
+                with self.assertRaisesRegex(RuntimeError,"common incident search unavailable"):
+                    view.incident_list(1,"all",0,1366,query=query)
                 invalid_backup=verified_backup(store,p/"invalid-resource",include_aggregates=False)
                 with store.lock,store._db(store.root/"core.db") as db,readonly(invalid_backup/"core.db") as copy:
                     self.assertFalse(backup_matches(db,copy,ids[0]))
@@ -312,6 +331,8 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual((done["first_resolved_at"],done["last_resolved_at"]),(1540,1720))
                 self.assertEqual(sorted(m["resolved_at"] for m in done["members"]),[1540,1720])
                 self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"],done)
+                self.assertEqual(view.incident_list(1,"closed",0,1721,query=query)["total"],2)
+                self.assertEqual(view.incident_list(1,"open",0,1721,query=query)["total"],0)
                 self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
                 # A newer operator review extends the minimum boundary;
                 # a broken reference cannot establish it. No holds released.

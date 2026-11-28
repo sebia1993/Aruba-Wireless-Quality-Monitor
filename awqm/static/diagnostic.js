@@ -344,7 +344,16 @@ async function openIncident(id){
           Number.isSafeInteger(group.child_count)&&group.child_count>=2&&group.child_count<=200&&
           Number.isSafeInteger(group.resolved_count)&&group.resolved_count>=0&&group.resolved_count<=group.child_count&&
           group.status===(group.resolved_count===group.child_count?"all_children_resolved_observed":"not_all_resolved_observed")){
-        out.append(el("p","상위 ID: "+group.parent_id),
+        const findGroup=el("button","이 상위 Incident 검색");
+        findGroup.onclick=()=>{
+          if(expired)return;
+          const query="parent:"+group.parent_id;
+          $("global-query").value=query;
+          submittedSearch=query;
+          if(view==="results"){clearDetail();render();}
+          else navigate("results");
+        };
+        out.append(el("p","상위 ID: "+group.parent_id),findGroup,
           el("p","명시적 RF 정상화 기록: "+group.resolved_count+" / "+group.child_count));
         if(group.resolved_count>0&&Number.isSafeInteger(group.first_resolved_at)&&Number.isSafeInteger(group.last_resolved_at)&&
            group.first_resolved_at<=group.last_resolved_at){
@@ -1067,8 +1076,13 @@ function render(){
   if(view==="results"){
     c.append(el("p","검색어 “"+submittedSearch+"” · 장애 이력은 최근 365일 기준"));
     const end=Math.floor(Date.now()/1000)+1;
-    for(const [kind,title] of [["radios","AP / Radio"],["clients","사용자 단말"],["incidents","장애 이력"]]){
-      searchGroup(c,kind,title,submittedSearch,end);
+    if(/^parent:/i.test(submittedSearch)){
+      c.append(el("p","상위 Incident ID 정확히 일치하는 최초 하위 구성원만 검색합니다. 정상화·서비스 영향 판정은 별도입니다."));
+      searchGroup(c,"incidents","공통 Incident 하위 장애 이력",submittedSearch,end);
+    }else{
+      for(const [kind,title] of [["radios","AP / Radio"],["clients","사용자 단말"],["incidents","장애 이력"]]){
+        searchGroup(c,kind,title,submittedSearch,end);
+      }
     }
     return;
   }
