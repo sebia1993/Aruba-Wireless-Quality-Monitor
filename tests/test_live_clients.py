@@ -131,6 +131,31 @@ class LiveClientTests(unittest.TestCase):
                 self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
                 self.assertEqual(len(l.publish([r],[s],q,{MAC:a},1010)),1)
 
+    def test_station_reservation_rechecks_current_association_and_automatic_scope(self):
+        from awqm.jobs import Jobs
+        from awqm.station_validation import station_target_binding
+        r,s,q,a,assoc,bss,d=fixture()
+        class Worker:
+            def __init__(self):self.jobs=Jobs()
+            def submit_detail(self,req,name,target,ttl=60,binding=None):
+                return self.jobs.submit(req,name,target,1010,ttl,binding=binding)
+        for automatic in (False,True):
+            approval=ClientApproval("tag",900,1900,automatic,"ct")
+            station=StationApproval("ct",900,1800,"station")
+            l=LiveClients({"w1":approval},key=b"fixture",station_approvals={"w1":station})
+            self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
+            self.assertEqual(len(l.publish([r],[s],q,{MAC:a},1010)),1)
+            for moved in ({**a,"ap_name":"OTHER"},{**a,"ssid":"OTHER"},{**a,"bssid":"02:00:00:00:01:ff"}):
+                w=Worker()
+                self.assertEqual(l.plan_station({MAC:moved},1010,{"w1":w}),[])
+                self.assertFalse(w.jobs.list(1010))
+            w=Worker()
+            self.assertEqual(len(l.plan_station({MAC:a},1010,{"w1":w})),int(automatic))
+            if automatic:
+                self.assertEqual(w.jobs.list(1010)[0].binding,station_target_binding("w1",approval,station,a))
+            self.assertNotIn("binding",l.views[0])
+            self.assertIsNone(l.views[0]["airtime"])
+
     def test_separate_approval(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);(p/"config").mkdir()

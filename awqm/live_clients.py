@@ -14,6 +14,7 @@ from .analysis import client_quality
 from .model import number
 from .selection import Selector
 from .client_correlation import ClientCorrelation
+from .station_validation import station_target_binding
 
 CHECKS=frozenset(("client_table_layout","active_association_mapping","bss_radio_mapping",
     "client_health_percent","ack_snr_db","last_phy_rate_mbps","privacy_approval","read_only_permission"))
@@ -187,7 +188,7 @@ class LiveClients:
     def _station_matches(self,station,row,now):
         approval=self.station_approvals.get(row["controller"])
         client=self.approvals.get(row["controller"])
-        return bool(approval and client and self._client_matches(row,now) and
+        return bool(approval and client and client.automatic and self._client_matches(row,now) and
             station["approval"]==self._station_approval_context(approval) and
             approval.permits(client.tag,station["bracket_start"],now) and
             station["controller"]==row["controller"] and
@@ -284,7 +285,7 @@ class LiveClients:
         if not 0<=now-reading.observed_at<=30 or not 0<=reading.observed_at-assoc.observed_at<=90 or not 0<=reading.observed_at-bss.observed_at<=330:
             return 0
         approval=self.station_approvals.get(controller);client=self.approvals.get(controller)
-        if not approval or not client or not approval.permits(client.tag,reading.observed_at,now):return 0
+        if not approval or not client or not client.automatic or not approval.permits(client.tag,reading.observed_at,now):return 0
         ident=self.token("client",reading.target or "")
         row=self.rows.get(ident);claim=clients.get(reading.target)
         if not row or not claim or row["controller"]!=controller or row["context"]!=snapshot.field_connection or not self._client_matches(row,now):return 0
@@ -338,15 +339,21 @@ class LiveClients:
         # extra comparison approval exists, prefer a same-Radio/network
         # cohort (one poor link + two deterministic peers) rather than
         # selecting only poor links across unrelated APs.
-        candidates={};cohorts={}
+        candidates={};cohorts={};bindings={}
         claims={self.token("client",m):m for m in clients}
         for row in self.views:
             ident=row["id"];controller=row["controller"]
             approval=self.station_approvals.get(controller);a=self.approvals.get(controller)
-            if not approval or not a or not approval.permits(a.tag,row["observed_at"],now):continue
+            if not approval or not a or not a.automatic or not approval.permits(a.tag,row["observed_at"],now):continue
             if row["quality_score"] is None or ident not in claims:continue
             internal=self.rows.get(ident)
             if internal is None or not self._client_matches(internal,now) or internal["observed_at"]!=row["observed_at"]:continue
+            if not 0<=now-internal["observed_at"]<=180:continue
+            claim=clients[claims[ident]]
+            if (claim["ap_name"]!=internal["ap_name"] or
+                    self.token("association",json.dumps([claim["bssid"],claim["ssid"]]))!=internal["association"]):
+                continue
+            bindings[ident]=station_target_binding(controller,a,approval,claim)
             ca=self.correlation.approvals.get(controller)
             if ca and ca.permits(approval.tag,row["observed_at"],now):
                 group=(controller,internal["radio_id"],internal["radio_epoch"],internal["network"],internal["context"])
@@ -376,7 +383,7 @@ class LiveClients:
                 ident=row["id"];target=claims[ident]
                 if now-self.station_plan.get(ident,-1e20)<45 or any(j.target==target for j in active):continue
                 try:
-                    j=w.submit_detail("station-"+ident+"-"+str(now//45),"show ap debug client-stats",target,ttl=60)
+                    j=w.submit_detail("station-"+ident+"-"+str(now//45),"show ap debug client-stats",target,ttl=60,binding=bindings[ident])
                 except (RuntimeError,ValueError):continue
                 self.station_plan[ident]=now;planned.append(j.job_id);slots-=1
         return planned

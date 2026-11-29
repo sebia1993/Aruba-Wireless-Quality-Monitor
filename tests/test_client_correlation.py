@@ -321,9 +321,10 @@ class CorrelationTests(unittest.TestCase):
         l.publish([r],[s],q,claims,1010)
         class Worker:
             def __init__(self):self.jobs=Jobs()
-            def submit_detail(self,req,name,target,ttl=60):return self.jobs.submit(req,name,target,1010,ttl)
+            def submit_detail(self,req,name,target,ttl=60,binding=None):return self.jobs.submit(req,name,target,1010,ttl,binding=binding)
         w=Worker()
         self.assertEqual(len(l.plan_station(claims,1010,{"w1":w})),3)
+        self.assertTrue(all(j.binding and len(j.binding)==64 for j in w.jobs.list(1010)))
         targets={j.target for j in w.jobs.list(1010)}
         self.assertIn(MAC,targets);self.assertEqual(len(targets),3)
         self.assertFalse(l.plan_station(claims,1011,{"w1":w}))

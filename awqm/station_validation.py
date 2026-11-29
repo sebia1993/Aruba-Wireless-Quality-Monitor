@@ -90,10 +90,19 @@ def continuous(a,b,max_gap=180):
     return (0<=dt<=max_gap and (a.ap,a.bssid,a.ssid,a.aid,a.count)==(b.ap,b.bssid,b.ssid,b.aid,b.count)
             and b.age>=a.age and abs((b.age-a.age)-dt)<=3)
 
+def station_target_binding(controller, client, approval, claim):
+    """Private ephemeral reservation binding, not a public identity or proof of continuity."""
+    payload = [controller, client.radio_tag, client.approved_at, client.valid_until,
+               client.automatic, client.tag, approval.client_tag, approval.approved_at,
+               approval.valid_until, approval.tag,
+               claim["ap_name"], claim["bssid"], claim["ssid"]]
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
 class StationUnavailable(ValueError):pass
 class StationBudgetExceeded(ValueError):pass
 
-def collect(session,target,clock,wall,budget):
+def collect(session,target,clock,wall,budget,expected_association=None):
     """Bracket one Station Stats query with targeted association reads.
     All three sequential commands share the single detail job's deadline."""
     from .client import station_stats
@@ -107,6 +116,10 @@ def collect(session,target,clock,wall,budget):
             raise StationUnavailable("station command or targeted association unavailable")
         return raw,int(wall())
     raw,t=read("show ap association client-mac");before=stamp(raw,target,t)
+    # A client can roam after the cached association check. Do not issue
+    # Station Stats for a different association even if it remains active.
+    if expected_association is not None and (before.ap,before.bssid,before.ssid)!=expected_association:
+        raise ParseError("station reservation association changed")
     raw,t=read("show ap debug client-stats");stats=station_stats(raw)
     if any(type(stats[k]) is not int or not 0<=stats[k]<=2**63-1 for k in ("sent","retried")):
         raise ParseError("invalid station counter range")

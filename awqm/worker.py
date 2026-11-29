@@ -15,7 +15,7 @@ from .scheduler import Scheduler,DEFAULT_POLLS,Poll
 from .jobs import Jobs
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity,fingerprint
-from .station_validation import collect as collect_station,StationUnavailable
+from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
 from .cluster import MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,group_membership,ap_load,client_load
 from .live_neighbors import COMMAND as NEIGHBOR,width_value
 from .rf_neighbors import arm_neighbors
@@ -352,6 +352,7 @@ class ControllerWorker:
             if not st or not st.permits(a.tag,r.observed_at,now):return False
             claims=[x for x in assoc.data if x["active"] and x["client_mac"]==job.target]
             if len(claims)!=1:return False
+            if not job.binding or job.binding!=station_target_binding(self.controller,a,st,claims[0]):return False
             target=claims[0]["ap_name"]
         return any(x["name"]==target and x["service"] and x["utilization"] is not None and x["utilization"]>=75 for x in r.data)
     def _selected_detail_tick(self):
@@ -418,7 +419,11 @@ class ControllerWorker:
             try:
                 if self.live_detail and job.name=="show ap debug client-stats":
                     try:
-                        value=collect_station(self.session,job.target,self.clock,self.wall,min(10,available))
+                        claim=next(x for x in self.latest["show ap association"].data
+                                   if x["active"] and x["client_mac"]==job.target)
+                        expected=(claim["ap_name"],claim["bssid"],claim["ssid"])
+                        value=collect_station(self.session,job.target,self.clock,self.wall,min(10,available),
+                                              expected_association=expected)
                     except StationUnavailable:
                         self.detail_disabled.add(job.name)
                         self.jobs.finish(job.job_id,"skipped","station_or_association_unavailable",self.wall())

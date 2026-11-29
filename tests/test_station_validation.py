@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
 from awqm.station_validation import (age_seconds,stamp,continuous,collect,successful_retry,
-    StationApproval,load_station_approvals,CHECKS,StationUnavailable,AssociationStamp)
+    StationApproval,load_station_approvals,CHECKS,StationUnavailable,AssociationStamp,station_target_binding)
 from awqm.aos8 import ParseError
 from awqm.live_clients import ClientApproval,LiveClients
 from awqm.worker import Reading
@@ -42,6 +42,10 @@ class StationTests(unittest.TestCase):
         with self.assertRaises(ValueError):command("show ap association client-mac",MAC+"\nshow version")
         with self.assertRaises(ParseError):collect(Session([association(),stats(1000,100),association("2s")]),MAC,lambda:0,lambda:1000,10)
         with self.assertRaises(StationUnavailable):collect(Session(["Permission denied"]),MAC,lambda:0,lambda:1000,10)
+        moved=Session([association()])
+        with self.assertRaises(ParseError):
+            collect(moved,MAC,lambda:0,lambda:1000,10,expected_association=("OTHER",BSS,SSID))
+        self.assertEqual(moved.calls,["show ap association client-mac"])
     def test_retry_is_successful_subset(self):
         a={"sent":1000,"retried":100};b={"sent":1200,"retried":170}
         self.assertEqual(successful_retry(a,b,"a","a"),35)
@@ -195,7 +199,15 @@ class StationTests(unittest.TestCase):
             station_approval=StationApproval("ct",900,1800))
         with patch("awqm.worker.fingerprint",return_value="fixture-key"):
             for _ in range(7):self.assertEqual(w.tick().status,"success")
-            j=w.submit_detail("station-fixture","show ap debug client-stats",target)
+            binding=station_target_binding("w1",w.client_approval,w.station_approval,row)
+            j=w.submit_detail("station-fixture","show ap debug client-stats",target,binding=binding)
+            self.assertFalse(w._live_detail_allowed(replace(j,binding=None)))
+            self.assertFalse(w._live_detail_allowed(replace(j,binding=station_target_binding(
+                "w1",w.client_approval,w.station_approval,{**row,"ssid":"different"}))))
+            original_approval=w.station_approval
+            w.station_approval=replace(original_approval,tag="renewed")
+            self.assertFalse(w._live_detail_allowed(j))
+            w.station_approval=original_approval
             self.assertTrue(w._live_detail_allowed(j))
             reading=w.tick()
             self.assertEqual(reading.status,"success")
