@@ -69,6 +69,12 @@ def _common_window(intervals):
             and (min(ends)-max(starts))*5>=longest*4)
 
 
+def _current_until(item,approval):
+    """Exclusive expiry for every current evidence source, not just Station."""
+    return min(item["until"],approval.valid_until,item["end"]+90,
+               item["radio_at"]+91,item["link_at"]+181)
+
+
 class ClientCorrelation:
     def __init__(self,approvals,max_clients=5000):
         self.approvals=dict(approvals);self.max_clients=max_clients;self.history={}
@@ -119,7 +125,8 @@ class ClientCorrelation:
             if (not 30<=x["end"]-x["start"]<=180 or x["activity"]!="successful_tx_observed"
                 or number(x["retry"],0,100) is None or number(x["health"],0,100) is None
                 or number(x["score"],0,100) is None or abs(x["link_at"]-x["end"])>30
-                or abs(x["radio_at"]-x["end"])>30 or x["persistent"] is not True):
+                or abs(x["radio_at"]-x["end"])>30 or not 0<=now-x["radio_at"]<=90
+                or not 0<=now-x["link_at"]<=180 or x["persistent"] is not True):
                 continue
             entry=self.history.get(ident)
             if entry is None:
@@ -147,7 +154,8 @@ class ClientCorrelation:
                     # Most recent eligible baseline, not the best or worst one.
                     base=baseline[-1]
                     degraded=base["health"]-y["health"]>=20 or y["retry"]-base["retry"]>=15
-                    peers.append((degraded,min(y["until"],base["until"],y["end"]+90,base["end"]+901),base,y))
+                    peers.append((degraded,min(_current_until(y,self.approvals[y["controller"]]),
+                                               base["until"],base["end"]+901),base,y))
                 degraded=sum(d for d,_,_,_ in peers)
                 if len(peers)>=2 and degraded>=2:
                     # Pairwise target overlap can conceal a disjoint peer
@@ -157,8 +165,10 @@ class ClientCorrelation:
                     if (not _common_window([x]+[y for _,_,_,y in peers])
                             or not _common_window([b for _,_,b,_ in peers])):
                         continue
+                    until=min(_current_until(x,self.approvals[x["controller"]]),*(t for _,t,_,_ in peers))
+                    if now>=until:continue
                     result[ident]={"candidate":"RF03","confidence":"low","peer_comparable":len(peers),
-                        "peer_degraded":degraded,"candidate_until":min(x["until"],x["end"]+90,*(t for _,t,_,_ in peers)),
+                        "peer_degraded":degraded,"candidate_until":until,
                         "candidate_scope":"indirect_successful_retry_peer_degradation"}
                     self._candidate_approvals[ident]=self.approvals[x["controller"]]
         return result

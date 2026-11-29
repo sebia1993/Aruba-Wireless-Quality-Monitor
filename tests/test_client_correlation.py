@@ -86,6 +86,25 @@ class CorrelationTests(unittest.TestCase):
               "c":observation(1348,65,22,70),"d":observation(1372)}
         self.assertFalse(c.evaluate(rows,1372))
 
+    def test_candidate_expires_at_earliest_current_radio_or_approval(self):
+        for target,expiry in (("a",1421),("b",1421),("c",1421)):
+            with self.subTest(target=target):
+                c=ClientCorrelation({"w1":CorrelationApproval("station",900,3000)})
+                c.evaluate({k:observation(1000) for k in ("a","b","c")},1000)
+                rows={"a":observation(1360,20,35,0),"b":observation(1360,60,25,60),
+                      "c":observation(1360,65,22,70)}
+                rows[target]["radio_at"]=1330
+                self.assertEqual(c.evaluate(rows,1360)["a"]["candidate_until"],expiry)
+                self.assertIn("a",c.evaluate(rows,expiry-1))
+                self.assertNotIn("a",c.evaluate(rows,expiry))
+        # Approval may be shorter than the input observation lifetime.
+        c=ClientCorrelation({"w1":CorrelationApproval("station",900,1380)})
+        c.evaluate({k:observation(1000) for k in ("a","b","c")},1000)
+        rows={"a":observation(1360,20,35,0),"b":observation(1360,60,25,60),
+              "c":observation(1360,65,22,70)}
+        self.assertEqual(c.evaluate(rows,1360)["a"]["candidate_until"],1380)
+        self.assertFalse(c.evaluate(rows,1380))
+
     def test_exact_correlation_approval_restarts_baseline(self):
         original=CorrelationApproval("station",900,3000,False,"first")
         renewed=replace(original,tag="renewed")
@@ -182,14 +201,34 @@ class CorrelationTests(unittest.TestCase):
             expired=[{**x,"candidate_until":1420} for x in views]
             v.publish({},[(r.radio_id,1420)],client_views=expired,client_enabled=True)
             self.assertFalse(any(x["candidate"] for x in v.clients_page()["rows"]))
+        # Radio evidence can be 30s older than the Station interval end.
+        # Publish near its freshness boundary; the authenticated view must
+        # withdraw just the candidate before the Station or page expires.
+        older=replace(r,observed_at=1390)
+        oldq={r.radio_id:{**q[r.radio_id],"observed_at":1390}}
+        views=l.publish([older],[s],oldq,claims,1479)
+        candidate=next(x for x in views if x["candidate"]=="RF03")
+        self.assertEqual(candidate["candidate_until"],1481)
+        with tempfile.TemporaryDirectory() as root:
+            st=Store(root,mode="diagnostic");st.save(older)
+            now=[1479];v=DiagnosticView(st,lambda:now[0])
+            v.publish({},[(older.radio_id,1390)],client_views=views,client_enabled=True)
+            self.assertEqual(v.clients_page()["refresh_after"],2)
+            now[0]=1480
+            self.assertTrue(any(x["candidate"]=="RF03" for x in v.clients_page()["rows"]))
+            now[0]=1481
+            published=v.clients_page()["rows"]
+            self.assertEqual(len(published),3)
+            self.assertTrue(all(x["candidate"] is None and x["airtime"] is None for x in published))
+            self.assertTrue(all(x["station_tx_activity"]=="successful_tx_observed" for x in published))
         l.correlation.approvals["w1"]=replace(l.correlation.approvals["w1"],tag="renewed")
-        self.assertFalse(any(x["candidate"] for x in l.publish([r],[s],q,claims,1420)))
+        self.assertFalse(any(x["candidate"] for x in l.publish([r],[s],q,claims,1479)))
         self.assertTrue(all(len(x[1])==1 for x in l.correlation.history.values()))
-        failed=Reading("show ap debug client-stats","parse_error",1421,generation=1,target=devices[2])
-        self.assertEqual(l.ingest(failed,"w1",s,assoc,bss,[r],q,claims,1421),0)
-        self.assertFalse(any(x["candidate"] for x in l.publish([r],[s],q,claims,1421)))
+        failed=Reading("show ap debug client-stats","parse_error",1480,generation=1,target=devices[2])
+        self.assertEqual(l.ingest(failed,"w1",s,assoc,bss,[r],q,claims,1480),0)
+        self.assertFalse(any(x["candidate"] for x in l.publish([r],[s],q,claims,1480)))
         # Same physical Radio ID, changed channel epoch, must not retain views.
-        self.assertEqual(l.publish([replace(r,epoch="changed")],[s],q,claims,1421),[])
+        self.assertEqual(l.publish([replace(r,epoch="changed")],[s],q,claims,1480),[])
         self.assertFalse(l.correlation.history)
 
     def test_live_pipeline_withholds_staggered_peer_baselines(self):
