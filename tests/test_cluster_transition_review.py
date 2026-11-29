@@ -93,6 +93,47 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.assertEqual(view.page()["cluster"]["transition_review"]["status"],"not_evaluated")
         self.assertIn("valid_until",observed)
 
+    def test_same_window_shortened_baseline_cannot_be_renewed(self):
+        before=self.sample(1000,"w1")
+        self.observe(before,1000)
+        shortened=([replace(s,field_until=1030) for s in before[0]],before[1],before[2])
+        self.observe(shortened,1001)
+        self.observe(before,1002)
+        self.assertEqual(self.observe(self.sample(1060,"w2",risk=True),1060),
+                         {"status":"not_evaluated","reason":"new_window_required"})
+        # Fresh, nonoverlapping windows can still form a new comparison.
+        self.assertEqual(self.observe(self.sample(1120,"w1"),1120)["status"],
+                         "comparison_observation")
+        self.assertEqual(self.observe(self.sample(1180,"w2",risk=True),1180)["status"],
+                         "transition_observation")
+
+    def test_same_window_shortened_result_cannot_be_renewed(self):
+        self.observe(self.sample(1000,"w1"),1000)
+        after=self.sample(1060,"w2",risk=True)
+        initial=self.observe(after,1060)
+        self.assertGreater(initial["valid_until"],1065)
+        shortened=(after[0],after[1],
+                   {rid:dict(q,valid_until=1065) for rid,q in after[2].items()})
+        clipped=self.observe(shortened,1061)
+        self.assertEqual(clipped["valid_until"],1065)
+        # A later publication of the original metadata cannot resurrect
+        # the original deadline, even without observing the expiry itself.
+        restored=self.observe(after,1064)
+        self.assertEqual(restored["valid_until"],1065)
+        self.assertEqual(restored["rows"],initial["rows"])
+        clock=[1064]
+        view=DiagnosticView(self.store,lambda:clock[0])
+        view.publish({"cluster":{"nodes":[],"transition_review":restored}})
+        self.assertEqual(view.page()["cluster"]["transition_review"]["status"],
+                         "transition_observation")
+        clock[0]=1065
+        self.assertEqual(view.page()["cluster"]["transition_review"],
+                         {"status":"not_evaluated","reason":"stale_or_paused"})
+        self.assertEqual(self.observe(after,1066),
+                         {"status":"not_evaluated","reason":"new_window_required"})
+        self.assertEqual(self.observe(self.sample(1120,"w1"),1120)["status"],
+                         "not_evaluated")
+
     def test_disjoint_matched_controls_and_authenticated_projection(self):
         before=self.sample(1000,"w1",controls=True)
         self.observe(before,1000)

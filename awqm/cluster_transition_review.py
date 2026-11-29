@@ -194,15 +194,21 @@ class ClusterTransitionReview:
             if previous[3]!=records:
                 self.blocked_through=hi
                 return reset("radio_observation_unusable")
+            # A cached window is not fresh evidence. Its accepted deadline
+            # can only shorten, including before it becomes a baseline.
+            # Renewed approval metadata cannot extend an old observation.
+            self.previous=previous[:4]+(min(previous[4],current[4]),)+previous[5:]
             if previous[6]!=membership:
                 # Do not replace a same-window membership observation.
                 # Keep the independently valid RF observation.
-                self.previous=previous[:6]+(None,)
+                self.previous=self.previous[:6]+(None,)
                 if self.result:
                     self.result=dict(self.result,membership_context={
                         "status":"not_evaluated","reason":"membership_observation_changed"})
-            if self.result and now<min(self.result["valid_until"],current[4]):
-                return dict(deepcopy(self.result),valid_until=min(self.result["valid_until"],current[4]))
+            if self.result:
+                self.result["valid_until"]=min(self.result["valid_until"],self.previous[4])
+                if now<self.result["valid_until"]:
+                    return deepcopy(self.result)
             return self.withheld("new_window_required")
         self.previous=current
         self.result=None
