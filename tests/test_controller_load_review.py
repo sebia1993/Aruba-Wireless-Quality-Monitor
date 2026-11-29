@@ -379,9 +379,38 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 ctx,_=history.recovery["cohort"][key]
                 history.recovery["cohort"][key]=(ctx,"f"*32)
                 self.assertFalse(parents.capture_recovery("w1",created[0],history,1780))
+                self.assertFalse(CommonIncidents.capture_existing_recovery(store,"w1",history,1780))
                 history.recovery["cohort"]=original_cohort
-                self.assertTrue(parents.capture_recovery("w1",created[0],history,1780))
+                # The actual coordinator uses the exact private accepted frame,
+                # not a caller-selected parent or browser payload.
+                from awqm.engine import Engine
+                from unittest.mock import Mock,patch
+                engine=Engine([Mock(controller="w1")],store,quality_ledger=ledger)
+                try:
+                    engine.controller_load_history["w1"]=history
+                    engine.paused=True
+                    self.assertFalse(engine._capture_common_recovery("w1",recovery,1780))
+                    engine.paused=False
+                    self.assertFalse(engine._capture_common_recovery("w1",dict(recovery,cpu_percent=99),1780))
+                    self.assertFalse(engine._capture_common_recovery("w1",recovery,1781))
+                    with patch.object(CommonIncidents,"capture_existing_recovery",side_effect=OSError("fixture")):
+                        self.assertFalse(engine._capture_common_recovery("w1",recovery,1780))
+                    self.assertEqual(engine.error,"OSError")
+                    self.assertEqual(engine.common_recovery_attempts,{})
+                    self.assertIsNone(lifecycle()["post_recovery_observation"])
+                    engine.recover_storage()
+                    self.assertTrue(engine._capture_common_recovery("w1",recovery,1780))
+                    with patch.object(CommonIncidents,"capture_existing_recovery",side_effect=AssertionError("duplicate write")):
+                        self.assertFalse(engine._capture_common_recovery("w1",recovery,1780))
+                finally:engine.close()
                 self.assertFalse(parents.capture_recovery("w1",created[0],history,1780))
+                # Fresh stores must not acquire a new parent table as a side
+                # effect of an operational recovery observation.
+                with tempfile.TemporaryDirectory() as empty_root:
+                    empty=Store(empty_root,mode="diagnostic")
+                    self.assertFalse(CommonIncidents.capture_existing_recovery(empty,"w1",history,1780))
+                    with empty.lock,empty._db(empty.root/"core.db") as db:
+                        self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='rf_common_incidents'").fetchone())
                 post=lifecycle()["post_recovery_observation"]
                 self.assertEqual((post["first_resolved_at"],post["resolved_at"],post["radio_at"],
                                   post["cpu_percent"]),(1540,1720,1780,40))

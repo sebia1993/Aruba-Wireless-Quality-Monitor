@@ -18,6 +18,7 @@ from .live_neighbors import COMMAND as NEIGHBOR
 from .ap_anchors import reconcile as reconcile_anchors
 from .controller_load_review import ControllerLoadHistory,review_controller_load
 from .cluster_transition_review import ClusterTransitionReview
+from .common_incidents import CommonIncidents
 from .selected_history import SelectedHistory
 import json
 
@@ -61,6 +62,8 @@ class Engine:
         self.live_details={};self.live_client_views=[]
         self.cluster_monitor=cluster_monitor;self.cluster_frames={};self.cluster_view=None;self.anchor_views={}
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
+        # One attempted frame per controller. No per-incident unbounded map.
+        self.common_recovery_attempts={}
         self.cluster_transition_review=ClusterTransitionReview(self.workers)
         if simulation and live_neighbors:raise ValueError("live neighbor path is separate from demo")
         self.live_neighbors=live_neighbors;self.neighbor_frames={};self.neighbor_pending={};self.neighbor_views={};self.neighbor_refresh_at=None
@@ -176,6 +179,26 @@ class Engine:
             result["selected_history"]={"enabled":True,"pending":pending,
                 "storage_error":self.error,"field_validated":False}
         return result
+
+    def _capture_common_recovery(self,name,review,now):
+        """Persist only accepted recovery evidence for an already stored group.
+
+        Called under the coordinator lock after quality/neighbor commits.
+        No web request, extra SSH, new parent, or retention change.
+        """
+        if (self.simulation or self.paused or self.error or not self.quality_ledger
+                or review.get("status")!="recovery_observation"):return False
+        history=self.controller_load_history[name]
+        if review!=history.recovery_observation or history.last_now!=now:return False
+        frame=tuple(review[k] for k in ("radio_at","cpu_at","datapath_at"))
+        if self.common_recovery_attempts.get(name)==frame:return False
+        try:
+            saved=CommonIncidents.capture_existing_recovery(self.store,name,history,now)
+        except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
+            self.error=type(exc).__name__
+            return False
+        self.common_recovery_attempts[name]=frame
+        return saved
 
     def pulse(self):
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
@@ -406,9 +429,12 @@ class Engine:
                 for node in self.cluster_view['nodes']:
                     name=node['controller'];node['ap_anchors']=summaries.get(name,{})
                     if not self.error and not self.paused and not self.simulation:
+                        review_now=int(self.wall())
                         node['load_review']=review_controller_load(name,self.cluster_frames.get(name),
-                            snapshots_by_controller.get(name),radios,self.field_quality,int(self.wall()),
+                            snapshots_by_controller.get(name),radios,self.field_quality,review_now,
                             history=self.controller_load_history[name],neighbor_views=self.neighbor_views)
+                        if name not in maintenance_blocked:
+                            self._capture_common_recovery(name,node['load_review'],review_now)
                     else:
                         self.controller_load_history[name].clear()
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)

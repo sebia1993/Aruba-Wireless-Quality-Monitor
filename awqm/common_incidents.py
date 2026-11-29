@@ -1,8 +1,9 @@
 """Durable initial common RF incident evidence, not a service outage.
 
 Only the coordinator's validated CL01 review is an admissible input. This
-storage prerequisite is not yet enabled in the live coordinator: retention
-of parent lifecycles and operational presentation need their own integration.
+initial parent creation is not yet enabled in the live coordinator.
+Existing parents may receive a bounded, exact-cohort recovery observation
+from the coordinator. No new parent or retention hold is created by it.
 """
 import json
 from uuid import uuid4
@@ -151,9 +152,10 @@ def _revision(c,ident,revision,radio_at,window_end):
             and e["observed_at"]==radio_at and e.get("risk_status")=="PERSISTENT")
 
 class CommonIncidents:
-    def __init__(self,store):
+    def __init__(self,store,*,initialize=True):
         if store.mode!="diagnostic":raise ValueError("diagnostic store required")
         self.store=store
+        if not initialize:return
         with store.lock,store._db(store.root/"core.db") as c:
             schema(c)
             c.executescript("""
@@ -239,13 +241,42 @@ class CommonIncidents:
                 parents.append(parent)
         return parents
 
+    @classmethod
+    def capture_existing_recovery(cls,store,controller,history,now):
+        """Find an existing parent via one indexed child, never scan or create.
+
+        The private history is the sole source of child IDs. The existing
+        capture contract revalidates the entire exact cohort, terminal events,
+        resources and observation window before writing anything.
+        """
+        if (store.mode!="diagnostic" or not _integer(now)
+                or not isinstance(history,ControllerLoadHistory)
+                or history.last_now!=now or not history.scope
+                or history.scope[0]!=controller
+                or not isinstance(history.recovery_observation,dict)
+                or not isinstance(history.recovery,dict)):return False
+        cohort=history.recovery.get("cohort")
+        if not isinstance(cohort,dict) or not 2<=len(cohort)<=2*MAX_PAIRS:return False
+        if any(not isinstance(v,tuple) or len(v)!=2 or not _ident(v[1])
+               for v in cohort.values()):return False
+        ids={v[1] for v in cohort.values()}
+        if len(ids)!=len(cohort):return False
+        with store.lock:
+            with store._db(store.root/"core.db") as c:
+                if not schema(c):return False
+                row=c.execute("SELECT parent_id FROM rf_common_incident_children WHERE child_id=?",
+                              (min(ids),)).fetchone()
+            if row is None or not _ident(row[0]):return False
+            return cls(store,initialize=False).capture_recovery(controller,row[0],history,now)
+
     def capture_recovery(self,controller,parent,history,now):
         """Append the first exact post-resolution comparison, once.
 
         Only consume the private accepted frame from the same controller
         evaluation; a public aggregate with the same count is insufficient.
         Initial evidence, membership and all existing retention holds stay
-        unchanged. This API is not yet wired into operational collection.
+        unchanged. The coordinator uses capture_existing_recovery to locate
+        only an existing parent through its private accepted history.
         """
         if (not _ident(parent) or not _integer(now)
                 or not isinstance(history,ControllerLoadHistory)
