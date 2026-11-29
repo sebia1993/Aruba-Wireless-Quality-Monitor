@@ -611,6 +611,16 @@ function clusterPanel(d){
     if(transition.status==="transition_observation"){
       c.append(el("p",`이전 ${kst(transition.prior_start)} ~ ${kst(transition.prior_end)} / 이후 ${kst(transition.current_start)} ~ ${kst(transition.current_end)}`),
         table(["이전 WLC","이후 WLC","물리 AP","Radio"],transition.rows.map(r=>[r.from,r.to,r.ap_count,r.radio_count])));
+      const coverage=transition.comparison_coverage;
+      if(coverage?.scope==="accepted_radio_records_only"){
+        c.append(el("p","비교 범위: 두 구간의 유효 수집 기록만 집계합니다. 전체 AP/Radio 인벤토리 또는 수집 성공률이 아니며 한쪽에만 있는 기록은 Down/신규 접속을 뜻하지 않습니다. 구성 불일치·모호한 품질은 비교 대상에서 제외합니다."),
+          table(["이전 기록","이후 기록","이전에만 기록","이후에만 기록","구성·시각 불일치","품질 모호","비교 가능"],[[
+            coverage.prior_accepted_radio_count,coverage.current_accepted_radio_count,
+            coverage.prior_only_radio_count,coverage.current_only_radio_count,
+            coverage.incompatible_radio_count,coverage.ambiguous_radio_count,
+            coverage.comparable_radio_count
+          ]]));
+      }
       if(Array.isArray(transition.gauge_comparisons)&&transition.gauge_comparisons.length){
         const range=(r)=>r&&Number.isFinite(r.min)&&Number.isFinite(r.max)?(r.min===r.max?String(r.min):r.min+" ~ "+r.max):"미확인";
         const comparisons=transition.gauge_comparisons;

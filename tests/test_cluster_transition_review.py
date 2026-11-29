@@ -153,6 +153,54 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.observe(only_before,1000)
         self.assertEqual(self.observe(only_after,1060)["reason"],"no_matched_change_observed")
 
+    def test_pair_states_require_same_configuration_and_explicit_policy(self):
+        old=("ap","w1","5GHz",44,"5GHz:AP",1000,20,2,-95,"NORMAL")
+        new=("ap","w2","5GHz",44,"5GHz:AP",1060,90,30,-95,"DETECTED")
+        self.assertEqual(ClusterTransitionReview._pair_states(old,new),
+                         ("comparable","normal","risk"))
+        for index,value in ((0,"another-ap"),(2,"2.4GHz"),(3,48),
+                            (4,"5GHz:monitor"),(5,1000)):
+            with self.subTest(index=index):
+                changed=list(new);changed[index]=value
+                self.assertEqual(ClusterTransitionReview._pair_states(old,tuple(changed)),
+                                 ("incompatible",None,None))
+        ambiguous=list(new);ambiguous[9]="UNKNOWN"
+        self.assertEqual(ClusterTransitionReview._pair_states(old,tuple(ambiguous)),
+                         ("ambiguous",None,None))
+
+    def test_coverage_is_disjoint_bounded_and_only_accepted_records(self):
+        before=self.sample(1000,"w1",controls=True,prior_risk_controls=True)
+        before=(before[0],[r for r in before[1] if r.ap_name!="control-ap-1"],before[2])
+        self.observe(before,1000)
+        after=self.sample(1060,"w2",risk=True,controls=True,prior_risk_controls=True)
+        radios=[replace(r,channel=48) if r.ap_name=="control-ap-3" else r
+                for r in after[1] if r.ap_name!="control-ap-2"]
+        quality={rid:dict(q) for rid,q in after[2].items()}
+        ambiguous=next(r for r in radios if r.ap_name=="control-ap-4")
+        quality[ambiguous.radio_id]["status"]="UNKNOWN"
+        sample=(after[0],radios,quality)
+        result=self.observe(sample,1060)
+        expected={"scope":"accepted_radio_records_only",
+                  "prior_accepted_radio_count":5,"current_accepted_radio_count":5,
+                  "prior_only_radio_count":1,"current_only_radio_count":1,
+                  "incompatible_radio_count":1,"ambiguous_radio_count":1,
+                  "comparable_radio_count":2}
+        self.assertEqual(result["comparison_coverage"],expected)
+        self.assertEqual(result["rows"],[
+            {"from":"w1","to":"w2","ap_count":1,"radio_count":1}])
+        self.assertEqual(result["prior_risk_context"][0]["moved_prior_risk_current_risk_radio_count"],0)
+        self.assertEqual(result["prior_risk_context"][0]["moved_prior_risk_current_normal_radio_count"],1)
+        view=DiagnosticView(self.store,lambda:1061)
+        view.publish({"cluster":{"nodes":[],"transition_review":result}})
+        public=view.page()["cluster"]["transition_review"]
+        self.assertEqual(public["comparison_coverage"],expected)
+        self.assertNotIn("control-ap",json.dumps(public))
+        self.assertNotIn("192.0.2.",json.dumps(public))
+        result["comparison_coverage"]["comparable_radio_count"]=999
+        self.assertEqual(self.observe(sample,1062)["comparison_coverage"],expected)
+        self.assertEqual(public["service_impact"],"unverified")
+        self.assertFalse(public["verified"])
+
     def test_gauge_state_excludes_unknown_and_ambiguous_controls(self):
         def record(u,i,n,status):
             return (None,None,None,None,None,None,u,i,n,status)

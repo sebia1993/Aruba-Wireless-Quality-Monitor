@@ -106,6 +106,16 @@ class ClusterTransitionReview:
             return "risk"
         return None
 
+    @classmethod
+    def _pair_states(cls,old,new):
+        """Classify an already identity-matched pair without assuming continuity."""
+        if old[0]!=new[0] or old[2:5]!=new[2:5] or old[5]>=new[5]:
+            return "incompatible",None,None
+        prior_state,state=cls._gauge_state(old),cls._gauge_state(new)
+        if prior_state is None or state is None:
+            return "ambiguous",None,None
+        return "comparable",prior_state,state
+
     def observe(self,snapshots,frames,radios,quality,now,targets=None):
         def reset(reason):
             self.previous=None
@@ -203,17 +213,30 @@ class ClusterTransitionReview:
         unchanged=defaultdict(lambda:{"normal":0,"risk":0})
         moved_normal=defaultdict(int)
         prior_risk=defaultdict(lambda:{"normal":0,"risk":0})
+        # Coverage is limited to records accepted into the two private
+        # frames, never the registered inventory or the actual AP population.
+        # The shared pairs are mutually exclusive: incompatible context,
+        # ambiguous policy/gauge, or comparable explicit states.
+        prior_records=previous[3]
+        coverage={
+            "scope":"accepted_radio_records_only",
+            "prior_accepted_radio_count":len(prior_records),
+            "current_accepted_radio_count":len(records),
+            "prior_only_radio_count":len(prior_records.keys()-records.keys()),
+            "current_only_radio_count":len(records.keys()-prior_records.keys()),
+            "incompatible_radio_count":0,
+            "ambiguous_radio_count":0,
+            "comparable_radio_count":0,
+        }
         for rid,new in records.items():
-            old=previous[3].get(rid)
-            if (old is None or old[0]!=new[0]
-                or old[2:5]!=new[2:5] or old[5]>=new[5]):
+            old=prior_records.get(rid)
+            if old is None:
                 continue
+            category,prior_state,state=self._pair_states(old,new)
+            coverage[category+"_radio_count"]+=1
             # Explicitly risky baselines are a separate counter-evidence
-            # cohort, never counted as new risk or normal-baseline controls.
-            # Missing or ambiguous gauges in either phase are not evidence.
-            prior_state=self._gauge_state(old)
-            state=self._gauge_state(new)
-            if prior_state is None or state is None:
+            # cohort. Missing or ambiguous gauges are not evidence.
+            if category!="comparable":
                 continue
             if prior_state=="risk":
                 if old[1]!=new[1]:
@@ -233,6 +256,7 @@ class ClusterTransitionReview:
         self.result={"status":"transition_observation","code":"CL02",
             "prior_start":previous[0],"prior_end":previous[1],
             "current_start":lo,"current_end":hi,
+            "comparison_coverage":coverage,
             "rows":[{"from":a,"to":b,"ap_count":len(g["aps"]),"radio_count":g["radios"]}
                     for (a,b),g in sorted(groups.items())],
             "gauge_comparisons":[{"from":a,"to":b,"radio_count":g["radios"],
