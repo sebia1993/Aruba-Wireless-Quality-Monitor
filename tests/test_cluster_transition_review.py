@@ -43,6 +43,12 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         after=self.sample(1060,"w2",risk=True)
         observed=self.observe(after,1060)
         self.assertEqual(observed["rows"],[{"from":"w1","to":"w2","ap_count":1,"radio_count":1}])
+        self.assertEqual(observed["gauge_comparisons"],[{
+            "from":"w1","to":"w2","radio_count":1,
+            "prior":{"utilization":{"min":20,"max":20},"interference":{"min":2,"max":2},
+                     "noise":{"min":-95,"max":-95}},
+            "current":{"utilization":{"min":90,"max":90},"interference":{"min":30,"max":30},
+                       "noise":{"min":-95,"max":-95}}}])
         self.assertEqual(observed["cause_assessment"],"withheld_epoch_change")
         self.assertEqual(observed["service_impact"],"unverified")
         self.assertFalse(observed["verified"])
@@ -55,6 +61,9 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         view.publish(meta)
         public=view.page()["cluster"]["transition_review"]
         self.assertEqual(public["rows"],observed["rows"])
+        self.assertEqual(public["gauge_comparisons"],observed["gauge_comparisons"])
+        observed["gauge_comparisons"][0]["prior"]["noise"]["min"]=-1
+        self.assertEqual(self.observe(after,1062)["gauge_comparisons"][0]["prior"]["noise"]["min"],-95)
         self.assertNotIn("valid_until",public)
         clock[0]=observed["valid_until"]
         view.publish(meta)
@@ -64,6 +73,18 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         view.publish(dict(meta,paused=True))
         self.assertEqual(view.page()["cluster"]["transition_review"]["status"],"not_evaluated")
         self.assertIn("valid_until",observed)
+
+    def test_matched_gauge_ranges_are_independent_per_phase(self):
+        def record(utilization,interference,noise):
+            return (None,None,None,None,None,None,utilization,interference,noise,None)
+        ranges=ClusterTransitionReview._gauge_ranges([
+            (record(20,2,-95),record(90,30,-85)),
+            (record(35,5,-100),record(80,40,-90))])
+        self.assertEqual(ranges,{
+            "prior":{"utilization":{"min":20,"max":35},"interference":{"min":2,"max":5},
+                     "noise":{"min":-100,"max":-95}},
+            "current":{"utilization":{"min":80,"max":90},"interference":{"min":30,"max":40},
+                       "noise":{"min":-90,"max":-85}}})
 
     def test_partial_cluster_conflict_changed_channel_and_approval(self):
         self.observe(self.sample(1000,"w1"),1000)

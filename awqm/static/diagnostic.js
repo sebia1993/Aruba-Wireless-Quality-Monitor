@@ -611,6 +611,15 @@ function clusterPanel(d){
     if(transition.status==="transition_observation"){
       c.append(el("p",`이전 ${kst(transition.prior_start)} ~ ${kst(transition.prior_end)} / 이후 ${kst(transition.current_start)} ~ ${kst(transition.current_end)}`),
         table(["이전 WLC","이후 WLC","물리 AP","Radio"],transition.rows.map(r=>[r.from,r.to,r.ap_count,r.radio_count])));
+      if(Array.isArray(transition.gauge_comparisons)&&transition.gauge_comparisons.length){
+        const range=(r)=>r&&Number.isFinite(r.min)&&Number.isFinite(r.max)?(r.min===r.max?String(r.min):r.min+" ~ "+r.max):"미확인";
+        const comparisons=transition.gauge_comparisons;
+        c.append(el("p","동일 변경 Radio 집단의 단계별 측정 범위 (최소~최대). 전체 AP 평균 또는 Counter 증가량이 아니며 원인·서비스 영향을 확정하지 않습니다."),
+          table(["이전 WLC","이후 WLC","Radio","관측 단계","사용률 %","간섭률 %","Noise dBm"],comparisons.flatMap(r=>[
+            [r.from,r.to,r.radio_count,"이전",range(r.prior?.utilization),range(r.prior?.interference),range(r.prior?.noise)],
+            [r.from,r.to,r.radio_count,"이후",range(r.current?.utilization),range(r.current?.interference),range(r.current?.noise)]
+          ])));
+      }
       const membership=transition.membership_context;
       if(membership?.status==="observed"){
         c.append(el("p",`별도 C03 멤버십 참고 관측 (현장 미검증): 이전 ${kst(membership.prior_start)} ~ ${kst(membership.prior_end)} / 이후 ${kst(membership.current_start)} ~ ${kst(membership.current_end)}. 자체·방향별 Peer 상태 ${membership.directional_observations}개 중 변경 ${membership.changed_observations}개, 현재 자체/Peer 불일치 ${membership.current_peer_self_disagreements}개. 변경이 없어도 Failover 배제 불가.`));

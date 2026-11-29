@@ -8,6 +8,7 @@ cause, or a verified root cause. No new CLI, persistence or raw IDs.
 """
 import re
 from collections import defaultdict
+from copy import deepcopy
 from .controller_load_review import AP_ID
 from .cluster import MEMBERSHIP
 
@@ -67,6 +68,23 @@ class ClusterTransitionReview:
                 "current_start":min(new[0]),"current_end":max(new[0]),
                 "directional_observations":len(new[1]),"changed_observations":changes,
                 "current_peer_self_disagreements":disagreements}
+
+    @staticmethod
+    def _gauge_ranges(pairs):
+        """Ranges of the same matched Radios, not deltas or all-AP averages.
+
+        The caller supplies only accepted valid gauge records. Preserve each
+        phase's independent extrema; never imply continuity across AAC epochs.
+        """
+        metrics = ("utilization", "interference", "noise")
+        return {
+            phase: {
+                metric: {"min": min(pair[index][offset] for pair in pairs),
+                         "max": max(pair[index][offset] for pair in pairs)}
+                for offset, metric in enumerate(metrics, 6)
+            }
+            for index, phase in enumerate(("prior", "current"))
+        }
 
     def observe(self,snapshots,frames,radios,quality,now,targets=None):
         def reset(reason):
@@ -154,14 +172,14 @@ class ClusterTransitionReview:
                     self.result=dict(self.result,membership_context={
                         "status":"not_evaluated","reason":"membership_observation_changed"})
             if self.result and now<min(self.result["valid_until"],current[4]):
-                return dict(self.result,valid_until=min(self.result["valid_until"],current[4]))
+                return dict(deepcopy(self.result),valid_until=min(self.result["valid_until"],current[4]))
             return self.withheld("new_window_required")
         self.previous=current
         self.result=None
         if (previous is None or previous[2]!=context or now>=previous[4]
             or lo<=previous[1] or hi-previous[0]>min(gaps)):
             return self.withheld("new_window_required")
-        groups=defaultdict(lambda:{"aps":set(),"radios":0})
+        groups=defaultdict(lambda:{"aps":set(),"radios":0,"pairs":[]})
         for rid,new in records.items():
             old=previous[3].get(rid)
             if (old is None or old[1]==new[1] or old[0]!=new[0]
@@ -175,6 +193,7 @@ class ClusterTransitionReview:
                 continue
             group=groups[(old[1],new[1])]
             group["aps"].add(new[0]);group["radios"]+=1
+            group["pairs"].append((old,new))
         if not groups:
             return self.withheld("no_matched_change_observed")
         self.result={"status":"transition_observation","code":"CL02",
@@ -182,8 +201,11 @@ class ClusterTransitionReview:
             "current_start":lo,"current_end":hi,
             "rows":[{"from":a,"to":b,"ap_count":len(g["aps"]),"radio_count":g["radios"]}
                     for (a,b),g in sorted(groups.items())],
+            "gauge_comparisons":[{"from":a,"to":b,"radio_count":g["radios"],
+                                  **self._gauge_ranges(g["pairs"])}
+                                 for (a,b),g in sorted(groups.items())],
             "valid_until":min(previous[4],current[4],lo+91),
             "membership_context":self._membership_comparison(previous,current),
             "cause_assessment":"withheld_epoch_change",
             "service_impact":"unverified","verified":False}
-        return dict(self.result)
+        return deepcopy(self.result)
