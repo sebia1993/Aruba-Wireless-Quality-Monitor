@@ -628,6 +628,12 @@ function clusterPanel(d){
             r.destination_unchanged_normal_radio_count+" / "+r.destination_unchanged_risk_radio_count
           ])));
       }
+      if(Array.isArray(transition.prior_risk_context)&&transition.prior_risk_context.length){
+        c.append(el("p","이전부터 위험이 관측된 동일 방향 이동 Radio (별도 반대 근거). 이후 정상 관측은 RF 장애 정상화 또는 서비스 복구 판정이 아닙니다. 0은 해당 조건의 관측 건수이며 전체 모집단이 아닙니다."),
+          table(["이전 WLC","이후 WLC","이전 위험 → 이후 위험","이전 위험 → 이후 정상"],transition.prior_risk_context.map(r=>[
+            r.from,r.to,r.moved_prior_risk_current_risk_radio_count,r.moved_prior_risk_current_normal_radio_count
+          ])));
+      }
       const membership=transition.membership_context;
       if(membership?.status==="observed"){
         c.append(el("p",`별도 C03 멤버십 참고 관측 (현장 미검증): 이전 ${kst(membership.prior_start)} ~ ${kst(membership.prior_end)} / 이후 ${kst(membership.current_start)} ~ ${kst(membership.current_end)}. 자체·방향별 Peer 상태 ${membership.directional_observations}개 중 변경 ${membership.changed_observations}개, 현재 자체/Peer 불일치 ${membership.current_peer_self_disagreements}개. 변경이 없어도 Failover 배제 불가.`));

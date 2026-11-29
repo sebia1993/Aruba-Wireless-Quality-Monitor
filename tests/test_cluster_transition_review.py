@@ -19,7 +19,7 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.store=Store(self.tmp.name,mode="diagnostic")
         self.ledger=QualityLedger(self.store)
 
-    def sample(self,at,owner,*,risk=False,channel=44,split=False,controls=False):
+    def sample(self,at,owner,*,risk=False,channel=44,split=False,controls=False,prior_risk_controls=False):
         inv=[{"name":"private-ap","ip":"192.0.2.10","mac":"00:11:22:33:44:55"}]
         active=[{"name":"private-ap","ip":"192.0.2.10","roles":["A"],
                  "radios":[{"band":"5GHz","channel":channel,"radio_id":0,"clients":1}]}]
@@ -28,8 +28,13 @@ class ClusterTransitionReviewTests(unittest.TestCase):
              "interference":30 if risk else 2,"noise":-95}]
         act={n:list(active) if n==owner or split else [] for n in ("w1","w2")}
         readings={n:list(rf) if n==owner else [] for n in ("w1","w2")}
+        control_rows=[]
         if controls:
-            for i,control_owner,control_risk in ((1,owner,False),(2,"w2",False),(3,"w1",risk)):
+            control_rows.extend(((1,owner,False),(2,"w2",False),(3,"w1",risk)))
+        if prior_risk_controls:
+            control_rows.extend(((4,owner,True),(5,owner,not risk)))
+        if control_rows:
+            for i,control_owner,control_risk in control_rows:
                 name="control-ap-"+str(i)
                 ip="192.0.2."+str(10+i)
                 inv.append({"name":name,"ip":ip,"mac":"00:11:22:33:44:"+str(55+i)})
@@ -112,6 +117,41 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.observe(partial,1000)
         reduced=self.observe(after,1060)
         self.assertEqual(reduced["comparison_context"][0]["moved_normal_radio_count"],0)
+
+    def test_preexisting_risk_is_separate_from_new_risk_and_normal_controls(self):
+        before=self.sample(1000,"w1",controls=True,prior_risk_controls=True)
+        self.observe(before,1000)
+        after=self.sample(1060,"w2",risk=True,controls=True,prior_risk_controls=True)
+        observed=self.observe(after,1060)
+        self.assertEqual(observed["rows"],[
+            {"from":"w1","to":"w2","ap_count":1,"radio_count":1}])
+        self.assertEqual(observed["comparison_context"][0]["moved_normal_radio_count"],1)
+        expected=[{"from":"w1","to":"w2",
+            "moved_prior_risk_current_risk_radio_count":1,
+            "moved_prior_risk_current_normal_radio_count":1}]
+        self.assertEqual(observed["prior_risk_context"],expected)
+        self.assertEqual(observed["cause_assessment"],"withheld_epoch_change")
+        self.assertEqual(observed["service_impact"],"unverified")
+        view=DiagnosticView(self.store,lambda:1061)
+        view.publish({"cluster":{"nodes":[],"transition_review":observed}})
+        public=view.page()["cluster"]["transition_review"]
+        self.assertEqual(public["prior_risk_context"],expected)
+        self.assertNotIn("control-ap",json.dumps(public))
+        observed["prior_risk_context"][0]["moved_prior_risk_current_risk_radio_count"]=999
+        self.assertEqual(self.observe(after,1062)["prior_risk_context"],expected)
+
+        # Missing prior observation is not proof of a preexisting risk.
+        self.review.clear()
+        partial=(before[0],[r for r in before[1] if r.ap_name!="control-ap-4"],before[2])
+        self.observe(partial,1000)
+        reduced=self.observe(after,1060)
+        self.assertEqual(reduced["prior_risk_context"][0]["moved_prior_risk_current_risk_radio_count"],0)
+        # Prior-risk-only changes never create a new-risk group.
+        self.review.clear()
+        only_before=(before[0],[r for r in before[1] if r.ap_name.startswith("control-ap-4") or r.ap_name.startswith("control-ap-5")],before[2])
+        only_after=(after[0],[r for r in after[1] if r.ap_name.startswith("control-ap-4") or r.ap_name.startswith("control-ap-5")],after[2])
+        self.observe(only_before,1000)
+        self.assertEqual(self.observe(only_after,1060)["reason"],"no_matched_change_observed")
 
     def test_gauge_state_excludes_unknown_and_ambiguous_controls(self):
         def record(u,i,n,status):

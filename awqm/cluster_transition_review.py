@@ -192,18 +192,22 @@ class ClusterTransitionReview:
         groups=defaultdict(lambda:{"aps":set(),"radios":0,"pairs":[]})
         unchanged=defaultdict(lambda:{"normal":0,"risk":0})
         moved_normal=defaultdict(int)
+        prior_risk=defaultdict(lambda:{"normal":0,"risk":0})
         for rid,new in records.items():
             old=previous[3].get(rid)
             if (old is None or old[0]!=new[0]
                 or old[2:5]!=new[2:5] or old[5]>=new[5]):
                 continue
-            # Identical physical configuration and explicitly normal baseline
-            # are required for both the risk cohort and comparison controls.
-            # Missing, ambiguous and already-risky baselines are not controls.
-            if self._gauge_state(old)!="normal":
-                continue
+            # Explicitly risky baselines are a separate counter-evidence
+            # cohort, never counted as new risk or normal-baseline controls.
+            # Missing or ambiguous gauges in either phase are not evidence.
+            prior_state=self._gauge_state(old)
             state=self._gauge_state(new)
-            if state is None:
+            if prior_state is None or state is None:
+                continue
+            if prior_state=="risk":
+                if old[1]!=new[1]:
+                    prior_risk[(old[1],new[1])][state]+=1
                 continue
             if old[1]==new[1]:
                 unchanged[new[1]][state]+=1
@@ -233,6 +237,13 @@ class ClusterTransitionReview:
                 "source_unchanged_risk_radio_count":unchanged[a]["risk"],
                 "destination_unchanged_normal_radio_count":unchanged[b]["normal"],
                 "destination_unchanged_risk_radio_count":unchanged[b]["risk"],
+            } for a,b in sorted(groups)],
+            # Previously risky moved Radios are separate from all
+            # normal-baseline groups; a normal later gauge is not recovery.
+            "prior_risk_context":[{
+                "from":a,"to":b,
+                "moved_prior_risk_current_risk_radio_count":prior_risk[(a,b)]["risk"],
+                "moved_prior_risk_current_normal_radio_count":prior_risk[(a,b)]["normal"],
             } for a,b in sorted(groups)],
             "valid_until":min(previous[4],current[4],lo+91),
             "membership_context":self._membership_comparison(previous,current),
