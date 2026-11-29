@@ -69,6 +69,67 @@ def _common_group(detail):
             "child_count":len(members),"resolved_count":len(resolved),
             "first_resolved_at":first,"last_resolved_at":last,"recheck_not_before":recheck}
 
+def _cl01_comparisons(detail,group):
+    """Report only bounded historical CL01 projections, never live measurements.
+
+    The authenticated detail already validates the immutable parent and ledger.
+    Reuse its projection contracts here; export no terminal IDs or raw payload.
+    """
+    from .common_incidents import project_initial_observation,project_pre_risk,project_post_recovery
+    lifecycle=detail["common_incident_lifecycle"]
+    ids={m["incident_id"]:m for m in group["members"]}
+    metrics=("cpu_percent","datapath_max_1s_percent","datapath_max_4s_percent")
+    def project(stage,resource,radio_at,count=None,positive=None,normal=None):
+        times=(resource["cpu_at"],resource["datapath_at"],radio_at)
+        try:
+            labels=[timestamp(t) for t in times]
+        except (ValueError,OverflowError,OSError):
+            return {"common_cl01_stage":stage,"common_cl01_status":"unavailable"}
+        return dict(common_cl01_stage=stage,common_cl01_status="historical_observation",
+            common_cpu_at_kst=labels[0],common_datapath_at_kst=labels[1],
+            common_radio_at_kst=labels[2],common_cpu_percent=resource[metrics[0]],
+            common_datapath_max_1s_percent=resource[metrics[1]],
+            common_datapath_max_4s_percent=resource[metrics[2]],
+            common_radio_count=count,common_positive_risk_radio_count=positive,
+            common_policy_normal_radio_count=normal)
+    initial=project_initial_observation(lifecycle.get("initial_observation"),ids)
+    unavailable=lambda stage:{"common_cl01_stage":stage,"common_cl01_status":"unavailable"}
+    if initial is None:
+        return [unavailable(stage) for stage in ("pre_risk","initial","post_recovery")]
+    prior=lifecycle.get("pre_risk_observation")
+    before=None
+    if isinstance(prior,dict) and isinstance(prior.get("resource"),dict):
+        resource=prior["resource"]
+        first=resource.get("risk_first_at")
+        if type(first) is int and first<=initial["radio_at"]:
+            before=project_pre_risk(resource,prior.get("rf"),first,len(ids))
+    post=lifecycle.get("post_recovery_observation")
+    after=None
+    if isinstance(post,dict) and group["status"]=="all_children_resolved_observed":
+        terminal=post.get("terminal")
+        if isinstance(terminal,list) and len(terminal)==len(ids):
+            seen=set()
+            for entry in terminal:
+                if not isinstance(entry,list) or len(entry)!=3:break
+                ident,rev,at=entry
+                if (not isinstance(ident,str) or ident not in ids or ident in seen
+                        or type(rev) is not int or not ids[ident]["initial_revision"]<rev<=2**63-1
+                        or type(at) is not int or at!=ids[ident]["resolved_at"]):break
+                seen.add(ident)
+            else:
+                after=project_post_recovery(post,terminal,initial["radio_at"],len(ids))
+    result=[]
+    if before is None:result.append(unavailable("pre_risk"))
+    else:
+        rf=before["rf"]
+        result.append(project("pre_risk",before["resource"],rf["radio_at"],rf["radio_count"],
+                              rf["prior_positive_risk_radio_count"],rf["prior_policy_normal_radio_count"]))
+    result.append(project("initial",initial,initial["radio_at"],len(ids),len(ids)))
+    result.append(project("post_recovery",after,after["radio_at"],after["radio_count"])
+                  if after is not None else unavailable("post_recovery"))
+    return result
+
+
 def summary(detail):
     first=datetime.fromtimestamp(detail["first_at"],KST)
     weekday="월화수목금토일"[first.weekday()]
@@ -97,6 +158,13 @@ def summary(detail):
             lines.insert(-1,f'  * 공통 Incident {group["parent_id"]} : 최초 집단 {group["child_count"]}개 / 명시적 RF 정상화 기록 {group["resolved_count"]}개 (현재 정상 및 서비스 영향 미확인)')
             lines.insert(-1,f'  * 집단 최초/마지막 RF 정상화 기록 : {time_label(group["first_resolved_at"])} / {time_label(group["last_resolved_at"])}')
             lines.insert(-1,f'  * 최소 보존기간 재검토 가능 시각 : {time_label(group["recheck_not_before"])} (삭제 승인 아님)')
+            labels={"pre_risk":"장애 전","initial":"최초 위험","post_recovery":"RF 정상화 이후"}
+            for row in _cl01_comparisons(detail,group):
+                stage=labels[row["common_cl01_stage"]]
+                if row["common_cl01_status"]!="historical_observation":
+                    lines.insert(-1,f'  * CL01 {stage} 비교 : 미확인')
+                    continue
+                lines.insert(-1,f'  * CL01 {stage} 과거 관측 : CPU {metric(row["common_cpu_percent"],"%")} ({row["common_cpu_at_kst"]}), Datapath 1초/4초 {metric(row["common_datapath_max_1s_percent"],"%")}/{metric(row["common_datapath_max_4s_percent"],"%")} ({row["common_datapath_at_kst"]}), Radio 관측 {row["common_radio_at_kst"]} (원인·서비스 영향 미확정)')
     reviews=detail.get("reviews",[])
     if reviews:
         r=reviews[0]
@@ -113,7 +181,11 @@ HEADERS=("record_type","incident_id","ap_name","controller","band","revision","o
     "neighbor_evidence","client_correlation_evidence","review_verdict","review_reason","review_candidate","service_impact","truncated",
     "event_at_kst","common_parent_id","common_status","common_child_count","common_resolved_count",
     "common_first_resolved_at_kst","common_last_resolved_at_kst","common_recheck_not_before_kst",
-    "common_member_id","common_initial_revision","common_member_resolved_at_kst")
+    "common_member_id","common_initial_revision","common_member_resolved_at_kst",
+    "common_cl01_stage","common_cl01_status","common_cpu_at_kst","common_datapath_at_kst",
+    "common_radio_at_kst","common_cpu_percent","common_datapath_max_1s_percent",
+    "common_datapath_max_4s_percent","common_radio_count","common_positive_risk_radio_count",
+    "common_policy_normal_radio_count")
 
 def rows(detail):
     common={"incident_id":detail["incident_id"],"ap_name":detail["ap_name"],"controller":detail["controller"],
@@ -157,6 +229,8 @@ def rows(detail):
                 yield dict(context,record_type="common_member",
                     common_member_id=member["incident_id"],common_initial_revision=member["initial_revision"],
                     common_member_resolved_at_kst=time_label(member["resolved_at"]))
+            for comparison in _cl01_comparisons(detail,group):
+                yield dict(context,record_type="common_cl01_comparison",**comparison)
 
 def incident_csv(detail):
     out=io.StringIO(newline="")

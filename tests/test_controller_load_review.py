@@ -449,6 +449,29 @@ class ControllerLoadReviewTests(unittest.TestCase):
                                  {timestamp(1540),timestamp(1720)})
                 self.assertTrue(all(not r["ap_name"] and not r["utilization_percent"]
                                     and r["service_impact"]=="unverified" for r in members))
+                comparisons=[r for r in records if r["record_type"]=="common_cl01_comparison"]
+                self.assertEqual([r["common_cl01_stage"] for r in comparisons],
+                                 ["pre_risk","initial","post_recovery"])
+                self.assertTrue(all(r["common_cl01_status"]=="historical_observation"
+                                    and r["common_parent_id"]==created[0]
+                                    and r["service_impact"]=="unverified"
+                                    and not r["ap_name"] and not r["utilization_percent"]
+                                    for r in comparisons))
+                self.assertEqual(float(comparisons[0]["common_cpu_percent"]),
+                                 expected_prior["resource"]["cpu_percent"])
+                self.assertEqual(float(comparisons[1]["common_cpu_percent"]),initial["cpu_percent"])
+                self.assertEqual(float(comparisons[2]["common_cpu_percent"]),40)
+                self.assertEqual(comparisons[2]["common_radio_at_kst"],timestamp(1780))
+                self.assertIn("CL01 RF 정상화 이후 과거 관측",summary(report))
+                self.assertIn("common_cl01_comparison",incident_html(report).decode("utf-8"))
+                from copy import deepcopy
+                invalid=deepcopy(report)
+                invalid["common_incident_lifecycle"]["post_recovery_observation"]["terminal"][0][2]+=1
+                invalid_rows=list(csv.DictReader(io.StringIO(incident_csv(invalid).decode("utf-8-sig"))))
+                invalid_post=next(r for r in invalid_rows if r["common_cl01_stage"]=="post_recovery")
+                self.assertEqual(invalid_post["common_cl01_status"],"unavailable")
+                self.assertFalse(invalid_post["common_cpu_percent"])
+                self.assertIn("CL01 RF 정상화 이후 비교 : 미확인",summary(invalid))
                 self.assertIn("삭제 승인 아님",summary(report))
                 self.assertIn(created[0],incident_html(report).decode("utf-8"))
                 for forbidden in (a.radio_id,b.radio_id,"fixture:3"):

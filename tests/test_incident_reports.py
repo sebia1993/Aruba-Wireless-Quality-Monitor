@@ -29,3 +29,17 @@ class IncidentReportTests(unittest.TestCase):
             self.assertNotIn("<script>",rendered);self.assertIn("&lt;script&gt;",rendered)
             for forbidden in ("fixture-private-id","02:00:00:00:00:01"):
                 self.assertNotIn(forbidden,raw);self.assertNotIn(forbidden,rendered)
+
+    def test_cl01_export_missing_initial_never_reconstructs(self):
+        from awqm.incident_reports import _cl01_comparisons
+        members=[{"incident_id":"a"*32,"initial_revision":1,"resolved_at":10},
+                 {"incident_id":"b"*32,"initial_revision":1,"resolved_at":20}]
+        group={"members":members,"status":"all_children_resolved_observed"}
+        detail={"common_incident_lifecycle":{"initial_observation":None,
+                "pre_risk_observation":{"resource":{"cpu_percent":99}},
+                "post_recovery_observation":{"cpu_percent":88}}}
+        rows=_cl01_comparisons(detail,group)
+        self.assertEqual([r["common_cl01_stage"] for r in rows],
+                         ["pre_risk","initial","post_recovery"])
+        self.assertTrue(all(r["common_cl01_status"]=="unavailable"
+                            and "common_cpu_percent" not in r for r in rows))
