@@ -228,6 +228,10 @@ class ClusterTransitionReview:
             "ambiguous_radio_count":0,
             "comparable_radio_count":0,
         }
+        # All comparable pairs, including those outside a new-risk group.
+        outcomes={kind:{prior+"_to_"+after:0 for prior in ("normal","risk")
+                        for after in ("normal","risk")}
+                  for kind in ("aac_changed","aac_unchanged")}
         for rid,new in records.items():
             old=prior_records.get(rid)
             if old is None:
@@ -238,6 +242,8 @@ class ClusterTransitionReview:
             # cohort. Missing or ambiguous gauges are not evidence.
             if category!="comparable":
                 continue
+            kind="aac_changed" if old[1]!=new[1] else "aac_unchanged"
+            outcomes[kind][prior_state+"_to_"+state]+=1
             if prior_state=="risk":
                 if old[1]!=new[1]:
                     prior_risk[(old[1],new[1])][state]+=1
@@ -251,12 +257,14 @@ class ClusterTransitionReview:
             group=groups[(old[1],new[1])]
             group["aps"].add(new[0]);group["radios"]+=1
             group["pairs"].append((old,new))
-        if not groups:
-            return self.withheld("no_matched_change_observed")
-        self.result={"status":"transition_observation","code":"CL02",
+        # A valid comparison with no new-risk AAC group is still evidence
+        # of the observed comparison scope, never a negative cause finding.
+        status="transition_observation" if groups else "comparison_observation"
+        self.result={"status":status,"code":"CL02",
             "prior_start":previous[0],"prior_end":previous[1],
             "current_start":lo,"current_end":hi,
             "comparison_coverage":coverage,
+            "comparison_outcomes":outcomes,
             "rows":[{"from":a,"to":b,"ap_count":len(g["aps"]),"radio_count":g["radios"]}
                     for (a,b),g in sorted(groups.items())],
             "gauge_comparisons":[{"from":a,"to":b,"radio_count":g["radios"],
@@ -283,4 +291,6 @@ class ClusterTransitionReview:
             "membership_context":self._membership_comparison(previous,current),
             "cause_assessment":"withheld_epoch_change",
             "service_impact":"unverified","verified":False}
+        if not groups:
+            self.result["reason"]="no_matched_change_observed"
         return deepcopy(self.result)

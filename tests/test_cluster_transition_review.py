@@ -151,7 +151,12 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         only_before=(before[0],[r for r in before[1] if r.ap_name.startswith("control-ap-4") or r.ap_name.startswith("control-ap-5")],before[2])
         only_after=(after[0],[r for r in after[1] if r.ap_name.startswith("control-ap-4") or r.ap_name.startswith("control-ap-5")],after[2])
         self.observe(only_before,1000)
-        self.assertEqual(self.observe(only_after,1060)["reason"],"no_matched_change_observed")
+        comparison=self.observe(only_after,1060)
+        self.assertEqual(comparison["status"],"comparison_observation")
+        self.assertEqual(comparison["reason"],"no_matched_change_observed")
+        self.assertEqual(comparison["rows"],[])
+        self.assertEqual(comparison["comparison_outcomes"]["aac_changed"],
+            {"normal_to_normal":0,"normal_to_risk":0,"risk_to_normal":1,"risk_to_risk":1})
 
     def test_pair_states_require_same_configuration_and_explicit_policy(self):
         old=("ap","w1","5GHz",44,"5GHz:AP",1000,20,2,-95,"NORMAL")
@@ -201,6 +206,56 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.assertEqual(public["service_impact"],"unverified")
         self.assertFalse(public["verified"])
 
+    def test_comparison_without_new_risk_group_is_bounded_and_expires(self):
+        before=self.sample(1000,"w1",controls=True)
+        self.with_membership(before,1000)
+        after=self.sample(1060,"w2",controls=True)
+        result=self.with_membership(after,1060,peer_state="DISCONNECTED")
+        self.assertEqual(result["status"],"comparison_observation")
+        self.assertEqual(result["reason"],"no_matched_change_observed")
+        for key in ("rows","gauge_comparisons","comparison_context","prior_risk_context"):
+            self.assertEqual(result[key],[])
+        expected={"aac_changed":{"normal_to_normal":2,"normal_to_risk":0,
+                                "risk_to_normal":0,"risk_to_risk":0},
+                  "aac_unchanged":{"normal_to_normal":2,"normal_to_risk":0,
+                                  "risk_to_normal":0,"risk_to_risk":0}}
+        self.assertEqual(result["comparison_outcomes"],expected)
+        self.assertEqual(result["comparison_coverage"]["comparable_radio_count"],4)
+        self.assertEqual(result["membership_context"]["new_peer_self_disagreements"],1)
+        self.assertEqual(result["service_impact"],"unverified")
+        self.assertFalse(result["verified"])
+        clock=[1061]
+        view=DiagnosticView(self.store,lambda:clock[0])
+        meta={"cluster":{"nodes":[],"transition_review":result}}
+        view.publish(meta)
+        public=view.page()["cluster"]["transition_review"]
+        self.assertEqual(public["comparison_outcomes"],expected)
+        self.assertNotIn("valid_until",public)
+        self.assertNotIn("private-ap",json.dumps(public))
+        self.assertNotIn("192.0.2.",json.dumps(public))
+        result["comparison_outcomes"]["aac_changed"]["normal_to_normal"]=999
+        cached=self.review.observe(after[0],self.frames,after[1],after[2],1062,
+                                   targets={"w1":"192.0.2.1","w2":"192.0.2.2"})
+        self.assertEqual(cached["comparison_outcomes"],expected)
+        view.publish(dict(meta,paused=True))
+        self.assertEqual(view.page()["cluster"]["transition_review"],
+                         {"status":"not_evaluated","reason":"stale_or_paused"})
+        clock[0]=result["valid_until"]
+        view.publish(meta)
+        self.assertEqual(view.page()["cluster"]["transition_review"],
+                         {"status":"not_evaluated","reason":"stale_or_paused"})
+
+    def test_comparison_outcomes_partition_every_comparable_pair(self):
+        self.observe(self.sample(1000,"w1",controls=True,prior_risk_controls=True),1000)
+        result=self.observe(self.sample(1060,"w2",risk=True,controls=True,prior_risk_controls=True),1060)
+        self.assertEqual(result["comparison_outcomes"],{
+            "aac_changed":{"normal_to_normal":1,"normal_to_risk":1,"risk_to_normal":1,"risk_to_risk":1},
+            "aac_unchanged":{"normal_to_normal":1,"normal_to_risk":1,"risk_to_normal":0,"risk_to_risk":0}})
+        self.assertEqual(sum(sum(row.values()) for row in result["comparison_outcomes"].values()),
+                         result["comparison_coverage"]["comparable_radio_count"])
+        self.assertEqual(result["status"],"transition_observation")
+        self.assertEqual(result["rows"],[{"from":"w1","to":"w2","ap_count":1,"radio_count":1}])
+
     def test_gauge_state_excludes_unknown_and_ambiguous_controls(self):
         def record(u,i,n,status):
             return (None,None,None,None,None,None,u,i,n,status)
@@ -233,11 +288,17 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         # Both WLCs claim active ownership: no merged physical Radio.
         conflict=self.sample(1060,"w2",risk=True,split=True)
         self.assertFalse(conflict[1])
-        self.assertEqual(self.observe(conflict,1060)["status"],"not_evaluated")
+        comparison=self.observe(conflict,1060)
+        self.assertEqual(comparison["status"],"comparison_observation")
+        self.assertEqual(comparison["rows"],[])
+        self.assertEqual(comparison["comparison_coverage"]["comparable_radio_count"],0)
         self.review.clear()
         self.observe(self.sample(1120,"w1"),1120)
         moved=self.sample(1180,"w2",risk=True,channel=48)
-        self.assertEqual(self.observe(moved,1180)["status"],"not_evaluated")
+        comparison=self.observe(moved,1180)
+        self.assertEqual(comparison["status"],"comparison_observation")
+        self.assertEqual(comparison["rows"],[])
+        self.assertEqual(comparison["comparison_coverage"]["incompatible_radio_count"],1)
         self.review.clear()
         self.observe(self.sample(1240,"w1"),1240)
         moved=self.sample(1300,"w2",risk=True)

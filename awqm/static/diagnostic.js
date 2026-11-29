@@ -607,10 +607,11 @@ function clusterPanel(d){
   if(cores.length){const detail=el("details");detail.append(el("summary","Datapath CPU별 상세 (64초 값 제외)"),table(["WLC","CPU ID","유형","1초 %","4초 %"],cores));c.append(detail);}
   const transition=d.transition_review;
   if(transition){
-    c.append(el("h3","CL02 AAC 변경 및 RF 관측"),el("p","동일 물리 Radio의 이전 정상 및 이후 위험 관측입니다. AAC 변경으로 Epoch가 다르므로 원인 판정은 보류합니다. Failover 발생·서비스 영향·Counter 연속성을 확정하지 않습니다."));
-    if(transition.status==="transition_observation"){
-      c.append(el("p",`이전 ${kst(transition.prior_start)} ~ ${kst(transition.prior_end)} / 이후 ${kst(transition.current_start)} ~ ${kst(transition.current_end)}`),
-        table(["이전 WLC","이후 WLC","물리 AP","Radio"],transition.rows.map(r=>[r.from,r.to,r.ap_count,r.radio_count])));
+    c.append(el("h3","CL02 AAC 변경 및 RF 관측"),el("p","동일 물리 Radio의 이전·이후 관측 비교입니다. AAC 변경으로 Epoch가 다르면 원인 판정은 보류합니다. Failover 발생·서비스 영향·Counter 연속성을 확정하지 않습니다."));
+    if(transition.status==="transition_observation"||transition.status==="comparison_observation"){
+      c.append(el("p",`이전 ${kst(transition.prior_start)} ~ ${kst(transition.prior_end)} / 이후 ${kst(transition.current_start)} ~ ${kst(transition.current_end)}`));
+      if(transition.status==="transition_observation")c.append(table(["이전 WLC","이후 WLC","물리 AP","Radio"],transition.rows.map(r=>[r.from,r.to,r.ap_count,r.radio_count])));
+      else c.append(el("p","비교 기록 확보 · 해당 신규 위험 AAC 변경 집단 미관측. 전체 정상 또는 원인 배제 아님."));
       const coverage=transition.comparison_coverage;
       if(coverage?.scope==="accepted_radio_records_only"){
         c.append(el("p","비교 범위: 두 구간의 유효 수집 기록만 집계합니다. 전체 AP/Radio 인벤토리 또는 수집 성공률이 아니며 한쪽에만 있는 기록은 Down/신규 접속을 뜻하지 않습니다. 구성 불일치·모호한 품질은 비교 대상에서 제외합니다."),
@@ -620,6 +621,11 @@ function clusterPanel(d){
             coverage.incompatible_radio_count,coverage.ambiguous_radio_count,
             coverage.comparable_radio_count
           ]]));
+      }
+      const outcomes=transition.comparison_outcomes;
+      if(outcomes?.aac_changed&&outcomes?.aac_unchanged){
+        c.append(el("p","비교 가능한 Radio의 관측 상태 조합입니다. AAC 변경/유지별 이전·이후 명시적 정상/위험 관측만 분리 집계하며 장애 발생·정상화·서비스 복구를 확정하지 않습니다."),
+          table(["AAC 관측","정상 → 정상","정상 → 위험","위험 → 정상","위험 → 위험"],[["변경",outcomes.aac_changed],["유지",outcomes.aac_unchanged]].map(([label,r])=>[label,r.normal_to_normal,r.normal_to_risk,r.risk_to_normal,r.risk_to_risk])));
       }
       if(Array.isArray(transition.gauge_comparisons)&&transition.gauge_comparisons.length){
         const range=(r)=>r&&Number.isFinite(r.min)&&Number.isFinite(r.max)?(r.min===r.max?String(r.min):r.min+" ~ "+r.max):"미확인";

@@ -138,7 +138,7 @@ class DiagnosticView:
                 # between coordinator publications.
                 meta["cluster"]=deepcopy(meta["cluster"])
                 transition=meta["cluster"].get("transition_review")
-                if transition and transition.get("status")=="transition_observation":
+                if transition and transition.get("status") in ("transition_observation","comparison_observation"):
                     until=transition.pop("valid_until",None)
                     if (meta.get("paused") or until is None or now>=until
                         or not 0<=now-transition["current_start"]<=90):
