@@ -698,6 +698,41 @@ class ControllerLoadReviewTests(unittest.TestCase):
                                            (reviewed_rev,review[0]))
                     self.assertTrue(backup_matches(db,copy,ids[0]))
                     self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
+                    validate_links(db,complete_ledgers=True)
+                    db.execute("DELETE FROM rf_incident_events WHERE incident_id=? AND revision=?",
+                               (peer,orphan_rev))
+                    # Parent references alone still match, but a complete
+                    # restored ledger must reject the missing revision.
+                    validate_links(db)
+                    with self.assertRaisesRegex(ValueError,"common incident member ledger invalid"):
+                        validate_links(db,complete_ledgers=True)
+                missing=verified_backup(store,p/"missing-member-event",include_aggregates=False)
+                from awqm.maintenance import verify
+                verify(missing)
+                with self.assertRaisesRegex(ValueError,"common incident member ledger invalid"):
+                    restore_new(missing,p/"refused-missing-member-event")
+                self.assertFalse((p/"refused-missing-member-event").exists())
+                verify(missing)
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",orphan)
+                    db.execute("UPDATE rf_incident_reviews SET evidence_rev=999999 WHERE request_id=?",(review[0],))
+                    validate_links(db)
+                    with self.assertRaisesRegex(ValueError,"common incident member review invalid"):
+                        validate_links(db,complete_ledgers=True)
+                broken_review=verified_backup(store,p/"broken-member-review",include_aggregates=False)
+                verify(broken_review)
+                with self.assertRaisesRegex(ValueError,"common incident member review invalid"):
+                    restore_new(broken_review,p/"refused-broken-member-review")
+                self.assertFalse((p/"refused-broken-member-review").exists())
+                verify(broken_review)
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("UPDATE rf_incident_reviews SET evidence_rev=? WHERE request_id=?",
+                               (reviewed_rev,review[0]))
+                    validate_links(db,complete_ledgers=True)
+                    self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
+                repaired=verified_backup(store,p/"complete-member-ledger",include_aggregates=False)
+                self.assertTrue(restore_new(repaired,p/"complete-member-restore").is_dir())
+                with store.lock,store._db(store.root/"core.db") as db:
                     db.execute("UPDATE rf_common_incident_children SET evidence_rev=99999 WHERE child_id=?",(ids[0],))
                 corrupt=verified_backup(store,p/"corrupt",include_aggregates=False)
                 with self.assertRaisesRegex(ValueError,"common incident membership mismatch"):

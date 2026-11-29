@@ -345,14 +345,50 @@ class CommonIncidents:
             return True
 
 
-def validate_links(c):
-    """Read-only logical validation of copied core, not just file integrity."""
+def validate_links(c, *, complete_ledgers=False):
+    """Read-only logical validation of copied core, not just file integrity.
+
+    Restore additionally verifies each member's complete ledger on the
+    isolated copy. Ordinary reference checks retain their bounded scope.
+    """
     if not schema(c):return
     if c.execute("""SELECT 1 FROM rf_common_incident_children ch
         LEFT JOIN rf_common_incidents p ON p.parent_id=ch.parent_id
         WHERE p.parent_id IS NULL LIMIT 1""").fetchone():raise ValueError("common incident parent unavailable")
     for row in c.execute("SELECT * FROM rf_common_incidents"):
-        _validated_parent(c,row)
+        children=_validated_parent(c,row)
+        if complete_ledgers:
+            for child,_ in children:
+                _validate_restored_member_ledger(c,child)
+
+def _validate_restored_member_ledger(c,child):
+    """Stream a single restored member's revisions and review references.
+
+    A valid checksum and the parent's referenced events cannot establish
+    completeness of unreferenced intermediate history. No live DB is
+    locked, and no evidence is repaired or written.
+    """
+    snapshot=c.execute("""SELECT evidence_rev,state,evidence FROM rf_incidents
+        WHERE incident_id=?""",(child,)).fetchone()
+    if snapshot is None or not _integer(snapshot[0]) or snapshot[0]<1:
+        raise ValueError("common incident member ledger invalid")
+    count=0
+    latest=None
+    for event in c.execute("""SELECT revision,at,state,evidence FROM rf_incident_events
+            WHERE incident_id=? ORDER BY revision""",(child,)):
+        count+=1
+        if not _integer(event[0]) or event[0]!=count or not _integer(event[1]):
+            raise ValueError("common incident member ledger invalid")
+        latest=event
+    if count!=snapshot[0] or latest is None or latest[2:]!=snapshot[1:]:
+        raise ValueError("common incident member ledger invalid")
+    for rev,at,event_at,state,payload in c.execute("""SELECT r.evidence_rev,r.at,e.at,e.state,e.evidence
+            FROM rf_incident_reviews r LEFT JOIN rf_incident_events e
+                ON e.incident_id=r.incident_id AND e.revision=r.evidence_rev
+            WHERE r.incident_id=?""",(child,)):
+        if (not _integer(rev) or rev<1 or not _integer(at) or not _integer(event_at)
+                or at<event_at or state is None or payload is None):
+            raise ValueError("common incident member review invalid")
 
 def _validated_parent(c,row):
     parent,at,start,end,payload=row

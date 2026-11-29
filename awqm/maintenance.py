@@ -101,7 +101,7 @@ def _validate_restored_incident_links(path):
     try:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         from .common_incidents import validate_links
-        validate_links(db)
+        validate_links(db, complete_ledgers=True)
         required = {"rf_incidents", "rf_incident_events"}
         if not tables & required:
             return
