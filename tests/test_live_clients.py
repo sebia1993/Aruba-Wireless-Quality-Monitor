@@ -2,7 +2,8 @@ import json,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
-from awqm.live_clients import LiveClients,ClientApproval,load_client_approvals,CHECKS
+from awqm.live_clients import LiveClients,ClientApproval,load_client_approvals,CHECKS,unambiguous_radios
+from awqm.station_validation import StationApproval,AssociationStamp
 from awqm.field_validation import Approval
 from awqm.model import Radio
 from awqm.aos8 import ControllerSnapshot
@@ -45,6 +46,49 @@ class LiveClientTests(unittest.TestCase):
         self.assertEqual(l.ingest(d,"w1",s,replace(assoc,observed_at=700),bss,[r],q,{MAC:a},1010),0)
         self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{},1010),0)
         self.assertEqual(l.ingest(d,"w1",replace(s,field_tag="wrong"),assoc,bss,[r],q,{MAC:a},1010),0)
+    def test_global_radio_claim_conflicts_withhold_live_client_evidence(self):
+        r,s,q,a,assoc,bss,d=fixture()
+        peer=replace(r,controller="w2")
+        other=replace(r,radio_id="r2",ap_id="ap2",ap_name="OTHER")
+        approvals={k:ClientApproval("tag",900,1900,True,"ct") for k in ("w1","w2")}
+        def fresh():
+            return LiveClients(approvals,key=b"fixture",
+                station_approvals={"w1":StationApproval("ct",900,1800,"station")})
+        stamp=AssociationStamp(a["ap_name"],BSS,SSID,2,1,471,1010)
+        read=Reading("show ap debug client-stats","success",1010,
+            {"before":stamp,"after":stamp,"counters":{"sent":1000,"retried":100}},
+            generation=1,target=MAC)
+        for conflict in (peer,replace(r,ap_id="ap3",ap_name="CONFLICT")):
+            for radios in ([r,conflict,other],[conflict,r,other]):
+                with self.subTest(radios=radios):
+                    self.assertEqual(unambiguous_radios(radios),{"r2":other})
+                    l=fresh()
+                    self.assertEqual(l.ingest(d,"w1",s,assoc,bss,radios,q,{MAC:a},1010),0)
+                    self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r,other],q,{MAC:a},1010),1)
+                    self.assertEqual(l.ingest(read,"w1",s,assoc,bss,[r,other],q,{MAC:a},1010),1)
+                    self.assertTrue(l.station)
+                    # Publication must drop both the stale client view and its
+                    # private Station context, irrespective of input order.
+                    self.assertEqual(l.publish(radios,[s,replace(s,controller="w2")],q,{MAC:a},1010),[])
+                    self.assertFalse(l.station)
+                    self.assertFalse(l.rows)
+                    with tempfile.TemporaryDirectory() as root:
+                        st=Store(root,mode="diagnostic");st.save(r)
+                        v=DiagnosticView(st,lambda:1010)
+                        v.publish({},[(r.radio_id,1000)],client_views=l.views,client_enabled=True)
+                        self.assertEqual(v.clients_page()["total"],0)
+                    l=fresh()
+                    self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
+                    self.assertEqual(l.ingest(read,"w1",s,assoc,bss,radios,q,{MAC:a},1010),0)
+                    self.assertFalse(l.station)
+        # Even matching approval text cannot authorize a different WLC's
+        # snapshot or attach an old client row to an independently moved Radio.
+        l=fresh()
+        self.assertEqual(l.ingest(d,"w1",replace(s,controller="w2"),assoc,bss,[r],q,{MAC:a},1010),0)
+        self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
+        self.assertEqual(l.publish([peer],[s,replace(s,controller="w2")],q,{MAC:a},1010),[])
+        self.assertFalse(l.rows)
+
     def test_separate_approval(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);(p/"config").mkdir()

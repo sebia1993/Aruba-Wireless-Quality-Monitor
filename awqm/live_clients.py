@@ -22,11 +22,15 @@ def unambiguous_radios(radios):
     """A BSS observation identifies an AP name, band and channel, not a physical radio ID."""
     owners={}
     channels=Counter()
+    identities=Counter(r.radio_id for r in radios)
     for radio in radios:
         ap=(radio.controller,radio.ap_name)
         owners.setdefault(ap,set()).add(radio.ap_id)
         channels[(*ap,radio.band,radio.channel)]+=1
-    return {r.radio_id:r for r in radios if len(owners[r.controller,r.ap_name])==1
+    # A physical Radio ID is global. A duplicate source claim must not be
+    # silently resolved by dictionary insertion order or a WLC-local filter.
+    return {r.radio_id:r for r in radios if identities[r.radio_id]==1
+            and len(owners[r.controller,r.ap_name])==1
             and channels[r.controller,r.ap_name,r.band,r.channel]==1}
 
 @dataclass(frozen=True)
@@ -80,14 +84,14 @@ class LiveClients:
         return hmac.new(self.key,(kind+"|"+value).encode(),hashlib.sha256).hexdigest()[:32]
     def eligible(self,r,s,q,now,automatic=False):
         a=self.approvals.get(r.controller)
-        return bool(a and (not automatic or a.automatic) and s and q and r.valid and
+        return bool(a and (not automatic or a.automatic) and s and s.controller==r.controller and q and r.valid and
             q.get("observed_at")==r.observed_at and q.get("status")=="PERSISTENT" and
             s.field_tag and now<(s.field_until or 0) and 0<=now-r.observed_at<=90 and
             a.permits(s.field_tag,r.observed_at,now))
     def plan(self,radios,snapshots,quality,now,workers):
         by={s.controller:s for s in snapshots}
         rows=[]
-        for r in radios:
+        for r in unambiguous_radios(radios).values():
             if now-self.last_plan.get(r.controller,-1e20)<60:continue
             s=by.get(r.controller);q=quality.get(r.radio_id)
             if not self.eligible(r,s,q,now,automatic=True) or r.utilization<75:continue
@@ -122,7 +126,8 @@ class LiveClients:
         a=self.approvals.get(controller)
         if not a or not snapshot.field_tag or now>=(snapshot.field_until or 0) or not a.permits(snapshot.field_tag,reading.observed_at,now):return invalid()
         relevant=[r for r in radios if r.controller==controller and r.ap_name==reading.target]
-        current=unambiguous_radios(relevant)
+        current={rid:r for rid,r in unambiguous_radios(radios).items()
+                 if r.controller==controller and r.ap_name==reading.target}
         if not current:return invalid()
         local={}
         for d in assoc.data:
@@ -189,7 +194,7 @@ class LiveClients:
         self.rows={k:r for k,r in self.rows.items() if 0<=now-r["observed_at"]<=180 and now<r["valid_until"]}
         for ident,row in self.rows.items():
             s=by.get(row["controller"]);r=rs.get(row["radio_id"]);a=claims.get(ident)
-            if not s or not r or not a or s.field_connection!=row["context"] or r.epoch!=row["radio_epoch"] or not self.eligible(r,s,quality.get(r.radio_id),now):continue
+            if not s or not r or not a or r.controller!=row["controller"] or s.field_connection!=row["context"] or r.epoch!=row["radio_epoch"] or not self.eligible(r,s,quality.get(r.radio_id),now):continue
             if a["ap_name"]!=row["ap_name"] or self.token("association",json.dumps([a["bssid"],a["ssid"]]))!=row["association"]:continue
             # API consumers receive only the explicit display allowlist.
             item={k:row[k] for k in ("id","ap_name","controller","band","observed_at","health","snr",
@@ -228,7 +233,7 @@ class LiveClients:
         Separate consent and the retention policy are mandatory.
         """
         if not any(a.persist_aggregate and a.approved_at<=now<a.valid_until for a in self.correlation.approvals.values()):return 0
-        rs={r.radio_id:r for r in radios}
+        rs=unambiguous_radios(radios)
         by={s.controller:s for s in snapshots}
         self.aggregate_written={k:v for k,v in self.aggregate_written.items() if k in rs and v[0]==rs[k].observed_at}
         groups={}
@@ -238,7 +243,7 @@ class LiveClients:
             if not internal:continue
             r=rs.get(internal["radio_id"]);s=by.get(row["controller"])
             a=self.correlation.approvals.get(row["controller"]);station=self.station_approvals.get(row["controller"])
-            if (not r or not s or not a or not station
+            if (not r or not s or r.controller!=row["controller"] or not a or not station
                     or not self.correlation.may_persist(row["id"],a)):
                 continue
             if not a.permits(station.tag,row["station_start"],now) or not self.eligible(r,s,quality.get(r.radio_id),now):
@@ -275,8 +280,8 @@ class LiveClients:
         local=[x for x in assoc.data if x["active"] and x["client_mac"]==reading.target]
         if len(local)!=1 or any(local[0][k]!=claim[k] for k in ("ap_name","bssid","ssid")):return 0
         relevant=[x for x in radios if x.controller==controller and x.ap_name==claim["ap_name"]]
-        r=unambiguous_radios(relevant).get(row["radio_id"])
-        if not r or r.epoch!=row["radio_epoch"] or not self.eligible(r,snapshot,quality.get(r.radio_id),now):return 0
+        r=unambiguous_radios(radios).get(row["radio_id"])
+        if not r or r.controller!=controller or r.ap_name!=claim["ap_name"] or r.epoch!=row["radio_epoch"] or not self.eligible(r,snapshot,quality.get(r.radio_id),now):return 0
         if match_bss(claim["bssid"],claim["ssid"],bss.data,relevant)!=r.radio_id:return 0
         before,after=reading.data["before"],reading.data["after"]
         association=self.token("association",json.dumps([claim["bssid"],claim["ssid"]]))
