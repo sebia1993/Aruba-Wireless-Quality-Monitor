@@ -597,6 +597,43 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 with store.lock,store._db(store.root/"core.db") as db,readonly(restored/"core.db") as copy:
                     validate_links(copy)
                     self.assertTrue(backup_matches(db,copy,ids[0]))
+                # A separately valid restored copy can have different child
+                # evidence at exactly the same referenced revision. Matching
+                # parent bytes, member IDs and logical validation are not
+                # sufficient to prove the raw-day evidence was preserved.
+                from awqm.retention import _incident_evidence
+                with store.lock,store._db(store.root/"core.db") as db,store._db(restored/"core.db") as copy:
+                    peer=ids[1]
+                    initial_rev=copy.execute("SELECT evidence_rev FROM rf_common_incident_children WHERE child_id=?",
+                                             (peer,)).fetchone()[0]
+                    terminal_rev=copy.execute("SELECT evidence_rev FROM rf_incidents WHERE incident_id=?",
+                                              (peer,)).fetchone()[0]
+                    self.assertNotEqual(initial_rev,terminal_rev)
+                    for revision in (initial_rev,terminal_rev):
+                        with self.subTest(backup_revision=revision):
+                            original=copy.execute("SELECT evidence FROM rf_incident_events WHERE incident_id=? AND revision=?",
+                                                  (peer,revision)).fetchone()[0]
+                            changed=json.dumps(dict(json.loads(original),backup_fixture_disagreement=True),sort_keys=True)
+                            copy.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",
+                                         (changed,peer,revision))
+                            if revision==terminal_rev:
+                                copy.execute("UPDATE rf_incidents SET evidence=? WHERE incident_id=?",(changed,peer))
+                            validate_links(copy)
+                            self.assertFalse(backup_matches(db,copy,ids[0]))
+                            self.assertFalse(backup_matches(db,copy,peer))
+                            self.assertEqual(_incident_evidence(db,copy,1000,1800),"common_incident_backup_mismatch")
+                            copy.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",
+                                         (original,peer,revision))
+                            if revision==terminal_rev:
+                                copy.execute("UPDATE rf_incidents SET evidence=? WHERE incident_id=?",(original,peer))
+                            self.assertTrue(backup_matches(db,copy,ids[0]))
+                    old_context=copy.execute("SELECT context FROM rf_incidents WHERE incident_id=?",(peer,)).fetchone()[0]
+                    copy.execute("UPDATE rf_incidents SET context=? WHERE incident_id=?",("backup-fixture-context",peer))
+                    validate_links(copy)
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    copy.execute("UPDATE rf_incidents SET context=? WHERE incident_id=?",(old_context,peer))
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
+                    self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
                     db.execute("UPDATE rf_common_incident_children SET evidence_rev=99999 WHERE child_id=?",(ids[0],))
                 corrupt=verified_backup(store,p/"corrupt",include_aggregates=False)
                 with self.assertRaisesRegex(ValueError,"common incident membership mismatch"):

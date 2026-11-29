@@ -539,10 +539,27 @@ def backup_matches(c,backup,ident):
         a=c.execute(query,(parent,)).fetchall()
         b=backup.execute(query,(parent,)).fetchall()
         if not a or a!=b:return False
-    # Matching bytes alone do not make an invalid common incident safe.
-    # Validate only the referenced parent, not the entire archive ledger.
+    # Matching parent bytes alone do not establish that the evidence
+    # referenced by those bytes survived intact. Validate both copies, then
+    # compare the exact immutable child identities and referenced revisions
+    # across the whole bounded cohort, not only the child overlapping this
+    # raw day. No unrelated ledger scan or newer-revision requirement here.
     for db in (c,backup):
         row=db.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
-        try:_validated_parent(db,row)
+        try:children=_validated_parent(db,row)
         except ValueError:return False
+    evidence=json.loads(row[4])
+    revisions={(child,rev) for child,rev in children}
+    if "post_recovery" in evidence:
+        revisions.update((child,rev) for child,rev,_ in evidence["post_recovery"]["terminal"])
+    identity="""SELECT radio_id,context,controller,first_at FROM rf_incidents
+                WHERE incident_id=?"""
+    event="""SELECT at,state,evidence FROM rf_incident_events
+             WHERE incident_id=? AND revision=?"""
+    for child,_ in children:
+        current=c.execute(identity,(child,)).fetchone()
+        if current is None or current!=backup.execute(identity,(child,)).fetchone():return False
+    for child,rev in sorted(revisions):
+        current=c.execute(event,(child,rev)).fetchone()
+        if current is None or current!=backup.execute(event,(child,rev)).fetchone():return False
     return True
