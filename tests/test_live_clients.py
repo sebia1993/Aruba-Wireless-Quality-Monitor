@@ -152,9 +152,35 @@ class LiveClientTests(unittest.TestCase):
             w=Worker()
             self.assertEqual(len(l.plan_station({MAC:a},1010,{"w1":w})),int(automatic))
             if automatic:
-                self.assertEqual(w.jobs.list(1010)[0].binding,station_target_binding("w1",approval,station,a))
+                self.assertEqual(w.jobs.list(1010)[0].binding,station_target_binding("w1",approval,station,a,s.field_connection))
             self.assertNotIn("binding",l.views[0])
             self.assertIsNone(l.views[0]["airtime"])
+
+    def test_station_reservation_requires_original_connection(self):
+        from awqm.jobs import Jobs
+        from awqm.station_validation import station_target_binding
+        r,s,q,a,assoc,bss,d=fixture()
+        approval=ClientApproval("tag",900,1900,True,"ct")
+        station=StationApproval("ct",900,1800,"station")
+        class Worker:
+            def __init__(self):self.jobs=Jobs()
+            def submit_detail(self,req,name,target,ttl=60,binding=None):
+                return self.jobs.submit(req,name,target,1010,ttl,binding=binding)
+        for context in ("","generation1","generation2"):
+            with self.subTest(context=context):
+                l=LiveClients({"w1":approval},key=b"fixture",station_approvals={"w1":station})
+                snap=replace(s,field_connection=context)
+                self.assertEqual(l.ingest(d,"w1",snap,assoc,bss,[r],q,{MAC:a},1010),1)
+                self.assertEqual(len(l.publish([r],[snap],q,{MAC:a},1010)),1)
+                w=Worker()
+                self.assertEqual(len(l.plan_station({MAC:a},1010,{"w1":w})),int(bool(context)))
+                if context:
+                    self.assertEqual(w.jobs.list(1010)[0].binding,station_target_binding("w1",approval,station,a,context))
+                else:
+                    self.assertFalse(w.jobs.list(1010))
+        self.assertNotEqual(station_target_binding("w1",approval,station,a,"generation1"),
+                            station_target_binding("w1",approval,station,a,"generation2"))
+        with self.assertRaises(ValueError):station_target_binding("w1",approval,station,a,"")
 
     def test_separate_approval(self):
         with tempfile.TemporaryDirectory() as root:

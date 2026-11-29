@@ -352,7 +352,8 @@ class ControllerWorker:
             if not st or not st.permits(a.tag,r.observed_at,now):return False
             claims=[x for x in assoc.data if x["active"] and x["client_mac"]==job.target]
             if len(claims)!=1:return False
-            if not job.binding or job.binding!=station_target_binding(self.controller,a,st,claims[0]):return False
+            connection=self.instance_id+":"+str(self.generation)
+            if not job.binding or job.binding!=station_target_binding(self.controller,a,st,claims[0],connection):return False
             target=claims[0]["ap_name"]
         return any(x["name"]==target and x["service"] and x["utilization"] is not None and x["utilization"]>=75 for x in r.data)
     def _selected_detail_tick(self):

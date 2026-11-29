@@ -348,12 +348,12 @@ class LiveClients:
             if row["quality_score"] is None or ident not in claims:continue
             internal=self.rows.get(ident)
             if internal is None or not self._client_matches(internal,now) or internal["observed_at"]!=row["observed_at"]:continue
-            if not 0<=now-internal["observed_at"]<=180:continue
+            if not 0<=now-internal["observed_at"]<=180 or not internal["context"]:continue
             claim=clients[claims[ident]]
             if (claim["ap_name"]!=internal["ap_name"] or
                     self.token("association",json.dumps([claim["bssid"],claim["ssid"]]))!=internal["association"]):
                 continue
-            bindings[ident]=station_target_binding(controller,a,approval,claim)
+            bindings[ident]=station_target_binding(controller,a,approval,claim,internal["context"])
             ca=self.correlation.approvals.get(controller)
             if ca and ca.permits(approval.tag,row["observed_at"],now):
                 group=(controller,internal["radio_id"],internal["radio_epoch"],internal["network"],internal["context"])

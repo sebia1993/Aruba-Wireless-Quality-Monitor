@@ -199,11 +199,12 @@ class StationTests(unittest.TestCase):
             station_approval=StationApproval("ct",900,1800))
         with patch("awqm.worker.fingerprint",return_value="fixture-key"):
             for _ in range(7):self.assertEqual(w.tick().status,"success")
-            binding=station_target_binding("w1",w.client_approval,w.station_approval,row)
+            connection=w.snapshot().field_connection
+            binding=station_target_binding("w1",w.client_approval,w.station_approval,row,connection)
             j=w.submit_detail("station-fixture","show ap debug client-stats",target,binding=binding)
             self.assertFalse(w._live_detail_allowed(replace(j,binding=None)))
             self.assertFalse(w._live_detail_allowed(replace(j,binding=station_target_binding(
-                "w1",w.client_approval,w.station_approval,{**row,"ssid":"different"}))))
+                "w1",w.client_approval,w.station_approval,{**row,"ssid":"different"},connection))))
             original_approval=w.station_approval
             w.station_approval=replace(original_approval,tag="renewed")
             self.assertFalse(w._live_detail_allowed(j))
@@ -214,4 +215,26 @@ class StationTests(unittest.TestCase):
             self.assertEqual(calls,["show ap association client-mac","show ap debug client-stats","show ap association client-mac"])
             self.assertIsNone(w.jobs.get(j.job_id))
             self.assertFalse(w.detail_latest)
+
+            # Refresh every base poll after a real fixture reconnect:
+            # freshness alone must not let an old reservation execute.
+            stale=w.submit_detail("station-before-reconnect","show ap debug client-stats",target,binding=binding)
+            calls.clear()
+            w.close()
+            for _ in range(7):self.assertEqual(w.tick().status,"success")
+            fresh=w.snapshot().field_connection
+            self.assertNotEqual(fresh,connection)
+            self.assertFalse(w._live_detail_allowed(stale))
+            self.assertIsNone(w.tick())
+            self.assertFalse(calls)
+            self.assertEqual(w.jobs.get(stale.job_id).status,"deferred")
+            w.jobs.cancel(stale.job_id,now[0])
+            w.jobs.purge_station(now[0])
+            new_binding=station_target_binding("w1",w.client_approval,w.station_approval,row,fresh)
+            self.assertNotEqual(new_binding,binding)
+            new=w.submit_detail("station-after-reconnect","show ap debug client-stats",target,binding=new_binding)
+            self.assertTrue(w._live_detail_allowed(new))
+            self.assertEqual(w.tick().status,"success")
+            self.assertEqual(calls,["show ap association client-mac","show ap debug client-stats","show ap association client-mac"])
+            self.assertIsNone(w.jobs.get(new.job_id))
         w.close()

@@ -90,9 +90,11 @@ def continuous(a,b,max_gap=180):
     return (0<=dt<=max_gap and (a.ap,a.bssid,a.ssid,a.aid,a.count)==(b.ap,b.bssid,b.ssid,b.aid,b.count)
             and b.age>=a.age and abs((b.age-a.age)-dt)<=3)
 
-def station_target_binding(controller, client, approval, claim):
+def station_target_binding(controller, client, approval, claim, connection):
     """Private ephemeral reservation binding, not a public identity or proof of continuity."""
-    payload = [controller, client.radio_tag, client.approved_at, client.valid_until,
+    if not isinstance(connection, str) or not connection:
+        raise ValueError("station reservation requires connection context")
+    payload = [controller, connection, client.radio_tag, client.approved_at, client.valid_until,
                client.automatic, client.tag, approval.client_tag, approval.approved_at,
                approval.valid_until, approval.tag,
                claim["ap_name"], claim["bssid"], claim["ssid"]]
