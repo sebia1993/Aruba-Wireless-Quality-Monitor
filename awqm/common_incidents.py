@@ -236,6 +236,17 @@ class CommonIncidents:
                                 except ValueError:continue
                                 parents.append(parent)
                     continue
+                # Creating a parent adds a durable hold and requires a
+                # restorable complete member ledger. Initial/current revision
+                # checks alone cannot detect a missing intermediate event or
+                # a broken operator review. Use the restore contract before
+                # preview eligibility and before the first parent write.
+                # This is read-only under the same serialized store lock.
+                try:
+                    for ident in ids:
+                        _validate_restored_member_ledger(c,ident)
+                except ValueError:
+                    continue
                 if preview:
                     eligible+=1
                     continue
@@ -362,11 +373,12 @@ def validate_links(c, *, complete_ledgers=False):
                 _validate_restored_member_ledger(c,child)
 
 def _validate_restored_member_ledger(c,child):
-    """Stream a single restored member's revisions and review references.
+    """Stream one member's complete revisions and review references.
 
     A valid checksum and the parent's referenced events cannot establish
-    completeness of unreferenced intermediate history. No live DB is
-    locked, and no evidence is repaired or written.
+    completeness of unreferenced intermediate history. Called on an isolated
+    restore copy or within the existing serialized live capture transaction.
+    No evidence is repaired or written; memory use is independent of revisions.
     """
     snapshot=c.execute("""SELECT evidence_rev,state,evidence FROM rf_incidents
         WHERE incident_id=?""",(child,)).fetchone()

@@ -280,6 +280,33 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 with store.lock,store._db(store.root/"core.db") as db:
                     db.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",(payload,ids[0],rev))
                     db.execute("UPDATE rf_incidents SET evidence=? WHERE incident_id=?",(payload,ids[0]))
+                # Valid latest evidence does not establish that the whole
+                # prospective member ledger can be restored. Exercise both
+                # preflight and the actual capture transaction before a hold
+                # is created, then restore the synthetic fixture.
+                self.assertGreater(rev,1)
+                withheld=dict(expected_preview,eligible_new_groups=0,withheld_groups=1)
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("UPDATE rf_incident_events SET revision=? WHERE incident_id=? AND revision=1",
+                               (rev+1,ids[0]))
+                self.assertEqual(previewer.preview_initial("w1",result,1365),withheld)
+                self.assertEqual(parents.capture("w1",result,1365),[])
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertEqual(held_children(db,set(ids)),set())
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incidents").fetchone(),(0,))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incident_children").fetchone(),(0,))
+                    db.execute("UPDATE rf_incident_events SET revision=1 WHERE incident_id=? AND revision=?",
+                               (ids[0],rev+1))
+                    db.execute("INSERT INTO rf_incident_reviews VALUES(?,?,?,?,?,?,?,?)",
+                               ("synthetic-preflight",ids[0],rev+1,"fixture",1365,"unknown","fixture","CL01"))
+                self.assertEqual(previewer.preview_initial("w1",result,1365),withheld)
+                self.assertEqual(parents.capture("w1",result,1365),[])
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertEqual(held_children(db,set(ids)),set())
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incidents").fetchone(),(0,))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incident_children").fetchone(),(0,))
+                    db.execute("DELETE FROM rf_incident_reviews WHERE request_id=?",("synthetic-preflight",))
+                self.assertEqual(previewer.preview_initial("w1",result,1365),expected_preview)
                 created=parents.capture("w1",result,1365)
                 self.assertEqual(len(created),1)
                 self.assertEqual(previewer.preview_initial("w1",result,1365),
