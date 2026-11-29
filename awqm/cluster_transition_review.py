@@ -53,21 +53,31 @@ class ClusterTransitionReview:
             times.append(reading.observed_at)
         if max(hi,*times)-min(lo,*times)>30:
             return None
-        return (tuple(times),states)
+        return (tuple(times),states,tuple(sorted(targets.items())))
 
     @staticmethod
     def _membership_comparison(previous,current):
         old,new=previous[6],current[6]
-        if old is None or new is None or max(previous[1],*old[0])>=min(current[0],*new[0]):
+        if (old is None or new is None or old[2]!=new[2]
+                or max(previous[1],*old[0])>=min(current[0],*new[0])):
             return {"status":"not_evaluated","reason":"complete_aligned_membership_required"}
         changes=sum(old[1][key]!=value for key,value in new[1].items())
-        disagreements=sum(state!=new[1][(target,target)]
-                          for (source,target),state in new[1].items() if source!=target)
+        # Compare the same directional peer/self claims in both complete
+        # windows. A disagreement ceasing is not evidence of recovery.
+        def disagreements(states):
+            return {(source,target) for (source,target),state in states.items()
+                    if source!=target and state!=states[(target,target)]}
+        prior_disagreements=disagreements(old[1])
+        current_disagreements=disagreements(new[1])
         return {"status":"observed","scope":"field_unvalidated_cluster_observations",
                 "prior_start":min(old[0]),"prior_end":max(old[0]),
                 "current_start":min(new[0]),"current_end":max(new[0]),
                 "directional_observations":len(new[1]),"changed_observations":changes,
-                "current_peer_self_disagreements":disagreements}
+                "prior_peer_self_disagreements":len(prior_disagreements),
+                "current_peer_self_disagreements":len(current_disagreements),
+                "new_peer_self_disagreements":len(current_disagreements-prior_disagreements),
+                "ceased_peer_self_disagreements":len(prior_disagreements-current_disagreements),
+                "persistent_peer_self_disagreements":len(prior_disagreements&current_disagreements)}
 
     @staticmethod
     def _gauge_ranges(pairs):

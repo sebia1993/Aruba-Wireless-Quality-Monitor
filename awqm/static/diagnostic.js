@@ -636,7 +636,7 @@ function clusterPanel(d){
       }
       const membership=transition.membership_context;
       if(membership?.status==="observed"){
-        c.append(el("p",`별도 C03 멤버십 참고 관측 (현장 미검증): 이전 ${kst(membership.prior_start)} ~ ${kst(membership.prior_end)} / 이후 ${kst(membership.current_start)} ~ ${kst(membership.current_end)}. 자체·방향별 Peer 상태 ${membership.directional_observations}개 중 변경 ${membership.changed_observations}개, 현재 자체/Peer 불일치 ${membership.current_peer_self_disagreements}개. 변경이 없어도 Failover 배제 불가.`));
+        c.append(el("p",`별도 C03 멤버십 참고 관측 (현장 미검증): 이전 ${kst(membership.prior_start)} ~ ${kst(membership.prior_end)} / 이후 ${kst(membership.current_start)} ~ ${kst(membership.current_end)}. 자체·방향별 Peer 상태 ${membership.directional_observations}개 중 변경 ${membership.changed_observations}개, 이전 / 이후 자체·Peer 불일치 ${membership.prior_peer_self_disagreements} / ${membership.current_peer_self_disagreements}개, 새 불일치 ${membership.new_peer_self_disagreements}개, 이후 불일치 미관측 ${membership.ceased_peer_self_disagreements}개, 지속 불일치 ${membership.persistent_peer_self_disagreements}개. 불일치가 사라져도 복구를 뜻하지 않으며 변경이 없어도 Failover 배제 불가.`));
       }else if(membership){c.append(el("p","C03 멤버십 비교 제한: "+(membership.reason==="membership_observation_changed"?"같은 구간의 관측 변경":"전체 WLC의 정합한 별도 관측 필요")));}
     }else{
       const labels={complete_cluster_required:"전체 클러스터 관측 필요",matching_attestation_required:"동일 승인·연결 필요",time_unaligned:"시각 불일치",radio_observation_unusable:"Radio 관측 상충 또는 한도 초과",window_replay_or_overlap:"이전·중첩 관측 또는 시계 역행 · 새 관측 구간 필요",new_window_required:"새 비교 관측 필요",no_matched_change_observed:"해당 변경 미관측",stale_or_paused:"관측 만료/정지"};

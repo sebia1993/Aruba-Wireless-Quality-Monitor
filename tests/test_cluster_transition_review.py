@@ -287,7 +287,10 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         evidence=result["membership_context"]
         self.assertEqual(evidence,{"status":"observed","scope":"field_unvalidated_cluster_observations",
             "prior_start":1000,"prior_end":1000,"current_start":1060,"current_end":1060,
-            "directional_observations":4,"changed_observations":1,"current_peer_self_disagreements":1})
+            "directional_observations":4,"changed_observations":1,
+            "prior_peer_self_disagreements":0,"current_peer_self_disagreements":1,
+            "new_peer_self_disagreements":1,"ceased_peer_self_disagreements":0,
+            "persistent_peer_self_disagreements":0})
         self.assertEqual(result["cause_assessment"],"withheld_epoch_change")
         self.assertFalse(result["verified"])
         view=DiagnosticView(self.store,lambda:1060)
@@ -320,3 +323,40 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         result=self.with_membership(self.sample(1360,"w2",risk=True),1360)
         self.assertEqual(result["membership_context"]["changed_observations"],0)
         self.assertEqual(result["cause_assessment"],"withheld_epoch_change")
+
+    def test_membership_disagreement_history_is_not_recovery(self):
+        for at,later_state,expected in ((1000,"CONNECTED",(1,0,0,1,0)),
+                                        (1120,"DISCONNECTED",(1,1,0,0,1))):
+            with self.subTest(later_state=later_state):
+                self.review.clear()
+                self.with_membership(self.sample(at,"w1"),at,peer_state="DISCONNECTED")
+                result=self.with_membership(self.sample(at+60,"w2",risk=True),at+60,
+                                            peer_state=later_state)
+                evidence=result["membership_context"]
+                keys=("prior_peer_self_disagreements","current_peer_self_disagreements",
+                      "new_peer_self_disagreements","ceased_peer_self_disagreements",
+                      "persistent_peer_self_disagreements")
+                self.assertEqual(tuple(evidence[k] for k in keys),expected)
+                self.assertEqual(result["cause_assessment"],"withheld_epoch_change")
+                self.assertEqual(result["service_impact"],"unverified")
+                view=DiagnosticView(self.store,lambda:at+61)
+                view.publish({"cluster":{"nodes":[],"transition_review":result}})
+                public=view.page()["cluster"]["transition_review"]
+                self.assertEqual(public["membership_context"],evidence)
+                self.assertNotIn("192.0.2.",json.dumps(public))
+
+    def test_membership_target_remapping_withholds_only_membership_comparison(self):
+        self.with_membership(self.sample(1000,"w1"),1000)
+        after=self.sample(1060,"w2",risk=True)
+        original=self.membership(1060)
+        swapped={n:original["w2" if n=="w1" else "w1"] for n in original}
+        for name in swapped:
+            reading=self.frames[name]["readings"][MEMBERSHIP]
+            rows=[dict(row,address=swapped["w1" if row["address"]==original["w1"] else "w2"])
+                  for row in reading.data]
+            self.frames[name]["readings"][MEMBERSHIP]=replace(reading,data=rows)
+        result=self.review.observe(after[0],self.frames,after[1],after[2],1060,targets=swapped)
+        self.assertEqual(result["status"],"transition_observation")
+        self.assertEqual(result["membership_context"],{"status":"not_evaluated",
+            "reason":"complete_aligned_membership_required"})
+        self.assertEqual(result["service_impact"],"unverified")
