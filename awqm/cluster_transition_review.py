@@ -86,6 +86,16 @@ class ClusterTransitionReview:
             for index, phase in enumerate(("prior", "current"))
         }
 
+    @staticmethod
+    def _gauge_state(record):
+        """Only explicit, policy-aligned normal or positive risk observations."""
+        if record[9]=="NORMAL" and record[6]<50 and record[7]<10 and record[8]<=-90:
+            return "normal"
+        if record[9] in ("DETECTED","PERSISTENT") and (
+                record[6]>=75 or record[7]>=30 or record[8]>-80):
+            return "risk"
+        return None
+
     def observe(self,snapshots,frames,radios,quality,now,targets=None):
         def reset(reason):
             self.previous=None
@@ -180,16 +190,26 @@ class ClusterTransitionReview:
             or lo<=previous[1] or hi-previous[0]>min(gaps)):
             return self.withheld("new_window_required")
         groups=defaultdict(lambda:{"aps":set(),"radios":0,"pairs":[]})
+        unchanged=defaultdict(lambda:{"normal":0,"risk":0})
+        moved_normal=defaultdict(int)
         for rid,new in records.items():
             old=previous[3].get(rid)
-            if (old is None or old[1]==new[1] or old[0]!=new[0]
+            if (old is None or old[0]!=new[0]
                 or old[2:5]!=new[2:5] or old[5]>=new[5]):
                 continue
-            # An explicitly normal earlier gauge and a newly observed
-            # positive risk are different measurements, not a counter delta.
-            if (old[9]!="NORMAL" or not (old[6]<50 and old[7]<10 and old[8]<=-90)
-                or new[9] not in ("DETECTED","PERSISTENT")
-                or not (new[6]>=75 or new[7]>=30 or new[8]>-80)):
+            # Identical physical configuration and explicitly normal baseline
+            # are required for both the risk cohort and comparison controls.
+            # Missing, ambiguous and already-risky baselines are not controls.
+            if self._gauge_state(old)!="normal":
+                continue
+            state=self._gauge_state(new)
+            if state is None:
+                continue
+            if old[1]==new[1]:
+                unchanged[new[1]][state]+=1
+                continue
+            if state=="normal":
+                moved_normal[(old[1],new[1])]+=1
                 continue
             group=groups[(old[1],new[1])]
             group["aps"].add(new[0]);group["radios"]+=1
@@ -204,6 +224,16 @@ class ClusterTransitionReview:
             "gauge_comparisons":[{"from":a,"to":b,"radio_count":g["radios"],
                                   **self._gauge_ranges(g["pairs"])}
                                  for (a,b),g in sorted(groups.items())],
+            # The controls are disjoint from the moved-risk cohort. They
+            # are observed matched Radios only, not an inventory denominator.
+            "comparison_context":[{
+                "from":a,"to":b,
+                "moved_normal_radio_count":moved_normal[(a,b)],
+                "source_unchanged_normal_radio_count":unchanged[a]["normal"],
+                "source_unchanged_risk_radio_count":unchanged[a]["risk"],
+                "destination_unchanged_normal_radio_count":unchanged[b]["normal"],
+                "destination_unchanged_risk_radio_count":unchanged[b]["risk"],
+            } for a,b in sorted(groups)],
             "valid_until":min(previous[4],current[4],lo+91),
             "membership_context":self._membership_comparison(previous,current),
             "cause_assessment":"withheld_epoch_change",

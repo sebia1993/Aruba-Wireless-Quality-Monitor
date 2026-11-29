@@ -19,15 +19,27 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.store=Store(self.tmp.name,mode="diagnostic")
         self.ledger=QualityLedger(self.store)
 
-    def sample(self,at,owner,*,risk=False,channel=44,split=False):
+    def sample(self,at,owner,*,risk=False,channel=44,split=False,controls=False):
         inv=[{"name":"private-ap","ip":"192.0.2.10","mac":"00:11:22:33:44:55"}]
         active=[{"name":"private-ap","ip":"192.0.2.10","roles":["A"],
                  "radios":[{"band":"5GHz","channel":channel,"radio_id":0,"clients":1}]}]
         rf=[{"name":"private-ap","ip":"192.0.2.10","service":True,"band":"5GHz",
              "channel":channel,"mode":"AP","utilization":90 if risk else 20,
              "interference":30 if risk else 2,"noise":-95}]
-        snaps=[ControllerSnapshot(n,at,inv,active if n==owner or split else [],
-                    rf if n==owner else [],inventory_at=at,anchor_at=at,
+        act={n:list(active) if n==owner or split else [] for n in ("w1","w2")}
+        readings={n:list(rf) if n==owner else [] for n in ("w1","w2")}
+        if controls:
+            for i,control_owner,control_risk in ((1,owner,False),(2,"w2",False),(3,"w1",risk)):
+                name="control-ap-"+str(i)
+                ip="192.0.2."+str(10+i)
+                inv.append({"name":name,"ip":ip,"mac":"00:11:22:33:44:"+str(55+i)})
+                act[control_owner].append({"name":name,"ip":ip,"roles":["A"],
+                    "radios":[{"band":"5GHz","channel":44,"radio_id":0,"clients":1}]})
+                readings[control_owner].append({"name":name,"ip":ip,"service":True,"band":"5GHz",
+                    "channel":44,"mode":"AP","utilization":90 if control_risk else 20,
+                    "interference":30 if control_risk else 2,"noise":-95})
+        snaps=[ControllerSnapshot(n,at,inv,act[n],
+                    readings[n],inventory_at=at,anchor_at=at,
                     field_tag="approval-"+n,field_until=1400,field_connection=n+":1",
                     field_profile="standard") for n in ("w1","w2")]
         radios,_=merge_radios(snaps,site="test-site")
@@ -73,6 +85,42 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         view.publish(dict(meta,paused=True))
         self.assertEqual(view.page()["cluster"]["transition_review"]["status"],"not_evaluated")
         self.assertIn("valid_until",observed)
+
+    def test_disjoint_matched_controls_and_authenticated_projection(self):
+        before=self.sample(1000,"w1",controls=True)
+        self.observe(before,1000)
+        after=self.sample(1060,"w2",risk=True,controls=True)
+        observed=self.observe(after,1060)
+        self.assertEqual(observed["rows"],[
+            {"from":"w1","to":"w2","ap_count":1,"radio_count":1}])
+        expected=[{"from":"w1","to":"w2","moved_normal_radio_count":1,
+            "source_unchanged_normal_radio_count":0,"source_unchanged_risk_radio_count":1,
+            "destination_unchanged_normal_radio_count":1,"destination_unchanged_risk_radio_count":0}]
+        self.assertEqual(observed["comparison_context"],expected)
+        view=DiagnosticView(self.store,lambda:1061)
+        view.publish({"cluster":{"nodes":[],"transition_review":observed}})
+        public=view.page()["cluster"]["transition_review"]
+        self.assertEqual(public["comparison_context"],expected)
+        self.assertNotIn("control-ap",json.dumps(public))
+        self.assertNotIn("192.0.2.",json.dumps(public))
+        observed["comparison_context"][0]["moved_normal_radio_count"]=999
+        self.assertEqual(self.observe(after,1062)["comparison_context"],expected)
+        # Missing a baseline Radio must never be interpreted as normal.
+        self.review.clear()
+        partial=([s for s in before[0]],
+                 [r for r in before[1] if r.ap_name!="control-ap-1"],before[2])
+        self.observe(partial,1000)
+        reduced=self.observe(after,1060)
+        self.assertEqual(reduced["comparison_context"][0]["moved_normal_radio_count"],0)
+
+    def test_gauge_state_excludes_unknown_and_ambiguous_controls(self):
+        def record(u,i,n,status):
+            return (None,None,None,None,None,None,u,i,n,status)
+        self.assertEqual(ClusterTransitionReview._gauge_state(record(49,9,-90,"NORMAL")),"normal")
+        self.assertIsNone(ClusterTransitionReview._gauge_state(record(50,9,-90,"NORMAL")))
+        self.assertIsNone(ClusterTransitionReview._gauge_state(record(20,2,-95,"UNKNOWN")))
+        self.assertEqual(ClusterTransitionReview._gauge_state(record(75,2,-95,"DETECTED")),"risk")
+        self.assertIsNone(ClusterTransitionReview._gauge_state(record(74,2,-95,"DETECTED")))
 
     def test_matched_gauge_ranges_are_independent_per_phase(self):
         def record(utilization,interference,noise):

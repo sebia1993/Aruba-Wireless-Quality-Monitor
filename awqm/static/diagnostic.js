@@ -620,6 +620,14 @@ function clusterPanel(d){
             [r.from,r.to,r.radio_count,"이후",range(r.current?.utilization),range(r.current?.interference),range(r.current?.noise)]
           ])));
       }
+      if(Array.isArray(transition.comparison_context)&&transition.comparison_context.length){
+        c.append(el("p","별도 비교 관측: 이전 정책 정상이고 물리 Radio·채널·모드가 일치한 대상만 집계합니다. 0은 해당 조건의 관측 건수이며 전체 장비 정상·원인 배제 또는 전체 모집단 비율을 뜻하지 않습니다."),
+          table(["이전 WLC","이후 WLC","이동 후 정상 관측","이전 WLC 잔류 정상 / 위험","이후 WLC 잔류 정상 / 위험"],transition.comparison_context.map(r=>[
+            r.from,r.to,r.moved_normal_radio_count,
+            r.source_unchanged_normal_radio_count+" / "+r.source_unchanged_risk_radio_count,
+            r.destination_unchanged_normal_radio_count+" / "+r.destination_unchanged_risk_radio_count
+          ])));
+      }
       const membership=transition.membership_context;
       if(membership?.status==="observed"){
         c.append(el("p",`별도 C03 멤버십 참고 관측 (현장 미검증): 이전 ${kst(membership.prior_start)} ~ ${kst(membership.prior_end)} / 이후 ${kst(membership.current_start)} ~ ${kst(membership.current_end)}. 자체·방향별 Peer 상태 ${membership.directional_observations}개 중 변경 ${membership.changed_observations}개, 현재 자체/Peer 불일치 ${membership.current_peer_self_disagreements}개. 변경이 없어도 Failover 배제 불가.`));
