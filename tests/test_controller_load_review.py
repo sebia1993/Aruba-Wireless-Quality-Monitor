@@ -633,6 +633,40 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     self.assertFalse(backup_matches(db,copy,ids[0]))
                     copy.execute("UPDATE rf_incidents SET context=? WHERE incident_id=?",(old_context,peer))
                     self.assertTrue(backup_matches(db,copy,ids[0]))
+                    # A review of a non-parent revision on the other child
+                    # is also evidence. An unchanged parent or revision count
+                    # must not conceal a missing, altered or invalid review.
+                    reviewed_rev=1
+                    self.assertNotIn(reviewed_rev,(initial_rev,terminal_rev))
+                    review=("cohort-review-fixture",peer,reviewed_rev,"fixture",1900,
+                            "inconclusive","other_evidence","UNKNOWN")
+                    insert="INSERT INTO rf_incident_reviews VALUES(?,?,?,?,?,?,?,?)"
+                    db.execute(insert,review)
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    self.assertFalse(backup_matches(db,copy,peer))
+                    self.assertEqual(_incident_evidence(db,copy,1000,1800),"common_incident_backup_mismatch")
+                    copy.execute(insert,review)
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
+                    copy.execute("UPDATE rf_incident_reviews SET reason='conflicting_evidence' WHERE request_id=?",(review[0],))
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    copy.execute("UPDATE rf_incident_reviews SET reason=? WHERE request_id=?",(review[6],review[0]))
+                    original=copy.execute("SELECT evidence FROM rf_incident_events WHERE incident_id=? AND revision=?",
+                                          (peer,reviewed_rev)).fetchone()[0]
+                    changed=json.dumps(dict(json.loads(original),review_fixture_disagreement=True),sort_keys=True)
+                    copy.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",
+                                 (changed,peer,reviewed_rev))
+                    validate_links(copy)
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    copy.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",
+                                 (original,peer,reviewed_rev))
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
+                    for connection in (db,copy):
+                        connection.execute("UPDATE rf_incident_reviews SET evidence_rev=999999 WHERE request_id=?",(review[0],))
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    for connection in (db,copy):
+                        connection.execute("UPDATE rf_incident_reviews SET evidence_rev=? WHERE request_id=?",
+                                           (reviewed_rev,review[0]))
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
                     self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
                     db.execute("UPDATE rf_common_incident_children SET evidence_rev=99999 WHERE child_id=?",(ids[0],))
                 corrupt=verified_backup(store,p/"corrupt",include_aggregates=False)
@@ -686,6 +720,11 @@ class ControllerLoadReviewTests(unittest.TestCase):
             db.execute("INSERT INTO rf_incident_reviews VALUES('a',2,99)")
             self.assertEqual(_retention_preview(db,children,100),100+RETENTION_SECONDS+1)
             db.execute("UPDATE rf_incident_reviews SET at=101")
+            self.assertEqual(_retention_preview(db,children,100),101+RETENTION_SECONDS+1)
+            # An older invalid reference is not hidden by a newer valid review.
+            db.execute("INSERT INTO rf_incident_reviews VALUES('a',999,99)")
+            self.assertIsNone(_retention_preview(db,children,100))
+            db.execute("UPDATE rf_incident_reviews SET evidence_rev=2 WHERE at=99")
             self.assertEqual(_retention_preview(db,children,100),101+RETENTION_SECONDS+1)
             db.execute("UPDATE rf_incident_reviews SET at=89")
             self.assertIsNone(_retention_preview(db,children,100))

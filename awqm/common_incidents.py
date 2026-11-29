@@ -6,6 +6,7 @@ Existing parents may receive a bounded, exact-cohort recovery observation
 from the coordinator. No new parent or retention hold is created by it.
 """
 import json
+from itertools import zip_longest
 from uuid import uuid4
 from .incidents import IDENT
 from .controller_load_review import ControllerLoadHistory,review_common_groups
@@ -430,14 +431,14 @@ def _retention_preview(c,children,last_resolved_at):
     anchor=last_resolved_at
     if not _integer(anchor):return None
     for child,_ in children:
-        review=c.execute("""SELECT r.at,r.evidence_rev,e.at FROM rf_incident_reviews r
+        # Every review is evidence, not only the newest one. A valid
+        # recent review cannot conceal a broken older event reference.
+        for at,rev,event_at in c.execute("""SELECT r.at,r.evidence_rev,e.at FROM rf_incident_reviews r
             LEFT JOIN rf_incident_events e ON e.incident_id=r.incident_id AND e.revision=r.evidence_rev
-            WHERE r.incident_id=? ORDER BY r.at DESC,r.rowid DESC LIMIT 1""",(child,)).fetchone()
-        if review is None:continue
-        at,rev,event_at=review
-        if (not _integer(at) or not _integer(rev) or rev<1 or
-                not _integer(event_at) or at<event_at):return None
-        anchor=max(anchor,at)
+            WHERE r.incident_id=?""",(child,)):
+            if (not _integer(at) or not _integer(rev) or rev<1 or
+                    not _integer(event_at) or at<event_at):return None
+            anchor=max(anchor,at)
     # Existing cutoff uses strictly earlier (<), not <=.
     if anchor>MAX_INT-RETENTION_SECONDS-1:return None
     return anchor+RETENTION_SECONDS+1
@@ -543,7 +544,9 @@ def backup_matches(c,backup,ident):
     # referenced by those bytes survived intact. Validate both copies, then
     # compare the exact immutable child identities and referenced revisions
     # across the whole bounded cohort, not only the child overlapping this
-    # raw day. No unrelated ledger scan or newer-revision requirement here.
+    # raw day. Operator reviews and their exact reviewed revisions are
+    # also group evidence; a review does not advance the Incident revision.
+    # No unrelated ledger scan or unreviewed newer-revision requirement.
     for db in (c,backup):
         row=db.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
         try:children=_validated_parent(db,row)
@@ -562,4 +565,19 @@ def backup_matches(c,backup,ident):
     for child,rev in sorted(revisions):
         current=c.execute(event,(child,rev)).fetchone()
         if current is None or current!=backup.execute(event,(child,rev)).fetchone():return False
+    # Stream only reviews belonging to the bounded cohort, with the exact
+    # reviewed event from each copy. Never disclose reviewer identity or
+    # evidence here; a mismatch only withholds the existing expiry gate.
+    reviews="""SELECT r.request_id,r.evidence_rev,r.username,r.at,r.verdict,r.reason,
+                    r.candidate,e.at,e.state,e.evidence
+                FROM rf_incident_reviews r LEFT JOIN rf_incident_events e
+                    ON e.incident_id=r.incident_id AND e.revision=r.evidence_rev
+                WHERE r.incident_id=? ORDER BY r.request_id"""
+    for child,_ in children:
+        for live,saved in zip_longest(c.execute(reviews,(child,)),backup.execute(reviews,(child,))):
+            if live is None or live!=saved:return False
+            rev,at,event_at=live[1],live[3],live[7]
+            if (not _integer(rev) or rev<1 or not _integer(at) or
+                    not _integer(event_at) or at<event_at or live[8] is None or
+                    live[9] is None):return False
     return True
