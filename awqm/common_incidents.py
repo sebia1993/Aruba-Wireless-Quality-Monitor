@@ -540,31 +540,35 @@ def backup_matches(c,backup,ident):
         a=c.execute(query,(parent,)).fetchall()
         b=backup.execute(query,(parent,)).fetchall()
         if not a or a!=b:return False
-    # Matching parent bytes alone do not establish that the evidence
-    # referenced by those bytes survived intact. Validate both copies, then
-    # compare the exact immutable child identities and referenced revisions
-    # across the whole bounded cohort, not only the child overlapping this
-    # raw day. Operator reviews and their exact reviewed revisions are
-    # also group evidence; a review does not advance the Incident revision.
-    # No unrelated ledger scan or unreviewed newer-revision requirement.
+    # Parent references do not cover every member revision: a peer can
+    # acquire intermediate evidence or close without a post-recovery
+    # comparison. Match the complete cohort ledger, including snapshots
+    # and contiguous revision streams, even outside the raw day's span.
+    # Queries use incident IDs and the existing event primary key. Stream
+    # rather than materialize potentially long histories under the lock.
     for db in (c,backup):
         row=db.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
         try:children=_validated_parent(db,row)
         except ValueError:return False
-    evidence=json.loads(row[4])
-    revisions={(child,rev) for child,rev in children}
-    if "post_recovery" in evidence:
-        revisions.update((child,rev) for child,rev,_ in evidence["post_recovery"]["terminal"])
-    identity="""SELECT radio_id,context,controller,first_at FROM rf_incidents
-                WHERE incident_id=?"""
-    event="""SELECT at,state,evidence FROM rf_incident_events
-             WHERE incident_id=? AND revision=?"""
+    snapshot="""SELECT radio_id,context,ap_name,controller,band,first_at,last_at,
+                       persistent_at,ended_at,state,evidence_rev,evidence
+                FROM rf_incidents WHERE incident_id=?"""
+    events="""SELECT revision,at,state,evidence FROM rf_incident_events
+              WHERE incident_id=? ORDER BY revision"""
     for child,_ in children:
-        current=c.execute(identity,(child,)).fetchone()
-        if current is None or current!=backup.execute(identity,(child,)).fetchone():return False
-    for child,rev in sorted(revisions):
-        current=c.execute(event,(child,rev)).fetchone()
-        if current is None or current!=backup.execute(event,(child,rev)).fetchone():return False
+        current=c.execute(snapshot,(child,)).fetchone()
+        if current is None or current!=backup.execute(snapshot,(child,)).fetchone():return False
+        revision=current[10]
+        if not _integer(revision) or revision<1:return False
+        count=0
+        latest=None
+        for live,saved in zip_longest(c.execute(events,(child,)),backup.execute(events,(child,))):
+            count+=1
+            if (live is None or live!=saved or not _integer(live[0])
+                    or live[0]!=count or not _integer(live[1])):return False
+            latest=live
+        if count!=revision or latest is None or latest[2:]!=current[9:10]+current[11:12]:
+            return False
     # Stream only reviews belonging to the bounded cohort, with the exact
     # reviewed event from each copy. Never disclose reviewer identity or
     # evidence here; a mismatch only withholds the existing expiry gate.

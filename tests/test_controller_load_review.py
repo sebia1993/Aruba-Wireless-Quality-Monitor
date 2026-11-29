@@ -633,6 +633,36 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     self.assertFalse(backup_matches(db,copy,ids[0]))
                     copy.execute("UPDATE rf_incidents SET context=? WHERE incident_id=?",(old_context,peer))
                     self.assertTrue(backup_matches(db,copy,ids[0]))
+                    # Even an unreviewed intermediate revision on the peer
+                    # is part of the cohort's complete evidence. Neither
+                    # matching parent bytes nor an identical damaged ledger
+                    # can establish preservation.
+                    orphan_rev=1
+                    self.assertNotIn(orphan_rev,(initial_rev,terminal_rev))
+                    orphan=copy.execute("SELECT * FROM rf_incident_events WHERE incident_id=? AND revision=?",
+                                        (peer,orphan_rev)).fetchone()
+                    changed=json.dumps(dict(json.loads(orphan[4]),unreviewed_fixture=True),sort_keys=True)
+                    copy.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",
+                                 (changed,peer,orphan_rev))
+                    validate_links(copy)
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    self.assertEqual(_incident_evidence(db,copy,1000,1800),"common_incident_backup_mismatch")
+                    copy.execute("UPDATE rf_incident_events SET evidence=? WHERE incident_id=? AND revision=?",
+                                 (orphan[4],peer,orphan_rev))
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
+                    for connection in (db,copy):
+                        connection.execute("DELETE FROM rf_incident_events WHERE incident_id=? AND revision=?",
+                                           (peer,orphan_rev))
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    for connection in (db,copy):
+                        connection.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",orphan)
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
+                    # Snapshot drift without changing any parent reference.
+                    old_name=copy.execute("SELECT ap_name FROM rf_incidents WHERE incident_id=?",(peer,)).fetchone()[0]
+                    copy.execute("UPDATE rf_incidents SET ap_name='fixture-renamed' WHERE incident_id=?",(peer,))
+                    self.assertFalse(backup_matches(db,copy,ids[0]))
+                    copy.execute("UPDATE rf_incidents SET ap_name=? WHERE incident_id=?",(old_name,peer))
+                    self.assertTrue(backup_matches(db,copy,ids[0]))
                     # A review of a non-parent revision on the other child
                     # is also evidence. An unchanged parent or revision count
                     # must not conceal a missing, altered or invalid review.
