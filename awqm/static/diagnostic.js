@@ -627,6 +627,12 @@ function clusterPanel(d){
         c.append(el("p","비교 가능한 Radio의 관측 상태 조합입니다. AAC 변경/유지별 이전·이후 명시적 정상/위험 관측만 분리 집계하며 장애 발생·정상화·서비스 복구를 확정하지 않습니다."),
           table(["AAC 관측","정상 → 정상","정상 → 위험","위험 → 정상","위험 → 위험"],[["변경",outcomes.aac_changed],["유지",outcomes.aac_unchanged]].map(([label,r])=>[label,r.normal_to_normal,r.normal_to_risk,r.risk_to_normal,r.risk_to_risk])));
       }
+      if(Array.isArray(transition.directional_outcomes)&&transition.directional_outcomes.length){
+        c.append(el("p","WLC 방향별 비교 가능 Radio. 같은 WLC는 AAC 유지 관측이며 지속 연결을 증명하지 않습니다. 표에 없는 방향은 비교 가능한 관측 미확보이며 전체 이동 건수 또는 정상화 판정이 아닙니다."),
+          table(["이전 WLC","이후 WLC","비교 Radio","정상 → 정상","정상 → 위험","위험 → 정상","위험 → 위험"],transition.directional_outcomes.map(r=>[
+            r.from,r.to,r.radio_count,r.normal_to_normal,r.normal_to_risk,r.risk_to_normal,r.risk_to_risk
+          ])));
+      }
       if(Array.isArray(transition.gauge_comparisons)&&transition.gauge_comparisons.length){
         const range=(r)=>r&&Number.isFinite(r.min)&&Number.isFinite(r.max)?(r.min===r.max?String(r.min):r.min+" ~ "+r.max):"미확인";
         const comparisons=transition.gauge_comparisons;

@@ -19,7 +19,7 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.store=Store(self.tmp.name,mode="diagnostic")
         self.ledger=QualityLedger(self.store)
 
-    def sample(self,at,owner,*,risk=False,channel=44,split=False,controls=False,prior_risk_controls=False):
+    def sample(self,at,owner,*,risk=False,channel=44,split=False,controls=False,prior_risk_controls=False,reverse=False):
         inv=[{"name":"private-ap","ip":"192.0.2.10","mac":"00:11:22:33:44:55"}]
         active=[{"name":"private-ap","ip":"192.0.2.10","roles":["A"],
                  "radios":[{"band":"5GHz","channel":channel,"radio_id":0,"clients":1}]}]
@@ -33,6 +33,8 @@ class ClusterTransitionReviewTests(unittest.TestCase):
             control_rows.extend(((1,owner,False),(2,"w2",False),(3,"w1",risk)))
         if prior_risk_controls:
             control_rows.extend(((4,owner,True),(5,owner,not risk)))
+        if reverse:
+            control_rows.append((6,"w2" if owner=="w1" else "w1",False))
         if control_rows:
             for i,control_owner,control_risk in control_rows:
                 name="control-ap-"+str(i)
@@ -220,6 +222,8 @@ class ClusterTransitionReviewTests(unittest.TestCase):
                   "aac_unchanged":{"normal_to_normal":2,"normal_to_risk":0,
                                   "risk_to_normal":0,"risk_to_risk":0}}
         self.assertEqual(result["comparison_outcomes"],expected)
+        self.assertEqual([(r["from"],r["to"],r["radio_count"]) for r in result["directional_outcomes"]],
+                         [("w1","w1",1),("w1","w2",2),("w2","w2",1)])
         self.assertEqual(result["comparison_coverage"]["comparable_radio_count"],4)
         self.assertEqual(result["membership_context"]["new_peer_self_disagreements"],1)
         self.assertEqual(result["service_impact"],"unverified")
@@ -255,6 +259,38 @@ class ClusterTransitionReviewTests(unittest.TestCase):
                          result["comparison_coverage"]["comparable_radio_count"])
         self.assertEqual(result["status"],"transition_observation")
         self.assertEqual(result["rows"],[{"from":"w1","to":"w2","ap_count":1,"radio_count":1}])
+
+    def test_directional_outcomes_partition_and_public_cache(self):
+        before=self.sample(1000,"w1",controls=True,prior_risk_controls=True,reverse=True)
+        self.observe(before,1000)
+        after=self.sample(1060,"w2",risk=True,controls=True,prior_risk_controls=True,reverse=True)
+        result=self.observe(after,1060)
+        def row(a,b,nn,nr,rn,rr):
+            return {"from":a,"to":b,"radio_count":nn+nr+rn+rr,
+                    "normal_to_normal":nn,"normal_to_risk":nr,
+                    "risk_to_normal":rn,"risk_to_risk":rr}
+        expected=[row("w1","w1",0,1,0,0),row("w1","w2",1,1,1,1),
+                  row("w2","w1",1,0,0,0),row("w2","w2",1,0,0,0)]
+        self.assertEqual(result["directional_outcomes"],expected)
+        self.assertEqual(sum(r["radio_count"] for r in expected),
+                         result["comparison_coverage"]["comparable_radio_count"])
+        for kind in ("aac_changed","aac_unchanged"):
+            cohort=[r for r in expected if (r["from"]!=r["to"])==(kind=="aac_changed")]
+            self.assertEqual({k:sum(r[k] for r in cohort) for k in result["comparison_outcomes"][kind]},
+                             result["comparison_outcomes"][kind])
+        view=DiagnosticView(self.store,lambda:1061)
+        view.publish({"cluster":{"nodes":[],"transition_review":result}})
+        public=view.page()["cluster"]["transition_review"]
+        self.assertEqual(public["directional_outcomes"],expected)
+        self.assertNotIn("control-ap",json.dumps(public))
+        result["directional_outcomes"][0]["radio_count"]=999
+        self.assertEqual(self.observe(after,1062)["directional_outcomes"],expected)
+        # No observed direction is invented when the baseline is incomplete.
+        self.review.clear()
+        reduced=(before[0],[r for r in before[1] if r.ap_name=="private-ap"],before[2])
+        self.observe(reduced,1000)
+        self.assertEqual(self.observe(after,1060)["directional_outcomes"],
+                         [row("w1","w2",0,1,0,0)])
 
     def test_gauge_state_excludes_unknown_and_ambiguous_controls(self):
         def record(u,i,n,status):

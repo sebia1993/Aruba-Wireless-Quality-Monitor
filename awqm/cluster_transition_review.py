@@ -229,9 +229,13 @@ class ClusterTransitionReview:
             "comparable_radio_count":0,
         }
         # All comparable pairs, including those outside a new-risk group.
-        outcomes={kind:{prior+"_to_"+after:0 for prior in ("normal","risk")
-                        for after in ("normal","risk")}
-                  for kind in ("aac_changed","aac_unchanged")}
+        def empty_outcomes():
+            return {prior+"_to_"+after:0 for prior in ("normal","risk")
+                    for after in ("normal","risk")}
+        outcomes={kind:empty_outcomes() for kind in ("aac_changed","aac_unchanged")}
+        # Direction-specific partitions use exactly the same comparable pairs.
+        # A diagonal row is an unchanged AAC, not proof of uninterrupted service.
+        directional=defaultdict(empty_outcomes)
         for rid,new in records.items():
             old=prior_records.get(rid)
             if old is None:
@@ -243,7 +247,9 @@ class ClusterTransitionReview:
             if category!="comparable":
                 continue
             kind="aac_changed" if old[1]!=new[1] else "aac_unchanged"
-            outcomes[kind][prior_state+"_to_"+state]+=1
+            outcome=prior_state+"_to_"+state
+            outcomes[kind][outcome]+=1
+            directional[(old[1],new[1])][outcome]+=1
             if prior_state=="risk":
                 if old[1]!=new[1]:
                     prior_risk[(old[1],new[1])][state]+=1
@@ -265,6 +271,11 @@ class ClusterTransitionReview:
             "current_start":lo,"current_end":hi,
             "comparison_coverage":coverage,
             "comparison_outcomes":outcomes,
+            # Only nonempty observed directions, bounded by the configured
+            # controller pairs. No zero-filled directions imply missing data.
+            "directional_outcomes":[{"from":a,"to":b,"radio_count":sum(counts.values()),
+                                     **counts}
+                                    for (a,b),counts in sorted(directional.items())],
             "rows":[{"from":a,"to":b,"ap_count":len(g["aps"]),"radio_count":g["radios"]}
                     for (a,b),g in sorted(groups.items())],
             "gauge_comparisons":[{"from":a,"to":b,"radio_count":g["radios"],
