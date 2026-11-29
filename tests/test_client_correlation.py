@@ -65,6 +65,27 @@ class CorrelationTests(unittest.TestCase):
               "c":observation(1360,65,22,70),"d":observation(1360,70,5,80)}
         self.assertFalse(c.evaluate(rows,1360))
 
+    def test_current_cohort_requires_common_window(self):
+        for shift,expected in ((0,True),(6,True),(7,False),(12,False)):
+            with self.subTest(shift=shift):
+                c=ClientCorrelation({"w1":CorrelationApproval("station",900,3000)})
+                c.evaluate({k:observation(1000) for k in ("a","b","c")},1000)
+                rows={"a":observation(1360,20,35,0),
+                      "b":observation(1360-shift,60,25,60),
+                      "c":observation(1360+shift,65,22,70)}
+                result=c.evaluate(rows,1360+shift)
+                self.assertEqual("a" in result,expected)
+                if expected:
+                    self.assertEqual(result["a"]["peer_comparable"],2)
+                    self.assertEqual(result["a"]["peer_degraded"],2)
+        # A third individually aligned but nondegraded peer cannot be
+        # discarded just to rescue the current common time window.
+        c=ClientCorrelation({"w1":CorrelationApproval("station",900,3000)})
+        c.evaluate({k:observation(1000) for k in ("a","b","c","d")},1000)
+        rows={"a":observation(1360,20,35,0),"b":observation(1348,60,25,60),
+              "c":observation(1348,65,22,70),"d":observation(1372)}
+        self.assertFalse(c.evaluate(rows,1372))
+
     def test_exact_correlation_approval_restarts_baseline(self):
         original=CorrelationApproval("station",900,3000,False,"first")
         renewed=replace(original,tag="renewed")
@@ -207,6 +228,45 @@ class CorrelationTests(unittest.TestCase):
             history=l.correlation.history[l.token("client",m)][1]
             latest.append(max(b["end"] for b in history if 300<=1420-b["end"]<=900))
         self.assertEqual(latest,[1120,1060])
+
+    def test_live_pipeline_withholds_split_current_cohort(self):
+        r,s,q,a,assoc,bss,d=fixture()
+        devices=[MAC,"02:00:00:00:01:03","02:00:00:00:01:04"]
+        l=LiveClients({"w1":ClientApproval("tag",900,1900,True,"ct")},key=b"fixture",
+             station_approvals={"w1":StationApproval("ct",900,1800,"station")},
+             correlation_approvals={"w1":CorrelationApproval("station",900,1800)})
+        claims={m:{**a,"client_mac":m} for m in devices}
+        counters={m:[1000,100] for m in devices}
+        for i,t in enumerate(range(1000,1421,60)):
+            r=replace(r,observed_at=t);s=replace(s,observed_at=t)
+            q={r.radio_id:{"observed_at":t,"status":"PERSISTENT","score":50}}
+            assoc=replace(assoc,observed_at=t-25,data=list(claims.values()))
+            bss=replace(bss,observed_at=t-26)
+            health=[90,90,90] if t<1420 else [20,60,60]
+            snr=[30,30,30] if t<1420 else [12,22,22]
+            detail=replace(d,observed_at=t,data=[{**d.data[0],"client_mac":m,"health":h,"ack_snr":n}
+                 for m,h,n in zip(devices,health,snr)])
+            self.assertEqual(l.ingest(detail,"w1",s,assoc,bss,[r],q,claims,t),3)
+            for m,offset in zip(devices,(0,-12,12) if t==1420 else (0,0,0)):
+                counters[m][0]+=200;counters[m][1]+=70 if t==1420 else 10
+                at=t+offset
+                stamp=AssociationStamp(a["ap_name"],BSS,SSID,2,1,471+i*60+offset,at)
+                read=Reading("show ap debug client-stats","success",at,{"before":stamp,"after":stamp,
+                      "counters":{"sent":counters[m][0],"retried":counters[m][1]}},generation=1,target=m)
+                self.assertEqual(l.ingest(read,"w1",s,assoc,bss,[r],q,claims,max(t,at)),1)
+            views=l.publish([r],[s],q,claims,t+(12 if t==1420 else 0))
+        self.assertEqual(len(views),3)
+        self.assertTrue(all(x["station_tx_activity"]=="successful_tx_observed" for x in views))
+        self.assertEqual(sorted(x["station_end"] for x in views),[1408,1420,1432])
+        self.assertTrue(all(x["station_start"]==1360 for x in views))
+        self.assertTrue(all(x["candidate"] is None and x["airtime"] is None for x in views))
+        with tempfile.TemporaryDirectory() as root:
+            st=Store(root,mode="diagnostic");st.save(r)
+            v=DiagnosticView(st,lambda:1432)
+            v.publish({},[(r.radio_id,1420)],client_views=views,client_enabled=True)
+            published=v.clients_page()["rows"]
+            self.assertEqual(len(published),3)
+            self.assertTrue(all(x["candidate"] is None for x in published))
 
     def test_cohort_selection_preserves_controller_cap(self):
         from awqm.jobs import Jobs

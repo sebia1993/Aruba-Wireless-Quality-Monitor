@@ -60,6 +60,15 @@ def load_correlation_approvals(cfg,stations,now=None,retention_enabled=False):
         result[r["controller"]]=CorrelationApproval(s.tag,r["approved_at"],r["valid_until"],persist,tag)
     return result
 
+def _common_window(intervals):
+    """Require one shared interval, not only pairwise overlap with a target."""
+    starts=[x["start"] for x in intervals]
+    ends=[x["end"] for x in intervals]
+    longest=max(e-s for s,e in zip(starts,ends))
+    return (longest>0 and max(ends)-min(ends)<=30
+            and (min(ends)-max(starts))*5>=longest*4)
+
+
 class ClientCorrelation:
     def __init__(self,approvals,max_clients=5000):
         self.approvals=dict(approvals);self.max_clients=max_clients;self.history={}
@@ -138,19 +147,18 @@ class ClientCorrelation:
                     # Most recent eligible baseline, not the best or worst one.
                     base=baseline[-1]
                     degraded=base["health"]-y["health"]>=20 or y["retry"]-base["retry"]>=15
-                    peers.append((degraded,min(y["until"],base["until"],y["end"]+90,base["end"]+901),base))
-                degraded=sum(d for d,_,_ in peers)
+                    peers.append((degraded,min(y["until"],base["until"],y["end"]+90,base["end"]+901),base,y))
+                degraded=sum(d for d,_,_,_ in peers)
                 if len(peers)>=2 and degraded>=2:
-                    # A common current interval alone is insufficient:
-                    # require one common earlier window for the comparable
-                    # cohort, not a favorable subset or hand-picked sample.
-                    starts=[b["start"] for _,_,b in peers]
-                    ends=[b["end"] for _,_,b in peers]
-                    longest=max(e-s for s,e in zip(starts,ends))
-                    if max(ends)-min(ends)>30 or (min(ends)-max(starts))*5<longest*4:
+                    # Pairwise target overlap can conceal a disjoint peer
+                    # cohort. Require a shared current window across the
+                    # target and every comparable peer, as well as a shared
+                    # earlier peer window; never cherry-pick a subset.
+                    if (not _common_window([x]+[y for _,_,_,y in peers])
+                            or not _common_window([b for _,_,b,_ in peers])):
                         continue
                     result[ident]={"candidate":"RF03","confidence":"low","peer_comparable":len(peers),
-                        "peer_degraded":degraded,"candidate_until":min(x["until"],x["end"]+90,*(t for _,t,_ in peers)),
+                        "peer_degraded":degraded,"candidate_until":min(x["until"],x["end"]+90,*(t for _,t,_,_ in peers)),
                         "candidate_scope":"indirect_successful_retry_peer_degradation"}
                     self._candidate_approvals[ident]=self.approvals[x["controller"]]
         return result
