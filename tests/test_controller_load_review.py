@@ -185,7 +185,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
             for ident in ids:
                 self.assertEqual(ledger.incidents.detail(ident)["state"],"PERSISTENT")
             # Exercise the real validated pair -> immutable SQLite parent path.
-            from awqm.common_incidents import CommonIncidents,validate_links,backup_matches
+            from awqm.common_incidents import CommonIncidents,validate_links,backup_matches,held_children
             from awqm.maintenance import verified_backup,restore_new
             from awqm.retention import _incident_reference_holds,readonly
             from pathlib import Path
@@ -194,6 +194,20 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 p=Path(dst)
                 before=verified_backup(store,p/"before",include_aggregates=False)
                 self.assertEqual(view.incident_list(1,"all",0,1366,query="parent:"+"f"*32)["total"],0)
+                # Reciprocal RF evidence already references both children.
+                # Preflight must preserve those existing holds, not erase them.
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='rf_common_incidents'").fetchone())
+                    self.assertEqual(held_children(db,set(ids)),set())
+                    original_holds=_incident_reference_holds(db,set(ids))
+                    self.assertEqual(original_holds,set(ids))
+                    original_core=tuple(db.iterdump())
+                def assert_preflight_read_only():
+                    with store.lock,store._db(store.root/"core.db") as db:
+                        self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='rf_common_incidents'").fetchone())
+                        self.assertEqual(held_children(db,set(ids)),set())
+                        self.assertEqual(_incident_reference_holds(db,set(ids)),original_holds)
+                        self.assertEqual(tuple(db.iterdump()),original_core)
                 previewer=CommonIncidents(store,initialize=False)
                 expected_preview={"status":"checked","evaluated_at":1365,"group_count":1,
                     "eligible_new_groups":1,"existing_groups":0,"withheld_groups":0}
@@ -201,9 +215,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(previewer.preview_initial("w2",result,1365),
                     dict(expected_preview,eligible_new_groups=0,withheld_groups=1))
                 self.assertIsNone(previewer.preview_initial("w1",result,common["valid_until"]))
-                with store.lock,store._db(store.root/"core.db") as db:
-                    self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='rf_common_incidents'").fetchone())
-                    self.assertEqual(_incident_reference_holds(db,set(ids)),set())
+                assert_preflight_read_only()
                 # Same operational coordinator path; one bounded preflight per
                 # exact observation and no persistence or new retention hold.
                 from awqm.engine import Engine
@@ -213,6 +225,7 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     self.assertEqual(preflight_engine._preview_common_initial("w1",result,1365),expected_preview)
                     with patch.object(CommonIncidents,"preview_initial",side_effect=AssertionError("duplicate query")):
                         self.assertEqual(preflight_engine._preview_common_initial("w1",result,1365),expected_preview)
+                    assert_preflight_read_only()
                     preflight_engine.paused=True
                     self.assertIsNone(preflight_engine._preview_common_initial("w1",result,1365))
                     self.assertEqual(preflight_engine.common_initial_previews,{})
