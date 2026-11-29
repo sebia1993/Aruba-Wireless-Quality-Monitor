@@ -194,10 +194,50 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 p=Path(dst)
                 before=verified_backup(store,p/"before",include_aggregates=False)
                 self.assertEqual(view.incident_list(1,"all",0,1366,query="parent:"+"f"*32)["total"],0)
+                previewer=CommonIncidents(store,initialize=False)
+                expected_preview={"status":"checked","evaluated_at":1365,"group_count":1,
+                    "eligible_new_groups":1,"existing_groups":0,"withheld_groups":0}
+                self.assertEqual(previewer.preview_initial("w1",result,1365),expected_preview)
+                self.assertEqual(previewer.preview_initial("w2",result,1365),
+                    dict(expected_preview,eligible_new_groups=0,withheld_groups=1))
+                self.assertIsNone(previewer.preview_initial("w1",result,common["valid_until"]))
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='rf_common_incidents'").fetchone())
+                    self.assertEqual(_incident_reference_holds(db,set(ids)),set())
+                # Same operational coordinator path; one bounded preflight per
+                # exact observation and no persistence or new retention hold.
+                from awqm.engine import Engine
+                from unittest.mock import Mock,patch
+                preflight_engine=Engine([Mock(controller="w1")],store,quality_ledger=ledger)
+                try:
+                    self.assertEqual(preflight_engine._preview_common_initial("w1",result,1365),expected_preview)
+                    with patch.object(CommonIncidents,"preview_initial",side_effect=AssertionError("duplicate query")):
+                        self.assertEqual(preflight_engine._preview_common_initial("w1",result,1365),expected_preview)
+                    preflight_engine.paused=True
+                    self.assertIsNone(preflight_engine._preview_common_initial("w1",result,1365))
+                    self.assertEqual(preflight_engine.common_initial_previews,{})
+                    preflight_engine.paused=False
+                    with patch.object(CommonIncidents,"preview_initial",side_effect=OSError("fixture")):
+                        self.assertIsNone(preflight_engine._preview_common_initial("w1",result,1365))
+                    self.assertEqual(preflight_engine.error,"OSError")
+                    preflight_engine.recover_storage()
+                    public=deepcopy(result)
+                    public["common_incident_review"]["capture_preview"]=preflight_engine._preview_common_initial("w1",result,1365)
+                    preview_view=DiagnosticView(store,lambda:1365,incidents=ledger.incidents)
+                    meta={"cluster":{"nodes":[{"controller":"w1","load_review":public}]}}
+                    preview_view.publish(meta,[(r.radio_id,r.observed_at) for r in radios],quality=quality)
+                    exposed=preview_view.page()["cluster"]["nodes"][0]["load_review"]["common_incident_review"]["capture_preview"]
+                    self.assertEqual(exposed,expected_preview)
+                    self.assertNotIn(a.radio_id,json.dumps(exposed))
+                    preview_view.publish(dict(meta,paused=True),[(r.radio_id,r.observed_at) for r in radios],quality=quality)
+                    self.assertEqual(preview_view.page()["cluster"]["nodes"][0]["load_review"],
+                                     {"status":"not_evaluated","reason":"stale_or_paused"})
+                finally:preflight_engine.close()
                 parents=CommonIncidents(store)
                 invalid=deepcopy(result)
                 invalid["common_incident_review"]["group_review"]["groups"][0]["pair_count"]=2
                 self.assertEqual(parents.capture("w1",invalid,1365),[])
+                self.assertIsNone(previewer.preview_initial("w1",invalid,1365))
                 self.assertEqual(parents.capture("w2",result,1365),[])
                 self.assertEqual(parents.capture("w1",result,result["common_incident_review"]["valid_until"]),[])
                 # Neighbor evidence is committed five seconds after the
@@ -213,6 +253,8 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     self.assertEqual(json.loads(payload)["observed_at"],1360)
                     db.execute("UPDATE rf_incident_events SET at=1366 WHERE incident_id=? AND revision=?",(ids[0],rev))
                 self.assertEqual(parents.capture("w1",result,1366),[])
+                self.assertEqual(previewer.preview_initial("w1",result,1366),
+                    dict(expected_preview,evaluated_at=1366,eligible_new_groups=0,withheld_groups=1))
                 with store.lock,store._db(store.root/"core.db") as db:
                     db.execute("UPDATE rf_incident_events SET at=1359 WHERE incident_id=? AND revision=?",(ids[0],rev))
                 self.assertEqual(parents.capture("w1",result,1365),[])
@@ -227,6 +269,8 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     db.execute("UPDATE rf_incidents SET evidence=? WHERE incident_id=?",(payload,ids[0]))
                 created=parents.capture("w1",result,1365)
                 self.assertEqual(len(created),1)
+                self.assertEqual(previewer.preview_initial("w1",result,1365),
+                    dict(expected_preview,eligible_new_groups=0,existing_groups=1))
                 self.assertEqual(parents.capture("w1",result,1365),created)
                 self.assertEqual(CommonIncidents(store).capture("w1",result,1365),created)
                 # The authenticated list uses exact verified membership and
@@ -286,6 +330,8 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     bad=json.dumps(dict(json.loads(original),cpu_percent=69),sort_keys=True)
                     db.execute("UPDATE rf_common_incidents SET evidence=? WHERE parent_id=?",(bad,created[0]))
                 self.assertEqual(parents.capture("w1",result,1365),[])
+                self.assertEqual(previewer.preview_initial("w1",result,1365),
+                    dict(expected_preview,eligible_new_groups=0,withheld_groups=1))
                 self.assertEqual(view.incident_detail(ids[0])["common_incident_lifecycle"]["status"],"unavailable")
                 with self.assertRaisesRegex(RuntimeError,"common incident search unavailable"):
                     view.incident_list(1,"all",0,1366,query=query)

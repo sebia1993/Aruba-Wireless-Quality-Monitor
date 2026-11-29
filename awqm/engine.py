@@ -64,6 +64,8 @@ class Engine:
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
         # One attempted frame per controller. No per-incident unbounded map.
         self.common_recovery_attempts={}
+        # One exact candidate preflight per controller, not per Incident.
+        self.common_initial_previews={}
         self.cluster_transition_review=ClusterTransitionReview(self.workers)
         if simulation and live_neighbors:raise ValueError("live neighbor path is separate from demo")
         self.live_neighbors=live_neighbors;self.neighbor_frames={};self.neighbor_pending={};self.neighbor_views={};self.neighbor_refresh_at=None
@@ -179,6 +181,29 @@ class Engine:
             result["selected_history"]={"enabled":True,"pending":pending,
                 "storage_error":self.error,"field_validated":False}
         return result
+
+    def _preview_common_initial(self,name,review,now):
+        """Check the same committed initial-capture contract without writes."""
+        common=review.get("common_incident_review",{})
+        if (self.simulation or self.paused or self.error or not self.quality_ledger
+                or review.get("status")!="review_candidate"
+                or common.get("status")!="review_pairs"
+                or not common.get("group_review",{}).get("groups")
+                or not now<min(review.get("valid_until",0),common.get("valid_until",0))):
+            self.common_initial_previews.pop(name,None)
+            return None
+        try:
+            key=json.dumps(review,sort_keys=True,allow_nan=False)
+            previous=self.common_initial_previews.get(name)
+            if previous is not None and previous[0]==key:
+                return dict(previous[1]) if previous[1] is not None else None
+            result=CommonIncidents(self.store,initialize=False).preview_initial(name,review,now)
+        except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
+            self.common_initial_previews.pop(name,None)
+            self.error=type(exc).__name__
+            return None
+        self.common_initial_previews[name]=(key,result)
+        return dict(result) if result is not None else None
 
     def _capture_common_recovery(self,name,review,now):
         """Persist only accepted recovery evidence for an already stored group.
@@ -434,8 +459,14 @@ class Engine:
                             snapshots_by_controller.get(name),radios,self.field_quality,review_now,
                             history=self.controller_load_history[name],neighbor_views=self.neighbor_views)
                         if name not in maintenance_blocked:
+                            preview=self._preview_common_initial(name,node['load_review'],review_now)
+                            if preview is not None:
+                                node['load_review']['common_incident_review']['capture_preview']=preview
                             self._capture_common_recovery(name,node['load_review'],review_now)
+                        else:
+                            self.common_initial_previews.pop(name,None)
                     else:
+                        self.common_initial_previews.pop(name,None)
                         self.controller_load_history[name].clear()
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
             self.last_result={"mode":"demo" if self.simulation else "diagnostic","field_validated":False,

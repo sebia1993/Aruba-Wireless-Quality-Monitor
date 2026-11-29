@@ -170,6 +170,14 @@ class CommonIncidents:
               ON rf_common_incident_children(parent_id,child_id);
             """)
 
+    def preview_initial(self,controller,review,now):
+        """Read-only initial parent preflight; never creates tables or holds.
+
+        Counts refer only to the exact candidate groups at evaluation time.
+        Eligible evidence is not authorization to persist a parent.
+        """
+        return self._capture_initial(controller,review,now,preview=True)
+
     def capture(self,controller,review,now):
         """Freeze first complete evidence and exact child revisions atomically.
 
@@ -178,27 +186,33 @@ class CommonIncidents:
         recovery. Subsequent valid observations of the same group return
         the existing parent without rewriting its original evidence.
         """
+        return self._capture_initial(controller,review,now,preview=False)
+
+    def _capture_initial(self,controller,review,now,*,preview):
         if (not _integer(now) or review.get("status")!="review_candidate"
                 or review.get("code")!="CL01" or review.get("verified") is not False
-                or review.get("service_impact")!="unverified"):return []
+                or review.get("service_impact")!="unverified"):return None if preview else []
         radio_at=review.get("radio_at")
         common=review.get("common_incident_review",{})
         if (not _integer(radio_at) or not 0<=now-radio_at<=90
                 or not _integer(review.get("valid_until")) or now>=review["valid_until"]
                 or common.get("status")!="review_pairs" or common.get("verified") is not False
                 or common.get("service_impact")!="unverified"
-                or not _integer(common.get("valid_until")) or now>=common["valid_until"]):return []
+                or not _integer(common.get("valid_until")) or now>=common["valid_until"]):return None if preview else []
         pairs=common.get("pairs")
-        if not _pairs_valid(pairs,radio_at):return []
+        if not _pairs_valid(pairs,radio_at):return None if preview else []
         group_review=review_common_groups(pairs)
-        if group_review!=common.get("group_review"):return []
+        if group_review!=common.get("group_review"):return None if preview else []
         times=[review.get(k) for k in ("cpu_at","datapath_at","radio_at")]
-        if not all(_integer(t) and 0<=now-t<=90 for t in times):return []
-        if not _resource_window_valid(review,radio_at,pairs):return []
-        if any(not 0<=now-p["window_end"]<=90 or now-p["window_start"]>90 for p in pairs):return []
+        if not all(_integer(t) and 0<=now-t<=90 for t in times):return None if preview else []
+        if not _resource_window_valid(review,radio_at,pairs):return None if preview else []
+        if any(not 0<=now-p["window_end"]<=90 or now-p["window_start"]>90 for p in pairs):return None if preview else []
         resources={k:review.get(k) for k in ("cpu_percent","datapath_max_1s_percent","datapath_max_4s_percent")}
-        parents=[]
+        parents=[];eligible=0
         with self.store.lock,self.store._db(self.store.root/"core.db") as c:
+            has_schema=schema(c)
+            if not has_schema and not preview:
+                raise ValueError("common incident schema unavailable")
             for group in group_review["groups"]:
                 ids=group["incident_ids"]
                 rows=[c.execute("""SELECT radio_id,first_at,last_at,evidence_rev,controller,state,ended_at
@@ -206,19 +220,23 @@ class CommonIncidents:
                 if any(r is None or r[2]!=radio_at or r[4]!=controller or r[5]!="PERSISTENT"
                        or r[6] is not None or not _revision(c,i,r[3],radio_at,group["window_end"]) for i,r in zip(ids,rows)):continue
                 if not _child_identity_valid(rows):continue
-                existing={r[0] for i in ids for r in c.execute(
+                existing=({r[0] for i in ids for r in c.execute(
                     "SELECT parent_id FROM rf_common_incident_children WHERE child_id=?",(i,))}
+                    if has_schema else set())
                 if existing:
                     if len(existing)==1:
                         parent=next(iter(existing))
                         saved=[r[0] for r in c.execute("""SELECT child_id FROM rf_common_incident_children
-                            WHERE parent_id=? ORDER BY child_id""",(parent,))]
+                            WHERE parent_id=? ORDER BY child_id LIMIT 201""",(parent,))]
                         if saved==ids:
                             row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
                             if row is not None:
                                 try:_validated_parent(c,row)
                                 except ValueError:continue
                                 parents.append(parent)
+                    continue
+                if preview:
+                    eligible+=1
                     continue
                 parent=uuid4().hex
                 links=[p for p in pairs if set(p["incident_ids"])<=set(ids)]
@@ -239,6 +257,11 @@ class CommonIncidents:
                 c.executemany("INSERT INTO rf_common_incident_children VALUES(?,?,?)",
                               [(i,parent,r[3]) for i,r in zip(ids,rows)])
                 parents.append(parent)
+        if preview:
+            total=len(group_review["groups"])
+            return {"status":"checked","evaluated_at":now,"group_count":total,
+                    "eligible_new_groups":eligible,"existing_groups":len(parents),
+                    "withheld_groups":total-eligible-len(parents)}
         return parents
 
     @classmethod

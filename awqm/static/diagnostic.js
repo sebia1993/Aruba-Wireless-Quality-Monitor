@@ -678,6 +678,10 @@ function clusterPanel(d){
           c.append(el("p",r.controller+" · 검토 쌍 "+v.pairs.length+"개"),table(
             ["기존 Incident 1","기존 Incident 2","RF 후보","중첩 MHz","공통 관측 구간"],
             v.pairs.map(p=>[...p.incident_ids,p.rf_candidate,p.overlap_mhz,kst(p.window_start)+" ~ "+kst(p.window_end)])));
+          const preview=v.capture_preview;
+          if(preview?.status==="checked"){
+            c.append(el("p",`상위 Incident 저장 사전검토 (${kst(preview.evaluated_at)}) · 신규 근거 충족 ${preview.eligible_new_groups} / 기존 집단 일치 ${preview.existing_groups} / 보류 ${preview.withheld_groups} (검토 집단 ${preview.group_count}개). 해당 시각의 읽기 전용 검사이며 실제 생성·보존 승인 또는 현재 상태 확정이 아닙니다.`));
+          }
           const g=v.group_review;
           if(g){
             c.append(el("p","상위 Incident 검토 집단 "+g.groups.length+"개 · 연결 근거 불완전 또는 공통 시간 불일치로 보류된 집단 "+g.withheld_components+"개. 모든 구성원 간 직접 근거 필요; 연쇄 연결만으로 그룹화하지 않습니다."));
