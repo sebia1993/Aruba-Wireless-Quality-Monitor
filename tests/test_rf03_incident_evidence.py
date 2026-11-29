@@ -97,7 +97,9 @@ class RF03EvidenceTests(unittest.TestCase):
                     ident:client_observation(1360,20,35,0),
                     "peer-a":client_observation(1360,60,25,60),
                     "peer-b":client_observation(1360,65,22,70)},1360)[ident]
-                client.rows={ident:{"radio_id":r.radio_id}}
+                client.rows={ident:{"radio_id":r.radio_id,"controller":"w1",
+                    "observed_at":1360,"valid_until":3000,
+                    "client_approval":client._client_approval_context(client.approvals["w1"])}}
                 client.views=[{"id":ident,"controller":"w1","station_start":1300,"station_end":1360,**candidate}]
                 return client,ident
             client,ident=evaluated_client(False)
@@ -105,6 +107,10 @@ class RF03EvidenceTests(unittest.TestCase):
             client.correlation.approvals["w1"]=CorrelationApproval("station",900,3000,True)
             # New retention permission must not retroactively authorize
             # a candidate produced using a non-retention baseline.
+            self.assertEqual(client.persist_correlations(l.incidents,[r],[s],{r.radio_id:q},1365),0)
+            client,ident=evaluated_client(True)
+            from dataclasses import replace
+            client.approvals["w1"]=replace(client.approvals["w1"],valid_until=2900)
             self.assertEqual(client.persist_correlations(l.incidents,[r],[s],{r.radio_id:q},1365),0)
             client,ident=evaluated_client(True)
             self.assertEqual(client.persist_correlations(l.incidents,[r],[s],{r.radio_id:q},1365),1)

@@ -89,6 +89,48 @@ class LiveClientTests(unittest.TestCase):
         self.assertEqual(l.publish([peer],[s,replace(s,controller="w2")],q,{MAC:a},1010),[])
         self.assertFalse(l.rows)
 
+    def test_client_approval_change_withholds_existing_link_and_station(self):
+        r,s,q,a,assoc,bss,d=fixture()
+        initial=ClientApproval("tag",900,1900,True,"ct")
+        for changed in (replace(initial,tag="renewed"),
+                        replace(initial,valid_until=1700),
+                        replace(initial,automatic=False),None):
+            with self.subTest(changed=changed):
+                l=LiveClients({"w1":initial},key=b"fixture",
+                    station_approvals={"w1":StationApproval("ct",900,1800,"station")})
+                self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
+                stamp=AssociationStamp(a["ap_name"],BSS,SSID,2,1,471,1010)
+                read=Reading("show ap debug client-stats","success",1010,
+                    {"before":stamp,"after":stamp,"counters":{"sent":1000,"retried":100}},
+                    generation=1,target=MAC)
+                self.assertEqual(l.ingest(read,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
+                views=l.publish([r],[s],q,{MAC:a},1010)
+                self.assertEqual(len(views),1)
+                self.assertNotIn("client_approval",views[0])
+                if changed is None:l.approvals.clear()
+                else:l.approvals["w1"]=changed
+                # Even a still-valid old Station approval cannot authorize
+                # a Client Table observation made under another approval.
+                from awqm.jobs import Jobs
+                class Worker:
+                    def __init__(self):self.jobs=Jobs()
+                    def submit_detail(self,*args,**kwargs):
+                        raise AssertionError("stale client observation scheduled")
+                self.assertEqual(l.plan_station({MAC:a},1010,{"w1":Worker()}),[])
+                self.assertEqual(l.ingest(read,"w1",s,assoc,bss,[r],q,{MAC:a},1010),0)
+                self.assertEqual(l.publish([r],[s],q,{MAC:a},1010),[])
+                self.assertFalse(l.rows);self.assertFalse(l.station)
+                self.assertFalse(l.correlation.history)
+                with tempfile.TemporaryDirectory() as root:
+                    st=Store(root,mode="diagnostic");st.save(r)
+                    v=DiagnosticView(st,lambda:1010)
+                    v.publish({},[(r.radio_id,1000)],client_views=l.views,client_enabled=True)
+                    self.assertEqual(v.clients_page()["total"],0)
+                l.approvals["w1"]=initial
+                self.assertEqual(l.publish([r],[s],q,{MAC:a},1010),[])
+                self.assertEqual(l.ingest(d,"w1",s,assoc,bss,[r],q,{MAC:a},1010),1)
+                self.assertEqual(len(l.publish([r],[s],q,{MAC:a},1010)),1)
+
     def test_separate_approval(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);(p/"config").mkdir()

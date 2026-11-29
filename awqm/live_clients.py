@@ -82,6 +82,17 @@ class LiveClients:
         self.aggregate_written={}
     def token(self,kind,value):
         return hmac.new(self.key,(kind+"|"+value).encode(),hashlib.sha256).hexdigest()[:32]
+    @staticmethod
+    def _client_approval_context(approval):
+        return (approval.radio_tag,approval.approved_at,approval.valid_until,
+                approval.automatic,approval.tag)
+
+    def _client_matches(self,row,now):
+        approval=self.approvals.get(row["controller"])
+        return bool(approval and row.get("client_approval")==self._client_approval_context(approval)
+                    and approval.permits(approval.radio_tag,row["observed_at"],now)
+                    and now<row["valid_until"])
+
     def eligible(self,r,s,q,now,automatic=False):
         a=self.approvals.get(r.controller)
         return bool(a and (not automatic or a.automatic) and s and s.controller==r.controller and q and r.valid and
@@ -150,7 +161,7 @@ class LiveClients:
                 observed_at=reading.observed_at,health=d["health"],snr=d["ack_snr"],last_phy_rate=d["tx_rate"],
                 quality_score=score,quality_status=status,airtime=None,retry=None,candidate=None,
                 scope="locally_attested_client_table",valid_until=min(a.valid_until,snapshot.field_until),
-                context=snapshot.field_connection,radio_epoch=r.epoch,network=self.token("network",d["ssid"]),association=self.token("association",json.dumps([d["bssid"],d["ssid"]])))))
+                context=snapshot.field_connection,client_approval=self._client_approval_context(a),radio_epoch=r.epoch,network=self.token("network",d["ssid"]),association=self.token("association",json.dumps([d["bssid"],d["ssid"]])))))
         # No raw MAC, BSSID or SSID is retained by the client ledger.
         # A new detail observation replaces this AP's previous view. Missing
         # entries are not interpreted as disconnection or proof of recovery.
@@ -158,7 +169,7 @@ class LiveClients:
         for ident,row in new:
             previous.discard(ident)
             old=self.rows.get(ident)
-            if not old or (old["context"],old["association"],old["radio_id"],old["radio_epoch"])!=(row["context"],row["association"],row["radio_id"],row["radio_epoch"]):
+            if not old or (old["controller"],old["context"],old["association"],old["radio_id"],old["radio_epoch"],old["client_approval"])!=(row["controller"],row["context"],row["association"],row["radio_id"],row["radio_epoch"],row["client_approval"]):
                 self._forget_station(ident)
             self.rows[ident]=row
         for ident in previous:
@@ -176,7 +187,7 @@ class LiveClients:
     def _station_matches(self,station,row,now):
         approval=self.station_approvals.get(row["controller"])
         client=self.approvals.get(row["controller"])
-        return bool(approval and client and
+        return bool(approval and client and self._client_matches(row,now) and
             station["approval"]==self._station_approval_context(approval) and
             approval.permits(client.tag,station["bracket_start"],now) and
             station["controller"]==row["controller"] and
@@ -191,7 +202,7 @@ class LiveClients:
         rs=unambiguous_radios(radios)
         claims={self.token("client",m):v for m,v in clients.items()}
         views=[];comparison={}
-        self.rows={k:r for k,r in self.rows.items() if 0<=now-r["observed_at"]<=180 and now<r["valid_until"]}
+        self.rows={k:r for k,r in self.rows.items() if 0<=now-r["observed_at"]<=180 and self._client_matches(r,now)}
         for ident,row in self.rows.items():
             s=by.get(row["controller"]);r=rs.get(row["radio_id"]);a=claims.get(ident)
             if not s or not r or not a or r.controller!=row["controller"] or s.field_connection!=row["context"] or r.epoch!=row["radio_epoch"] or not self.eligible(r,s,quality.get(r.radio_id),now):continue
@@ -240,7 +251,7 @@ class LiveClients:
         for row in self.views:
             if row.get("candidate")!="RF03" or row.get("confidence")!="low" or now>=(row.get("candidate_until") or 0):continue
             internal=self.rows.get(row["id"])
-            if not internal:continue
+            if not internal or not self._client_matches(internal,now):continue
             r=rs.get(internal["radio_id"]);s=by.get(row["controller"])
             a=self.correlation.approvals.get(row["controller"]);station=self.station_approvals.get(row["controller"])
             if (not r or not s or r.controller!=row["controller"] or not a or not station
@@ -276,7 +287,7 @@ class LiveClients:
         if not approval or not client or not approval.permits(client.tag,reading.observed_at,now):return 0
         ident=self.token("client",reading.target or "")
         row=self.rows.get(ident);claim=clients.get(reading.target)
-        if not row or not claim or row["controller"]!=controller or row["context"]!=snapshot.field_connection:return 0
+        if not row or not claim or row["controller"]!=controller or row["context"]!=snapshot.field_connection or not self._client_matches(row,now):return 0
         local=[x for x in assoc.data if x["active"] and x["client_mac"]==reading.target]
         if len(local)!=1 or any(local[0][k]!=claim[k] for k in ("ap_name","bssid","ssid")):return 0
         relevant=[x for x in radios if x.controller==controller and x.ap_name==claim["ap_name"]]
@@ -335,7 +346,7 @@ class LiveClients:
             if not approval or not a or not approval.permits(a.tag,row["observed_at"],now):continue
             if row["quality_score"] is None or ident not in claims:continue
             internal=self.rows.get(ident)
-            if internal is None:continue
+            if internal is None or not self._client_matches(internal,now) or internal["observed_at"]!=row["observed_at"]:continue
             ca=self.correlation.approvals.get(controller)
             if ca and ca.permits(approval.tag,row["observed_at"],now):
                 group=(controller,internal["radio_id"],internal["radio_epoch"],internal["network"],internal["context"])
