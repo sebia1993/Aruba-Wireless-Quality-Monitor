@@ -174,6 +174,19 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(status,200)
                 self.assertNotIn(r.radio_id,data.decode())
                 row=json.loads(data)["rows"][0]
+                for kind,base in (("radios","q=DEMO&page=1"),("clients","q=DEMO&page=1"),("incidents",iq)):
+                    path="/api/"+kind+"?"+base
+                    self.assertEqual(req("GET",path+"&controller=w1&band=5GHz")[0],401)
+                    status,_,raw=req("GET",path+"&controller=w1&band=5GHz",headers=h)
+                    self.assertEqual(status,200)
+                    result=json.loads(raw)
+                    if kind=="radios":self.assertEqual(result["total"],1)
+                    if kind=="incidents":self.assertGreaterEqual(result["total"],1)
+                    status,_,raw=req("GET",path+"&controller=w10&band=5GHz",headers=h)
+                    self.assertEqual(status,200)
+                    self.assertEqual(json.loads(raw)["total"],0)
+                    for invalid in ("&controller=w1&controller=w10","&band=bad","&controller="+("a"*65)):
+                        self.assertEqual(req("GET",path+invalid,headers=h)[0],400)
                 ap_query=urlencode({"id":row["id"],"page":1})
                 status,_,raw=req("GET","/api/ap-radios?"+ap_query,headers=h)
                 self.assertEqual(status,200)

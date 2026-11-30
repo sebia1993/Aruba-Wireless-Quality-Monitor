@@ -217,6 +217,8 @@ def cross_menu_search(page):
     page.locator('[data-view="admin"]').click()
     search = page.get_by_role("search", name="통합 검색")
     search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
+    page.locator("#global-wlc").fill("WLC-1")
+    page.locator("#global-band").select_option("5GHz")
     search.get_by_role("button", name="검색", exact=True).click()
     for heading in ("AP / Radio", "사용자 단말", "장애 이력"):
         expect(page.get_by_role("region", name=heading).get_by_role("button", name="상세 보기")).to_be_visible()
@@ -237,6 +239,12 @@ def cross_menu_search(page):
         expect(detail.locator("body")).not_to_contain_text("internal-client-fixture")
     finally:
         detail.close()
+    page.locator("#global-band").select_option("2.4GHz")
+    search.get_by_role("button", name="검색", exact=True).click()
+    for heading in ("AP / Radio", "사용자 단말", "장애 이력"):
+        expect(page.get_by_role("region", name=heading).get_by_text("검색 결과 없음")).to_be_visible()
+    page.locator("#global-wlc").fill("")
+    page.locator("#global-band").select_option("")
     search.get_by_role("searchbox").fill("DEMO-BROWSER")
     search.get_by_role("searchbox").press("Enter")
     radios = page.get_by_role("region", name="AP / Radio")

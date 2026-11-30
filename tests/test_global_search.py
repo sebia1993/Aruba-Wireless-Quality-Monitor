@@ -7,7 +7,8 @@ from time import monotonic
 from awqm.diagnostic_view import DiagnosticView
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
-from test_incidents import feed
+from dataclasses import replace
+from test_incidents import feed, observation
 
 
 class GlobalSearchTests(unittest.TestCase):
@@ -90,6 +91,35 @@ class GlobalSearchTests(unittest.TestCase):
             release.set()
             worker.join(3)
         self.assertFalse(worker.is_alive())
+
+    def test_exact_public_filters_apply_before_pagination_and_preserve_privacy(self):
+        other = replace(observation(1000), radio_id="other:02:00:00:00:00:02:0",
+                        ap_id="other:02:00:00:00:00:02", controller="w10", band="2.4GHz", channel=1)
+        self.store.save(other)
+        other_client = dict(self.client, id="b"*32, controller="w10", band="2.4GHz")
+        self.view.publish({}, client_views=[other_client,self.client], client_enabled=True)
+        for fn in (self.view.page,self.view.clients_page):
+            with self.subTest(view=fn.__name__):
+                result=fn("dem",size=1,controller="w1",band="5GHz")
+                self.assertEqual(result["total"],1)
+                self.assertEqual(result["rows"][0]["controller"],"w1")
+                self.assertEqual(fn("dem",page=2,size=1,controller="w1",band="5GHz")["rows"],[])
+                self.assertEqual(fn("",controller="w10",band="2.4GHz")["total"],1)
+                self.assertEqual(fn("dem",controller="w1",band="2.4GHz")["total"],0)
+                self.assertEqual(fn("dem",controller="w")["total"],0)
+                self.assertNotIn("private-marker",json.dumps(result))
+        for controller,band,total in (("w1","5GHz",1),("w10","5GHz",0),("w1","2.4GHz",0),("w","",0)):
+            result=self.view.incident_list(1,"all",0,1200,query="Demo",size=1,controller=controller,band=band)
+            self.assertEqual(result["total"],total)
+            self.assertEqual([r["incident_id"] for r in result["rows"]],[self.incident] if total else [])
+        for args in ({"controller":"w1' OR 1=1"},{"controller":"w"*65},{"band":"5"},{"band":None}):
+            with self.subTest(args=args):
+                for fn in (self.view.page,self.view.clients_page):
+                    with self.assertRaises(ValueError):fn(**args)
+                with self.assertRaises(ValueError):self.view.incident_list(1,"all",0,1200,**args)
+        self.now=1021
+        self.assertEqual(self.view.clients_page(controller="w1",band="5GHz")["total"],0)
+        self.assertEqual(self.view.page(controller="w1",band="5GHz")["rows"][0]["freshness"],"stale_or_unconfirmed")
 
     def test_public_radio_token_is_searchable_and_internal_identifiers_are_private(self):
         token = self.view.page()["rows"][0]["id"]

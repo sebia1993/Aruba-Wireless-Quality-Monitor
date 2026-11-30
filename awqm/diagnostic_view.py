@@ -8,6 +8,7 @@ import hashlib,hmac,secrets,re,sqlite3
 from copy import deepcopy
 from threading import RLock
 from .reporting import csv_report,html_report,WINDOWS,timestamp
+from .search_filters import validate_filters, matches
 from .selected_history import (COMMAND_IDS, MAX_DISCLOSURE_DAYS, MAX_TIMESTAMP,
                                receipt_summary, validate_disclosure_days)
 
@@ -103,7 +104,8 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band=""):
+        validate_filters(controller,band)
         if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
@@ -117,6 +119,7 @@ class DiagnosticView:
                 rows=[r for r in self.rows if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id"))]
             else:
                 rows=[r for r in self.rows if r["id"]==token]
+            rows=[r for r in rows if matches(r,controller,band)]
             data=[]
             for r in rows[(page-1)*size:page*size]:
                 x=dict(r)
@@ -298,12 +301,14 @@ class DiagnosticView:
             return {r["incident_id"] for r in self.rows if r.get("incident_id") and r["freshness"]=="observed"
                     and (r.get("approval_until") or 0)>now and r.get("risk_status")!="UNKNOWN"}
 
-    def incident_list(self,page,status,start,end,query="",size=50):
+    def incident_list(self,page,status,start,end,query="",size=50,*,controller="",band=""):
+        validate_filters(controller,band)
         if not isinstance(query,str) or len(query)>128 or not 1<=size<=100:
             raise ValueError("invalid incident search")
         if self.incidents is None:
             return {"rows":[],"total":0,"page":page,"size":size,"scope":"no_current_attestation","service_impact":"unverified"}
-        return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query)
+        return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query,
+                                   controller=controller,band=band)
 
     def incident_detail(self,ident):
         if self.incidents is None:raise ValueError("incident ledger unavailable")
@@ -316,7 +321,8 @@ class DiagnosticView:
         if self.incidents is None:raise ValueError("incident ledger unavailable")
         return self.incidents.review(ident,revision,request_id,user,verdict,reason,candidate)
 
-    def clients_page(self,query="",page=1,size=100,*,token=None):
+    def clients_page(self,query="",page=1,size=100,*,token=None,controller="",band=""):
+        validate_filters(controller,band)
         if not isinstance(query,str) or len(query)>128 or type(page) is not int or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid client page")
         with self.lock:
@@ -327,6 +333,7 @@ class DiagnosticView:
             matched = [r for r in self.client_rows if self.client_enabled and fresh
                        and 0 <= now-r["observed_at"] <= 180 and now < r.get("valid_until", 0)
                        and (token is None or r["id"] == token)
+                       and matches(r,controller,band)
                        and (not needle or any(needle in str(r[k]).casefold() for k in ("ap_name","id","controller","band")))]
             if token is not None and len(matched) != 1:
                 matched = []

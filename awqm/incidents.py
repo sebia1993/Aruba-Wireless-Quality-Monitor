@@ -8,6 +8,7 @@ import json,re,uuid,time
 from dataclasses import asdict
 from types import SimpleNamespace
 from contextlib import contextmanager
+from .search_filters import validate_filters
 
 POLICY="balanced-radio-v1"
 PRIOR_OBSERVATION_DAYS=30
@@ -281,7 +282,8 @@ class Incidents:
         row=c.execute("""SELECT incident_id FROM rf_incidents WHERE radio_id=? AND context=? AND ended_at IS NULL""",
             (radio_id,context)).fetchone()
         return row[0] if row else None
-    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query=""):
+    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band=""):
+        validate_filters(controller,band)
         if type(page) is not int or not 1<=page<=10000 or not 1<=size<=100 or status not in ("all","open","closed"):
             raise ValueError("invalid incident filter")
         end=int(self.clock())+1 if end is None else end
@@ -292,6 +294,12 @@ class Incidents:
             raise ValueError("invalid incident search")
         clause="last_at>=? AND first_at<?"
         params = [start, end]
+        if controller:
+            clause += " AND controller=?"
+            params.append(controller)
+        if band:
+            clause += " AND band=?"
+            params.append(band)
         parent_query=query.lower().startswith("parent:")
         if parent_query and not IDENT.fullmatch(query[7:].lower()):
             raise ValueError("invalid common incident search")

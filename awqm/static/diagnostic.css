@@ -17,6 +17,9 @@
 #global-search label{display:block;font-weight:600;margin-bottom:4px}
 #global-search>div{display:flex;gap:6px}
 #global-query{width:clamp(11rem,27vw,20rem);min-width:0}
+#global-search>.global-filters{flex-wrap:wrap;align-items:flex-end;margin-top:6px}
+.global-filters label{min-width:0;max-width:100%}.global-filters input,.global-filters select{display:block;width:9rem;max-width:100%;font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:8px}
+.global-filters select:focus-visible{outline:2px solid var(--accent)}
 #list-filter{margin:0 0 12px;display:block}
 #list-filter[hidden],.detail-page #list-filter,.detail-page #global-search{display:none}
 .search-group{margin:12px 0;min-width:0}

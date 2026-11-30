@@ -25,7 +25,7 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){expired=true;closeUpdates();snapshot=null;selected=null;incidentPanel=null;submittedSearch="";refreshSearchClients=null;for(const id of ["search","global-query"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){expired=true;closeUpdates();snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await fetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Error("unavailable");return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -349,6 +349,8 @@ async function openIncident(id){
           if(expired)return;
           const query="parent:"+group.parent_id;
           $("global-query").value=query;
+          $("global-wlc").value="";$("global-band").value="";
+          submittedFilters={controller:"",band:""};
           submittedSearch=query;
           if(view==="results"){clearDetail();render();}
           else navigate("results");
@@ -1087,8 +1089,8 @@ function operationsPanel(){
   return panel;
 }
 
-let submittedSearch="",refreshSearchClients=null;
-function searchGroup(parent,kind,title,query,end){
+let submittedSearch="",submittedFilters={controller:"",band:""},refreshSearchClients=null;
+function searchGroup(parent,kind,title,query,end,filters){
   const panel=el("section",null,"search-group"),body=el("div");
   panel.setAttribute("aria-label",title);
   panel.append(el("h3",title),body);parent.append(panel);
@@ -1097,6 +1099,8 @@ function searchGroup(parent,kind,title,query,end){
   async function load(number){
     currentPage=number;
     const attempt=++serial,params=new URLSearchParams({q:query,page:String(number),size:"8"});
+    if(filters.controller)params.set("controller",filters.controller);
+    if(filters.band)params.set("band",filters.band);
     if(kind==="incidents"){
       params.set("start",String(Math.max(0,end-365*86400)));params.set("end",String(end));params.set("status","all");
     }
@@ -1189,14 +1193,14 @@ function render(){
   if(expired)return;
   const c=$("content");c.replaceChildren();$("heading").textContent=names[view];
   if(view==="results"){
-    c.append(el("p","검색어 “"+submittedSearch+"” · 장애 이력은 최근 365일 기준"));
+    c.append(el("p","검색어 “"+(submittedSearch||"전체")+"” · WLC "+(submittedFilters.controller||"전체")+" · 대역 "+(submittedFilters.band||"전체")+" · 장애 이력은 최근 365일 기준"));
     const end=Math.floor(Date.now()/1000)+1;
     if(/^parent:/i.test(submittedSearch)){
       c.append(el("p","상위 Incident ID 정확히 일치하는 최초 하위 구성원만 검색합니다. 정상화·서비스 영향 판정은 별도입니다."));
-      searchGroup(c,"incidents","공통 Incident 하위 장애 이력",submittedSearch,end);
+      searchGroup(c,"incidents","공통 Incident 하위 장애 이력",submittedSearch,end,submittedFilters);
     }else{
       for(const [kind,title] of [["radios","AP / Radio"],["clients","사용자 단말"],["incidents","장애 이력"]]){
-        searchGroup(c,kind,title,submittedSearch,end);
+        searchGroup(c,kind,title,submittedSearch,end,submittedFilters);
       }
     }
     return;
@@ -1238,7 +1242,12 @@ $("nav").addEventListener("click",e=>{const v=e.target.dataset.view;if(v)navigat
 $("global-search").addEventListener("submit",event=>{
   event.preventDefault();
   const query=$("global-query").value.trim();
-  if(!query||expired)return;
+  const filters={controller:$("global-wlc").value.trim(),band:$("global-band").value};
+  if(expired||(!query&&!filters.controller&&!filters.band))return;
+  if(filters.controller&&!/^[A-Za-z0-9_.-]{1,64}$/.test(filters.controller)){
+    notice("WLC ID 형식 확인 · 영문, 숫자, 점, 밑줄, 하이픈만 허용");return;
+  }
+  submittedFilters=filters;
   submittedSearch=query;
   if(view==="results"){clearDetail();render();}
   else navigate("results");
