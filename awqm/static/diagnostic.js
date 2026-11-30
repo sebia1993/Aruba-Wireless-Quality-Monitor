@@ -456,12 +456,26 @@ async function openIncident(id){
           }else{out.append(el("p","공통 Incident 최초 자원·RF 쌍 근거 확인 불가"));}
         }else{out.append(el("p","최초 집단 구성 확인 불가"));}
 
+        const terminal=group.terminal_observation;
+        const terminalValid=membersValid&&terminal&&Number.isSafeInteger(terminal.closed_count)&&
+          Number.isSafeInteger(terminal.context_lost_count)&&
+          terminal.closed_count>=group.resolved_count&&terminal.closed_count<=group.child_count&&
+          terminal.context_lost_count===terminal.closed_count-group.resolved_count&&
+          (terminal.closed_count===0?terminal.last_closed_at===null:
+            Number.isSafeInteger(terminal.last_closed_at)&&terminal.last_closed_at>=0&&
+            terminal.last_closed_at<=8640000000000&&
+            (group.last_resolved_at===null||terminal.last_closed_at>=group.last_resolved_at));
+        if(terminalValid){
+          out.append(el("p","하위 이력 종료 기록: "+terminal.closed_count+" / "+group.child_count+
+            " · 관측 조건 변경 "+terminal.context_lost_count+"개 (정상화 아님)"));
+          if(terminal.last_closed_at!==null)out.append(el("p","마지막 하위 종료: "+kst(terminal.last_closed_at)));
+        }
         const retention=group.retention;
         if(retention&&retention.status==="held"){
           out.append(el("p","상위·하위 Incident 참조 보호 유지 (삭제 승인 아님)"));
           const at=retention.recheck_not_before;
-          if(group.status==="all_children_resolved_observed"&&Number.isSafeInteger(at)&&
-              Number.isSafeInteger(group.last_resolved_at)&&at>group.last_resolved_at&&at<=8640000000000){
+          if(terminalValid&&terminal.closed_count===group.child_count&&Number.isSafeInteger(at)&&
+              at>terminal.last_closed_at&&at<=8640000000000){
             out.append(el("p","365일 최소 보존기간 재검토 가능 시각: "+kst(at)));
           }else{
             out.append(el("p","최소 보존기간 재검토 시각: 미확인"));

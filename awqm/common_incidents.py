@@ -506,7 +506,7 @@ def lifecycle_for_child(c,ident):
             "status":"unavailable","child_count":None,"resolved_count":None,
             "first_resolved_at":None,"last_resolved_at":None,
             "service_impact":"unverified","verified":False,
-            "members":None,"initial_observation":None,"pre_risk_observation":None,
+            "members":None,"terminal_observation":None,"initial_observation":None,"pre_risk_observation":None,
             "post_recovery_observation":None,
             "retention":{"status":"held","recheck_not_before":None}}
     row=c.execute("SELECT * FROM rf_common_incidents WHERE parent_id=?",(parent,)).fetchone()
@@ -514,6 +514,8 @@ def lifecycle_for_child(c,ident):
     try:children=_validated_parent(c,row)
     except ValueError:return result
     resolved=[]
+    closed=[]
+    context_lost=0
     members=[]
     for child,initial_revision in children:
         snapshot=c.execute("""SELECT state,ended_at,last_at,evidence_rev,evidence
@@ -522,19 +524,34 @@ def lifecycle_for_child(c,ident):
         state,end,last,revision,payload=snapshot
         member={"incident_id":child,"initial_revision":initial_revision,"resolved_at":None}
         members.append(member)
-        if state!="RESOLVED":continue
-        if (not _integer(end) or end<=row[3] or end!=last or
-                not _integer(revision) or revision<=initial_revision):return result
+        if state not in ("RESOLVED","CONTEXT_LOST"):
+            if end is not None or state not in ("DETECTED","PERSISTENT","RECOVERING","UNCONFIRMED"):
+                return result
+            continue
+        if (not _integer(end) or end<=row[3] or not _integer(last)
+                or not row[1]<=last<=end
+                or not _integer(revision) or revision<=initial_revision):return result
         event=c.execute("""SELECT at,state,evidence FROM rf_incident_events
             WHERE incident_id=? AND revision=?""",(child,revision)).fetchone()
-        if event!=(end,"RESOLVED",payload):return result
+        if event!=(end,state,payload):return result
         try:e=json.loads(payload)
         except (ValueError,TypeError,RecursionError):return result
         if (not isinstance(e,dict) or not _integer(e.get("observed_at"))
-                or e["observed_at"]!=end or e.get("risk_status")!="RESOLVED"
+                or not row[1]<=e["observed_at"]<=last
                 or e.get("service_impact")!="unverified"):return result
-        resolved.append(end)
-        member["resolved_at"]=end
+        if state=="RESOLVED":
+            if end!=last or e["observed_at"]!=end or e.get("risk_status")!="RESOLVED":return result
+            resolved.append(end)
+            member["resolved_at"]=end
+        else:
+            # A lost collection context is a terminal historical record,
+            # not a recovery. The prior observation may be older than the
+            # context-change event; preserve the distinct event time.
+            if (end<=last or e.get("reason")!="observation_context_changed"
+                    or e.get("risk_status") not in ("DETECTED","PERSISTENT","RECOVERING","UNKNOWN","WATCH","NORMAL")):
+                return result
+            context_lost+=1
+        closed.append(end)
     # Publish the complete immutable membership only after every child has
     # been checked. No private Radio identity, reviewer or live status.
     # Read the same immutable, already validated payload, not current WLC
@@ -550,8 +567,16 @@ def lifecycle_for_child(c,ident):
                   child_count=len(children),resolved_count=len(resolved),
                   first_resolved_at=min(resolved) if resolved else None,
                   last_resolved_at=max(resolved) if resolved else None)
-    if len(resolved)==len(children):
-        result["retention"]["recheck_not_before"]=_retention_preview(c,children,max(resolved))
+    result["terminal_observation"]={"closed_count":len(closed),
+        "context_lost_count":context_lost,"last_closed_at":max(closed) if closed else None}
+    if len(closed)==len(children):
+        # Keep all references held. Age is only the earliest review date,
+        # including later preserved recovery evidence and operator reviews.
+        anchor=max(closed)
+        post=evidence.get("post_recovery")
+        if post is not None:
+            anchor=max(anchor,post["cpu_at"],post["datapath_at"],post["radio_at"])
+        result["retention"]["recheck_not_before"]=_retention_preview(c,children,anchor)
     return result
 
 

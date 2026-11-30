@@ -61,13 +61,27 @@ def _common_group(detail):
             or group.get("first_resolved_at")!=first or group.get("last_resolved_at")!=last
             or (status=="all_children_resolved_observed")!=(len(resolved)==len(members))):
         return unavailable
+    terminal=group.get("terminal_observation")
+    closed=lost=last_closed=None
+    if isinstance(terminal,dict):
+        n,l,at=(terminal.get(k) for k in ("closed_count","context_lost_count","last_closed_at"))
+        if (type(n) is int and type(l) is int and len(resolved)<=n<=len(members)
+                and l==n-len(resolved) and 0<=l<=n
+                and ((n==0 and at is None) or (n>0 and valid_time(at)
+                    and (last is None or at>=last)))):
+            closed,lost,last_closed=n,l,at
+    elif "terminal_observation" not in group and len(resolved)==len(members):
+        # Older report detail had only explicit resolution evidence.
+        closed,lost,last_closed=len(resolved),0,last
     retention=group.get("retention")
     recheck=retention.get("recheck_not_before") if isinstance(retention,dict) and retention.get("status")=="held" else None
-    if recheck is not None and (not valid_time(recheck) or len(resolved)!=len(members) or recheck<=last):
+    if recheck is not None and (not valid_time(recheck) or closed!=len(members)
+            or last_closed is None or recheck<=last_closed):
         recheck=None
     return {"status":status,"parent_id":parent,"members":projected,
             "child_count":len(members),"resolved_count":len(resolved),
-            "first_resolved_at":first,"last_resolved_at":last,"recheck_not_before":recheck}
+            "first_resolved_at":first,"last_resolved_at":last,"recheck_not_before":recheck,
+            "closed_count":closed,"context_lost_count":lost,"last_closed_at":last_closed}
 
 def _cl01_comparisons(detail,group):
     """Report only bounded historical CL01 projections, never live measurements.
@@ -236,6 +250,8 @@ def summary(detail):
         else:
             lines.insert(-1,f'  * 공통 Incident {group["parent_id"]} : 최초 집단 {group["child_count"]}개 / 명시적 RF 정상화 기록 {group["resolved_count"]}개 (현재 정상 및 서비스 영향 미확인)')
             lines.insert(-1,f'  * 집단 최초/마지막 RF 정상화 기록 : {time_label(group["first_resolved_at"])} / {time_label(group["last_resolved_at"])}')
+            if group["closed_count"] is not None:
+                lines.insert(-1,f'  * 하위 이력 종료 기록 : {group["closed_count"]}/{group["child_count"]}개 / 관측 조건 변경 {group["context_lost_count"]}개 (정상화 아님) / 마지막 종료 {time_label(group["last_closed_at"])}')
             lines.insert(-1,f'  * 최소 보존기간 재검토 가능 시각 : {time_label(group["recheck_not_before"])} (삭제 승인 아님)')
             labels={"pre_risk":"장애 전","initial":"최초 위험","post_recovery":"RF 정상화 이후"}
             for row in _cl01_comparisons(detail,group):
@@ -266,7 +282,8 @@ HEADERS=("record_type","incident_id","ap_name","controller","band","revision","o
     "common_datapath_max_4s_percent","common_radio_count","common_positive_risk_radio_count",
     "common_policy_normal_radio_count","relation_status","relation_window_seconds",
     "related_incident_id","related_first_at_kst","related_persistent_at_kst",
-    "related_ended_at_kst","relation_gap_seconds")
+    "related_ended_at_kst","relation_gap_seconds",
+    "common_closed_count","common_context_lost_count","common_last_closed_at_kst")
 
 def rows(detail):
     common={"incident_id":detail["incident_id"],"ap_name":detail["ap_name"],"controller":detail["controller"],
@@ -307,7 +324,9 @@ def rows(detail):
                 common_child_count=group["child_count"],common_resolved_count=group["resolved_count"],
                 common_first_resolved_at_kst=time_label(group["first_resolved_at"]),
                 common_last_resolved_at_kst=time_label(group["last_resolved_at"]),
-                common_recheck_not_before_kst=time_label(group["recheck_not_before"]))
+                common_recheck_not_before_kst=time_label(group["recheck_not_before"]),
+                common_closed_count=group["closed_count"],common_context_lost_count=group["context_lost_count"],
+                common_last_closed_at_kst=time_label(group["last_closed_at"]))
             for member in group["members"]:
                 yield dict(context,record_type="common_member",
                     common_member_id=member["incident_id"],common_initial_revision=member["initial_revision"],

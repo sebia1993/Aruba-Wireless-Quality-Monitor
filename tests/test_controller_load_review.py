@@ -458,6 +458,45 @@ class ControllerLoadReviewTests(unittest.TestCase):
                         self.assertEqual([m["initial_revision"] for m in partial["members"]],
                                          [m["initial_revision"] for m in expected_members])
                 self.assertEqual(recovery["status"],"recovery_observation")
+                # A terminal context change is not RF recovery. Exercise a
+                # mixed cohort in this isolated synthetic ledger before the
+                # post-recovery comparison is appended, then restore it.
+                with store.lock,store._db(store.root/"core.db") as db:
+                    child=ids[0]
+                    last,end,rev,payload=db.execute("""SELECT last_at,ended_at,evidence_rev,evidence
+                        FROM rf_incidents WHERE incident_id=?""",(child,)).fetchone()
+                    previous=db.execute("""SELECT evidence FROM rf_incident_events
+                        WHERE incident_id=? AND revision=?""",(child,rev-1)).fetchone()[0]
+                    lost=json.loads(previous)
+                    lost["reason"]="observation_context_changed"
+                    lost_payload=json.dumps(lost,sort_keys=True,allow_nan=False)
+                    db.execute("""UPDATE rf_incidents SET last_at=?,state='CONTEXT_LOST',evidence=?
+                        WHERE incident_id=?""",(lost["observed_at"],lost_payload,child))
+                    db.execute("""UPDATE rf_incident_events SET state='CONTEXT_LOST',evidence=?
+                        WHERE incident_id=? AND revision=?""",(lost_payload,child,rev))
+                mixed=lifecycle()
+                self.assertEqual((mixed["status"],mixed["resolved_count"]),("not_all_resolved_observed",1))
+                self.assertEqual(mixed["terminal_observation"],{"closed_count":2,
+                    "context_lost_count":1,"last_closed_at":1720})
+                self.assertEqual(mixed["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
+                from awqm.incident_reports import summary,incident_csv
+                import csv,io
+                mixed_report=view.incident_detail(ids[0])
+                self.assertIn("관측 조건 변경 1개 (정상화 아님)",summary(mixed_report))
+                group_row=next(r for r in csv.DictReader(io.StringIO(incident_csv(mixed_report).decode("utf-8-sig")))
+                               if r["record_type"]=="common_group")
+                self.assertEqual((group_row["common_closed_count"],group_row["common_context_lost_count"],
+                                  group_row["common_resolved_count"]),("2","1","1"))
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertEqual(held_children(db,ids),set(ids))
+                    db.execute("UPDATE rf_incident_events SET at=? WHERE incident_id=? AND revision=?",
+                               (end+1,child,rev))
+                self.assertEqual(lifecycle()["status"],"unavailable")
+                with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("""UPDATE rf_incidents SET last_at=?,state='RESOLVED',evidence=?
+                        WHERE incident_id=?""",(last,payload,child))
+                    db.execute("""UPDATE rf_incident_events SET at=?,state='RESOLVED',evidence=?
+                        WHERE incident_id=? AND revision=?""",(end,payload,child,rev))
                 self.assertFalse(parents.capture_recovery("w2",created[0],history,1780))
                 self.assertFalse(parents.capture_recovery("w1",created[0],history,1781))
                 original_cohort=dict(history.recovery["cohort"])
@@ -534,7 +573,9 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 self.assertEqual(view.incident_detail(ids[1])["common_incident_lifecycle"],done)
                 self.assertEqual(view.incident_list(1,"closed",0,1721,query=query)["total"],2)
                 self.assertEqual(view.incident_list(1,"open",0,1721,query=query)["total"],0)
-                self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1720+365*86400+1})
+                self.assertEqual(done["terminal_observation"],{"closed_count":2,
+                    "context_lost_count":0,"last_closed_at":1720})
+                self.assertEqual(done["retention"],{"status":"held","recheck_not_before":1780+365*86400+1})
                 self.assertEqual(done["initial_observation"],initial)
                 self.assertEqual(done["pre_risk_observation"],expected_prior)
                 # A newer operator review extends the minimum boundary;
