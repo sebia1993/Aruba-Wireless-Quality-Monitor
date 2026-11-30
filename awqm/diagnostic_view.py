@@ -9,6 +9,7 @@ from copy import deepcopy
 from threading import RLock
 from .reporting import csv_report,html_report,WINDOWS,timestamp
 from .search_filters import validate_filters, matches
+from .cluster_transition_archive import history_page as cl02_history_page
 from .selected_history import (COMMAND_IDS, MAX_DISCLOSURE_DAYS, MAX_TIMESTAMP,
                                receipt_summary, validate_disclosure_days)
 
@@ -214,6 +215,9 @@ class DiagnosticView:
             try:mac=rid.split(":",1)[1].rsplit(":",1)[0]
             except IndexError:raise ReservationRejected("physical_ap_identity_unavailable") from None
             return {**{k:row[k] for k in ("controller","ap_name","observed_at")},"binding":bind_ap(mac)}
+    def cluster_transition_history(self,start,end,page=1,size=20):
+        return cl02_history_page(self.store,int(self.clock()),start,end,page,size)
+
     def selected_history_capacity(self):
         """Admin-only caller; unavailable is distinct from empty or disabled."""
         archive=self.selected_history

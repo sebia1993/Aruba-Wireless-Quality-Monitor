@@ -611,3 +611,46 @@ class ClusterTransitionReviewTests(unittest.TestCase):
             self.assertEqual(archive.record(changed,1061),"recorded")
         with self.store.lock,self.store._db(self.store.root/"core.db") as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0],2)
+
+
+
+    def test_historical_page_is_bounded_private_and_not_live(self):
+        self.observe(self.sample(1000,"w1"),1000)
+        comparison=self.observe(self.sample(1060,"w2",risk=True),1060)
+        view=DiagnosticView(self.store,lambda:2000)
+        missing=view.cluster_transition_history(1000,1100)
+        self.assertFalse(missing["available"])
+        archive=ClusterTransitionArchive(self.store)
+        with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+                   return_value=type("Space",(),{"free":100*10**9,"total":200*10**9})()):
+            archive.record(comparison,1060)
+            archive.record(dict(comparison,valid_until=comparison["valid_until"]-1),1061)
+        page=view.cluster_transition_history(1000,1100,1,1)
+        self.assertTrue(page["available"])
+        self.assertFalse(page["snapshot"])
+        self.assertEqual(page["next_page"],2)
+        second=view.cluster_transition_history(1000,1100,2,1)
+        self.assertIsNone(second["next_page"])
+        self.assertEqual([page["rows"][0]["captured_at"],second["rows"][0]["captured_at"]],[1061,1060])
+        row=page["rows"][0]
+        self.assertEqual(row["comparison_outcomes"],comparison["comparison_outcomes"])
+        self.assertEqual(row["comparison_coverage"],comparison["comparison_coverage"])
+        self.assertEqual(row["scope"],"historical_observation_only")
+        self.assertFalse(row["verified"])
+        self.assertEqual(row["service_impact"],"unverified")
+        for private in ("private-ap","00:11","w1","w2","valid_until","digest"):
+            self.assertNotIn(private,json.dumps(page))
+        self.assertEqual(view.cluster_transition_history(1061,1100)["rows"],[])
+        for args in ((1100,1000),(0,31*86400),(1000,1100,0,20),(1000,1100,1,21)):
+            with self.assertRaises(ValueError):
+                view.cluster_transition_history(*args)
+        older=DiagnosticView(self.store,lambda:2000+365*86400)
+        clipped=older.cluster_transition_history(1000,1100)
+        self.assertTrue(clipped["disclosure_limited"])
+        self.assertEqual(clipped["rows"],[])
+        self.assertEqual(view.cluster_transition_history(1000,1100)["rows"][0],row)
+        with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0],2)
+            db.execute("UPDATE cl02_comparison_receipts SET payload='corrupted' WHERE captured_at=1061")
+        with self.assertRaisesRegex(RuntimeError,"historical evidence unavailable"):
+            view.cluster_transition_history(1000,1100)

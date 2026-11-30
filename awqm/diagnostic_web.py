@@ -198,7 +198,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history"))
+                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
@@ -289,6 +289,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if operations is None:self._json(200,{"enabled":False});return
                     self._json(200,{"enabled":True,"desired":operations.snapshot(),"applied":view.operation_status(),
                                     "recent":operations.recent()})
+                elif path.path=="/api/admin/cl02-history":
+                    if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                    q=self._query(path,{"start","end"},optional=("page","size"))
+                    audit.record(s.username,"cl02_history")
+                    self._json(200,view.cluster_transition_history(int(q["start"]),int(q["end"]),
+                               int(q.get("page",1)),int(q.get("size",20))))
                 elif path.path=="/api/admin/selected-history":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     q=self._query(path,{"controller","command","start","end"},

@@ -229,6 +229,37 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 status,_,raw=req("GET",history_path,headers=admin_h)
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw),{"enabled":False,"rows":[],"next_cursor":None})
+                cl02_path="/api/admin/cl02-history?"+urlencode({"start":t-10,"end":t+1})
+                self.assertEqual(req("GET",cl02_path)[0],401)
+                self.assertEqual(req("GET",cl02_path,headers=h)[0],403)
+                status,headers,raw=req("GET",cl02_path,headers=admin_h)
+                self.assertEqual(status,200)
+                self.assertEqual(headers["Cache-Control"],"no-store")
+                self.assertFalse(json.loads(raw)["available"])
+                from awqm.cluster_transition_archive import ClusterTransitionArchive
+                from unittest.mock import patch
+                cl02=ClusterTransitionArchive(s)
+                empty={"normal_to_normal":0,"normal_to_risk":0,"risk_to_normal":0,"risk_to_risk":0}
+                comparison={"code":"CL02","status":"comparison_observation",
+                    "verified":False,"cause_assessment":"withheld_epoch_change","service_impact":"unverified",
+                    "prior_start":t-2,"prior_end":t-2,"current_start":t-1,"current_end":t-1,
+                    "valid_until":t+60,"comparison_coverage":{"scope":"accepted_radio_records_only",
+                    **{name:0 for name in ("prior_accepted_radio_count","current_accepted_radio_count",
+                    "prior_only_radio_count","current_only_radio_count","incompatible_radio_count",
+                    "ambiguous_radio_count","comparable_radio_count")}},
+                    "comparison_outcomes":{"aac_changed":empty,"aac_unchanged":empty},
+                    "private_extension":"PRIVATE-CL02"}
+                with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+                           return_value=SimpleNamespace(free=100*10**9,total=200*10**9)):
+                    self.assertEqual(cl02.record(comparison,t),"recorded")
+                status,_,raw=req("GET",cl02_path,headers=admin_h)
+                self.assertEqual(status,200)
+                self.assertEqual(len(json.loads(raw)["rows"]),1)
+                self.assertNotIn("PRIVATE-CL02",raw.decode())
+                self.assertEqual(req("GET",cl02_path+"&size=21",headers=admin_h)[0],400)
+                self.assertEqual(req("GET",cl02_path+"&start=0",headers=admin_h)[0],400)
+                with audit._db() as db:
+                    self.assertEqual(db.execute("SELECT DISTINCT target FROM audit WHERE event='cl02_history'").fetchall(),[(None,)])
                 status,_,raw=req("GET","/api/admin/status",headers=admin_h)
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw)["selected_history_capacity"],{"enabled":False,"available":False})
