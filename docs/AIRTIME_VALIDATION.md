@@ -82,3 +82,44 @@ coverage, missing attestations, epoch mismatch, duplicate rate groups,
 invalid numeric inputs and estimates beyond the interval fail closed. Even
 with `--detail`, raw rate groups and epoch identifiers are not output. Do
 not share real manifests or use this result to confirm client causation.
+
+
+## Offline normalized counter-pair check (Airtime A)
+
+Use this only after locally establishing a single normalized cumulative time
+counter's semantics, unit, scope, complete coverage, nonoverlapping
+MU-MIMO/OFDMA accounting, association and counter epoch continuity, and exact
+observation interval. This is not an authorization to sum opaque TID counters.
+The following example is entirely synthetic:
+
+```json
+{
+  "version": 1,
+  "model": "attested-counter-pair-v1",
+  "previous": {"at": 1000, "value": 1000, "unit": "us", "scope": "tx", "epoch": "synthetic-epoch", "metric_id": "synthetic-counter"},
+  "current": {"at": 1060, "value": 30001000, "unit": "us", "scope": "tx", "epoch": "synthetic-epoch", "metric_id": "synthetic-counter"},
+  "checks": {
+    "time_unit_and_cumulative_semantics": true,
+    "direction_and_aggregation_scope": true,
+    "nonoverlap_including_mu_ofdma": true,
+    "complete_counter_coverage": true,
+    "counter_epoch_and_association_continuity": true,
+    "observation_interval": true
+  }
+}
+```
+
+```powershell
+AWQM.exe --validate-cli airtime-counter .\counter-pair.json
+```
+
+Expected: conditional counter ratio 50% for the Tx direction in 60 seconds.
+The result is `conditional_counter_percent`, not a verified physical
+`airtime_percent`. The operator checks are declarations, not proof of actual
+field semantics; field validation and live scoring remain false. The contract
+accepts us/ms/ns and explicit tx/rx/whole_interval scopes. Exact counter ID,
+epoch, unit and scope must match; reset, wrap, zero-duration or overlong
+interval, excessive duration delta and malformed inputs fail closed. Zero
+increase is only a numeric result for that supplied counter, not evidence of
+idle clients or service health. Even with --detail the manifest's raw values,
+identifiers and path are not returned. Do not publish actual manifests.

@@ -16,9 +16,9 @@ from .radio_stats import radio_stats
 from .arm_history import arm_history
 from .arm_rf_summary import rf_summary
 from .client_info_airtime import client_info,parse as parse_client_info,inspect as inspect_client_info
-from .airtime_contract import estimated_transmission
+from .airtime_contract import estimated_transmission,inspect_counter_pair
 PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
-         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary}
+         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary}
 
 def main():
     p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
@@ -36,10 +36,10 @@ def main():
         if a.file.stat().st_size>16_000_000:
             raise ParseError("input too large")
         raw=a.file.read_text(encoding="utf-8-sig")
-        if a.kind=="airtime-estimate":
-            # The offline estimate summary never discloses supplied epochs,
-            # raw distribution or identifiers, including with --detail.
-            print(json.dumps({"kind":a.kind,**estimated_transmission(raw)},ensure_ascii=False,indent=2))
+        if a.kind in ("airtime-estimate","airtime-counter"):
+            # Offline numerical summaries never disclose supplied epochs,
+            # raw counter values, distributions or identifiers, even with --detail.
+            print(json.dumps({"kind":a.kind,**PARSERS[a.kind](raw)},ensure_ascii=False,indent=2))
             return
         if a.kind=="client-info-airtime":
             first=parse_client_info(raw)
@@ -80,6 +80,8 @@ def main():
             return
         result=PARSERS[a.kind](raw)
     except (OSError,UnicodeError,ParseError) as exc:
+        if a.kind in ("airtime-estimate","airtime-counter"):
+            p.exit(2,"Parser validation failed: invalid or unreadable airtime manifest\n")
         p.exit(2,"Parser validation failed: "+str(exc)+"\n")
     if isinstance(result,list):
         report={"status":"parsed","kind":a.kind,"count":len(result),"field_validated":False}

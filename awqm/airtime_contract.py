@@ -139,3 +139,70 @@ def estimated_transmission(raw):
         "airtime_percent": None, "field_validated": False,
         "physical_occupancy_verified": False, "live_scoring_enabled": False,
     }
+
+
+# A normalized counter pair is an offline numerical validation aid, not a
+# device field attestation. Keep the candidate ratio out of live Airtime.
+COUNTER_CHECKS = frozenset((
+    "time_unit_and_cumulative_semantics", "direction_and_aggregation_scope",
+    "nonoverlap_including_mu_ofdma", "complete_counter_coverage",
+    "counter_epoch_and_association_continuity", "observation_interval",
+))
+COUNTER_MODEL = "attested-counter-pair-v1"
+
+
+def _counter_error():
+    return ParseError("invalid or unattested airtime counter pair")
+
+
+def inspect_counter_pair(raw):
+    """Calculate a conditional ratio from an explicitly normalized pair.
+
+    Operator-supplied checks do not establish real device support. In
+    particular, this never sums opaque TID fields or enables live scoring.
+    """
+    if not isinstance(raw, str) or len(raw) > 64000:
+        raise _counter_error()
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError, ParseError):
+        raise _counter_error() from None
+    if (not isinstance(data, dict)
+            or set(data) != {"version", "model", "previous", "current", "checks"}
+            or type(data["version"]) is not int or data["version"] != 1
+            or data["model"] != COUNTER_MODEL):
+        raise _counter_error()
+    checks = data["checks"]
+    if (not isinstance(checks, dict) or set(checks) != COUNTER_CHECKS
+            or any(v is not True for v in checks.values())):
+        raise _counter_error()
+
+    def counter(row):
+        if (not isinstance(row, dict)
+                or set(row) != {"at", "value", "unit", "scope", "epoch", "metric_id"}
+                or type(row["at"]) is not int or not 0 <= row["at"] <= _MAX_TIMESTAMP
+                or type(row["value"]) is not int or not 0 <= row["value"] <= _MAX_UINT64
+                or row["unit"] not in ("us", "ms", "ns")
+                or row["scope"] not in ("tx", "rx", "whole_interval")):
+            raise _counter_error()
+        for key in ("epoch", "metric_id"):
+            v = row[key]
+            if (not isinstance(v, str) or not 1 <= len(v) <= 256
+                    or not v.strip() or any(ord(c) < 32 for c in v)):
+                raise _counter_error()
+        return Counter(**row, validated=True)
+
+    previous, current = counter(data["previous"]), counter(data["current"])
+    value = measured(previous, current)
+    if value is None:
+        raise _counter_error()
+    return {
+        "status": "counter_ratio_from_supplied_attestations",
+        "method": "measured_counter_candidate", "model": COUNTER_MODEL,
+        "scope": value.scope, "unit": previous.unit,
+        "interval_start": value.start, "interval_end": value.end,
+        "duration_seconds": value.end - value.start,
+        "conditional_counter_percent": value.value,
+        "airtime_percent": None, "field_validated": False,
+        "physical_occupancy_verified": False, "live_scoring_enabled": False,
+    }

@@ -4,7 +4,8 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 from dataclasses import replace
 from awqm.client_info_airtime import parse,inspect
-from awqm.airtime_contract import Counter,measured,estimated_transmission,ESTIMATE_CHECKS,ESTIMATE_MODEL
+from awqm.airtime_contract import (Counter,measured,estimated_transmission,ESTIMATE_CHECKS,ESTIMATE_MODEL,
+    inspect_counter_pair,COUNTER_CHECKS,COUNTER_MODEL)
 from awqm.aos8 import ParseError
 from awqm.probe import main
 
@@ -131,3 +132,91 @@ class EstimatedTransmissionTests(unittest.TestCase):
                     main()
             self.assertEqual(failure.exception.code,2)
             self.assertNotIn("private-marker",err.getvalue())
+
+
+def counter_fixture(**changes):
+    previous=dict(at=1000,value=1000,unit="us",scope="tx",
+                  epoch="private-epoch-marker",metric_id="private-metric-marker")
+    data=dict(version=1,model=COUNTER_MODEL,previous=previous,
+              current=dict(previous,at=1060,value=30001000),
+              checks={key:True for key in COUNTER_CHECKS})
+    data.update(changes)
+    return data
+
+
+class OfflineCounterPairTests(unittest.TestCase):
+    def test_all_units_and_scopes_have_only_conditional_ratios(self):
+        for unit,scale in (("us",1000000),("ms",1000),("ns",1000000000)):
+            for scope in ("tx","rx","whole_interval"):
+                with self.subTest(unit=unit,scope=scope):
+                    data=counter_fixture()
+                    data["previous"].update(unit=unit,scope=scope)
+                    data["current"].update(unit=unit,scope=scope,value=1000+30*scale)
+                    r=inspect_counter_pair(json.dumps(data))
+                    self.assertEqual(r["conditional_counter_percent"],50)
+                    self.assertEqual(r["scope"],scope)
+                    self.assertEqual(r["unit"],unit)
+                    self.assertEqual(r["duration_seconds"],60)
+                    self.assertEqual(r["method"],"measured_counter_candidate")
+                    self.assertIsNone(r["airtime_percent"])
+                    self.assertFalse(r["field_validated"])
+                    self.assertFalse(r["physical_occupancy_verified"])
+                    self.assertFalse(r["live_scoring_enabled"])
+                    self.assertNotIn("private-",json.dumps(r))
+        data=counter_fixture()
+        for change,expected in ((0,0),(60000000,100)):
+            data["current"]["value"]=1000+change
+            self.assertEqual(inspect_counter_pair(json.dumps(data))["conditional_counter_percent"],expected)
+
+    def test_rejects_counter_context_and_invalid_samples(self):
+        for change in (
+            dict(unit="ms"),dict(scope="rx"),dict(epoch="different"),
+            dict(metric_id="different"),dict(at=1000),dict(at=1181),
+            dict(at=True),dict(at=-1),dict(value=999),dict(value=60001001),
+            dict(value=True),dict(value=-1),dict(value=2**64),
+            dict(value=1.0),dict(epoch=" "),dict(metric_id="x\n"),
+            dict(unit=["us"]),dict(extra="x"),
+        ):
+            data=counter_fixture()
+            data["current"].update(change)
+            with self.subTest(change=change),self.assertRaises(ParseError):
+                inspect_counter_pair(json.dumps(data))
+        for key in COUNTER_CHECKS:
+            for invalid in (False,1,None):
+                data=counter_fixture()
+                data["checks"][key]=invalid
+                with self.subTest(key=key,invalid=invalid),self.assertRaises(ParseError):
+                    inspect_counter_pair(json.dumps(data))
+            data=counter_fixture()
+            del data["checks"][key]
+            with self.assertRaises(ParseError):
+                inspect_counter_pair(json.dumps(data))
+        for raw in ('{"version":1,"version":1}', "[", "["*1000, " "*64001,
+                    json.dumps(counter_fixture(version=True)),
+                    json.dumps(counter_fixture(model="private-model")),
+                    json.dumps(counter_fixture(previous=None))):
+            with self.assertRaises(ParseError):
+                inspect_counter_pair(raw)
+
+    def test_probe_keeps_counter_values_and_input_path_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"private-path-marker.json"
+            path.write_text(json.dumps(counter_fixture()),encoding="utf-8")
+            output=io.StringIO()
+            with patch.object(sys,"argv",["probe","airtime-counter",str(path),"--detail"]),redirect_stdout(output):
+                main()
+            r=json.loads(output.getvalue())
+            self.assertEqual(r["kind"],"airtime-counter")
+            self.assertEqual(r["conditional_counter_percent"],50)
+            self.assertIsNone(r["airtime_percent"])
+            for marker in ("private-","30001000"):
+                self.assertNotIn(marker,output.getvalue())
+            path.write_text(json.dumps(counter_fixture(model="private-model")),encoding="utf-8")
+            for kind in ("airtime-counter","airtime-estimate"):
+                for missing in (False,True):
+                    target=path.with_name("private-missing-marker.json") if missing else path
+                    with patch.object(sys,"argv",["probe",kind,str(target)]),patch("sys.stderr",new_callable=io.StringIO) as err:
+                        with self.assertRaises(SystemExit) as failure:
+                            main()
+                    self.assertEqual(failure.exception.code,2)
+                    self.assertNotIn("private-",err.getvalue())
