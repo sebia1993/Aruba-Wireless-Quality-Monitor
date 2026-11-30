@@ -158,3 +158,39 @@ even with --detail; false or missing checks and invalid data fail closed.
 The output is not proof of physical continuity, field support, Airtime,
 service impact or a verified cause. The live collector, scoring and storage
 remain unchanged until actual source semantics and continuity are established.
+
+
+## Bind Airtime A/B to the physical counter pair (version 2)
+
+The existing two offline commands also accept version 2 manifests. The
+standalone version 1 contracts are unchanged. Use the physical counter
+Epoch manifest described above as the entire nested `counter_pair`.
+The outer checks are the same exact A or B checks described in their
+version 1 sections, not a substitute for the nested physical checks.
+
+| Outer field | Airtime A | Airtime B |
+|---|---|---|
+| version | 2 | 2 |
+| model | physical-counter-ratio-v2 | physical-byte-rate-plus-attested-overhead-v2 |
+| counter_pair | physical pair, unit us/ms/ns | physical pair, unit bytes |
+| checks | existing A checks | existing B checks |
+| groups, overhead_us | not accepted | existing B rate groups and overhead |
+
+No outer interval, direction, epoch, metric or byte_delta override is
+accepted. The interval, direction and exact unsigned difference come from
+the same nested pair. A change in physical context or counter decrease
+rejects the calculation; an AP-generated UAC-only change is allowed only
+under all other unchanged attested context and the existing Airtime checks.
+For B the exact physical byte delta must match the sum of the rate groups.
+For A the time delta must not exceed the observation interval.
+
+Synthetic A: a nested us counter increases from 1000 to 30001000 between
+1000 and 1060 seconds, with all context and checks matching; the conditional
+ratio is 50%. Synthetic B: a nested bytes counter increases from 1000 to
+9001000 over the same interval, with the example rate groups and overhead
+above; the estimated transmission ratio is 5%. Both results report the
+version 2 model and the physical comparison model, not raw counter IDs or
+values. Field validation, physical epoch verification, physical occupancy
+verification and live scoring remain false. The result is not actual
+measured Airtime or authorization for live field use. No new SSH or storage
+operation occurs.

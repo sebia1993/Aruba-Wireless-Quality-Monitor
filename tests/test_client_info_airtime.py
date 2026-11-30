@@ -220,3 +220,108 @@ class OfflineCounterPairTests(unittest.TestCase):
                             main()
                     self.assertEqual(failure.exception.code,2)
                     self.assertNotIn("private-",err.getvalue())
+
+
+class PhysicalAirtimeIntegrationTests(unittest.TestCase):
+    @staticmethod
+    def fixture(estimate=False):
+        from awqm.counter_epoch import CHECKS, MODEL
+        from awqm.airtime_contract import PHYSICAL_COUNTER_MODEL, PHYSICAL_ESTIMATE_MODEL
+        row = dict(generator_kind="ap", generator_id="private-generator",
+                   target_id="private-target", session_id="private-session",
+                   configuration_id="private-config", source_id="private-source",
+                   generation_id="private-generation", metric_id="private-metric",
+                   unit="bytes" if estimate else "us", scope="tx",
+                   counter_width_bits=64, uac_id="private-uac", at=1000, value=1000)
+        pair = dict(version=1, model=MODEL, previous=row,
+                    current=dict(row, at=1060, value=9001000 if estimate else 30001000),
+                    checks=dict.fromkeys(CHECKS, True))
+        data = dict(version=2, model=PHYSICAL_ESTIMATE_MODEL if estimate else PHYSICAL_COUNTER_MODEL,
+                    counter_pair=pair, checks=dict.fromkeys(ESTIMATE_CHECKS if estimate else COUNTER_CHECKS, True))
+        if estimate:
+            data.update(groups=[dict(bytes=3000000, rate_mbps=24),
+                                dict(bytes=6000000, rate_mbps=48)], overhead_us=1000000)
+        return data
+
+    def test_physical_pair_to_both_numeric_contracts(self):
+        for estimate, fn, field, expected in (
+                (False, inspect_counter_pair, "conditional_counter_percent", 50),
+                (True, estimated_transmission, "estimated_transmission_percent", 5)):
+            data = self.fixture(estimate)
+            data["counter_pair"]["current"]["uac_id"] = "private-changed-uac"
+            result = fn(json.dumps(data))
+            self.assertEqual(result[field], expected)
+            self.assertEqual(result["model"], data["model"])
+            self.assertEqual(result["counter_epoch_model"], data["counter_pair"]["model"])
+            self.assertTrue(result["uac_changed"])
+            for flag in ("physical_epoch_verified", "field_validated", "physical_occupancy_verified", "live_scoring_enabled"):
+                self.assertFalse(result[flag])
+            self.assertIsNone(result["airtime_percent"])
+            self.assertNotIn("private-", json.dumps(result))
+
+    def test_physical_boundaries_withhold_both_methods(self):
+        for estimate, fn in ((False, inspect_counter_pair), (True, estimated_transmission)):
+            for key, value in (("generation_id", "other"), ("session_id", "other"),
+                               ("source_id", "other"), ("target_id", "other"),
+                               ("configuration_id", "other"), ("metric_id", "other"),
+                               ("scope", "rx"), ("value", 999), ("at", 1000)):
+                with self.subTest(estimate=estimate, key=key):
+                    data = self.fixture(estimate)
+                    data["counter_pair"]["current"][key] = value
+                    with self.assertRaises(ParseError):
+                        fn(json.dumps(data))
+            data = self.fixture(estimate)
+            for row in ("previous", "current"):
+                data["counter_pair"][row]["generator_kind"] = "wlc"
+            data["counter_pair"]["current"]["uac_id"] = "other"
+            with self.assertRaises(ParseError):
+                fn(json.dumps(data))
+
+    def test_wrong_units_false_checks_and_unbound_inputs(self):
+        for estimate, fn in ((False, inspect_counter_pair), (True, estimated_transmission)):
+            for change in ("unit", "physical_check", "numeric_check", "extra_delta", "version"):
+                data = self.fixture(estimate)
+                if change == "unit":
+                    for row in ("previous", "current"):
+                        data["counter_pair"][row]["unit"] = "frames"
+                elif change == "physical_check":
+                    data["counter_pair"]["checks"]["source_identity"] = False
+                elif change == "numeric_check":
+                    data["checks"][next(iter(data["checks"]))] = 1
+                elif change == "extra_delta":
+                    data["byte_delta"] = 9000000
+                else:
+                    data["version"] = True
+                with self.subTest(estimate=estimate, change=change), self.assertRaises(ParseError):
+                    fn(json.dumps(data))
+        data = self.fixture(True)
+        data["counter_pair"]["current"]["value"] += 1
+        with self.assertRaises(ParseError):
+            estimated_transmission(json.dumps(data))
+        data = self.fixture()
+        data["counter_pair"]["current"]["value"] = 60001001
+        with self.assertRaises(ParseError):
+            inspect_counter_pair(json.dumps(data))
+
+    def test_actual_probe_paths_preserve_privacy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private-manifest.json"
+            for estimate, kind, field, expected in (
+                    (False, "airtime-counter", "conditional_counter_percent", 50),
+                    (True, "airtime-estimate", "estimated_transmission_percent", 5)):
+                data = self.fixture(estimate)
+                path.write_text(json.dumps(data), encoding="utf-8")
+                output = io.StringIO()
+                with patch.object(sys, "argv", ["probe", kind, str(path), "--detail"]), redirect_stdout(output):
+                    main()
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["kind"], kind)
+                self.assertEqual(result[field], expected)
+                self.assertNotIn("private-", output.getvalue())
+                data["counter_pair"]["current"]["source_id"] = "private-other"
+                path.write_text(json.dumps(data), encoding="utf-8")
+                with patch.object(sys, "argv", ["probe", kind, str(path), "--detail"]), patch("sys.stderr", new_callable=io.StringIO) as err:
+                    with self.assertRaises(SystemExit) as failure:
+                        main()
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertNotIn("private-", err.getvalue())

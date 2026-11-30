@@ -77,6 +77,8 @@ def estimated_transmission(raw):
         data = json.loads(raw, object_pairs_hook=_unique_object)
     except (ValueError, RecursionError):
         raise _estimate_error() from None
+    if isinstance(data, dict) and data.get("model") == PHYSICAL_ESTIMATE_MODEL:
+        return _physical_airtime(data, estimate=True)
     required = {"version", "start", "end", "previous_epoch", "current_epoch",
                 "scope", "byte_delta", "groups", "overhead_us", "model", "checks"}
     if not isinstance(data, dict) or set(data) != required:
@@ -167,6 +169,8 @@ def inspect_counter_pair(raw):
         data = json.loads(raw, object_pairs_hook=_unique_object)
     except (ValueError, RecursionError, ParseError):
         raise _counter_error() from None
+    if isinstance(data, dict) and data.get("model") == PHYSICAL_COUNTER_MODEL:
+        return _physical_airtime(data, estimate=False)
     if (not isinstance(data, dict)
             or set(data) != {"version", "model", "previous", "current", "checks"}
             or type(data["version"]) is not int or data["version"] != 1
@@ -206,3 +210,53 @@ def inspect_counter_pair(raw):
         "airtime_percent": None, "field_validated": False,
         "physical_occupancy_verified": False, "live_scoring_enabled": False,
     }
+
+
+# Version 2 manifests bind the numerical calculation to the *same* physical
+# counter pair. Legacy v1 contracts remain supported for standalone inspection.
+PHYSICAL_COUNTER_MODEL = "physical-counter-ratio-v2"
+PHYSICAL_ESTIMATE_MODEL = "physical-byte-rate-plus-attested-overhead-v2"
+
+
+def _physical_airtime(data, estimate):
+    error = _estimate_error if estimate else _counter_error
+    model = PHYSICAL_ESTIMATE_MODEL if estimate else PHYSICAL_COUNTER_MODEL
+    required = {"version", "model", "counter_pair", "checks"}
+    if estimate:
+        required |= {"groups", "overhead_us"}
+    if (set(data) != required or type(data["version"]) is not int
+            or data["version"] != 2 or data["model"] != model):
+        raise error()
+    # Reuse the strict physical context contract rather than accepting an
+    # unrelated user-supplied epoch string or independently supplied delta.
+    from .counter_epoch import inspect_epoch_pair
+    try:
+        pair = inspect_epoch_pair(json.dumps(data["counter_pair"],
+                                           ensure_ascii=False, separators=(",", ":")))
+    except (ParseError, ValueError, TypeError, RecursionError):
+        raise error() from None
+    if pair["status"] != "conditional_delta":
+        raise error()
+    unit = pair["unit"]
+    if (estimate and unit != "bytes") or (not estimate and unit not in ("us", "ms", "ns")):
+        raise error()
+    delta_value = int(pair["conditional_delta_decimal"])
+    start, end, scope = pair["interval_start"], pair["interval_end"], pair["scope"]
+    # Internal normalization is possible only after a matched physical pair.
+    # The original IDs and cumulative values are not passed to the result.
+    marker = "matched-physical-pair"
+    if estimate:
+        normalized = dict(version=1, model=ESTIMATE_MODEL, start=start, end=end,
+                          previous_epoch=marker, current_epoch=marker, scope=scope,
+                          byte_delta=delta_value, groups=data["groups"],
+                          overhead_us=data["overhead_us"], checks=data["checks"])
+        result = estimated_transmission(json.dumps(normalized))
+    else:
+        previous = dict(at=start, value=0, unit=unit, scope=scope,
+                        epoch=marker, metric_id=marker)
+        normalized = dict(version=1, model=COUNTER_MODEL, previous=previous,
+                          current=dict(previous, at=end, value=delta_value),
+                          checks=data["checks"])
+        result = inspect_counter_pair(json.dumps(normalized))
+    return dict(result, model=model, counter_epoch_model=pair["model"],
+                physical_epoch_verified=False, uac_changed=pair["uac_changed"])
