@@ -245,8 +245,14 @@ class Retention:
                     (now-365*86400,)).fetchone() is not None)
             except (ValueError,sqlite3.Error):
                 aged_parent=False
+            try:
+                aged_cl02=(_has_tables(c,("cl02_comparison_receipts",)) and c.execute(
+                    "SELECT 1 FROM cl02_comparison_receipts WHERE current_end<? AND captured_at<? LIMIT 1",
+                    (now-365*86400,now-365*86400)).fetchone() is not None)
+            except sqlite3.Error:
+                aged_cl02=False
         name=common_backup_name or aggregate_backup_name
-        if aged_parent and isinstance(name,str) and name.startswith(("core-","aggregate-")) and Path(name).name==name:
+        if (aged_parent or aged_cl02) and isinstance(name,str) and name.startswith(("core-","aggregate-")) and Path(name).name==name:
             candidate=self.backup_root/name
             if candidate!=backup and candidate.is_dir() and not candidate.is_symlink() and candidate.resolve().parent==self.backup_root:
                 try:
@@ -303,6 +309,16 @@ class Retention:
             cutoff=now-365*86400
             retained_days=[day_start(d) for d in _days(self.store)]
             with self.store._db(self.store.root/"core.db") as c:
+                # CL02 review is observational: never change any existing
+                # retention hold, delete a receipt or republish live evidence.
+                from .cluster_transition_archive import retention_review
+                try:
+                    with (readonly(common_backup/"core.db") if common_backup else nullcontext(None)) as b:
+                        result["cl02_receipt_review"]=retention_review(c,b,now,max_days)
+                except (ValueError,sqlite3.Error,OSError):
+                    result["cl02_receipt_review"]={"status":"unavailable","stored":None,
+                        "capacity":None,"aged":None,"checked":0,"outcomes":{},
+                        "truncated":False,"retirement_authorized":False}
                 c.execute("PRAGMA secure_delete=ON")
                 if _has_tables(c,EVIDENCE_TABLES):
                     candidates=c.execute("""SELECT i.incident_id,i.radio_id,i.context,i.first_at,i.last_at,i.ended_at

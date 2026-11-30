@@ -723,3 +723,52 @@ class ClusterTransitionReviewTests(unittest.TestCase):
                     self.assertEqual(digest(bad/"core.db"),before)
                     self.assertFalse(list(p.glob(".awqm-restore-*")))
             self.assertEqual(DiagnosticView(self.store,lambda:2000).cluster_transition_history(1000,1100),original)
+
+    def test_retention_review_bounds_age_and_matches_verified_backup_without_deletion(self):
+        from awqm.maintenance import verified_backup
+        from awqm.retention import Retention
+        from awqm.cluster_transition_archive import HISTORY_DAYS
+        self.observe(self.sample(1000,"w1"),1000)
+        comparison=self.observe(self.sample(1060,"w2",risk=True),1060)
+        archive=ClusterTransitionArchive(self.store)
+        with tempfile.TemporaryDirectory() as root:
+            p=Path(root)
+            retention=Retention(self.store,p)
+            with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+                       return_value=type("Space",(),{"free":100*10**9,"total":200*10**9})()):
+                self.assertEqual(archive.record(comparison,1060),"recorded")
+                verified_backup(self.store,p/"core-first")
+                self.assertEqual(archive.record(dict(comparison,valid_until=comparison["valid_until"]-1),1061),"recorded")
+            def review(now, name=None, limit=7):
+                return retention.run(now,max_days=limit,common_backup_name=name)["cl02_receipt_review"]
+            def rows():
+                with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+                    return db.execute("SELECT * FROM cl02_comparison_receipts ORDER BY digest").fetchall()
+            original=rows()
+            cutoff=HISTORY_DAYS*86400+1061
+            boundary=review(cutoff,"core-first")
+            self.assertEqual((boundary["stored"],boundary["aged"],boundary["checked"]),(2,1,1))
+            self.assertEqual(boundary["outcomes"],{"age_and_backup_matched":1})
+            limited=review(cutoff+1,"core-first",1)
+            self.assertTrue(limited["truncated"])
+            self.assertEqual(limited["aged"],2)
+            self.assertEqual(limited["outcomes"],{"age_and_backup_matched":1})
+            full=review(cutoff+1,"core-first")
+            self.assertEqual(full["outcomes"],{"age_and_backup_matched":1,"backup_receipt_mismatch":1})
+            self.assertFalse(full["retirement_authorized"])
+            missing=review(cutoff+1,"core-missing")
+            self.assertEqual(missing["outcomes"],{"verified_backup_required":2})
+            self.assertEqual(rows(),original)
+            verified_backup(self.store,p/"core-current")
+            self.assertEqual(review(cutoff+1,"core-current")["outcomes"],{"age_and_backup_matched":2})
+            self.assertEqual(rows(),original)
+            with patch.object(ClusterTransitionArchive,"MAX_ROWS",1):
+                self.assertEqual(review(cutoff+1)["status"],"capacity_exceeded")
+            self.assertEqual(rows(),original)
+            # Even a correctly identified row must not be accepted if its payload is invalid.
+            with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+                db.execute("UPDATE cl02_comparison_receipts SET payload='corrupt' WHERE captured_at=1061")
+            corrupted=rows()
+            self.assertEqual(review(cutoff+1,"core-current")["outcomes"],
+                             {"age_and_backup_matched":1,"invalid_receipt":1})
+            self.assertEqual(rows(),corrupted)

@@ -72,3 +72,19 @@ The protected retention pass records `common_parent_review` in its existing main
 ### CL02 restore receipt validation
 
 Before publishing a new diagnostic restore directory, AWQM checks every copied CL02 receipt using the same digest, version, time and aggregate partition contract as historical reads, including records older than the disclosure window. The scan streams at most 8,193 rows and rejects payloads over 16 KiB without projecting them; excess capacity, malformed schema or invalid evidence aborts the restore. Legacy cores without the table remain supported. It does not recreate a live comparison baseline, modify the source backup, repair, retire or delete historical receipts. Restored history still uses the existing 365-day disclosure bound. This is a logical validation step in addition to the existing manifest/checksum/SQLite checks, not authentication of an untrusted backup, long-term archive capacity qualification or automatic retention authorization.
+
+### CL02 receipt capacity and backup review (read-only)
+
+The existing authorized daily retention pass records `cl02_receipt_review`
+in its maintenance result. It reports the bounded stored count and capacity,
+the number outside both the observation and capture 365-day windows, and
+outcome counts for at most the existing pass limit (default seven, at most
+31) of the oldest eligible receipts. A truncation flag marks an incomplete
+sample; repeated passes are not an exhaustive historical audit. Backup
+comparison uses an already checksum/SQLite-verified core archive and exact
+receipt tuples, not merely equal digests or counts. Missing, invalid,
+oversized or unmatched evidence cannot establish a match. No identifiers or
+payloads are returned. The review does not delete any receipt, alter archive
+expiration, or authorize retirement; it does not establish raw-evidence
+eligibility or complete 365-day storage capacity. Existing local
+authorization, data protection and historical disclosure limits are unchanged.

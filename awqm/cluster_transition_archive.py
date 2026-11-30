@@ -165,6 +165,72 @@ def validate_restore_receipts(db):
         raise ValueError("restore CL02 archive schema invalid") from None
 
 
+def retention_review(db, backup, now, limit):
+    """Bounded age/backup review only; never grant permission to retire rows.
+
+    Both capture and observation times must be outside the 365-day window.
+    The caller holds the live writer lock and supplies a verified backup
+    connection (or None). The oldest sample is not an exhaustive audit.
+    """
+    if type(now) is not int or not 0 <= now <= MAX_TIMESTAMP or type(limit) is not int or not 1 <= limit <= 31:
+        raise ValueError("invalid CL02 retention review")
+    result = {"status": "checked", "stored": None,
+              "capacity": ClusterTransitionArchive.MAX_ROWS, "aged": None,
+              "checked": 0, "outcomes": {}, "truncated": False,
+              "retirement_authorized": False}
+    try:
+        kind = db.execute(
+            "SELECT type FROM sqlite_master WHERE name='cl02_comparison_receipts'"
+        ).fetchone()
+        if kind is None:
+            result["status"] = "legacy_no_archive"
+            return result
+        if kind != ("table",):
+            raise ValueError("invalid archive schema")
+        cap = ClusterTransitionArchive.MAX_ROWS
+        stored = db.execute("""SELECT COUNT(*) FROM
+            (SELECT 1 FROM cl02_comparison_receipts LIMIT ?)""", (cap + 1,)).fetchone()[0]
+        if stored > cap:
+            result["status"] = "capacity_exceeded"
+            return result
+        cutoff = now - HISTORY_DAYS * 86400
+        aged = db.execute("""SELECT COUNT(*) FROM cl02_comparison_receipts
+            WHERE current_end<? AND captured_at<?""", (cutoff, cutoff)).fetchone()[0]
+        result.update(stored=stored, aged=aged, truncated=aged > limit)
+        rows = db.execute("""SELECT digest,current_end,captured_at,
+            CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END
+            FROM cl02_comparison_receipts WHERE current_end<? AND captured_at<?
+            ORDER BY current_end,captured_at,digest LIMIT ?""",
+            (ClusterTransitionArchive.MAX_PAYLOAD, cutoff, cutoff, limit))
+        backup_kind = None
+        if backup is not None:
+            backup_kind = backup.execute(
+                "SELECT type FROM sqlite_master WHERE name='cl02_comparison_receipts'"
+            ).fetchone()
+        for row in rows:
+            try:
+                _summary(row)
+            except RuntimeError:
+                reason = "invalid_receipt"
+            else:
+                if backup is None:
+                    reason = "verified_backup_required"
+                elif backup_kind != ("table",):
+                    reason = "backup_archive_missing_or_invalid"
+                else:
+                    saved = backup.execute("""SELECT digest,current_end,captured_at,
+                        CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END
+                        FROM cl02_comparison_receipts WHERE digest=? LIMIT 2""",
+                        (ClusterTransitionArchive.MAX_PAYLOAD, row[0])).fetchall()
+                    reason = "age_and_backup_matched" if saved == [row] else "backup_receipt_mismatch"
+            result["checked"] += 1
+            result["outcomes"][reason] = result["outcomes"].get(reason, 0) + 1
+    except (ValueError, sqlite3.Error, TypeError):
+        # A partial scan cannot be mistaken for an aggregate match.
+        result.update(status="unavailable", checked=0, outcomes={}, truncated=False)
+    return result
+
+
 def history_page(store, now, start, end, page=1, size=20):
     """Read an aggregate-only page, never create/migrate an archive on read.
 
