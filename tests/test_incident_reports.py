@@ -43,3 +43,66 @@ class IncidentReportTests(unittest.TestCase):
                          ["pre_risk","initial","post_recovery"])
         self.assertTrue(all(r["common_cl01_status"]=="unavailable"
                             and "common_cpu_percent" not in r for r in rows))
+
+    def test_recurrence_export_preserves_distinct_retained_and_initial_assessments(self):
+        from test_incidents import feed
+        from awqm.incidents import Incidents
+        from awqm.reporting import timestamp
+        with tempfile.TemporaryDirectory() as root:
+            s=Store(root,mode="diagnostic");l=QualityLedger(s)
+            for t in (1000,1180,1360):old=feed(s,l,t)["incident_id"]
+            for t in (1540,1720,1900):feed(s,l,t,20)
+            self.assertEqual(l.incidents.detail(old)["state"],"RESOLVED")
+            ident=feed(s,l,2080)["incident_id"]
+            d=Incidents(s).detail(ident)
+            def relations(detail):
+                records=list(csv.DictReader(io.StringIO(incident_csv(detail).decode("utf-8-sig"))))
+                return {r["record_type"]:r for r in records if r["record_type"] in
+                        ("prior_resolved_observation","repeat_observation")}
+            result=relations(d)
+            prior=result["prior_resolved_observation"];repeat=result["repeat_observation"]
+            for row,window in ((prior,30*86400),(repeat,1800)):
+                self.assertEqual(row["relation_status"],"historical_observation")
+                self.assertEqual(row["related_incident_id"],old)
+                self.assertEqual(row["relation_window_seconds"],str(window))
+                self.assertEqual(row["relation_gap_seconds"],"180")
+                self.assertEqual(row["related_ended_at_kst"],timestamp(1900))
+                self.assertEqual(row["service_impact"],"unverified")
+                self.assertEqual(row["utilization_percent"],"")
+            self.assertEqual(prior["related_first_at_kst"],timestamp(1000))
+            self.assertEqual(prior["related_persistent_at_kst"],timestamp(1360))
+            self.assertEqual(repeat["related_first_at_kst"],"")
+            rendered=incident_html(d).decode("utf-8")
+            self.assertIn("prior_resolved_observation",rendered)
+            self.assertIn("repeat_observation",rendered)
+            self.assertIn(old,rendered)
+            self.assertNotIn("02:00:00:00:00:01",rendered)
+            self.assertIn("30분 이내 반복 RF 위험 관측",summary(d))
+            # Retained lookup can be absent while the initial immutable
+            # assessment still references the old opaque ID. Never infer
+            # that absence of retained data invalidates the recorded relation.
+            absent=dict(d,prior_resolved_observation=None)
+            result=relations(absent)
+            self.assertEqual(result["prior_resolved_observation"]["relation_status"],
+                             "not_found_in_retained_window")
+            self.assertEqual(result["repeat_observation"]["related_incident_id"],old)
+            self.assertIn("이전 장애 없음으로 판정하지 않음",summary(absent))
+            # Actual earlier episode was assessed with no recorded repeat.
+            self.assertEqual(relations(l.incidents.detail(old))["repeat_observation"]["relation_status"],
+                             "no_repeat_recorded_at_creation")
+            legacy=dict(d,repeat_observation_assessed=False,repeat_observation=None)
+            self.assertEqual(relations(legacy)["repeat_observation"]["relation_status"],"not_recorded")
+            # Inconsistent timestamps and unapproved fields never leak into
+            # either summary or structured output.
+            bad=dict(d,prior_resolved_observation=dict(d["prior_resolved_observation"],
+                gap_seconds=181,incident_id="=private-marker"),
+                repeat_observation=dict(d["repeat_observation"],prior_ended_at=1901,
+                                        private="private-marker"))
+            result=relations(bad)
+            for row in result.values():
+                self.assertEqual(row["relation_status"],"unavailable")
+                self.assertEqual(row["related_incident_id"],"")
+                self.assertEqual(row["relation_gap_seconds"],"")
+            self.assertNotIn("private-marker",incident_csv(bad).decode("utf-8-sig"))
+            self.assertNotIn("private-marker",incident_html(bad).decode("utf-8"))
+            self.assertNotIn("30분 이내 반복 RF 위험 관측",summary(bad))

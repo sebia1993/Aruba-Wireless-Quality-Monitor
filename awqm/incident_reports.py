@@ -130,6 +130,78 @@ def _cl01_comparisons(detail,group):
     return result
 
 
+def _recurrence_rows(detail):
+    """Export two distinct historical assessments; no live/causal inference.
+
+    The retained 30-day lookup can change as evidence expires. The initial
+    30-minute assessment is immutable and may outlive the prior incident.
+    Neither a missing retained row nor an absent legacy assessment is proof
+    that no earlier incident occurred.
+    """
+    first=detail.get("first_at")
+    ident=detail.get("incident_id")
+    def valid_time(value):
+        if type(value) is not int or value<0:return False
+        try:timestamp(value)
+        except (ValueError,OverflowError,OSError):return False
+        return True
+    def prior_id(value):
+        return isinstance(value,str) and IDENT.fullmatch(value) and value!=ident
+    def relation_row(kind,status,window):
+        return {"record_type":kind,"relation_status":status,
+                "relation_window_seconds":window}
+    def observed(kind,window,prior,end,gap,**extra):
+        return dict(relation_row(kind,"historical_observation",window),
+            related_incident_id=prior,related_ended_at_kst=timestamp(end),
+            relation_gap_seconds=gap,**extra)
+
+    from .incidents import PRIOR_OBSERVATION_DAYS,REPEAT_OBSERVATION_SECONDS
+    window=PRIOR_OBSERVATION_DAYS*86400
+    prior=detail.get("prior_resolved_observation")
+    if (type(detail.get("prior_observation_window_days")) is not int
+            or detail["prior_observation_window_days"]!=PRIOR_OBSERVATION_DAYS
+            or not valid_time(first) or "prior_resolved_observation" not in detail):
+        yield relation_row("prior_resolved_observation","unavailable",window)
+    elif prior is None:
+        yield relation_row("prior_resolved_observation","not_found_in_retained_window",window)
+    elif (isinstance(prior,dict) and prior_id(prior.get("incident_id"))
+            and prior.get("relation")=="same_observation_context"
+            and prior.get("service_impact")=="unverified"
+            and all(valid_time(prior.get(k)) for k in ("first_at","persistent_at","ended_at"))
+            and prior["first_at"]<=prior["persistent_at"]<=prior["ended_at"]<first
+            and type(prior.get("gap_seconds")) is int
+            and 0<prior["gap_seconds"]==first-prior["ended_at"]<=window):
+        yield observed("prior_resolved_observation",window,prior["incident_id"],
+            prior["ended_at"],prior["gap_seconds"],
+            related_first_at_kst=timestamp(prior["first_at"]),
+            related_persistent_at_kst=timestamp(prior["persistent_at"]))
+    else:
+        yield relation_row("prior_resolved_observation","unavailable",window)
+
+    window=REPEAT_OBSERVATION_SECONDS
+    repeat=detail.get("repeat_observation")
+    assessed=detail.get("repeat_observation_assessed")
+    if (type(detail.get("repeat_observation_window_seconds")) is not int
+            or detail["repeat_observation_window_seconds"]!=window
+            or not valid_time(first) or "repeat_observation" not in detail):
+        yield relation_row("repeat_observation","unavailable",window)
+    elif assessed is False and repeat is None:
+        yield relation_row("repeat_observation","not_recorded",window)
+    elif assessed is True and repeat is None:
+        yield relation_row("repeat_observation","no_repeat_recorded_at_creation",window)
+    elif (assessed is True and isinstance(repeat,dict)
+            and prior_id(repeat.get("prior_incident_id"))
+            and repeat.get("relation")=="repeat_rf_observation"
+            and repeat.get("service_impact")=="unverified"
+            and valid_time(repeat.get("prior_ended_at"))
+            and type(repeat.get("gap_seconds")) is int
+            and 0<repeat["gap_seconds"]==first-repeat["prior_ended_at"]<=window):
+        yield observed("repeat_observation",window,repeat["prior_incident_id"],
+            repeat["prior_ended_at"],repeat["gap_seconds"])
+    else:
+        yield relation_row("repeat_observation","unavailable",window)
+
+
 def summary(detail):
     first=datetime.fromtimestamp(detail["first_at"],KST)
     weekday="월화수목금토일"[first.weekday()]
@@ -144,12 +216,19 @@ def summary(detail):
     if e.get("client_correlation"):
         a=e["client_correlation"]
         lines.insert(-1,f'  * RF03 과거 집계 근거 : {time_label(a["interval_end"])} / 후보 단말 {a["candidate_count"]}대, 비교 단말 최소 {a["min_comparable"]}대 / 저하 단말 최소 {a["min_degraded"]}대 (낮은 신뢰도, 단말 원인 미확정)')
-    prior=detail.get("prior_resolved_observation")
-    if prior:
-        lines.insert(-1,f'  * 동일 관측 문맥 이전 RF 정책 정상화 : {time_label(prior["ended_at"])} / 이번 최초 관측까지 {prior["gap_seconds"]}초 (동일 원인 및 서비스 영향 미확인)')
-    repeat=detail.get("repeat_observation")
-    if repeat:
-        lines.insert(-1,f'  * 30분 이내 반복 RF 위험 관측 : 이전 RF 정책 정상화 후 {repeat["gap_seconds"]}초 (별도 관측 사건, 동일 원인 및 서비스 장애 미확인)')
+    prior,repeat=_recurrence_rows(detail)
+    if prior["relation_status"]=="historical_observation":
+        lines.insert(-1,f'  * 동일 관측 문맥 이전 RF 정책 정상화 : {prior["related_ended_at_kst"]} / 이번 최초 관측까지 {prior["relation_gap_seconds"]}초 (동일 원인 및 서비스 영향 미확인)')
+    elif prior["relation_status"]=="not_found_in_retained_window":
+        lines.insert(-1,"  * 보존된 30일 범위 내 이전 RF 정책 정상화 기록 미발견 (이전 장애 없음으로 판정하지 않음)")
+    else:
+        lines.insert(-1,"  * 이전 RF 정책 정상화 이력 확인 불가")
+    if repeat["relation_status"]=="historical_observation":
+        lines.insert(-1,f'  * 30분 이내 반복 RF 위험 관측 : 이전 RF 정책 정상화 후 {repeat["relation_gap_seconds"]}초 (별도 관측 사건, 동일 원인 및 서비스 장애 미확인)')
+    elif repeat["relation_status"]=="no_repeat_recorded_at_creation":
+        lines.insert(-1,"  * 최초 관측 시 30분 이내 반복 RF 위험 근거 미기록 (서비스 장애 여부 미확인)")
+    else:
+        lines.insert(-1,"  * 최초 반복 RF 위험 평가 기록 확인 불가")
     group=_common_group(detail)
     if group is not None:
         if group["status"]=="unavailable":
@@ -185,7 +264,9 @@ HEADERS=("record_type","incident_id","ap_name","controller","band","revision","o
     "common_cl01_stage","common_cl01_status","common_cpu_at_kst","common_datapath_at_kst",
     "common_radio_at_kst","common_cpu_percent","common_datapath_max_1s_percent",
     "common_datapath_max_4s_percent","common_radio_count","common_positive_risk_radio_count",
-    "common_policy_normal_radio_count")
+    "common_policy_normal_radio_count","relation_status","relation_window_seconds",
+    "related_incident_id","related_first_at_kst","related_persistent_at_kst",
+    "related_ended_at_kst","relation_gap_seconds")
 
 def rows(detail):
     common={"incident_id":detail["incident_id"],"ap_name":detail["ap_name"],"controller":detail["controller"],
@@ -204,6 +285,8 @@ def rows(detail):
             neighbor_evidence="; ".join(line(n.get("ap_name"))+" "+line(n.get("candidate"))+" CH "+line(n.get("channel"))+
                 " / overlap "+line(n.get("overlap_mhz"))+" MHz / OTA "+time_label(n.get("neighbor_at")) for n in e.get("neighbor_evidence",[])))
     yield observation("summary",detail["revision"],detail.get("display_state",detail["state"]),detail["evidence"])
+    for relation in _recurrence_rows(detail):
+        yield dict(incident_id=detail["incident_id"],service_impact="unverified",**relation)
     for x in detail["timeline"]:
         yield observation("evidence",x["revision"],x["state"],x["evidence"],x["at"])
     for x in detail["reviews"]:
