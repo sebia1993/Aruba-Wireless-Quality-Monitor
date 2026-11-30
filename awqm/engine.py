@@ -18,6 +18,7 @@ from .live_neighbors import COMMAND as NEIGHBOR
 from .ap_anchors import reconcile as reconcile_anchors
 from .controller_load_review import ControllerLoadHistory,review_controller_load
 from .cluster_transition_review import ClusterTransitionReview
+from .cluster_transition_archive import ClusterTransitionArchive
 from .common_incidents import CommonIncidents
 from .selected_history import SelectedHistory
 import json
@@ -66,7 +67,9 @@ class Engine:
         self.common_recovery_attempts={}
         # One exact candidate preflight per controller, not per Incident.
         self.common_initial_previews={}
-        self.cluster_transition_review=ClusterTransitionReview(self.workers)
+        transition_archive=(ClusterTransitionArchive(store)
+                            if cluster_monitor and quality_ledger and not simulation else None)
+        self.cluster_transition_review=ClusterTransitionReview(self.workers,archive=transition_archive)
         if simulation and live_neighbors:raise ValueError("live neighbor path is separate from demo")
         self.live_neighbors=live_neighbors;self.neighbor_frames={};self.neighbor_pending={};self.neighbor_views={};self.neighbor_refresh_at=None
         if simulation and association_history:raise ValueError("live history requires diagnostic mode")
@@ -450,9 +453,15 @@ class Engine:
                 self.cluster_view=self.cluster_monitor.report(self.cluster_frames,int(self.wall()))
                 self.anchor_views,summaries=reconcile_anchors(radios,self.cluster_frames,int(self.wall())) if not self.error and not self.paused else ({},{})
                 if not self.error and not self.paused and not self.simulation:
-                    self.cluster_view['transition_review']=self.cluster_transition_review.observe(
-                        active,self.cluster_frames,radios,self.field_quality,int(self.wall()),
-                        targets=self.cluster_monitor.targets)
+                    try:
+                        self.cluster_view['transition_review']=self.cluster_transition_review.observe(
+                            active,self.cluster_frames,radios,self.field_quality,int(self.wall()),
+                            targets=self.cluster_monitor.targets)
+                    except (sqlite3.Error,OSError,ValueError,TypeError) as exc:
+                        self.error=type(exc).__name__
+                        self.cluster_transition_review.clear()
+                        self.cluster_view['transition_review']=self.cluster_transition_review.withheld(
+                            "comparison_storage_error")
                 else:
                     self.cluster_transition_review.clear()
                 snapshots_by_controller={s.controller:s for s in active}

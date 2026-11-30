@@ -4,7 +4,8 @@ The existing physical Radio merger and committed, locally attested quality
 ledger are the sole inputs. Two non-overlapping complete cluster windows
 are required. An AAC change breaks the Radio epoch: compare separately
 observed gauge states only, never counter continuity, outage, failover
-cause, or a verified root cause. No new CLI, persistence or raw IDs.
+cause, or a verified root cause. Optional aggregate receipt archival never
+restores the live baseline. No new CLI or raw IDs.
 """
 import re
 from collections import defaultdict
@@ -16,8 +17,9 @@ from .cluster import MEMBERSHIP
 class ClusterTransitionReview:
     MAX_RADIOS=4096
 
-    def __init__(self,controllers):
+    def __init__(self,controllers,archive=None):
         self.controllers=frozenset(controllers)
+        self.archive=archive
         self.clear()
 
     def clear(self):
@@ -117,6 +119,12 @@ class ClusterTransitionReview:
         return "comparable",prior_state,state
 
     def observe(self,snapshots,frames,radios,quality,now,targets=None):
+        result=self._observe(snapshots,frames,radios,quality,now,targets)
+        if self.archive is not None and result.get("status") in ("transition_observation", "comparison_observation"):
+            result["archive_status"]=self.archive.record(result,now)
+        return result
+
+    def _observe(self,snapshots,frames,radios,quality,now,targets=None):
         def reset(reason):
             self.previous=None
             self.result=None

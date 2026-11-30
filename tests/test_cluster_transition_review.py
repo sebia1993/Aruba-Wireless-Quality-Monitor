@@ -1,8 +1,11 @@
-import json,tempfile,unittest
+import json,tempfile,unittest,sqlite3
+from pathlib import Path
+from unittest.mock import patch
 from dataclasses import replace
 
 from awqm.aos8 import ControllerSnapshot,merge_radios
 from awqm.cluster_transition_review import ClusterTransitionReview
+from awqm.cluster_transition_archive import ClusterTransitionArchive
 from awqm.diagnostic_view import DiagnosticView
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
@@ -546,3 +549,60 @@ class ClusterTransitionReviewTests(unittest.TestCase):
         self.assertEqual(result["membership_context"],{"status":"not_evaluated",
             "reason":"complete_aligned_membership_required"})
         self.assertEqual(result["service_impact"],"unverified")
+
+    def test_durable_comparison_receipt_replay_backup_and_no_baseline_restore(self):
+        archive=ClusterTransitionArchive(self.store)
+        self.review=ClusterTransitionReview(("w1","w2"),archive=archive)
+        before=self.sample(1000,"w1")
+        after=self.sample(1060,"w2",risk=True)
+        with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+                   return_value=type("Space",(),{"free":100*10**9,"total":200*10**9})()):
+            self.assertEqual(self.observe(before,1000)["status"],"not_evaluated")
+            observed=self.observe(after,1060)
+            self.assertEqual(observed["archive_status"],"recorded")
+            self.assertEqual(self.observe(after,1061),observed)
+            reopened=ClusterTransitionArchive(Store(self.tmp.name,mode="diagnostic"))
+            result={k:v for k,v in observed.items() if k!="archive_status"}
+            self.assertEqual(reopened.record(result,1062),"recorded")
+            changed=dict(result,valid_until=result["valid_until"]-1)
+            self.assertEqual(reopened.record(changed,1062),"recorded")
+        with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+            rows=db.execute("SELECT captured_at,payload FROM cl02_comparison_receipts ORDER BY captured_at").fetchall()
+        self.assertEqual([r[0] for r in rows],[1060,1062])
+        for _,payload in rows:
+            doc=json.loads(payload)
+            self.assertEqual(doc["scope"],"historical_observation_only")
+            self.assertFalse(doc["comparison"]["verified"])
+            self.assertNotIn("private-ap",payload)
+            self.assertNotIn("00:11",payload)
+        with tempfile.TemporaryDirectory() as backup_dir:
+            backup=self.store.backup(Path(backup_dir)/"snapshot")
+            with sqlite3.connect(backup/"core.db") as db:
+                self.assertEqual(db.execute("SELECT captured_at,payload FROM cl02_comparison_receipts ORDER BY captured_at").fetchall(),rows)
+        self.review=ClusterTransitionReview(("w1","w2"),archive=reopened)
+        self.assertEqual(self.observe(after,1062)["status"],"not_evaluated")
+
+    def test_receipt_capacity_disk_and_insert_failure_preserve_existing(self):
+        archive=ClusterTransitionArchive(self.store)
+        self.observe(self.sample(1000,"w1"),1000)
+        result=self.observe(self.sample(1060,"w2",risk=True),1060)
+        good=type("Space",(),{"free":100*10**9,"total":200*10**9})()
+        critical=type("Space",(),{"free":1,"total":200*10**9})()
+        with patch("awqm.cluster_transition_archive.shutil.disk_usage",return_value=critical):
+            self.assertEqual(archive.record(result,1060),"disk_protection")
+        with patch("awqm.cluster_transition_archive.shutil.disk_usage",return_value=good):
+            self.assertEqual(archive.record(result,1060),"recorded")
+            changed=dict(result,valid_until=result["valid_until"]-1)
+            with patch.object(archive,"MAX_ROWS",1):
+                self.assertEqual(archive.record(changed,1061),"capacity_reached")
+            with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+                db.execute("""CREATE TRIGGER reject_cl02 BEFORE INSERT ON cl02_comparison_receipts
+                    BEGIN SELECT RAISE(ABORT,'fixture write failure'); END""")
+            with self.assertRaises(sqlite3.Error):
+                archive.record(changed,1061)
+            with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0],1)
+                db.execute("DROP TRIGGER reject_cl02")
+            self.assertEqual(archive.record(changed,1061),"recorded")
+        with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0],2)
