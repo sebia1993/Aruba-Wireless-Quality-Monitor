@@ -19,6 +19,12 @@ _AP_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.A
 # Retain the established dashboard band order for dual-band APs. This is
 # presentation order only, not Radio identity, capability or quality ranking.
 _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
+_POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
+                            "RECOVERING", "RESOLVED", "UNKNOWN"))
+
+def _quality_visible(row, stale, now):
+    return (not stale and row["freshness"]=="observed"
+            and (row.get("approval_until") or 0)>now)
 
 def _physical_ap(row):
     ap, radio = row.get("ap_id"), row.get("radio_id")
@@ -105,10 +111,12 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status=""):
         validate_filters(controller,band)
         if not isinstance(freshness,str) or freshness not in ("","observed","stale_or_unconfirmed"):
             raise ValueError("invalid Radio freshness filter")
+        if not isinstance(risk_status,str) or (risk_status and risk_status not in _POLICY_STATES):
+            raise ValueError("invalid Radio policy status filter")
         if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
@@ -129,6 +137,11 @@ class DiagnosticView:
                 # Filter before counts and pagination; do not infer AP Down.
                 rows=[r for r in rows if
                       ("stale_or_unconfirmed" if stale else r["freshness"])==freshness]
+            if risk_status:
+                # Match the same expiry-masked state as the public response,
+                # not a retained internal score or historical Incident state.
+                rows=[r for r in rows if
+                      (r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN")==risk_status]
             data=[]
             for r in rows[(page-1)*size:page*size]:
                 x=dict(r)
@@ -139,7 +152,7 @@ class DiagnosticView:
                         if now<a["valid_until"] and 0<=now-a["observed_at"]<=600]
                     x["ap_anchor"]={**anchor,"observations":observations} if observations else None
                 else:x["ap_anchor"]=None
-                if stale or x["freshness"]!="observed" or (x.get("approval_until") or 0)<=now:
+                if not _quality_visible(r,stale,now):
                     x.update(quality="unvalidated",quality_score=None,risk_status="UNKNOWN",approval=None,approval_until=None,incident_id=None)
                 data.append(x)
             if stale:

@@ -276,6 +276,18 @@ def cross_menu_search(page):
     page.locator("#global-radio-freshness").select_option("observed")
     search.get_by_role("button",name="검색",exact=True).click()
     expect(page.get_by_role("region",name="AP / Radio").get_by_role("button",name="상세 보기")).to_be_visible()
+    page.locator("#global-radio-risk").select_option("UNKNOWN")
+    search.get_by_role("button",name="검색",exact=True).click()
+    expect(page.get_by_role("region",name="AP / Radio").get_by_text("검색 결과 없음")).to_be_visible()
+    expect(page.get_by_role("region",name="사용자 단말").get_by_role("button",name="상세 보기")).to_be_visible()
+    page.locator("#global-radio-risk").select_option("DETECTED")
+    with page.expect_response(lambda reply: "/api/radios?" in reply.url and "risk_status=DETECTED" in reply.url) as filtered_radio:
+        search.get_by_role("button",name="검색",exact=True).click()
+    result=filtered_radio.value.json()
+    require(result["total"]==1 and result["rows"][0]["risk_status"]=="DETECTED",
+            "Radio policy filter did not restrict the public state")
+    expect(page.get_by_role("region",name="AP / Radio").get_by_text("최초 위험",exact=True)).to_be_visible()
+    page.locator("#global-radio-risk").select_option("")
     page.locator("#global-radio-freshness").select_option("")
     page.locator("#global-incident-status").select_option("")
     page.locator("#global-wlc").fill("")

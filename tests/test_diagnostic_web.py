@@ -196,6 +196,17 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 for invalid in ("down","normal","observed&freshness=observed"):
                     self.assertEqual(req("GET",radio_filter+invalid,headers=h)[0],400)
                 self.assertEqual(req("GET","/api/clients?q=DEMO&page=1&freshness=observed",headers=h)[0],400)
+                policy="/api/radios?q=DEMO&page=1&controller=w1&band=5GHz&risk_status="
+                self.assertEqual(req("GET",policy+"PERSISTENT")[0],401)
+                for state,total in (("PERSISTENT",1),("UNKNOWN",0),("NORMAL",0)):
+                    status,_,raw=req("GET",policy+state,headers=h)
+                    self.assertEqual(status,200)
+                    result=json.loads(raw)
+                    self.assertEqual(result["total"],total)
+                    self.assertTrue(all(x["risk_status"]==state for x in result["rows"]))
+                for invalid in ("down","normal","PERSISTENT&risk_status=UNKNOWN"):
+                    self.assertEqual(req("GET",policy+invalid,headers=h)[0],400)
+                self.assertEqual(req("GET","/api/clients?q=DEMO&page=1&risk_status=UNKNOWN",headers=h)[0],400)
                 for lifecycle in ("open","closed"):
                     status,_,raw=req("GET","/api/incidents?"+iq.replace("status=all","status="+lifecycle)+"&controller=w1&band=5GHz",headers=h)
                     self.assertEqual(status,200)

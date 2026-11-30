@@ -147,6 +147,44 @@ class GlobalSearchTests(unittest.TestCase):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 self.view.page(freshness=invalid)
 
+    def test_radio_policy_filter_masks_expired_and_stale_before_pagination(self):
+        original=observation(1000)
+        other=replace(original,radio_id="other:02:00:00:00:00:02:0",
+                      ap_id="other:02:00:00:00:00:02",controller="w10")
+        self.store.save(other)
+        quality={original.radio_id:dict(observed_at=1000,valid_until=1010,
+                    status="PERSISTENT",score=20,approval="test",incident_id=self.incident)}
+        self.view.publish({},[(original.radio_id,1000),(other.radio_id,1000)],quality=quality)
+        for status in ("NORMAL","WATCH","DETECTED","RECOVERING","RESOLVED"):
+            self.assertEqual(self.view.page(risk_status=status)["total"],0)
+        result=self.view.page("dem",size=1,controller="w1",band="5GHz",
+                              freshness="observed",risk_status="PERSISTENT")
+        self.assertEqual(result["total"],1)
+        self.assertEqual(result["rows"][0]["risk_status"],"PERSISTENT")
+        self.assertEqual(self.view.page(page=2,size=1,risk_status="PERSISTENT")["rows"],[])
+        self.assertEqual(self.view.page(risk_status="UNKNOWN")["total"],1)
+        self.assertEqual(self.view.page(controller="w10",risk_status="PERSISTENT")["total"],0)
+        self.now=1010
+        self.assertEqual(self.view.page(risk_status="PERSISTENT")["total"],0)
+        masked=self.view.page(controller="w1",freshness="observed",risk_status="UNKNOWN")
+        self.assertEqual(masked["total"],1)
+        self.assertIsNone(masked["rows"][0]["incident_id"])
+        self.assertIsNone(masked["rows"][0]["quality_score"])
+        self.assertEqual(masked["rows"][0]["risk_status"],"UNKNOWN")
+        self.assertEqual(self.view.page(risk_status="UNKNOWN")["total"],2)
+        self.assertEqual(len(self.view.page(page=2,size=1,risk_status="UNKNOWN")["rows"]),1)
+        # Publication expiry also masks a previously valid status, even if
+        # its separate approval has not expired yet.
+        quality[original.radio_id]["valid_until"]=1100
+        self.now=1000
+        self.view.publish({},[(original.radio_id,1000)],quality=quality)
+        self.now=1021
+        self.assertEqual(self.view.page(risk_status="PERSISTENT")["total"],0)
+        self.assertEqual(self.view.page(freshness="stale_or_unconfirmed",risk_status="UNKNOWN")["total"],2)
+        for invalid in ("Down","normal","UNCONFIRMED",None,[]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                self.view.page(risk_status=invalid)
+
     def test_incident_lifecycle_filter_is_distinct_from_current_observation(self):
         for at in (1180,1360):feed(self.store,self.ledger,at)
         for at in (1540,1720,1900):feed(self.store,self.ledger,at,20)
