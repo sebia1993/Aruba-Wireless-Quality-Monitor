@@ -1,5 +1,6 @@
 import json,tempfile,unittest,sqlite3
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 from dataclasses import replace
 
@@ -577,8 +578,12 @@ class ClusterTransitionReviewTests(unittest.TestCase):
             self.assertNotIn("00:11",payload)
         with tempfile.TemporaryDirectory() as backup_dir:
             backup=self.store.backup(Path(backup_dir)/"snapshot")
-            with sqlite3.connect(backup/"core.db") as db:
+            # sqlite3.Connection context management commits/rolls back, but does not close.
+            # Close the read handle before TemporaryDirectory cleanup on Windows.
+            with closing(sqlite3.connect(backup/"core.db")) as db:
                 self.assertEqual(db.execute("SELECT captured_at,payload FROM cl02_comparison_receipts ORDER BY captured_at").fetchall(),rows)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
         self.review=ClusterTransitionReview(("w1","w2"),archive=reopened)
         self.assertEqual(self.observe(after,1062)["status"],"not_evaluated")
 
