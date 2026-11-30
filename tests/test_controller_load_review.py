@@ -660,7 +660,31 @@ class ControllerLoadReviewTests(unittest.TestCase):
                     self.assertEqual(_incident_reference_holds(db,set(ids)),set(ids))
                     validate_links(db)
                 self.assertEqual(lifecycle(),done)
-                saved=verified_backup(store,p/"saved",include_aggregates=False)
+                saved=verified_backup(store,p/"core-saved",include_aggregates=False)
+                # Review requires the whole cohort's age, absence of retained
+                # raw days and exact backup. Even a match must retain holds.
+                from awqm.retention import _common_retirement_reviews,Retention
+                boundary=1780+365*86400+1
+                def outcome(db,copy,now,days,reason):
+                    review=_common_retirement_reviews(db,copy,ids,days,now,1)
+                    self.assertEqual(review,{"status":"checked","checked":1,
+                        "outcomes":{reason:1},"truncated":False,"retirement_authorized":False})
+                with store.lock,store._db(store.root/"core.db") as db,readonly(saved/"core.db") as copy,readonly(before/"core.db") as old:
+                    original_dump=tuple(db.iterdump())
+                    outcome(db,copy,boundary-1,[],"minimum_age_or_terminal_unconfirmed")
+                    outcome(db,copy,boundary,[0],"raw_evidence_present")
+                    outcome(db,None,boundary,[],"verified_backup_required")
+                    outcome(db,old,boundary,[],"cohort_backup_mismatch")
+                    outcome(db,copy,boundary,[],"age_and_backup_matched")
+                    self.assertEqual(tuple(db.iterdump()),original_dump)
+                    self.assertEqual(held_children(db,ids),set(ids))
+                # Actual protected retention pass: no aggregate backup is
+                # supplied, so raw evidence and parent records must stay held.
+                review_run=Retention(store,p).run(boundary,common_backup_name=saved.name)
+                self.assertEqual(review_run["common_parent_review"]["outcomes"],{"raw_evidence_present":1})
+                self.assertFalse(review_run["common_parent_review"]["retirement_authorized"])
+                self.assertEqual(review_run["incidents_deleted"],0)
+                self.assertEqual(review_run["raw_deleted"],[])
                 restored=restore_new(saved,p/"restored")
                 with store.lock,store._db(store.root/"core.db") as db,readonly(restored/"core.db") as copy:
                     validate_links(copy)

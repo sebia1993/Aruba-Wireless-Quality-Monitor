@@ -64,3 +64,7 @@ pass can finish an interrupted deletion. Disabling the policy pauses this
 recovery. `data/maintenance.json` reports the selected archive and whether the
 pass was idle, held or deleted a backup. Restore and update backups remain
 separate from this rotation.
+
+### Common Incident retirement review (read-only)
+
+The protected retention pass records `common_parent_review` in its existing maintenance result. For distinct old candidate cohorts (at most the configured pass limit), it separately checks the validated terminal lifecycle and minimum age, absence of overlapping retained raw partitions for every member, and an exact complete cohort match against a verified local archive (prefer the latest core backup). The output contains only bounded outcome counts, a truncation flag and `retirement_authorized: false`. An age-and-backup match is not permission to delete: existing parent/member holds and all ordinary reference/deletion gates remain unchanged. A stale, missing or invalid archive cannot establish a match. Automatic parent creation and atomic cohort retirement remain pending.

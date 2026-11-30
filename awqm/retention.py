@@ -6,7 +6,7 @@ are verified. Existing backups are not automatically removed.
 """
 import json,sqlite3
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from itertools import zip_longest
 from .service_config import safe_path
 from .storage import AGG_COLUMNS,DAY,day_for,day_start
@@ -157,13 +157,68 @@ def _incident_reference_holds(c,candidate_ids):
         if held==candidate_ids:break
     return held
 
+def _common_retirement_reviews(c,backup,candidate_ids,retained_days,now,limit):
+    """Bounded, read-only age/raw/backup review of distinct held parents.
+
+    Caller holds the writer lock and supplies an already verified backup
+    connection (or None). A matching cohort is not deletion authorization:
+    external references, policy and actual atomic retirement remain separate.
+    """
+    from .common_incidents import schema,lifecycle_for_child,backup_matches
+    summary={"status":"checked","checked":0,"outcomes":{},"truncated":False,
+             "retirement_authorized":False}
+    try:
+        if not schema(c):return summary
+        parents={}
+        for ident in candidate_ids:
+            link=c.execute("SELECT parent_id FROM rf_common_incident_children WHERE child_id=?",
+                           (ident,)).fetchone()
+            if link is None or link[0] in parents:continue
+            if len(parents)>=limit:
+                summary["truncated"]=True
+                continue
+            parents[link[0]]=ident
+    except (ValueError,sqlite3.Error):
+        summary["status"]="unavailable"
+        return summary
+    for parent,ident in parents.items():
+        reason="evidence_unavailable"
+        try:
+            group=lifecycle_for_child(c,ident)
+            if group and group["parent_id"]==parent and group["status"]!="unavailable":
+                boundary=group["retention"]["recheck_not_before"]
+                if boundary is None or now<boundary:
+                    reason="minimum_age_or_terminal_unconfirmed"
+                else:
+                    spans=[c.execute("""SELECT first_at,last_at,ended_at FROM rf_incidents
+                        WHERE incident_id=?""",(member["incident_id"],)).fetchone()
+                           for member in group["members"]]
+                    if any(span is None or any(type(t) is not int for t in span)
+                           or not 0<=span[0]<=span[1]<=span[2] for span in spans):
+                        reason="evidence_unavailable"
+                    elif any(d<=max(last,end) and d+86400>first
+                             for first,last,end in spans for d in retained_days):
+                        reason="raw_evidence_present"
+                    elif backup is None:
+                        reason="verified_backup_required"
+                    elif not backup_matches(c,backup,ident):
+                        reason="cohort_backup_mismatch"
+                    else:
+                        reason="age_and_backup_matched"
+        except (ValueError,sqlite3.Error):
+            reason="evidence_unavailable"
+        summary["checked"]+=1
+        summary["outcomes"][reason]=summary["outcomes"].get(reason,0)+1
+    return summary
+
+
 class Retention:
     def __init__(self,store,backup_root,audit_path=None):
         if store.mode!="diagnostic":raise ValueError("diagnostic retention only")
         self.store=store;self.backup_root=Path(backup_root).resolve()
         self.audit_path=Path(audit_path) if audit_path else None
 
-    def run(self,now,aggregate_backup_name=None,max_days=7):
+    def run(self,now,aggregate_backup_name=None,max_days=7,*,common_backup_name=None):
         from .maintenance import verify
         if type(now) is not int or not 1<=max_days<=31:raise ValueError("invalid retention request")
         today=day_start(day_for(now))
@@ -178,6 +233,28 @@ class Retention:
                 m=verify(p)
                 if m.get("mode")=="diagnostic" and m.get("include_aggregates") is True:
                     backup=p;verified_files=set(m['files'])
+        # The separate core review must also work after all raw days are
+        # retired. Use the latest protected daily core archive where possible;
+        # verify it outside the writer lock and never authorize retirement.
+        common_backup=backup
+        from .common_incidents import schema
+        with self.store.lock,self.store._db(self.store.root/"core.db") as c:
+            try:
+                aged_parent=(schema(c) and c.execute(
+                    "SELECT 1 FROM rf_common_incidents WHERE radio_at<? LIMIT 1",
+                    (now-365*86400,)).fetchone() is not None)
+            except (ValueError,sqlite3.Error):
+                aged_parent=False
+        name=common_backup_name or aggregate_backup_name
+        if aged_parent and isinstance(name,str) and name.startswith(("core-","aggregate-")) and Path(name).name==name:
+            candidate=self.backup_root/name
+            if candidate!=backup and candidate.is_dir() and not candidate.is_symlink() and candidate.resolve().parent==self.backup_root:
+                try:
+                    if verify(candidate).get("mode")=="diagnostic":common_backup=candidate
+                except (ValueError,OSError,sqlite3.Error,TypeError):
+                    # A bad review archive must not disturb existing raw
+                    # retention checks; keep all parent holds intact.
+                    pass
         with self.store.lock:
             if self.store.pending_count():result["status"]="pending_writes";return result
             ready=[]
@@ -234,6 +311,16 @@ class Retention:
                         ORDER BY i.ended_at LIMIT 500""",(cutoff,cutoff,cutoff)).fetchall()
                     eligible=[row for row in candidates
                               if not any(d<max(row[4],row[5])+1 and d+86400>row[3] for d in retained_days)]
+                    # Review old parent cohorts once per pass, even when
+                    # one of the member raw days is still held. No existing
+                    # hold or deletion condition is changed by this result.
+                    try:
+                        with (readonly(common_backup/"core.db") if common_backup else nullcontext(None)) as b:
+                            result["common_parent_review"]=_common_retirement_reviews(
+                                c,b,[row[0] for row in candidates],retained_days,now,max_days)
+                    except (ValueError,sqlite3.Error,OSError):
+                        result["common_parent_review"]={"status":"unavailable","checked":0,
+                            "outcomes":{},"truncated":False,"retirement_authorized":False}
                     referenced=_incident_reference_holds(c,{row[0] for row in eligible})
                     for ident,rid,ctx,first,last,ended in eligible:
                         if ident in referenced:continue

@@ -295,7 +295,8 @@ class Maintenance:
                 self.state["retention"]="disabled_pending_local_authorization"
             elif now-self.state.get("last_retention_attempt",-10**12)>=86400:
                 self.state["last_retention_attempt"]=now
-                self.state["retention"]=self.retention.run(now,self.state.get("last_aggregate_backup_name"))
+                self.state["retention"]=self.retention.run(now,self.state.get("last_aggregate_backup_name"),
+                    common_backup_name=self.state.get("last_backup"))
             if self.archive_retention is None:
                 self.state["archive_retention"] = "disabled"
             elif now - self.state.get("last_archive_retention_attempt", -10**12) >= 86400:
