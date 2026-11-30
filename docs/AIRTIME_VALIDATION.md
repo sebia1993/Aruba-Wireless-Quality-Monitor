@@ -123,3 +123,38 @@ interval, excessive duration delta and malformed inputs fail closed. Zero
 increase is only a numeric result for that supplied counter, not evidence of
 idle clients or service health. Even with --detail the manifest's raw values,
 identifiers and path are not returned. Do not publish actual manifests.
+
+
+## Offline physical counter Epoch comparison
+
+The section 4 counter continuity contract is distinct from the volatile
+Radio configuration epoch and the Airtime A/B numerical checks. For two
+locally attested normalized counter samples 1–180 seconds apart, use:
+
+```powershell
+AWQM.exe --validate-cli counter-epoch .\epoch-pair.json
+```
+
+The manifest is JSON with version 1, model "physical-counter-epoch-pair-v1",
+previous/current objects, and checks. Each sample must have at (integer UTC
+seconds), value (unsigned integer), generator_kind ("ap" or "wlc"),
+generator_id, target_id, session_id (null only for a non-session counter),
+configuration_id, source_id, generation_id (observed reset/boot generation,
+not a guessed identifier), metric_id, unit (frames/bytes/events/us/ms/ns),
+scope (tx/rx/whole_interval), counter_width_bits (8/16/32/64 or null when
+unknown), and uac_id (null when not applicable). IDs are local opaque strings.
+Checks must be exactly generator_target_binding, generation_marker_semantics,
+session_and_configuration_binding, source_identity, counter_unit_and_scope,
+measurement_timestamps, all true only after local verification.
+
+A conditional delta is emitted as a decimal string only when all context
+fields match and the unsigned counter is nondecreasing. UAC-only change
+is recorded separately and does not reset an AP-generated counter under
+otherwise unchanged attested context; WLC-generated counters with a changed
+UAC withhold the delta. Any source, configuration, generation, metric or
+session change, or decrease, requires a new epoch or withholding. Even a
+known width does not justify assuming a wrap. No raw identities are output,
+even with --detail; false or missing checks and invalid data fail closed.
+The output is not proof of physical continuity, field support, Airtime,
+service impact or a verified cause. The live collector, scoring and storage
+remain unchanged until actual source semantics and continuity are established.
