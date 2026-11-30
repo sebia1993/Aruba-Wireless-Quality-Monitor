@@ -187,6 +187,21 @@ class DiagnosticHTTPTests(unittest.TestCase):
                     self.assertEqual(json.loads(raw)["total"],0)
                     for invalid in ("&controller=w1&controller=w10","&band=bad","&controller="+("a"*65)):
                         self.assertEqual(req("GET",path+invalid,headers=h)[0],400)
+                radio_filter="/api/radios?q=DEMO&page=1&controller=w1&band=5GHz&freshness="
+                self.assertEqual(req("GET",radio_filter+"observed")[0],401)
+                for freshness,total in (("observed",1),("stale_or_unconfirmed",0)):
+                    status,_,raw=req("GET",radio_filter+freshness,headers=h)
+                    self.assertEqual(status,200)
+                    self.assertEqual(json.loads(raw)["total"],total)
+                for invalid in ("down","normal","observed&freshness=observed"):
+                    self.assertEqual(req("GET",radio_filter+invalid,headers=h)[0],400)
+                self.assertEqual(req("GET","/api/clients?q=DEMO&page=1&freshness=observed",headers=h)[0],400)
+                for lifecycle in ("open","closed"):
+                    status,_,raw=req("GET","/api/incidents?"+iq.replace("status=all","status="+lifecycle)+"&controller=w1&band=5GHz",headers=h)
+                    self.assertEqual(status,200)
+                    result=json.loads(raw)
+                    self.assertGreaterEqual(result["total"],1)
+                    self.assertTrue(all((x["ended_at"] is None)==(lifecycle=="open") for x in result["rows"]))
                 ap_query=urlencode({"id":row["id"],"page":1})
                 status,_,raw=req("GET","/api/ap-radios?"+ap_query,headers=h)
                 self.assertEqual(status,200)

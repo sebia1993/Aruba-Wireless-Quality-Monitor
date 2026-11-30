@@ -213,9 +213,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path=="/api/publication":
                     self._json(200,view.notification())
                 elif path.path=="/api/radios":
-                    q=self._query(path,{"q","page"},optional=("size","controller","band"))
+                    q=self._query(path,{"q","page"},optional=("size","controller","band","freshness"))
                     self._json(200,view.page(q["q"],int(q["page"]),int(q.get("size",100)),
-                                             controller=q.get("controller",""),band=q.get("band","")))
+                                             controller=q.get("controller",""),band=q.get("band",""),
+                                             freshness=q.get("freshness","")))
                 elif path.path=="/api/radio":
                     q=self._query(path,{"id"})
                     if not re.fullmatch(r"[0-9a-f]{32}",q["id"]):

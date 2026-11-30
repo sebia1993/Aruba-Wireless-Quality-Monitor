@@ -25,7 +25,7 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){expired=true;closeUpdates();snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){expired=true;closeUpdates();snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await fetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Error("unavailable");return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -350,7 +350,8 @@ async function openIncident(id){
           const query="parent:"+group.parent_id;
           $("global-query").value=query;
           $("global-wlc").value="";$("global-band").value="";
-          submittedFilters={controller:"",band:""};
+          $("global-radio-freshness").value="";$("global-incident-status").value="";
+          submittedFilters={controller:"",band:"",radioFreshness:"",incidentStatus:""};
           submittedSearch=query;
           if(view==="results"){clearDetail();render();}
           else navigate("results");
@@ -1089,7 +1090,7 @@ function operationsPanel(){
   return panel;
 }
 
-let submittedSearch="",submittedFilters={controller:"",band:""},refreshSearchClients=null;
+let submittedSearch="",submittedFilters={controller:"",band:"",radioFreshness:"",incidentStatus:""},refreshSearchClients=null;
 function searchGroup(parent,kind,title,query,end,filters){
   const panel=el("section",null,"search-group"),body=el("div");
   panel.setAttribute("aria-label",title);
@@ -1101,8 +1102,9 @@ function searchGroup(parent,kind,title,query,end,filters){
     const attempt=++serial,params=new URLSearchParams({q:query,page:String(number),size:"8"});
     if(filters.controller)params.set("controller",filters.controller);
     if(filters.band)params.set("band",filters.band);
+    if(kind==="radios"&&filters.radioFreshness)params.set("freshness",filters.radioFreshness);
     if(kind==="incidents"){
-      params.set("start",String(Math.max(0,end-365*86400)));params.set("end",String(end));params.set("status","all");
+      params.set("start",String(Math.max(0,end-365*86400)));params.set("end",String(end));params.set("status",filters.incidentStatus||"all");
     }
     body.replaceChildren(el("p","조회 중"));
     try{
@@ -1114,7 +1116,7 @@ function searchGroup(parent,kind,title,query,end,filters){
           kind==="clients"&&!result.available?"현재 단말 관측을 확인할 수 없습니다.":"검색 결과 없음";
         body.append(el("p",message));
       }else{
-        body.append(table(["AP","WLC","대역",kind==="clients"?"임시 단말 ID":kind==="incidents"?"최근 관측 KST":"관측 시각 KST","상세"],
+        body.append(table(["AP","WLC","대역",kind==="clients"?"임시 단말 ID":kind==="incidents"?"최근 관측 KST":"관측 시각 KST",...(kind==="clients"?[]:["관측 / 이력 상태"]),"상세"],
           result.rows.map(row=>{
             const open=el("button","상세 보기");
             const identifier=kind==="clients"?row.id.slice(0,16):kind==="incidents"?row.incident_id.slice(0,12):row.band;
@@ -1126,7 +1128,9 @@ function searchGroup(parent,kind,title,query,end,filters){
               $("detail").scrollIntoView({block:"start"});
             });
             return [row.ap_name,row.controller,row.band,kind==="clients"?row.id.slice(0,16):
-              kst(kind==="incidents"?row.last_at:row.observed_at),open];
+              kst(kind==="incidents"?row.last_at:row.observed_at),
+              ...(kind==="clients"?[]:[kind==="radios"?(row.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가"):
+                (row.ended_at==null?"미종료":"종료 기록")+" · "+(incidentLabels[row.display_state]||"현재 확인 불가")]),open];
           })));
       }
       const pages=Math.max(1,Math.ceil(result.total/result.size));
@@ -1194,6 +1198,11 @@ function render(){
   const c=$("content");c.replaceChildren();$("heading").textContent=names[view];
   if(view==="results"){
     c.append(el("p","검색어 “"+(submittedSearch||"전체")+"” · WLC "+(submittedFilters.controller||"전체")+" · 대역 "+(submittedFilters.band||"전체")+" · 장애 이력은 최근 365일 기준"));
+    const radioStatus={observed:"최근 관측",stale_or_unconfirmed:"오래됨 / 확인 불가"};
+    const historyStatus={open:"미종료",closed:"종료 기록"};
+    c.append(el("p","Radio 관측 상태: "+(radioStatus[submittedFilters.radioFreshness]||"전체")+
+      " · 위험 이력 상태: "+(historyStatus[submittedFilters.incidentStatus]||"전체")+
+      " · 각 상태 필터는 해당 결과 그룹에만 적용됩니다. 관측 및 이력 상태는 실제 서비스 정상/장애 판정이 아닙니다."));
     const end=Math.floor(Date.now()/1000)+1;
     if(/^parent:/i.test(submittedSearch)){
       c.append(el("p","상위 Incident ID 정확히 일치하는 최초 하위 구성원만 검색합니다. 정상화·서비스 영향 판정은 별도입니다."));
@@ -1242,8 +1251,9 @@ $("nav").addEventListener("click",e=>{const v=e.target.dataset.view;if(v)navigat
 $("global-search").addEventListener("submit",event=>{
   event.preventDefault();
   const query=$("global-query").value.trim();
-  const filters={controller:$("global-wlc").value.trim(),band:$("global-band").value};
-  if(expired||(!query&&!filters.controller&&!filters.band))return;
+  const filters={controller:$("global-wlc").value.trim(),band:$("global-band").value,
+    radioFreshness:$("global-radio-freshness").value,incidentStatus:$("global-incident-status").value};
+  if(expired||(!query&&!filters.controller&&!filters.band&&!filters.radioFreshness&&!filters.incidentStatus))return;
   if(filters.controller&&!/^[A-Za-z0-9_.-]{1,64}$/.test(filters.controller)){
     notice("WLC ID 형식 확인 · 영문, 숫자, 점, 밑줄, 하이픈만 허용");return;
   }

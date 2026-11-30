@@ -121,6 +121,46 @@ class GlobalSearchTests(unittest.TestCase):
         self.assertEqual(self.view.clients_page(controller="w1",band="5GHz")["total"],0)
         self.assertEqual(self.view.page(controller="w1",band="5GHz")["rows"][0]["freshness"],"stale_or_unconfirmed")
 
+    def test_radio_freshness_filter_uses_public_state_before_pagination(self):
+        original=observation(1000)
+        other=replace(original,radio_id="other:02:00:00:00:00:02:0",
+                      ap_id="other:02:00:00:00:00:02",controller="w10")
+        self.store.save(other)
+        self.view.publish({}, [(original.radio_id,1000)])
+        recent=self.view.page("dem",size=1,freshness="observed")
+        self.assertEqual(recent["total"],1)
+        self.assertEqual(recent["rows"][0]["controller"],"w1")
+        self.assertEqual(self.view.page("dem",page=2,size=1,freshness="observed")["rows"],[])
+        stale=self.view.page("dem",size=1,freshness="stale_or_unconfirmed")
+        self.assertEqual(stale["total"],1)
+        self.assertEqual(stale["rows"][0]["controller"],"w10")
+        self.assertEqual(self.view.page(controller="w1",band="5GHz",freshness="stale_or_unconfirmed")["total"],0)
+        self.now=1020
+        self.assertEqual(self.view.page(freshness="observed")["total"],1)
+        self.now=1021
+        self.assertEqual(self.view.page(freshness="observed")["total"],0)
+        stale=self.view.page(size=1,freshness="stale_or_unconfirmed")
+        self.assertEqual(stale["total"],2)
+        self.assertEqual(stale["rows"][0]["risk_status"],"UNKNOWN")
+        self.assertEqual(self.view.page(page=2,size=1,freshness="stale_or_unconfirmed")["rows"][0]["freshness"],"stale_or_unconfirmed")
+        for invalid in ("down","normal","OBSERVED",None,[]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                self.view.page(freshness=invalid)
+
+    def test_incident_lifecycle_filter_is_distinct_from_current_observation(self):
+        for at in (1180,1360):feed(self.store,self.ledger,at)
+        for at in (1540,1720,1900):feed(self.store,self.ledger,at,20)
+        new=feed(self.store,self.ledger,2080)["incident_id"]
+        self.now=2080
+        for status,ident in (("open",new),("closed",self.incident)):
+            result=self.view.incident_list(1,status,0,2200,query="dem",size=1,controller="w1",band="5GHz")
+            self.assertEqual(result["total"],1)
+            self.assertEqual(result["rows"][0]["incident_id"],ident)
+            self.assertFalse(result["rows"][0]["current_observation"])
+            if status=="open":
+                self.assertEqual(result["rows"][0]["display_state"],"UNCONFIRMED")
+            self.assertEqual(self.view.incident_list(2,status,0,2200,size=1,controller="w1",band="5GHz")["rows"],[])
+
     def test_public_radio_token_is_searchable_and_internal_identifiers_are_private(self):
         token = self.view.page()["rows"][0]["id"]
         self.assertEqual(self.view.page(token)["total"], 1)

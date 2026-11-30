@@ -104,8 +104,10 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness=""):
         validate_filters(controller,band)
+        if not isinstance(freshness,str) or freshness not in ("","observed","stale_or_unconfirmed"):
+            raise ValueError("invalid Radio freshness filter")
         if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
@@ -120,6 +122,12 @@ class DiagnosticView:
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
+            if freshness:
+                # Match the same public freshness that will be returned, not
+                # the cached value from an expired coordinator publication.
+                # Filter before counts and pagination; do not infer AP Down.
+                rows=[r for r in rows if
+                      ("stale_or_unconfirmed" if stale else r["freshness"])==freshness]
             data=[]
             for r in rows[(page-1)*size:page*size]:
                 x=dict(r)

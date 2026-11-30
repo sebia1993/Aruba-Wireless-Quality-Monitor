@@ -243,6 +243,21 @@ def cross_menu_search(page):
     search.get_by_role("button", name="검색", exact=True).click()
     for heading in ("AP / Radio", "사용자 단말", "장애 이력"):
         expect(page.get_by_role("region", name=heading).get_by_text("검색 결과 없음")).to_be_visible()
+    page.locator("#global-band").select_option("5GHz")
+    page.locator("#global-radio-freshness").select_option("stale_or_unconfirmed")
+    page.locator("#global-incident-status").select_option("open")
+    with page.expect_response(lambda reply: "/api/incidents?" in reply.url and "status=open" in reply.url) as filtered_history:
+        search.get_by_role("button", name="검색", exact=True).click()
+    result=filtered_history.value.json()
+    require(result["total"]>0 and all(r["ended_at"] is None for r in result["rows"]),
+            "open Incident filter did not restrict the stored lifecycle")
+    expect(page.get_by_role("region",name="AP / Radio").get_by_text("검색 결과 없음")).to_be_visible()
+    expect(page.get_by_role("region",name="사용자 단말").get_by_role("button",name="상세 보기")).to_be_visible()
+    page.locator("#global-radio-freshness").select_option("observed")
+    search.get_by_role("button",name="검색",exact=True).click()
+    expect(page.get_by_role("region",name="AP / Radio").get_by_role("button",name="상세 보기")).to_be_visible()
+    page.locator("#global-radio-freshness").select_option("")
+    page.locator("#global-incident-status").select_option("")
     page.locator("#global-wlc").fill("")
     page.locator("#global-band").select_option("")
     search.get_by_role("searchbox").fill("DEMO-BROWSER")
