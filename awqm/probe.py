@@ -20,8 +20,9 @@ from .airtime_contract import estimated_transmission,inspect_counter_pair
 from .counter_epoch import inspect_epoch_pair
 from .cluster_peer_observations import heartbeat_counters, vlan_probe_status
 from .cluster_history import cluster_history
+from .client_trail import client_trail
 PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
-         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history}
+         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history,"client-trail":client_trail}
 
 def main():
     p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
@@ -31,7 +32,9 @@ def main():
     p.add_argument("--compare-file",type=Path,help="second local client-info-airtime output; no ratio calculation")
     p.add_argument("--ap-name",help="expected AP name for offline ap-port/radio-stats/arm-history/rf-summary validation")
     p.add_argument("--radio-id",type=int,choices=(0,1,2),help="expected Radio ID for offline radio-stats validation")
+    p.add_argument("--client-mac",help="expected MAC for local client-trail validation")
     a=p.parse_args()
+    if (a.kind=="client-trail") != (a.client_mac is not None):p.error("--client-mac is required only for client-trail")
     if (a.kind in ("ap-port","radio-stats","arm-history","rf-summary")) != (a.ap_name is not None):p.error("--ap-name is required only for ap-port/radio-stats/arm-history/rf-summary")
     if (a.kind=="radio-stats") != (a.radio_id is not None):p.error("--radio-id is required only for radio-stats")
     if a.compare_file and a.kind!="client-info-airtime":p.error("--compare-file is only for client-info-airtime")
@@ -53,6 +56,13 @@ def main():
             # Safe summary even when --detail is supplied: no raw fields,
             # peer IDs, MACs, driver interfaces or counter values.
             print(json.dumps({"kind":a.kind,**inspect_client_info(first,second)},ensure_ascii=False,indent=2))
+            return
+        if a.kind=="client-trail":
+            result=client_trail(raw,a.client_mac)
+            report={k:v for k,v in result.items() if k not in ("rows","summary")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
             return
         if a.kind in ("cluster-heartbeat","cluster-vlan-probe","cluster-history"):
             result=PARSERS[a.kind](raw)
@@ -90,6 +100,8 @@ def main():
             return
         result=PARSERS[a.kind](raw)
     except (OSError,UnicodeError,ParseError) as exc:
+        if a.kind=="client-trail":
+            p.exit(2,"Parser validation failed: invalid or unreadable client trail\n")
         if a.kind=="cluster-history":
             p.exit(2,"Parser validation failed: invalid or unreadable cluster history\n")
         if a.kind=="counter-epoch":

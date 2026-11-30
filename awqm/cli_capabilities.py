@@ -30,7 +30,7 @@ CATALOG = (
     ("D06", "show ap monitor ap-list", "pending"),
     ("D07", "show ap port status", "offline"),
     ("D08", "show ap arm history", "offline"),
-    ("D09", "show ap client trail-info", "pending"),
+    ("D09", "show ap client trail-info", "offline"),
     ("D10", "show aaa cluster essid", "pending"),
     ("D11", "show ap debug client-info", "offline"),
     ("D12", "show ap arm rf-summary verbose", "pending"),
