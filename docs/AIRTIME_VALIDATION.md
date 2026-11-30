@@ -32,3 +32,53 @@ whether MU/OFDMA intervals are shared, and effects on WLC/AP CLI load. Until
 that validation is available, live Airtime and RF01/RF02 occupancy attribution
 remain unknown. The existing numeric contract now additionally rejects
 nonboolean validation flags and counter values outside unsigned 64-bit range.
+
+
+## Offline estimated transmission time (Airtime B)
+
+The executable accepts a local JSON manifest through the existing offline
+validation entry point. This is a theoretical transmission-time calculation,
+not measured Airtime and not a new live collector. The operator must establish
+the interval byte distribution by reliable rates, exact byte-delta coverage,
+a reviewed overhead model output in microseconds, scope/nonoverlapping
+transmission intervals, and counter/association continuity before setting the
+checks. The tool does not verify those real-device assertions or enable
+scoring. The fixed calculation model version is reported separately from
+measured occupancy and indirect evidence. No single last PHY rate substitute
+or guessed overhead is authorized.
+
+Synthetic example only (not real CLI output):
+
+```json
+{
+  "version": 1,
+  "start": 1000,
+  "end": 1060,
+  "previous_epoch": "synthetic-epoch",
+  "current_epoch": "synthetic-epoch",
+  "scope": "tx",
+  "byte_delta": 9000000,
+  "groups": [{"bytes": 3000000, "rate_mbps": 24}, {"bytes": 6000000, "rate_mbps": 48}],
+  "overhead_us": 1000000,
+  "model": "payload-rate-plus-attested-overhead-v1",
+  "checks": {
+    "byte_delta_coverage": true,
+    "rate_distribution": true,
+    "overhead_model": true,
+    "scope_and_nonoverlap": true,
+    "counter_and_association_continuity": true
+  }
+}
+```
+
+```powershell
+AWQM.exe --validate-cli airtime-estimate .\estimate.json
+```
+
+Expected synthetic calculation: 2 seconds payload + 1 second attested
+overhead = 3 seconds of estimated transmission time in a 60-second interval
+(5%, Tx scope). Measured `airtime_percent` remains null. Incomplete byte
+coverage, missing attestations, epoch mismatch, duplicate rate groups,
+invalid numeric inputs and estimates beyond the interval fail closed. Even
+with `--detail`, raw rate groups and epoch identifiers are not output. Do
+not share real manifests or use this result to confirm client causation.

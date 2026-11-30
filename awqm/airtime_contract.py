@@ -32,3 +32,110 @@ def measured(previous,current):
     scale={"us":1_000_000,"ms":1_000,"ns":1_000_000_000}[previous.unit]
     if change>duration*scale:return None
     return Airtime(100*(change/(duration*scale)),"measured",previous.scope,previous.at,current.at,previous.epoch,True)
+
+
+# Estimated transmission time is a different contract from measured occupancy.
+# This offline validator consumes an explicitly attested, interval-wide byte
+# distribution and overhead model output. It never approves a live field.
+import json
+from math import fsum
+from .aos8 import ParseError
+
+ESTIMATE_MODEL = "payload-rate-plus-attested-overhead-v1"
+ESTIMATE_CHECKS = frozenset((
+    "byte_delta_coverage", "rate_distribution", "overhead_model",
+    "scope_and_nonoverlap", "counter_and_association_continuity",
+))
+_MAX_UINT64 = (1 << 64) - 1
+_MAX_TIMESTAMP = 8640000000000
+
+
+def _estimate_error():
+    # Never echo the supplied manifest, epoch, or a malformed field.
+    return ParseError("invalid or unattested transmission estimate input")
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise _estimate_error()
+        result[key] = value
+    return result
+
+
+def estimated_transmission(raw):
+    """Validate an offline JSON estimate; do not infer physical occupancy.
+
+    Attestation booleans are supplied by the local operator, not verified by
+    this calculation. No recent/last PHY rate, packet-count proxy, measured
+    percentage, identity or causal score can be emitted by this path.
+    """
+    if not isinstance(raw, str) or len(raw) > 64000:
+        raise _estimate_error()
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        raise _estimate_error() from None
+    required = {"version", "start", "end", "previous_epoch", "current_epoch",
+                "scope", "byte_delta", "groups", "overhead_us", "model", "checks"}
+    if not isinstance(data, dict) or set(data) != required:
+        raise _estimate_error()
+    if (type(data["version"]) is not int or data["version"] != 1
+            or data["model"] != ESTIMATE_MODEL
+            or data["scope"] not in ("tx", "rx", "whole_interval")):
+        raise _estimate_error()
+    checks = data["checks"]
+    if not isinstance(checks, dict) or set(checks) != ESTIMATE_CHECKS or any(
+            value is not True for value in checks.values()):
+        raise _estimate_error()
+    start, end = data["start"], data["end"]
+    if (type(start) is not int or type(end) is not int
+            or not 0 <= start < end <= _MAX_TIMESTAMP or not 1 <= end-start <= 180):
+        raise _estimate_error()
+    before, after = data["previous_epoch"], data["current_epoch"]
+    if (not isinstance(before, str) or not isinstance(after, str)
+            or not 1 <= len(before) <= 256 or not before.strip()
+            or any(ord(c) < 32 for c in before) or before != after):
+        raise _estimate_error()
+    byte_delta, overhead = data["byte_delta"], data["overhead_us"]
+    if (type(byte_delta) is not int or not 1 <= byte_delta <= _MAX_UINT64
+            or type(overhead) is not int or not 0 <= overhead <= (end-start)*1000000):
+        raise _estimate_error()
+    groups = data["groups"]
+    if not isinstance(groups, list) or not 1 <= len(groups) <= 256:
+        raise _estimate_error()
+    total = 0
+    seconds = []
+    rates = set()
+    for group in groups:
+        if not isinstance(group, dict) or set(group) != {"bytes", "rate_mbps"}:
+            raise _estimate_error()
+        size, rate = group["bytes"], group["rate_mbps"]
+        if (type(size) is not int or not 1 <= size <= _MAX_UINT64
+                or type(rate) not in (int, float) or not .001 <= rate <= 100000
+                or rate in rates):
+            raise _estimate_error()
+        total += size
+        if total > byte_delta:
+            raise _estimate_error()
+        rates.add(rate)
+        seconds.append(size * 8 / (rate * 1000000))
+    if total != byte_delta:
+        raise _estimate_error()
+    payload = fsum(seconds)
+    estimate = fsum((payload, overhead / 1000000))
+    duration = end-start
+    if not 0 < estimate <= duration:
+        raise _estimate_error()
+    return {
+        "status": "estimated_from_supplied_attestations",
+        "method": "estimated", "scope": data["scope"],
+        "model": ESTIMATE_MODEL, "interval_start": start, "interval_end": end,
+        "duration_seconds": duration, "rate_group_count": len(groups),
+        "payload_seconds": payload, "overhead_seconds": overhead / 1000000,
+        "estimated_transmission_seconds": estimate,
+        "estimated_transmission_percent": 100 * estimate / duration,
+        "airtime_percent": None, "field_validated": False,
+        "physical_occupancy_verified": False, "live_scoring_enabled": False,
+    }

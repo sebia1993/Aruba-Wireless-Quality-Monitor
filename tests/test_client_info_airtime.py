@@ -4,7 +4,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 from dataclasses import replace
 from awqm.client_info_airtime import parse,inspect
-from awqm.airtime_contract import Counter,measured
+from awqm.airtime_contract import Counter,measured,estimated_transmission,ESTIMATE_CHECKS,ESTIMATE_MODEL
 from awqm.aos8 import ParseError
 from awqm.probe import main
 
@@ -58,3 +58,76 @@ class ClientInfoTests(unittest.TestCase):
         self.assertEqual(measured(a,b).value,50)
         for bad in (replace(b,validated=1),replace(b,value=2**64),replace(b,metric_id=""),replace(b,value=True)):
             self.assertIsNone(measured(a,bad))
+
+
+def estimate_fixture(**changes):
+    data = dict(version=1,start=1000,end=1060,previous_epoch="private-epoch",
+                current_epoch="private-epoch",scope="tx",byte_delta=9000000,
+                groups=[dict(bytes=3000000,rate_mbps=24),dict(bytes=6000000,rate_mbps=48)],
+                overhead_us=1000000,model=ESTIMATE_MODEL,
+                checks={key:True for key in ESTIMATE_CHECKS})
+    data.update(changes)
+    return data
+
+
+class EstimatedTransmissionTests(unittest.TestCase):
+    def test_rate_distribution_and_overhead_are_explicit_and_not_measured(self):
+        result=estimated_transmission(json.dumps(estimate_fixture()))
+        self.assertEqual(result["payload_seconds"],2)
+        self.assertEqual(result["overhead_seconds"],1)
+        self.assertEqual(result["estimated_transmission_seconds"],3)
+        self.assertEqual(result["estimated_transmission_percent"],5)
+        self.assertEqual(result["method"],"estimated")
+        self.assertEqual(result["scope"],"tx")
+        self.assertEqual(result["model"],ESTIMATE_MODEL)
+        self.assertIsNone(result["airtime_percent"])
+        self.assertFalse(result["field_validated"])
+        self.assertFalse(result["physical_occupancy_verified"])
+        self.assertFalse(result["live_scoring_enabled"])
+        self.assertNotIn("private-epoch",json.dumps(result))
+        self.assertEqual(estimated_transmission(json.dumps(estimate_fixture(
+            scope="whole_interval",overhead_us=58000000)))["estimated_transmission_percent"],100)
+
+    def test_rejects_incomplete_distribution_unattested_inputs_and_overrun(self):
+        checks={key:True for key in ESTIMATE_CHECKS}
+        for changes in (
+            dict(checks={**checks,"overhead_model":False}),
+            dict(checks={**checks,"rate_distribution":1}),
+            dict(checks={key:True for key in ESTIMATE_CHECKS if key!="scope_and_nonoverlap"}),
+            dict(byte_delta=9000001),dict(byte_delta=True),dict(byte_delta=0),
+            dict(current_epoch="other"),dict(previous_epoch=" ",current_epoch=" "),
+            dict(start=True),dict(end=1181),dict(end=1000),
+            dict(scope="unknown"),dict(version=True),dict(model="last-phy"),
+            dict(overhead_us=58000001),dict(overhead_us=-1),
+            dict(groups=[dict(bytes=9000000,rate_mbps=0)]),
+            dict(groups=[dict(bytes=9000000,rate_mbps=float("nan"))]),
+            dict(groups=[dict(bytes=9000000,rate_mbps=float("inf"))]),
+            dict(groups=[dict(bytes=9000000,rate_mbps=10**500)]),
+            dict(groups=[dict(bytes=3000000,rate_mbps=24),dict(bytes=6000000,rate_mbps=24)]),
+            dict(groups=[dict(bytes=9000000,rate_mbps=24,last_rate=24)]),
+            dict(groups=[dict(bytes=1,rate_mbps=i+1) for i in range(257)]),
+        ):
+            with self.subTest(changes=changes),self.assertRaises(ParseError):
+                estimated_transmission(json.dumps(estimate_fixture(**changes)))
+        for raw in ('{"version":1,"version":1}',"[", "["*1000, " "*64001):
+            with self.subTest(raw=raw[:20]),self.assertRaises(ParseError):
+                estimated_transmission(raw)
+
+    def test_offline_cli_summary_and_failure_are_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            file=Path(d)/"estimate.json"
+            file.write_text(json.dumps(estimate_fixture()),encoding="utf-8")
+            output=io.StringIO()
+            with patch.object(sys,"argv",["probe","airtime-estimate",str(file),"--detail"]),redirect_stdout(output):
+                main()
+            result=json.loads(output.getvalue())
+            self.assertEqual(result["kind"],"airtime-estimate")
+            self.assertEqual(result["estimated_transmission_percent"],5)
+            self.assertNotIn("private-epoch",output.getvalue())
+            self.assertNotIn("9000000",output.getvalue())
+            file.write_text(json.dumps(estimate_fixture(model="private-marker")),encoding="utf-8")
+            with patch.object(sys,"argv",["probe","airtime-estimate",str(file)]),patch("sys.stderr",new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit) as failure:
+                    main()
+            self.assertEqual(failure.exception.code,2)
+            self.assertNotIn("private-marker",err.getvalue())
