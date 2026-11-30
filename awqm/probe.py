@@ -18,8 +18,9 @@ from .arm_rf_summary import rf_summary
 from .client_info_airtime import client_info,parse as parse_client_info,inspect as inspect_client_info
 from .airtime_contract import estimated_transmission,inspect_counter_pair
 from .counter_epoch import inspect_epoch_pair
+from .cluster_peer_observations import heartbeat_counters, vlan_probe_status
 PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
-         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary}
+         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status}
 
 def main():
     p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
@@ -51,6 +52,13 @@ def main():
             # Safe summary even when --detail is supplied: no raw fields,
             # peer IDs, MACs, driver interfaces or counter values.
             print(json.dumps({"kind":a.kind,**inspect_client_info(first,second)},ensure_ascii=False,indent=2))
+            return
+        if a.kind in ("cluster-heartbeat","cluster-vlan-probe"):
+            result=PARSERS[a.kind](raw)
+            report={k:v for k,v in result.items() if k != "rows"}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
             return
         if a.kind=="rf-summary":
             result=rf_summary(raw,a.ap_name)

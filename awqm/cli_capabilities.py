@@ -35,9 +35,9 @@ CATALOG = (
     ("D11", "show ap debug client-info", "offline"),
     ("D12", "show ap arm rf-summary verbose", "pending"),
     ("C08", "show lc-cluster history", "pending"),
-    ("C09", "show lc-cluster heartbeat counters", "pending"),
+    ("C09", "show lc-cluster heartbeat counters", "offline"),
     ("C10", "show lc-cluster global-events", "pending"),
-    ("C11", "show lc-cluster vlan-probe status", "pending"),
+    ("C11", "show lc-cluster vlan-probe status", "offline"),
     ("V01", "show ap uac-database", "base"),
     ("V02", "show ap bss-table standby", "pending"),
 )

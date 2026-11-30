@@ -31,3 +31,7 @@ Client Table expects an aligned table and its documented closing legend; no docu
 - https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-dbg-clt-tab.htm
 - https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-dbg-clt-st.htm
 - https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-bss-table.htm
+
+## C09/C11 cluster peer observations (offline only)
+
+The [official AOS 8 CLI reference](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-lc-cluster.htm) documents the legacy IPv4 heartbeat table (RES/RSR/MIS and peer-dead counters, optional raw LTOD), and VLAN probe counters (reported connection label and START/STOP fields). The guide notes that heartbeat behavior changed in 8.7; the legacy fixture is not confirmation of the 8.10 MD layout. Use `python -m awqm.probe cluster-heartbeat <local-file>` or `python -m awqm.probe cluster-vlan-probe <local-file>` with a local saved output. The default result is only categorical metadata and row count; `--detail` is sensitive and for local review only. No verified row count footer, source WLC, sample time, counter epoch, actual connection or service impact. Unsupported layouts, incomplete rows, duplicate peers, errors, paging and overflow fail closed; missing LTOD/connection label remains null, reported zero remains zero. No rates or loss estimates, live scheduling, CLI allowlist, or field validation change.
