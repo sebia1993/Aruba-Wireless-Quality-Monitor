@@ -149,6 +149,19 @@ class Store:
 
     def save_batch(self,rows):
         """Stage before committing raw partitions. Return latest states advanced."""
+        return self._save_observations(rows,1000)
+
+    def save_cycle(self,rows):
+        """Durably stage one merged observation cycle before any raw write.
+
+        The approved expanded validation scale is 6000 Radios. Preserve the
+        existing pending queue capacity and 1000-row recovery transaction bound.
+        A larger/invalid cycle fails before staging, not after a partial save.
+        This is not protection for observations still only in worker memory.
+        """
+        return self._save_observations(rows,6000)
+
+    def _save_observations(self,rows,max_items):
         items={}
         for row in rows:
             x=self._encode(row)
@@ -156,7 +169,7 @@ class Store:
             if key in items and not self._same(items[key][2],x[2]):
                 raise ValueError("conflicting batch sample")
             items[key]=x
-            if len(items)>1000:raise ValueError("maximum batch size 1000")
+            if len(items)>max_items:raise ValueError(f"maximum batch size {max_items}")
         if not items:return 0
         with self.lock:
             ordered=sorted(items.values(),key=lambda x:(x[1],x[0]))

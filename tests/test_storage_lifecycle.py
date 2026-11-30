@@ -1,6 +1,7 @@
 import json,sqlite3,tempfile,unittest
 from pathlib import Path
 from dataclasses import replace
+from unittest.mock import patch
 from awqm.storage import Store,day_for,day_start,disk_level
 from awqm.model import Radio
 
@@ -139,6 +140,48 @@ class StorageLifecycle(unittest.TestCase):
                 self.assertEqual(c.execute("SELECT day,revision FROM aggregate_manifest").fetchall(),[(payload[3],1)])
             self.assertEqual(s.save_batch([row(T,u=20)]),1)
             self.assertEqual(s.pending_count(),0)
+
+    def test_cycle_stages_all_radios_before_raw_commit_and_restarts(self):
+        with tempfile.TemporaryDirectory() as root:
+            s=Store(root)
+            # Cross the old 1000-row staging boundary and midnight.
+            rows=[row(T if i<1000 else T+86400,u=20,
+                      radio_id=f"r{i}:0",ap_id=f"r{i}") for i in range(1001)]
+            with patch.object(s,"recover",side_effect=OSError("fixture interrupted before raw")):
+                with self.assertRaises(OSError):
+                    s.save_cycle(rows)
+            self.assertEqual(s.pending_count(),1001)
+            self.assertEqual(s.snapshot()["radios"],[])
+            self.assertFalse(list(s.root.glob("radio_*.db")))
+            with s._db(s.root/"core.db") as c:
+                self.assertEqual(c.execute("SELECT day,revision FROM aggregate_manifest ORDER BY day").fetchall(),
+                                 [(day_for(T),1),(day_for(T+86400),1)])
+            reopened=Store(root)
+            self.assertEqual(reopened.pending_count(),0)
+            self.assertEqual(len(reopened.snapshot()["radios"]),1001)
+            self.assertEqual(len(reopened.history("r1000:0",T+86400,T+86401)),1)
+            self.assertEqual(reopened.save_cycle(rows),0)
+            with reopened._db(reopened.root/"core.db") as c:
+                self.assertEqual(c.execute("SELECT day,revision FROM aggregate_manifest ORDER BY day").fetchall(),
+                                 [(day_for(T),1),(day_for(T+86400),1)])
+
+    def test_cycle_conflict_capacity_and_bounds_reject_before_staging(self):
+        with tempfile.TemporaryDirectory() as root:
+            s=Store(root,pending_limit=1000)
+            rows=[row(T,u=20,radio_id=f"r{i}:0",ap_id=f"r{i}") for i in range(1001)]
+            with self.assertRaisesRegex(ValueError,"maximum batch size 1000"):
+                s.save_batch(rows)
+            with self.assertRaisesRegex(RuntimeError,"durable queue limit"):
+                s.save_cycle(rows)
+            with self.assertRaisesRegex(ValueError,"conflicting batch sample"):
+                s.save_cycle(rows+[replace(rows[0],utilization=90)])
+            with self.assertRaisesRegex(ValueError,"maximum batch size 6000"):
+                s.save_cycle(row(T,radio_id=f"r{i}:0",ap_id=f"r{i}") for i in range(6001))
+            self.assertEqual(s.pending_count(),0)
+            self.assertEqual(s.snapshot()["radios"],[])
+            self.assertFalse(list(s.root.glob("radio_*.db")))
+            with s._db(s.root/"core.db") as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM aggregate_manifest").fetchone()[0],0)
 
     def test_backup(self):
         with tempfile.TemporaryDirectory() as root:

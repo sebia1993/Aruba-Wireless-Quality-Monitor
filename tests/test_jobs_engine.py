@@ -1,5 +1,7 @@
 import tempfile,unittest,time
 from threading import Event
+from unittest.mock import patch
+from awqm.model import Radio
 from awqm.jobs import Jobs
 from awqm.engine import Engine
 from awqm.storage import Store
@@ -74,6 +76,33 @@ class EngineTests(unittest.TestCase):
             finally:
                 gate.set()
                 e.close()
+    def test_large_cycle_failure_retains_full_stage_without_partial_publication(self):
+        c,s,w=setup()
+        for _ in range(5):w.tick()
+        with tempfile.TemporaryDirectory() as root:
+            store=Store(root,mode="diagnostic")
+            e=Engine([w],store,clock=c.now,wall=c.now)
+            try:
+                e.snapshots[w.controller]=w.snapshot()
+                rows=[Radio(f"r{i}:0",f"r{i}",f"DEMO-{i}",w.controller,"5GHz",44,
+                            int(c.now()),20,5,-95,source="aos8-cli-unvalidated")
+                      for i in range(1001)]
+                with patch("awqm.engine.merge_radios",return_value=(rows,[])):
+                    with patch.object(store,"recover",side_effect=OSError("fixture disk error")):
+                        result=e.pulse()
+                    self.assertEqual(result["storage_error"],"OSError")
+                    self.assertEqual(store.pending_count(),1001)
+                    self.assertEqual(e.accepted,{})
+                    self.assertEqual(e.published_radios,())
+                    self.assertEqual(e.inflight,{})
+                    e.recover_storage()
+                    self.assertEqual(store.pending_count(),0)
+                    self.assertIsNone(e.pulse()["storage_error"])
+                    self.assertEqual(len(e.accepted),1001)
+                    self.assertEqual(len(e.published_radios),1001)
+                    self.assertEqual(len(store.snapshot()["radios"]),1001)
+            finally:e.close()
+
     def test_store_error_blocks_dispatch(self):
         c,s,w=setup()
         for _ in range(5):w.tick()

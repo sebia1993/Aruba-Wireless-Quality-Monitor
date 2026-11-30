@@ -330,10 +330,15 @@ class Engine:
             fresh=[r for r in radios if r.observed_at>self.accepted.get(r.radio_id,-1)]
             if not self.error:
                 try:
-                    for i in range(0,len(fresh),1000):
-                        batch=fresh[i:i+1000]
-                        self.store.save_batch(batch)
-                        self.accepted.update({r.radio_id:r.observed_at for r in batch})
+                    if fresh:
+                        # Stage every Radio of this merged cycle in one core
+                        # transaction before recovery starts writing raw chunks.
+                        # Never publish an accepted partial cycle on failure.
+                        if len(fresh)<=1000:
+                            self.store.save_batch(fresh)
+                        else:
+                            self.store.save_cycle(fresh)
+                        self.accepted.update({r.radio_id:r.observed_at for r in fresh})
                 except Exception as exc:
                     self.error=type(exc).__name__
             if self.selector and not self.error and not self.paused and fresh:
