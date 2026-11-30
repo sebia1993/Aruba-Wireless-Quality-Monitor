@@ -34,7 +34,7 @@ CATALOG = (
     ("D10", "show aaa cluster essid", "pending"),
     ("D11", "show ap debug client-info", "offline"),
     ("D12", "show ap arm rf-summary verbose", "pending"),
-    ("C08", "show lc-cluster history", "pending"),
+    ("C08", "show lc-cluster history", "offline"),
     ("C09", "show lc-cluster heartbeat counters", "offline"),
     ("C10", "show lc-cluster global-events", "pending"),
     ("C11", "show lc-cluster vlan-probe status", "offline"),

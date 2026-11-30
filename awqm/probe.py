@@ -19,8 +19,9 @@ from .client_info_airtime import client_info,parse as parse_client_info,inspect 
 from .airtime_contract import estimated_transmission,inspect_counter_pair
 from .counter_epoch import inspect_epoch_pair
 from .cluster_peer_observations import heartbeat_counters, vlan_probe_status
+from .cluster_history import cluster_history
 PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
-         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status}
+         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history}
 
 def main():
     p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
@@ -53,7 +54,7 @@ def main():
             # peer IDs, MACs, driver interfaces or counter values.
             print(json.dumps({"kind":a.kind,**inspect_client_info(first,second)},ensure_ascii=False,indent=2))
             return
-        if a.kind in ("cluster-heartbeat","cluster-vlan-probe"):
+        if a.kind in ("cluster-heartbeat","cluster-vlan-probe","cluster-history"):
             result=PARSERS[a.kind](raw)
             report={k:v for k,v in result.items() if k != "rows"}
             report.update(status="parsed",kind=a.kind)
@@ -89,6 +90,8 @@ def main():
             return
         result=PARSERS[a.kind](raw)
     except (OSError,UnicodeError,ParseError) as exc:
+        if a.kind=="cluster-history":
+            p.exit(2,"Parser validation failed: invalid or unreadable cluster history\n")
         if a.kind=="counter-epoch":
             p.exit(2,"Parser validation failed: invalid or unreadable physical counter manifest\n")
         if a.kind in ("airtime-estimate","airtime-counter"):
