@@ -134,6 +134,37 @@ def _summary(row):
             "verified": False}
 
 
+def validate_restore_receipts(db):
+    """Validate every historical receipt in an isolated, read-only restore copy.
+
+    A correct file checksum is not proof of a valid receipt. Reuse the
+    history query's contract even for records outside its disclosure window.
+    Legacy cores without an archive are valid; never create or repair a table.
+    Bound the scan by the writer's capacity and never load an oversized payload.
+    """
+    kind = db.execute(
+        "SELECT type FROM sqlite_master WHERE name='cl02_comparison_receipts'"
+    ).fetchone()
+    if kind is None:
+        return
+    if kind != ("table",):
+        raise ValueError("restore CL02 archive schema invalid")
+    try:
+        rows = db.execute("""SELECT digest,current_end,captured_at,
+            CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END
+            FROM cl02_comparison_receipts LIMIT ?""",
+            (ClusterTransitionArchive.MAX_PAYLOAD, ClusterTransitionArchive.MAX_ROWS + 1))
+        for count, row in enumerate(rows, 1):
+            if count > ClusterTransitionArchive.MAX_ROWS:
+                raise ValueError("restore CL02 archive capacity exceeded")
+            try:
+                _summary(row)
+            except RuntimeError:
+                raise ValueError("restore CL02 receipt invalid") from None
+    except sqlite3.Error:
+        raise ValueError("restore CL02 archive schema invalid") from None
+
+
 def history_page(store, now, start, end, page=1, size=20):
     """Read an aggregate-only page, never create/migrate an archive on read.
 

@@ -102,6 +102,8 @@ def _validate_restored_incident_links(path):
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         from .common_incidents import validate_links
         validate_links(db, complete_ledgers=True)
+        from .cluster_transition_archive import validate_restore_receipts
+        validate_restore_receipts(db)
         required = {"rf_incidents", "rf_incident_events"}
         if not tables & required:
             return

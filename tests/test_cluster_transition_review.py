@@ -654,3 +654,72 @@ class ClusterTransitionReviewTests(unittest.TestCase):
             db.execute("UPDATE cl02_comparison_receipts SET payload='corrupted' WHERE captured_at=1061")
         with self.assertRaisesRegex(RuntimeError,"historical evidence unavailable"):
             view.cluster_transition_history(1000,1100)
+
+    def test_restore_validates_all_cl02_receipts_without_republishing_old_evidence(self):
+        from awqm.maintenance import verified_backup, restore_new, verify, digest
+        import hashlib
+
+        # A legacy core remains restorable without creating an archive.
+        with tempfile.TemporaryDirectory() as root:
+            p=Path(root)
+            legacy=restore_new(verified_backup(self.store,p/"legacy"),p/"legacy-restored")
+            legacy_view=DiagnosticView(Store(legacy,mode="diagnostic"),lambda:2000)
+            self.assertFalse(legacy_view.cluster_transition_history(1000,1100)["available"])
+
+        self.observe(self.sample(1000,"w1"),1000)
+        comparison=self.observe(self.sample(1060,"w2",risk=True),1060)
+        archive=ClusterTransitionArchive(self.store)
+        with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+                   return_value=type("Space",(),{"free":100*10**9,"total":200*10**9})()):
+            self.assertEqual(archive.record(comparison,1060),"recorded")
+            self.assertEqual(archive.record(dict(comparison,valid_until=comparison["valid_until"]-1),1061),"recorded")
+        with tempfile.TemporaryDirectory() as root:
+            p=Path(root)
+            backup=verified_backup(self.store,p/"backup")
+            restored=restore_new(backup,p/"restored")
+            restored_store=Store(restored,mode="diagnostic")
+            original=DiagnosticView(self.store,lambda:2000).cluster_transition_history(1000,1100)
+            self.assertEqual(DiagnosticView(restored_store,lambda:2000).cluster_transition_history(1000,1100),original)
+            expired=DiagnosticView(restored_store,lambda:2000+365*86400)
+            self.assertEqual(expired.cluster_transition_history(1000,1100)["rows"],[])
+            with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+                expected=db.execute("SELECT * FROM cl02_comparison_receipts ORDER BY digest").fetchall()
+            with restored_store.lock,restored_store._db(restored/"core.db") as db:
+                self.assertEqual(db.execute("SELECT * FROM cl02_comparison_receipts ORDER BY digest").fetchall(),expected)
+            # Capacity is a restore safety bound, not permission to evict evidence.
+            with patch.object(ClusterTransitionArchive,"MAX_ROWS",1):
+                with self.assertRaisesRegex(ValueError,"restore CL02 archive capacity exceeded"):
+                    restore_new(backup,p/"over-capacity")
+            self.assertFalse((p/"over-capacity").exists())
+
+            for case in ("bad_digest","bad_partitions","oversized"):
+                with self.subTest(case=case):
+                    bad=verified_backup(self.store,p/case)
+                    with closing(sqlite3.connect(bad/"core.db")) as db:
+                        with db:
+                            payload=db.execute("SELECT payload FROM cl02_comparison_receipts WHERE captured_at=1061").fetchone()[0]
+                            if case=="bad_digest":
+                                db.execute("UPDATE cl02_comparison_receipts SET digest=? WHERE captured_at=1061",("0"*64,))
+                            else:
+                                doc=json.loads(payload)
+                                if case=="bad_partitions":
+                                    doc["comparison"]["comparison_coverage"]["comparable_radio_count"]+=1
+                                else:
+                                    doc["padding"]="x"*ClusterTransitionArchive.MAX_PAYLOAD
+                                payload=json.dumps(doc,sort_keys=True,ensure_ascii=True,allow_nan=False,separators=(",",":"))
+                                db.execute("UPDATE cl02_comparison_receipts SET digest=?,payload=? WHERE captured_at=1061",
+                                           (hashlib.sha256(payload.encode("ascii")).hexdigest(),payload))
+                    manifest=bad/"manifest.json"
+                    data=json.loads(manifest.read_text(encoding="utf-8"))
+                    data["sha256"]["core.db"]=digest(bad/"core.db")
+                    manifest.write_text(json.dumps(data),encoding="utf-8")
+                    # File hashes and quick_check alone still pass.
+                    verify(bad)
+                    before=digest(bad/"core.db")
+                    dst=p/(case+"-restore")
+                    with self.assertRaisesRegex(ValueError,"restore CL02 receipt invalid"):
+                        restore_new(bad,dst)
+                    self.assertFalse(dst.exists())
+                    self.assertEqual(digest(bad/"core.db"),before)
+                    self.assertFalse(list(p.glob(".awqm-restore-*")))
+            self.assertEqual(DiagnosticView(self.store,lambda:2000).cluster_transition_history(1000,1100),original)
