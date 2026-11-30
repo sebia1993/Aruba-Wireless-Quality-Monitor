@@ -176,6 +176,26 @@ def fixture(root):
                          {"interface":"wifi1","phy_type":"2.4GHz","table_present":False,
                           "event_count":0,"events":[]}]}}
     archive.save(Receipt(f"{24:032x}","WLC-1",ARM,arm_time,json.dumps(arm_payload)))
+    # Actual archive/API path: historical aggregate receipts, not live input.
+    from awqm.cluster_transition_archive import ClusterTransitionArchive
+    from unittest.mock import patch
+    cl02=ClusterTransitionArchive(store)
+    outcomes={"normal_to_normal":1,"normal_to_risk":2,"risk_to_normal":0,"risk_to_risk":0}
+    unchanged={"normal_to_normal":1,"normal_to_risk":0,"risk_to_normal":0,"risk_to_risk":0}
+    with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+               return_value=type("Space",(),{"free":100*10**9,"total":200*10**9})()):
+        for n in range(21):
+            t=now-2*86400+n
+            receipt={"code":"CL02","status":"comparison_observation","verified":False,
+                     "cause_assessment":"withheld_epoch_change","service_impact":"unverified",
+                     "prior_start":t-120,"prior_end":t-60,"current_start":t-30,"current_end":t,
+                     "valid_until":t+300,"private":"PRIVATE-CL02-FIXTURE",
+                     "comparison_coverage":{"scope":"accepted_radio_records_only",
+                         "prior_accepted_radio_count":5,"current_accepted_radio_count":5,
+                         "prior_only_radio_count":1,"current_only_radio_count":1,
+                         "incompatible_radio_count":0,"ambiguous_radio_count":0,"comparable_radio_count":4},
+                     "comparison_outcomes":{"aac_changed":outcomes,"aac_unchanged":unchanged}}
+            require(cl02.record(receipt,t)=="recorded","CL02 fixture archive failed")
     view=DiagnosticView(store,lambda:now+1,incidents=ledger.incidents,
                         selected_history=archive,selected_controllers=("WLC-1",))
     meta={"coherent_controllers":1,"expected_controllers":4,"mapped_radios":len(rows),
@@ -418,6 +438,9 @@ def browser_test(output):
                             page.locator('[data-view="admin"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
+                            expect(page.locator("#cl02-history")).to_have_count(0)
+                            require(verified_get(context,url,"/api/admin/cl02-history?start=0&end=1",cert)[0]==403,
+                                    "operator CL02 history endpoint not denied")
                             require(verified_get(context,url,"/api/admin/selected-history?controller=WLC-1&command=D07&start=0&end=1",cert)[0]==403,
                                     "operator selected history endpoint not denied")
                             require(verified_get(context,url,"/api/admin/status",cert)[0]==403,
@@ -572,6 +595,47 @@ def browser_test(output):
                         finally:
                             view.selected_history=archive
                         result["scenarios"]["admin_selected_history_index"]="pass"
+                        cl02=page.locator("#cl02-history")
+                        expect(cl02.get_by_role("heading",name="CL02 클러스터 전환 비교 이력")).to_be_visible()
+                        expect(cl02.locator("tbody tr")).to_have_count(0)
+                        cl02.get_by_label("CL02 종료 기준 며칠 전").fill("1")
+                        cl02.get_by_label("CL02 조회 기간").select_option("7")
+                        with page.expect_response(lambda r: "/api/admin/cl02-history?" in r.url) as cl_first:
+                            cl02.get_by_role("button",name="CL02 이력 조회",exact=True).click()
+                        require(cl_first.value.status==200,"CL02 history request failed")
+                        expect(cl02.locator("tbody tr")).to_have_count(20)
+                        expect(cl02).to_contain_text("페이지 간 스냅샷 아님")
+                        expect(cl02).to_contain_text("서버 기준 최근 365일")
+                        expect(cl02.get_by_text("비교 가능: 4",exact=True)).to_have_count(20)
+                        expect(cl02.get_by_text("정상→위험: 2",exact=True)).to_have_count(20)
+                        expect(cl02.get_by_text("과거 정책 관측 · 원인/서비스 영향 미검증",exact=True)).to_have_count(20)
+                        expect(cl02).not_to_contain_text("PRIVATE-CL02-FIXTURE")
+                        with page.expect_response(lambda r: "/api/admin/cl02-history?" in r.url) as cl_second:
+                            cl02.get_by_role("button",name="CL02 다음",exact=True).click()
+                        require(cl_second.value.status==200,"CL02 next page failed")
+                        c1=parse_qs(urlsplit(cl_first.value.url).query)
+                        c2=parse_qs(urlsplit(cl_second.value.url).query)
+                        require(all(c1[k]==c2[k] for k in ("start","end","size")) and c2["page"]==["2"],
+                                "CL02 pagination changed query bounds")
+                        expect(cl02.locator("tbody tr")).to_have_count(1)
+                        expect(cl02.get_by_role("button",name="CL02 다음",exact=True)).to_be_disabled()
+                        cl02.get_by_role("button",name="CL02 이전",exact=True).click()
+                        expect(cl02.locator("tbody tr")).to_have_count(20)
+                        cl02.get_by_label("CL02 종료 기준 며칠 전").fill("10")
+                        expect(cl02.locator("tbody tr")).to_have_count(0)
+                        cl02.get_by_role("button",name="CL02 이력 조회",exact=True).click()
+                        expect(cl02).to_contain_text("허용된 조회 범위에 표시 가능한 기록 없음")
+                        # Failure must clear results, not display stale or synthetic rows.
+                        pattern="**/api/admin/cl02-history?*"
+                        page.route(pattern,lambda route:route.fulfill(status=503,content_type="application/json",body='{}'))
+                        try:
+                            cl02.get_by_role("button",name="CL02 이력 조회",exact=True).click()
+                            expect(cl02).to_contain_text("CL02 이력 조회 실패")
+                            expect(cl02.locator("tbody tr")).to_have_count(0)
+                            expect(cl02.get_by_role("button",name="CL02 다음",exact=True)).to_be_disabled()
+                        finally:
+                            page.unroute(pattern)
+                        result["scenarios"]["admin_cl02_historical_index"]="pass"
                         submit_form(page,url,"/auth/logout",page.get_by_role("button",name="로그아웃",exact=True))
                         expect(page.locator('input[name="username"]')).to_be_visible()
                         result["scenarios"]["admin_login_status_logout"]="pass"
