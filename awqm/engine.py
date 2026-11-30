@@ -503,13 +503,14 @@ class Engine:
         w=self.workers[controller]
         return [asdict(j) for j in w.jobs.list(w.wall())]
     def _stage_selected(self):
-        """First durable handoff; existing disk, bounds and single writer apply."""
-        for receipt in self.selected_pending.values():
-            space=shutil.disk_usage(self.store.root)
-            if disk_level(space.free,space.total)=="critical":
-                self.error="disk_protection"
-                return
-            self.selected_history.stage(receipt)
+        """Atomically stage the harvested cohort before any archive acknowledgement."""
+        if not self.selected_pending:
+            return
+        space=shutil.disk_usage(self.store.root)
+        if disk_level(space.free,space.total)=="critical":
+            self.error="disk_protection"
+            return
+        self.selected_history.stage_many(tuple(self.selected_pending.values()))
 
     def _persist_selected(self):
         """Stage bounded receipts before archive commit; retry exact IDs only."""

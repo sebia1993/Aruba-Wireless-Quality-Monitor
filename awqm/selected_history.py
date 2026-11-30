@@ -503,21 +503,39 @@ class SelectedHistory:
 
     def stage(self, receipt):
         """Durably stage one accepted receipt per controller; never overwrite."""
-        values = self._pending_values(receipt)
+        return self.stage_many((receipt,)) == 1
+
+    def stage_many(self, receipts):
+        """Atomically stage the bounded set already harvested by the coordinator."""
+        if not isinstance(receipts, (tuple, list)) or len(receipts) > MAX_PENDING:
+            raise ValueError("selected pending batch bounds")
+        batch = tuple(receipts)
+        if not batch:
+            return 0
+        rows = []
+        for receipt in batch:
+            values = self._pending_values(receipt)
+            rows.append((receipt.receipt_id, *values))
+        if (len({row[0] for row in rows}) != len(rows)
+                or len({row[1] for row in rows}) != len(rows)):
+            raise ValueError("duplicate selected pending batch identity")
         with self.store.lock, self.store._db(self.store.root / "core.db") as db:
-            old = db.execute("""SELECT receipt_id,controller,command,received_at,payload,payload_bytes
-                FROM selected_detail_pending WHERE controller=? OR receipt_id=?""",
-                             (receipt.controller, receipt.receipt_id)).fetchall()
-            if old:
-                if old != [(receipt.receipt_id, *values)]:
-                    raise ValueError("pending selected receipt conflict")
-                return False
-            if db.execute("SELECT COUNT(*) FROM selected_detail_pending").fetchone()[0] >= MAX_PENDING:
+            additions = []
+            for row in rows:
+                old = db.execute("""SELECT receipt_id,controller,command,received_at,payload,payload_bytes
+                    FROM selected_detail_pending WHERE controller=? OR receipt_id=?""",
+                                 (row[1], row[0])).fetchall()
+                if old:
+                    if old != [row]:
+                        raise ValueError("pending selected receipt conflict")
+                else:
+                    additions.append(row)
+            if db.execute("SELECT COUNT(*) FROM selected_detail_pending").fetchone()[0] + len(additions) > MAX_PENDING:
                 raise SelectedHistoryFull("selected pending capacity")
-            db.execute("""INSERT INTO selected_detail_pending
+            db.executemany("""INSERT INTO selected_detail_pending
                 (receipt_id,controller,command,received_at,payload,payload_bytes)
-                VALUES(?,?,?,?,?,?)""", (receipt.receipt_id, *values))
-        return True
+                VALUES(?,?,?,?,?,?)""", additions)
+        return len(additions)
 
     def pending(self):
         """Restore a bounded private queue, rejecting malformed/corrupt rows."""

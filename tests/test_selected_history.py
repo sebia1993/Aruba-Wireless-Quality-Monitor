@@ -358,7 +358,7 @@ class SelectedHistoryTests(unittest.TestCase):
         self.assertEqual(self.rows(engine.store), [])
         before = list(session.calls)
         # A later pulse and orderly shutdown do not implicitly recover.
-        with patch.object(engine.selected_history, "stage") as stage, \
+        with patch.object(engine.selected_history, "stage_many") as stage, \
                 patch.object(engine.selected_history, "save") as save:
             self.assertEqual(engine.pulse()["storage_error"], "OSError")
             with self.assertRaisesRegex(RuntimeError, "selected history shutdown incomplete"):
@@ -391,7 +391,7 @@ class SelectedHistoryTests(unittest.TestCase):
                 engine.error = prior
                 with patch("awqm.engine.shutil.disk_usage",
                            return_value=SimpleNamespace(free=4*10**9, total=100*10**9)), \
-                        patch.object(engine.selected_history, "stage") as stage, \
+                        patch.object(engine.selected_history, "stage_many") as stage, \
                         patch.object(engine.selected_history, "save") as save:
                     self.assertEqual(engine.pulse()["storage_error"], prior or "disk_protection")
                     stage.assert_not_called()
@@ -459,14 +459,14 @@ class SelectedHistoryTests(unittest.TestCase):
                 space = SimpleNamespace(free=(4 if reason == "disk" else 80)*10**9,
                                         total=100*10**9)
                 with patch("awqm.engine.shutil.disk_usage", return_value=space), \
-                        patch.object(engine.selected_history, "stage",
+                        patch.object(engine.selected_history, "stage_many",
                                      side_effect=sqlite3.OperationalError) as stage, \
                         patch.object(engine.selected_history, "save") as save:
                     with self.assertRaisesRegex(RuntimeError, "^selected history shutdown incomplete$"):
                         engine.close()
                     save.assert_not_called()
                     if reason == "stage":
-                        stage.assert_called_once_with(receipt)
+                        stage.assert_called_once_with((receipt,))
                     else:
                         stage.assert_not_called()
                 self.assertEqual(engine.error, "disk_protection" if reason == "disk"
@@ -486,7 +486,7 @@ class SelectedHistoryTests(unittest.TestCase):
         future = Future()
         future.set_result((replace(outcome[0], selected_receipt=other), *outcome[1:]))
         engine.inflight["w1"] = future
-        with patch.object(engine.selected_history, "stage") as stage, \
+        with patch.object(engine.selected_history, "stage_many") as stage, \
                 patch.object(engine.selected_history, "save") as save:
             with self.assertRaisesRegex(RuntimeError, "^selected history shutdown incomplete$"):
                 engine.close()
@@ -588,6 +588,81 @@ class SelectedHistoryTests(unittest.TestCase):
         self.assertFalse(ledger.save(receipt))
         self.assertEqual(ledger.pending(), {})
         self.assertEqual(self.rows(engine.store), [(receipt.receipt_id, receipt.payload)])
+
+    @staticmethod
+    def another_receipt(receipt, controller, receipt_id):
+        # Synthetic second logical controller, not an additional device observation.
+        return replace(receipt, controller=controller, receipt_id=receipt_id,
+                       payload=json.dumps(dict(json.loads(receipt.payload), controller=controller)))
+
+    def test_atomic_pending_cohort_rolls_back_second_insert_and_preserves_existing(self):
+        w, engine, _ = self.worker_engine(PORT)
+        first = Engine._step(w)[0].selected_receipt
+        second = self.another_receipt(first, "w2", "1"*32 if first.receipt_id != "1"*32 else "2"*32)
+        third = self.another_receipt(first, "w3", next(c*32 for c in "345" if c*32 not in
+                                                     (first.receipt_id, second.receipt_id)))
+        ledger = engine.selected_history
+        self.assertTrue(ledger.stage(third))
+        with engine.store.lock, engine.store._db(engine.store.root / "core.db") as db:
+            db.execute("""CREATE TRIGGER injected_stage_failure BEFORE INSERT ON selected_detail_pending
+                WHEN NEW.controller='w2' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            ledger.stage_many((first, second))
+        self.assertEqual(ledger.pending(), {"w3": third})
+        self.assertEqual(self.rows(engine.store), [])
+        with engine.store.lock, engine.store._db(engine.store.root / "core.db") as db:
+            db.execute("DROP TRIGGER injected_stage_failure")
+        with patch("awqm.selected_history.MAX_PENDING", 2):
+            with self.assertRaises(SelectedHistoryFull):
+                ledger.stage_many((first, second))
+        self.assertEqual(ledger.pending(), {"w3": third})
+        with self.assertRaises(ValueError):
+            ledger.stage_many((first, first))
+        with self.assertRaises(ValueError):
+            ledger.stage_many((first, replace(second, receipt_id=first.receipt_id)))
+        with self.assertRaises(ValueError):
+            ledger.stage_many((first, replace(third, receipt_id=second.receipt_id)))
+        self.assertEqual(ledger.pending(), {"w3": third})
+        self.assertEqual(ledger.stage_many((first, second, third)), 2)
+        self.assertEqual(ledger.stage_many((first, second, third)), 0)
+        reopened = SelectedHistory(Store(engine.store.root, mode="diagnostic"))
+        self.assertEqual(reopened.pending(), {"w1": first, "w2": second, "w3": third})
+        self.assertEqual(self.rows(engine.store), [])
+
+    def test_engine_stages_complete_harvested_cohort_before_archive_and_replays(self):
+        w, engine, _ = self.worker_engine(PORT)
+        first = Engine._step(w)[0].selected_receipt
+        second = self.another_receipt(first, "w2", "1"*32 if first.receipt_id != "1"*32 else "2"*32)
+        engine.close()
+        w2 = ControllerWorker("w2", Session, lambda: self.now, lambda: self.now, mode="standard")
+        cohort = Engine([w, w2], engine.store, clock=lambda: self.now, wall=lambda: self.now,
+                        selected_history=True)
+        self.addCleanup(cohort.close)
+        cohort.paused = True
+        cohort._offer_selected("w1", first)
+        cohort._offer_selected("w2", second)
+        with patch.object(cohort.selected_history, "save", side_effect=sqlite3.OperationalError):
+            self.assertEqual(cohort.pulse()["storage_error"], "OperationalError")
+        expected = {"w1": first, "w2": second}
+        self.assertEqual(cohort.selected_history.pending(), expected)
+        self.assertEqual(cohort.selected_pending, expected)
+        self.assertEqual(cohort.selected_handoff, {})
+        self.assertEqual(cohort.inflight, {})
+        self.assertEqual(cohort.published_radios, ())
+        self.assertEqual(self.rows(engine.store), [])
+        with self.assertRaisesRegex(RuntimeError, "selected history shutdown incomplete"):
+            cohort.close()
+        reopened = Store(engine.store.root, mode="diagnostic")
+        restarted = Engine([w, w2], reopened, clock=lambda: self.now, wall=lambda: self.now,
+                           selected_history=True)
+        self.addCleanup(restarted.close)
+        restarted.paused = True
+        self.assertEqual(restarted.selected_pending, expected)
+        self.assertIsNone(restarted.pulse()["storage_error"])
+        self.assertCountEqual(self.rows(reopened), [(r.receipt_id, r.payload) for r in expected.values()])
+        self.assertEqual(restarted.selected_history.pending(), {})
+        self.assertEqual(restarted.inflight, {})
+        self.assertEqual(restarted.published_radios, ())
 
     def test_close_drains_actual_worker_without_another_tick_or_publication(self):
         w, engine, session = self.worker_engine(PORT)
