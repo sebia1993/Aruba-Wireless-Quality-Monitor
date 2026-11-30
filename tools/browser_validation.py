@@ -400,6 +400,27 @@ def browser_test(output):
                             related=page.locator(".physical-ap-panel tbody tr")
                             expect(related).to_have_count(2)
                             expect(related).to_contain_text(["DEMO-BROWSER-0001","DEMO-BROWSER-0002"])
+                            page.get_by_role("button",name="물리 AP 관심 추가",exact=True).click()
+                            expect(page.get_by_role("button",name="물리 AP 관심 해제",exact=True)).to_have_attribute("aria-pressed","true")
+                            related.last.get_by_role("button",name="Radio 상세",exact=True).click()
+                            page.get_by_role("button",name="동일 물리 AP Radio 조회",exact=True).click()
+                            # Renamed sibling resolves to the same opaque physical group.
+                            expect(page.get_by_role("button",name="물리 AP 관심 해제",exact=True)).to_be_visible()
+                            page.get_by_role("button",name="관심 대상",exact=True).click()
+                            interests=page.get_by_role("region",name="관심 대상 목록")
+                            expect(interests.get_by_text("1 / 20건",exact=True)).to_be_visible()
+                            expect(interests.get_by_text("물리 AP",exact=True)).to_be_visible()
+                            expect(interests).not_to_contain_text("02:00:00:00:00:01")
+                            with page.expect_response(lambda reply:"/api/ap-radios?" in reply.url):
+                                interests.get_by_role("button",name="현재 관측 조회",exact=True).click()
+                            expect(page.locator(".physical-ap-panel tbody tr")).to_have_count(2)
+                            interests.get_by_role("button",name="관심 전체 해제",exact=True).click()
+                            expect(interests.get_by_text("등록된 관심 대상 없음",exact=True)).to_be_visible()
+                            page.locator('[data-view="radios"]').click()
+                            page.locator("#search").fill("DEMO-BROWSER-0001")
+                            expect(table).to_have_count(1)
+                            page.get_by_role("button",name="DEMO-BROWSER-0001",exact=True).click()
+                            expect(page.get_by_role("link",name="전체 페이지에서 열기")).to_be_visible()
                             with page.expect_popup() as popup:
                                 page.get_by_role("link", name="전체 페이지에서 열기").click()
                             detail_page = popup.value

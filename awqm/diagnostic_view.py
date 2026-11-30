@@ -200,8 +200,12 @@ class DiagnosticView:
             raise ValueError("invalid Radio")
         with self.lock:
             result=self.page(page=page,size=size,ap_radio_token=token)
+            physical=self.ap_index.get(token)
+            # Domain-separated, process-scoped opaque group key; not an
+            # address, inventory identifier or additional lookup capability.
+            group_id=self.token("physical-ap\x00"+physical) if physical is not None else None
             return {**{k:result.get(k) for k in ("available","published_at","rows","total","page","size")},
-                    "identity_available":token in self.ap_index}
+                    "identity_available":physical is not None,"group_id":group_id}
     def operation_status(self):
         with self.lock:
             now=int(self.clock())

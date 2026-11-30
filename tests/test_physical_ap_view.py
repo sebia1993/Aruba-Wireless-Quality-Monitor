@@ -34,14 +34,26 @@ class PhysicalAPViewTests(unittest.TestCase):
         result=self.view.ap_radios(self.view.token(a.radio_id))
         self.assertTrue(result["identity_available"])
         self.assertEqual(result["total"],2)
+        self.assertRegex(result["group_id"],r"^[0-9a-f]{32}$")
+        self.assertEqual(result["group_id"],self.view.ap_radios(self.view.token(b.radio_id))["group_id"])
+        self.assertNotEqual(result["group_id"],self.view.token(a.radio_id))
+        self.assertNotEqual(result["group_id"],self.view.ap_radios(self.view.token(other.radio_id))["group_id"])
+        self.assertNotEqual(result["group_id"],self.view.ap_radios(self.view.token(other_site.radio_id))["group_id"])
+        other_view=DiagnosticView(self.store,lambda:self.now,key=b"other-process")
+        other_view.publish({},[(a.radio_id,a.observed_at)])
+        self.assertNotEqual(result["group_id"],other_view.ap_radios(other_view.token(a.radio_id))["group_id"])
         by_id={r["id"]:r for r in result["rows"]}
         self.assertEqual(set(by_id),{self.view.token(a.radio_id),self.view.token(b.radio_id)})
         self.assertEqual(by_id[self.view.token(b.radio_id)]["freshness"],"stale_or_unconfirmed")
         self.assertEqual(by_id[self.view.token(b.radio_id)]["ap_name"],"Renamed")
         self.assertNotIn(self.ap,json.dumps(result))
         for r in (inconsistent,legacy):
-            self.assertFalse(self.view.ap_radios(self.view.token(r.radio_id))["identity_available"])
-        self.assertFalse(self.view.ap_radios("f"*32)["identity_available"])
+            missing=self.view.ap_radios(self.view.token(r.radio_id))
+            self.assertFalse(missing["identity_available"])
+            self.assertIsNone(missing["group_id"])
+        missing=self.view.ap_radios("f"*32)
+        self.assertFalse(missing["identity_available"])
+        self.assertIsNone(missing["group_id"])
         for page in (1,2):
             self.assertEqual(len(self.view.ap_radios(self.view.token(a.radio_id),page,size=1)["rows"]),1)
         for token,page in ((self.ap,1),(None,1),(self.view.token(a.radio_id),0)):

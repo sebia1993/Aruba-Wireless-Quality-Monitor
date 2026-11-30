@@ -161,7 +161,7 @@ async function openRadio(id){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","Radio 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
   }
 }
-function physicalApPanel(r){
+function physicalApPanel(r,expectedGroup=null){
   const panel=el("section",null,"physical-ap-panel"),out=el("div"),button=el("button","동일 물리 AP Radio 조회");
   panel.append(el("h3","동일 물리 AP의 Radio"),el("p","저장된 식별 관계 기준 · 이름/IP로 합치지 않음 · AP Up/Down 및 전체 Radio 수 확정 아님"),button,out);
   let serial=0;
@@ -173,11 +173,12 @@ function physicalApPanel(r){
       const value=await request("/api/ap-radios?"+new URLSearchParams({id:r.id,page:String(page)}));
       if(expired||selected!==wanted||attempt!==serial)return;
       out.replaceChildren();
-      if(!value.identity_available){
+      if(!value.identity_available||!interestKey("aps",value.group_id)||(expectedGroup!==null&&value.group_id!==expectedGroup)){
         out.append(el("p","물리 AP 식별 관계 미확인 · 다른 Radio와 통합하지 않습니다."));
         return;
       }
       out.append(el("p",value.total+"개 저장 Radio · 조회 시점 기준"+(value.available?"":" · 현재 수집 확인 불가")));
+      if(expectedGroup===null)out.append(interestButton("aps",{id:value.group_id,anchor:r.id,ap_name:r.ap_name}));
       if(value.rows.length)out.append(table(["AP 관측 이름","WLC","대역","채널","관측 시각 KST","수집 상태","품질 점수","Radio 상세"],value.rows.map(row=>{
         let control;
         if(row.id===r.id)control=el("span","선택한 Radio");
@@ -197,6 +198,12 @@ function physicalApPanel(r){
     finally{if(attempt===serial)button.disabled=false;}
   }
   button.addEventListener("click",()=>load(1));return panel;
+}
+function openInterestedAP(item){
+  selected={kind:"ap",id:item.anchor};incidentPanel=null;$("detail").hidden=false;
+  const panel=physicalApPanel({id:item.anchor,ap_name:item.label},item.id);
+  $("detailBody").replaceChildren(el("h3",item.label+" · 물리 AP 관심 대상"),panel);
+  panel.querySelector("button").click();
 }
 function openHistory(r){
   incidentPanel=null;selected={id:r.id,name:r.ap_name,band:r.band};$("detail").hidden=false;
@@ -1216,15 +1223,15 @@ let submittedSearch="",submittedFilters={controller:"",band:"",radioFreshness:""
 // Tab-memory only: no localStorage, durable identity, or extra collection.
 const interestTargets=new Map(),INTEREST_LIMIT=20;
 function interestKey(kind,id){
-  if(!["radios","clients"].includes(kind)||typeof id!=="string"||!/^[0-9a-f]{32}$/.test(id))return null;
+  if(!["radios","clients","aps"].includes(kind)||typeof id!=="string"||!/^[0-9a-f]{32}$/.test(id))return null;
   return kind+":"+id;
 }
 function interestButton(kind,row){
-  const key=interestKey(kind,row.id),b=el("button","관심 추가");
-  if(!key){b.disabled=true;return b;}
+  const key=interestKey(kind,row.id),prefix=kind==="aps"?"물리 AP ":"",b=el("button",prefix+"관심 추가");
+  if(!key||(kind==="aps"&&!interestKey("radios",row.anchor))){b.disabled=true;return b;}
   function sync(){
     const added=interestTargets.has(key);
-    b.textContent=added?"관심 해제":"관심 추가";
+    b.textContent=prefix+(added?"관심 해제":"관심 추가");
     b.setAttribute("aria-pressed",String(added));
   }
   sync();
@@ -1232,7 +1239,7 @@ function interestButton(kind,row){
     if(expired||!b.isConnected)return;
     if(interestTargets.has(key))interestTargets.delete(key);
     else if(interestTargets.size>=INTEREST_LIMIT){notice("관심 대상은 탭당 최대 20건입니다.");return;}
-    else interestTargets.set(key,{kind,id:row.id,label:kind==="radios"?row.ap_name+" · "+row.band:row.id.slice(0,16)});
+    else interestTargets.set(key,{kind,id:row.id,label:kind==="radios"?row.ap_name+" · "+row.band:kind==="aps"?row.ap_name:row.id.slice(0,16),...(kind==="aps"?{anchor:row.anchor}:{})});
     sync();
   };
   return b;
@@ -1249,12 +1256,12 @@ function interestPanel(parent){
       const actions=el("div"),open=el("button","현재 관측 조회"),remove=el("button","관심 해제");
       open.onclick=()=>{
         if(expired||!interestTargets.has(key))return;
-        if(item.kind==="radios")openRadio(item.id);else openClient(item.id);
+        if(item.kind==="radios")openRadio(item.id);else if(item.kind==="aps")openInterestedAP(item);else openClient(item.id);
         $("detail").scrollIntoView({block:"start"});
       };
       remove.onclick=()=>{if(!expired){interestTargets.delete(key);clearDetail();draw();}};
       actions.append(open,remove);
-      return [item.kind==="radios"?"AP / Radio":"단말 (임시 ID)",item.label,actions];
+      return [item.kind==="radios"?"AP / Radio":item.kind==="aps"?"물리 AP":"단말 (임시 ID)",item.label,actions];
     })));
   }
   const clear=el("button","관심 전체 해제");

@@ -218,6 +218,8 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(status,200)
                 group=json.loads(raw)
                 self.assertTrue(group["identity_available"])
+                self.assertRegex(group["group_id"],r"^[0-9a-f]{32}$")
+                self.assertNotEqual(group["group_id"],row["id"])
                 self.assertEqual([x["id"] for x in group["rows"]],[row["id"]])
                 self.assertNotIn(r.ap_id,raw.decode())
                 self.assertEqual(req("GET","/api/ap-radios?"+urlencode({"id":r.radio_id,"page":1}),headers=h)[0],400)
