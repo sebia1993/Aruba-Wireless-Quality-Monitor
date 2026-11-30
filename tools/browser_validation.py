@@ -619,10 +619,28 @@ def browser_test(output):
                                 "CL02 pagination changed query bounds")
                         expect(cl02.locator("tbody tr")).to_have_count(1)
                         expect(cl02.get_by_role("button",name="CL02 다음",exact=True)).to_be_disabled()
+                        export_link=cl02.get_by_role("link",name="CL02 CSV 페이지 다운로드",exact=True)
+                        export_path=export_link.get_attribute("href")
+                        require(parse_qs(urlsplit(export_path).query)==c2,"CL02 export changed page bounds")
+                        status,headers,expected=verified_get(context,url,export_path,cert)
+                        require(status==200 and "attachment" in headers.get("Content-Disposition",""),
+                                "CL02 export not downloadable")
+                        exported=list(csv.DictReader(io.StringIO(expected.decode("utf-8-sig"))))
+                        require(len(exported)==2 and exported[0]["record_type"]=="page_metadata" and
+                                exported[1]["page"]=="2" and exported[1]["comparable_radio_count"]=="4" and
+                                exported[1]["service_impact"]=="unverified" and b"PRIVATE-CL02-FIXTURE" not in expected,
+                                "CL02 exported receipt or privacy mismatch")
+                        with page.expect_download() as pending:
+                            export_link.click()
+                        download=pending.value
+                        require(download.suggested_filename=="awqm-cl02-history-page.csv" and download.failure() is None,
+                                "CL02 native download failed")
+                        require(Path(download.path()).read_bytes()==expected,"CL02 native download differed from HTTPS")
                         cl02.get_by_role("button",name="CL02 이전",exact=True).click()
                         expect(cl02.locator("tbody tr")).to_have_count(20)
                         cl02.get_by_label("CL02 종료 기준 며칠 전").fill("10")
                         expect(cl02.locator("tbody tr")).to_have_count(0)
+                        expect(cl02.get_by_role("link",name="CL02 CSV 페이지 다운로드",exact=True)).to_have_count(0)
                         cl02.get_by_role("button",name="CL02 이력 조회",exact=True).click()
                         expect(cl02).to_contain_text("허용된 조회 범위에 표시 가능한 기록 없음")
                         # Failure must clear results, not display stale or synthetic rows.

@@ -65,3 +65,62 @@ def html_report(report):
         " ~ "+esc(timestamp(report["end"]))+" (종료 시각 제외)</p><p>해상도: "+esc(report["resolution"])+
         " · 관측 행: "+esc(report["count"])+" · 제한 초과: "+esc(report["truncated"])+"</p>"
         "<p>"+esc(report["note"])+"</p><table border='1'><thead><tr>"+headers+"</tr></thead><tbody>"+rows+"</tbody></table></html>").encode("utf-8")
+
+
+def cl02_page_report(result, start, end, fmt):
+    """Export one freshly validated historical page, not a full snapshot.
+
+    Only consume the server-side history_page projection. Explicit fixed
+    columns prevent private archive fields from reaching either format.
+    A metadata record survives a genuinely empty available page.
+    """
+    if not result["available"]:
+        raise RuntimeError("CL02 history unavailable")
+    meta = {
+        "scope": "historical_observation_only", "time_basis": "current_end",
+        "range_start_kst": timestamp(start), "range_end_exclusive_kst": timestamp(end),
+        "disclosure_floor_kst": timestamp(result["disclosure_floor"]),
+        "disclosure_days": result["disclosure_days"],
+        "disclosure_limited": result["disclosure_limited"],
+        "page": result["page"], "page_size": result["size"],
+        "page_rows": len(result["rows"]), "has_next_page": result["next_page"] is not None,
+        "snapshot": False, "field_validated": False,
+        "cause_assessment": "withheld_epoch_change", "service_impact": "unverified",
+    }
+    coverage = ("prior_accepted_radio_count", "current_accepted_radio_count",
+                "prior_only_radio_count", "current_only_radio_count",
+                "incompatible_radio_count", "ambiguous_radio_count", "comparable_radio_count")
+    outcomes = ("normal_to_normal", "normal_to_risk", "risk_to_normal", "risk_to_risk")
+    groups = ("aac_changed", "aac_unchanged")
+    times = ("captured_at", "prior_start", "prior_end", "current_start", "current_end")
+    fields = ["status", *(k + "_kst" for k in times), *coverage,
+              *(group + "_" + k for group in groups for k in outcomes)]
+    rows = [[r["status"], *(timestamp(r[k]) for k in times),
+             *(r["comparison_coverage"][k] for k in coverage),
+             *(r["comparison_outcomes"][group][k] for group in groups for k in outcomes)]
+            for r in result["rows"]]
+    if fmt == "csv":
+        out = io.StringIO(newline="")
+        writer = csv.writer(out)
+        writer.writerow(["record_type", *meta, *fields])
+        values = [cell(v) for v in meta.values()]
+        writer.writerow(["page_metadata", *values, *([""] * len(fields))])
+        for row in rows:
+            writer.writerow(["receipt", *values, *(cell(v) for v in row)])
+        return ("\ufeff" + out.getvalue()).encode("utf-8")
+    if fmt != "html":
+        raise ValueError("invalid CL02 export format")
+    def esc(v):
+        return html.escape(str(v), quote=True)
+    headers = "".join("<th>" + esc(k) + "</th>" for k in fields)
+    metadata = "".join("<tr><th>" + esc(k) + "</th><td>" + esc(v) + "</td></tr>"
+                       for k, v in meta.items())
+    body = "".join("<tr>" + "".join("<td>" + esc(v) + "</td>" for v in row) + "</tr>"
+                   for row in rows)
+    return ("<!doctype html><html lang='ko'><meta charset='utf-8'>"
+            "<title>AWQM CL02 이력 페이지</title><h1>AWQM CL02 이력 페이지</h1>"
+            "<p>과거 수락 Radio 집계만 표시합니다. 실제 서비스 영향·원인·정상화 미검증. "
+            "요청 범위 종료 시각 제외. 내보내기 시점의 한 페이지이며 전체 조회 또는 스냅샷이 아닙니다. "
+            "빈 페이지는 수집 누락이나 장애 여부를 의미하지 않습니다.</p>"
+            "<table border='1'>" + metadata + "</table><table border='1'><thead><tr>"
+            + headers + "</tr></thead><tbody>" + body + "</tbody></table></html>").encode("utf-8")

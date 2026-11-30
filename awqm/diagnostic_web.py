@@ -10,7 +10,7 @@ from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier
 from .secure_preview import tls_context
-from .reporting import csv_report,html_report
+from .reporting import csv_report,html_report,cl02_page_report
 from .web import STATIC
 from .audit import AuditLog
 from .incidents import ReviewConflict
@@ -198,7 +198,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history"))
+                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
@@ -289,12 +289,21 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if operations is None:self._json(200,{"enabled":False});return
                     self._json(200,{"enabled":True,"desired":operations.snapshot(),"applied":view.operation_status(),
                                     "recent":operations.recent()})
-                elif path.path=="/api/admin/cl02-history":
+                elif path.path in ("/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     q=self._query(path,{"start","end"},optional=("page","size"))
-                    audit.record(s.username,"cl02_history")
-                    self._json(200,view.cluster_transition_history(int(q["start"]),int(q["end"]),
-                               int(q.get("page",1)),int(q.get("size",20))))
+                    start,end=int(q["start"]),int(q["end"])
+                    event={"/api/admin/cl02-history":"cl02_history",
+                           "/api/admin/cl02-history.csv":"cl02_csv",
+                           "/api/admin/cl02-history.html":"cl02_html"}[path.path]
+                    audit.record(s.username,event)
+                    result=view.cluster_transition_history(start,end,int(q.get("page",1)),int(q.get("size",20)))
+                    if event=="cl02_history":self._json(200,result)
+                    else:
+                        fmt="csv" if event=="cl02_csv" else "html"
+                        body=cl02_page_report(result,start,end,fmt)
+                        self._send(200,body,"text/csv; charset=utf-8" if fmt=="csv" else "text/html; charset=utf-8",
+                            (("Content-Disposition",'attachment; filename="awqm-cl02-history-page.'+fmt+'"'),))
                 elif path.path=="/api/admin/selected-history":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     q=self._query(path,{"controller","command","start","end"},

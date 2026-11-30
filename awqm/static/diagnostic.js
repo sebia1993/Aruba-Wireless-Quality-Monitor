@@ -819,6 +819,13 @@ function cl02HistoryPanel(){
       if(!d.available){out.append(el("p","CL02 저장소 미확인 · 이력 없음으로 판단할 수 없습니다."));return;}
       if(rows.length)out.append(table(["기록 시각 KST","이전 관측 구간","이후 관측 구간","수락 Radio 비교 범위","AAC 변경","AAC 유지","검증 상태"],rows));
       else out.append(el("p","허용된 조회 범위에 표시 가능한 기록 없음 · 수집 누락 또는 장애 여부는 판단할 수 없습니다."));
+      const exports=el("div",null,"pager");
+      for(const fmt of ["csv","html"]){
+        const a=el("a","CL02 "+fmt.toUpperCase()+" 페이지 다운로드");
+        a.href="/api/admin/cl02-history."+fmt+"?"+new URLSearchParams({...scope,page:p,size:20});
+        a.download="awqm-cl02-history-page."+fmt;exports.append(a);
+      }
+      out.append(el("p","다운로드는 같은 조회 조건과 페이지를 서버에서 다시 읽습니다. 신규 기록에 따라 화면과 다를 수 있으며 전체 이력 내보내기가 아닙니다."),exports);
       current=p;following=d.next_page;
     }catch(e){
       if(!expired&&panel.isConnected&&query===scope){out.replaceChildren();status.textContent="CL02 이력 조회 실패 · 관리자 권한 또는 저장 상태 확인 필요";}
