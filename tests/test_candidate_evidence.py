@@ -26,6 +26,9 @@ class CandidateEvidenceTests(unittest.TestCase):
             bom = json.loads(sbom.read_text())
             self.assertEqual(bom["metadata"]["component"]["hashes"][0]["content"], receipt["installer_sha256"])
             self.assertEqual(bom["components"][0]["purl"], "pkg:pypi/sample@1.2.3")
+            report = (output / "REMAINING_DEVELOPMENT_REPORT_KO.md").read_text(encoding="utf-8")
+            self.assertIn(receipt["source_sha"], report)
+            self.assertIn(receipt["installer_sha256"], report)
             freeze.write_text("sample>=1\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 write_evidence(installer, freeze, native, root / "invalid")
