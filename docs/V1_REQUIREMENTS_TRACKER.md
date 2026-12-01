@@ -552,3 +552,50 @@ Statuses are evidence-based; partial means primitives or conditional integration
   - `97b717d659cfb9a73bf0e02ec5a2e2efb1541afb` (Task 2 / P02-P03): opt-in atomic `SAVEPOINT` retirement (`retire_cl02=True`) for backup-matched aged CL02 receipts with `validate_restore_receipts` post-check rollback (`awqm/cluster_transition_archive.py`, `awqm/retention.py`, `tests/test_cluster_transition_review.py`).
   - `f15dfee5095235c7a937425b44b4ded981d7249d` (Task 3 / P06): per-user durable AP/Radio interest target store (`awqm/user_interests.py`, `interests.db`), dynamic HMAC token re-issuance on restart/key rotation, strict per-user isolation, CSRF/audit protection, and HTTPS API (`/api/interests`, `/api/interests/add`, `/api/interests/remove`) without storing raw client MAC/IP/SSID (`awqm/diagnostic_view.py`, `awqm/diagnostic_web.py`, `awqm/audit.py`, `tests/test_user_interests.py`).
   - Current HEAD (Tasks 4 & 5 / P05 D09 + P04/FR-06): add default-off protected conditional collection for D09 (`show ap client trail-info <MAC>`) with fully redacted aggregate counts (`awqm/live_client_trail.py`, `awqm/collector.py`, `awqm/worker.py`, `awqm/cli_capabilities.py`, `awqm/service_runtime.py`, `tests/test_live_client_trail.py`), and add explicit compound-cause-candidate and contrary-evidence-review annotations to weekly incident summaries (`awqm/incident_reports.py`, `tests/test_incident_reports.py`). Exact new CI requested via `[awqm-full]`.
+
+---
+
+## 2026-12-01 재점검 반영 최신 상태 요약 (ATG-01~10, `feature/unified-launcher`, v0.50.1)
+
+> 과거 체크포인트 기록은 보존하며, 아래 표가 현재 최신 기준이다. 전체 제품 완료율(%) 및 완료 예정일은 승인된 가중치 분모·현장 검증 소요 근거 부재로 **산정 불가**로 유지한다. CI 6/6 성공은 정식 v1.0.0 배포 승인이나 100% 완료를 의미하지 않는다.
+> 승인 원본 명세서(`https://drive.google.com/file/d/1ZvYbaTZ95eQ6gHrzfL5Qebjs79Wf_aB1/view`)는 Antigravity 원격 환경에서 접근이 차단되어 저장소 추적표·문서·소스를 기준으로 작업하였다.
+
+### 기준선 CI 확인
+- `7442e7cc91c8e196de30943e57d33b86ba52bd56` (`Wire durable user interests and D09 summary into diagnostic UI [awqm-full]`): [full CI 46577689414](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46577689414) **completed / success** (6/6: `windows`, `browser-ui`, `installed-app`, `standard-user-launch`, `service-lifecycle`, `dependency-audit`; Windows 622 tests: 621 passed, 1 non-Windows skip; qualified release `46577689367` skipped; 최신 정식 릴리스 `v0.47.0`).
+
+### ATG 작업별 최신 상태표 (구현 / 개발자 검증 / 현장·외부 검증 분리)
+
+| 작업 ID | FR / WP / T / G | 개발 구현 상태 | 개발자 검증 상태 | 현장·외부 검증 상태 | 주요 변경 파일 / 비고 |
+|---|---|---|---|---|---|
+| **ATG-01** | FR-08, FR-11 / WP06, WP07 / T06, T07 | 완료 (Radio 계정 영속 UI + `/api/interests/remove` 연결, 탭 임시/계정 저장 구분, `currently_published` 표시, 한도/오류/세션만료 가드; 물리 AP·단말 임시 ID는 탭 전용 유지) | 단위/HTTPS 통과 (`test_user_interests.py`, `node --check`), Chromium E2E 추가 (`tools/browser_validation.py`, 새 SHA CI `browser-ui` 검증 대기) | Windows 11 실브라우저 확인 대기 | `awqm/static/diagnostic.js`, `tools/browser_validation.py`, `tests/test_user_interests.py` |
+| **ATG-02** | FR-09, FR-10, FR-11 / WP04, WP06 / T05, T07 | 완료 (`interests.db` SQLite `.backup()` 정기 백업·`verify`·`restore_new` 포함, 스키마/해시 검증, 구 백업 호환, `update_snapshot`/`data_rollback` 보존 확인, audit 실패 경계 검증) | 단위/통합 통과 (`test_user_interests.py`, `test_data_rollback.py`, `test_maintenance.py`, `test_retention.py`) | Windows 11 업그레이드·롤백 실환경 확인 대기 | `awqm/maintenance.py`, `tests/test_user_interests.py`, `tests/test_data_rollback.py` |
+| **ATG-03** | FR-03, FR-05 / WP02, WP03 / T02, T04 | 완료 (`_selected_detail_tick`에서 AP 5종 + cluster 3종 + D09 단일 공정 후보 집합 oldest-served 스케줄링, 1/60s WLC 제한·CPU/CLI 예산·권한 거부 latch·D09 과거 단말 의미·과부하 `selected_detail_deferred` 유지) | 단위/합성 통과 (`test_selected_fairness.py`, `test_live_cluster_peer.py`, `test_live_client_trail.py`, `test_live_monitor_ap.py`) | 사내 WLC 혼합 부하 실측 대기 | `awqm/worker.py`, `tests/test_selected_fairness.py` |
+| **ATG-04** | FR-03, FR-09, FR-10, FR-12 / WP02, WP04, WP08 / T02, T05, T08 | 완료 (`Engine.wait_for_work`를 `service_runtime._poll`에 연결, critical disk 차단·stop 응답·Single Writer 유지; 첫 durable stage 이전 메모리 구간과 stage/archive 이후 복구 경계 A/B/C 검증) | 통합 통과 (`test_selected_history.py` pump wake + critical disk + A/B/C 경계, `test_service_runtime.py`) | OS/전원 손실 실환경 시험 별도 | `awqm/engine.py`, `awqm/service_runtime.py`, `tests/test_selected_history.py` |
+| **ATG-05** | FR-02, FR-04, FR-05, FR-06 / WP03, WP05 / T03, T04 | 부분 구현 (offline v2 Airtime·Counter Epoch 계약 및 `D03`/`D07` reported counter boundary hint 구현; 현장 필드 의미 미검증으로 live scoring 보류 유지) | offline/boundary 테스트 통과 | **현장 WLC/AP 필드 의미 승인 대기** | `awqm/airtime_contract.py`, `awqm/counter_epoch.py`, `awqm/client_info_airtime.py` |
+| **ATG-06** | FR-06, FR-07, FR-09 / WP05, WP06 / T04, T06 | 부분 구현 (아래 원인 코드별 매트릭스 참조) | 기존 단위/보고서 테스트 통과 | 현장 원인 판정·실장비 검증 대기 | `awqm/client.py`, `awqm/client_correlation.py`, `awqm/controller_load_review.py`, `awqm/cluster_transition_review.py`, `awqm/incident_reports.py` |
+| **ATG-07** | FR-07, FR-09, FR-10 / WP04, WP05 / T05 | 완료 (`config/cl02-retention.json` 별도 명시 정책 `load_cl02_retention`, `Maintenance(..., retire_cl02=False)` 및 `Maintenance.tick` 통합 전달, 일반 `retention_enabled`만으로 자동 활성화 금지 유지) | 단위/통합 통과 (`test_cluster_transition_review.py` 정책 로더 + `Maintenance.tick` 통합) | Windows 서비스 장기 운전 확인 대기 | `awqm/retention.py`, `awqm/maintenance.py`, `awqm/service_runtime.py`, `tests/test_cluster_transition_review.py` |
+| **ATG-08** | FR-01, FR-03, FR-05 / WP03 / T01, T04 | 진행 중 (`D06`/`D09`/`C08`/`C09`/`C11` 보호 수집 구현 완료; `V02`/`D10`/`D12` HPE 공식 CLI 문서 기반 offline 파서+probe 구현; `D11` offline 계약; `C10` 공식 출력 미게시로 `pending` 유지) | 단위/probe 마스킹 통과 (`test_official_cli_parsers.py`, `test_cli_capabilities.py`) | **사내 WLC 실제 출력 및 `C10`/`D10 mac`/`D12 verbose` 현장 검증 대기** | `awqm/standby_bss.py`, `awqm/aaa_cluster_essid.py`, `awqm/arm_rf_summary.py`, `awqm/probe.py`, `awqm/cli_capabilities.py`, `docs/CLI_VALIDATION.md` |
+| **ATG-09** | FR-08, FR-09, FR-11 / WP06, WP07 / T06, T07 | 계정 관심 목록 E2E 흐름 추가 (`tools/browser_validation.py`) | 새 SHA CI `browser-ui` 검증 예정 | Windows 11 실브라우저 확인 대기 | `tools/browser_validation.py`, `awqm/static/diagnostic.js` |
+| **ATG-10** | 전체 추적·인수 문서 | 최신화 완료 (구 checkpoint 정정 및 원인 코드 매트릭스 반영) | 문서 정합성 검토 완료 | — | `docs/V1_REQUIREMENTS_TRACKER.md`, `docs/CLI_VALIDATION.md` |
+
+### ATG-06 원인 후보별 구현·연결 상태표
+
+| 원인 코드 | 증거 수집 | 정규화 / Counter Epoch | 시간·구간 정합 | 후보 계산 | 반대 근거 | 신뢰도 / UNKNOWN | 이력 저장 | UI / 보고서 | 현장 승인 필요 |
+|---|---|---|---|---|---|---|---|---|---|
+| **RF01** (Airtime/단말 점유) | D01/D02 보호 수집 + D11 offline | offline v2 계약 (`airtime_contract.py`) | live Airtime 입력 미연결 (현장 승인 대기) | 분석 함수 존재 (`client.py`, `client_correlation.py`) | 단말-라디오 상관 확인 | UNKNOWN/상한 유지 | 선택 이력 | 보고서 문구 | **필수** (Airtime 필드 의미) |
+| **RF02** (고밀도/단말 수) | 기본 association/radio 수집 | 기본 카운터 | 스냅샷 정합 | Radio 품질 점수 반영 | — | 정책 상태 | core/incident | 대시보드 | 권장 |
+| **RF03~RF06** (간섭/채널/이웃) | 기본 RF + D04/D05/D06 보호 수집 | raw 유지 (단위 미변환) | 시간/세대 정합 | 후보·이웃 관계 계산 (`live_neighbors.py`, `incidents.py`) | 이웃/채널 비중첩 구분 | 정책 상태 | incident/selected | 상세·보고서 | 권장 (D04/D06 출력) |
+| **RF07** (외부 RF 의심) | 기본 RF + D04/D06 | raw 유지 | 시간 정합 | 제한적 의심 표기 (비-WiFi 확정 금지) | 이웃 AP 유무 | 보류/제한 | incident | 상세·보고서 | 필수 (간섭원 현장 확인) |
+| **RF08** (ARM 변경) | D08 보호 수집 | 상대 시각 raw 유지 | 세대/승인 정합 | ARM 이력 관측 | — | 미검증 표기 | selected_history | 관리자 상세 | 권장 |
+| **AP01** (AP 상태/앵커) | 기본 database/active/standby/uac | AP 물리 앵커 바인딩 | 스냅샷 정합 | AP 앵커·상태 관측 (`ap_anchors.py`) | 미관측≠Down | 보류/UNKNOWN | core | 상세 | 권장 |
+| **AP02** (AP 유선 포트) | D07 보호 수집 | 포트 카운터 경계 힌트 (`reported_decrease`) | 120s/문맥 정합 | AP 포트 관측 (스위치 측 미추정) | 링크/속도 정상 | 미검증 표기 | selected_history | 관리자 상세 | 권장 (스위치 측 별도) |
+| **CL01** (WLC 부하) | C04/C05/C06/C07 | WLC 자원 스냅샷 | 창 정합 | `controller_load_review.py` + 공통 Incident | 정상 대조군 비교 | 보류/후보 | `common_incidents` | 운영/보고서 | 권장 |
+| **CL02** (클러스터 전환) | C01/C02/C03 + C08/C09/C11 보호 수집 | AAC 전환 문맥 | 위상/창 정합 | `cluster_transition_review.py` | 정상 대조군·사전 위험 분리 | `withheld_epoch_change` | `cl02_comparison_receipts` + opt-in 퇴역 | 운영/CSV/HTML | 권장 |
+
+### 개발과 별도로 관리하는 검증 항목 (릴리스 게이트 유지)
+- **실제 Windows 11 x64 사용자 환경 검증**: 단일 `AWQM.exe` 최초 설치, 첫 대시보드, 재실행, 중복 실행 방지, 시작 메뉴, 트레이, Windows Service, DPAPI, ACL, 업그레이드·롤백 (Windows Server 2025 CI와 구분).
+- **대규모 보존 이력 시험 (`--validate-scale retained-full`)**: 과거 `v0.43.0-dev` (`6738aa0`, 2026-11-25, Windows 11, 109,920,000행) 통과 기록이 존재하나, 현재 후보 CI는 32-Radio 대표 시험(`full_scale_read_benchmark_passed=false`)이며 과거 통과를 자동 승계하지 않는다. 전용 >=150GB 여유 공간 환경에서 현재 후보 재검증이 필요하다.
+- **사내 WLC/AAA 현장 검증**: 실제 CLI 출력(`C10`, `D10 mac`, `D12 verbose`, `V02`, `D11` 포함), Airtime/Counter Epoch 의미, 실제 인증·권한 검증.
+- **실제 72시간 연속 운전**: 실제 경과시간 기반 운영 기록 필요.
+- **정식 v1.0.0 릴리스 상태**: **미충족 (보류)** — 최신 정식 릴리스 `v0.47.0` 유지.
+
