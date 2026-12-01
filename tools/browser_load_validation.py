@@ -19,12 +19,14 @@ from awqm.audit import AuditLog
 from awqm.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS, handler_for
+from awqm.engine import Engine
 from awqm.https_validation import certificate
 from awqm.maintenance import write_json
-from awqm.scale_validation import p95, scale_test, win11
+from awqm.scale_validation import p95, scale_test, win11, workers
 from awqm.storage import Store
 from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_validation import PASSWORD, fixture_spki, require
+from tools.browser_ingestion_validation import committed_timestamps
 
 
 USERS = 10
@@ -56,6 +58,11 @@ class Signals:
         self.closed = asyncio.Event()
         self.wanted = None
         self.received_at = None
+
+    def arm(self, revision):
+        self.received.clear()
+        self.received_at = None
+        self.wanted = revision
 
     def observe(self, socket):
         def frame(raw):
@@ -149,7 +156,117 @@ async def render_read(page, url, query):
     return start, time.perf_counter()
 
 
-async def exercise(root, report):
+async def active_collection(pages, signals, url, view, report):
+    """Two real standard-mode poll cycles while ten authenticated operators read."""
+    metrics = report["active_collection"] = {"completed_cycles": 0, "fresh_radio_observations": 0, "read_rounds": 0,
+                                            "clock": "real_monotonic_and_wall", "gate": "baseline"}
+    seed = await asyncio.to_thread(view.store.snapshot)
+    previous = {row["radio_id"]: row["observed_at"] for row in seed["radios"]}
+    require(len(previous) == 4000 and not seed["pending_writes"], "unexpected pre-collection inventory")
+    fleet = await asyncio.to_thread(workers, time.monotonic, time.time, anomaly_stride=20)
+    engine = Engine(fleet, view.store, site="synthetic-validation")
+    finished = asyncio.Event()
+    samples, notifications, visible = [], [], []
+    started = time.perf_counter()
+
+    async def read_continuously():
+        while not finished.is_set():
+            cycle = metrics["read_rounds"]
+            queries = ["" if (n + cycle) % 2 == 0 else f"DEMO-AP-{n*199+11+cycle%4:04d}" for n in range(USERS)]
+            intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+            require(max(a for a, b in intervals) < min(b for a, b in intervals), "operator reads did not overlap")
+            samples.extend(b-a for a, b in intervals)
+            metrics["read_rounds"] += 1
+            await asyncio.sleep(0.75)
+
+    async def observe_dom(page, stamps, start):
+        await page.wait_for_function("""stamps => {
+          if (document.hidden) return false;
+          const rows = [...document.querySelectorAll('#content > .table-wrap tbody tr')];
+          return rows.length > 0 && rows.every(row => {
+            const at = stamps[row.cells[1]?.textContent];
+            return at && row.cells[9]?.textContent === new Date(at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})
+              && row.cells[10]?.textContent.includes('최근 관측');
+          });
+        }""", arg=stamps, timeout=8000)
+        await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        return time.perf_counter()-start
+
+    async def collect():
+        nonlocal previous
+        last_publish = time.monotonic()
+        rounds_at_previous = 0
+        last_receipts = {}
+        previous_stamps = {}
+        try:
+            while metrics["completed_cycles"] < 2:
+                require(time.perf_counter()-started < 110, "second complete standard poll did not arrive")
+                metrics["gate"] = "scheduled_ingestion"
+                state = await asyncio.to_thread(engine.pulse) or {}
+                require(not engine.error, "fixture collection failed")
+                for controller, reading in state.get("controllers", {}).items():
+                    if reading.get("command") == "show ap radio-summary":
+                        require(reading["status"] == "success", "scheduled Radio poll failed")
+                        last_receipts[controller] = reading["observed_at"]
+                current = dict(engine.published_radios)
+                full = (state.get("mapped_radios") == 4000 and state.get("active_clients") == 20000
+                        and state.get("coherent_controllers") == 4 and previous.keys() == current.keys())
+                if full and all(at > previous[rid] for rid, at in current.items()):
+                    metrics["gate"] = "durable_full_generation"
+                    data = await asyncio.to_thread(view.store.snapshot)
+                    stamps = committed_timestamps(previous, current, data)
+                    anomalous = {r["ap_id"] for r in data["radios"] if r["utilization"] == 80}
+                    require(stamps == last_receipts and len(stamps) == 4 and len(anomalous) == 100,
+                            "stored samples do not match four successful Radio polls at the expected scale")
+                    require(metrics["read_rounds"] > rounds_at_previous, "no concurrent browser reads during poll")
+                    rounds_at_previous = metrics["read_rounds"]
+                    revision = view.notification()["revision"] + 1
+                    for signal in signals:
+                        signal.arm(revision)
+                    metrics["gate"] = "socket_and_visible_update"
+                    start = time.perf_counter()
+                    await asyncio.to_thread(view.publish, state, tuple(current.items()))
+                    socket_wait = asyncio.wait_for(asyncio.gather(*(s.received.wait() for s in signals)), 8)
+                    _, dom_times = await asyncio.gather(socket_wait,
+                        asyncio.gather(*(observe_dom(page, stamps, start) for page in pages)))
+                    notifications.extend(s.received_at-start for s in signals)
+                    visible.extend(dom_times)
+                    if previous_stamps:
+                        gaps = {wlc: at-previous_stamps[wlc] for wlc, at in stamps.items()}
+                        metrics["radio_interval_seconds_by_wlc"] = gaps
+                        require(min(gaps.values()) >= 59, "Radio poll preceded the next standard-mode cycle")
+                    previous_stamps = stamps
+                    previous = current
+                    metrics["completed_cycles"] += 1
+                    metrics["fresh_radio_observations"] += len(current)
+                    metrics.update(high_utilization_aps=len(anomalous), active_clients=state["active_clients"],
+                                   controllers=len(stamps), pending_writes=data["pending_writes"])
+                    last_publish = time.monotonic()
+                elif full and current == previous and time.monotonic()-last_publish >= 7:
+                    # Keep the last completed generation available between real polls.
+                    await asyncio.to_thread(view.publish, state, tuple(current.items()))
+                    last_publish = time.monotonic()
+                await asyncio.sleep(0.1)
+        finally:
+            finished.set()
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(read_continuously())
+            group.create_task(collect())
+    finally:
+        await asyncio.to_thread(engine.close)
+    metrics.update(reads=len(samples), render_p95_seconds=p95(samples), notifications=len(notifications),
+                   notification_p95_seconds=p95(notifications), notification_max_seconds=max(notifications),
+                   visible_updates=len(visible), publication_to_visible_p95_seconds=p95(visible),
+                   elapsed_seconds=round(time.perf_counter()-started, 3), gate="latency")
+    require(len(visible) == len(notifications) == USERS*2 and metrics["render_p95_seconds"] <= 2
+            and metrics["notification_max_seconds"] <= 2, "active browser load timing gate failed")
+    report["concurrent_ingestion"] = True
+    metrics["gate"] = "pass"
+
+
+async def exercise(root, report, with_collection=False):
     with fixture_server(root) as (url, cert, auth, view, publish):
         async with async_playwright() as runner:
             browser = await runner.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)])
@@ -206,6 +323,9 @@ async def exercise(root, report):
                               exact_ap_searches=len(searches), search_p95_seconds=p95(searches),
                               full_dashboard_reads=len(dashboards), dashboard_p95_seconds=p95(dashboards),
                               overlapping_ten_reader_rounds=ROUNDS)
+                if with_collection:
+                    report["phase"] = "active_collection_with_ten_browsers"
+                    await active_collection(pages, signals, url, view, report)
                 report["phase"] = "operator_role_boundary"
                 status_of = "async path => (await fetch(path, {cache:'no-store'})).status"
                 denials = await asyncio.gather(*(page.evaluate(status_of, "/api/admin/status") for page in pages))
@@ -231,7 +351,10 @@ async def exercise(root, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
-    root = parser.parse_args().output.absolute()
+    parser.add_argument("--active-collection", action="store_true",
+                        help="also run two real standard-mode Radio cycles with the ten authenticated readers")
+    args = parser.parse_args()
+    root = args.output.absolute()
     root.mkdir(parents=True, exist_ok=False)
     report = {"kind": "synthetic_chromium_concurrent_dashboard", "version": __version__,
               "platform": platform.system(), "platform_release": platform.release(),
@@ -244,7 +367,7 @@ def main():
     write_json(path, report)
     try:
         with tempfile.TemporaryDirectory(prefix="awqm-browser-load-") as tmp:
-            asyncio.run(exercise(Path(tmp), report))
+            asyncio.run(exercise(Path(tmp), report, with_collection=args.active_collection))
     except Exception as exc:
         report.update(result="fail", error_type=type(exc).__name__)
     else:

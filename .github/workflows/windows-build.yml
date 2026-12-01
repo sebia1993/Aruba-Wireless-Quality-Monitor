@@ -449,7 +449,7 @@ jobs:
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Ten concurrent Chromium sessions on the full synthetic inventory
-        run: python -m tools.browser_load_validation --output browser-load-validation
+        run: python -m tools.browser_load_validation --active-collection --output browser-load-validation
       - uses: actions/upload-artifact@v4
         if: always()
         with:
