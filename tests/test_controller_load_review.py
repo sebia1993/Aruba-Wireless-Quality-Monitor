@@ -286,7 +286,15 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 # is created, then restore the synthetic fixture.
                 self.assertGreater(rev,1)
                 withheld=dict(expected_preview,eligible_new_groups=0,withheld_groups=1)
+                # A matching timestamp and reciprocal RF evidence cannot make
+                # a mixed-controller child set a supported durable parent.
                 with store.lock,store._db(store.root/"core.db") as db:
+                    db.execute("UPDATE rf_incidents SET controller='w2' WHERE incident_id=?", (ids[0],))
+                self.assertEqual(previewer.preview_initial("w1", result, 1365), withheld)
+                self.assertEqual(parents.capture("w1", result, 1365), [])
+                with store.lock,store._db(store.root/"core.db") as db:
+                    self.assertEqual(held_children(db, set(ids)), set())
+                    db.execute("UPDATE rf_incidents SET controller='w1' WHERE incident_id=?", (ids[0],))
                     db.execute("UPDATE rf_incident_events SET revision=? WHERE incident_id=? AND revision=1",
                                (rev+1,ids[0]))
                 self.assertEqual(previewer.preview_initial("w1",result,1365),withheld)

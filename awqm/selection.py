@@ -15,6 +15,7 @@ class Selector:
         visible={(r["controller"],r["ap_id"]) for r in rows}
         self.last={k:v for k,v in self.last.items() if k in visible or now-v<max(3600,self.cooldown*2)}
         ranked=defaultdict(dict)
+        groups_by_controller = defaultdict(dict)
         for r in rows:
             if (r.get("source")!=("attested-radio" if self.allow_attested else "synthetic") or r.get("status")!="PERSISTENT" or
                 not r.get("open_incident") or not r.get("complete") or
@@ -22,6 +23,14 @@ class Selector:
                 continue
             score=r.get("score")
             if score is None:continue
+            if r.get("common_group"):
+                try:
+                    binding = binding_from_physical_id(r["ap_id"]) if self.allow_attested else None
+                except ValueError:
+                    continue
+                # A manual reservation can target another Radio on the same AP.
+                identity = (r["ap_name"], binding, r.get("context"))
+                groups_by_controller[r["controller"]][identity] = r["common_group"]
             key=(score,r.get("incident_first_at") if r.get("incident_first_at") is not None else now,
                  -(r.get("clients") or 0),r["ap_id"])
             group=ranked[r["controller"]]
@@ -35,6 +44,7 @@ class Selector:
             jobs=[j for j in w.jobs.list(now) if j.name==COMMAND]
             active_ap={j.target for j in jobs if j.status in ("queued","running","deferred")}
             bindings={j.binding:j for j in jobs if j.binding}
+            group_by_target = groups_by_controller[controller]
             if self.allow_attested:
                 # Last admission survives restart in the protected AP ledger.
                 for ap_id in group:
@@ -46,7 +56,7 @@ class Selector:
                         self.last[ident]=max(self.last.get(ident,float("-inf")),previous.created)
             choices=sorted(group.values(),key=lambda x:(
                 self.last.get((controller,x[1]["ap_id"]),float("-inf")),x[0]))
-            used_groups={r.get("common_group") for _,r in choices if r["ap_name"] in active_ap}
+            used_groups=set()
             n=0
             for _,r in choices:
                 if n>=self.per_round or len(active_ap)>=self.per_wlc:break
@@ -67,6 +77,12 @@ class Selector:
                         current=[j for j in w.jobs.list(now) if j.name==COMMAND
                                  and j.status in ("queued","deferred","running")]
                         if len(current)>=self.per_wlc or any(j.target==r["ap_name"] for j in current):continue
+                        # A manual member can enter during the worker protection check.
+                        # An old job for a reused AP name cannot represent the new group.
+                        if common_group and any(
+                                group_by_target.get((j.target, j.binding, j.context)) == common_group
+                                for j in current):
+                            continue
                         j=w.submit_detail("auto-"+rid,COMMAND,r["ap_name"],ttl=180,**kwargs)
                 except (RuntimeError,ValueError):continue
                 active_ap.add(r["ap_name"]);self.last[key]=now;n+=1

@@ -128,6 +128,38 @@ class ProtectedJobFlowTests(unittest.TestCase):
                 self.assertIsNone(w._detail_tick())
             self.assertEqual(w.jobs.get(job.job_id).status,"expired")
 
+    def test_individual_manual_group_member_and_fair_selection_after_restart(self):
+        from awqm.ap_detail_target import binding_from_physical_id
+        from awqm.selection import COMMAND, Selector
+
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root, mode="diagnostic")
+            now = 1000
+            w = ControllerWorker("w1", lambda: None, clock=lambda: now, wall=lambda: now, live_detail=True)
+            self.addCleanup(w.close)
+            configure_detail_jobs(None, [w], store, now)
+            rows = [dict(controller="w1", source="attested-radio", status="PERSISTENT", open_incident=True,
+                         complete=True, observed_at=now, ap_name=f"AP{i}", ap_id=f"site:02:00:00:00:00:{i:02x}",
+                         score=30+i, context=f"{i:064x}", common_group=("incident1","incident2","incident3"))
+                    for i in (1, 2, 3)]
+            # Substitute only the local CPU/target gate. Use the production
+            # worker admission, physical IDs, shared SQLite journal and restart.
+            with patch.object(w, "admits_automatic_detail", return_value=True):
+                planned = Selector(allow_attested=True, cooldown=180).plan(rows, now, {"w1": w})
+                self.assertEqual([w.jobs.get(j).target for _, j in planned], ["AP1"])
+                auto = planned[0][1]
+                manual = w.jobs.submit("manual-individual", COMMAND, "AP2", now, 180,
+                                       binding=binding_from_physical_id(rows[1]["ap_id"]), context=rows[1]["context"])
+                self.assertEqual(w.jobs.pending(now)[0].job_id, manual.job_id)
+                w.jobs.start(manual.job_id, now)
+                now += 60
+                configure_detail_jobs(None, [w], store, now)
+                self.assertEqual(w.jobs.get(manual.job_id).reason, "interrupted_outcome_unknown")
+                self.assertEqual(w.jobs.get(auto).reason, "restart_context_lost")
+                updated = [dict(r, observed_at=now) for r in rows]
+                planned = Selector(allow_attested=True, cooldown=180).plan(updated, now, {"w1": w})
+                self.assertEqual([w.jobs.get(j).target for _, j in planned], ["AP3"])
+
     def test_abrupt_process_exit_never_replays_inflight_request(self):
         script="""import os,sys
 from awqm.storage import Store

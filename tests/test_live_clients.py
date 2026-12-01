@@ -258,6 +258,67 @@ class LiveClientTests(unittest.TestCase):
             self.assertEqual(job.binding,binding_from_physical_id(by_name[job.target].ap_id))
         self.assertEqual(l.plan(radios,[s],quality,1001,workers),[])
 
+    def test_four_wlc_live_groups_independent_stale_revoked_and_failed_representative(self):
+        from awqm.jobs import Jobs
+
+        now = 1000
+        class QueueWorker:
+            def __init__(self):
+                self.jobs = Jobs()
+                self.detail_grants = ({}, {})
+
+            def submit_detail(self, request, name, target, ttl, **identity):
+                return self.jobs.submit(request, name, target, now, ttl, **identity)
+
+        base, snapshot, *_ = fixture()
+        controllers = ("w1", "w2", "w3", "w4")
+        workers = {name: QueueWorker() for name in controllers}
+        approval = ClientApproval("tag", 900, 1900, True, "clients")
+        live = LiveClients(dict.fromkeys(controllers, approval))
+        radios, snapshots, quality, nodes = [], [], {}, []
+        for n, name in enumerate(controllers, 1):
+            snapshots.append(replace(snapshot, controller=name))
+            members = []
+            for i in (1, 2, 3):
+                physical = f"site:02:00:00:00:{n:02x}:{i:02x}"
+                radio = replace(base, radio_id=physical + ":0", ap_id=physical, controller=name, ap_name=f"AP{i}")
+                radios.append(radio)
+                incident = f"{n * 10 + i:032x}"
+                quality[radio.radio_id] = dict(observed_at=now, status="PERSISTENT", score=30+i,
+                                               incident_id=incident, incident_first_at=940)
+                if i != 3:
+                    members.append(incident)
+            # These are controller-load review projections. Each has its own
+            # two incident IDs even though the AP names and RF geometry match.
+            common = dict(status="review_pairs", valid_until=now if name == "w3" else 1091,
+                          group_review=dict(groups=[dict(incident_ids=members)]))
+            nodes.append(dict(controller=name, load_review=dict(status="review_candidate",
+                              radio_at=940 if name == "w4" else now, common_incident_review=common)))
+        planned = live.plan(radios, snapshots, quality, now, workers, {"nodes": nodes})
+        for name in controllers:
+            jobs = [workers[name].jobs.get(job) for owner, job in planned if owner == name]
+            expected = ["AP1", "AP3"] if name in ("w1", "w2") else ["AP1", "AP2"]
+            self.assertEqual([job.target for job in jobs], expected)
+            for job in jobs:
+                failed = name == "w1" and job.target == "AP1"
+                workers[name].jobs.finish(job.job_id, "failed" if failed else "completed",
+                                          "command_failed" if failed else "ok", now)
+
+        now = 1060
+        del live.approvals["w2"]
+        live.approvals["w3"] = replace(approval, valid_until=now)
+        radios = [replace(r, observed_at=now) for r in radios]
+        snapshots = [replace(s, observed_at=now, field_until=now if s.controller == "w4" else 1900)
+                     for s in snapshots]
+        for q in quality.values():
+            q["observed_at"] = now
+        for node in nodes:
+            node["load_review"]["radio_at"] = now
+        planned = live.plan(radios, snapshots, quality, now, workers, {"nodes": nodes})
+        self.assertEqual([(w, workers[w].jobs.get(job).target) for w, job in planned], [("w1", "AP2")])
+        for name in ("w2", "w3", "w4"):
+            self.assertEqual(workers[name].detail_grants, ({}, {}))
+
     def test_failed_table_invalidates_previous_ap_view(self):
         r,s,q,a,assoc,bss,d=fixture()
         l=LiveClients({"w1":ClientApproval("tag",900,1900,True)},key=b"fixture")
