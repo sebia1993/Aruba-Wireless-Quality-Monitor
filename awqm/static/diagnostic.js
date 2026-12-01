@@ -57,7 +57,7 @@ async function jobPost(action,data){
   return r.json();
 }
 function jobsPanel(r=null){
-  const panel=el("section"),out=el("div"),message=el("p"),refresh=el("button","내 예약 현황 조회"),reserve=el("button","Client Table 정밀 조회 예약");
+  const panel=el("section",null,"manual-jobs-panel"),out=el("div"),message=el("p"),refresh=el("button","내 예약 현황 조회"),reserve=el("button","Client Table 정밀 조회 예약");
   let epoch=null,busy=false;
   function show(result){return (jobLabels[result.status]||result.status)+(result.joined?" · 기존 작업 연결":"")+(result.queue_position?" · 상세 대기 순서 "+result.queue_position:"")+(result.reason?" · "+(jobReasons[result.reason]||result.reason):"");}
   async function load(){
@@ -208,7 +208,7 @@ function openInterestedAP(item){
 function openHistory(r){
   incidentPanel=null;selected={id:r.id,name:r.ap_name,band:r.band};$("detail").hidden=false;
   const d=$("detailBody");d.replaceChildren(el("h3",r.ap_name+" · "+r.band),el("p","원본·집계 이력 · 실제 서비스 영향 및 원인 미확인"));
-  d.append(detailLink("radio",r.id),el("p","AP 앵커 관측 (상세 화면을 연 시점의 자료, 현재 상태 보장 아님)"));
+  d.append(detailLink("radio",r.id),...(detailRoute?[]:[interestButton("radios",r)]),el("p","AP 앵커 관측 (상세 화면을 연 시점의 자료, 현재 상태 보장 아님)"));
   if(r.ap_anchor?.observations?.length)d.append(table(["관측 WLC","자료 유형","보고 역할","관측 시각"],r.ap_anchor.observations.map(x=>[x.source,x.kind==="standby"?"Standby AP":"UAC AP DB",x.roles.join(", ")||"미확인",kst(x.observed_at)])));
   else d.append(el("p","현재 검증된 추가 앵커 관측 없음"));
   const end=el("input");end.type="datetime-local";end.setAttribute("aria-label","종료 시각 KST");
@@ -583,7 +583,7 @@ async function openClient(id){
       ["Airtime","미확인"],["원인 후보",candidateLabels[row.candidate]||"미확인"],
       ["비교 단말 중 저하",row.peer_comparable==null?"미확인":row.peer_degraded+" / "+row.peer_comparable]
     ];
-    out.replaceChildren(el("h3","임시 단말 "+row.id),detailLink("client",id),reload,
+    out.replaceChildren(el("h3","임시 단말 "+row.id),detailLink("client",id),reload,...(detailRoute?[]:[interestButton("clients",row)]),
       el("p","Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 승인된 Station Stats 구간의 관측값입니다."),
       table(["항목","관측값"],fields));
     setTimeout(()=>{if(!expired&&selected===ticket)openClient(id);},row.refresh_after*1000);
@@ -1245,14 +1245,24 @@ function interestButton(kind,row){
   return b;
 }
 function interestPanel(parent){
-  const panel=el("section"),body=el("div");
+  const panel=el("section"),filters=el("div",null,"client-tabs"),body=el("div");
+  let activeKind="all";
   panel.setAttribute("aria-label","관심 대상 목록");
-  panel.append(el("p","현재 탭의 임시 목록 · 최대 20건 · 새로고침/로그아웃 시 삭제. 등록 시점의 표시 이름이며 현재 관측 상태가 아닙니다. 단말 임시 ID는 만료될 수 있습니다. 자동 수집 또는 예약은 수행하지 않습니다."),body);
+  const filterKinds=[["all","전체"],["radios","Radio만"],["aps","물리 AP만"],["clients","단말만"]];
+  const filterButtons=filterKinds.map(([k,label])=>{
+    const b=el("button",label);b.type="button";
+    b.onclick=()=>{if(!expired){activeKind=k;draw();}};
+    filters.append(b);return [k,b];
+  });
+  panel.append(el("p","현재 탭의 임시 목록 · 최대 20건 · 새로고침/로그아웃 시 삭제. 등록 시점의 표시 이름이며 현재 관측 상태가 아닙니다. 단말 임시 ID는 만료될 수 있습니다. 자동 수집 또는 예약은 수행하지 않습니다."),filters,body);
   function draw(){
     if(expired||!panel.isConnected)return;
+    for(const [k,b] of filterButtons)b.setAttribute("aria-pressed",String(k===activeKind));
     body.replaceChildren(el("p",interestTargets.size+" / "+INTEREST_LIMIT+"건"));
     if(!interestTargets.size){body.append(el("p","등록된 관심 대상 없음"));return;}
-    body.append(table(["구분","등록 당시 표시","동작"],[...interestTargets].map(([key,item])=>{
+    const entries=[...interestTargets].filter(([,item])=>activeKind==="all"||item.kind===activeKind);
+    if(!entries.length){body.append(el("p","선택한 구분의 관심 대상 없음"));return;}
+    body.append(table(["구분","등록 당시 표시","동작"],entries.map(([key,item])=>{
       const actions=el("div"),open=el("button","현재 관측 조회"),remove=el("button","관심 해제");
       open.onclick=()=>{
         if(expired||!interestTargets.has(key))return;
@@ -1260,7 +1270,18 @@ function interestPanel(parent){
         $("detail").scrollIntoView({block:"start"});
       };
       remove.onclick=()=>{if(!expired){interestTargets.delete(key);clearDetail();draw();}};
-      actions.append(open,remove);
+      actions.append(open);
+      if(item.kind==="radios"){
+        const reserveNav=el("button","정밀 분석 예약");
+        reserveNav.onclick=async()=>{
+          if(expired||!interestTargets.has(key))return;
+          await openRadio(item.id);
+          const box=$("detailBody").querySelector(".manual-jobs-panel");
+          if(box)box.scrollIntoView({block:"start"});
+        };
+        actions.append(reserveNav);
+      }
+      actions.append(remove);
       return [item.kind==="radios"?"AP / Radio":item.kind==="aps"?"물리 AP":"단말 (임시 ID)",item.label,actions];
     })));
   }

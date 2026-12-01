@@ -257,6 +257,16 @@ def cross_menu_search(page):
     expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
     expect(interests.get_by_text("단말 (임시 ID)", exact=True)).to_be_visible()
     expect(interests).not_to_contain_text("internal-client-fixture")
+    interests.get_by_role("button", name="단말만", exact=True).click()
+    expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_have_count(0)
+    expect(interests.get_by_text("단말 (임시 ID)", exact=True)).to_be_visible()
+    interests.get_by_role("button", name="물리 AP만", exact=True).click()
+    expect(interests.get_by_text("선택한 구분의 관심 대상 없음", exact=True)).to_be_visible()
+    interests.get_by_role("button", name="전체", exact=True).click()
+    with page.expect_response(lambda reply: "/api/radio?" in reply.url):
+        interests.get_by_role("button", name="정밀 분석 예약", exact=True).click()
+    expect(page.locator("#detailBody .manual-jobs-panel")).to_be_visible()
+    expect(page.locator("#detailBody").get_by_role("button", name="관심 해제", exact=True)).to_have_attribute("aria-pressed", "true")
     with page.expect_response(lambda reply: "/api/radio?" in reply.url):
         interests.get_by_role("button", name="현재 관측 조회").first.click()
     expect(page.locator("#detailBody").get_by_role("button", name="이력 조회", exact=True)).to_be_visible()
