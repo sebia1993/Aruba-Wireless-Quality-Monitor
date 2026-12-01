@@ -17,7 +17,14 @@ import win32event
 import win32process
 from win32com.shell import shell, shellcon
 
+if __package__:
+    from .installed_app_validation import verified_uninstaller
+else:
+    from installed_app_validation import verified_uninstaller
+
 REGISTRATION = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
+SHORTCUT_NAME = "Aruba Wireless Quality Monitor.lnk"
+V0501_SHA256 = "8d8b1af6012fa97b73c946c7a0dd24118283e96a4e1e3589e356dcdc9311515f"
 
 
 def registration():
@@ -47,7 +54,7 @@ def run_on_desktop(name, command, directory, timeout):
         process.Close()
 
 
-def verify(installer, expected_digest, output, device_settings=False):
+def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None):
     system = sys.getwindowsversion()
     if system.product_type != 1 or system.build < 22000 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run on Windows 11 under a non-elevated account")
@@ -56,11 +63,23 @@ def verify(installer, expected_digest, output, device_settings=False):
     with installer.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != expected_digest.lower():
             raise ValueError("Installer digest mismatch")
+    if upgrade_from_v0501 is not None:
+        with upgrade_from_v0501.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != V0501_SHA256:
+                raise ValueError("Expected the published v0.50.1 installer")
     local = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, None, 0))
     app = local / "Programs" / "AWQM" / "AWQM.exe"
     metadata = local / "Programs" / "AWQM Setup"
-    shortcut = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_PROGRAMS, None, 0)) / "Aruba Wireless Quality Monitor.lnk"
-    if any(path.exists() for path in (app.parent, metadata, shortcut)) or registration():
+    shortcut = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_PROGRAMS, None, 0)) / SHORTCUT_NAME
+    user_desktop = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_DESKTOPDIRECTORY, None, 0))
+    public_desktop = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_COMMON_DESKTOPDIRECTORY, None, 0))
+    desktop_shortcut = user_desktop / SHORTCUT_NAME
+
+    def desktop_links():
+        return {entry for directory in (user_desktop, public_desktop)
+                for entry in directory.glob(desktop_shortcut.stem + "*.lnk")}
+
+    if any(path.exists() for path in (app.parent, metadata, shortcut, local / "AWQM")) or registration() or desktop_links():
         raise RuntimeError("A clean AWQM user profile is required")
 
     output.mkdir(parents=True, exist_ok=False)
@@ -77,13 +96,29 @@ def verify(installer, expected_digest, output, device_settings=False):
     receipt = output / "first-launch.json"
     try:
         try:
-            run_on_desktop(name, [sys.executable, helper, "--install-defaults", installer,
+            first = installer if upgrade_from_v0501 is None else upgrade_from_v0501
+            run_on_desktop(name, [sys.executable, helper, "--install-defaults", first,
                                   receipt, win32api.GetUserName()], output, 145)
             if json.loads(receipt.read_text(encoding="utf-8")).get("passed") is not True:
                 raise RuntimeError("Default dashboard launch was not observed")
+            if upgrade_from_v0501 is not None:
+                version_file = app.with_name("VERSION.txt")
+                if version_file.read_text(encoding="utf-8").strip() != "0.50.1" or desktop_links():
+                    raise RuntimeError("Expected v0.50.1 installed without a desktop shortcut")
+                run_on_desktop(name, [sys.executable, helper, "--upgrade-download", installer, app], output, 145)
+                binary = win32api.GetFileVersionInfo(str(installer), "\\")
+                ms, ls = binary["FileVersionMS"], binary["FileVersionLS"]
+                expected_version = f"{ms >> 16}.{ms & 0xffff}.{ls >> 16}"
+                if expected_version == "0.50.1" or version_file.read_text(encoding="utf-8").strip() != expected_version:
+                    raise RuntimeError("Candidate did not upgrade the installed version")
+            if desktop_links() != {desktop_shortcut} or not desktop_shortcut.is_file():
+                raise RuntimeError("Expected one current-user desktop shortcut")
             run_on_desktop(name, [sys.executable, helper, shortcut, app], output, 85)
+            run_on_desktop(name, [sys.executable, helper, desktop_shortcut, app], output, 85)
             run_on_desktop(name, [sys.executable, helper, "--repeat-download", installer, app],
                            output, 120)
+            if desktop_links() != {desktop_shortcut}:
+                raise RuntimeError("Reopening the download changed the number of desktop shortcuts")
             if device_settings:
                 trial = Path(__file__).with_name("device_settings_validation.py").resolve(strict=True)
                 run_on_desktop(name, [sys.executable, trial, app, output / "device-settings.json",
@@ -91,23 +126,25 @@ def verify(installer, expected_digest, output, device_settings=False):
         finally:
             record = registration()
             if record:
-                remove = Path(record["UninstallString"].strip('"')).resolve(strict=True)
-                if (remove != (metadata / "Uninstall" / "unins000.exe").resolve()
-                        or not record["DisplayName"].startswith("Aruba Wireless Quality Monitor")
-                        or Path(record["InstallLocation"]).resolve() != app.parent.resolve()):
+                if not record["DisplayName"].startswith("Aruba Wireless Quality Monitor"):
                     raise RuntimeError("Unexpected uninstall registration; installation preserved")
+                remove = verified_uninstaller(Path(record["InstallLocation"]),
+                                              Path(record["UninstallString"].strip('"')), app, local)
                 run_on_desktop(name, [remove, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], output, 90)
             deadline = time.monotonic() + 15
-            while (app.exists() or shortcut.exists() or registration()) and time.monotonic() < deadline:
+            while (app.exists() or shortcut.exists() or desktop_links() or registration()) and time.monotonic() < deadline:
                 time.sleep(.25)
-            if app.exists() or shortcut.exists() or registration():
+            if app.exists() or shortcut.exists() or desktop_links() or registration():
                 raise RuntimeError("Test installation cleanup could not be verified")
     finally:
         user32.CloseDesktop(desktop)
     result = {"status": "pass", "windows_build": system.build, "installer_sha256": expected_digest,
               "no_argument_install": True, "dashboard_data": True, "start_menu_relaunch": True,
               "download_relaunch_without_reinstall": True, "duplicate_window_restored": True,
-              "uninstall_verified": True}
+              "desktop_shortcut_launch": True, "single_desktop_shortcut": True,
+              "desktop_shortcut_removed": True, "uninstall_verified": True}
+    if upgrade_from_v0501 is not None:
+        result["desktop_shortcut_upgrade_from_v0501"] = True
     if device_settings:
         result["device_settings"] = json.loads((output / "device-settings.json").read_text(encoding="utf-8"))
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -120,5 +157,8 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--device-settings", action="store_true", help="Also exercise in-app setup against loopback SSH")
+    parser.add_argument("--upgrade-from-v0501", type=Path,
+                        help="Install the official v0.50.1 EXE first, then test the upgrade")
     args = parser.parse_args()
-    verify(args.installer.resolve(strict=True), args.sha256, args.output.resolve(), args.device_settings)
+    verify(args.installer.resolve(strict=True), args.sha256, args.output.resolve(), args.device_settings,
+           args.upgrade_from_v0501.resolve(strict=True) if args.upgrade_from_v0501 else None)

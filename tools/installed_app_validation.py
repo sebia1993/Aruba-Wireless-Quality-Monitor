@@ -1,4 +1,4 @@
-"""Exercise the installed Start menu entry on a disposable Windows runner."""
+"""Exercise installed Windows shortcuts and the download on a disposable profile."""
 
 import argparse
 from contextlib import closing
@@ -73,7 +73,7 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     setup.terminate()
         else:
             os.startfile(entry)
-            hwnd = wait_for("Start menu entry did not open the application", window)
+            hwnd = wait_for("Shortcut did not open the application", window)
         pid = wintypes.DWORD()
         if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -377,6 +377,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 4 and sys.argv[1] == "--repeat-download":
         validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
                  installer=True, repeat=True)
+    elif len(sys.argv) == 4 and sys.argv[1] == "--upgrade-download":
+        validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
+                 installer=True)
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("shortcut", type=Path)

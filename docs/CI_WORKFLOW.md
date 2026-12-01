@@ -53,6 +53,8 @@ Run the following from a verification environment with Python 3.12+ and pywin32 
 python tools/windows11_installer_validation.py .\AWQM.exe --sha256 $expectedHash --output .\first-launch-result
 ```
 
+The check also opens the dashboard from the Windows desktop shortcut, checks that the download leaves a single shortcut, and verifies its removal on uninstall. To exercise the upgrade, repeat the check with a new output directory and add `--upgrade-from-v0501 <path-to-v0.50.1-AWQM.exe>`. The validator checks the published baseline's SHA-256 before installing it.
+
 For a desktop device-settings release, add `--device-settings` to that command. Use a test host with TCP port 22 free on loopback and the runtime test requirements installed. Two loopback controllers exercise first-use key registration, username reuse, per-device passwords, AP/Radio/BSS results, refresh, stop and profile relaunch. A replacement SSH key must be rejected before the server receives a login. The fixture redirects the application's per-user storage to a temporary directory and uses synthetic credentials.
 
 
