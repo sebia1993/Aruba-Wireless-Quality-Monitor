@@ -25,7 +25,7 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await fetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Error("unavailable");return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -1490,12 +1490,25 @@ function automaticRefresh(){
   else if(view==="results"){if(refreshSearchClients)refreshSearchClients();}
   else refresh();
 }
+function setWsStatus(text){const n=$("ws-status");if(n)n.textContent="실시간 갱신: "+text;}
+const themeOrder=["system","dark","light"],themeLabels={system:"시스템",dark:"다크",light:"라이트"};
+let themeMode="system";
+function applyTheme(mode){
+  themeMode=themeOrder.includes(mode)?mode:"system";
+  if(themeMode==="system")delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme=themeMode;
+  const b=$("theme-toggle");if(b)b.textContent="테마: "+themeLabels[themeMode];
+}
+if($("theme-toggle"))$("theme-toggle").addEventListener("click",()=>{
+  applyTheme(themeOrder[(themeOrder.indexOf(themeMode)+1)%themeOrder.length]);
+});
 function connectUpdates(){
   // A session has one WSS slot. Detail tabs retain the HTTPS fallback.
   if(detailRoute||expired||document.hidden||updateSocket||location.protocol!=="https:"||!("WebSocket" in window))return;
   let s;
-  try{s=new WebSocket("wss://"+location.host+"/ws/updates");}catch(e){return;}
-  updateSocket=s;lastPublication=null;
+  try{s=new WebSocket("wss://"+location.host+"/ws/updates");}catch(e){setWsStatus("연결 불가");return;}
+  updateSocket=s;lastPublication=null;setWsStatus("연결 중");
+  s.addEventListener("open",()=>{if(updateSocket===s&&!expired)setWsStatus("연결됨");});
   s.addEventListener("message",e=>{
     if(updateSocket!==s||expired||typeof e.data!=="string"||e.data.length>256)return;
     try{
@@ -1508,12 +1521,13 @@ function connectUpdates(){
   s.addEventListener("close",()=>{
     if(updateSocket!==s)return;
     updateSocket=null;lastSignal=0;
+    setWsStatus(expired?"세션 만료":document.hidden?"일시 중지":"재연결 대기");
     if(!expired&&!document.hidden)updateTimer=setTimeout(()=>{updateTimer=null;connectUpdates();},8000);
   });
   s.addEventListener("error",()=>{try{s.close();}catch(e){}});
 }
 document.addEventListener("visibilitychange",()=>{
-  if(document.hidden)closeUpdates();
+  if(document.hidden){closeUpdates();setWsStatus("일시 중지");}
   else{lastSignal=0;automaticRefresh();connectUpdates();}
 });
 window.addEventListener("pagehide",closeUpdates);

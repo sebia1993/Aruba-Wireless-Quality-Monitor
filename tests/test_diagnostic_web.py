@@ -166,10 +166,16 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 cookie=headers["Set-Cookie"].split(";",1)[0]
                 self.assertIn("Secure",headers["Set-Cookie"])
                 h={"Cookie":cookie}
-                page_status,page_headers,_=req("GET","/",headers=h)
+                page_status,page_headers,page_body=req("GET","/",headers=h)
                 self.assertEqual(page_status,200)
                 self.assertEqual(page_headers["Referrer-Policy"],"same-origin")
                 self.assertIn("form-action 'self'",page_headers["Content-Security-Policy"])
+                self.assertIn('id="theme-toggle"',page_body.decode())
+                self.assertIn('id="ws-status"',page_body.decode())
+                css_status,_,css_body=req("GET","/diagnostic.css",headers=h)
+                self.assertEqual(css_status,200)
+                self.assertIn(':root[data-theme="dark"]',css_body.decode())
+                self.assertIn(':root[data-theme="light"]',css_body.decode())
                 status,_,data=req("GET","/api/radios?q=&page=1",headers=h)
                 self.assertEqual(status,200)
                 self.assertNotIn(r.radio_id,data.decode())

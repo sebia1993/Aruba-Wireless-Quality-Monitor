@@ -518,12 +518,25 @@ def browser_test(output):
                             require(any(json.loads(frame).get("type")=="publication" for frame in frames
                                         if isinstance(frame,str) and frame.startswith("{")),
                                     "missing publication frame")
+                            expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 연결됨")
+                            toggle=page.locator("#theme-toggle")
+                            expect(toggle).to_have_text("테마: 시스템")
+                            toggle.click()
+                            expect(toggle).to_have_text("테마: 다크")
+                            require(page.evaluate("document.documentElement.dataset.theme")=="dark","dark theme not applied")
+                            toggle.click()
+                            expect(toggle).to_have_text("테마: 라이트")
+                            require(page.evaluate("document.documentElement.dataset.theme")=="light","light theme not applied")
+                            toggle.click()
+                            expect(toggle).to_have_text("테마: 시스템")
+                            require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
                             if theme=="light":
                                 # Server-side session revocation while UI is open.
                                 with auth.lock:
                                     auth.sessions.clear()
                                 page.locator("#search").fill("DEMO-BROWSER-0002")
                                 expect(page.get_by_text("인증 만료. 새로고침 후 다시 로그인하세요.",exact=True)).to_be_visible()
+                                expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 세션 만료")
                                 expect(page.locator("#detail")).to_be_hidden()
                                 expect(page.locator("#interest-open")).to_be_disabled()
                             else:
