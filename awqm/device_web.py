@@ -13,7 +13,7 @@ from .service_config import ID
 
 PAGE_SIZE = 100
 TABLES = ("장비", "AP", "Radio", "SSID / BSSID", "명령 결과")
-SEARCH_FIELDS = {"AP": (0, 1), "Radio": (0,), "SSID / BSSID": (0, 1, 2)}
+SEARCH_FIELDS = {"AP": (0, 1, 2), "Radio": (0,), "SSID / BSSID": (0, 1, 2)}
 MAC_QUERY = re.compile(r"(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4})", re.I)
 
 

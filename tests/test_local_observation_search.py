@@ -59,6 +59,11 @@ class LocalObservationSearchTests(unittest.TestCase):
                 self.assertEqual(self.search(query, "SSID / BSSID")["total"], 1)
         self.assertEqual(self.search("readonly", "SSID / BSSID")["total"], 0)
 
+    def test_ap_group_search_uses_the_cached_ap_row(self):
+        self.observe(1, [("AP-001", "192.0.2.10", "group-west")])
+        self.assertEqual(self.search("GROUP-WEST")["total"], 1)
+        self.assertEqual(self.monitor.calls, ["WLC-1"])
+
     def test_pagination_preserves_total_and_single_slot_read(self):
         self.observe(1, [(f"AP-{i}", "192.0.2.10") for i in range(101)])
         self.observe(2, [("AP-101", "192.0.2.11")])
