@@ -311,9 +311,11 @@ def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
             or mgmt_curr.get("radio_id") != risk_radio):
         return _withheld("radio_identity_mismatch", target_code="RF08")
     if mgmt_curr.get("counter_reset_or_decrease") is True:
+        evidence = ("reported_reset_increase" if mgmt_curr.get("counter_boundary_hint") == "reported_reset_increase"
+                    else "counter_decreased")
         return _withheld("counter_reset_or_decrease", target_code="RF08",
                          source=str(mgmt_curr.get("source") or "unverified"),
-                         contrary=["counter_decreased"])
+                         contrary=[evidence])
     if mgmt_prev.get("counter_verified") is not True or mgmt_curr.get("counter_verified") is not True:
         return _withheld("unverified_management_counter", target_code="RF08",
                          source=str(mgmt_curr.get("source") or "unverified"))
@@ -1646,21 +1648,23 @@ class AttestedCauseInputProvider:
                     expected_generator_kinds=("ap",), target_scope="radio",
                     expected_units=frozenset(("frames",)), expected_metrics=RF08_ALLOWED_COUNTERS,
                 )
-                same_interval_decrease = (bound_ok and d03_obs is not None
-                    and d03_obs.get("counter_boundary_hint") == "reported_decrease"
-                    and d03_obs.get("previous_received_at") == pair["interval_start"]
-                    and d03_obs["received_at"] == pair["interval_end"])
+                boundary_hint = None
+                if (bound_ok and d03_obs is not None
+                        and d03_obs.get("previous_received_at") == pair["interval_start"]
+                        and d03_obs["received_at"] == pair["interval_end"]):
+                    boundary_hint = d03_obs.get("counter_boundary_hint")
+                boundary_observed = boundary_hint in ("reported_decrease", "reported_reset_increase")
                 if pair is None:
                     out["rf08"] = {
                         "prev": {"radio_id": radio.radio_id, "counter_verified": False},
                         "curr": {"radio_id": radio.radio_id, "counter_verified": False, "source": "attested-rf08"},
                     }
-                elif not bound_ok or same_interval_decrease:
-                    decreased = same_interval_decrease or "counter_decrease" in reasons
+                elif not bound_ok or boundary_observed:
                     out["rf08"] = {
                         "prev": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "prev", "source": "attested-rf08"},
                         "curr": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "changed",
-                                 "counter_reset_or_decrease": decreased, "source": "attested-rf08"},
+                                 "counter_reset_or_decrease": boundary_observed or "counter_decrease" in reasons,
+                                 "counter_boundary_hint": boundary_hint, "source": "attested-rf08"},
                     }
                 else:
                     delta_frames = int(pair["conditional_delta_decimal"])

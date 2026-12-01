@@ -1898,12 +1898,17 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                         reopened = Incidents(Store(root / "store", mode="diagnostic"))
                         d_all = reopened.detail(ident)
                         by_code = {c["code"]: c for c in d_all["evidence"]["candidates"]}
-                        # Verify ALL production collector-derived domains reached SQLite WITHOUT any measurement_source lambda!
-                        self.assertTrue({"RF01", "RF02", "RF04", "RF07", "RF08", "AP01"}.issubset(by_code))
+                        # The reported Radio reset supports AP01. The same interval
+                        # cannot establish the management-frame delta for RF08.
+                        self.assertTrue({"RF01", "RF02", "RF04", "RF07", "AP01"}.issubset(by_code))
+                        self.assertNotIn("RF08", by_code)
+                        rf08_withheld = next(w for w in d_all["evidence"]["cause_evaluation"]["withheld"]
+                                             if w["evaluated_for"] == "RF08")
+                        self.assertEqual(rf08_withheld["withhold_reason"], "counter_reset_or_decrease")
+                        self.assertEqual(rf08_withheld["contrary_evidence"], ["reported_reset_increase"])
                         self.assertEqual((by_code["RF01"]["method"], by_code["RF01"]["confidence"]), ("indirect", "low"))
                         self.assertEqual((by_code["RF02"]["method"], by_code["RF02"]["confidence"]), ("indirect", "low"))
                         self.assertEqual((by_code["RF07"]["method"], by_code["RF07"]["confidence"]), ("indirect", "low"))
-                        self.assertEqual((by_code["RF08"]["method"], by_code["RF08"]["confidence"]), ("indirect", "low"))
                         self.assertEqual((by_code["AP01"]["method"], by_code["AP01"]["confidence"]), ("estimated", "medium"))
                         self.assertIn("d03_reset_delta=2", by_code["AP01"]["basis"])
                         self.assertIn("d03_tx_timeout_delta=20", by_code["AP01"]["basis"])
@@ -1973,14 +1978,38 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                                 )
                                 self.assertFalse(ok_bad, msg=f"{label} MUST be rejected")
 
+                        # A third real D03 poll keeps Total Radio Resets at 2. The
+                        # next clean interval can support RF08 and fresh AP01 evidence.
+                        sync_snap(1870)
+                        engine.pulse()
+                        sync_snap(1930)
+                        session.responses[STATS_CMD] = (d03_t2.replace("Tx Mgmt Frames 8002", "Tx Mgmt Frames 16002")
+                                                       .replace("TX Timeouts 24", "TX Timeouts 25"))
+                        w.jobs = Jobs()
+                        w.radio_stats.next_ap.clear()  # Same target as the first two fixture polls.
+                        tick3 = w.tick()
+                        self.assertEqual((tick3.command, tick3.status), (STATS_CMD, "success"))
+                        engine.pulse()
+                        clean = reopened.detail(ident)
+                        clean_codes = {c["code"]: c for c in clean["evidence"]["candidates"]}
+                        self.assertGreater(clean["revision"], rev_prod)
+                        self.assertIn("RF08", clean_codes, clean["evidence"].get("cause_evaluation"))
+                        rf08_clean = clean_codes["RF08"]
+                        self.assertEqual((rf08_clean["method"], rf08_clean["confidence"]), ("indirect", "low"))
+                        self.assertIn("verified_mgmt_delta=8000", rf08_clean["basis"])
+                        self.assertIn("window_s=120", rf08_clean["basis"])
+                        self.assertIn("d03_tx_timeout_delta=1", clean_codes["AP01"]["basis"])
+                        self.assertFalse(any(item["evaluated_for"] == "RF08"
+                                             for item in clean["evidence"]["cause_evaluation"]["withheld"]))
+
                         # Test >512 _active_domains capacity boundary + input disappearance -> SQLite STILL retracts cleanly!
                         for idx_k in range(600):
                             provider._active_domains[(f"{idx_k:032x}", 1000)] = {"rf01", "ap01"}
-                        provider._active_domains.pop((ident, 1810), None)
-                        self.assertNotIn((ident, 1810), provider._active_domains)
+                        provider._active_domains.pop((ident, 1930), None)
+                        self.assertNotIn((ident, 1930), provider._active_domains)
                         # Remove D03 (source/input disappears!) and pulse -> AP01 & RF08 MUST be retracted in SQLite even though evicted from _active_domains!
                         w.radio_stats.clear()
-                        now[0] = 1811
+                        now[0] = 1931
                         engine.pulse()
                         d_drop = reopened.detail(ident)
                         self.assertNotIn("AP01", {c["code"] for c in d_drop["evidence"]["candidates"]})
@@ -1989,7 +2018,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                         # Live manifest narrowing/disable (one-way fail-closed, never hot-enables):
                         # Rewrite config/cause-input-validation.json to disabled -> next pulse revokes & retracts RF01/RF02/RF07!
                         manifest_path.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
-                        now[0] = 1812
+                        now[0] = 1932
                         engine.pulse()
                         d_disabled = reopened.detail(ident)
                         codes_dis = {c["code"] for c in d_disabled["evidence"]["candidates"]}
@@ -1997,7 +2026,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                             self.assertNotIn(revoked_code, codes_dis)
                         # Attempt to hot-re-enable manifest on disk WITHOUT restarting service -> MUST NOT re-enable!
                         manifest_path.write_text(json.dumps(valid_doc), encoding="utf-8")
-                        now[0] = 1813
+                        now[0] = 1933
                         engine.pulse()
                         self.assertEqual(provider.approvals, {})
                         self.assertNotIn("RF01", {c["code"] for c in reopened.detail(ident)["evidence"]["candidates"]})
@@ -2008,7 +2037,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
 
                     # Service restart after manifest disabled -> build_cause_input_provider returns None and new Engine stays safe!
                     manifest_path.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
-                    restarted_provider = build_cause_input_provider(cfg, rad_app, live_clients=live_clients, live_neighbors=live_neighbors, now=1820)
+                    restarted_provider = build_cause_input_provider(cfg, rad_app, live_clients=live_clients, live_neighbors=live_neighbors, now=1940)
                     self.assertIsNone(restarted_provider)
                     # Even if a new worker restarts (new instance_id -> CONTEXT_LOST for prior incident), old incident + reviews stay intact
                     # and new observations stay default-off without any stale candidates.
@@ -2018,7 +2047,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                         port_approval=approval(), stats_approval=approval(),
                     )
                     try:
-                        now[0] = 1825
+                        now[0] = 1945
                         for _ in range(len(w2.schedule.polls)):
                             self.assertEqual(w2.tick().status, "success")
                         rs2 = [dict(row, utilization=90, interference=45, noise=-75) for row in w2.latest["show ap radio-summary"].data]
