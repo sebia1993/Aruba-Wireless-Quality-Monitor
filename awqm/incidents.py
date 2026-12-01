@@ -497,6 +497,8 @@ class Incidents:
                         evidence["candidates"].append(x)
                 prior_withheld=[]
                 for w in old.get("cause_evaluation",{}).get("withheld",[]):
+                    if not isinstance(w,dict):
+                        continue
                     target_code=w.get("evaluated_for")
                     if target_code in evaluated_targets or target_code in retracted_codes:
                         continue
@@ -510,9 +512,12 @@ class Incidents:
             withheld=list(prior_withheld)+retracted_withheld
             for item in evaluated:
                 if item["code"]=="UNKNOWN":
-                    withheld.append({"evaluated_for":item.get("evaluated_for"),
-                                     "withhold_reason":item.get("withhold_reason"),
-                                     "contrary_evidence":list(item.get("contrary_evidence",[]))})
+                    entry={"evaluated_for":item.get("evaluated_for"),
+                           "withhold_reason":item.get("withhold_reason"),
+                           "contrary_evidence":list(item.get("contrary_evidence",[]))}
+                    if item.get("method") in ("measured","estimated","indirect"):
+                        entry["method"]=item["method"]
+                    withheld.append(entry)
                     continue
                 evidence["candidates"].append({
                     "code":item["code"],"label":item["label"],"confidence":item["confidence"],

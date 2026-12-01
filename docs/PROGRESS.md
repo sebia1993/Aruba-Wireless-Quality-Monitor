@@ -95,3 +95,14 @@ Quick CI test syntax corrected. Browser fixture now separates verified HTTPS exp
   - `PYTHONPATH=tests /home/antigravity/.venv-awqm/bin/python -m unittest tests/test_cause_candidates.py tests/test_interest_ui_race.py -v` → 19 ran, 19 passed.
   - `/home/antigravity/.venv-awqm/bin/python -m unittest discover -s tests -p "test_*.py" -v` → 662 ran, 626 passed, 36 skipped (Windows-only), 0 failed/errored.
   - 미실행/별도 대상: Hosted Windows Server 2025 6-job CI(`[awqm-full]` 푸시 후 확인), 실제 Windows 11 x64 최종 EXE 검증, `C10`/`D10 mac`/`D12 verbose`/`V02`/`D11`·Airtime/`D03` Counter/`D07` 업링크 현장 자료, 현재 후보 `retained-full`(109.92M행), 사내 WLC·AAA, 72시간 운전. 양성 원인 경로는 합성 fixture 검증이며 실제 운영 결과가 아님. 정식 릴리스 `v0.47.0` 유지.
+
+## 2026-12-01 FINAL-03R-INDIRECT-02 진행 기록 (`feature/unified-launcher`, `v0.50.1`)
+
+- 기준: `bab571252d4bdedfcedf0a76d277684ebeba0dca` ([full CI 46640245620](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46640245620) 6/6 성공, Windows 662 tests: 661 passed, 1 non-Windows skip). 21:07 KST 검토에서 `FINAL-03R-INDIRECT-01` 신규 계산·정렬·현재 표시 완료 인정, 잔여 `FINAL-03R-INDIRECT-02` 수행.
+- **완료 작업 ID 및 변경 파일**:
+  - `FINAL-03R-INDIRECT-02` (실제 기존 SQLite 보류 레코드 읽기 호환 및 신규 provenance 보존): `awqm/incidents.py`, `awqm/incident_reports.py`, `awqm/static/diagnostic.js`, `tests/test_cause_candidates.py`, `tests/test_interest_ui_race.py` — 신규 보류 저장 시 확인된 `method`(`measured`/`estimated`/`indirect`)를 최소 provenance로 보존, `method` 없는 실제 구버전 SQLite `below_occupancy_candidate_floor` + `airtime_percent=...` 과거 이력은 DB 변경 없이 읽기 단계에서만 측정 방식 미확인(`legacy_unverified_method_ratio(측정 방식 미확인 과거 기록)` / `과거 기록 비중(측정 방식 미확인 · 수치 Airtime 미검증)`)으로 표시, 명시 `indirect`와 검증된 `measured`/`estimated` 구분, 손상/누락 입력 안전 처리.
+- **로컬 실행 테스트** (Ubuntu 24.04, Python 3.12 `.venv-awqm`, Node.js 22):
+  - `node --check awqm/static/diagnostic.js` → 통과.
+  - `PYTHONPATH=tests /home/antigravity/.venv-awqm/bin/python -m unittest tests/test_cause_candidates.py tests/test_interest_ui_race.py tests/test_incidents.py tests/test_incident_reports.py -v` → 32 ran, 32 passed.
+  - `/home/antigravity/.venv-awqm/bin/python -m unittest discover -s tests -p "test_*.py" -v` → 664 ran, 628 passed, 36 skipped (Windows-only), 0 failed/errored.
+  - 미실행/별도 대상: Hosted Windows Server 2025 6-job CI(`[awqm-full]` 푸시 후 확인), 실제 Windows 11 x64 최종 EXE 검증, `C10`/`D10 mac`/`D12 verbose`/`V02`/`D11`·Airtime/`D03` Counter/`D07` 업링크 현장 자료 및 간접 정성 규칙 정책 승인 검토, 현재 후보 `retained-full`(109.92M행), 사내 WLC·AAA, 72시간 운전. 정식 릴리스 `v0.47.0` 유지.

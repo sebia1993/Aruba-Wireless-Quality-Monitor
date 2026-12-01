@@ -740,6 +740,216 @@ vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openInciden
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("INDIRECT_UI_QUALITATIVE_OK", proc.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "requires node runtime for JS DOM harness")
+    def test_open_incident_renders_methodless_legacy_and_verified_provenance_in_diagnostic_js(self):
+        """FINAL-03R-INDIRECT-02: real reopened SQLite detail -> diagnostic.js openIncident() across method-less legacy, explicit indirect legacy, real measured/estimated provenance, and malformed entries."""
+        import json as _json
+        import tempfile
+        from awqm.incidents import Incidents
+        from awqm.quality_ledger import QualityLedger
+        from awqm.storage import Store
+        from test_incidents import observation, snap
+
+        peers = [{"active": True, "comparable": True, "health_drop_pp": 22, "retry_increase_pp": 5} for _ in range(2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            store_root = Path(tmp) / "store"
+            store = Store(store_root, mode="diagnostic")
+            ledger = QualityLedger(store)
+            for t in (1000, 1180, 1360):
+                r = observation(t)
+                s = snap(t)
+                store.save(r)
+                q = ledger.evaluate([r], [s], t, {r.radio_id: t})
+            ctx = f"{s.field_tag}|{s.field_connection}|{r.epoch}"
+            ident = q[r.radio_id]["incident_id"]
+
+            # Rev A: exact real previous SQLite format (NO method key!) + operator review
+            with store.lock, store._db(store.root / "core.db") as c:
+                row = c.execute("SELECT evidence_rev, evidence FROM rf_incidents WHERE incident_id=?", (ident,)).fetchone()
+                rev_methodless = row[0] + 1
+                ev_ml = _json.loads(row[1])
+                ev_ml["cause_evaluation"] = {
+                    "evaluated_at": 1362, "service_impact": "unverified",
+                    "withheld": [{"evaluated_for": "RF01", "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": ["airtime_percent=12.0"]}],
+                }
+                p_ml = _json.dumps(ev_ml, sort_keys=True, allow_nan=False)
+                c.execute("UPDATE rf_incidents SET evidence_rev=?, evidence=? WHERE incident_id=?", (rev_methodless, p_ml, ident))
+                c.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)", (ident, rev_methodless, 1362, "PERSISTENT", p_ml))
+                # Rev B: explicit indirect legacy revision
+                rev_exp_ind = rev_methodless + 1
+                ev_ei = _json.loads(p_ml)
+                ev_ei["cause_evaluation"]["evaluated_at"] = 1363
+                ev_ei["cause_evaluation"]["withheld"] = [{"evaluated_for": "RF01", "method": "indirect", "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": ["airtime_percent=11.0"]}]
+                p_ei = _json.dumps(ev_ei, sort_keys=True, allow_nan=False)
+                c.execute("UPDATE rf_incidents SET evidence_rev=?, evidence=? WHERE incident_id=?", (rev_exp_ind, p_ei, ident))
+                c.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)", (ident, rev_exp_ind, 1363, "PERSISTENT", p_ei))
+
+            self.assertTrue(ledger.incidents.review(ident, rev_methodless, "ui-rev-ml", "alice", "inconclusive", "insufficient_evidence", "RF04")["recorded"])
+
+            # Rev C & Rev D via real Incidents.record_normalized_candidates -> SQLite!
+            reopened = Incidents(Store(store_root, mode="diagnostic"))
+            self.assertTrue(reopened.record_normalized_candidates(
+                r, q[r.radio_id], ctx, 1365,
+                {"rf01": {"target": {"radio_id": r.radio_id, "epoch_valid": True, "source_conflict": False,
+                                     "observed_at": 1360, "overlap_ratio": 0.92, "active_traffic": True,
+                                     "airtime_method": "measured", "field_validated": True, "airtime_percent": 20.0,
+                                     "source": "attested-measured-counter-v2"}, "peers": peers}},
+            ))
+            rev_meas = reopened.detail(ident)["revision"]
+            self.assertTrue(reopened.record_normalized_candidates(
+                r, q[r.radio_id], ctx, 1366,
+                {"rf01": {"target": {"radio_id": r.radio_id, "epoch_valid": True, "source_conflict": False,
+                                     "observed_at": 1360, "overlap_ratio": 0.92, "active_traffic": True,
+                                     "airtime_method": "estimated", "field_validated": True, "airtime_percent": 18.5,
+                                     "source": "attested-estimated-tx-v2"}, "peers": peers}},
+            ))
+            rev_est = reopened.detail(ident)["revision"]
+
+            # Reopen fresh from SQLite and append one synthetic malformed revision in memory for UI resilience test
+            detail_payload = Incidents(Store(store_root, mode="diagnostic")).detail(ident)
+            rev_mal = rev_est + 1
+            detail_payload["timeline"].append({
+                "revision": rev_mal, "at": 1367, "state": "PERSISTENT",
+                "evidence": {
+                    "observed_at": 1360, "utilization": 90, "interference": 10, "noise": -90,
+                    "candidates": [None, {"code": "RF04", "label": "Radio congestion", "confidence": "medium", "basis": "not-an-array", "limit": "unverified"}],
+                    "cause_evaluation": {
+                        "evaluated_at": 1367, "service_impact": "unverified",
+                        "withheld": [
+                            None,
+                            {"evaluated_for": "RF01", "method": 123, "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": [None, "  AIRTIME_PERCENT=9.5  "]},
+                            {"evaluated_for": "RF02", "withhold_reason": "idle_low_rate_client", "contrary_evidence": "not-an-array"},
+                        ],
+                    },
+                },
+            })
+
+            node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const detail = JSON.parse(process.argv[2]);
+const revs = JSON.parse(process.argv[3]);
+
+class NodeEl {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.listeners = {};
+    this.attrs = {};
+    this.textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.hidden = false;
+    this.className = "";
+    this.parentNode = null;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n instanceof NodeEl) { n.parentNode = this; this.children.push(n); }
+      else if (n != null) { this.textContent += String(n); }
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.textContent = "";
+    this.append(...nodes);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  dispatch(ev) { for (const fn of this.listeners[ev] || []) fn(); }
+  findAll(pred, out = []) {
+    if (pred(this)) out.push(this);
+    for (const c of this.children) c.findAll(pred, out);
+    return out;
+  }
+}
+const byId = new Map();
+const make = (id, tag = "div") => { const n = new NodeEl(tag); byId.set(id, n); return n; };
+const doc = {
+  createElement: (tag) => new NodeEl(tag),
+  getElementById: (id) => byId.get(id) || make(id),
+  querySelector: () => ({ value: "csrf" }),
+};
+make("detail"); make("detailBody");
+const start = src.indexOf("const radioPolicyLabels=");
+const end = src.indexOf("let clientPage=1");
+const sandbox = {
+  console, URLSearchParams, document: doc,
+  $: (id) => doc.getElementById(id),
+  el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
+  table: (h, rows) => { const w = doc.createElement("div"); for (const r of rows) { const tr = doc.createElement("tr"); for (const c of r) { const td = doc.createElement("td"); if (c instanceof NodeEl) td.append(c); else td.textContent = c == null ? "" : String(c); tr.append(td); } w.append(tr); } return w; },
+  kst: (t) => "KST(" + t + ")",
+  detailLink: () => doc.createElement("a"),
+  request: async () => detail,
+  expired: false, selected: null, view: "history",
+  submittedFilters: {}, submittedSearch: "",
+  clearDetail: () => {}, render: () => {}, navigate: () => {},
+  fetch: async () => { throw new Error("unexpected fetch"); },
+};
+vm.createContext(sandbox);
+vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openIncident;", sandbox);
+
+(async () => {
+  await sandbox.openIncident(detail.incident_id);
+  const body = doc.getElementById("detailBody");
+  const revSelect = body.findAll(n => n.tagName === "SELECT")[0];
+  const getBasis = () => body.findAll(n => n.tagName === "P").map(n => n.textContent).find(t => t.includes("보류 사유:"));
+
+  // Default latest (estimated provenance saved via record_normalized_candidates) preserves airtime_percent=18.5!
+  const bEst = getBasis();
+  assert(bEst.includes("airtime_percent=18.5"), "verified estimated must preserve airtime_percent=18.5: " + bEst);
+
+  // Measured provenance saved via record_normalized_candidates preserves airtime_percent=20.0!
+  revSelect.value = String(revs.meas);
+  revSelect.dispatch("change");
+  const bMeas = getBasis();
+  assert(bMeas.includes("airtime_percent=20.0"), "verified measured must preserve airtime_percent=20.0: " + bMeas);
+
+  // Real method-less SQLite legacy revision -> MUST show measurement-method-unverified, NEVER airtime_percent=12.0 or indirect!
+  revSelect.value = String(revs.methodless);
+  revSelect.dispatch("change");
+  const bMl = getBasis();
+  assert(bMl.includes("과거 기록 비중(측정 방식 미확인 · 수치 Airtime 미검증)"), "method-less legacy label: " + bMl);
+  assert(!bMl.includes("airtime_percent=12.0"), "method-less legacy must not expose raw airtime_percent=12.0: " + bMl);
+  assert(!bMl.includes("레거시 간접"), "method-less legacy must not guess indirect: " + bMl);
+
+  // Explicit indirect legacy revision -> shows explicit indirect non-Airtime label!
+  revSelect.value = String(revs.exp_ind);
+  revSelect.dispatch("change");
+  const bEi = getBasis();
+  assert(bEi.includes("레거시 간접 비교 비중(수치 Airtime 아님)"), "explicit indirect legacy label: " + bEi);
+  assert(!bEi.includes("airtime_percent=11.0"), "explicit indirect legacy must not expose raw airtime_percent=11.0: " + bEi);
+
+  // Malformed / corrupted revision -> renders safely and masks AIRTIME_PERCENT=9.5!
+  revSelect.value = String(revs.malformed);
+  revSelect.dispatch("change");
+  const bMal = getBasis();
+  assert(bMal.includes("과거 기록 비중(측정 방식 미확인 · 수치 Airtime 미검증)"), "malformed entry masked: " + bMal);
+  assert(!bMal.includes("AIRTIME_PERCENT=9.5"), "malformed uppercase airtime_percent must not leak: " + bMal);
+
+  // Preserved operator review on historical legacy revision remains visible in table!
+  const tds = body.findAll(n => n.tagName === "TD").map(n => n.textContent).join(" ");
+  assert(tds.includes("판단 보류") && tds.includes("insufficient_evidence"), "legacy review preserved: " + tds);
+  console.log("LEGACY_METHODLESS_UI_OK");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+            proc = subprocess.run(
+                [
+                    "node", "-e", node_script, str(DIAGNOSTIC_JS),
+                    _json.dumps(detail_payload),
+                    _json.dumps({"methodless": rev_methodless, "exp_ind": rev_exp_ind, "meas": rev_meas, "est": rev_est, "malformed": rev_mal}),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("LEGACY_METHODLESS_UI_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

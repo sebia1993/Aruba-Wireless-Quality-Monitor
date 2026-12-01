@@ -64,7 +64,10 @@ def metric(value,unit):
 
 def names(evidence):
     parts=[]
-    for c in evidence.get("candidates",[]):
+    raw=evidence.get("candidates")
+    if not isinstance(raw,(list,tuple)):raw=()
+    for c in raw:
+        if not isinstance(c,dict):continue
         code=c.get("code")
         label=CANDIDATES.get(code,"미확인 후보")
         if code in ("RF01","RF02") and c.get("method")=="indirect":
@@ -74,8 +77,13 @@ def names(evidence):
 
 def _format_contrary(token, item):
     text=line(token)
-    if item.get("method")=="indirect" and text.startswith("airtime_percent="):
-        return "legacy_indirect_ratio_not_airtime"
+    if text.lower().startswith("airtime_percent="):
+        method=item.get("method")
+        if method in ("measured","estimated"):
+            return text
+        if method=="indirect":
+            return "legacy_indirect_ratio_not_airtime"
+        return "legacy_unverified_method_ratio(측정 방식 미확인 과거 기록)"
     return text
 
 def _withheld_entries(evidence):
@@ -88,10 +96,13 @@ def _withheld_entries(evidence):
         if not isinstance(item,dict):continue
         code=item.get("evaluated_for")
         reason=item.get("withhold_reason")
-        if not reason:continue
-        contrary=[_format_contrary(c, item) for c in (item.get("contrary_evidence") or ()) if c]
+        if not isinstance(reason,str) or not reason.strip():continue
+        raw_contrary=item.get("contrary_evidence")
+        if not isinstance(raw_contrary,(list,tuple)):
+            raw_contrary=()
+        contrary=[_format_contrary(c, item) for c in raw_contrary if c is not None and str(c).strip()]
         out.append({"code":line(code) if code else "미지정",
-                    "label":CANDIDATES.get(code,"미확인 후보") if code else "원인 미확인",
+                    "label":CANDIDATES.get(code,"미확인 후보") if isinstance(code,str) else "원인 미확인",
                     "reason_code":line(reason),
                     "reason_label":WITHHOLD_REASONS.get(reason,line(reason)),
                     "contrary":contrary})
@@ -388,7 +399,7 @@ def rows(detail):
             event_at_kst=time_label(event_at) if event_at is not None else None,state=state,
             utilization_percent=e.get("utilization"),interference_percent=e.get("interference"),
             noise_dbm=e.get("noise"),quality_score=e.get("quality_score"),
-            candidates=",".join(c["code"] for c in e.get("candidates",[])),
+            candidates=",".join(line(c.get("code")) for c in (e.get("candidates") if isinstance(e.get("candidates"),(list,tuple)) else ()) if isinstance(c,dict) and isinstance(c.get("code"),str)),
             client_correlation_evidence=("historical aggregate / "+time_label(e["client_correlation"]["interval_end"])+
                 " / candidate count "+str(e["client_correlation"]["candidate_count"])+
                 " / min comparable "+str(e["client_correlation"]["min_comparable"])+

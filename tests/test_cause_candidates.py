@@ -2311,6 +2311,189 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         self.assertNotIn("airtime_percent=12.0", legacy_sum)
         self.assertIn("legacy_indirect_ratio_not_airtime", legacy_csv)
 
+    def test_final03r_indirect02_legacy_methodless_sqlite_reopen_provenance_and_malformed_compat(self):
+        """FINAL-03R-INDIRECT-02: real SQLite legacy methodless below_occupancy_candidate_floor + airtime_percent=... reopen, new provenance propagation (measured/estimated/indirect), review/history preservation, and malformed input safety."""
+        import csv
+        import io
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "store"
+            store = Store(root, mode="diagnostic")
+            ledger = QualityLedger(store)
+            for t in (1000, 1180, 1360):
+                r = observation(t)
+                s = snap(t)
+                store.save(r)
+                q = ledger.evaluate([r], [s], t, {r.radio_id: t})
+            ctx = f"{s.field_tag}|{s.field_connection}|{r.epoch}"
+            ident = q[r.radio_id]["incident_id"]
+
+            # 1) Persist an exact legacy pre-FINAL-03R-INDIRECT-02 revision directly into SQLite:
+            #    method-less below_occupancy_candidate_floor with raw airtime_percent=12.0!
+            with store.lock, store._db(store.root / "core.db") as c:
+                row = c.execute(
+                    "SELECT evidence_rev, evidence FROM rf_incidents WHERE incident_id=?",
+                    (ident,),
+                ).fetchone()
+                legacy_rev = row[0] + 1
+                legacy_ev = json.loads(row[1])
+                legacy_ev["cause_evaluation"] = {
+                    "evaluated_at": 1362,
+                    "service_impact": "unverified",
+                    "withheld": [{
+                        "evaluated_for": "RF01",
+                        "withhold_reason": "below_occupancy_candidate_floor",
+                        "contrary_evidence": ["airtime_percent=12.0"],
+                    }],
+                }
+                legacy_payload = json.dumps(legacy_ev, sort_keys=True, allow_nan=False)
+                c.execute(
+                    "UPDATE rf_incidents SET evidence_rev=?, evidence=? WHERE incident_id=?",
+                    (legacy_rev, legacy_payload, ident),
+                )
+                c.execute(
+                    "INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",
+                    (ident, legacy_rev, 1362, "PERSISTENT", legacy_payload),
+                )
+
+            # Record an operator review against the legacy revision (must stay immutable forever).
+            self.assertTrue(
+                ledger.incidents.review(ident, legacy_rev, "rev-legacy", "alice", "inconclusive", "insufficient_evidence", "RF04")["recorded"]
+            )
+
+            # 2) Reopen SQLite fresh: raw stored DB JSON stays untouched, while summary/HTML/CSV
+            #    label the method-less record as measurement-method unverified (NEVER raw airtime_percent=12.0
+            #    and NEVER guessing measured/estimated/indirect!).
+            reopened = Incidents(Store(root, mode="diagnostic"))
+            d_legacy = reopened.detail(ident)
+            wh_legacy_raw = d_legacy["evidence"]["cause_evaluation"]["withheld"][0]
+            self.assertNotIn("method", wh_legacy_raw)
+            self.assertEqual(wh_legacy_raw["contrary_evidence"], ["airtime_percent=12.0"])
+
+            sum_legacy = summary(d_legacy)
+            html_legacy = incident_html(d_legacy).decode("utf-8")
+            csv_legacy = incident_csv(d_legacy).decode("utf-8-sig")
+            for rep in (sum_legacy, html_legacy, csv_legacy):
+                self.assertIn("legacy_unverified_method_ratio(측정 방식 미확인 과거 기록)", rep)
+                self.assertNotIn("airtime_percent=12.0", rep)
+                self.assertNotIn("legacy_indirect_ratio_not_airtime", rep)
+
+            # 3) New save -> reopen path: verified measured & estimated preserve method provenance in SQLite
+            #    and preserve exact numeric airtime_percent=... meaning, while prior method-less revision stays intact!
+            self.assertTrue(reopened.record_normalized_candidates(
+                r, q[r.radio_id], ctx, 1365,
+                {
+                    "rf01": {
+                        "target": {
+                            "radio_id": r.radio_id, "epoch_valid": True, "source_conflict": False,
+                            "observed_at": 1360, "overlap_ratio": 0.92, "active_traffic": True,
+                            "airtime_method": "measured", "field_validated": True, "airtime_percent": 20.0,
+                            "source": "attested-measured-counter-v2",
+                        },
+                        "peers": _peers(2),
+                    }
+                },
+            ))
+            d_meas = Incidents(Store(root, mode="diagnostic")).detail(ident)
+            rev_meas = d_meas["revision"]
+            self.assertGreater(rev_meas, legacy_rev)
+            wh_meas = d_meas["evidence"]["cause_evaluation"]["withheld"][0]
+            self.assertEqual(wh_meas["method"], "measured")
+            self.assertEqual(wh_meas["contrary_evidence"], ["airtime_percent=20.0"])
+            sum_meas = summary(d_meas)
+            html_meas = incident_html(d_meas).decode("utf-8")
+            csv_meas = incident_csv(d_meas).decode("utf-8-sig")
+            for rep in (sum_meas, html_meas, csv_meas):
+                self.assertIn("airtime_percent=20.0", rep)
+            # In CSV timeline rows: current measured row preserves airtime_percent=20.0,
+            # while historical legacy_rev evidence row STILL renders as method-unverified!
+            csv_rows = list(csv.DictReader(io.StringIO(csv_meas)))
+            sum_row = next(x for x in csv_rows if x["record_type"] == "summary")
+            hist_legacy_row = next(x for x in csv_rows if x["record_type"] == "evidence" and x["revision"] == str(legacy_rev))
+            self.assertIn("airtime_percent=20.0", sum_row["cause_contrary_evidence"])
+            self.assertIn("legacy_unverified_method_ratio(측정 방식 미확인 과거 기록)", hist_legacy_row["cause_contrary_evidence"])
+            self.assertNotIn("airtime_percent=12.0", hist_legacy_row["cause_contrary_evidence"])
+
+            # Verified estimated provenance via real record_normalized_candidates -> SQLite -> reopen!
+            self.assertTrue(reopened.record_normalized_candidates(
+                r, q[r.radio_id], ctx, 1366,
+                {
+                    "rf01": {
+                        "target": {
+                            "radio_id": r.radio_id, "epoch_valid": True, "source_conflict": False,
+                            "observed_at": 1360, "overlap_ratio": 0.92, "active_traffic": True,
+                            "airtime_method": "estimated", "field_validated": True, "airtime_percent": 18.5,
+                            "source": "attested-estimated-tx-v2",
+                        },
+                        "peers": _peers(2),
+                    }
+                },
+            ))
+            d_est = Incidents(Store(root, mode="diagnostic")).detail(ident)
+            wh_est = d_est["evidence"]["cause_evaluation"]["withheld"][0]
+            self.assertEqual(wh_est["method"], "estimated")
+            self.assertIn("airtime_percent=18.5", summary(d_est))
+            self.assertIn("airtime_percent=18.5", incident_csv(d_est).decode("utf-8-sig"))
+
+            # Verified indirect low-share via real record_normalized_candidates -> SQLite -> reopen!
+            self.assertTrue(reopened.record_normalized_candidates(
+                r, q[r.radio_id], ctx, 1367,
+                {
+                    "rf01": {
+                        "target": {
+                            "radio_id": r.radio_id, "epoch_valid": True, "source_conflict": False,
+                            "observed_at": 1360, "overlap_ratio": 0.92, "active_traffic": True,
+                            "airtime_method": "indirect", "field_validated": True,
+                            "indirect_cohort_aligned": True, "indirect_cohort_reason": "aligned",
+                            "indirect_evidence_confirmed": False, "indirect_dominant_tx": False,
+                            "indirect_frame_share": 7.7,
+                            "source": "attested-indirect-activity",
+                        },
+                        "peers": _peers(2),
+                    }
+                },
+            ))
+            d_ind = Incidents(Store(root, mode="diagnostic")).detail(ident)
+            wh_ind = d_ind["evidence"]["cause_evaluation"]["withheld"][0]
+            self.assertEqual(wh_ind["method"], "indirect")
+            self.assertEqual(wh_ind["contrary_evidence"], ["indirect_frame_share=7.7pct_not_airtime"])
+            self.assertIn("indirect_frame_share=7.7pct_not_airtime", summary(d_ind))
+            self.assertNotIn("airtime_percent=", summary(d_ind))
+            # Verify raw historical legacy revision & operator review in SQLite remained completely untouched!
+            hist_tl = next(x for x in d_ind["timeline"] if x["revision"] == legacy_rev)
+            self.assertNotIn("method", hist_tl["evidence"]["cause_evaluation"]["withheld"][0])
+            self.assertEqual(hist_tl["evidence"]["cause_evaluation"]["withheld"][0]["contrary_evidence"], ["airtime_percent=12.0"])
+            self.assertTrue(any(rv["revision"] == legacy_rev and rv["candidate"] == "RF04" for rv in d_ind["reviews"]))
+
+            # 4) Explicit indirect legacy record vs malformed/corrupted inputs fail safely without guessing!
+            explicit_ind = json.loads(json.dumps(d_legacy))
+            explicit_ind["evidence"]["cause_evaluation"]["withheld"] = [{
+                "evaluated_for": "RF01", "method": "indirect",
+                "withhold_reason": "below_occupancy_candidate_floor",
+                "contrary_evidence": ["airtime_percent=12.0"],
+            }]
+            self.assertIn("legacy_indirect_ratio_not_airtime", summary(explicit_ind))
+            self.assertNotIn("airtime_percent=12.0", summary(explicit_ind))
+
+            malformed = json.loads(json.dumps(d_legacy))
+            malformed["evidence"]["candidates"] = [None, "bad", {"code": "RF04", "label": "Radio congestion", "confidence": "medium", "basis": [], "limit": "unverified"}]
+            malformed["evidence"]["cause_evaluation"]["withheld"] = [
+                None,
+                "not-a-dict",
+                {"evaluated_for": "RF01", "withhold_reason": "", "contrary_evidence": ["airtime_percent=1.0"]},
+                {"evaluated_for": "RF01", "method": None, "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": "not-a-list"},
+                {"evaluated_for": "RF01", "method": 123, "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": [None, 42, "  AIRTIME_PERCENT=9.5  "]},
+                {"evaluated_for": "RF01", "method": "MEASURED", "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": ["airtime_percent=8.0"]},
+            ]
+            mal_sum = summary(malformed)
+            mal_html = incident_html(malformed).decode("utf-8")
+            mal_csv = incident_csv(malformed).decode("utf-8-sig")
+            for rep in (mal_sum, mal_html, mal_csv):
+                self.assertIn("legacy_unverified_method_ratio(측정 방식 미확인 과거 기록)", rep)
+                self.assertNotIn("AIRTIME_PERCENT=9.5", rep)
+                self.assertNotIn("airtime_percent=8.0", rep)
+
 
 if __name__ == "__main__":
     unittest.main()
