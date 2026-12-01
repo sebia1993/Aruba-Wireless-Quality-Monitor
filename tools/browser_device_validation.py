@@ -228,8 +228,12 @@ def verify(output):
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#check-service-setup").click()
+            expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
             expect(page.locator("#handoff-status")).to_contain_text("전환 준비 완료")
+            page.locator("#check-service-setup").click()
+            expect(page.locator("#service-setup-result")).to_contain_text("승인 주소 미확인")
             expect(page.locator("#open-service-dashboard")).to_be_enabled()
             page.locator("#open-service-dashboard").click()
             expect(page.locator("#notice")).to_contain_text("승인된 HTTPS 운영 주소를 확인할 수 없습니다")
@@ -261,6 +265,8 @@ def verify(output):
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()
             devices.service_endpoint = lambda: "https://ops.example:8443/"
+            page.locator("#check-service-setup").click()
+            expect(page.locator("#service-setup-result")).to_contain_text("승인 주소를 확인했습니다")
             navigations = []
             def intercept(route):
                 navigations.append((route.request.url, route.request.all_headers()))

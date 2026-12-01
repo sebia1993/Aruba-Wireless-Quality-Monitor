@@ -63,13 +63,14 @@ class _LoginBatch:
 
 class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
-    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None):
+    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None):
         self.profiles = profiles if profiles is not None else Profiles()
         self.monitor = monitor if monitor is not None else DeviceMonitor()
         self.lock = RLock()
         self.closed = False
         self.handoff_pending = False
         self.service_endpoint = service_endpoint
+        self.service_status = service_status
         self.interval = self.profiles.poll_interval()
         self.alerts_enabled = self.profiles.alerts_enabled()
         self.monitored = set()
@@ -335,18 +336,30 @@ class DeviceWeb:
                         or any(ord(ch) < 32 or ord(ch) == 127 for ch in query)):
                     raise ValueError("검색 범위를 확인하세요.")
                 return self._snapshot(None, table, page, query=query.strip())
-            if action == "service_dashboard":
+            if action in ("service_setup", "service_dashboard"):
                 if set(data) != {"action"}:
                     raise ValueError("운영 화면 요청을 확인하세요.")
                 # Resolve only after an explicit handoff and confirmed local drain.
                 # Never accept a URL, proxy credentials, probe WLCs, or start SCM.
-                if not self.handoff_pending or self._ownership() != "idle":
+                drained = self.handoff_pending and self._ownership() == "idle"
+                if action == "service_setup":
+                    try:
+                        state = self.service_status() if self.service_status else "unknown"
+                    except (OSError, RuntimeError):
+                        state = "unknown"
+                    if state not in ("missing", "stopped", "starting", "running", "stopping", "other"):
+                        state = "unknown"
+                    if not drained:
+                        return {"service": state, "address": "handoff_required"}
+                elif not drained:
                     raise CollectionBusy("local handoff not ready", reason="handoff_pending")
                 try:
                     value = self.service_endpoint() if self.service_endpoint else None
                     endpoint = dashboard_url(value) if value is not None else None
                 except (OSError, ValueError, RuntimeError):
                     endpoint = None
+                if action == "service_setup":
+                    return {"service": state, "address": "approved" if endpoint else "unavailable"}
                 return {"url": endpoint}
             if action in ("prepare_handoff", "enable_local"):
                 if set(data) != {"action"}:

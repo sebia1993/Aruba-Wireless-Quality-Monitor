@@ -206,6 +206,7 @@ function render() {
     (snapshot.local_ownership==="idle"?"전환 준비 완료 · 로컬 조회 차단 중 · 운영 서비스는 트레이에서 시작":
     "전환 준비 중 · 새 로컬 조회 차단 · SSH 종료 확인 필요"):"로컬 조회 요청 가능 · 실제 접속 전 수집 권한 확인";
   $("prepare-handoff").disabled=busy;
+  $("check-service-setup").disabled=busy;
   $("enable-local").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   renderControls();
@@ -306,6 +307,24 @@ async function openServiceDashboard() {
   }catch(error){status(error.message);}
   finally{busy=false;render();}
 }
+async function checkServiceSetup() {
+  if (busy || !snapshot) return;
+  busy = true;
+  render();
+  const output = $("service-setup-result");
+  try {
+    const result = await api({action:"service_setup"});
+    const states = {missing:"미등록", stopped:"중지", starting:"시작 중", running:"실행 중", stopping:"중지 중", other:"전환 중"};
+    const address = {
+      handoff_required:"승인 주소는 로컬 수집 종료와 전환 준비가 끝나면 확인할 수 있습니다.",
+      approved:"승인 주소를 확인했습니다. 운영 관제 화면을 열어 인증서와 로그인을 확인하세요.",
+      unavailable:"승인 주소 미확인. 트레이에서 서비스 상태를 확인하거나 관리자에게 HTTPS 주소 구성을 요청하세요."
+    };
+    output.textContent = "마지막 확인 " + new Date().toLocaleTimeString("ko-KR") +
+      " · 이 PC의 서비스 " + (states[result.service] || "확인 불가") + " · " + address[result.address];
+  } catch (error) { output.textContent = error.message; }
+  finally { busy = false; render(); }
+}
 async function act(data, message, after) {
   if(busy || !snapshot) return;
   busy = true;
@@ -316,6 +335,7 @@ async function act(data, message, after) {
   renderControls();
   try {
     await api(data);
+    if (["prepare_handoff", "enable_local"].includes(data.action)) $("service-setup-result").textContent = "";
     if (["configure", "configure_start"].includes(data.action)) {
       $("password").value = "";
       edited = false;
@@ -372,6 +392,7 @@ $("refresh").addEventListener("click",refresh);
 $("prepare-handoff").addEventListener("click",()=>act({action:"prepare_handoff"},"서비스 전환 준비를 요청했습니다. SSH 종료 상태를 확인하세요."));
 $("enable-local").addEventListener("click",()=>act({action:"enable_local"},"로컬 조회 요청을 허용했습니다. 자동 접속은 하지 않습니다."));
 $("open-service-dashboard").addEventListener("click",openServiceDashboard);
+$("check-service-setup").addEventListener("click",checkServiceSetup);
 $("save").addEventListener("click", () => configure(false));
 $("start").addEventListener("click", () => configure(true));
 $("overview-start").addEventListener("click", () => configure(true));

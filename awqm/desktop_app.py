@@ -33,7 +33,7 @@ class Dashboard:
             return approved_url
         if self.local_port is None:
             from .device_web import DeviceWeb
-            self.devices = DeviceWeb(service_endpoint=resolve_service_dashboard)
+            self.devices = DeviceWeb(service_endpoint=resolve_service_dashboard, service_status=service_state)
             self.resources.callback(self.devices.close)
             server = self.resources.enter_context(desktop_server(
                 0, settings_token=self.settings_token, devices=self.devices))
@@ -55,6 +55,8 @@ class Dashboard:
 
 
 def service_state():
+    if sys.platform != "win32":
+        return "unknown"
     import pywintypes
     import win32serviceutil
     try:

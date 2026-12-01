@@ -26,6 +26,32 @@ def configure(count):
 
 
 class LocalHandoffTests(unittest.TestCase):
+    def test_service_preparation_reports_only_local_state_until_drain(self):
+        with TemporaryDirectory() as root:
+            calls = []
+            def endpoint():
+                calls.append(True)
+                return 'https://ops.example/'
+            web = DeviceWeb(Profiles(root), DeviceMonitor(), service_endpoint=endpoint,
+                            service_status=lambda: 'stopped')
+            try:
+                check = {'action': 'service_setup'}
+                self.assertEqual(web.dispatch(check), {'service': 'stopped', 'address': 'handoff_required'})
+                self.assertEqual(calls, [])
+                web.dispatch({'action': 'prepare_handoff'})
+                self.assertEqual(web.dispatch(check), {'service': 'stopped', 'address': 'approved'})
+                self.assertEqual(calls, [True])
+                web.service_endpoint = lambda: 'http://ops.example/'
+                self.assertEqual(web.dispatch(check)['address'], 'unavailable')
+                self.assertEqual(web.dispatch({'action':'service_dashboard'}), {'url': None})
+                web.dispatch({'action':'enable_local'})
+                web.service_status = lambda: 'unexpected-sensitive-output'
+                self.assertEqual(web.dispatch(check), {'service':'unknown', 'address':'handoff_required'})
+                with self.assertRaises(ValueError):
+                    web.dispatch(dict(check, url='https://other.example/'))
+            finally:
+                web.close()
+
     def test_multi_slot_drain_blocks_stale_tabs_and_no_automatic_login(self):
         with TemporaryDirectory() as root:
             lock = Lock()
