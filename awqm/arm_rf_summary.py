@@ -129,3 +129,50 @@ def rf_summary(text, expected_ap):
                 completeness_verified=False,sample_time_verified=False,
                 noise_unit_verified=False,utilization_window_verified=False,
                 secondary_sections_verified=False)
+
+
+VERBOSE_CONTRACT="aos8-arm-rf-summary-verbose-v1"
+ECHO_VERBOSE=re.compile(
+    r"(?:\([^()\r\n]{1,128}\)(?:\s*\[[^\[\]\r\n]{1,128}\])?(?:\s*\(config\))?\s*#\s*)?"
+    r"show ap arm rf-summary ap-name ([A-Za-z0-9_.-]{1,128})\s+verbose",
+    re.ASCII,
+)
+
+
+def rf_summary_verbose(text, expected_ap):
+    """D12 offline verbose RF summary parser (documented channel + interface sections)."""
+    if not isinstance(expected_ap,str) or not AP.fullmatch(expected_ap):
+        raise ParseError("valid expected AP name required")
+    if not isinstance(text,str) or len(text)>512_000:
+        raise ParseError("invalid RF summary verbose size")
+    lines=[line.strip() for line in cleaned(text).splitlines() if line.strip()]
+    if not lines:
+        raise ParseError("empty RF summary verbose output")
+    m=ECHO_VERBOSE.fullmatch(lines[0])
+    if not m or m[1]!=expected_ap:
+        raise ParseError("verbose RF summary target echo missing or mismatched")
+    # Reuse the strict D04 channel summary parser on the body after the verbose echo.
+    base=rf_summary("\n".join(lines[1:]),expected_ap)
+    interfaces=[]
+    current=None
+    for line in lines[1:]:
+        if line.startswith("Interface Name"):
+            parts=line.split(":",1)
+            if len(parts)==2 and parts[1].strip():
+                current={"interface":parts[1].strip(),"phy_type":None,
+                         "current_assignment":None,"arm_edge_state":None,"assignment_mode":None}
+                interfaces.append(current)
+        elif current is not None and ":" in line:
+            k,v=[x.strip() for x in line.split(":",1)]
+            nk=norm(k)
+            if nk=="phy-type" and v in BANDS:
+                current["phy_type"]=v
+            elif nk=="current arm assignment" and v:
+                current["current_assignment"]=v
+            elif nk=="arm edge state" and v:
+                current["arm_edge_state"]=v
+            elif nk=="assignment mode" and v:
+                current["assignment_mode"]=v
+    return dict(base,command_id="D12",parser_contract=VERBOSE_CONTRACT,
+                interfaces=interfaces,interface_count=len(interfaces),
+                verbose_history_verified=False)

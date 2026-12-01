@@ -14,7 +14,7 @@ from .ap_anchors import standby,uac_database
 from .ap_port_status import port_status
 from .radio_stats import radio_stats
 from .arm_history import arm_history
-from .arm_rf_summary import rf_summary
+from .arm_rf_summary import rf_summary,rf_summary_verbose
 from .client_info_airtime import client_info,parse as parse_client_info,inspect as inspect_client_info
 from .airtime_contract import estimated_transmission,inspect_counter_pair
 from .counter_epoch import inspect_epoch_pair
@@ -22,8 +22,10 @@ from .cluster_peer_observations import heartbeat_counters, vlan_probe_status
 from .cluster_history import cluster_history
 from .client_trail import client_trail
 from .monitor_ap_list import monitor_ap_list
+from .standby_bss import standby_bss_table
+from .aaa_cluster_essid import aaa_cluster_essid
 PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
-         "client":client_table,"stats":station_stats,"bss":bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history,"client-trail":client_trail,"monitor-ap-list":monitor_ap_list}
+         "client":client_table,"stats":station_stats,"bss":bss_table,"bss-standby":standby_bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"rf-summary-verbose":rf_summary_verbose,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history,"client-trail":client_trail,"monitor-ap-list":monitor_ap_list,"aaa-cluster-essid":aaa_cluster_essid}
 
 def main():
     p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
@@ -31,12 +33,14 @@ def main():
     p.add_argument("file",type=Path)
     p.add_argument("--detail",action="store_true",help="show parsed fields locally; may include sensitive data")
     p.add_argument("--compare-file",type=Path,help="second local client-info-airtime output; no ratio calculation")
-    p.add_argument("--ap-name",help="expected AP name for offline ap-port/radio-stats/arm-history/rf-summary/monitor-ap-list validation")
+    p.add_argument("--ap-name",help="expected AP name for offline ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list validation")
     p.add_argument("--radio-id",type=int,choices=(0,1,2),help="expected Radio ID for offline radio-stats validation")
     p.add_argument("--client-mac",help="expected MAC for local client-trail validation")
+    p.add_argument("--essid",help="expected ESSID for offline aaa-cluster-essid validation")
     a=p.parse_args()
     if (a.kind=="client-trail") != (a.client_mac is not None):p.error("--client-mac is required only for client-trail")
-    if (a.kind in ("ap-port","radio-stats","arm-history","rf-summary","monitor-ap-list")) != (a.ap_name is not None):p.error("--ap-name is required only for ap-port/radio-stats/arm-history/rf-summary/monitor-ap-list")
+    if (a.kind=="aaa-cluster-essid") != (a.essid is not None):p.error("--essid is required only for aaa-cluster-essid")
+    if (a.kind in ("ap-port","radio-stats","arm-history","rf-summary","rf-summary-verbose","monitor-ap-list")) != (a.ap_name is not None):p.error("--ap-name is required only for ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list")
     if (a.kind=="radio-stats") != (a.radio_id is not None):p.error("--radio-id is required only for radio-stats")
     if a.compare_file and a.kind!="client-info-airtime":p.error("--compare-file is only for client-info-airtime")
     try:
@@ -57,6 +61,20 @@ def main():
             # Safe summary even when --detail is supplied: no raw fields,
             # peer IDs, MACs, driver interfaces or counter values.
             print(json.dumps({"kind":a.kind,**inspect_client_info(first,second)},ensure_ascii=False,indent=2))
+            return
+        if a.kind=="bss-standby":
+            result=standby_bss_table(raw)
+            report={k:v for k,v in result.items() if k != "rows"}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="aaa-cluster-essid":
+            result=aaa_cluster_essid(raw,a.essid)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("command_id","parser_contract","layout","row_count","field_validated")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
             return
         if a.kind=="monitor-ap-list":
             result=monitor_ap_list(raw,a.ap_name)
@@ -86,6 +104,13 @@ def main():
             if a.detail:report["observation"]=result
             print(json.dumps(report,ensure_ascii=False,indent=2))
             return
+        if a.kind=="rf-summary-verbose":
+            result=rf_summary_verbose(raw,a.ap_name)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("field_validated","row_count","unparsed_tail_lines","interface_count")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
         if a.kind=="arm-history":
             result=arm_history(raw,a.ap_name)
             report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("field_validated","interface_count","event_count")}
@@ -108,6 +133,10 @@ def main():
             return
         result=PARSERS[a.kind](raw)
     except (OSError,UnicodeError,ParseError) as exc:
+        if a.kind=="bss-standby":
+            p.exit(2,"Parser validation failed: invalid or unreadable standby BSS table\n")
+        if a.kind=="aaa-cluster-essid":
+            p.exit(2,"Parser validation failed: invalid or unreadable AAA cluster ESSID output\n")
         if a.kind=="monitor-ap-list":
             p.exit(2,"Parser validation failed: invalid or unreadable monitor AP list\n")
         if a.kind=="client-trail":

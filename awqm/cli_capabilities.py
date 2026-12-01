@@ -31,15 +31,15 @@ CATALOG = (
     ("D07", "show ap port status", "offline"),
     ("D08", "show ap arm history", "offline"),
     ("D09", "show ap client trail-info", "offline"),
-    ("D10", "show aaa cluster essid", "pending"),
+    ("D10", "show aaa cluster essid", "offline"),
     ("D11", "show ap debug client-info", "offline"),
-    ("D12", "show ap arm rf-summary verbose", "pending"),
+    ("D12", "show ap arm rf-summary verbose", "offline"),
     ("C08", "show lc-cluster history", "offline"),
     ("C09", "show lc-cluster heartbeat counters", "offline"),
     ("C10", "show lc-cluster global-events", "pending"),
     ("C11", "show lc-cluster vlan-probe status", "offline"),
     ("V01", "show ap uac-database", "base"),
-    ("V02", "show ap bss-table standby", "pending"),
+    ("V02", "show ap bss-table standby", "offline"),
 )
 
 # A successful command is a parsed response, not acceptance of metrics.
