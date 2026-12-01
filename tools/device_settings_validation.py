@@ -30,16 +30,40 @@ from tools.installed_app_validation import wait_for
 
 HOSTS = [f"127.0.0.{index}" for index in range(1, 7)]
 HOSTNAME_COMMAND = "show hostname"
+RADIO_COMMAND = "show ap radio-summary"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
 
 
+def send_paged_radio(channel, body, prompt):
+    # The page boundary falls between the two radio rows, before the count footer.
+    first, second, footer = body.rsplit("\r\n", 2)
+    channel.sendall((RADIO_COMMAND + "\r\n" + first + "\r\n-- Mo").encode())
+    channel.sendall(b"re --")
+    channel.settimeout(6)
+    try:
+        advance = channel.recv(256)
+    finally:
+        channel.settimeout(.2)
+    if not advance:
+        raise EOFError()
+    if advance != b" ":
+        raise ValueError("Expected one pager space without a newline")
+    channel.sendall(("\r\x1b[2K" + second + "\r\n" + footer + "\r\n" + prompt).encode())
+
+
 @contextmanager
-def controller(host):
+def controller(host, paging_mode):
     key = paramiko.RSAKey.generate(2048)
     state = {"name": "fixture-" + host.rsplit(".", 1)[1], "deny_name": False, "deny_cli": False}
-    prompt = "fixture-prompt*#"
+    prompt = "fixture-prompt>" if paging_mode == "user" else "fixture-prompt*#"
 
     class Interface(FixtureInterface):
+        def __init__(self):
+            super().__init__()
+            self.expected_probe = ([HOSTNAME_COMMAND] if paging_mode == "user" else ["no paging", HOSTNAME_COMMAND])
+            self.paging_disabled = False
+            self.page_advances = 0
+
         def check_channel_shell_request(self, channel):
             if state["deny_cli"]:
                 self.shell_requests += 1
@@ -91,14 +115,23 @@ def controller(host):
                                 while b"\n" in buffer:
                                     line, buffer = buffer.split(b"\n", 1)
                                     name = line.decode().strip()
-                                    if name == HOSTNAME_COMMAND:
+                                    if name == "no paging":
+                                        if interface.commands or paging_mode == "user":
+                                            raise ValueError("Unexpected terminal setup command")
+                                        interface.paging_disabled = paging_mode == "allowed"
+                                        body = "" if interface.paging_disabled else "% Permission denied"
+                                    elif name == HOSTNAME_COMMAND:
                                         body = "Permission denied" if state["deny_name"] else "hostname is " + state["name"]
                                     elif name in READ_ONLY_COMMANDS:
                                         body = replies[name].replace("\n", "\r\n")
                                     else:
                                         raise ValueError("Unexpected device command")
                                     interface.commands.append(name)
-                                    channel.sendall((name + "\r\n" + body + "\r\n" + prompt).encode())
+                                    if name == RADIO_COMMAND and not interface.paging_disabled:
+                                        send_paged_radio(channel, body, prompt)
+                                        interface.page_advances += 1
+                                    else:
+                                        channel.sendall((name + "\r\n" + body + "\r\n" + prompt).encode())
                 except (EOFError, OSError, paramiko.SSHException):
                     # A failed key check or app cancellation intentionally closes the socket.
                     pass
@@ -155,10 +188,9 @@ def running(entry, env):
 
 
 def collected(sessions, index, description):
-    expected = [HOSTNAME_COMMAND, *READ_ONLY_COMMANDS]
-    wait_for(description, lambda: len(sessions) > index and
-             sessions[index].commands[:len(expected)] == expected)
-    session = sessions[index]
+    session = wait_for(description, lambda: sessions[index] if len(sessions) > index else None)
+    expected = [*session.expected_probe, *READ_ONLY_COMMANDS]
+    wait_for(description, lambda: session.commands[:len(expected)] == expected)
     if session.attempts != [USER] or session.shell_requests != 1:
         raise RuntimeError("Unexpected SSH authentication or shell count")
     return session
@@ -167,7 +199,7 @@ def collected(sessions, index, description):
 def probed(sessions, index):
     wait_for("SSH probe did not close", lambda: len(sessions) > index and sessions[index].disconnected.is_set())
     session = sessions[index]
-    if session.attempts != [USER] or session.commands != [HOSTNAME_COMMAND]:
+    if session.attempts != [USER] or session.commands != session.expected_probe:
         raise RuntimeError("Connection test must authenticate without collecting inventory")
 
 
@@ -218,7 +250,8 @@ def configure(call, password, *, remember=False):
 
 def verify(entry, report, wait_for_refresh=False):
     with tempfile.TemporaryDirectory(prefix="awqm-device-ui-") as temp, ExitStack() as stack:
-        devices = [stack.enter_context(controller(host)) for host in HOSTS]
+        modes = ("allowed", "denied", "user", "allowed", "allowed", "allowed")
+        devices = [stack.enter_context(controller(host, mode)) for host, mode in zip(HOSTS, modes, strict=True)]
         ids = [f"WLC-{index}" for index in range(1, len(devices) + 1)]
         sessions, change_key, first = devices[0]
         root = Path(temp)
@@ -254,9 +287,16 @@ def verify(entry, report, wait_for_refresh=False):
             monitors = [collected(attempts, 1 + int(index == 0), "A registered WLC did not collect")
                         for index, (attempts, _, _) in enumerate(devices)]
             monitor = monitors[0]
-            for id in ids:
-                wait_for("A registered WLC did not provide observations",
-                         lambda: read(call, id)["table"]["total"] == 1)
+            for id, mode, session in zip(ids, modes, monitors, strict=True):
+                wait_for("A registered WLC did not provide observations", lambda: read(call, id)["table"]["total"] == 1)
+                results = read(call, id, "명령 결과")["table"]["rows"]
+                if [(r[0], r[1]) for r in results] != [(name, "조회 성공") for name in READ_ONLY_COMMANDS]:
+                    raise RuntimeError("Expected every command after the pager to succeed on the same session")
+                radios = read(call, id, "Radio")["table"]["rows"]
+                if {r[6] for r in radios} != {"-94", "-96"} or len(radios) != 2:
+                    raise RuntimeError("Radio measurements from both pages did not reach the dashboard")
+                if session.paging_disabled != (mode == "allowed") or bool(session.page_advances) != (mode != "allowed"):
+                    raise RuntimeError("Unexpected paging setup or continuation on the SSH session")
             counts = {}
             for table, expected in (("AP", 1), ("Radio", 2), ("SSID / BSSID", 4)):
                 wait_for("Wrong row count: " + table,
@@ -357,6 +397,8 @@ def verify(entry, report, wait_for_refresh=False):
         result = {"fixture":"six loopback SSH controllers", "registered_and_queried":len(ids),
                   "bare_star_prompt":True, "hostname_retained_after_restart":True, "renamed_hostname_refreshed":True,
                   "cli_rejection_and_hostname_denial_distinguished":True, "changed_key_hides_old_name":True, "application":entry.name,
+                  "sessions_disabling_paging":modes.count("allowed"), "pager_after_denied_setup":True,
+                  "user_mode_pager_without_setup":True, "radio_rows_across_page_boundary":2,
                   "tables":counts, "web_direct_settings":True, "same_key_after_restart":True,
                   "common_account_and_profiles_persisted":True, "interval_persisted":True,
                   "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,

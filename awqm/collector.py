@@ -70,7 +70,7 @@ class TaskQueue:
 class HostKeyUnapproved(RuntimeError):pass
 
 class PinnedSSH:
-    """Explicit testable transport primitive. Live CLI shell/paging/capability handling is pending."""
+    """Pinned SSH transport used by the interactive collection shell."""
     def __init__(self, host, known_hosts, port=22):
         self.host,self.known_hosts,self.port=host,known_hosts,port
         self.client=None

@@ -8,9 +8,12 @@ from .collector import PinnedSSH, command
 PROMPT = re.compile(
     r"(?P<label>\([^\x00-\x1f\x7f]{1,64}?\)|\w[\w.-]{0,63})"
     r"[ \t]*[*^]?[ \t]*(?:\[[^\x00-\x1f\x7f\]]+\][ \t]*)?"
-    r"(?:\(config(?:-[\w-]+)?\)[ \t]*)?[#>][ \t]*"
+    r"(?:\(config(?:-[\w-]+)?\)[ \t]*)?(?P<mode>[#>])[ \t]*"
 )
-PAGER=re.compile(r"--More--[ \t\x08\n]*\Z",re.I)
+PAGER = re.compile(r"^[ \t]*--[ \t]*More[ \t]*--[ \t\x08\n]*\Z", re.I | re.M)
+# The controller may erase its marker with backspaces/spaces or CR + clear-line.
+# Keep the next row's indentation, which can carry table column boundaries.
+PAGER_ERASE = re.compile(r"\A(?:[ \t\x08\r]*[\x08\r]\n?|\n)")
 ANSI=re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 class ShellError(RuntimeError):
@@ -25,11 +28,10 @@ class ShellSession:
         self.max_bytes=max_bytes; self.channel=None; self.prompt=None
         self.lock=threading.Lock()
         self._cancel=threading.Event()
-    def _receive(self,timeout,idle_timeout,*,allow_pager=True):
-        start=self.clock(); last=start; size=0; output=""; pages=0
-        # The greeting is discarded. An SSH banner in a local code page
-        # must not prevent recognition of the printable CLI prompt after it.
-        errors = "replace" if self.prompt is None else "strict"
+    def _receive(self,timeout,idle_timeout,*,allow_pager=True,prompt_only=False):
+        start=self.clock(); last=start; size=0; output=""; completed_pages=[]
+        # Setup consumes only the prompt; banners and refusals can use a local code page.
+        errors = "replace" if prompt_only else "strict"
         decoder=codecs.getincrementaldecoder("utf-8")(errors)
         while self.clock()-start<timeout and self.clock()-last<idle_timeout:
             if self._cancel.is_set():
@@ -43,13 +45,16 @@ class ShellSession:
                     raise ShellError("CLI response size limit")
                 output+=decoder.decode(data)
                 # Handle only the known Aruba pager marker, never send arbitrary input.
-                clean=ANSI.sub("",output).replace("\r","")
-                pager = PAGER.search(clean)
-                if allow_pager and pager and not self.channel.recv_ready():
-                    pages+=1
-                    if pages>1000:
+                clean=ANSI.sub("",output)
+                if completed_pages:
+                    clean = PAGER_ERASE.sub("", clean, count=1)
+                clean = clean.replace("\r", "")
+                pager = PAGER.search(clean) if allow_pager else None
+                if pager and not self.channel.recv_ready():
+                    if len(completed_pages) >= 1000:
                         raise ShellError("pager limit")
-                    output=clean[:pager.start()].replace("\x08","")
+                    completed_pages.append(clean[:pager.start()])
+                    output = ""
                     self.channel.sendall(" ")
                     continue
                 body, _, line = clean.rstrip(" \t\n").rpartition("\n")
@@ -60,7 +65,7 @@ class ShellSession:
                     label = prompt["label"]
                     if self.prompt in (None, label):
                         self.prompt = label
-                        return body
+                        return ("" if prompt_only else "".join(completed_pages) + body), prompt["mode"]
             elif self.channel.closed:
                 raise ShellError("SSH channel closed")
             else:
@@ -75,7 +80,15 @@ class ShellSession:
         self.channel=self.transport.client.invoke_shell(term="vt100",width=512,height=1000)
         self.prompt=None
         try:
-            self._receive(15,15)
+            _, mode = self._receive(15,15,prompt_only=True)
+            if mode == "#":
+                # AOS 8 applies this only to the current enable-mode session.
+                # An AAA rejection is fine once the prompt returns: later show
+                # commands still advance the pager if the controller displays it.
+                if self._cancel.is_set():
+                    raise ShellError("CLI session stopped")
+                self.channel.sendall("no paging\n")
+                self._receive(10, 10, allow_pager=False, prompt_only=True)
         except Exception:
             self.close()
             raise
@@ -91,7 +104,7 @@ class ShellSession:
             self.channel.sendall(cmd+"\n")
             # The hostname reply fits on a single line. Its text can legally
             # contain the pager marker, including at a packet boundary.
-            output=self._receive(timeout,idle_timeout,allow_pager=(cmd != "show hostname"))
+            output, _ = self._receive(timeout,idle_timeout,allow_pager=(cmd != "show hostname"))
             lines=output.lstrip("\n").splitlines()
             if lines and lines[0].strip().endswith(cmd):
                 # Some CLIs redraw the prompt before echoing a command.

@@ -8,11 +8,16 @@ class Clock:
     def sleep(self,n):self.t+=n
 
 class Channel:
-    def __init__(self,chunks):
+    def __init__(self, chunks, paging_response=None):
         self.chunks=list(chunks);self.sent=[];self.closed=False
+        greeting = b"".join(self.chunks).rstrip().splitlines()
+        self.paging_response = greeting[-1] if paging_response is None and greeting else paging_response
     def recv_ready(self):return bool(self.chunks)
     def recv(self,n):return self.chunks.pop(0)
-    def sendall(self,x):self.sent.append(x)
+    def sendall(self, x):
+        self.sent.append(x)
+        if x == "no paging\n" and self.paging_response:
+            self.chunks.append(self.paging_response)
     def close(self):self.closed=True
 
 class Transport:
@@ -45,7 +50,7 @@ class SchedulerTests(unittest.TestCase):
         clock=Clock();s=ShellSession(Transport(c),clock.now,clock.sleep)
         s.open();c.chunks=[b"show cpuload\r\nuser 1%, system 2%, idle 97%\r\n(demo) [node] # "]
         self.assertEqual(s.run("show cpuload"),"user 1%, system 2%, idle 97%")
-        self.assertEqual(c.sent,["show cpuload\n"])
+        self.assertEqual(c.sent,["no paging\n", "show cpuload\n"])
     def test_prompt_with_trailing_newline(self):
         c=Channel([b"(demo) # \r\n"]);clock=Clock()
         s=ShellSession(Transport(c),clock.now,clock.sleep);s.open()
@@ -60,4 +65,63 @@ class SchedulerTests(unittest.TestCase):
         c=Channel([b"(demo) # "]);clock=Clock()
         s=ShellSession(Transport(c),clock.now,clock.sleep);s.open()
         with self.assertRaises(ValueError):s.run("reload")
-        self.assertEqual(c.sent,[])
+        with self.assertRaises(ValueError):s.run("no paging")
+        self.assertEqual(c.sent,["no paging\n"])
+
+    def test_paging_setup_must_finish_before_any_show(self):
+        for response in (b"", b"no paging\r\nother#", b"no paging\r\nPassword:"):
+            with self.subTest(response=response):
+                c = Channel([b"fixture*#"], paging_response=response)
+                clock = Clock()
+                s = ShellSession(Transport(c), clock.now, clock.sleep)
+                with self.assertRaises(ShellError):
+                    s.open()
+                self.assertTrue(c.closed)
+                self.assertIsNone(s.channel)
+                with self.assertRaises(ShellError):
+                    s.run("show cpuload")
+                self.assertEqual(c.sent, ["no paging\n"])
+
+    def test_no_paging_rejection_and_user_mode_allow_paginated_collection(self):
+        for opening, setup, expected_setup in (
+            (b"wlc*#", b"no paging\r\n% Permission denied\r\nwlc*#", ["no paging\n"]),
+            (b"wlc#", b"no paging\r\n% Invalid command\r\nwlc#", ["no paging\n"]),
+            (b"wlc#", "권한 없음\r\nwlc#".encode("cp949"), ["no paging\n"]),
+            (b"wlc>", None, []),
+        ):
+            with self.subTest(opening=opening, setup=setup):
+                channel = Channel([opening], paging_response=setup)
+                clock = Clock()
+                session = ShellSession(Transport(channel), clock.now, clock.sleep)
+                self.addCleanup(session.close)
+                session.open()
+                self.assertEqual(channel.sent, expected_setup)
+                send = channel.sendall
+
+                def reply(input_text):
+                    send(input_text)
+                    if input_text == "show ap radio-summary\n":
+                        channel.chunks = [b"show ap radio-summary\r\nrow one\r\n  \x1b[7m-- Mo",
+                                          b"re --\x1b[0m"]
+                    elif input_text == " ":
+                        if channel.sent.count(" ") == 1:
+                            channel.chunks = [b"\x08"*10 + b" "*10, b"\x08"*10 + b"  row two\r\n--More--"]
+                        else:
+                            channel.chunks = [b"\r\x1b[2K  row three\r\n" + opening]
+                channel.sendall = reply
+                self.assertEqual(session.run("show ap radio-summary"), "row one\n  row two\n  row three")
+                self.assertEqual(channel.sent, [*expected_setup, "show ap radio-summary\n", " ", " "])
+
+    def test_inline_pager_text_in_table_row_is_observation_data(self):
+        clock = Clock()
+        channel = Channel([b"wlc>"])
+        session = ShellSession(Transport(channel), clock.now, clock.sleep)
+        self.addCleanup(session.close)
+        session.open()
+        channel.chunks = [b"show ap radio-summary\r\nAP name: Floor -- More --"]
+        def finish(delay):
+            clock.sleep(delay)
+            channel.chunks.append(b"\r\nwlc>")
+        session.sleep = finish
+        self.assertEqual(session.run("show ap radio-summary"), "AP name: Floor -- More --")
+        self.assertEqual(channel.sent, ["show ap radio-summary\n"])

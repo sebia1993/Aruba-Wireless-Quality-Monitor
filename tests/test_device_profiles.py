@@ -133,7 +133,7 @@ class DeviceSSHTests(unittest.TestCase):
                 try:
                     self.assertEqual(session.run("show cpuload"), CPU)
                     self.assertEqual(peer.attempts, [USER])
-                    self.assertEqual(peer.commands, ["show cpuload"])
+                    self.assertEqual(peer.commands, ["no paging", "show cpuload"])
                     with self.assertRaises(ValueError):
                         session.run("show cpuload\nconfigure terminal")
                 finally:

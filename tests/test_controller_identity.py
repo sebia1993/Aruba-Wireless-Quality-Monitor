@@ -25,7 +25,7 @@ class ControllerIdentityTests(unittest.TestCase):
         channel.chunks = [b"show cpuload\r\nrows end in #\r\nother#",
                           b" is a data line\r\nfixture^#"]
         self.assertEqual(session.run("show cpuload"), "rows end in #\nother# is a data line")
-        self.assertEqual(channel.sent, ["show hostname\n", "show cpuload\n"])
+        self.assertEqual(channel.sent, ["no paging\n", "show hostname\n", "show cpuload\n"])
 
     def test_aruba_user_mode_and_marked_contexts(self):
         for opening, closing in [
@@ -86,7 +86,7 @@ class ControllerIdentityTests(unittest.TestCase):
 
         session.sleep = finish_reply
         self.assertEqual(lookup_hostname(session), ("Floor --More--", "confirmed"))
-        self.assertEqual(channel.sent, ["show hostname\n"])
+        self.assertEqual(channel.sent, ["no paging\n", "show hostname\n"])
 
     def test_a_paged_reply_advances_once_and_preserves_the_output(self):
         session, channel = self.shell(b"fixture*#")
@@ -100,7 +100,7 @@ class ControllerIdentityTests(unittest.TestCase):
         channel.sendall = send_part
         channel.chunks = [b"show version\r\npart one\r\n--More--\r\n"]
         self.assertEqual(session.run("show version"), "part one\npart two")
-        self.assertEqual(channel.sent, ["show version\n", " "])
+        self.assertEqual(channel.sent, ["no paging\n", "show version\n", " "])
 
     def test_failure_categories_never_use_prompt_or_cli_output_as_name(self):
         for raw, status in [

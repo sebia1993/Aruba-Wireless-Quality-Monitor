@@ -1,8 +1,8 @@
 """Actual local SSH handshake and shell regression for audited dependencies.
 
 All endpoints are ephemeral IPv4 loopback sockets. Keys are freshly generated,
-the username/password and response are invented, and the only supported
-command is an allowlisted fixture CPU query. No real WLC, external service,
+the login and responses are invented, and the shell accepts one session-local
+paging command followed by one read-only CPU query. No real WLC, external service,
 credential input, or filesystem trust outside a fresh temporary directory.
 """
 import json,socket,tempfile,threading,time
@@ -57,14 +57,18 @@ def server(key):
                 if not interface.shell_ready.wait(.1):continue
                 channel.settimeout(5)
                 channel.sendall(PROMPT.encode("ascii"))
-                received=b""
-                while not received.endswith(b"\n") and len(received)<1024:
-                    chunk=channel.recv(1024)
-                    if not chunk:break
-                    received+=chunk
-                if received!=b"show cpuload\n":raise RuntimeError("unexpected fixture command")
-                interface.commands.append("show cpuload")
-                channel.sendall(("show cpuload\r\n"+CPU+"\r\n"+PROMPT).encode("ascii"))
+                with channel.makefile("rb") as incoming:
+                    for name, body in (("no paging", ""), ("show cpuload", CPU)):
+                        line = incoming.readline(1024)
+                        if not line:
+                            break
+                        if line != (name + "\n").encode("ascii"):
+                            raise RuntimeError("unexpected fixture command")
+                        interface.commands.append(name)
+                        response = name + "\r\n"
+                        if body:
+                            response += body + "\r\n"
+                        channel.sendall((response + PROMPT).encode("ascii"))
                 stop.wait(5)
                 break
         except Exception as exc:
@@ -113,7 +117,8 @@ def validate():
                     session.open()
                     if session.run("show cpuload",timeout=5,idle_timeout=5)!=CPU:
                         raise RuntimeError("fixture command result mismatch")
-                    if interface.attempts!=[USER] or interface.commands!=["show cpuload"]:
+                    if (interface.attempts != [USER] or interface.shell_requests != 1
+                            or interface.commands != ["no paging", "show cpuload"]):
                         raise RuntimeError("unexpected auth or command attempts")
                     outcomes["pinned_rsa_sha2_shell"]="pass"
                 finally:session.close()
