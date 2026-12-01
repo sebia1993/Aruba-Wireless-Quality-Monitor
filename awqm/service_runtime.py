@@ -19,7 +19,7 @@ from .live_radio_stats import load_stats_approvals
 from .live_monitor_ap import load_monitor_approvals
 from .live_cluster_peer import load_cluster_peer_approvals
 from .live_client_trail import load_client_trail_approvals
-from .retention import Retention,load_retention
+from .retention import Retention,load_retention,load_cl02_retention
 from .selected_history import load_selected_history_policy
 from .archive_retention import load_archive_retention
 from .live_neighbors import LiveNeighbors,load_neighbor_approvals
@@ -163,6 +163,7 @@ def run_service(root,stop,on_ready=None):
         profile=load_profile(cfg)
         manual_enabled=load_manual_policy(cfg)
         retention_enabled=load_retention(cfg)
+        cl02_retention_enabled=load_cl02_retention(cfg)
         selected_history,selected_disclosure_days=load_selected_history_policy(cfg)
         archive_days = load_archive_retention(cfg)
         approvals=load_approvals(cfg)
@@ -203,7 +204,8 @@ def run_service(root,stop,on_ready=None):
         backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
         maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
             retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
-            audit_path=audit_path,archive_days=archive_days))
+            audit_path=audit_path,archive_days=archive_days,
+            retire_cl02=bool(retention_enabled and cl02_retention_enabled)))
         resources.callback(maintenance.close)
         view=DiagnosticView(store,time.time,incidents=quality.incidents,association_history=history,
                             selected_history=engine.selected_history,

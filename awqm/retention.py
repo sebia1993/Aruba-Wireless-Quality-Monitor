@@ -12,6 +12,7 @@ from .service_config import safe_path
 from .storage import AGG_COLUMNS,DAY,day_for,day_start
 
 POLICY={"version":1,"enabled":True,"authorized":True,"policy":"balanced-7-30-365-v1"}
+CL02_POLICY={"version":1,"enabled":True,"authorized":True,"policy":"cl02-receipt-retirement-v1"}
 
 def load_retention(cfg):
     p=safe_path(cfg.root,"config/retention.json")
@@ -20,6 +21,15 @@ def load_retention(cfg):
     d=json.loads(p.read_text(encoding="utf-8"))
     if d=={"version":1,"enabled":False}:return False
     if d!=POLICY:raise ValueError("explicit retention authorization required")
+    return True
+
+def load_cl02_retention(cfg):
+    p=safe_path(cfg.root,"config/cl02-retention.json")
+    if not p.exists():return False
+    if p.stat().st_size>4096:raise ValueError("cl02 retention policy too large")
+    d=json.loads(p.read_text(encoding="utf-8"))
+    if d=={"version":1,"enabled":False}:return False
+    if d!=CL02_POLICY:raise ValueError("explicit cl02 retention authorization required")
     return True
 
 @contextmanager

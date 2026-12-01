@@ -816,3 +816,66 @@ class ClusterTransitionReviewTests(unittest.TestCase):
                 validate_restore_receipts(copy)
                 self.assertEqual(copy.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0],2)
 
+    def test_cl02_policy_loader_and_maintenance_tick_integration(self):
+        from types import SimpleNamespace
+        from awqm.maintenance import Maintenance, restore_new
+        from awqm.retention import CL02_POLICY, Retention, load_cl02_retention
+        from awqm.cluster_transition_archive import HISTORY_DAYS, validate_restore_receipts
+
+        with tempfile.TemporaryDirectory() as cfg_dir:
+            root = Path(cfg_dir)
+            (root / "config").mkdir()
+            cfg = SimpleNamespace(root=root)
+            self.assertFalse(load_cl02_retention(cfg))
+            pol = root / "config/cl02-retention.json"
+            pol.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
+            self.assertFalse(load_cl02_retention(cfg))
+            pol.write_text(json.dumps({"version": 1, "enabled": True}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_cl02_retention(cfg)
+            pol.write_text(json.dumps(CL02_POLICY), encoding="utf-8")
+            self.assertTrue(load_cl02_retention(cfg))
+
+        self.observe(self.sample(1000, "w1"), 1000)
+        comparison = self.observe(self.sample(1060, "w2", risk=True), 1060)
+        with tempfile.TemporaryDirectory() as work_dir:
+            p = Path(work_dir)
+            maint_store = Store(p / "maint-data", mode="diagnostic")
+            backup_root = p / "backup"
+            archive = ClusterTransitionArchive(maint_store)
+            ok_usage = lambda _p: SimpleNamespace(free=100 * 10**9, total=200 * 10**9)
+            with patch("awqm.cluster_transition_archive.shutil.disk_usage", side_effect=ok_usage):
+                self.assertEqual(archive.record(comparison, 1060), "recorded")
+
+            def count():
+                with maint_store.lock, maint_store._db(maint_store.root / "core.db") as db:
+                    return db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0]
+
+            cutoff = HISTORY_DAYS * 86400 + 2000
+            # Default Maintenance(retire_cl02=False) must NOT delete CL02 receipts even with retention enabled.
+            maint_default = Maintenance(
+                maint_store, backup_root, clock=lambda: cutoff, usage=ok_usage,
+                retention=Retention(maint_store, backup_root), retire_cl02=False,
+            )
+            st_default = maint_default.tick(force=True)
+            self.assertEqual(st_default["status"], "ok", st_default)
+            self.assertNotIn("cl02_receipt_retirement", st_default["retention"])
+            self.assertEqual(count(), 1)
+
+            # Authorized Maintenance(retire_cl02=True) retires aged receipt cleanly after verified backup.
+            maint_auth = Maintenance(
+                maint_store, backup_root, clock=lambda: cutoff + 86400, usage=ok_usage,
+                retention=Retention(maint_store, backup_root), retire_cl02=True,
+            )
+            st_auth = maint_auth.tick(force=True)
+            self.assertEqual(st_auth["status"], "ok", st_auth)
+            self.assertEqual(st_auth["retention"]["cl02_receipt_retirement"], {"retired": 1, "held": {}})
+            self.assertEqual(count(), 0)
+
+            # Restoring the earlier verified backup still contains the retired receipt cleanly.
+            restored = restore_new(backup_root / st_default["last_backup"], p / "restored-from-maint")
+            with maint_store._db(restored / "core.db") as copy:
+                validate_restore_receipts(copy)
+                self.assertEqual(copy.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0], 1)
+
+

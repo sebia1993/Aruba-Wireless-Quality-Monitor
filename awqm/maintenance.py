@@ -259,7 +259,7 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None):
+                 archive_days=None,retire_cl02=False):
         self.store=store;self.backup_root=Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
@@ -267,6 +267,7 @@ class Maintenance:
         self.archive_retention = ArchiveRetention(store, backup_root, archive_days) if archive_days is not None else None
         self.path=store.root/"maintenance.json"
         self.clock=clock;self.usage=usage;self.retention=retention;self.audit_path=audit_path
+        self.retire_cl02=bool(retire_cl02)
         self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.next_at=0
         self.stop_requested = Event()
@@ -311,7 +312,7 @@ class Maintenance:
             elif now-self.state.get("last_retention_attempt",-10**12)>=86400:
                 self.state["last_retention_attempt"]=now
                 self.state["retention"]=self.retention.run(now,self.state.get("last_aggregate_backup_name"),
-                    common_backup_name=self.state.get("last_backup"))
+                    common_backup_name=self.state.get("last_backup"),retire_cl02=self.retire_cl02)
             if self.archive_retention is None:
                 self.state["archive_retention"] = "disabled"
             elif now - self.state.get("last_archive_retention_attempt", -10**12) >= 86400:
