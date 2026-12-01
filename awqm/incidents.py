@@ -278,6 +278,58 @@ class Incidents:
             c.execute("UPDATE rf_incidents SET evidence_rev=?,evidence=? WHERE incident_id=?",(rev,payload,ident))
             c.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",(ident,rev,now,"PERSISTENT",payload))
             return True
+    def record_normalized_candidates(self,r,quality,context,now,normalized_inputs):
+        """Evaluate approved normalized RF01/RF02/RF08/AP01 inputs and append to an open incident revision."""
+        from .cause_candidates import evaluate_ap01,evaluate_rf01,evaluate_rf02,evaluate_rf08
+        ident=quality.get("incident_id")
+        status=quality.get("status")
+        if (not ident or not IDENT.fullmatch(ident) or status not in ("DETECTED","PERSISTENT")
+                or quality.get("observed_at")!=r.observed_at or not isinstance(normalized_inputs,dict)):
+            return False
+        risk={"status":status,"observed_at":r.observed_at,"radio_id":r.radio_id}
+        evaluated=[]
+        if "rf01" in normalized_inputs:
+            inp=normalized_inputs["rf01"] or {}
+            evaluated.append(evaluate_rf01(inp.get("target"),inp.get("peers"),risk))
+        if "rf02" in normalized_inputs:
+            inp=normalized_inputs["rf02"] or {}
+            evaluated.append(evaluate_rf02(inp.get("target"),inp.get("peers"),risk))
+        if "rf08" in normalized_inputs:
+            inp=normalized_inputs["rf08"] or {}
+            evaluated.append(evaluate_rf08(inp.get("prev"),inp.get("curr"),risk))
+        if "ap01" in normalized_inputs:
+            evaluated.append(evaluate_ap01(normalized_inputs["ap01"],risk))
+        if not evaluated:
+            return False
+        with self.store.lock,self.store._db(self.store.root/"core.db") as c:
+            row=c.execute("SELECT state,last_at,evidence_rev,evidence,ended_at,context FROM rf_incidents WHERE incident_id=? AND radio_id=?",(ident,r.radio_id)).fetchone()
+            if not row or row[0] not in ("DETECTED","PERSISTENT") or row[1]!=r.observed_at or row[4] is not None or row[5]!=context:
+                return False
+            evidence=json.loads(row[3])
+            existing_codes={x["code"] for x in evidence.get("candidates",[])}
+            withheld=[]
+            for item in evaluated:
+                if item["code"]=="UNKNOWN":
+                    withheld.append({"evaluated_for":item.get("evaluated_for"),
+                                     "withhold_reason":item.get("withhold_reason"),
+                                     "contrary_evidence":item.get("contrary_evidence",[])})
+                    continue
+                if item["code"] not in existing_codes:
+                    evidence["candidates"].append({
+                        "code":item["code"],"label":item["label"],"confidence":item["confidence"],
+                        "method":item["method"],"source":item["source"],
+                        "basis":item["basis"],"limit":item["limit"],
+                    })
+                    existing_codes.add(item["code"])
+            evidence["candidates"].sort(key=lambda x:x["code"])
+            evidence["cause_evaluation"]={
+                "evaluated_at":int(now),"withheld":withheld,
+                "service_impact":"unverified",
+            }
+            rev=row[2]+1;payload=json.dumps(evidence,sort_keys=True,allow_nan=False)
+            c.execute("UPDATE rf_incidents SET evidence_rev=?,evidence=? WHERE incident_id=?",(rev,payload,ident))
+            c.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",(ident,rev,int(now),row[0],payload))
+            return True
     def current_id(self,c,radio_id,context):
         row=c.execute("""SELECT incident_id FROM rf_incidents WHERE radio_id=? AND context=? AND ended_at IS NULL""",
             (radio_id,context)).fetchone()
@@ -425,7 +477,8 @@ class Incidents:
         if (not isinstance(ident,str) or not IDENT.fullmatch(ident) or type(revision) is not int or revision<1
             or not isinstance(request_id,str) or not REQUEST.fullmatch(request_id)
             or not isinstance(user,str) or not USER.fullmatch(user)
-            or verdict not in REVIEW_VERDICTS or reason not in REASONS or candidate not in ("RF03","RF04","RF05","RF06","UNKNOWN")):
+            or verdict not in REVIEW_VERDICTS or reason not in REASONS
+            or candidate not in ("RF01","RF02","RF03","RF04","RF05","RF06","RF07","RF08","AP01","AP02","CL01","CL02","UNKNOWN")):
             raise ValueError("invalid review")
         if candidate=="UNKNOWN" and verdict=="supported":raise ValueError("unknown cause cannot be confirmed")
         with self.transaction() as c:

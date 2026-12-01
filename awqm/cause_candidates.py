@@ -54,6 +54,7 @@ def _withheld(reason, *, target_code=None, basis=(), contrary=(), method="unknow
         "withhold_reason": reason,
         "basis": list(basis),
         "contrary_evidence": list(contrary),
+        "limit": f"Withheld ({reason}); service impact unverified",
         "service_impact": "unverified",
     }
 
@@ -89,12 +90,18 @@ def evaluate_rf01(target, peers, radio_risk):
         return _withheld("missing_input", target_code="RF01")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF01")
+    if radio_risk.get("radio_id") and target.get("radio_id") and target.get("radio_id") != radio_risk.get("radio_id"):
+        return _withheld("radio_identity_mismatch", target_code="RF01")
     if target.get("epoch_valid") is not True or target.get("source_conflict") is True:
         return _withheld("epoch_or_source_mismatch", target_code="RF01",
                          source=str(target.get("source") or "unverified"))
     win_err = _check_window(target.get("observed_at"), radio_risk.get("observed_at"), target.get("overlap_ratio"))
     if win_err:
         return _withheld(win_err, target_code="RF01", source=str(target.get("source") or "unverified"))
+    if target.get("active_traffic") is not True:
+        return _withheld("inactive_or_contradictory_traffic", target_code="RF01",
+                         source=str(target.get("source") or "unverified"),
+                         contrary=["inactive_traffic"])
     method = target.get("airtime_method")
     if method not in ("measured", "estimated", "indirect") or target.get("field_validated") is not True:
         return _withheld("unvalidated_airtime_semantics", target_code="RF01",
@@ -120,8 +127,9 @@ def evaluate_rf01(target, peers, radio_risk):
         "method": method,
         "source": str(target.get("source") or "attested"),
         "withhold_reason": None,
-        "basis": [f"airtime_{method}", f"impacted_peers={imp_count}/{comp_count}"],
+        "basis": [f"airtime_{method}", "active_traffic", f"impacted_peers={imp_count}/{comp_count}"],
         "contrary_evidence": [],
+        "limit": f"Normalized {method} occupancy candidate; service impact unverified",
         "service_impact": "unverified",
     }
 
@@ -132,6 +140,8 @@ def evaluate_rf02(target, peers, radio_risk):
         return _withheld("missing_input", target_code="RF02")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF02")
+    if radio_risk.get("radio_id") and target.get("radio_id") and target.get("radio_id") != radio_risk.get("radio_id"):
+        return _withheld("radio_identity_mismatch", target_code="RF02")
     if target.get("epoch_valid") is not True or target.get("source_conflict") is True:
         return _withheld("epoch_or_source_mismatch", target_code="RF02")
     win_err = _check_window(target.get("observed_at"), radio_risk.get("observed_at"), target.get("overlap_ratio"))
@@ -161,27 +171,32 @@ def evaluate_rf02(target, peers, radio_risk):
         "withhold_reason": None,
         "basis": ["sustained_low_rate", "active_traffic", f"impacted_peers={imp_count}/{comp_count}"],
         "contrary_evidence": [],
+        "limit": f"Normalized {method} low-rate candidate; service impact unverified",
         "service_impact": "unverified",
     }
 
 
 def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
-    """RF08 = 관리 프레임 과다 (verified management frame delta + epoch; no unfounded client attribution)."""
+    """RF08 = 관리 프레임 과다 (verified management frame delta + same Radio + epoch; no client attribution)."""
     if not isinstance(mgmt_prev, dict) or not isinstance(mgmt_curr, dict) or not isinstance(radio_risk, dict):
         return _withheld("missing_input", target_code="RF08")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF08")
+    risk_radio = radio_risk.get("radio_id")
+    if (not risk_radio or not mgmt_prev.get("radio_id") or not mgmt_curr.get("radio_id")
+            or mgmt_prev.get("radio_id") != mgmt_curr.get("radio_id")
+            or mgmt_curr.get("radio_id") != risk_radio):
+        return _withheld("radio_identity_mismatch", target_code="RF08")
     if mgmt_prev.get("counter_verified") is not True or mgmt_curr.get("counter_verified") is not True:
         return _withheld("unverified_management_counter", target_code="RF08",
                          source=str(mgmt_curr.get("source") or "unverified"))
     if (mgmt_prev.get("epoch") != mgmt_curr.get("epoch") or not mgmt_curr.get("epoch")
-            or mgmt_prev.get("source") != mgmt_curr.get("source")
-            or mgmt_prev.get("radio_id") != mgmt_curr.get("radio_id")):
+            or mgmt_prev.get("source") != mgmt_curr.get("source")):
         return _withheld("epoch_or_source_mismatch", target_code="RF08")
     t0, t1 = mgmt_prev.get("observed_at"), mgmt_curr.get("observed_at")
     if type(t0) is not int or type(t1) is not int or t1 <= t0:
         return _withheld("invalid_observation_interval", target_code="RF08")
-    win_err = _check_window(t1, radio_risk.get("observed_at"), mgmt_curr.get("overlap_ratio", 1.0))
+    win_err = _check_window(t1, radio_risk.get("observed_at"), mgmt_curr.get("overlap_ratio"))
     if win_err:
         return _withheld(win_err, target_code="RF08")
     c0, c1 = mgmt_prev.get("mgmt_frames"), mgmt_curr.get("mgmt_frames")
@@ -206,34 +221,43 @@ def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
         "basis": [f"verified_mgmt_delta={delta}", f"window_s={t1 - t0}"],
         "contrary_evidence": [],
         "client_attribution": "none",
+        "limit": "No client attribution; verified management frame delta only; service impact unverified",
         "service_impact": "unverified",
     }
 
 
 def evaluate_ap01(radio_stats_obs, radio_risk):
-    """AP01 = AP Radio 이상 (same-Radio D03 Reset/Tx Timeout/CRC error aligned with quality risk)."""
+    """AP01 = AP Radio 이상 (same-Radio verified D03 Reset/Tx Timeout/Drop/CRC aligned with quality risk)."""
     if not isinstance(radio_stats_obs, dict) or not isinstance(radio_risk, dict):
         return _withheld("missing_input", target_code="AP01")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="AP01")
     if not radio_stats_obs.get("radio_id") or radio_stats_obs.get("radio_id") != radio_risk.get("radio_id"):
         return _withheld("radio_identity_mismatch", target_code="AP01")
-    if radio_stats_obs.get("epoch_valid") is False or radio_stats_obs.get("source_conflict") is True:
-        return _withheld("epoch_or_source_mismatch", target_code="AP01")
+    if (radio_stats_obs.get("epoch_valid") is not True
+            or radio_stats_obs.get("counter_epoch_verified") is not True
+            or radio_stats_obs.get("source_conflict") is True):
+        return _withheld("epoch_or_source_unverified", target_code="AP01")
+    if radio_stats_obs.get("field_validated") is not True:
+        return _withheld("unvalidated_radio_stats_semantics", target_code="AP01")
     win_err = _check_window(radio_stats_obs.get("observed_at"), radio_risk.get("observed_at"),
-                            radio_stats_obs.get("overlap_ratio", 1.0))
+                            radio_stats_obs.get("overlap_ratio"))
     if win_err:
         return _withheld(win_err, target_code="AP01")
     basis = []
-    if radio_stats_obs.get("counter_boundary_hint") == "reported_reset_increase":
-        basis.append("d03_reported_reset_increase")
-    if (isinstance(radio_stats_obs.get("tx_timeout_delta"), int) and radio_stats_obs["tx_timeout_delta"] > 0):
+    if isinstance(radio_stats_obs.get("reset_delta"), int) and radio_stats_obs["reset_delta"] > 0:
+        basis.append(f"d03_reset_delta={radio_stats_obs['reset_delta']}")
+    if isinstance(radio_stats_obs.get("tx_timeout_delta"), int) and radio_stats_obs["tx_timeout_delta"] > 0:
         basis.append(f"d03_tx_timeout_delta={radio_stats_obs['tx_timeout_delta']}")
-    if (isinstance(radio_stats_obs.get("rx_crc_delta"), int) and radio_stats_obs["rx_crc_delta"] > 0):
+    if isinstance(radio_stats_obs.get("drop_delta"), int) and radio_stats_obs["drop_delta"] > 0:
+        basis.append(f"d03_drop_delta={radio_stats_obs['drop_delta']}")
+    if isinstance(radio_stats_obs.get("rx_crc_delta"), int) and radio_stats_obs["rx_crc_delta"] > 0:
         basis.append(f"d03_rx_crc_delta={radio_stats_obs['rx_crc_delta']}")
     if not basis:
         return _withheld("missing_radio_error_evidence", target_code="AP01")
-    method = "estimated" if radio_stats_obs.get("field_validated") is True else "indirect"
+    method = radio_stats_obs.get("evidence_method", "estimated")
+    if method not in ("estimated", "indirect"):
+        method = "indirect"
     return {
         "code": "AP01",
         "label": CAUSE_LABELS["AP01"],
@@ -243,6 +267,7 @@ def evaluate_ap01(radio_stats_obs, radio_risk):
         "withhold_reason": None,
         "basis": basis,
         "contrary_evidence": [],
+        "limit": "Same-Radio D03 error alignment only; hardware fault and service impact unverified",
         "service_impact": "unverified",
     }
 
