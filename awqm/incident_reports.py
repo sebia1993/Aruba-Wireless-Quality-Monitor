@@ -40,7 +40,12 @@ WITHHOLD_REASONS={
     "unvalidated_rf_semantics":"RF 간섭 관측 필드 현장 미검증",
     "no_interference_or_noise_anomaly":"RF 간섭/노이즈 이상 기준 미달",
     "neighbor_evidence_unverified":"인접 Wi-Fi 관측 미확인",
+    "neighbor_context_mismatch":"인접 Wi-Fi 관측 문맥 불일치",
+    "neighbor_observation_expired":"인접 Wi-Fi 관측 만료 또는 지연",
+    "neighbor_evidence_incomplete":"인접 Wi-Fi 관측 상한 초과(일부 누락)",
+    "neighbor_explanation_unclear":"인접 Wi-Fi 설명 여부 불명확",
     "explained_by_wifi_neighbors":"인접 Wi-Fi 경합으로 설명됨",
+    "approval_expired_or_revoked":"승인 만료 또는 철회",
     "unvalidated_ap_port_semantics":"AP 포트 업링크 필드 현장 미검증",
     "no_ap_port_anomaly_observed":"AP 포트 이상 미관측",
 }

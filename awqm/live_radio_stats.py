@@ -105,6 +105,38 @@ class RadioStats(RFSummary):
             "observed_field_count": result["observed_field_count"],
             "ignored_row_count": result["ignored_row_count"]})
 
+    def validated_observation(self, worker, target, key, now):
+        """Return one context- and freshness-verified D03 record for exact (ap_name, binding, radio_id)."""
+        self._prune_unapproved()
+        if (not isinstance(target, tuple) or len(target) != 3
+                or target[:2] not in self.approval.targets
+                or type(target[2]) is not int or target[2] not in (0, 1, 2)
+                or COMMAND in worker.detail_disabled):
+            return None
+        record = self.records.get(target)
+        if not record:
+            return None
+        context = self.context(worker, target, key, now)
+        if context is None or context != record[0] or not 0 <= now-record[1] <= INTERVAL:
+            return None
+        return {
+            "ap_name": target[0],
+            "ap_binding": target[1],
+            "requested_radio": target[2],
+            "connection": f"{worker.instance_id}:{worker.generation}",
+            "radio_tag": self.approval.radio_tag,
+            "approved_until": min(self.approval.valid_until, worker.field_approval.valid_until),
+            "received_at": record[1],
+            **deepcopy(record[2]),
+            "field_validated": False,
+            "target_verified": False,
+            "radio_binding_verified": False,
+            "advanced_layout_verified": False,
+            "completeness_verified": False,
+            "sample_time_verified": False,
+            "counter_epoch_verified": False,
+        }
+
     def project(self, worker, key, now):
         self._prune_unapproved()
         rows = []

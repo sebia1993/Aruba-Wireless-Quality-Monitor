@@ -199,10 +199,27 @@ class Incidents:
         return {"peer_incident_id":ident,"peer_incident_revision":row[0]}
 
     @staticmethod
-    def _preserve_normalized_evidence(old,evidence):
-        if "cause_evaluation" in old:
-            evidence["cause_evaluation"]=old["cause_evaluation"]
-            evidence["candidates"].extend(c for c in old.get("candidates",[]) if c.get("code") in NORMALIZED_CANDIDATE_CODES)
+    def _preserve_normalized_evidence(old,evidence,*,wifi_neighbor_explained=False,at=None):
+        if "cause_evaluation" not in old:
+            return
+        ce=dict(old["cause_evaluation"])
+        withheld=[dict(w) for w in ce.get("withheld",[]) if isinstance(w,dict)]
+        kept=[c for c in old.get("candidates",[]) if c.get("code") in NORMALIZED_CANDIDATE_CODES]
+        if wifi_neighbor_explained:
+            had_rf07_cand=any(c.get("code")=="RF07" for c in kept)
+            old_rf07_wh=[w for w in withheld if w.get("evaluated_for")=="RF07"]
+            kept=[c for c in kept if c.get("code")!="RF07"]
+            if had_rf07_cand or old_rf07_wh:
+                new_rf07_wh={"evaluated_for":"RF07","withhold_reason":"explained_by_wifi_neighbors",
+                             "contrary_evidence":["wifi_neighbor_contention_present"]}
+                withheld=[w for w in withheld if w.get("evaluated_for")!="RF07"]
+                withheld.append(new_rf07_wh)
+                withheld.sort(key=lambda w:(w.get("evaluated_for") or "",w.get("withhold_reason") or ""))
+                if at is not None and (had_rf07_cand or old_rf07_wh!=[new_rf07_wh]):
+                    ce["evaluated_at"]=int(at)
+        ce["withheld"]=withheld
+        evidence["cause_evaluation"]=ce
+        evidence["candidates"].extend(kept)
 
     def record_neighbors(self,r,quality,at,matches,*,source_context=None,peer_claims=None):
         """Append bounded evidence; private attested peer claims are never copied."""
@@ -221,12 +238,13 @@ class Incidents:
             old=json.loads(row[3])
             evidence=evidence_for(r,SimpleNamespace(status="PERSISTENT"),quality.get("score"))
             # A second evidence source for the same Radio sample must not
-            # erase the first. This is historical evidence, not live status.
+            # erase independent causes, but RF05/RF06 neighbor explanation
+            # supplies explicit contrary evidence for RF07 on the same sample.
             if old.get("observed_at")==r.observed_at:
                 if "client_correlation" in old:
                     evidence["client_correlation"]=old["client_correlation"]
                     evidence["candidates"].extend(x for x in old["candidates"] if x["code"]=="RF03")
-                self._preserve_normalized_evidence(old,evidence)
+                self._preserve_normalized_evidence(old,evidence,wifi_neighbor_explained=True,at=at)
             evidence["neighbor_observed_at"]=at
             evidence["neighbor_evidence"]=[{k:x[k] for k in ("ap_name","band","channel","width","snr","discovery","neighbor_at","target_radio_at","relation","overlap_mhz","candidate","confidence")} for x in matches]
             if (peer_claims is not None and source_context==row[5] and r.utilization>=75
@@ -298,38 +316,49 @@ class Incidents:
         if (not ident or not IDENT.fullmatch(ident) or status not in ("DETECTED","PERSISTENT")
                 or quality.get("observed_at")!=r.observed_at or not isinstance(normalized_inputs,dict)):
             return False
-        risk={"status":status,"observed_at":r.observed_at,"radio_id":r.radio_id}
-        evaluated=[]
-        evaluated_targets=set()
-        if "rf01" in normalized_inputs:
-            inp=normalized_inputs["rf01"] or {}
-            evaluated.append(evaluate_rf01(inp.get("target"),inp.get("peers"),risk))
-            evaluated_targets.add("RF01")
-        if "rf02" in normalized_inputs:
-            inp=normalized_inputs["rf02"] or {}
-            evaluated.append(evaluate_rf02(inp.get("target"),inp.get("peers"),risk))
-            evaluated_targets.add("RF02")
-        if "rf07" in normalized_inputs:
-            evaluated.append(evaluate_rf07(normalized_inputs["rf07"],risk))
-            evaluated_targets.add("RF07")
-        if "rf08" in normalized_inputs:
-            inp=normalized_inputs["rf08"] or {}
-            evaluated.append(evaluate_rf08(inp.get("prev"),inp.get("curr"),risk))
-            evaluated_targets.add("RF08")
-        if "ap01" in normalized_inputs:
-            evaluated.append(evaluate_ap01(normalized_inputs["ap01"],risk))
-            evaluated_targets.add("AP01")
-        if "ap02" in normalized_inputs:
-            evaluated.append(evaluate_ap02(normalized_inputs["ap02"],risk))
-            evaluated_targets.add("AP02")
-        if not evaluated:
+        if not any(k in normalized_inputs for k in ("rf01","rf02","rf07","rf08","ap01","ap02")):
             return False
+        risk={"status":status,"observed_at":r.observed_at,"radio_id":r.radio_id}
         with self.store.lock,self.store._db(self.store.root/"core.db") as c:
             row=c.execute("SELECT state,last_at,evidence_rev,evidence,ended_at,context FROM rf_incidents WHERE incident_id=? AND radio_id=?",(ident,r.radio_id)).fetchone()
             if not row or row[0] not in ("DETECTED","PERSISTENT") or row[1]!=r.observed_at or row[4] is not None or row[5]!=context:
                 return False
             old=json.loads(row[3])
             same_sample=old.get("observed_at")==r.observed_at
+            has_same_sample_wifi_neighbor=bool(
+                same_sample and any(
+                    isinstance(x,dict) and x.get("candidate") in ("RF05","RF06")
+                    for x in old.get("neighbor_evidence",[])
+                )
+            )
+            evaluated=[]
+            evaluated_targets=set()
+            if "rf01" in normalized_inputs:
+                inp=normalized_inputs["rf01"] or {}
+                evaluated.append(evaluate_rf01(inp.get("target"),inp.get("peers"),risk))
+                evaluated_targets.add("RF01")
+            if "rf02" in normalized_inputs:
+                inp=normalized_inputs["rf02"] or {}
+                evaluated.append(evaluate_rf02(inp.get("target"),inp.get("peers"),risk))
+                evaluated_targets.add("RF02")
+            if "rf07" in normalized_inputs:
+                rf07_inp=normalized_inputs["rf07"]
+                if has_same_sample_wifi_neighbor and isinstance(rf07_inp,dict):
+                    rf07_inp=dict(rf07_inp,neighbor_checked=True,wifi_neighbor_explained=True)
+                evaluated.append(evaluate_rf07(rf07_inp,risk))
+                evaluated_targets.add("RF07")
+            if "rf08" in normalized_inputs:
+                inp=normalized_inputs["rf08"] or {}
+                evaluated.append(evaluate_rf08(inp.get("prev"),inp.get("curr"),risk))
+                evaluated_targets.add("RF08")
+            if "ap01" in normalized_inputs:
+                evaluated.append(evaluate_ap01(normalized_inputs["ap01"],risk))
+                evaluated_targets.add("AP01")
+            if "ap02" in normalized_inputs:
+                evaluated.append(evaluate_ap02(normalized_inputs["ap02"],risk))
+                evaluated_targets.add("AP02")
+            if not evaluated:
+                return False
             evidence=evidence_for(r,SimpleNamespace(status=row[0]),quality.get("score"))
             if same_sample:
                 if "client_correlation" in old:
@@ -342,6 +371,8 @@ class Incidents:
                 # Preserve previously evaluated normalized candidates/withheld for codes not re-evaluated in this call.
                 for x in old.get("candidates",[]):
                     if x.get("code") in NORMALIZED_CANDIDATE_CODES and x["code"] not in evaluated_targets:
+                        if x["code"]=="RF07" and has_same_sample_wifi_neighbor:
+                            continue
                         evidence["candidates"].append(x)
                 prior_withheld=[w for w in old.get("cause_evaluation",{}).get("withheld",[])
                                 if w.get("evaluated_for") not in evaluated_targets]

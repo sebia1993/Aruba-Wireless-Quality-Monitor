@@ -36,6 +36,7 @@ from .storage import Store,disk_level
 from .engine import Engine
 from .maintenance import BackgroundMaintenance,Maintenance,write_json
 from .service_config import load_config,secret,safe_path,load_profile
+from .cause_candidates import AttestedCauseInputProvider,load_cause_input_approvals
 from .windows_security import check_identity,check_layout
 
 class SharedCredentialRejected(RuntimeError):pass
@@ -153,6 +154,18 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
         else:
             stop.wait(interval)
 
+def build_cause_input_provider(cfg, radio_approvals, *, measurement_source=None, now=None):
+    """Build the default-off attested cause-input provider for the diagnostic service.
+
+    Returns None unless config/cause-input-validation.json explicitly enables and
+    attests verified field semantics bound to the exact Radio approval.
+    """
+    cause_approvals = load_cause_input_approvals(cfg, radio_approvals, now=now)
+    if not cause_approvals:
+        return None
+    return AttestedCauseInputProvider(cause_approvals, measurement_source=measurement_source)
+
+
 def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
     check_identity(cfg.account);check_layout(cfg)
@@ -181,6 +194,7 @@ def run_service(root,stop,on_ready=None):
         neighbor_approvals=load_neighbor_approvals(cfg,approvals)
         history_approvals=load_history_approvals(cfg,approvals,retention_enabled)
         history_key=load_key(cfg) if history_approvals else None
+        cause_input_provider=build_cause_input_provider(cfg,approvals)
         # Preflight all blobs and known host entries before creating any session.
         import paramiko
         keys=paramiko.HostKeys(str(cfg.known_hosts))
@@ -198,7 +212,8 @@ def run_service(root,stop,on_ready=None):
         engine=Engine(workers,store,site=cfg.site,simulation=False,durable_jobs=False,auto=False,
                       quality_ledger=quality,live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None,
                       cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
-                      live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled)
+                      live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
+                      normalized_cause_inputs=cause_input_provider)
         resources.callback(engine.close)
         backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
         maintenance=BackgroundMaintenance(Maintenance(store,backup_root,

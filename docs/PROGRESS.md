@@ -59,3 +59,16 @@ v0.40.1-dev: include the complete v0.40.0-dev native browser form fix and strict
 CI lane separation: change-aware source checks and independent browser checks for ordinary development; full frozen qualification only on explicit candidate requests. No gate removed, no progress credit before verification. CSV download browser regression remains open.
 
 Quick CI test syntax corrected. Browser fixture now separates verified HTTPS export from native Chromium attachment download, with ephemeral key-scoped trust and exact byte checks. Repeat independent CI pending; no new feature-completion credit.
+
+## 2026-12-01 개발 진행 기록 (`feature/unified-launcher`, `v0.50.1`)
+
+- 기존 기준선 `b8849fcc4c84984df34f3c901cf8612e98864641` ([full CI 46608401226](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46608401226) 6/6 성공, Windows 655 tests: 654 passed, 1 non-Windows skip)에 이어 `FINAL-01`, `FINAL-02`, `FINAL-03` 구현 및 개발자 검증을 완료했다.
+- **완료 작업 ID 및 변경 파일**:
+  - `FINAL-01` (수집 대상↔원인 입력 정합성): `awqm/live_ap_ports.py`, `awqm/live_radio_stats.py`, `awqm/worker.py`, `awqm/cause_candidates.py`, `awqm/engine.py`, `tests/test_cause_candidates.py` — `validated_observation()`·`validated_detail_frame()` 추가, 물리 AP binding + 정확한 물리 Radio 번호(`0|1|2`) + 세대/연결/승인/120s freshness 검증, 다른 Radio·이전 연결·만료 기록 제외, 미확인 업링크/미확인 포트 상태 Down 해석 차단.
+  - `FINAL-02` (`RF07` Neighbor 근거 및 복합 원인 정합성): `awqm/cause_candidates.py`, `awqm/incidents.py`, `awqm/incident_reports.py`, `awqm/static/diagnostic.js`, `tests/test_cause_candidates.py` — 실제 `LiveNeighbors.publish()` 반환 구조 연결, 미수집/빈 스캔/절단/모호/문맥 불일치/만료 구분, `overlap_ratio=1.0` 임의 부여 제거, `wifi_neighbor_explained` 누락·불명확 보류, 동일 문맥 `RF05`/`RF06`↔`RF07` 양방향 순서 무관 재평가(독립 복합 원인 공존 및 과거 revision·검토 보존).
+  - `FINAL-03` (승인된 정규화 입력 서비스 연계): `awqm/cause_candidates.py`, `awqm/service_runtime.py`, `awqm/engine.py`, `tests/test_cause_candidates.py` — `config/cause-input-validation.json` 기본 비활성 로더(`load_cause_input_approvals`), `AttestedCauseInputProvider`(`airtime_contract`·`counter_epoch` 재사용으로 `measured`/`estimated`/`indirect` Airtime 구분 및 Counter Reset/출처 변경/승인 만료·철회 재평가), `service_runtime.build_cause_input_provider` → `run_service()` 연결, `Engine` 임의 dict/callable 우회 차단.
+- **로컬 실행 테스트** (Ubuntu 24.04, Python 3.12 `.venv-awqm`, Node.js 22):
+  - `PYTHONPATH=tests /home/antigravity/.venv-awqm/bin/python -m unittest tests/test_cause_candidates.py -v` → 12 ran, 12 passed, 0 failed/errored.
+  - `/home/antigravity/.venv-awqm/bin/python -m unittest discover -s tests -p "test_*.py" -v` → 657 ran, 621 passed, 36 skipped (Windows-only), 0 failed/errored.
+  - `node --check awqm/static/diagnostic.js` → 통과.
+  - 미실행(별도 CI/인수 대상): Hosted Windows Server 2025 6-job CI (`[awqm-full]` 푸시 후 검증), 실제 Windows 11 x64 최종 배포 검증(Codex), `C10`/`D10 mac`/`D12 verbose`/`V02` 및 `D11`/Airtime/`D03`/`D07` 현장 출력·필드 의미 확정, 현재 후보 `retained-full`(109.92M행) 시험, 사내 WLC·AAA 및 72시간 연속 운영 검증. 정식 릴리스는 `v0.47.0` 유지(v1.0.0 배포 보류).

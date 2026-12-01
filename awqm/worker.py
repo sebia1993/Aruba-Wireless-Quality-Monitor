@@ -270,6 +270,37 @@ class ControllerWorker:
                     "client_trail_evidence":self.client_trail_obs.project(self,fingerprint(self.session),int(self.wall())) if self.client_trail_obs else None,
                     "heartbeat_age_seconds":round(max(0,now-self.last_heartbeat),1)}
         finally:self.lock.release()
+    def validated_detail_frame(self,now=None,*,blocking=False):
+        """Return context- and freshness-verified D03/D07 records without blocking coordinator pulse."""
+        if not self.lock.acquire(blocking=blocking):
+            return None
+        try:
+            if (self.session is None or self.blocked or self.maintenance_requested
+                    or self.schedule.paused or not self.field_approval):
+                return None
+            wall_now=int(self.wall()) if now is None else int(now)
+            key=fingerprint(self.session)
+            d03={}
+            if self.radio_stats is not None:
+                for target in tuple(self.radio_stats.records):
+                    obs=self.radio_stats.validated_observation(self,target,key,wall_now)
+                    if obs is not None:
+                        d03[target]=obs
+            d07={}
+            if self.ap_ports is not None:
+                for target in tuple(self.ap_ports.records):
+                    obs=self.ap_ports.validated_observation(self,target,key,wall_now)
+                    if obs is not None:
+                        d07[target]=obs
+            return {
+                "controller":self.controller,
+                "connection":f"{self.instance_id}:{self.generation}",
+                "radio_tag":self.field_approval.tag,
+                "captured_at":wall_now,
+                "d03":d03,
+                "d07":d07,
+            }
+        finally:self.lock.release()
     def user_frame(self):
         with self.lock:
             return {cmd:r for cmd in USER_TABLES if (r:=self.outcomes.get(cmd)) and r.status=="success" and r.generation==self.generation and self.session is not None and 0<=self.wall()-r.observed_at<=330}

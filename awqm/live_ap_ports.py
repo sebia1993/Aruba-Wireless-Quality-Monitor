@@ -220,6 +220,33 @@ class ApPorts:
         self.records.clear()
         self._port_previous = None
 
+    def validated_observation(self, worker, target, key, now):
+        """Return one context- and freshness-verified D07 record for exact (ap_name, binding)."""
+        self._prune_unapproved()
+        if (not isinstance(target, tuple) or len(target) != 2
+                or target not in self.approval.targets
+                or COMMAND in worker.detail_disabled):
+            return None
+        record = self.records.get(target)
+        if not record:
+            return None
+        context = self.context(worker, target, key, now)
+        if context is None or record[0] != context or not 0 <= now-record[1] <= INTERVAL:
+            return None
+        return {
+            "ap_name": target[0],
+            "ap_binding": target[1],
+            "connection": f"{worker.instance_id}:{worker.generation}",
+            "radio_tag": self.approval.radio_tag,
+            "approved_until": min(self.approval.valid_until, worker.field_approval.valid_until),
+            "received_at": record[1],
+            "ports": [dict(r) for r in record[2]],
+            "row_count_verified": False,
+            "sample_time_verified": False,
+            "physical_uplink_verified": False,
+            "field_validated": False,
+        }
+
     def project(self, worker, key, now):
         self._prune_unapproved()
         rows = []

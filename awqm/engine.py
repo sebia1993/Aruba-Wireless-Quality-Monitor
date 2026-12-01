@@ -21,7 +21,7 @@ from .cluster_transition_review import ClusterTransitionReview
 from .cluster_transition_archive import ClusterTransitionArchive
 from .common_incidents import CommonIncidents
 from .selected_history import SelectedHistory
-from .cause_candidates import normalize_collection_inputs
+from .cause_candidates import AttestedCauseInputProvider,normalize_collection_inputs
 import json
 
 class Engine:
@@ -32,6 +32,11 @@ class Engine:
         if store.mode!=("demo" if simulation else "diagnostic"):raise ValueError("separate mode storage required")
         if auto and not simulation:raise ValueError("automatic analysis requires validated data; demo only")
         if simulation and auto_common_incidents:raise ValueError("common incidents require diagnostic mode")
+        if normalized_cause_inputs is not None:
+            if simulation:
+                raise ValueError("attested cause inputs require diagnostic mode")
+            if not isinstance(normalized_cause_inputs,AttestedCauseInputProvider):
+                raise TypeError("normalized_cause_inputs requires AttestedCauseInputProvider")
         self.simulation=simulation;self.selector=Selector() if auto else None
         self.auto_common_incidents=bool(auto_common_incidents)
         if durable_jobs:
@@ -162,6 +167,7 @@ class Engine:
                     cache.pop(name,None)
                 if self.live_clients:self.live_clients.clear()
                 if self.live_neighbors:self.live_neighbors.clear()
+                self._normalized_cause_cache.clear()
                 if name in self.inflight:continue
                 if w.quiesce_collection(wanted["requested_paused"],index*15):
                     self.operation_applied[name]=dict(wanted)
@@ -267,7 +273,15 @@ class Engine:
         if incidents is None:
             return
         active_by_controller={s.controller:s for s in active}
+        detail_frames={}
         try:
+            provider=self.normalized_cause_inputs
+            if provider is not None and not isinstance(provider,AttestedCauseInputProvider):
+                raise TypeError("normalized_cause_inputs requires AttestedCauseInputProvider")
+            for cname in active_by_controller:
+                worker=self.workers.get(cname)
+                if worker is not None and hasattr(worker,"validated_detail_frame"):
+                    detail_frames[cname]=worker.validated_detail_frame(now_wall,blocking=False)
             for r in radios:
                 q=self.field_quality.get(r.radio_id)
                 if not isinstance(q,dict) or q.get("status") not in ("DETECTED","PERSISTENT") or not q.get("incident_id"):
@@ -277,13 +291,15 @@ class Engine:
                     continue
                 context=s.field_tag+"|"+s.field_connection+"|"+r.epoch
                 worker=self.workers.get(r.controller)
+                detail_frame=detail_frames.get(r.controller)
                 attested=None
-                if callable(self.normalized_cause_inputs):
-                    attested=self.normalized_cause_inputs(r,q,worker,self.neighbor_views,now_wall)
-                elif isinstance(self.normalized_cause_inputs,dict):
-                    attested=self.normalized_cause_inputs.get(r.radio_id)
+                if provider is not None:
+                    attested=provider.resolve(
+                        r,q,snapshot=s,detail_frame=detail_frame,worker=worker,
+                        neighbor_views=self.neighbor_views,now=now_wall)
                 normalized=normalize_collection_inputs(
-                    r,q,worker=worker,neighbor_views=self.neighbor_views,now=now_wall,attested_inputs=attested)
+                    r,q,snapshot=s,worker=worker,detail_frame=detail_frame,
+                    neighbor_views=self.neighbor_views,now=now_wall,attested_inputs=attested)
                 if not normalized:
                     continue
                 sig=json.dumps(normalized,sort_keys=True,allow_nan=False)
