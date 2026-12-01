@@ -23,6 +23,9 @@ class Monitor:
     def configure_interval(self, seconds):
         self.interval = seconds
 
+    def reset_login_block(self):
+        pass
+
     def state(self, id):
         return self.states.get(id, {})
 
@@ -47,6 +50,9 @@ class Monitor:
             host_key_fingerprint=fingerprint if authenticated else None,
             connection="SSH 인증 성공" if authenticated else "SSH 인증 실패", cli="조회 완료" if collecting else "미실행",
             observed_at=1700000000 if collecting else None,
+            observation="정상 관측" if collecting else "미측정",
+            sources=[dict(command="show ap radio-summary", label="Radio", status="parsed",
+                          rows=2, last_success_at=1700000000, next_due_at=1700000060)] if collecting else [],
             tables={"Radio": (("채널",), [("36",), ("40",)])} if collecting else {})
         future = Future()
         future.set_result("success" if success else "failed" if authenticated else "auth_failed")
@@ -111,23 +117,37 @@ def verify(output):
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
             with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/desktop/devices")
-                                     and req.post_data_json.get("action") == "configure") as pending:
-                page.locator("#test").click()
+                                     and req.post_data_json.get("action") == "configure_start") as pending:
+                page.get_by_role("button", name="저장하고 점검 시작").click()
             if pending.value.post_data_json["hosts"] != addresses.splitlines():
                 raise RuntimeError("Expected address strings only for device registration")
+            expect(page.locator("#heading")).to_have_text("실시간 관측")
+            expect(page.locator("#source-results")).to_contain_text("2건 확인")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
             expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
             name_denied = page.locator("#test-results tr[data-id=WLC-6]")
-            expect(name_denied).to_contain_text("연결 성공")
+            expect(name_denied).to_contain_text("SSH 인증 성공")
             expect(name_denied).to_contain_text("호스트네임 조회 실패 · 권한 부족")
             expect(page.locator("#test-results tr[data-id=WLC-7]")).to_contain_text("CLI 열기 실패")
             expect(page.locator("#password")).to_have_value("")
-            if any(devices.monitor.state(id).get("observed_at") for id in ids):
-                raise RuntimeError("Connection testing started inventory collection")
-            page.locator("#start").click()
-            expect(page.locator("#heading")).to_have_text("실시간 관측")
-            expect(page.locator("#observed")).to_contain_text("조회 완료")
+            if not all(devices.monitor.state(id).get("observed_at") for id in ids[:-1]):
+                raise RuntimeError("Single-click collection did not start for each reachable controller")
+            expect(page.locator("#observed")).to_contain_text("정상 관측")
+            devices.monitor.states["WLC-1"].update(observation="부분 관측 · CPU만 갱신 · 무선 명령 5개 해석 실패",
+                sources=[dict(command="show ap radio-summary", label="Radio", status="parse_error", rows=None,
+                              last_success_at=1700000000, next_due_at=1700000060)])
+            page.locator("#refresh").click()
+            expect(page.locator("#observed")).to_contain_text("무선 명령 5개 해석 실패")
+            expect(page.locator("#source-results")).to_contain_text("응답 해석 실패 · 이전 값")
+            page.locator("#table").select_option("SSID / BSSID")
+            expect(page.locator("#readings tbody")).to_contain_text("미측정")
+            devices.monitor.states["WLC-1"]["sources"] = [
+                dict(command=cmd, label=label, status="parsed", rows=0, last_success_at=1700000000,
+                     next_due_at=1700000060) for cmd, label in (
+                         ("show ap association", "단말"), ("show ap bss-table", "SSID / BSSID"))]
+            page.locator("#refresh").click()
+            expect(page.locator("#readings tbody")).to_have_text("0건 확인")
             page.locator("#table").select_option("Radio")
             expect(page.locator("#readings tbody tr")).to_have_count(2)
             page.locator("#observed-slot").select_option(label=fifth_name)
@@ -143,7 +163,7 @@ def verify(output):
             expect(page.locator("#readings tbody")).to_have_text("검색 결과가 없습니다.")
             page.locator("#clear-search").click()
             expect(page.locator("#readings tbody tr")).to_have_count(2)
-            expected = [(id, True) for id in ids] + [(id, False) for id in ids[:-1]]
+            expected = [(id, False) for id in ids]
             if devices.monitor.requests != expected:
                 raise RuntimeError("Browser did not reach the expected collector actions")
             page.close()
@@ -178,7 +198,7 @@ def verify(output):
                 restored_row = restored.locator("#test-results tr[data-id=WLC-5]")
                 expect(restored_row).to_contain_text(renamed)
                 expect(restored_row).to_contain_text("저장된 이름 · 마지막 확인")
-                expect(restored_row).to_contain_text("미검사")
+                expect(restored_row).to_contain_text("미연결")
                 if other_devices.monitor.requests:
                     raise RuntimeError("Reading a saved hostname initiated a connection")
                 restored.close()
@@ -197,11 +217,13 @@ def verify(output):
             page.locator("#slot").select_option("WLC-2")
             page.locator("#stop").click()
             expect(page.locator("#stop")).to_be_disabled()
+            expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("점검 중지")
             if devices.monitor.state("WLC-2")["running"]:
                 raise RuntimeError("Stop did not reach collector")
             page.locator("#device-nav [data-view=operations]").click()
             devices.monitor.states["WLC-1"].update(status="SSH 연결 실패",running=False)
-            if len(devices.poll_alerts()) != 1 or devices.poll_alerts():
+            alerts = devices.poll_alerts()
+            if [a["status"] for a in alerts if a["id"] == "WLC-1"] != ["SSH 연결 실패"] or devices.poll_alerts():
                 raise RuntimeError("Alert deduplication failed")
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
@@ -213,7 +235,7 @@ def verify(output):
             expect(page.locator("#notice")).to_contain_text("승인된 HTTPS 운영 주소를 확인할 수 없습니다")
             page.locator("#device-nav [data-view=settings]").click()
             expect(page.locator("#save")).to_be_disabled()
-            expect(page.locator("#test")).to_be_disabled()
+            expect(page.locator("#start")).to_be_disabled()
             page.locator("#device-nav [data-view=overview]").click()
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
@@ -254,7 +276,7 @@ def verify(output):
                 raise RuntimeError("Local capability or referrer leaked across service boundary")
             if devices.monitor.requests != expected:
                 raise RuntimeError("Service navigation initiated local collection")
-            result = {"status":"pass","desktop_and_mobile":True,"direct_web_registration":True,
+            result = {"status":"pass","desktop_and_mobile":True,"direct_web_registration":True,"save_and_start_single_login":True,"partial_wireless_observation_visible":True, "zero_and_unmeasured_distinct":True,
                       "address_only_registration":True, "browser_close_keeps_collection":True,"account_reuse":True,
                       "password_not_returned_to_form":True,"persisted_interval":True,"stop_and_remove":True,
                       "persisted_alert_preference":True,"deduplicated_alert_log":True,

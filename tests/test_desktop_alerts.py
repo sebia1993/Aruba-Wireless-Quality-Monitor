@@ -17,6 +17,9 @@ class Monitor:
         done.set_result("success")
         return done
 
+    def reset_login_block(self):
+        pass
+
     def state(self, id):
         return self.states.get(id, {})
 

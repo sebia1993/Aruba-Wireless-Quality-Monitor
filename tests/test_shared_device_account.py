@@ -93,10 +93,34 @@ class SharedAccountTests(unittest.TestCase):
         self.assertEqual(self.store.shared_credentials(), ("common","",False))
         self.assertEqual(reopened.shared_credentials(), ("common","synthetic-common-password",False))
 
-    def test_network_errors_continue_auth_failure_pauses_and_start_requires_success(self):
+    def test_save_and_start_connects_six_devices_once_and_start_is_idempotent(self):
+        hosts = [f"192.0.2.{n}" for n in range(1, 7)]
+        calls = []
+        def connect(profile, password, *, stopped):
+            calls.append(profile.host)
+            return FixtureSession(int(profile.id[4:]))
+
+        monitor = DeviceMonitor(connect)
+        web = DeviceWeb(self.store, monitor)
+        try:
+            web.dispatch({"action":"configure_start", "hosts":hosts, "username":"common",
+                          "password":"example-test", "remember":False})
+            until(lambda: not web.dispatch(READ)["testing"] and
+                  all(monitor.state(p.id)["observed_at"] for p in self.store.list()))
+            self.assertEqual(calls, hosts)
+            web.dispatch({"action":"start_all"})
+            self.assertEqual(calls, hosts)
+            web.dispatch({"action":"stop", "id":"WLC-6"})
+            until(lambda: web.dispatch(READ)["slots"][-1]["can_start"])
+            web.dispatch({"action":"start_all"})
+            until(lambda: calls == [*hosts, hosts[-1]])
+        finally:
+            web.close()
+            until(lambda: monitor.ownership_state() == "idle")
+
+    def test_first_start_attempts_each_host_until_shared_account_rejection(self):
         calls = []
         failures = {HOSTS[0]:TimeoutError(), HOSTS[2]:paramiko.AuthenticationException()}
-
         def connect(profile, password, *, stopped):
             self.assertEqual((profile.username, password), ("common", "example-test"))
             calls.append(profile.host)
@@ -107,29 +131,21 @@ class SharedAccountTests(unittest.TestCase):
         monitor = DeviceMonitor(connect)
         web = DeviceWeb(self.store, monitor)
         try:
-            settings = {"action":"configure", "hosts":HOSTS, "username":"common",
-                        "password":"example-test", "remember":False}
-            web.dispatch(settings)
-            with self.assertRaises(ValueError):
-                web.dispatch({"action":"start_all"})
-            self.assertFalse(calls)
-            web.dispatch({"action":"test_all"})
+            web.dispatch({"action":"configure", "hosts":HOSTS, "username":"common",
+                          "password":"example-test", "remember":False})
+            self.assertTrue(all(slot["can_start"] for slot in web.dispatch(READ)["slots"]))
+            web.dispatch({"action":"start_all"})
             until(lambda: not web.dispatch(READ)["testing"])
             snapshot = web.dispatch(READ)
             self.assertNotIn("example-test", str(snapshot))
-            self.assertEqual([r["test_status"] for r in snapshot["slots"]],
-                             ["unreachable","success","auth_failed","skipped"])
+            self.assertIn(snapshot["slots"][0]["test_status"], ("unreachable", "auth_blocked"))
+            self.assertEqual([r["test_status"] for r in snapshot["slots"][1:]],
+                             ["success","auth_failed","skipped"])
             self.assertEqual(calls, HOSTS[:3])
-            self.assertEqual(snapshot["table"]["rows"], ())
-            self.assertEqual(snapshot["slots"][1]["observed_at"], None)
-            web.dispatch({"action":"start_all"})
-            until(lambda: monitor.state("WLC-2")["observed_at"] is not None)
-            self.assertEqual(calls, [*HOSTS[:3], HOSTS[1]])
-            web.dispatch({"action":"configure","hosts":HOSTS,"username":"common","password":"rotated","remember":False})
-            self.assertFalse(any(s["can_start"] for s in web.dispatch(READ)["slots"]))
-            until(lambda: monitor.ownership_state() == "idle")
+            self.assertTrue(snapshot["slots"][1]["running"])
         finally:
             web.close()
+            until(lambda: monitor.ownership_state() == "idle")
 
     def test_new_auth_failure_during_start_stops_subsequent_previously_tested_devices(self):
         calls = []
@@ -270,7 +286,10 @@ class SharedAccountTests(unittest.TestCase):
             self.assertEqual(calls, ["show hostname"])
             self.assertEqual((row["test_status"], row["hostname_status"]), ("failed", "transport_error"))
             self.assertIn("CLI 열림", row["cli"])
-            self.assertFalse(row["can_start"] or row["running"])
+            self.assertEqual(row["running"], action == "start_all")
+            self.assertEqual(row["can_start"], action == "test_all")
+            if action == "start_all":
+                self.assertIsNotNone(row["retry_at"])
 
     def test_key_mismatch_keeps_name_hidden_on_subsequent_retry_when_cache_is_locked(self):
         host = HOSTS[0]

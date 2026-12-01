@@ -22,7 +22,7 @@ from . import dpapi
 from .collector import HostKeyUnapproved, PinnedSSH
 from .controller_identity import valid_hostname
 from .service_config import ID, USER
-from .ssh_shell import ShellPromptTimeout, ShellSession
+from .ssh_shell import ShellPromptTimeout, ShellSession, is_ssh_disconnect
 
 
 def _validate_username(username):
@@ -403,6 +403,10 @@ class DeviceShellUnavailable(RuntimeError):
     """The login succeeded, but the Aruba CLI channel could not be opened."""
 
 
+class DeviceShellDisconnected(DeviceShellUnavailable):
+    """The SSH transport dropped while opening the authenticated shell."""
+
+
 class DevicePromptUnavailable(DeviceShellUnavailable):
     """The channel opened but the CLI prompt could not be recognized."""
 
@@ -639,6 +643,8 @@ def open_session(profile, password, *, port=22, stopped=None):
             raise ConnectionAbortedError("장비 연결을 중지했습니다.") from None
         if isinstance(exc, ShellPromptTimeout):
             raise DevicePromptUnavailable("CLI 프롬프트를 확인하지 못했습니다.") from None
+        if is_ssh_disconnect(exc):
+            raise DeviceShellDisconnected("SSH 인증 후 CLI를 여는 중 연결이 끊겼습니다.") from None
         raise DeviceShellUnavailable("SSH 인증에 성공했으나 장비 CLI를 열 수 없습니다.") from None
     session.host_key_fingerprint = transport.host_key_fingerprint
     return session

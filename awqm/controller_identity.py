@@ -2,6 +2,7 @@
 import re
 
 from .collector import DENIED, UNSUPPORTED
+from .ssh_shell import is_ssh_disconnect
 
 
 def valid_hostname(value):
@@ -14,8 +15,8 @@ def lookup_hostname(session):
     """Return a verified name and outcome without leaking the CLI reply."""
     try:
         reply = session.run("show hostname", timeout=10, idle_timeout=10)
-    except Exception:
-        return None, "transport_error"
+    except Exception as exc:
+        return None, "transport_error" if is_ssh_disconnect(exc) else "stream_error"
     if not isinstance(reply, str):
         return None, "parse_error"
     if DENIED.search(reply):

@@ -4,22 +4,25 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from contextlib import nullcontext
 from datetime import datetime
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 import time
 
 import paramiko
 
-from .aos8 import merge_association_tables
+from .aos8 import PARSE_REASON_LABELS, merge_association_tables
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
-from .device_profiles import DevicePromptUnavailable, DeviceShellUnavailable, HostKeyMismatch, open_session
+from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
 from .diagnostic import COMMANDS, collect_readings
+from .worker import BACKOFF
 
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
 # Number of base intervals between monitoring polls.
 PERIODS = {CPU: 1, RADIO: 1, ACTIVE: 2, INVENTORY: 10, ASSOCIATION: 5, BSS: 5}
+SOURCE_LABELS = {CPU: "CPU", RADIO: "Radio", ACTIVE: "활성 AP", INVENTORY: "AP 목록",
+                 ASSOCIATION: "단말", BSS: "SSID / BSSID"}
 OUTCOMES = {
     "parsed": "조회 성공", "permission_denied": "권한 부족", "unsupported": "명령 미지원",
     "parse_error": "응답 형식 미확인", "budget_deferred": "시간 한도로 보류",
@@ -110,31 +113,66 @@ def _bss_rows(values, dates):
     return bss_rows
 
 
-def _tables(profile, values, times, outcomes):
-    dates = {cmd: _time_string(times.get(cmd)) for cmd, _, _ in COMMANDS}
+def _tables(profile, values, times, outcomes, attempts):
+    previous = {cmd for cmd in times if outcomes.get(cmd, {}).get("status") != "parsed"}
+    dates = {cmd: _time_string(times.get(cmd)) + (" · 이전 값" if cmd in previous else "") for cmd in SOURCE_LABELS}
     associations, _ = values.get(ASSOCIATION, (None, {}))
     command_rows = []
-    for cmd, _, _ in COMMANDS:
+    for cmd in SOURCE_LABELS:
         outcome = outcomes.get(cmd, {})
-        command_rows.append((cmd, OUTCOMES[outcome.get("status", "not_run")],
+        status = OUTCOMES[outcome.get("status", "not_run")]
+        reason = PARSE_REASON_LABELS.get(outcome.get("reason_code"))
+        if reason:
+            status += " · " + reason
+            dimensions = [f"{outcome[key]}{unit}" for key, unit in (("received_rows", "행"), ("header_columns", "열"))
+                          if key in outcome]
+            if dimensions:
+                status += " (" + " · ".join(dimensions) + ")"
+        command_rows.append((cmd, status,
                              _display(outcome["rows"]) if outcome.get("rows") is not None else "—",
-                             dates[cmd]))
+                             dates[cmd], _time_string(attempts.get(cmd))))
     return {
-        "장비": (("항목", "관측값"), [("관리 IP", profile.host), ("CPU 이용률(%)", _display(values.get(CPU), UNMEASURED)),
-                ("활성 연결 수", _display(associations, UNMEASURED))]),
+        "장비": (("항목", "관측값"), [("관리 IP", profile.host),
+                ("CPU 이용률(%)", _display(values.get(CPU), UNMEASURED) + (" · 이전 값" if CPU in previous else "")),
+                ("활성 연결 수", _display(associations, UNMEASURED) + (" · 이전 값" if ASSOCIATION in previous else ""))]),
         "AP": (("AP 이름", "관리 IP", "그룹", "모델", "장비 보고 상태", "활성 목록",
                 "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates)),
         "Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수",
                    "Radio ID", "Radio 시각", "연결 수 시각"), _radio_rows(values, dates)),
         "SSID / BSSID": (("AP 이름", "SSID", "BSSID", "대역", "채널", "BSS 연결 수", "활성 연결 수",
                           "BSS 시각", "활성 연결 시각"), _bss_rows(values, dates)),
-        "명령 결과": (("명령", "조회 결과", "응답 행 수", "관측 시각"), command_rows),
+        "명령 결과": (("명령", "조회 결과", "확인 행 수", "마지막 성공", "마지막 시도"), command_rows),
     }
 
 
 def _initial(profile=None):
     return dict(profile=profile, running=False, stale=False, observed_at=None,
+                observation="첫 관측 대기", current_command=None, next_poll_at=None, sources=[],
                 status="수집 대기", connection="미연결", cli="미실행", tables={})
+
+
+@dataclass
+class _ObservationHistory:
+    values: dict = field(default_factory=dict)
+    times: dict = field(default_factory=dict)
+    attempts: dict = field(default_factory=dict)
+    outcomes: dict = field(default_factory=dict)
+
+
+def _observation_status(outcomes, cpu, transport_failed):
+    if transport_failed:
+        return "관측 중단 · CLI 통신 실패"
+    if cpu is None or cpu >= 70:
+        return "무선 관측 보류 · CPU 보호"
+    wireless = [outcomes.get(cmd, {}).get("status") for cmd in SOURCE_LABELS if cmd != CPU]
+    available = wireless.count("parsed")
+    if available == len(wireless):
+        return "정상 관측"
+    summary = "부분 관측 · " + (f"무선 명령 {available}/{len(wireless)}개 확인" if available else "CPU만 갱신")
+    failed = wireless.count("parse_error")
+    if failed:
+        summary += f" · 무선 명령 {failed}개 해석 실패"
+    return summary
 
 
 def _login_failure(exc):
@@ -146,11 +184,24 @@ def _login_failure(exc):
         return "인증 실패", "SSH 인증 실패", "미실행"
     if isinstance(exc, DevicePromptUnavailable):
         return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 프롬프트 확인 실패"
+    if isinstance(exc, DeviceShellDisconnected):
+        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 중 연결 끊김"
     if isinstance(exc, DeviceShellUnavailable):
         return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 실패 · 장비의 셸 사용 권한과 연결 상태를 확인하세요."
     if isinstance(exc, ValueError):
         return "설정 확인 필요", "장비 또는 계정 설정 확인 필요", "미실행"
     return "SSH 연결 실패", "SSH 연결 실패 · 주소 및 통신 상태 확인", "미실행"
+
+
+class _LoginBlocked(Exception):
+    """A different connection already rejected these shared credentials."""
+
+
+def _temporary_connection_failure(exc):
+    if isinstance(exc, (EOFError, OSError)):
+        return True
+    # Paramiko wraps pre-authentication banner timeouts and hangups in SSHException.
+    return type(exc) is paramiko.SSHException and str(exc).startswith("Error reading SSH protocol banner")
 
 
 @dataclass
@@ -172,7 +223,7 @@ class _Slot:
 
 
 class DeviceMonitor:
-    """One owner per device. Failed logins and lost transports require an explicit restart."""
+    """One persistent CLI per device, with serialized logins and cancellable recovery."""
     def __init__(self, session_factory=open_session, interval=60, *, owner_factory=None):
         self._factory = session_factory
         # Injected sessions are fixtures; the shipped live factory always uses
@@ -183,6 +234,11 @@ class DeviceMonitor:
         self._owner_failed = False
         self._interval = interval
         self._lock = Lock()
+        self._changed = Condition(self._lock)
+        self._login_busy = False
+        self._login_blocked = False
+        self._login_generation = 0
+        self.on_connection_result = None
         self._slots = {}
         self._states = {}
         self._closed = False
@@ -212,10 +268,11 @@ class DeviceMonitor:
             previous = self._states.get(profile.id)
             self._states[profile.id] = dict(_initial(profile), running=True, status="연결 중", connection="연결 중")
             login = Future()
-            request = (profile, password, once, probe, login)
+            request = (profile, password, once, probe, self._login_generation, login)
             if slot is not None:
                 slot.cancel()
                 slot.pending = request
+                self._changed.notify_all()
                 return login
             slot = _Slot(pending=request)
             self._slots[profile.id] = slot
@@ -265,10 +322,11 @@ class DeviceMonitor:
     def _stop_locked(self, id):
         if slot := self._slots.get(id):
             slot.cancel()
+            self._changed.notify_all()
         state = self._states.get(id)
         if state and state["running"]:
             self._states[id] = dict(state, status="중지됨", running=False,
-                connection="연결 중단" if state["connection"] == "연결 중" else "SSH 인증 성공 · 중지",
+                connection="연결 중단", retry_at=None, next_poll_at=None, current_command=None,
                 stale=state["observed_at"] is not None)
 
     def stop(self, id):
@@ -301,6 +359,57 @@ class DeviceMonitor:
             if not stopped.is_set():
                 self._states[id] = dict(self._states[id], **fields)
 
+    def reset_login_block(self):
+        """Re-enable new login requests after the operator explicitly retries."""
+        with self._changed:
+            if self._login_blocked:
+                self._login_blocked = False
+                self._login_generation += 1
+                self._changed.notify_all()
+
+    def _login_disallowed(self, generation):
+        return self._login_blocked or generation != self._login_generation
+
+    def _connect(self, profile, password, stopped, generation):
+        with self._changed:
+            self._changed.wait_for(lambda: not self._login_busy or stopped.is_set()
+                                   or self._login_disallowed(generation))
+            if stopped.is_set():
+                raise InterruptedError()
+            if self._login_disallowed(generation):
+                raise _LoginBlocked()
+            self._login_busy = True
+        try:
+            return self._factory(profile, password, stopped=stopped)
+        except paramiko.AuthenticationException as exc:
+            # Paramiko also uses AuthenticationException when no AAA decision arrived.
+            if str(exc) in ("Authentication timeout.", "Authentication failed: transport shut down or saw EOF"):
+                raise ConnectionError("SSH connection lost before authentication completed") from None
+            with self._changed:
+                if not stopped.is_set() and generation == self._login_generation:
+                    self._login_blocked = True
+            raise
+        finally:
+            with self._changed:
+                self._login_busy = False
+                self._changed.notify_all()
+
+    def _close_session(self, id, slot, session):
+        try:
+            session.close()
+        except Exception:
+            with self._lock:
+                self._owner_failed = True
+                for key in self._slots:
+                    self._stop_locked(key)
+                if id in self._states:
+                    self._states[id] = dict(self._states[id], running=False,
+                        status="SSH 종료 확인 실패", cli="수집 차단 · AWQM 종료 필요",
+                        stale=self._states[id]["observed_at"] is not None)
+        finally:
+            with self._lock:
+                slot.session = None
+
     def _serve(self, id, slot):
         while True:
             with self._lock:
@@ -308,77 +417,126 @@ class DeviceMonitor:
                     del self._slots[id]
                     self._release_idle_owner()
                     return
-                profile, password, once, probe, login = slot.pending
-                slot.active_host = profile.host
-                slot.pending = None
+                request, slot.pending = slot.pending, None
+                slot.active_host = request[0].host
                 stopped = slot.stopped = Event()
-            session = None
-            final = {}
-            result = "failed"
+            self._monitor_request(slot, stopped, *request)
+            del request
+
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, login):
+        id = profile.id
+        failures = 0
+        history = _ObservationHistory()
+        verified_key = None
+
+        def report(result):
+            if not login.done():
+                login.set_result("cancelled" if stopped.is_set() else result)
+            elif self.on_connection_result is not None and not stopped.is_set():
+                self.on_connection_result(id, result)
+
+        while not stopped.is_set():
+            session, retry = None, False
+            result, final = "failed", {}
             try:
-                try:
-                    if not stopped.is_set():
-                        session = self._factory(profile, password, stopped=stopped)
-                finally:
-                    del password
+                session = self._connect(profile, password, stopped, generation)
                 with self._lock:
                     slot.session = session
-                if session is not None and not stopped.is_set():
+                if stopped.is_set():
+                    break
+                key = getattr(session, "host_key_fingerprint", None)
+                if verified_key and key and key != verified_key:
+                    history = _ObservationHistory()
+                    self._publish(id, stopped, **(_initial(profile) | {"running": True, "connection": "SSH 인증 성공"}))
+                verified_key = key
+                hostname, name_status = lookup_hostname(session)
+                self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
+                              hostname_checked_at=time.time() if hostname else None,
+                              host_key_fingerprint=key)
+                if name_status == "transport_error":
+                    retry = True
+                    final = dict(status="호스트네임 조회 중 CLI 연결 종료", connection="SSH 인증 성공 · 연결 종료",
+                                 cli="CLI 열림 · 호스트네임 응답 미수신")
+                elif name_status == "stream_error":
+                    final = dict(status="호스트네임 응답 처리 실패", connection="SSH 인증 성공 · 연결 종료",
+                                 cli="호스트네임 응답을 읽을 수 없어 CLI 종료")
+                elif probe:
                     result = "success"
-                    hostname, name_status = lookup_hostname(session)
-                    self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
-                        hostname_checked_at=time.time() if hostname else None,
-                        host_key_fingerprint=getattr(session, "host_key_fingerprint", None))
-                    if name_status == "transport_error":
-                        result = "failed"
-                        final = dict(status="호스트네임 조회 중 CLI 연결 종료", connection="SSH 인증 성공 · 연결 종료",
-                                     cli="CLI 열림 · 호스트네임 응답 미수신")
-                    elif probe:
-                        final = dict(status="연결 성공", connection="SSH 인증 성공 · 연결 종료", cli="수집 대기")
-                    else:
-                        self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중")
-                        login.set_result(result)
-                        final = self._poll(profile, session, stopped, once)
+                    final = dict(status="연결 성공", connection="SSH 인증 성공 · 연결 종료", cli="수집 대기")
+                else:
+                    result = "success"
+                    self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중", retry_at=None)
+                    report(result)
+                    started = time.monotonic()
+                    final = self._poll(profile, session, stopped, once, history)
+                    retry = final.pop("retryable_disconnect", False)
+                    # A still-active authenticated peer can survive an operator reset.
+                    # A settings change cancels this request before replacing its credentials.
+                    with self._lock:
+                        generation = self._login_generation
+                    if time.monotonic() - started >= self._interval:
+                        failures = 0
+            except _LoginBlocked:
+                result = "auth_blocked"
+                final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
             except Exception as exc:
                 if session is None:
                     status, connection, cli = _login_failure(exc)
                     final = dict(status=status, connection=connection, cli=cli)
-                    result = {"인증 실패":"auth_failed", "SSH 키 불일치":"key_changed",
-                              "SSH 연결 실패":"unreachable"}.get(status, "failed")
+                    result = {"인증 실패": "auth_failed", "SSH 키 불일치": "key_changed",
+                              "SSH 연결 실패": "unreachable"}.get(status, "failed")
+                    retry = isinstance(exc, DeviceShellDisconnected) or (
+                        result == "unreachable" and _temporary_connection_failure(exc))
                 else:
-                    final = dict(status="조회 실패", connection="SSH 인증 성공 · 연결 종료", cli="조회 처리 실패",
-                                 stale=self.state(id)["observed_at"] is not None)
+                    final = dict(status="조회 실패", connection="SSH 인증 성공 · 연결 종료", cli="조회 처리 실패")
             finally:
                 if session is not None:
-                    try:
-                        session.close()
-                    except Exception:
-                        result = "failed"
-                        with self._lock:
-                            self._owner_failed = True
-                            # Do not dispatch queued replacements or other work
-                            # if a transport has not confirmed closure.
-                            for key in self._slots:
-                                self._stop_locked(key)
-                            if id in self._states:
-                                self._states[id] = dict(self._states[id], running=False,
-                                    status="SSH 종료 확인 실패", cli="수집 차단 · AWQM 종료 필요",
-                                    stale=self._states[id]["observed_at"] is not None)
-                with self._lock:
-                    slot.session = None
-            self._publish(id, stopped, running=False, **final)
-            if not login.done():
-                login.set_result("cancelled" if stopped.is_set() else result)
+                    self._close_session(id, slot, session)
 
-    def _poll(self, profile, session, stopped, once):
-        values, times, outcomes, due = {}, {}, {}, {}
-        observed_at = None
+            if stopped.is_set():
+                break
+            final.update(next_poll_at=None, current_command=None, retry_at=None)
+            if result in ("key_changed", "auth_failed", "auth_blocked"):
+                final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
+                             hostname_status="unavailable")
+            if result == "key_changed":
+                final = _initial(profile) | final
+            elif self.state(id)["observed_at"] is not None and result != "success":
+                final["stale"] = True
+            if not retry or once or probe:
+                self._publish(id, stopped, **(final | {"running": False}))
+                if result != "success" or not login.done():
+                    report(result)
+                return
+            delay = BACKOFF[min(failures, len(BACKOFF) - 1)]
+            failures += 1
+            self._publish(id, stopped, **(final | dict(status="재접속 대기", connection="연결 끊김",
+                                                    retry_at=time.time() + delay)))
+            if result != "success" or not login.done():
+                report(result)
+            with self._changed:
+                self._changed.wait_for(lambda: stopped.is_set() or self._login_disallowed(generation), timeout=delay)
+            self._publish(id, stopped, status="재접속 중", connection="재접속 중", retry_at=None)
+        if not login.done():
+            login.set_result("cancelled")
+
+    def _poll(self, profile, session, stopped, once, history=None):
+        if history is None:
+            history = _ObservationHistory()
+        values, times, outcomes = history.values, history.times, history.outcomes
+        due = {}
+
+        def command_started(command):
+            history.attempts[command] = time.time()
+            self._publish(profile.id, stopped, current_command=command, next_poll_at=None)
+
         while not stopped.is_set():
             now = time.monotonic()
             commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
                 now >= due.get(entry[0], 0) and
                 outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
-            readings, at, attempted = collect_readings(session, commands=commands, continue_on_denied=True, stopped=stopped)
+            readings, at, attempted = collect_readings(session, commands=commands, continue_on_denied=True,
+                                                      stopped=stopped, on_command_start=command_started)
             if stopped.is_set():
                 break
             if ASSOCIATION in readings:
@@ -389,9 +547,6 @@ class DeviceMonitor:
                     continue
                 due[name] = now + PERIODS[name] * self._interval
                 outcomes[name] = result
-                if name not in readings and result["status"] != "transport_error":
-                    values.pop(name, None)
-                    times.pop(name, None)
             values.update(readings)
             times.update(at)
             cpu = readings.get(CPU)
@@ -410,7 +565,6 @@ class DeviceMonitor:
                 cli = "조회 완료 · 관측 행 없음"
             else:
                 cli = "조회 완료"
-            displayed = values if not gated or failed_transport else {CPU: cpu}
             visible_outcomes = outcomes.copy()
             if gated:
                 for name, _, _ in COMMANDS[1:]:
@@ -420,12 +574,27 @@ class DeviceMonitor:
                 for name, _, _ in commands:
                     if name not in attempted_names:
                         visible_outcomes[name] = {"status": "not_run"}
-            observed_at = max(at.values(), default=observed_at)
+            observed_at = max(times.values(), default=None)
+            finished, wall = time.monotonic(), time.time()
+            next_poll = None if terminal else wall + self._interval
+            sources = []
+            for cmd, label in SOURCE_LABELS.items():
+                outcome = visible_outcomes.get(cmd, {})
+                status = outcome.get("status", "not_run")
+                next_due = None
+                if next_poll is not None and outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
+                    next_due = max(next_poll, wall + due.get(cmd, finished) - finished)
+                sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
+                                    last_success_at=times.get(cmd), last_attempt_at=history.attempts.get(cmd),
+                                    next_due_at=next_due))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
-                          tables=_tables(profile, displayed, times, visible_outcomes))
+                          observation=_observation_status(visible_outcomes, cpu, failed_transport),
+                          current_command=None, next_poll_at=next_poll, sources=sources,
+                          tables=_tables(profile, values, times, visible_outcomes, history.attempts))
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
+                fields["retryable_disconnect"] = any(r.get("retryable_disconnect", False) for r in attempted)
                 return fields
             self._publish(profile.id, stopped, **fields)
             stopped.wait(self._interval)

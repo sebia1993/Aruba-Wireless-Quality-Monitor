@@ -36,6 +36,23 @@ class ClientTests(unittest.TestCase):
         b=bss_table(data)
         self.assertEqual(match_bss(b[0]["bssid"],"demo",b,[rad()]),"ap:0")
         self.assertIsNone(match_bss(b[0]["bssid"],"demo",b,[rad(),replace(rad(),radio_id="ap:2")]))
+    def test_documented_legacy_bss_phy_preserves_unknown_width(self):
+        fields=["bss","ess","port","ip","phy","type","ch/EIRP/max-EIRP","cur-cl","ap name","fm"]
+        for phy,expected in (("g","2.4GHz"),("g-HT","2.4GHz"),("a","5GHz"),("a-VHT","5GHz")):
+            row=["02:00:00:00:00:11","ssid","N/A","192.0.2.10",phy,"ap","36/10/20",2,"AP","T"]
+            if expected=="2.4GHz":
+                row[6]="6/19/19"
+            data=table("Aruba AP BSS Table",fields,[row],"Num APs:1")
+            parsed=bss_table(data)[0]
+            self.assertEqual((parsed["band"],parsed["clients"],parsed["width"]),(expected,2,None))
+            self.assertEqual(parsed["channel"],int(row[6].split("/")[0]))
+        for invalid in ("other","a-unknown"):
+            row[4]=invalid
+            with self.assertRaises(ParseError):
+                bss_table(table("Aruba AP BSS Table",fields,[row],"Num APs:1"))
+        for invalid_fields in (fields+["band/ht-mode/bandwidth"], [f for f in fields if f!="phy"]):
+            with self.assertRaises(ParseError):
+                bss_table(table("Aruba AP BSS Table",invalid_fields,[],"Num APs:0"))
     def test_measured_not_auto_confirmed(self):
         p=sam("client",60,1000,30);c=sam("client",120,1200,20,70)
         a=Airtime(42,"measured","whole_interval",60,120,"epoch",True)

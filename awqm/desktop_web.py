@@ -63,7 +63,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return json.loads(raw)
 
         header = line()
-        if not isinstance(header, dict) or header.get("action") != "configure" or "hosts" in header:
+        if not isinstance(header, dict) or header.get("action") not in ("configure", "configure_start") or "hosts" in header:
             raise ValueError
         hosts = []
         while remaining:

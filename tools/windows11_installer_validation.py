@@ -25,6 +25,7 @@ else:
 REGISTRATION = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
 SHORTCUT_NAME = "Aruba Wireless Quality Monitor.lnk"
 V0501_SHA256 = "8d8b1af6012fa97b73c946c7a0dd24118283e96a4e1e3589e356dcdc9311515f"
+V0506_SHA256 = "26860144220210db7b3eaf53ced6782e8cfeda5c0be45f87f586c561a12514a2"
 V0505_SHA256 = "21a4ff41bfbeedd680f7cd84d2cdb71748ccfc9638feca150a848d92c3df3c48"
 V0504_SHA256 = "91a10a4770f769cb99f95379f1d2150a5d398524319d13e8df36905904bd6358"
 V0503_SHA256 = "24b38da6bd0edea79d5178f30724d57f246e5dd1f06c6d7cc6c3d06bdd91b396"
@@ -59,7 +60,7 @@ def run_on_desktop(name, command, directory, timeout):
 
 
 def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None, upgrade_from_v0502=None, upgrade_from_v0503=None,
-           upgrade_from_v0504=None, upgrade_from_v0505=None):
+           upgrade_from_v0504=None, upgrade_from_v0505=None, upgrade_from_v0506=None):
     system = sys.getwindowsversion()
     if system.product_type != 1 or system.build < 22000 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run on Windows 11 under a non-elevated account")
@@ -72,7 +73,8 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
         ((path, version, digest) for path, version, digest in (
             (upgrade_from_v0501, "0.50.1", V0501_SHA256), (upgrade_from_v0502, "0.50.2", V0502_SHA256),
             (upgrade_from_v0503, "0.50.3", V0503_SHA256), (upgrade_from_v0504, "0.50.4", V0504_SHA256),
-            (upgrade_from_v0505, "0.50.5", V0505_SHA256)) if path is not None), (None, None, None))
+            (upgrade_from_v0505, "0.50.5", V0505_SHA256),
+            (upgrade_from_v0506, "0.50.6", V0506_SHA256)) if path is not None), (None, None, None))
     if baseline is not None:
         with baseline.open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != baseline_hash:
@@ -178,10 +180,12 @@ if __name__ == "__main__":
     versions.add_argument("--upgrade-from-v0503", type=Path, help="Install the verified v0.50.3 EXE first")
     versions.add_argument("--upgrade-from-v0504", type=Path, help="Install the verified v0.50.4 EXE first")
     versions.add_argument("--upgrade-from-v0505", type=Path, help="Install the verified v0.50.5 EXE first")
+    versions.add_argument("--upgrade-from-v0506", type=Path, help="Install the verified v0.50.6 EXE first")
     args = parser.parse_args()
     verify(args.installer.resolve(strict=True), args.sha256, args.output.resolve(), args.device_settings,
            args.upgrade_from_v0501.resolve(strict=True) if args.upgrade_from_v0501 else None,
            args.upgrade_from_v0502.resolve(strict=True) if args.upgrade_from_v0502 else None,
            args.upgrade_from_v0503.resolve(strict=True) if args.upgrade_from_v0503 else None,
            args.upgrade_from_v0504.resolve(strict=True) if args.upgrade_from_v0504 else None,
-           args.upgrade_from_v0505.resolve(strict=True) if args.upgrade_from_v0505 else None)
+           args.upgrade_from_v0505.resolve(strict=True) if args.upgrade_from_v0505 else None,
+           args.upgrade_from_v0506.resolve(strict=True) if args.upgrade_from_v0506 else None)

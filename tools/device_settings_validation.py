@@ -123,6 +123,8 @@ def controller(host, paging_mode):
                                     elif name == HOSTNAME_COMMAND:
                                         body = "Permission denied" if state["deny_name"] else "hostname is " + state["name"]
                                     elif name in READ_ONLY_COMMANDS:
+                                        if name == "show cpuload" and state.pop("drop_next_cpu", False):
+                                            raise EOFError()
                                         body = replies[name].replace("\n", "\r\n")
                                     else:
                                         raise ValueError("Unexpected device command")
@@ -165,7 +167,8 @@ def running(entry, env):
         # Windows venv python.exe may create a child interpreter with another PID.
         import site
         command = [sys._base_executable, str(entry)]
-        env = dict(env, PYTHONPATH=os.pathsep.join(site.getsitepackages()))
+        search = [env.get("PYTHONPATH", ""), *site.getsitepackages()]
+        env = dict(env, PYTHONPATH=os.pathsep.join(filter(None, search)))
     else:
         command = [str(entry)]
     proc = subprocess.Popen(command, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -243,8 +246,8 @@ def slot(call, id="WLC-1"):
     return next(item for item in read(call, id)["slots"] if item["id"] == id)
 
 
-def configure(call, password, *, remember=False):
-    return call({"action": "configure", "username": USER, "password": password, "remember": remember,
+def configure(call, password, *, remember=False, start=False):
+    return call({"action": "configure_start" if start else "configure", "username": USER, "password": password, "remember": remember,
                  "hosts": HOSTS})
 
 
@@ -265,14 +268,12 @@ def verify(entry, report, wait_for_refresh=False):
             call = browser_api(capture)
             if any(s["profile"] for s in read(call)["slots"]):
                 raise RuntimeError("Fresh setup already contains a profile")
-            configure(call, "deliberately-incorrect-fixture-password")
-            call({"action":"test_all"})
+            configure(call, "deliberately-incorrect-fixture-password", start=True)
             wait_for("Invalid credential did not stop the batch",
                      lambda: slot(call)["test_status"] == "auth_failed" and slot(call, "WLC-2")["test_status"] == "skipped")
             if len(sessions) != 1 or sessions[0].attempts != [USER] or any(device[0] for device in devices[1:]):
                 raise RuntimeError("Failed common credential was used more than once")
-            configure(call, PASSWORD)
-            call({"action":"test_all"})
+            configure(call, PASSWORD, start=True)
             def identified():
                 state = read(call)
                 return (not state["testing"] and [row["id"] for row in state["slots"]] == ids
@@ -280,11 +281,8 @@ def verify(entry, report, wait_for_refresh=False):
                                 and row["hostname"] == device[2]["name"] and row["hostname_checked_at"]
                                 for row, device in zip(state["slots"], devices)))
             wait_for("Not all devices returned their hostname", identified)
-            for index, (attempts, _, _) in enumerate(devices):
-                probed(attempts, int(index == 0))
-            wait_for("First test owner did not drain", lambda: read(call)["local_ownership"] == "idle")
-            call({"action":"start_all"})
-            monitors = [collected(attempts, 1 + int(index == 0), "A registered WLC did not collect")
+            call({"action":"start_all"})  # repeated clicks preserve healthy sessions
+            monitors = [collected(attempts, int(index == 0), "A registered WLC did not collect")
                         for index, (attempts, _, _) in enumerate(devices)]
             monitor = monitors[0]
             for id, mode, session in zip(ids, modes, monitors, strict=True):
@@ -303,11 +301,27 @@ def verify(entry, report, wait_for_refresh=False):
                          lambda: read(call, "WLC-1", table)["table"]["total"] == expected)
                 counts[table] = expected
             if wait_for_refresh:
+                # Only the third controller drops its persistent session during the next CPU poll.
+                devices[2][2].update(name="reconnected-third", drop_next_cpu=True)
                 # No browser requests during this wait; closing a tab cannot stop collection.
                 wait_for("Periodic radio observations did not refresh without browser polling",
                          lambda: monitor.commands.count("show ap radio-summary") >= 2, timeout=80)
                 if monitor.commands.count("show ap database long") != 1:
                     raise RuntimeError("Full AP inventory repeated during the first minute")
+                try:
+                    wait_for("Third controller did not reconnect independently",
+                             lambda: len(devices[2][0]) >= 2, timeout=45)
+                except TimeoutError:
+                    failed = slot(call, ids[2])
+                    raise RuntimeError("Reconnect verification failed: " + str((
+                        failed["status"], failed["test_status"], failed["cli"], failed["observation"],
+                        failed["current_command"], bool(failed["retry_at"]), len(devices[2][0]),
+                        devices[2][2].get("drop_next_cpu", False)))) from None
+                monitors[2] = collected(devices[2][0], 1, "Recovery did not resume all readings")
+                wait_for("Recovered identity did not reach the dashboard",
+                         lambda: slot(call, ids[2])["hostname"] == "reconnected-third")
+                if [len(device[0]) for device in devices] != [2,1,2,1,1,1]:
+                    raise RuntimeError("A healthy device reconnected when its peer disconnected")
             for id in ids:
                 call({"action":"stop","id":id})
             if not all(session.disconnected.wait(5) for session in monitors):
@@ -335,19 +349,19 @@ def verify(entry, report, wait_for_refresh=False):
                 if (item["profile"]["host"] != host or item["hostname"] != expected["name"]
                         or not item["hostname_checked_at"] or item["hostname_status"] != "cached"):
                     raise RuntimeError("Trusted hostname, address or time did not persist")
-                if len(attempts) != (3 if id == ids[0] else 2):
+                if len(attempts) != 1 + int(id == ids[0]) + int(wait_for_refresh and id == ids[2]):
                     raise RuntimeError("Unexpected automatic SSH connection on restart")
             configure(call, PASSWORD, remember=True)
             first["name"] = "renamed-fixture"
             call({"action":"test_one", "id":ids[0]})
-            probed(sessions, 3)
+            probed(sessions, 2)
             wait_for("Reconnection did not pick up the new name",
                      lambda: not read(call)["testing"] and slot(call)["hostname"] == first["name"])
             devices[-2][2]["deny_cli"] = True
             call({"action":"test_one", "id":ids[-2]})
             def cli_refused():
                 item = slot(call, ids[-2])
-                return (not read(call)["testing"] and item["status"] == "CLI 열기 실패" and item["cli"].startswith("CLI 열기 실패") and not item["can_start"]
+                return (not read(call)["testing"] and item["status"] == "CLI 열기 실패" and item["cli"].startswith("CLI 열기 실패") and item["can_start"]
                         and item["test_status"] != "success" and not devices[-2][0][-1].commands)
             wait_for("CLI refusal was not reported separately", cli_refused)
             devices[-1][2]["deny_name"] = True
@@ -372,8 +386,8 @@ def verify(entry, report, wait_for_refresh=False):
             if ("비밀번호 전송 전" not in mismatch["connection"] or mismatch["cli"] != "미실행"
                     or mismatch["hostname"] is not None):
                 raise RuntimeError("Mismatch did not explain that authentication and commands were stopped")
-            wait_for("Changed-key connection did not close", lambda: len(sessions) == 5 and sessions[4].disconnected.is_set())
-            rejected = sessions[4]
+            wait_for("Changed-key connection did not close", lambda: len(sessions) == 4 and sessions[3].disconnected.is_set())
+            rejected = sessions[3]
             if rejected.attempts or rejected.shell_requests or rejected.commands:
                 raise RuntimeError("Changed key reached authentication or a device command")
             def remaining_identified():
@@ -384,7 +398,7 @@ def verify(entry, report, wait_for_refresh=False):
             wait_for("A changed key prevented another registered WLC from being queried", remaining_identified)
             for attempts, _, _ in devices[1:]:
                 probed(attempts, len(attempts) - 1)
-        if [len(attempts) for attempts, _, _ in devices] != [5, 3, 3, 3, 4, 4]:
+        if [len(attempts) for attempts, _, _ in devices] != [4, 2, 2 + int(wait_for_refresh), 2, 3, 3]:
             raise RuntimeError("Unexpected SSH connection")
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
@@ -394,7 +408,8 @@ def verify(entry, report, wait_for_refresh=False):
             raise RuntimeError("Expected exactly one protected common credential and no per-WLC credentials")
         if any(PASSWORD.encode() in p.read_bytes() for p in profile.rglob("*") if p.is_file()):
             raise RuntimeError("Password persisted in the user profile")
-        result = {"fixture":"six loopback SSH controllers", "registered_and_queried":len(ids),
+        result = {"fixture":"six loopback SSH controllers", "registered_and_queried":len(ids), "single_click_single_login":True,
+                  "only_disconnected_controller_reconnected":wait_for_refresh,
                   "bare_star_prompt":True, "hostname_retained_after_restart":True, "renamed_hostname_refreshed":True,
                   "cli_rejection_and_hostname_denial_distinguished":True, "changed_key_hides_old_name":True, "application":entry.name,
                   "sessions_disabling_paging":modes.count("allowed"), "pager_after_denied_setup":True,

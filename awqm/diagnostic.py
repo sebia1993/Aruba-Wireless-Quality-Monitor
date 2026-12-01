@@ -17,8 +17,8 @@ import time
 import warnings
 
 from .collector import PinnedSSH
-from .ssh_shell import ShellSession
-from .aos8 import ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_associations
+from .ssh_shell import ShellSession,is_ssh_disconnect
+from .aos8 import PARSE_REASON_LABELS,ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_associations
 from .client import bss_table
 from .worker import DENIED,UNSUPPORTED
 from .storage import Store,disk_level
@@ -43,7 +43,7 @@ class Result:
     bsses:list | None=None
 
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
-                     commands=COMMANDS,continue_on_denied=False,stopped=None):
+                     commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None):
     """One CPU-gated, bounded round. Each successful command is independent evidence."""
     if not commands or commands[0] != COMMANDS[0] or any(cmd not in COMMANDS for cmd in commands):
         raise ValueError("CPU must precede supported read-only commands")
@@ -56,10 +56,17 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
         if remaining<1:
             out.append({"command":name,"status":"budget_deferred"})
             continue
+        if on_command_start is not None:
+            on_command_start(name)
         try:
             raw=session.run(name,timeout=min(maximum,remaining),idle_timeout=min(10,remaining))
         except Exception as exc:
-            out.append({"command":name,"status":"transport_error","error":type(exc).__name__})
+            # session.run performs I/O only on the already-open channel. Size,
+            # decoder, pager and local validation errors should not prompt a new login.
+            retryable = (is_ssh_disconnect(exc)
+                         and (stopped is None or not stopped.is_set()))
+            out.append({"command":name,"status":"transport_error","error":type(exc).__name__,
+                        "retryable_disconnect":retryable})
             break
         try:
             if DENIED.search(raw):
@@ -73,8 +80,14 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             value=parse(raw)
             results[name]=value;at[name]=int(wall())
             out.append({"command":name,"status":"parsed","rows":len(value) if isinstance(value,list) else None})
-        except (ValueError,TypeError,ParseError):
-            out.append({"command":name,"status":"parse_error"})
+        except (ValueError,TypeError) as exc:
+            code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
+            result={"command":name,"status":"parse_error","reason_code":code}
+            if isinstance(exc, ParseError):
+                for key,count in (("received_rows",exc.rows),("header_columns",exc.columns)):
+                    if type(count) is int and count>=0:
+                        result[key]=count
+            out.append(result)
             if name=="show cpuload":break
             continue
         if name=="show cpuload" and (value is None or value>=70):

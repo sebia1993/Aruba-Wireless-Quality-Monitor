@@ -1,6 +1,8 @@
 import tempfile,unittest
 from pathlib import Path
-from awqm.diagnostic import collect_controller,run_trial
+from threading import Event
+from awqm.diagnostic import collect_controller,collect_readings,run_trial
+from awqm.ssh_shell import ShellError,ShellSession
 from awqm.storage import Store
 from test_aos8 import sample
 from test_client import table
@@ -28,6 +30,52 @@ class Session:
     def close(self):self.closed=True
 
 class DiagnosticTests(unittest.TestCase):
+    def test_transport_retry_only_for_a_lost_shell_or_network_deadline(self):
+        from test_scheduler import Channel, Clock as ShellClock, Transport
+        for chunks,retry in (([],True),([b""],True),([b"x"*100],False),([b"\xff"],False)):
+            with self.subTest(chunks=chunks):
+                clock=ShellClock()
+                channel=Channel([b"device>"])
+                session=ShellSession(Transport(channel),clock.now,clock.sleep,max_bytes=32)
+                session.open()
+                channel.chunks=chunks.copy()
+                _,_,rows=collect_readings(session,clock=clock.now)
+                self.assertEqual(rows[0]["status"],"transport_error")
+                self.assertIs(rows[0]["retryable_disconnect"],retry)
+                self.assertTrue(channel.closed)
+        for exc,stop,retry in ((OSError("socket failure"),False,True),(EOFError(),False,True),
+                               (ShellError("pager limit"),False,False),(ValueError("invalid command"),False,False),
+                               (ConnectionResetError(),True,False)):
+            with self.subTest(failure=type(exc),stop=stop):
+                stopped=Event()
+                class Failing:
+                    def run(self,*args,**kwargs):
+                        if stop:
+                            stopped.set()
+                        raise exc
+                _,_,rows=collect_readings(Failing(),stopped=stopped)
+                self.assertIs(rows[0]["retryable_disconnect"],retry)
+    def test_command_start_and_private_parse_reasons(self):
+        session=Session()
+        session.responses["show ap radio-summary"]="unrecognized private raw text"
+        session.responses["show ap database long"]=session.responses["show ap database long"].replace("Total APs:1","Total APs:2")
+        session.responses["show ap association"]+="\n-- More --"
+        started=[]
+        def on_start(command):
+            self.assertEqual(started,session.calls)
+            started.append(command)
+        results,_,rows=collect_readings(session,on_command_start=on_start)
+        reasons={r["command"]:r.get("reason_code") for r in rows}
+        self.assertEqual(started,session.calls)
+        self.assertIn("show ap active details",results)
+        self.assertEqual(reasons["show ap radio-summary"],"TABLE_TITLE_MISSING")
+        self.assertEqual(reasons["show ap database long"],"TABLE_ROW_COUNT_MISMATCH")
+        self.assertEqual(reasons["show ap association"],"PAGING_INCOMPLETE")
+        self.assertNotIn("private",str(rows))
+        deferred=[]
+        collect_readings(session,budget=0,on_command_start=deferred.append)
+        self.assertEqual(deferred,[])
+
     def test_limited_round_and_partial_failure(self):
         with tempfile.TemporaryDirectory() as root:
             store=Store(root,mode="diagnostic");clock=Clock()

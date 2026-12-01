@@ -79,19 +79,30 @@ def station_stats(text):
     return out
 
 def bss_table(text):
-    required=("bss","ess","ip","band/ht-mode/bandwidth","ch/eirp/max-eirp","type","cur-cl","ap name","fm")
-    rows=table(text,"Aruba AP BSS Table",required,r"Num APs:\s*(\d+)")
+    required=("bss","ess","ip","ch/eirp/max-eirp","type","cur-cl","ap name","fm")
+    rows=table(text,"Aruba AP BSS Table",required,r"Num APs:\s*(\d+)",
+               one_of=("phy","band/ht-mode/bandwidth"))
     result=[]
     for r in rows:
-        info=r["band/ht-mode/bandwidth"].split("/")
-        if len(info)!=3 or info[2] not in ("20MHz","40MHz","80MHz","160MHz","80+80MHz"):
-            raise ParseError("unsupported BSS band/width")
+        if "phy" in r:
+            # Pre-8.9 PHY values identify the band but do not report channel width.
+            phy=r["phy"].lower()
+            if phy not in ("a","a-ht","a-vht","g","g-ht"):
+                raise ParseError("unsupported BSS PHY")
+            radio_band="5GHz" if phy.startswith("a") else "2.4GHz"
+            width=None
+        else:
+            info=r["band/ht-mode/bandwidth"].split("/")
+            if len(info)!=3 or info[2] not in ("20MHz","40MHz","80MHz","160MHz","80+80MHz"):
+                raise ParseError("unsupported BSS band/width")
+            radio_band=band(info[0])
+            width=info[2]
         chan=r["ch/eirp/max-eirp"].split("/")
         if len(chan)!=3:raise ParseError("invalid BSS channel field")
         channel,_=channel_info(chan[0])
         role=r.get("cluster","")
         result.append(dict(bssid=mac(r["bss"]),ssid=r["ess"],ap_name=r["ap name"],ip=ip(r["ip"]),
-            band=band(info[0]),width=info[2],channel=channel,forward_mode=r["fm"],role=role,
+            band=radio_band,width=width,channel=channel,forward_mode=r["fm"],role=role,
             service=r["type"].lower()=="ap",clients=count(r["cur-cl"])))
     return result
 

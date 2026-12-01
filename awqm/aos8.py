@@ -9,8 +9,27 @@ import ipaddress
 import re
 from .model import Radio, number
 
+PARSE_REASON_LABELS = {
+    "RESPONSE_EMPTY": "장비 응답이 비어 있음",
+    "RESPONSE_INVALID": "응답 크기 또는 자료형 오류",
+    "CLI_ERROR_RESPONSE": "CLI 오류 응답",
+    "PAGING_INCOMPLETE": "페이지 표시 또는 제어문자가 남음",
+    "TABLE_TITLE_MISSING": "예상 표 제목 없음",
+    "TABLE_TITLE_AMBIGUOUS": "같은 표 제목이 여러 번 나타남",
+    "TABLE_HEADER_UNRECOGNIZED": "필수 열 누락 또는 표 머리글 줄바꿈",
+    "TABLE_ROW_LAYOUT": "데이터 행 줄바꿈 또는 예상 밖의 구분선",
+    "TABLE_FOOTER_MISSING": "표 끝의 합계 없음",
+    "TABLE_FOOTER_AMBIGUOUS": "표 끝의 합계가 여러 번 나타남",
+    "TABLE_ROW_COUNT_MISMATCH": "합계와 수신한 행 수가 다름",
+    "FIELD_INVALID": "필드 값 또는 단위를 해석할 수 없음",
+}
+
 class ParseError(ValueError):
-    pass
+    def __init__(self, message, *, code="FIELD_INVALID", rows=None, columns=None):
+        super().__init__(message)
+        self.code = code
+        self.rows = rows
+        self.columns = columns
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
@@ -18,33 +37,43 @@ FAIL = re.compile(r"(?im)^\s*(?:%\s*(?:invalid|incomplete|ambiguous|error|permis
 
 def cleaned(text):
     if not isinstance(text,str) or len(text)>16_000_000:
-        raise ParseError("invalid output size")
+        raise ParseError("invalid output size", code="RESPONSE_INVALID")
     text=ANSI.sub("",text).replace("\r\n","\n").replace("\r","\n")
-    if FAIL.search(text) or "--More--" in text or "\x08" in text:
-        raise ParseError("CLI error or incomplete paging")
+    if not text.strip():
+        raise ParseError("empty response", code="RESPONSE_EMPTY")
+    if FAIL.search(text):
+        raise ParseError("CLI error", code="CLI_ERROR_RESPONSE")
+    if re.search(r"(?im)^[ \t]*--[ \t]*more[ \t]*--[ \t]*$",text) or "\x08" in text:
+        raise ParseError("incomplete paging", code="PAGING_INCOMPLETE")
     return text
 
 def norm(s):
     return re.sub(r"\s+"," ",s.strip()).lower()
 
-def table(text, title, required, footer):
+def table(text, title, required, footer, *, one_of=()):
     """Parse aligned CLI columns by separator offsets, including blank fields."""
     lines=cleaned(text).splitlines()
     titles=[i for i,line in enumerate(lines) if norm(line)==norm(title)]
-    if len(titles)!=1:
-        raise ParseError("table missing or ambiguous")
+    if not titles:
+        raise ParseError("table missing", code="TABLE_TITLE_MISSING")
+    if len(titles)>1:
+        raise ParseError("table ambiguous", code="TABLE_TITLE_AMBIGUOUS")
     start=titles[0]
     found=None
+    header_columns=None
     for i in range(start+1,min(start+8,len(lines)-1)):
         if not re.fullmatch(r"\s*-+(?:\s+-+)+\s*",lines[i+1]):
             continue
         spans=[m.start() for m in re.finditer(r"-+",lines[i+1])]
+        header_columns=len(spans)
         cols=[norm(lines[i][a:b]) for a,b in zip(spans,spans[1:]+[None])]
-        if len(cols)==len(set(cols)) and set(required)<=set(cols):
+        if ("" not in cols and len(cols)==len(set(cols)) and set(required)<=set(cols)
+                and (not one_of or len(set(cols).intersection(one_of))==1)):
             found=(i+2,spans,cols)
             break
     if not found:
-        raise ParseError("required columns missing or wrapped header")
+        raise ParseError("required columns missing or wrapped header", code="TABLE_HEADER_UNRECOGNIZED",
+                         columns=header_columns)
     pos,spans,cols=found
     rows=[]
     total=None
@@ -54,21 +83,26 @@ def table(text, title, required, footer):
             continue
         count=re.fullmatch(footer,line.strip(),re.I)
         if count:
+            if total is not None:
+                raise ParseError("ambiguous footer", code="TABLE_FOOTER_AMBIGUOUS", rows=len(rows), columns=len(cols))
             total=int(count.group(1))
-            break
+            ended=True
+            continue
         if re.match(r"^\s*(?:NF:|TD:|TD/TM/TC|Flags:|Mode:|AP followed|Cluster Role:|Channel (?:flags|followed)|PHY Details:)",line,re.I):
             ended=True
         if ended:
             continue
         if re.fullmatch(r"\s*-+(?:\s+-+)*\s*",line):
-            raise ParseError("unexpected separator")
+            raise ParseError("unexpected separator", code="TABLE_ROW_LAYOUT", rows=len(rows), columns=len(cols))
         vals=[line[a:b].strip() for a,b in zip(spans,spans[1:]+[None])]
         row=dict(zip(cols,vals))
         if not row[cols[0]]:
-            raise ParseError("invalid or wrapped data row")
+            raise ParseError("invalid or wrapped data row", code="TABLE_ROW_LAYOUT", rows=len(rows), columns=len(cols))
         rows.append(row)
-    if total is None or total!=len(rows):
-        raise ParseError("missing footer or row-count mismatch")
+    if total is None:
+        raise ParseError("missing footer", code="TABLE_FOOTER_MISSING", rows=len(rows), columns=len(cols))
+    if total!=len(rows):
+        raise ParseError("row-count mismatch", code="TABLE_ROW_COUNT_MISMATCH", rows=len(rows), columns=len(cols))
     return rows
 
 def ip(s):
@@ -83,7 +117,7 @@ def mac(s):
     return s.lower()
 
 def band(s):
-    s=s.strip().lower().removesuffix("ghz")
+    s=s.strip().lower().removesuffix("ghz").rstrip()
     if s not in ("2.4","5","6"):
         raise ParseError("unknown radio band")
     return s+"GHz"
@@ -107,16 +141,17 @@ def channel_info(s):
     return int(m[1]), {"+":40,"-":40,"E":80,"S":160,"":20}[m[2]] if "E+" not in s else None
 
 def radio_summary(text):
-    required=("name","group","ap type","ip address","band","mode","eirp/maxeirp","nf/u/i","td","tm","tc")
-    rows=table(text,"APs Radios information",required,r"Total Radios:\s*(\d+)")
+    required=("name","group","ap type","ip address","band","mode","nf/u/i","td","tm","tc")
+    eirp_headers=("eirp/maxeirp","eirp/max eirp")
+    rows=table(text,"APs Radios information",required,r"Total Radios:\s*(\d+)",one_of=eirp_headers)
     out=[]
     for r in rows:
         mode=r["mode"]
-        active=bool(re.match(r"^AP[\^?]?:",mode))
+        active=bool(re.match(r"^AP[\^?]?(?:$|:)",mode))
         if not active and not re.match(r"^(?:AM|Spectrum|Disabled|Down|Off|Monitor)(?:$|[:^?])",mode,re.I):
             raise ParseError("unsupported radio mode")
         ch=None; width=None
-        if active:
+        if active and ":" in mode:
             ch,width=channel_info(mode.rsplit(":",1)[1])
         # N/A contains a slash itself. Parse complete tokens, not slash fragments.
         token=r"(N/A|NA|[+-]?(?:\d+(?:\.\d*)?|\.\d+)|-)"
@@ -126,7 +161,7 @@ def radio_summary(text):
         nf,u,i=(field_num(v,*limits) for v,limits in zip(match.groups(),((-130,0),(0,100),(0,100))))
         out.append(dict(name=r["name"],group=r["group"],model=r["ap type"],ip=ip(r["ip address"]),
                         band=band(r["band"]),mode=mode,channel=ch,width=width,service=active,
-                        noise=nf,utilization=u,interference=i,eirp_raw=r["eirp/maxeirp"],
+                        noise=nf,utilization=u,interference=i,eirp_raw=r.get("eirp/maxeirp",r.get("eirp/max eirp")),
                         td=r["td"],tm=r["tm"],tc=r["tc"]))
     return out
 

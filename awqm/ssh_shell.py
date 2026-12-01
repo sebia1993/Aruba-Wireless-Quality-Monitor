@@ -22,6 +22,14 @@ class ShellError(RuntimeError):
 class ShellPromptTimeout(ShellError):
     """The SSH shell opened but no recognized CLI prompt appeared."""
 
+class ShellDisconnected(ShellError):
+    """An established command channel closed or lost its response boundary."""
+
+def is_ssh_disconnect(exc):
+    """An I/O failure for which opening a new SSH connection can restore the CLI."""
+    return isinstance(exc, (ShellDisconnected, EOFError, OSError))
+
+
 class ShellSession:
     def __init__(self, transport: PinnedSSH, clock=time.monotonic, sleep=time.sleep, max_bytes=16_000_000):
         self.transport=transport; self.clock=clock; self.sleep=sleep
@@ -39,7 +47,7 @@ class ShellSession:
             if self.channel.recv_ready():
                 data=self.channel.recv(65536)
                 if not data:
-                    raise ShellError("SSH channel closed")
+                    raise ShellDisconnected("SSH channel closed")
                 last=self.clock(); size+=len(data)
                 if size>self.max_bytes:
                     raise ShellError("CLI response size limit")
@@ -67,12 +75,12 @@ class ShellSession:
                         self.prompt = label
                         return ("" if prompt_only else "".join(completed_pages) + body), prompt["mode"]
             elif self.channel.closed:
-                raise ShellError("SSH channel closed")
+                raise ShellDisconnected("SSH channel closed")
             else:
                 self.sleep(.02)
         if self.prompt is None:
             raise ShellPromptTimeout("CLI prompt not recognized before deadline")
-        raise ShellError("CLI response deadline exceeded")
+        raise ShellDisconnected("CLI response deadline exceeded")
     def open(self):
         if self.transport.client is None:
             raise ShellError("SSH connection not established")

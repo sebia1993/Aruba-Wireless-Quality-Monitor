@@ -23,6 +23,28 @@ def sample():
     return inv,act,rf,assoc
 
 class ParserTests(unittest.TestCase):
+    def test_radio_mode_without_channel_and_documented_eirp_header(self):
+        cols=["Name","Group","AP Type","IP Address","Band","Mode","EIRP/Max EIRP","NF/U/I","TD","TM","TC"]
+        row=["AP","group","535","192.0.2.10","5 GHz","AP","18/24","-95/10/0","0","0","0"]
+        parsed=radio_summary(table("APs Radios information",cols,[row],"Total Radios:1"))[0]
+        self.assertEqual((parsed["band"],parsed["service"],parsed["channel"],parsed["width"]),
+                         ("5GHz",True,None,None))
+        self.assertEqual(parsed["utilization"],10)
+    def test_table_diagnostic_codes_are_distinct_for_incomplete_or_ambiguous_output(self):
+        _,_,radio,_=sample()
+        cases=[
+            (radio.replace("APs Radios information","Other table"),"TABLE_TITLE_MISSING"),
+            (radio+"\nAPs Radios information","TABLE_TITLE_AMBIGUOUS"),
+            (radio.replace("NF/U/I","Wrong "),"TABLE_HEADER_UNRECOGNIZED"),
+            (radio.removesuffix("Total Radios:2"),"TABLE_FOOTER_MISSING"),
+            (radio.replace("Total Radios:2","Total Radios:3"),"TABLE_ROW_COUNT_MISMATCH"),
+            (radio+"\nTotal Radios:2","TABLE_FOOTER_AMBIGUOUS"),
+            (radio.replace("-94/ 91/ 5","-94/ xx/ 5"),"FIELD_INVALID"),
+        ]
+        for raw,code in cases:
+            with self.subTest(code=code),self.assertRaises(ParseError) as issue:
+                radio_summary(raw)
+            self.assertEqual(issue.exception.code,code)
     def test_parse_and_merge(self):
         inv,act,rf,assoc=sample()
         s=ControllerSnapshot("WLC-1",120,inventory(inv),active_details(act),radio_summary(rf),associations(assoc))

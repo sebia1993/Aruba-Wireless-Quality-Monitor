@@ -1,2 +1,2 @@
 """AWQM development foundation."""
-__version__ = "0.50.6"
+__version__ = "0.50.7"

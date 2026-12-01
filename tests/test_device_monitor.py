@@ -134,7 +134,7 @@ class DeviceMonitorTests(unittest.TestCase):
 
         monitor = self.monitor(lambda p, pw, *, stopped: Dropped(), interval=.02)
         monitor.start(profile(), "private")
-        until(lambda: not monitor.state("WLC-1")["running"])
+        until(lambda: monitor.state("WLC-1").get("retry_at") is not None)
         state = monitor.state("WLC-1")
         self.assertTrue(state["stale"])
         self.assertIn("통신 실패", state["cli"])
@@ -158,7 +158,7 @@ class DeviceMonitorTests(unittest.TestCase):
         state = monitor.state("WLC-1")
         self.assertTrue(state["stale"])
         self.assertIsNotNone(state["observed_at"])
-        self.assertIn(("CPU 이용률(%)", "미측정"), state["tables"]["장비"][1])
+        self.assertIn(("CPU 이용률(%)", "70 · 이전 값"), state["tables"]["장비"][1])
         self.assertEqual(state["tables"]["Radio"][1], [])
 
     def test_conflicting_active_associations_keep_the_unique_total_and_unknown_per_bss(self):
@@ -193,7 +193,7 @@ class DeviceMonitorTests(unittest.TestCase):
                     attempts.append(p)
                     raise issue
                 monitor = self.monitor(factory, interval=.01)
-                monitor.start(profile(), "private")
+                monitor.start(profile(), "private", probe=True)
                 until(lambda: not monitor.state("WLC-1")["running"])
                 failed = monitor.state("WLC-1")
                 self.assertIn(connection, failed["connection"])
@@ -230,9 +230,11 @@ class DeviceMonitorTests(unittest.TestCase):
             return Session(2)
 
         monitor = self.monitor(factory, interval=.02)
+        monitor.start(profile(2), "private")
+        until(lambda: monitor.state("WLC-2")["observed_at"] is not None)
         monitor.start(profile(), "private")
-        monitor.start(profile(2), "private", once=True)
-        until(lambda: not any(monitor.state(k)["running"] for k in ("WLC-1", "WLC-2")))
+        until(lambda: not monitor.state("WLC-1")["running"])
+        self.assertTrue(monitor.state("WLC-2")["running"])
         failed = monitor.state("WLC-1")
         self.assertIn("인증 실패", failed["connection"])
         self.assertIsNone(failed["observed_at"])

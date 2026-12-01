@@ -40,7 +40,7 @@ def _search_rows(states, names, table, query):
         source = names.get(slot) or slot
         source_match = any(folded in field.casefold() for field in (source, slot, host))
         freshness = ("갱신 지연 / 이전 관측" if state.get("stale") else
-                     "수집 중" if state.get("running") else "수집 중 아님")
+                     (state.get("observation") or "수집 중") if state.get("running") else "수집 중 아님")
         for row in rows:
             identifiers = [str(row[i]) for i in SEARCH_FIELDS[table] if i < len(row)]
             bssid_match = (table == "SSID / BSSID" and len(row) > 2 and
@@ -50,7 +50,8 @@ def _search_rows(states, names, table, query):
     return ("출처 WLC", "관측 WLC IP", "수집 상태", *headers), matches
 # Collection failure is not evidence of AP Down or a service outage.
 FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "인증 실패", "CLI 열기 실패",
-                      "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패", "호스트네임 조회 중 CLI 연결 종료"))
+                      "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패",
+                      "호스트네임 조회 중 CLI 연결 종료", "호스트네임 응답 처리 실패"))
 
 
 @dataclass
@@ -78,6 +79,7 @@ class DeviceWeb:
         self.checks = {}
         self.unsaved_names = set()
         self.invalid_names = set()
+        self.monitor.on_connection_result = self._reconnect_result
         if monitor is None:
             self.monitor.configure_interval(self.interval)
 
@@ -101,8 +103,12 @@ class DeviceWeb:
             for id in sorted(self.monitored):
                 state = self.monitor.state(id)
                 status = state.get("status")
-                failure = status if status in FAILURES else (
-                    "관측 갱신 지연" if state.get("running") and state.get("stale") else None)
+                if status in ("재접속 대기", "재접속 중"):
+                    failure = "연결 끊김"
+                elif status in FAILURES:
+                    failure = status
+                else:
+                    failure = "관측 갱신 지연" if state.get("running") and state.get("stale") else None
                 previous = self.alert_conditions.get(id)
                 if failure == previous:
                     continue
@@ -149,11 +155,14 @@ class DeviceWeb:
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
-                "can_start": self._can_start(slot, state) and bool(password),
+                "can_start": not state.get("running") and bool(password),
                 "observed_host": observed.host if observed else None,
                 "status": state.get("status", "대기"), "running": state.get("running", False),
                 "stale": state.get("stale", False), "observed_at": state.get("observed_at"),
                 "connection": state.get("connection", "미연결"), "cli": state.get("cli", "미실행"),
+                "observation": state.get("observation") or "미측정",
+                "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),
+                "next_poll_at": state.get("next_poll_at"), "sources": state.get("sources", []),
             })
         if query is None:
             if id not in saved:
@@ -173,8 +182,16 @@ class DeviceWeb:
                 "rows": rows[start:start + PAGE_SIZE], "total": len(rows), "page": page,
                 "page_size": PAGE_SIZE, "scope": "all" if query is not None else "slot"}}
 
-    def _can_start(self, id, state):
-        return self.checks.get(id) == "success" and not state.get("running") and state.get("status") not in FAILURES
+    def _reconnect_result(self, id, result):
+        with self.lock:
+            if self.closed or self.handoff_pending or id not in self.monitored:
+                return
+            state = self.monitor.state(id)
+            if self._saved().get(id) != state.get("profile") or state.get("status") == "중지됨":
+                return
+            self.checks[id] = result
+            self.unsaved_names.discard(id)
+            self._save_identity(id, result)
 
     def _cancel_batch(self):
         batch, self.batch = self.batch, None
@@ -208,7 +225,7 @@ class DeviceWeb:
                     return
                 self._save_identity(batch.current, result)
                 self.checks[batch.current] = result if result != "cancelled" else "untested"
-                if result in ("auth_failed", "cancelled") or self._ownership() == "close_unconfirmed":
+                if result in ("auth_failed", "auth_blocked") or self._ownership() == "close_unconfirmed":
                     for p in batch.remaining:
                         self.checks[p.id] = "skipped"
                     self.batch = None
@@ -245,18 +262,20 @@ class DeviceWeb:
 
     def _begin_sequence(self, action, id):
         if self.batch is not None:
+            if action == "start_all" and not self.batch.probe:
+                return {"ok": True}
             raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
         saved = self._saved()
         if action == "test_one" and id not in saved:
             raise ValueError("등록된 WLC를 선택하세요.")
         targets = [saved[id]] if action == "test_one" else list(saved.values())
         probe = action != "start_all"
-        if probe:
-            targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
-        else:
-            targets = [p for p in targets if self._can_start(p.id, self.monitor.state(p.id))]
+        targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
         if not targets:
-            raise ValueError("시험할 장비를 등록하거나 수집을 중지하세요." if probe else "먼저 장비 연결 테스트를 완료하세요.")
+            if saved and not probe:
+                return {"ok": True}
+            raise ValueError("연결할 장비를 등록하거나 진행 중인 점검을 중지하세요.")
+        self.monitor.reset_login_block()
         batch = _LoginBatch(deque(targets), probe)
         login = self._next_login(batch)
         for p in batch.remaining:
@@ -272,10 +291,13 @@ class DeviceWeb:
     def _configure(self, data):
         if set(data) != {"action","username","password","remember","hosts"}:
             raise ValueError("공통 계정과 WLC 목록을 확인하세요.")
+        if data["action"] == "configure_start" and not data["hosts"]:
+            raise ValueError("점검할 WLC 관리 IP를 하나 이상 입력하세요.")
         before = self._saved()
         account_changed = self.profiles.configure_shared(data["username"], data["password"], data["remember"], data["hosts"])
         after = self._saved()
-        self._cancel_batch()
+        if account_changed or before != after:
+            self._cancel_batch()
         for id, old in before.items():
             current = after.get(id)
             if current != old or account_changed:
@@ -368,8 +390,10 @@ class DeviceWeb:
             if action in ("stop", "remove"):
                 if not isinstance(id, str) or id not in self._saved() or set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
-                if self.batch and (id == self.batch.current or any(p.id == id for p in self.batch.remaining)):
-                    self._cancel_batch()
+                if self.batch:
+                    self.batch.remaining = deque(p for p in self.batch.remaining if p.id != id)
+                    if self.checks.get(id) == "pending":
+                        self.checks.pop(id, None)
                 self.monitored.discard(id)
                 self.alert_conditions.pop(id, None)
                 if action == "stop":
@@ -384,8 +408,9 @@ class DeviceWeb:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
-            if action == "configure":
-                return self._configure(data)
+            if action in ("configure", "configure_start"):
+                self._configure(data)
+                return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}
             if action in ("test_all", "start_all") and set(data) == {"action"}:
                 return self._begin_sequence(action, None)
             if action == "test_one" and isinstance(id, str) and set(data) == {"action", "id"}:

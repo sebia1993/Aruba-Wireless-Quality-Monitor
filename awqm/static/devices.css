@@ -25,6 +25,8 @@
   border-radius: 6px;
   resize: vertical;
 }
-#test-results tr[data-test-status="success"] td:nth-child(3) { color: var(--good); }
+#test-results tr[data-connected="true"] td:nth-child(3) { color: var(--good); }
 #test-results tr[data-test-status="auth_failed"] td:nth-child(3),
 #test-results tr[data-test-status="key_changed"] td:nth-child(3) { color: var(--bad); }
+#test-results tr[data-observation="ok"] td:nth-child(4) { color: var(--good); }
+#test-results tr[data-observation="partial"] td:nth-child(4) { color: var(--warn); }
