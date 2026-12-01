@@ -242,6 +242,30 @@ def login(page,url,role,fragment=""):
     if not fragment:expect(page.locator("#nav")).to_be_visible()
 
 
+def check_collection_reauthentication(page,operations):
+    page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
+    def control(label):
+        button=page.get_by_role("button",name=label,exact=True)
+        return page.get_by_role("row").filter(has_text="WLC-1").filter(has=button).get_by_role("button",name=label,exact=True)
+    control("일시정지").click()
+    password=page.get_by_label("Aruba 개인 계정 비밀번호")
+    expect(password).to_have_attribute("type","password")
+    password.fill(PASSWORD)
+    page.get_by_role("button",name="취소",exact=True).click()
+    expect(password).to_have_count(0)
+    require(operations.snapshot()["revision"]==0,"cancelled collection action changed state")
+    for label,paused in (("일시정지",True),("재개",False)):
+        control(label).click()
+        password.fill(PASSWORD)
+        with page.expect_response(lambda r:r.url.endswith("/api/admin/collection") and r.request.method=="POST") as applied:
+            with page.expect_response(lambda r:r.url.endswith("/api/admin/collection/reauth")) as verified:
+                page.get_by_role("button",name="재인증 후 적용").click()
+        require(verified.value.status==200 and applied.value.status==200,"collection reauthentication failed")
+        require(operations.paused("WLC-1")==paused,"unexpected collection state")
+        expect(password).to_have_count(0)
+    require(len(operations.recent())==2,"unexpected number of collection changes")
+
+
 def cross_menu_search(page):
     page.locator('[data-view="admin"]').click()
     search = page.get_by_role("search", name="통합 검색")
@@ -392,7 +416,9 @@ def browser_test(output):
             cert_expiry(cert,"127.0.0.1"))))
         stop=threading.Event()
         interests_store=UserInterests(root/"interests.db")
-        server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,stop=stop,interests=interests_store),tls_context(cert,key))
+        from awqm.operations import Operations
+        operations=Operations(root/"operations.db",("WLC-1","WLC-2"))
+        server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,operations=operations,stop=stop,interests=interests_store),tls_context(cert,key))
         cfg.authority=f"127.0.0.1:{server.server_port}"
         url="https://"+cfg.authority
         thread=threading.Thread(target=server.serve_forever,daemon=True)
@@ -641,6 +667,8 @@ def browser_test(output):
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
                         expect(page.get_by_text("7일 이내 만료 임박",exact=False)).to_be_visible()
                         expect(page.get_by_text("등록 계정 · 관리자 1명 · 운영자 1명",exact=True)).to_be_visible()
+                        check_collection_reauthentication(page,operations)
+                        result["scenarios"]["admin_collection_reauthentication"]="pass"
                         association=page.get_by_role("region",name="보호된 단말 접속 이력")
                         association.get_by_role("textbox",name="정확한 SSID").fill("fixture-network")
                         with page.expect_response(lambda r: r.url.endswith("/api/association-history/search")) as filtered:

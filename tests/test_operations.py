@@ -8,9 +8,22 @@ from awqm.engine import Engine
 from awqm.storage import Store
 from awqm.scheduler import Scheduler,Poll
 from awqm.diagnostic_web import CoordinatedVerifier
-from awqm.auth import AuthBusy
+from awqm.auth import Auth,AuthBusy,AuthDenied
 
 class OperationTests(unittest.TestCase):
+    def test_concurrent_change_after_confirmation_preserves_revision_and_consumes_proof(self):
+        with tempfile.TemporaryDirectory() as root:
+            ops=Operations(Path(root)/"ops.db",("w1","w2"))
+            auth=Auth({"admin":"admin"},lambda u,p:True)
+            token=auth.login("admin","fixture");csrf=auth.session(token).csrf
+            scope=("w1","pause",0);proof=auth.reauthenticate_collection(token,csrf,scope,"fixture")
+            ops.set("local:admin","w2",True,0)
+            with self.assertRaises(OperationConflict),auth.authorize_collection(token,csrf,scope,proof) as user:
+                ops.set("web:"+user,"w1",True,0)
+            with self.assertRaises(AuthDenied),auth.authorize_collection(token,csrf,scope,proof):pass
+            self.assertFalse(ops.paused("w1"));self.assertTrue(ops.paused("w2"))
+            self.assertEqual(len(ops.recent()),1)
+
     def test_persistence_cas_and_configuration_binding(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root)/"ops.db"
@@ -118,6 +131,21 @@ class OperationTests(unittest.TestCase):
             w=ControllerWorker("w1",lambda:FixtureSession(1),lambda:1000,lambda:1000)
             self.assertEqual(w.tick().status,"success")
             called=[];verifier=CoordinatedVerifier(w,SimpleNamespace(lock=threading.Lock()),lambda *a:called.append(a) or True,threading.Event(),ops)
-            ops.set("local:admin","all",True,0)
-            with self.assertRaises(AuthBusy):verifier("op","fixture")
-            self.assertEqual(called,[]);w.close()
+            auth=Auth({"admin":"admin"},verifier,user_limit=6)
+            try:
+                token=auth.login("admin","fixture");csrf=auth.session(token).csrf
+                scope=("all","pause",0)
+                proof=auth.reauthenticate_collection(token,csrf,scope,"fixture")
+                with auth.authorize_collection(token,csrf,scope,proof) as user:
+                    ops.set("web:"+user,"all",True,0)
+                with self.assertRaises(AuthBusy):auth.reauthenticate_collection(token,csrf,("all","resume",1),"fixture")
+                self.assertEqual(len(called),2)
+                self.assertEqual(auth.session(token).role,"admin")
+                with self.assertRaises(AuthDenied),auth.authorize_collection(token,csrf,("all","resume",1),proof):pass
+                self.assertTrue(ops.paused("w1"))
+                ops.set("local:admin","all",False,1)
+                self.assertFalse(ops.paused("w1"))
+                self.assertEqual(len(called),2)
+                self.assertTrue(auth.reauthenticate_collection(token,csrf,("w1","pause",2),"fixture"))
+                self.assertEqual(len(called),3)
+            finally:w.close()

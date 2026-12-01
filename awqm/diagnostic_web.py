@@ -9,7 +9,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs
-from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier
+from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier,ReauthenticationDenied
 from .web_config import tls_context
 from .diagnostic_exports import ExportDenied, prepare_export
 from .report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
@@ -174,7 +174,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             self._send(status,page.encode("utf-8"),"text/html; charset=utf-8")
         def _redirect(self,cookie):
             self._send(303,headers=(("Location","/"),("Set-Cookie",cookie)))
-        def _form(self,fields):
+        def _form(self,fields,optional=()):
             types=self.headers.get_all("Content-Type",[])
             if self.headers.get_all("Transfer-Encoding") or len(types)!=1 or types[0].split(";")[0]!="application/x-www-form-urlencoded":
                 raise ValueError("invalid form")
@@ -184,8 +184,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if not 1<=n<=8192:raise ValueError("invalid form length")
             raw=self.rfile.read(n)
             if len(raw)!=n:raise ValueError("truncated form")
-            q=parse_qs(raw.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=len(fields))
-            if set(q)!=fields or any(len(v)!=1 for v in q.values()):raise ValueError("invalid form")
+            allowed=fields|set(optional)
+            q=parse_qs(raw.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=len(allowed))
+            if not fields<=q.keys()<=allowed or any(len(v)!=1 for v in q.values()):raise ValueError("invalid form")
             return {k:v[0] for k,v in q.items()}
         def _query(self,path,fields,optional=()):
             allowed=set(fields)|set(optional)
@@ -382,14 +383,28 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)
                     self._json(202,{"id":job_id})
-                elif self.path=="/api/admin/collection":
-                    s=auth.session(self._token())
+                elif self.path in ("/api/admin/collection","/api/admin/collection/reauth"):
+                    token=self._token()
+                    s=auth.session(token)
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
-                    d=self._form({"csrf","target","action","revision"})
-                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    challenge=self.path.endswith("/reauth")
+                    fields={"csrf","target","action","revision"}
+                    d=self._form(fields|{"password"}) if challenge else self._form(fields,optional=("proof",))
+                    if not d["csrf"].isascii() or not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
                     if operations is None:raise OperationRejected("operation_control_unavailable")
-                    if d["action"] not in ("pause","resume"):raise OperationRejected("invalid_operation")
-                    result=operations.set("web:"+s.username,d["target"],d["action"]=="pause",int(d["revision"]))
+                    target,action=d["target"],d["action"]
+                    if target!="all" and target not in operations.controllers:raise OperationRejected("unknown_controller")
+                    if action not in ("pause","resume") or not re.fullmatch(r"[0-9]{1,19}",d["revision"]):
+                        raise OperationRejected("invalid_operation")
+                    revision=int(d["revision"])
+                    scope=(target,action,revision)
+                    if challenge:
+                        if operations.snapshot()["revision"]!=revision:raise OperationConflict("operation_revision_changed")
+                        try:proof=auth.reauthenticate_collection(token,d["csrf"],scope,d["password"])
+                        finally:d.clear()
+                        self._json(200,{"proof":proof});return
+                    with auth.authorize_collection(token,d["csrf"],scope,d.get("proof")) as user:
+                        result=operations.set("web:"+user,target,action=="pause",revision)
                     self._json(200,result)
                 elif self.path in ("/api/manual-jobs/reserve","/api/manual-jobs/cancel"):
                     s=auth.session(self._token())
@@ -452,7 +467,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             except (OperationConflict,OperationRejected) as exc:self._json(409,{"error":str(exc)})
             except ReservationRejected as exc:self._json(409,{"error":str(exc)})
             except ReviewConflict:self._json(409,{"error":"evidence_revision_unavailable"})
-            except AuthBusy:self._login(429,"인증 처리 중 또는 보호 정책에 따라 잠시 대기합니다.")
+            except ReauthenticationDenied:self._json(403,{"error":"collection_reauthentication_required"})
+            except AuthBusy:
+                if self.path=="/api/admin/collection/reauth":self._json(429,{"error":"personal_verification_unavailable"})
+                else:self._login(429,"인증 처리 중 또는 보호 정책에 따라 잠시 대기합니다.")
             except AuthDenied:self._login(401,"인증 실패 또는 세션 만료")
             except (ValueError,TypeError,UnicodeError,TimeoutError):self._send(400)
             except (RuntimeError,sqlite3.Error,OSError):self._send(503)

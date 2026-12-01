@@ -119,7 +119,9 @@ class DiagnosticHTTPTests(unittest.TestCase):
             view=DiagnosticView(s,time.time,incidents=ledger.incidents)
             view.publish({"coherent_controllers":1},[(r.radio_id,t)],quality=quality)
             audit=AuditLog(p/"audit.db")
-            auth=Auth({"op":"operator","admin":"admin"},lambda u,p:p=="fixture",audit_sink=audit.auth_event)
+            auth_time=[time.monotonic()]
+            auth=Auth({"op":"operator","admin":"admin"},lambda u,p:p=="fixture",
+                      clock=lambda:auth_time[0],audit_sink=audit.auth_event)
             cfg=WebConfig("127.0.0.1","127.0.0.1:0",0,(IPv4Network("127.0.0.1/32"),),"w1",c,k,{},cert_expiry(c,"127.0.0.1"))
             from dataclasses import replace
             # Handler uses a separate mutable config proxy for the ephemeral test port.
@@ -539,14 +541,39 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 status,_,raw=req("GET","/api/admin/collection",headers=admin_h)
                 self.assertEqual(status,200);self.assertEqual(json.loads(raw)["desired"]["revision"],0)
                 op_form={"csrf":auth.session(admin_token).csrf,"target":"all","action":"pause","revision":"0"}
+                def op(path,fields,headers=admin_h):
+                    return req("POST","/api/admin/collection"+path,urlencode(fields),{**form,**headers})
                 self.assertEqual(req("POST","/api/admin/collection",urlencode(op_form),{**form,**h})[0],403)
                 self.assertEqual(req("POST","/api/admin/collection",urlencode({**op_form,"csrf":"bad"}),{**form,**admin_h})[0],401)
-                status,_,raw=req("POST","/api/admin/collection",urlencode(op_form),{**form,**admin_h})
+                self.assertEqual(op("",op_form)[0],403)
+                challenge={**op_form,"password":"fixture"}
+                self.assertEqual(op("/reauth",challenge,h)[0],403)
+                self.assertEqual(op("/reauth",{**challenge,"csrf":"bad"})[0],401)
+                self.assertEqual(op("/reauth",{**challenge,"target":"unknown"})[0],409)
+                self.assertEqual(op("/reauth",{**challenge,"revision":"10"})[0],409)
+                self.assertEqual(req("POST","/api/admin/collection/reauth",urlencode(challenge),
+                                     {**form,**admin_h,"Origin":"null"})[0],403)
+                denied,_,error=op("/reauth",{**challenge,"password":"rejected-fixture"})
+                self.assertEqual(denied,403)
+                self.assertEqual(json.loads(error),{"error":"collection_reauthentication_required"})
+                self.assertEqual(operations.recent(),[])
+                code,_,grant=op("/reauth",challenge)
+                self.assertEqual(code,200);proof=json.loads(grant)["proof"]
+                self.assertFalse(operations.paused("w1"))
+                status,_,raw=op("",{**op_form,"proof":proof})
                 self.assertEqual(status,200);self.assertTrue(json.loads(raw)["accepted"])
                 self.assertTrue(operations.paused("w1"))
-                self.assertEqual(req("POST","/api/admin/collection",urlencode({**op_form,"action":"resume"}),{**form,**admin_h})[0],409)
-                self.assertEqual(req("POST","/api/admin/collection",urlencode({**op_form,"action":"resume","revision":"1"}),{**form,**admin_h})[0],200)
+                self.assertEqual(op("",{**op_form,"proof":proof})[0],403)
+                self.assertEqual(op("/reauth",{**challenge,"action":"resume"})[0],409)
+                resume={**op_form,"action":"resume","revision":"1"}
+                self.assertEqual(op("/reauth",{**resume,"password":"fixture"})[0],429)
+                self.assertTrue(operations.paused("w1"))
+                auth_time[0]+=auth.window
+                code,_,grant=op("/reauth",{**resume,"password":"fixture"})
+                self.assertEqual(code,200)
+                self.assertEqual(op("",{**resume,"proof":json.loads(grant)["proof"]})[0],200)
                 self.assertFalse(operations.paused("w1"))
+                self.assertEqual(len(operations.recent()),2)
                 self.assertEqual(req("GET","/api/association-history?id=&page=1",headers=h)[0],403)
                 self.assertEqual(req("GET","/api/association-history?id=&page=1")[0],401)
                 self.assertEqual(req("GET","/api/history.html?"+q,headers=h)[0],200)

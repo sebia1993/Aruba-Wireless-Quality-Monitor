@@ -3,8 +3,14 @@
 This is collection-side control only. It does not change WLC configuration,
 PoE, AP state or radio state, reboot a device, or confirm network downtime.
 The authenticated admin role can record a desired pause/resume for a configured
-WLC ID or all WLCs. Operator role cannot change it. CSRF, same-origin, and
-revision comparison prevent untrusted/stale writes. The protected local
+WLC ID or all WLCs. Select the target and action, then confirm with your
+Aruba personal-account password. Approval applies once to that browser session,
+target, pause/resume choice and displayed revision, for at most 60 seconds.
+Viewing status requires no additional verification. Login and confirmation
+share the configured pinned auth WLC, one active verification, load protection
+and the production limits of two attempts per identity and twenty globally in
+five minutes. A failed, expired or conflicting request requires a new
+confirmation. The protected local
 config/operations.db stores desired state and actor/time/target audit in
 one transaction. Its scope binds the configured site and logical ID/IP mapping;
 a changed mapping requires local reconciliation with the service stopped.
@@ -25,8 +31,12 @@ new dispatch. Desired versus applied revision, drain, CPU, CLI budgets,
 connection status and queue counts are separate. Disk protection or service
 failure can make applied status unavailable; never interpret it as drained.
 
-Pausing the configured auth WLC also blocks new personal SSH verification.
-Use an existing authorized admin session, or an elevated PowerShell session in `%ProgramFiles%\AWQM`.
+Pausing the configured auth WLC (individually or as part of all WLCs) also
+blocks new login and web confirmation for every session. Existing sessions
+can still view authorized status. To recover, use the existing elevated local
+manager on the service host. The same local procedure is available while
+personal verification is unavailable due to controller protection or AAA.
+Run these commands from an elevated PowerShell session in `%ProgramFiles%\AWQM`.
 ```powershell
 $status = .\AWQM.exe --manager collection-status | ConvertFrom-Json
 .\AWQM.exe --manager collection-pause all --revision $status.desired.revision

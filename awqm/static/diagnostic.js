@@ -1162,7 +1162,7 @@ function selectedHistoryPanel(){
 }
 
 function operationsPanel(){
-  const panel=el("section"),out=el("div"),msg=el("p"),refresh=el("button","수집 보호·점검 상태 조회");
+  const panel=el("section"),out=el("div"),msg=el("p"),confirm=el("div"),refresh=el("button","수집 보호·점검 상태 조회");
   let state=null,loading=false;
   const phase={enabled:"수집 허용",paused:"일시정지 적용",draining:"실행 중 조회 종료 대기",applying:"변경 적용 중"};
   const protection={normal:"정상",limited:"제한",critical:"긴급 보호",unknown:"미확인"};
@@ -1178,12 +1178,12 @@ function operationsPanel(){
       const rows=new Map((applied?.controllers||[]).map(x=>[x.controller,x]));
       const controls=el("div",null,"pager");
       for(const [action,label] of [["pause","전체 수집 일시정지"],["resume","전체 수집 재개"]]){
-        const b=el("button",label);b.addEventListener("click",()=>change("all",action,b));controls.append(b);
+        const b=el("button",label);b.addEventListener("click",()=>confirmChange("all",action));controls.append(b);
       }
       out.replaceChildren(el("p","요청 상태와 적용 상태는 별개입니다. 설정 변경이나 장비 재부팅을 수행하지 않습니다."),controls,
         table(["WLC","요청","적용","CPU %","보호","CLI 5분 사용 초","상세 1분 사용 초","예약 대기/실행","제어"],Object.entries(state.controllers).map(([id,w])=>{
           const a=rows.get(id),b=el("button",w.requested_paused?"재개":"일시정지");
-          b.addEventListener("click",()=>change(id,w.requested_paused?"resume":"pause",b));
+          b.addEventListener("click",()=>confirmChange(id,w.requested_paused?"resume":"pause"));
           const phaseLabel=a&&a.revision===w.revision?phase[a.phase]||a.phase:"적용 미확인";
           return [id,w.requested_paused?"정지 요청":"수집 허용 요청",phaseLabel,a?.cpu,protection[a?.protection]||"미확인",
             a?.cli_seconds_300,a?.detail_seconds_60,a?.jobs?(a.jobs.queued+a.jobs.deferred)+" / "+a.jobs.running:"미확인",b];
@@ -1337,23 +1337,48 @@ function operationsPanel(){
     }catch(e){state=null;if(!expired)out.textContent="관리자 권한 필요 또는 상태 조회 실패";}
     finally{loading=false;refresh.disabled=false;}
   }
-  async function change(target,action,button){
+  function confirmChange(target,action){
     if(!state||loading||expired)return;
-    button.disabled=true;
-    const revision=state.revision;loading=true;
+    const form=el("form"),label=el("label","Aruba 개인 계정 비밀번호"),password=el("input");
+    const revision=String(state.revision),submit=el("button","재인증 후 적용"),cancel=el("button","취소");
+    password.type="password";password.autocomplete="current-password";password.required=true;password.maxLength=1024;
+    label.append(password);submit.type="submit";cancel.type="button";
+    cancel.addEventListener("click",()=>{password.value="";confirm.replaceChildren();});
+    form.append(el("p",(target==="all"?"전체 WLC":target)+" 수집 "+(action==="pause"?"일시정지":"재개")+" 확인"),label,submit,cancel);
+    form.addEventListener("submit",event=>{
+      event.preventDefault();
+      if(loading||expired)return;
+      const secret=password.value;password.value="";confirm.replaceChildren();
+      change(target,action,revision,secret);
+    });
+    confirm.replaceChildren(form);password.focus();
+  }
+  async function change(target,action,revision,password){
+    loading=true;
     try{
       const csrf=document.querySelector("input[name=csrf]").value;
-      const r=await fetch("/api/admin/collection",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-        body:new URLSearchParams({csrf,target,action,revision:String(revision)}),cache:"no-store"});
+      const send=(path,extra)=>fetch("/api/admin/collection"+path,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+        body:new URLSearchParams({csrf,target,action,revision,...extra}),cache:"no-store"});
+      const pending=send("/reauth",{password});password="";
+      const verified=await pending;
+      if(verified.status===401){invalidate();return;}
+      if(verified.status===403){msg.textContent="재인증이 거부됐습니다. 계정과 권한을 확인하세요.";return;}
+      if(verified.status===429){msg.textContent="인증 WLC 상태 또는 인증 횟수 제한으로 재인증할 수 없습니다. 인증 WLC가 정지된 경우 서비스 호스트의 로컬 관리자 복구를 사용하세요.";return;}
+      if(verified.status===409){msg.textContent="수집 상태가 변경됐습니다. 최신 상태에서 다시 선택하세요.";return;}
+      if(!verified.ok)throw Error("unconfirmed");
+      const {proof}=await verified.json();
+      if(expired||!panel.isConnected)return;
+      const r=await send("",{proof});
       if(r.status===401){invalidate();return;}
+      if(r.status===403){msg.textContent="재인증 유효시간 또는 권한을 확인하고 다시 시도하세요.";return;}
       if(r.status===409){msg.textContent="상태가 변경됐거나 요청을 적용할 수 없습니다. 최신 상태를 확인하세요.";return;}
       if(!r.ok)throw Error("unconfirmed");
       const d=await r.json();msg.textContent=d.accepted?"요청 저장 완료 · 실행 중 조회 종료 및 적용 상태를 확인하세요.":"접수 여부 미확인";
     }catch(e){if(!expired)msg.textContent="요청 결과 미확인 · 상태를 다시 조회합니다.";}
-    finally{loading=false;button.disabled=false;if(!expired)await load();}
+    finally{loading=false;if(!expired&&panel.isConnected)await load();}
   }
   refresh.addEventListener("click",load);
-  panel.append(el("h3","수집 보호 및 점검 제어"),el("p","관리자 전용 · 전체 정지 후 새 웹 로그인 불가 시 로컬 AWQM의 서비스 관리 사용 · 자동 재개 없음"),refresh,msg,out);
+  panel.append(el("h3","수집 보호 및 점검 제어"),el("p","관리자 전용 · 인증 WLC 정지 시 서비스 호스트의 로컬 관리자로 수집 재개"),refresh,msg,confirm,out);
   return panel;
 }
 
