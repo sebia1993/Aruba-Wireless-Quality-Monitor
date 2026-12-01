@@ -5,7 +5,7 @@ listener, credentials, device access, or Windows service is started here.
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict,replace
-from threading import Lock
+from threading import Event,Lock
 import time
 import sqlite3
 import shutil
@@ -56,7 +56,7 @@ class Engine:
         self.inflight={};self.snapshots={};self.outcomes={};self.next_tick={}
         self.inventory_associations={}
         self.accepted={};self.last_result={};self.error=None
-        self.paused=False;self.closed=False;self.lock=Lock()
+        self.paused=False;self.closed=False;self.lock=Lock();self._wake=Event()
         self.operation_requested={};self.operation_applied={};self.operation_error=None;self.operation_revision=None
         self.published_radios=()
         self.quality_ledger=quality_ledger;self.field_quality={}
@@ -105,6 +105,7 @@ class Engine:
             if previous is not None and previous!=receipt:
                 raise RuntimeError("conflicting selected receipt handoff")
             self.selected_handoff[name]=receipt
+        self._wake.set()
 
     def _take_selected_handoff(self):
         """Coordinator owns pending and disk writes; preserve conflicting slots."""
@@ -528,9 +529,11 @@ class Engine:
                     if name not in maintenance_blocked and name not in self.inflight and now>=self.next_tick.get(name,0):
                         cluster_load=bool(self.cluster_monitor and name==self.cluster_monitor.representative)
                         if self.selected_history:
-                            self.inflight[name]=self.pool.submit(self._step,w,cluster_load,self._offer_selected)
+                            future=self.pool.submit(self._step,w,cluster_load,self._offer_selected)
                         else:
-                            self.inflight[name]=self.pool.submit(self._step,w,cluster_load)
+                            future=self.pool.submit(self._step,w,cluster_load)
+                        future.add_done_callback(lambda _f:self._wake.set())
+                        self.inflight[name]=future
                         self.next_tick[name]=now+.25
             return dict(self.last_result)
         finally:self.lock.release()
@@ -615,6 +618,7 @@ class Engine:
         with self.lock:
             if self.closed:return
             self.closed=True
+        self._wake.set()
         self.pool.shutdown(wait=True,cancel_futures=True)
         try:
             if self.selected_history:
@@ -627,8 +631,15 @@ class Engine:
     def run(self,stop,interval=.25,maintenance=None):
         try:
             while not stop.is_set():
+                self._wake.clear()
                 self.pulse()
                 if maintenance is not None and not self.error:
                     self.last_maintenance=maintenance.tick()
-                stop.wait(interval)
+                if self._wake.is_set() or stop.is_set():
+                    continue
+                deadline=time.monotonic()+interval
+                while not stop.is_set():
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0 or self._wake.wait(min(remaining,0.02)):
+                        break
         finally:self.close()

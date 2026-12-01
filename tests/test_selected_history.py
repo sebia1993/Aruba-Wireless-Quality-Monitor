@@ -1392,6 +1392,31 @@ class SelectedHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SelectedHistory(Store(Path(self.root.name) / "demo", mode="demo"))
 
+    def test_run_wakes_immediately_on_handoff_before_sleep_interval(self):
+        import threading, time as _time
+        cmd = sorted(COMMANDS)[0]
+        w, engine, _session = self.worker_engine(cmd)
+        outcome = Engine._step(w)
+        receipt = outcome[0].selected_receipt
+        self.assertIsNotNone(receipt)
+        stop = threading.Event()
+        runner = threading.Thread(target=engine.run, args=(stop, 10.0), daemon=True)
+        runner.start()
+        try:
+            _time.sleep(0.05)
+            started = _time.monotonic()
+            engine._offer_selected("w1", receipt)
+            deadline = started + 2.0
+            while _time.monotonic() < deadline and not self.rows(engine.store):
+                _time.sleep(0.01)
+            elapsed = _time.monotonic() - started
+            self.assertEqual(len(self.rows(engine.store)), 1)
+            self.assertLess(elapsed, 1.5)
+        finally:
+            stop.set()
+            runner.join(timeout=3.0)
+            self.assertFalse(runner.is_alive())
+
 
 if __name__ == "__main__":
     unittest.main()
