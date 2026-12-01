@@ -130,8 +130,7 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
             # in-flight tasks may finish; stale samples are not synthesized.
             result={"mode":"diagnostic","field_validated":False,"paused":True,"storage_error":"disk_protection"}
         else:
-            wake=getattr(engine,"_wake",None)
-            if wake is not None:wake.clear()
+            if isinstance(engine,Engine):engine._wake.clear()
             result=engine.pulse() or engine.last_result
             if not engine.error:engine.last_maintenance=maintenance.tick()
         if now-last_status>=5:
@@ -149,7 +148,7 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
                 "operations":result.get("operations"),
                 "web_enabled":view is not None,"field_validated":False})
             last_status=now
-        if level!="critical" and hasattr(engine,"wait_for_work"):
+        if level!="critical" and isinstance(engine,Engine):
             engine.wait_for_work(stop,interval)
         else:
             stop.wait(interval)
