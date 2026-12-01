@@ -5,6 +5,7 @@ import hmac
 import json
 from pathlib import Path
 import sqlite3
+from time import monotonic
 
 from .collection_owner import CollectionBusy
 
@@ -38,6 +39,30 @@ class DesktopHandler(BaseHTTPRequestHandler):
 
     def _json(self, status, value):
         self._send(status, "application/json", json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    def _deny_settings_post(self):
+        self._json(403, {"error": "현재 PC의 AWQM에서 웹 화면을 다시 여세요."})
+        # Closing with unread upload bytes can reset the connection on Windows and erase the 403.
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(lengths) != 1 or self.headers.get_all("Transfer-Encoding")
+                or len(lengths[0]) > 5 or not lengths[0].isascii() or not lengths[0].isdigit()):
+            return
+        remaining = int(lengths[0])
+        if not 0 < remaining <= 32768:
+            return
+        deadline = monotonic() + 0.25
+        try:
+            while remaining:
+                timeout = deadline - monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read1(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
 
     def do_GET(self):
         if not self._local_host():
@@ -80,7 +105,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
                 or self.headers.get_all("X-AWQM-Settings") != [supplied] or not supplied.isascii()
                 or not hmac.compare_digest(supplied, self.server.settings_token)):
-            return self._json(403, {"error": "현재 PC의 AWQM에서 웹 화면을 다시 여세요."})
+            return self._deny_settings_post()
         try:
             lengths = self.headers.get_all("Content-Length", [])
             if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()

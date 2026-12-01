@@ -1,17 +1,39 @@
 import json
 import unittest
+from email.message import Message
+from io import BytesIO
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from awqm.desktop_app import Dashboard
+from awqm.desktop_web import DesktopHandler
 from awqm.device_web import DeviceWeb
 from awqm.device_profiles import Profiles
 
 
 class DeviceSettingsEntryTests(unittest.TestCase):
+    def test_denied_post_writes_403_before_discarding_small_upload(self):
+        for length, should_drain in (("2", True), ("32769", False), ("bad", False)):
+            with self.subTest(length=length):
+                handler = DesktopHandler.__new__(DesktopHandler)
+                handler.path = "/api/desktop/devices"
+                handler.server = Mock(server_port=8000, settings_token="correct")
+                handler.headers = Message()
+                handler.headers["Host"] = "localhost:8000"
+                handler.headers["Origin"] = "http://localhost:8000"
+                handler.headers["Content-Length"] = length
+                handler.connection = Mock()
+                handler.rfile = BytesIO(b"{}")
+                positions_at_response = []
+                handler._json = lambda status, value: positions_at_response.append((status, handler.rfile.tell()))
+                handler.do_POST()
+                self.assertEqual(positions_at_response, [(403, 0)])
+                self.assertEqual(handler.rfile.tell(), 2 if should_drain else 0)
+                handler.server.devices.dispatch.assert_not_called()
+
     def test_large_registered_inventory_is_atomic_and_never_connects(self):
         hosts = [f"198.18.{i // 256}.{i % 256}" for i in range(2500)]
         header = {"action": "configure", "username": "operator", "password": "fixture", "remember": False}
