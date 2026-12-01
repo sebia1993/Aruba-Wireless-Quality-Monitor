@@ -96,3 +96,24 @@ class DataRollbackTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):self.undo()
         self.assertFalse((self.state/"data").exists())
         self.assertTrue((tx/"staged/data/core.db").exists())
+
+    def test_update_snapshot_and_rollback_preserves_interests_db(self):
+        from awqm.user_interests import UserInterests
+        UserInterests(self.state/"data/interests.db", clock=lambda: 1000)
+        with closing(sqlite3.connect(self.state/"data/interests.db")) as c, c:
+            c.execute("INSERT INTO user_interests(username,radio_id,label,created_at) VALUES(?,?,?,?)",
+                      ("alice", "r:0", "DEMO · 5GHz", 1000))
+        self.switch_and_write()
+        with closing(sqlite3.connect(self.state/"data/interests.db")) as c, c:
+            c.execute("INSERT INTO user_interests(username,radio_id,label,created_at) VALUES(?,?,?,?)",
+                      ("bob", "r:1", "NEW · 5GHz", 2000))
+        result=self.undo()
+        self.assertEqual(result["status"],"previous_program_and_data_restored_service_not_started")
+        with closing(sqlite3.connect(self.state/"data/interests.db")) as c:
+            users=[r[0] for r in c.execute("SELECT username FROM user_interests ORDER BY username")]
+        self.assertEqual(users,["alice"])
+        displaced=self.dest.parent/(self.dest.name+".data-rollback")/"displaced"
+        with closing(sqlite3.connect(displaced/"data/interests.db")) as c:
+            users_new=[r[0] for r in c.execute("SELECT username FROM user_interests ORDER BY username")]
+        self.assertEqual(users_new,["alice","bob"])
+

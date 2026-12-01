@@ -198,10 +198,106 @@ class UserInterestsHTTPTests(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertTrue(json.loads(body)["removed"])
                 self.assertEqual(json.loads(req("GET", "/api/interests", headers=alice_h)[2])["total"], 0)
+
+                # Audit failure boundary after commit: HTTP does not report 200 success,
+                # and retrying add is idempotent without duplicating the stored row.
+                orig_record = audit.record
+                def fail_audit(*args, **kwargs):
+                    raise OSError("simulated audit disk failure")
+                audit.record = fail_audit
+                try:
+                    st, _, _ = req("POST", "/api/interests/add",
+                                   urlencode({"csrf": alice_csrf, "id": tok}), {**form, **alice_h})
+                    self.assertNotEqual(st, 200)
+                finally:
+                    audit.record = orig_record
+                st, _, body = req("POST", "/api/interests/add",
+                                  urlencode({"csrf": alice_csrf, "id": tok}), {**form, **alice_h})
+                self.assertEqual(st, 200)
+                self.assertTrue(json.loads(body)["duplicate"])
+                self.assertEqual(json.loads(req("GET", "/api/interests", headers=alice_h)[2])["total"], 1)
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=3)
+
+
+class UserInterestsBackupRestoreTests(unittest.TestCase):
+    def test_verified_backup_restore_and_validation(self):
+        import sqlite3
+        from awqm.maintenance import digest, restore_new, verified_backup, verify, write_json
+
+        with tempfile.TemporaryDirectory() as root:
+            p = Path(root)
+            store = Store(p / "data", mode="diagnostic")
+            r1, r2 = make_radio(1), make_radio(2)
+            store.save_batch([r1, r2])
+            view1 = DiagnosticView(store, lambda: 1000, key=b"1" * 32)
+            view1.publish({"mode": "diagnostic"}, [(r1.radio_id, 1000), (r2.radio_id, 1000)])
+
+            # Legacy backup without interests.db remains valid and restorable.
+            legacy_dst = verified_backup(store, p / "backup-legacy")
+            legacy_m = verify(legacy_dst)
+            self.assertNotIn("interests.db", legacy_m["files"])
+            restore_new(legacy_dst, p / "restored-legacy")
+
+            # Register per-user interests and take a verified backup.
+            interests = UserInterests(store.root / "interests.db", clock=lambda: 1000)
+            interests.add("alice", view1.token(r1.radio_id), view1)
+            interests.add("bob", view1.token(r2.radio_id), view1)
+            dst = verified_backup(store, p / "backup-with-interests")
+            m = verify(dst)
+            self.assertIn("interests.db", m["files"])
+
+            # Restore to a new directory and verify ownership, labels, token rotation, isolation.
+            restored_dir = restore_new(dst, p / "restored-new")
+            restored_store = Store(restored_dir, mode="diagnostic")
+            view2 = DiagnosticView(restored_store, lambda: 2000, key=b"2" * 32)
+            view2.publish({"mode": "diagnostic"}, [(r1.radio_id, 1000), (r2.radio_id, 1000)])
+            restored_interests = UserInterests(restored_dir / "interests.db", clock=lambda: 2000)
+
+            alice_rows = restored_interests.list("alice", view2)["rows"]
+            bob_rows = restored_interests.list("bob", view2)["rows"]
+            self.assertEqual(len(alice_rows), 1)
+            self.assertEqual(alice_rows[0]["label"], "AP-01 · 5GHz")
+            self.assertEqual(len(bob_rows), 1)
+            self.assertEqual(bob_rows[0]["label"], "AP-02 · 5GHz")
+            # Cross-user removal stays blocked; owner removal with rotated token succeeds.
+            self.assertFalse(restored_interests.remove("bob", alice_rows[0]["id"], view2)["removed"])
+            self.assertTrue(restored_interests.remove("alice", alice_rows[0]["id"], view2)["removed"])
+
+            # Hash mismatch on interests.db is rejected.
+            tampered = p / "backup-tampered"
+            import shutil
+            shutil.copytree(dst, tampered)
+            (tampered / "interests.db").write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                verify(tampered)
+
+            # Wrong schema in interests.db (even with matching sha256) is rejected.
+            bad_schema = p / "backup-bad-schema"
+            shutil.copytree(dst, bad_schema)
+            (bad_schema / "interests.db").unlink()
+            c = sqlite3.connect(bad_schema / "interests.db")
+            try:
+                c.execute("CREATE TABLE wrong_table(id INTEGER)")
+                c.commit()
+            finally:
+                c.close()
+            bad_m = json.loads((bad_schema / "manifest.json").read_text(encoding="utf-8"))
+            bad_m["sha256"]["interests.db"] = digest(bad_schema / "interests.db")
+            write_json(bad_schema / "manifest.json", bad_m)
+            with self.assertRaises(sqlite3.OperationalError):
+                verify(bad_schema)
+
+            # Live backup fails cleanly if source interests.db is corrupt, leaving no partial backup dir.
+            bad_store = Store(p / "bad-data", mode="diagnostic")
+            bad_store.save_batch([r1])
+            (bad_store.root / "interests.db").write_bytes(b"not a sqlite db")
+            failed_dst = p / "backup-failed"
+            with self.assertRaises((sqlite3.DatabaseError, ValueError)):
+                verified_backup(bad_store, failed_dst)
+            self.assertFalse(failed_dst.exists())
 
 
 if __name__ == "__main__":

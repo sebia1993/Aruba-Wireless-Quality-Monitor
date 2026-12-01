@@ -51,6 +51,17 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             finally:a.close();b.close()
             manifest["files"].append("web-audit.db")
             manifest["scope"]="radio-core-audit"
+        interests_path=store.root/"interests.db"
+        if interests_path.is_file() and not interests_path.is_symlink():
+            source=interests_path.resolve()
+            a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
+            b=sqlite3.connect(snap/"interests.db")
+            try:
+                a.backup(b)
+                if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
+                b.execute("SELECT username,radio_id,label,created_at FROM user_interests LIMIT 0")
+            finally:a.close();b.close()
+            manifest["files"].append("interests.db")
         manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
         write_json(snap/"manifest.json",manifest)
         if dst.exists():raise FileExistsError(dst)
@@ -70,7 +81,7 @@ def verify(source):
         raise ValueError("invalid manifest file list")
     if ("web-audit.db" in names)!=(m["scope"]=="radio-core-audit"):raise ValueError("backup scope mismatch")
     for name in names:
-        if not isinstance(name,str) or not (name in ("core.db","web-audit.db") or DAY.fullmatch(name) or MONTH.fullmatch(name)):
+        if not isinstance(name,str) or not (name in ("core.db","web-audit.db","interests.db") or DAY.fullmatch(name) or MONTH.fullmatch(name)):
             raise ValueError("unsafe backup path")
         path=root/name
         if path.is_symlink() or not path.is_file() or digest(path)!=hashes[name]:
@@ -81,6 +92,8 @@ def verify(source):
                 raise ValueError("backup integrity failure")
             if name=="web-audit.db":
                 c.execute("SELECT id,at,event FROM audit LIMIT 0")
+            if name=="interests.db":
+                c.execute("SELECT username,radio_id,label,created_at FROM user_interests LIMIT 0")
             if name=="core.db":
                 if c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=(m["mode"],):
                     raise ValueError("backup mode mismatch")
