@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const names={overview:"종합 현황",radios:"AP 품질 관측",clients:"사용자 분석",history:"장애 및 이력",admin:"운영 관리",results:"통합 검색 결과",interest:"관심 대상"};
-let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false;
+let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
 const detailRoute=/^#(radio|incident|client)\/([0-9a-f]{32})$/.exec(location.hash);
 const kst=t=>t==null?"미확인":new Date(t*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
@@ -25,7 +25,7 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){sessionGeneration++;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await fetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Error("unavailable");return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -1274,6 +1274,16 @@ function interestKey(kind,id){
   if(!["radios","clients","aps"].includes(kind)||typeof id!=="string"||!/^[0-9a-f]{32}$/.test(id))return null;
   return kind+":"+id;
 }
+function interestErrorMessage(status,payload,fallback){
+  const code=payload&&typeof payload.error==="string"?payload.error:"";
+  if(code==="interest_limit_reached")return "계정당 최대 20건 한도를 초과하여 저장할 수 없습니다.";
+  if(code==="interest_store_full")return "서버 관심 저장소 전체 용량 한도에 도달했습니다.";
+  if(code==="target_not_found")return "현재 관측에서 해당 Radio를 찾을 수 없어 저장할 수 없습니다.";
+  if(code==="interests_unavailable")return "계정 관심 저장소가 비활성화되어 있습니다.";
+  if(code==="invalid_token")return "유효하지 않은 관심 대상 식별자입니다.";
+  if(status===403)return "권한이 없어 계정 관심 목록을 변경할 수 없습니다.";
+  return fallback;
+}
 function interestButton(kind,row){
   const key=interestKey(kind,row.id),prefix=kind==="aps"?"물리 AP ":"",b=el("button",prefix+"관심 추가");
   if(!key||(kind==="aps"&&!interestKey("radios",row.anchor))){b.disabled=true;return b;}
@@ -1285,9 +1295,12 @@ function interestButton(kind,row){
   sync();
   b.onclick=()=>{
     if(expired||!b.isConnected)return;
-    if(interestTargets.has(key))interestTargets.delete(key);
-    else if(interestTargets.size>=INTEREST_LIMIT){notice("관심 대상은 탭당 최대 20건입니다.");return;}
-    else interestTargets.set(key,{kind,id:row.id,label:kind==="radios"?row.ap_name+" · "+row.band:kind==="aps"?row.ap_name:row.id.slice(0,16),...(kind==="aps"?{anchor:row.anchor}:{})});
+    if(interestTargets.has(key)){
+      const existing=interestTargets.get(key);
+      interestTargets.delete(key);
+      if(existing&&existing.saved)notice("현재 탭 목록에서만 제외했습니다. 계정 저장 삭제는 관심 대상 화면에서 실행하세요.");
+    }else if(interestTargets.size>=INTEREST_LIMIT){notice("관심 대상은 탭당 최대 20건입니다.");return;}
+    else interestTargets.set(key,{kind,id:row.id,label:kind==="radios"?row.ap_name+" · "+row.band:kind==="aps"?row.ap_name:row.id.slice(0,16),saved:false,currently_published:null,...(kind==="aps"?{anchor:row.anchor}:{})});
     sync();
   };
   return b;
@@ -1302,22 +1315,33 @@ function interestPanel(parent){
     b.onclick=()=>{if(!expired){activeKind=k;draw();}};
     filters.append(b);return [k,b];
   });
-  panel.append(el("p","현재 탭의 임시 목록 · 최대 20건 · 새로고침/로그아웃 시 삭제. 등록 시점의 표시 이름이며 현재 관측 상태가 아닙니다. 단말 임시 ID는 만료될 수 있습니다. 자동 수집 또는 예약은 수행하지 않습니다."),filters,body);
+  panel.append(el("p","탭 임시 목록(최대 20건 · 새로고침/로그아웃 시 삭제)과 계정 저장 Radio 목록을 구분해 표시합니다. 물리 AP와 단말 임시 ID는 현재 탭에서만 유지됩니다. 현재 관측 없음은 AP Down이나 정상 상태의 근거가 아니며, 자동 수집·예약은 수행하지 않습니다."),filters,body);
+  const controls=el("div",null,"pager");
+  const loadSaved=el("button","서버 저장 목록 불러오기");
+  const clear=el("button","관심 전체 해제");
+  clear.title="현재 탭의 표시 목록만 비웁니다. 계정 저장 목록은 삭제하지 않습니다.";
+  const clearSaved=el("button","계정 저장 전체 삭제");
+  clearSaved.title="현재 목록에 불러온 계정 저장 Radio 항목을 서버에서 삭제합니다.";
+  function syncClearSaved(){
+    let savedCount=0;
+    for(const item of interestTargets.values())if(item.saved)savedCount++;
+    clearSaved.disabled=expired||savedCount===0;
+  }
   function draw(){
     if(expired||!panel.isConnected)return;
     for(const [k,b] of filterButtons)b.setAttribute("aria-pressed",String(k===activeKind));
+    syncClearSaved();
     body.replaceChildren(el("p",interestTargets.size+" / "+INTEREST_LIMIT+"건"));
     if(!interestTargets.size){body.append(el("p","등록된 관심 대상 없음"));return;}
     const entries=[...interestTargets].filter(([,item])=>activeKind==="all"||item.kind===activeKind);
     if(!entries.length){body.append(el("p","선택한 구분의 관심 대상 없음"));return;}
-    body.append(table(["구분","등록 당시 표시","동작"],entries.map(([key,item])=>{
-      const actions=el("div"),open=el("button","현재 관측 조회"),remove=el("button","관심 해제");
+    body.append(table(["구분","등록 당시 표시","저장 상태","동작"],entries.map(([key,item])=>{
+      const actions=el("div"),open=el("button","현재 관측 조회");
       open.onclick=()=>{
         if(expired||!interestTargets.has(key))return;
         if(item.kind==="radios")openRadio(item.id);else if(item.kind==="aps")openInterestedAP(item);else openClient(item.id);
         $("detail").scrollIntoView({block:"start"});
       };
-      remove.onclick=()=>{if(!expired){interestTargets.delete(key);clearDetail();draw();}};
       actions.append(open);
       if(item.kind==="radios"){
         const reserveNav=el("button","정밀 분석 예약");
@@ -1327,47 +1351,157 @@ function interestPanel(parent){
           const box=$("detailBody").querySelector(".manual-jobs-panel");
           if(box)box.scrollIntoView({block:"start"});
         };
-        const saveServer=el("button","서버 저장");
-        saveServer.onclick=async()=>{
-          if(expired||!interestTargets.has(key))return;
-          saveServer.disabled=true;
-          try{
-            const csrf=document.querySelector("input[name=csrf]").value;
-            const r=await fetch("/api/interests/add",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-              body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
-            if(r.status===401){invalidate();return;}
-            notice(r.ok?"관심 Radio를 사용자 계정에 저장했습니다.":"관심 대상 저장 실패");
-          }catch(e){if(!expired)notice("관심 대상 저장 실패");}
-          finally{saveServer.disabled=false;}
-        };
-        actions.append(reserveNav,saveServer);
+        actions.append(reserveNav);
+        if(!item.saved){
+          const saveServer=el("button","서버 저장");
+          saveServer.onclick=async()=>{
+            if(expired||!interestTargets.has(key))return;
+            const gen=sessionGeneration;
+            saveServer.disabled=true;
+            try{
+              const csrf=document.querySelector("input[name=csrf]").value;
+              const r=await fetch("/api/interests/add",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+                body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
+              if(expired||gen!==sessionGeneration)return;
+              if(r.status===401){invalidate();return;}
+              let payload=null;try{payload=await r.json();}catch(_){}
+              if(expired||gen!==sessionGeneration)return;
+              if(!r.ok||!payload||payload.saved!==true){
+                notice(interestErrorMessage(r.status,payload,"관심 대상 저장 실패"));
+                return;
+              }
+              const cur=interestTargets.get(key);
+              if(cur){cur.saved=true;cur.currently_published=true;}
+              if(panel.isConnected)draw();
+              notice(payload.duplicate?"이미 계정에 저장된 관심 Radio입니다.":"관심 Radio를 사용자 계정에 저장했습니다.");
+            }catch(e){if(!expired&&gen===sessionGeneration)notice("관심 대상 저장 실패");}
+            finally{if(saveServer.isConnected)saveServer.disabled=false;}
+          };
+          actions.append(saveServer);
+        }else{
+          const removeSaved=el("button","계정 저장 삭제");
+          removeSaved.onclick=async()=>{
+            if(expired||!interestTargets.has(key))return;
+            const gen=sessionGeneration;
+            removeSaved.disabled=true;
+            try{
+              const csrf=document.querySelector("input[name=csrf]").value;
+              const r=await fetch("/api/interests/remove",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+                body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
+              if(expired||gen!==sessionGeneration)return;
+              if(r.status===401){invalidate();return;}
+              let payload=null;try{payload=await r.json();}catch(_){}
+              if(expired||gen!==sessionGeneration)return;
+              if(!r.ok||!payload){
+                notice(interestErrorMessage(r.status,payload,"계정 저장 삭제 실패"));
+                return;
+              }
+              if(payload.removed!==true){
+                const cur=interestTargets.get(key);
+                if(cur)cur.saved=false;
+                if(panel.isConnected)draw();
+                notice("계정 저장 목록에 해당 항목이 없습니다.");
+                return;
+              }
+              interestTargets.delete(key);
+              if(panel.isConnected){clearDetail();draw();}
+              notice("계정 저장 목록에서 삭제했습니다.");
+            }catch(e){if(!expired&&gen===sessionGeneration)notice("계정 저장 삭제 실패");}
+            finally{if(removeSaved.isConnected)removeSaved.disabled=false;}
+          };
+          const removeTab=el("button","탭에서 제외");
+          removeTab.onclick=()=>{
+            if(expired)return;
+            interestTargets.delete(key);clearDetail();draw();
+            notice("현재 탭 목록에서만 제외했습니다. 계정 저장 항목은 유지됩니다.");
+          };
+          actions.append(removeSaved,removeTab);
+        }
       }
-      actions.append(remove);
-      return [item.kind==="radios"?"AP / Radio":item.kind==="aps"?"물리 AP":"단말 (임시 ID)",item.label,actions];
+      if(!item.saved){
+        const remove=el("button","관심 해제");
+        remove.onclick=()=>{if(!expired){interestTargets.delete(key);clearDetail();draw();}};
+        actions.append(remove);
+      }
+      const statusText=item.saved?(item.currently_published===false?"계정 저장 · 현재 관측 없음 (상태 미확정)":"계정 저장 · 관측 중"):"탭 임시 (미저장)";
+      return [item.kind==="radios"?"AP / Radio":item.kind==="aps"?"물리 AP":"단말 (임시 ID)",item.label,statusText,actions];
     })));
   }
-  const controls=el("div",null,"pager");
-  const loadSaved=el("button","서버 저장 목록 불러오기");
   loadSaved.onclick=async()=>{
     if(expired)return;
+    const gen=sessionGeneration;
     loadSaved.disabled=true;
     try{
-      const d=await request("/api/interests");
-      let added=0;
-      for(const row of d.rows||[]){
+      const r=await fetch("/api/interests",{cache:"no-store"});
+      if(expired||gen!==sessionGeneration)return;
+      if(r.status===401){invalidate();return;}
+      let d=null;try{d=await r.json();}catch(_){}
+      if(expired||gen!==sessionGeneration)return;
+      if(!r.ok||!d){notice(interestErrorMessage(r.status,d,"저장된 관심 목록 조회 실패"));return;}
+      const rows=Array.isArray(d.rows)?d.rows:[];
+      if(!rows.length){
+        if(panel.isConnected)draw();
+        notice("계정에 저장된 관심 Radio가 없습니다.");
+        return;
+      }
+      let added=0,updated=0,skippedFull=0;
+      for(const row of rows){
         const key=interestKey("radios",row.id);
-        if(!key||interestTargets.has(key)||interestTargets.size>=INTEREST_LIMIT)continue;
-        interestTargets.set(key,{kind:"radios",id:row.id,label:row.label});
+        if(!key)continue;
+        if(interestTargets.has(key)){
+          const existing=interestTargets.get(key);
+          existing.saved=true;
+          existing.currently_published=Boolean(row.currently_published);
+          updated++;
+          continue;
+        }
+        if(interestTargets.size>=INTEREST_LIMIT){skippedFull++;continue;}
+        interestTargets.set(key,{kind:"radios",id:row.id,label:row.label,saved:true,currently_published:Boolean(row.currently_published)});
         added++;
       }
+      if(!panel.isConnected)return;
       draw();
-      notice(added?"저장된 관심 Radio "+added+"건을 불러왔습니다.":"새로 불러올 저장 관심 대상이 없습니다.");
-    }catch(e){if(!expired)notice("저장된 관심 목록 조회 실패");}
-    finally{loadSaved.disabled=false;}
+      if(skippedFull>0)notice("현재 탭 목록(20건)이 가득 차 계정 저장 항목 "+skippedFull+"건을 불러오지 못했습니다. (추가 "+added+"건, 동기화 "+updated+"건)");
+      else if(added>0)notice("계정 저장 관심 Radio "+added+"건을 불러왔습니다.");
+      else notice("계정 저장 관심 Radio "+updated+"건이 이미 현재 탭 목록에 표시되어 있습니다.");
+    }catch(e){if(!expired&&gen===sessionGeneration)notice("저장된 관심 목록 조회 실패");}
+    finally{if(loadSaved.isConnected)loadSaved.disabled=false;}
   };
-  const clear=el("button","관심 전체 해제");
-  clear.onclick=()=>{if(!expired){interestTargets.clear();clearDetail();draw();}};
-  controls.append(loadSaved,clear);
+  clear.onclick=()=>{
+    if(expired)return;
+    interestTargets.clear();clearDetail();draw();
+    notice("현재 탭의 임시 표시 목록만 비웠습니다. 계정 저장 목록은 유지됩니다.");
+  };
+  clearSaved.onclick=async()=>{
+    if(expired)return;
+    const savedEntries=[...interestTargets.entries()].filter(([,item])=>item.saved);
+    if(!savedEntries.length)return;
+    const gen=sessionGeneration;
+    clearSaved.disabled=true;
+    let removed=0,failed=0;
+    try{
+      const csrf=document.querySelector("input[name=csrf]").value;
+      for(const [key,item] of savedEntries){
+        if(expired||gen!==sessionGeneration)return;
+        try{
+          const r=await fetch("/api/interests/remove",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+            body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
+          if(expired||gen!==sessionGeneration)return;
+          if(r.status===401){invalidate();return;}
+          let payload=null;try{payload=await r.json();}catch(_){}
+          if(expired||gen!==sessionGeneration)return;
+          if(r.ok&&payload&&payload.removed===true){
+            interestTargets.delete(key);
+            removed++;
+          }else{failed++;}
+        }catch(_){failed++;}
+      }
+      if(!panel.isConnected||expired||gen!==sessionGeneration)return;
+      clearDetail();draw();
+      notice(failed?"계정 저장 "+removed+"건 삭제, "+failed+"건 삭제 실패":"계정 저장 관심 Radio "+removed+"건을 모두 삭제했습니다.");
+    }finally{if(clearSaved.isConnected)syncClearSaved();}
+  };
+  controls.append(loadSaved,clear,clearSaved);
   panel.append(controls);parent.append(panel);draw();
 }
 function searchGroup(parent,kind,title,query,end,filters){

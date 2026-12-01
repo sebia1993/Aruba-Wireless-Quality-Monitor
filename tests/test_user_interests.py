@@ -82,6 +82,31 @@ class UserInterestsUnitTests(unittest.TestCase):
                 interests.add("alice", view2.token(radios[MAX_PER_USER].radio_id), view2)
             self.assertEqual(ctx.exception.status, 409)
 
+    def test_reopen_and_unpublished_radio_removal(self):
+        with tempfile.TemporaryDirectory() as root:
+            p = Path(root)
+            store = Store(p / "data", mode="diagnostic")
+            r1 = make_radio(1)
+            store.save_batch([r1])
+            view1 = DiagnosticView(store, lambda: 1000, key=b"a" * 32)
+            view1.publish({"mode": "diagnostic"}, [(r1.radio_id, r1.observed_at)])
+            db_path = p / "interests.db"
+            UserInterests(db_path, clock=lambda: 1000).add("alice", view1.token(r1.radio_id), view1)
+
+            # Reopen DB with rotated HMAC key and a view where the radio is not in current observations.
+            empty_store = Store(p / "data2", mode="diagnostic")
+            view2 = DiagnosticView(empty_store, lambda: 2000, key=b"b" * 32)
+            view2.publish({"mode": "diagnostic"}, [])
+            reopened = UserInterests(db_path, clock=lambda: 2000)
+            listed = reopened.list("alice", view2)
+            self.assertEqual(listed["total"], 1)
+            row = listed["rows"][0]
+            self.assertFalse(row["currently_published"])
+            self.assertEqual(row["id"], view2.token(r1.radio_id))
+            # Unpublished target can still be removed by the owner using the re-issued token.
+            self.assertTrue(reopened.remove("alice", row["id"], view2)["removed"])
+            self.assertEqual(reopened.list("alice", view2)["total"], 0)
+
 
 class UserInterestsHTTPTests(unittest.TestCase):
     def test_authenticated_csrf_and_user_isolation_over_https(self):

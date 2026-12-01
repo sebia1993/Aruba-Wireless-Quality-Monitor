@@ -34,6 +34,7 @@ from awqm.maintenance import write_json
 from awqm.model import Radio
 from awqm.quality_ledger import QualityLedger
 from awqm.secure_preview import tls_context
+from awqm.user_interests import UserInterests
 from awqm.storage import Store
 from awqm.selected_history import SelectedHistory, Receipt, PORT, STATS, RF, ARM
 from awqm.web_config import WebConfig, cert_expiry
@@ -270,11 +271,29 @@ def cross_menu_search(page):
     with page.expect_response(lambda reply: "/api/radio?" in reply.url):
         interests.get_by_role("button", name="현재 관측 조회").first.click()
     expect(page.locator("#detailBody").get_by_role("button", name="이력 조회", exact=True)).to_be_visible()
+    with page.expect_response(lambda reply: "/api/interests/add" in reply.url and reply.status == 200):
+        interests.get_by_role("button", name="서버 저장", exact=True).click()
+    expect(interests.get_by_text("계정 저장 · 관측 중", exact=True)).to_be_visible()
+    expect(interests.get_by_role("button", name="계정 저장 삭제", exact=True)).to_be_visible()
+    expect(interests.get_by_role("button", name="탭에서 제외", exact=True)).to_be_visible()
     interests.get_by_role("button", name="관심 해제", exact=True).first.click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     expect(page.locator("#detail")).to_be_hidden()
     interests.get_by_role("button", name="관심 전체 해제", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
+    with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
+        interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
+    expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
+    expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
+    expect(interests.get_by_text("계정 저장 · 관측 중", exact=True)).to_be_visible()
+    with page.expect_response(lambda reply: "/api/interests/remove" in reply.url and reply.status == 200):
+        interests.get_by_role("button", name="계정 저장 삭제", exact=True).click()
+    expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
+    expect(page.locator("#notice")).to_contain_text("계정 저장 목록에서 삭제했습니다.")
+    with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
+        interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
+    expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
+    expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 Radio가 없습니다.")
     search.get_by_role("button", name="검색", exact=True).click()
     radios = page.get_by_role("region", name="AP / Radio")
     expect(radios.get_by_role("button", name="관심 추가", exact=True)).to_be_visible()
@@ -362,7 +381,8 @@ def browser_test(output):
             (IPv4Network("127.0.0.1/32"),),"fixture",cert,key,ROLES,
             cert_expiry(cert,"127.0.0.1"))))
         stop=threading.Event()
-        server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,stop=stop),tls_context(cert,key))
+        interests_store=UserInterests(root/"interests.db")
+        server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,stop=stop,interests=interests_store),tls_context(cert,key))
         cfg.authority=f"127.0.0.1:{server.server_port}"
         url="https://"+cfg.authority
         thread=threading.Thread(target=server.serve_forever,daemon=True)
