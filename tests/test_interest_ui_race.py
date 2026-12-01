@@ -348,6 +348,202 @@ class TestInterestUIRaces(unittest.TestCase):
         self.assertIn("보류 사유:", js)
         self.assertIn("반대 근거:", js)
 
+    @unittest.skipUnless(shutil.which("node"), "requires node runtime for JS DOM harness")
+    def test_open_incident_renders_retracted_causes_and_preserves_history_in_diagnostic_js(self):
+        import json as _json
+        detail_payload = {
+            "incident_id": "a" * 32,
+            "ap_name": "AP1",
+            "controller": "w1",
+            "band": "5GHz",
+            "first_at": 1000,
+            "last_at": 1360,
+            "persistent_at": 1360,
+            "ended_at": None,
+            "state": "PERSISTENT",
+            "display_state": "PERSISTENT",
+            "revision": 3,
+            "timeline_truncated": False,
+            "reviews_truncated": False,
+            "prior_observation_window_days": 30,
+            "prior_resolved_observation": None,
+            "repeat_observation_window_seconds": 1800,
+            "repeat_observation_assessed": True,
+            "repeat_observation": None,
+            "evidence": {
+                "observed_at": 1360, "utilization": 90, "interference": 45, "noise": -75,
+                "candidates": [
+                    {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                    {"code": "UNKNOWN", "label": "RF interference/noise source unconfirmed", "confidence": "low", "basis": ["interference_at_or_above_30"], "limit": "unverified"},
+                ],
+                "cause_evaluation": {
+                    "evaluated_at": 1366,
+                    "service_impact": "unverified",
+                    "withheld": [
+                        {"evaluated_for": "RF01", "withhold_reason": "approval_expired_or_revoked", "contrary_evidence": []},
+                        {"evaluated_for": "RF07", "withhold_reason": "neighbor_explanation_unclear", "contrary_evidence": []},
+                    ],
+                },
+            },
+            "timeline": [
+                {
+                    "revision": 2, "at": 1365, "state": "PERSISTENT",
+                    "evidence": {
+                        "observed_at": 1360, "utilization": 90, "interference": 45, "noise": -75,
+                        "neighbor_observed_at": 1365,
+                        "neighbor_evidence": [{
+                            "ap_name": "AP2", "band": "5GHz", "channel": 48, "width": 40, "snr": 35,
+                            "discovery": "active", "neighbor_at": 1360, "target_radio_at": 1360,
+                            "relation": "same_block", "overlap_mhz": 40, "candidate": "RF05", "confidence": "medium",
+                            "peer_incident_id": "b" * 32, "peer_incident_revision": 2,
+                        }],
+                        "candidates": [
+                            {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                            {"code": "RF05", "label": "Aligned neighbor contention candidate", "confidence": "medium", "basis": ["direct_ota_observation"], "limit": "unverified"},
+                        ],
+                        "cause_evaluation": {
+                            "evaluated_at": 1365,
+                            "service_impact": "unverified",
+                            "withheld": [
+                                {"evaluated_for": "RF07", "withhold_reason": "explained_by_wifi_neighbors", "contrary_evidence": ["wifi_neighbor_contention_present"]},
+                            ],
+                        },
+                    },
+                },
+                {
+                    "revision": 3, "at": 1366, "state": "PERSISTENT",
+                    "evidence": {
+                        "observed_at": 1360, "utilization": 90, "interference": 45, "noise": -75,
+                        "candidates": [
+                            {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                            {"code": "UNKNOWN", "label": "RF interference/noise source unconfirmed", "confidence": "low", "basis": ["interference_at_or_above_30"], "limit": "unverified"},
+                        ],
+                        "cause_evaluation": {
+                            "evaluated_at": 1366,
+                            "service_impact": "unverified",
+                            "withheld": [
+                                {"evaluated_for": "RF01", "withhold_reason": "approval_expired_or_revoked", "contrary_evidence": []},
+                                {"evaluated_for": "RF07", "withhold_reason": "neighbor_explanation_unclear", "contrary_evidence": []},
+                            ],
+                        },
+                    },
+                },
+            ],
+            "reviews": [
+                {"revision": 2, "at": 1365, "verdict": "supported", "reason": "radio_evidence", "candidate": "RF05"},
+            ],
+        }
+        node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const detail = JSON.parse(process.argv[2]);
+
+class NodeEl {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.listeners = {};
+    this.attrs = {};
+    this.textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.hidden = false;
+    this.className = "";
+    this.parentNode = null;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n instanceof NodeEl) { n.parentNode = this; this.children.push(n); }
+      else if (n != null) { this.textContent += String(n); }
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.textContent = "";
+    this.append(...nodes);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  dispatch(ev) { for (const fn of this.listeners[ev] || []) fn(); }
+  findAll(pred, out = []) {
+    if (pred(this)) out.push(this);
+    for (const c of this.children) c.findAll(pred, out);
+    return out;
+  }
+}
+const byId = new Map();
+const make = (id, tag = "div") => { const n = new NodeEl(tag); byId.set(id, n); return n; };
+const doc = {
+  createElement: (tag) => new NodeEl(tag),
+  getElementById: (id) => byId.get(id) || make(id),
+  querySelector: () => ({ value: "csrf" }),
+};
+make("detail"); make("detailBody");
+const start = src.indexOf("const radioPolicyLabels=");
+const end = src.indexOf("let clientPage=1");
+assert(start > 0 && end > start, "slice openIncident");
+const sandbox = {
+  console, URLSearchParams, document: doc,
+  $: (id) => doc.getElementById(id),
+  el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
+  table: (h, rows) => { const w = doc.createElement("div"); for (const r of rows) { const tr = doc.createElement("tr"); for (const c of r) { const td = doc.createElement("td"); if (c instanceof NodeEl) td.append(c); else td.textContent = c == null ? "" : String(c); tr.append(td); } w.append(tr); } return w; },
+  kst: (t) => "KST(" + t + ")",
+  detailLink: () => doc.createElement("a"),
+  request: async () => detail,
+  expired: false, selected: null, view: "history",
+  submittedFilters: {}, submittedSearch: "",
+  clearDetail: () => {}, render: () => {}, navigate: () => {},
+  fetch: async () => { throw new Error("unexpected fetch"); },
+};
+vm.createContext(sandbox);
+vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openIncident;", sandbox);
+
+(async () => {
+  await sandbox.openIncident(detail.incident_id);
+  const body = doc.getElementById("detailBody");
+  const selects = body.findAll(n => n.tagName === "SELECT");
+  const revSelect = selects[0];
+  const candSelect = selects[1];
+  const allP = body.findAll(n => n.tagName === "P").map(n => n.textContent);
+  const basisP = allP.find(t => t.includes("보류 사유:"));
+  assert.strictEqual(revSelect.value, "3", "defaults to latest retracted revision 3");
+  const currOptions = candSelect.children.map(o => o.value);
+  assert(!currOptions.includes("RF05"), "retracted RF05 must not be in current candidate dropdown");
+  assert(!currOptions.includes("RF07"), "unconfirmed RF07 must not be in current candidate dropdown");
+  assert(basisP && basisP.includes("인접 Wi-Fi 설명 여부 불명확"), "must show RF07 unclear withhold reason: " + basisP);
+  assert(basisP && basisP.includes("승인 만료 또는 철회"), "must show RF01 revoked withhold reason: " + basisP);
+  assert(!basisP.includes("wifi_neighbor_contention_present"), "stale contrary evidence must not appear on rev 3");
+  assert(!basisP.includes("인접 후보"), "retracted neighbor_evidence must not appear on rev 3");
+  assert.strictEqual(body.findAll(n => n.tagName === "BUTTON" && n.textContent.includes("관련 RF 관측 상세")).length, 0, "no peer link on retracted rev 3");
+  // Preserved operator review on rev 2 still shown in review history table!
+  const tds = body.findAll(n => n.tagName === "TD").map(n => n.textContent).join(" ");
+  assert(tds.includes("동일 채널 경합 후보") && tds.includes("근거 지지"), "preserved rev 2 review must remain visible");
+
+  // Switch dropdown to historical revision 2 -> historical RF05, contrary evidence, and peer link reappear!
+  revSelect.value = "2";
+  revSelect.dispatch("change");
+  const histOptions = candSelect.children.map(o => o.value);
+  assert(histOptions.includes("RF05"), "historical rev 2 must still expose RF05");
+  const histBasis = body.findAll(n => n.tagName === "P").map(n => n.textContent).find(t => t.includes("보류 사유:"));
+  assert(histBasis && histBasis.includes("인접 Wi-Fi 경합으로 설명됨") && histBasis.includes("wifi_neighbor_contention_present"), "historical rev 2 contrary evidence must remain intact");
+  assert(histBasis.includes("인접 후보 AP2"), "historical rev 2 neighbor evidence must remain intact");
+  assert.strictEqual(body.findAll(n => n.tagName === "BUTTON" && n.textContent.includes("관련 RF 관측 상세")).length, 1, "historical rev 2 peer link must remain intact");
+  console.log("INCIDENT_UI_RETRACTION_OK");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(DIAGNOSTIC_JS), _json.dumps(detail_payload)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("INCIDENT_UI_RETRACTION_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

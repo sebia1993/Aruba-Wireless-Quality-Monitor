@@ -780,17 +780,18 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         from test_live_ap_ports import AP, HEADER as PORT_HEADER, KEY, MAC, Session, approval, radio_approval
         from test_radio_stats import FIXTURE as STATS_FIXTURE
 
-        def epoch_pair(start, end, v0, v1, unit, scope="whole_interval", *, src1="w1", gen1="g1"):
+        def epoch_pair(start, end, v0, v1, unit, *, target_id, generation_id, config_id, metric_id,
+                       scope="whole_interval", src1="w1", gen1=None):
             base = {
-                "generator_kind": "ap", "generator_id": MAC, "target_id": "sta-1",
-                "session_id": "sess-1", "configuration_id": "cfg-1", "source_id": "w1",
-                "generation_id": "g1", "metric_id": f"m-{unit}", "unit": unit,
+                "generator_kind": "ap", "generator_id": MAC, "target_id": target_id,
+                "session_id": f"{generation_id}:sess", "configuration_id": config_id, "source_id": "w1",
+                "generation_id": generation_id, "metric_id": metric_id, "unit": unit,
                 "scope": scope, "counter_width_bits": 64, "uac_id": "w1",
             }
             return {
                 "version": 1, "model": EPOCH_MODEL,
                 "previous": {**base, "at": start, "value": v0},
-                "current": {**base, "source_id": src1, "generation_id": gen1, "at": end, "value": v1},
+                "current": {**base, "source_id": src1, "generation_id": gen1 or generation_id, "at": end, "value": v1},
                 "checks": {k: True for k in EPOCH_CHECKS},
             }
 
@@ -866,25 +867,40 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                         if not radio.radio_id.endswith(":0"):
                             return {}
                         m = mode_box[0]
+                        conn = snapshot.field_connection
+                        cfg_id = f"{snapshot.field_tag}|{radio.epoch}"
+                        client_tid = f"{radio.radio_id}:sta-1"
                         if m == "measured_full":
                             return {
                                 "rf01": {
                                     "kind": "measured",
                                     "counter_manifest": {
                                         "version": 2, "model": PHYSICAL_COUNTER_MODEL,
-                                        "counter_pair": epoch_pair(1270, 1330, 0, 30_000_000, "us"),  # 50% of 60s
+                                        "counter_pair": epoch_pair(
+                                            1270, 1330, 0, 30_000_000, "us",
+                                            target_id=client_tid, generation_id=conn, config_id=cfg_id, metric_id="airtime_us",
+                                        ),  # 50% of 60s
                                         "checks": {k: True for k in COUNTER_CHECKS},
                                     },
                                     "active_traffic": True, "overlap_ratio": 0.92, "peers": _peers(2),
                                 },
                                 "rf07": {"overlap_ratio": 0.90, "evidence_method": "indirect"},
                                 "rf08": {
-                                    "counter_pair": epoch_pair(1270, 1330, 100, 8100, "frames"),
+                                    "counter_pair": epoch_pair(
+                                        1270, 1330, 100, 8100, "frames",
+                                        target_id=radio.radio_id, generation_id=conn, config_id=cfg_id, metric_id="tx_mgmt_frames",
+                                    ),
                                     "overlap_ratio": 0.90, "excessive_confirmed": True, "method": "indirect",
                                 },
                                 "ap01": {
-                                    "reset_pair": epoch_pair(1270, 1330, 1, 3, "events"),
-                                    "tx_timeout_pair": epoch_pair(1270, 1330, 10, 25, "events"),
+                                    "reset_pair": epoch_pair(
+                                        1300, 1360, 1, 3, "events",
+                                        target_id=radio.radio_id, generation_id=conn, config_id=cfg_id, metric_id="radio_resets",
+                                    ),
+                                    "tx_timeout_pair": epoch_pair(
+                                        1300, 1360, 10, 25, "events",
+                                        target_id=radio.radio_id, generation_id=conn, config_id=cfg_id, metric_id="tx_timeouts",
+                                    ),
                                     "overlap_ratio": 0.95, "evidence_method": "estimated",
                                 },
                                 "ap02": {"overlap_ratio": 0.95, "evidence_method": "estimated"},
@@ -895,7 +911,10 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                                     "kind": "estimated",
                                     "estimate_manifest": {
                                         "version": 2, "model": PHYSICAL_ESTIMATE_MODEL,
-                                        "counter_pair": epoch_pair(1270, 1330, 0, 30_000_000, "bytes"),
+                                        "counter_pair": epoch_pair(
+                                            1270, 1330, 0, 30_000_000, "bytes",
+                                            target_id=client_tid, generation_id=conn, config_id=cfg_id, metric_id="tx_bytes",
+                                        ),
                                         "groups": [{"bytes": 30_000_000, "rate_mbps": 10.0}],  # 24s / 60s = 40%
                                         "overhead_us": 6_000_000,  # +6s -> 50%
                                         "checks": {k: True for k in ESTIMATE_CHECKS},
@@ -907,7 +926,10 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                             return {
                                 "rf01": {
                                     "kind": "indirect",
-                                    "counter_pair": epoch_pair(1270, 1330, 10, 200, "frames"),
+                                    "counter_pair": epoch_pair(
+                                        1270, 1330, 10, 200, "frames",
+                                        target_id=client_tid, generation_id=conn, config_id=cfg_id, metric_id="station_frames_transmitted",
+                                    ),
                                     "airtime_percent": 45.0,
                                     "active_traffic": True, "overlap_ratio": 0.90, "peers": _peers(2),
                                 },
@@ -919,19 +941,29 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                                     "counter_manifest": {
                                         "version": 2, "model": PHYSICAL_COUNTER_MODEL,
                                         # Counter Reset (decrease: 500 -> 100)
-                                        "counter_pair": epoch_pair(1270, 1330, 500, 100, "us"),
+                                        "counter_pair": epoch_pair(
+                                            1270, 1330, 500, 100, "us",
+                                            target_id=client_tid, generation_id=conn, config_id=cfg_id, metric_id="airtime_us",
+                                        ),
                                         "checks": {k: True for k in COUNTER_CHECKS},
                                     },
                                     "active_traffic": True, "overlap_ratio": 0.92, "peers": _peers(2),
                                 },
                                 "rf08": {
                                     # Counter Reset (decrease)
-                                    "counter_pair": epoch_pair(1270, 1330, 5000, 100, "frames"),
+                                    "counter_pair": epoch_pair(
+                                        1270, 1330, 5000, 100, "frames",
+                                        target_id=radio.radio_id, generation_id=conn, config_id=cfg_id, metric_id="tx_mgmt_frames",
+                                    ),
                                     "overlap_ratio": 0.90, "excessive_confirmed": True, "method": "indirect",
                                 },
                                 "ap01": {
                                     # Source changed mid-interval (src1="w2")
-                                    "reset_pair": epoch_pair(1270, 1330, 1, 3, "events", src1="w2"),
+                                    "reset_pair": epoch_pair(
+                                        1300, 1360, 1, 3, "events",
+                                        target_id=radio.radio_id, generation_id=conn, config_id=cfg_id, metric_id="radio_resets",
+                                        src1="w2",
+                                    ),
                                     "overlap_ratio": 0.95, "evidence_method": "estimated",
                                 },
                             }
@@ -1048,7 +1080,6 @@ class TestApprovedCauseCandidates(unittest.TestCase):
 
                         # E) Natural approval expiration (now >= valid_until) and explicit revocation retract active candidates
                         #    with approval_expired_or_revoked while keeping rev_meas and its operator review intact!
-                        # First verify unknown port oper & non-uplink port down are NEVER treated as AP02 oper_down.
                         fake_d07_unknown_oper = {
                             "controller": "w1", "connection": f"{w.instance_id}:{w.generation}",
                             "radio_tag": "tag-w1", "captured_at": 1360, "d03": {},
@@ -1105,6 +1136,800 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                         self.assertEqual(engine.error, "TypeError")
                     finally:
                         engine.close()
+                finally:
+                    w.close()
+
+    def test_final02r_neighbor_retraction_expiry_context_change_empty_truncated_and_order_e2e(self):
+        """FINAL-02R: LiveNeighbors.ingest/publish -> Engine.pulse -> SQLite retraction of persisted RF05/06 across peer context change, congestion drop, expiry, empty/truncated scans, revocation, and opposite arrival order."""
+        import json
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from awqm.aos8 import ControllerSnapshot
+        from awqm.cause_candidates import (
+            CAUSE_INPUT_CONTRACT,
+            CAUSE_INPUT_DOMAIN_CHECKS,
+        )
+        from awqm.engine import Engine
+        from awqm.field_validation import Approval
+        from awqm.live_neighbors import COMMAND as NEIGHBOR_CMD, LiveNeighbors, NeighborApproval
+        from awqm.rf_neighbors import ChannelBlock
+        from awqm.service_runtime import build_cause_input_provider
+        from awqm.worker import Reading
+        from test_live_neighbors import B1, B2, neighbor as nb_row
+
+        def make_worker(cid):
+            return SimpleNamespace(
+                controller=cid, enable_cluster=False, generation=1, instance_id=f"inst-{cid}",
+                maintenance_requested=False, identity_peers=(), retain_selected_history=False,
+                schedule=SimpleNamespace(mode="standard"), latest={}, outcomes={}, detail_disabled=set(),
+                jobs=SimpleNamespace(list=lambda _n: []), submit_detail=lambda *a, **k: SimpleNamespace(job_id=f"j-{cid}"),
+                close=lambda: None,
+            )
+
+        def make_snaps(step_t, *, w2_conn="session-w2", w2_util=90):
+            s_w1 = ControllerSnapshot(
+                "w1", step_t,
+                inventory=[{"name": "AP1", "ip": "192.0.2.1", "mac": "02:00:00:00:00:01", "switch_ip": "192.0.2.254", "status": "Up", "group": "g", "model": "AP"}],
+                active=[{"name": "AP1", "ip": "192.0.2.1", "roles": "A", "radios": [{"radio_id": 0, "band": "5GHz", "channel": 44, "mode": "AP:44+", "clients": 5}]}],
+                radios=[{"name": "AP1", "ip": "192.0.2.1", "band": "5GHz", "channel": 44, "utilization": 90, "interference": 45, "noise": -75, "clients": 5, "service": True, "mode": "AP:44+"}],
+                inventory_at=step_t, anchor_at=step_t, field_tag="tag-w1", field_until=2000, field_connection="session-w1", field_profile="standard",
+            )
+            s_w2 = ControllerSnapshot(
+                "w2", step_t,
+                inventory=[{"name": "AP2", "ip": "192.0.2.2", "mac": "02:00:00:00:00:02", "switch_ip": "192.0.2.254", "status": "Up", "group": "g", "model": "AP"}],
+                active=[{"name": "AP2", "ip": "192.0.2.2", "roles": "A", "radios": [{"radio_id": 0, "band": "5GHz", "channel": 48, "mode": "AP:48-", "clients": 5}]}],
+                radios=[{"name": "AP2", "ip": "192.0.2.2", "band": "5GHz", "channel": 48, "utilization": w2_util, "interference": 10, "noise": -92, "clients": 5, "service": True, "mode": "AP:48-"}],
+                inventory_at=step_t, anchor_at=step_t, field_tag="tag-w2", field_until=2000, field_connection=w2_conn, field_profile="standard",
+            )
+            bss1 = Reading("show ap bss-table", "success", step_t, [{"bssid": B1, "ap_name": "AP1", "ip": "192.0.2.1", "band": "5GHz", "channel": 44, "width": "40MHz", "service": True}], generation=1)
+            bss2 = Reading("show ap bss-table", "success", step_t, [{"bssid": B2, "ap_name": "AP2", "ip": "192.0.2.2", "band": "5GHz", "channel": 48, "width": "40MHz", "service": True}], generation=1)
+            return s_w1, s_w2, bss1, bss2
+
+        blocks = {("5GHz", "44+"): ChannelBlock("5GHz", 44, (44, 48), True), ("5GHz", "48-"): ChannelBlock("5GHz", 48, (44, 48), True)}
+
+        def bootstrap(tmp_dir, *, attest_rf07=False, nb_until=1900):
+            root = Path(tmp_dir)
+            (root / "config").mkdir(exist_ok=True)
+            st = Store(root / "store", mode="diagnostic")
+            lg = QualityLedger(st)
+            nb_apps = {k: NeighborApproval(f"tag-{k}", 900, nb_until, True, 0, blocks) for k in ("w1", "w2")}
+            nb_eng = LiveNeighbors(nb_apps, lg.incidents, key=b"fixture")
+            provider = None
+            if attest_rf07:
+                cfg = SimpleNamespace(root=root, site="site")
+                rad_apps = {
+                    "w1": Approval("w1", "192.0.2.254", "Aruba7240XM", "8.10.0.24", "k1", 900, 2000, "tag-w1"),
+                    "w2": Approval("w2", "192.0.2.254", "Aruba7240XM", "8.10.0.24", "k2", 900, 2000, "tag-w2"),
+                }
+                (root / "config/cause-input-validation.json").write_text(json.dumps({
+                    "version": 1, "enabled": True, "site": "site", "contract": CAUSE_INPUT_CONTRACT,
+                    "controllers": [{
+                        "controller": "w1", "radio_tag": "tag-w1", "approved_at": 950, "valid_until": 1950,
+                        "reviewed_by": "field-admin",
+                        "domains": {"rf07": {"checks": {k: True for k in CAUSE_INPUT_DOMAIN_CHECKS["rf07"]}}},
+                    }],
+                }), encoding="utf-8")
+                provider = build_cause_input_provider(cfg, rad_apps, live_neighbors=nb_eng, now=1000)
+            wall_box = [1000]
+            eng = Engine([make_worker("w1"), make_worker("w2")], st, site="site",
+                         clock=lambda: wall_box[0], wall=lambda: wall_box[0],
+                         quality_ledger=lg, live_neighbors=nb_eng, normalized_cause_inputs=provider)
+            for step_t in (1000, 1090, 1180, 1270, 1360):
+                wall_box[0] = step_t
+                s1, s2, b1, b2 = make_snaps(step_t)
+                eng.snapshots["w1"], eng.snapshots["w2"] = s1, s2
+                eng.neighbor_frames["w1"], eng.neighbor_frames["w2"] = (s1, b1), (s2, b2)
+                eng.next_tick["w1"] = eng.next_tick["w2"] = step_t + 999
+                eng.pulse()
+            r_ap1 = "site:02:00:00:00:00:01:0"
+            return root, st, lg, nb_eng, eng, wall_box, r_ap1, eng.field_quality[r_ap1]["incident_id"]
+
+        # Scenario 1: RF05 positive -> review + independent RF03 -> peer context change on SAME sample!
+        # Even with rf07 attested, retraction via peer context change MUST withhold RF07 (NEVER confirm RF07)!
+        with tempfile.TemporaryDirectory() as tmp:
+            root, st, lg, nb_eng, eng, wall_box, r_ap1, ident = bootstrap(tmp, attest_rf07=True)
+            try:
+                # Attach independent RF03 compound cause on the same Radio sample
+                q1 = dict(eng.field_quality[r_ap1], valid_until=2000)
+                r_obj = next(r for r in st.latest_radios() if r.radio_id == r_ap1) if hasattr(st, "latest_radios") else None
+                if r_obj is None:
+                    from awqm.model import Radio
+                    r_obj = Radio(r_ap1, "site:02:00:00:00:00:01", "AP1", "w1", "5GHz", 44, 1360, 90.0, 45.0, -75.0, 5, epoch="w1:5GHz:AP:44+")
+                self.assertTrue(lg.incidents.record_client_summary(
+                    r_obj, q1, f"tag-w1|session-w1|{r_obj.epoch}", 1362,
+                    {"candidate_count": 2, "min_comparable": 3, "min_degraded": 2, "interval_end": 1360},
+                ))
+                # Deliver valid RF05 neighbor observation at t=1365
+                wall_box[0] = 1365
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1365, [nb_row(1360)], generation=1, target=B1), eng.snapshots["w1"])
+                eng.next_tick["w1"] = eng.next_tick["w2"] = 3000
+                eng.pulse()
+                self.assertIsNone(eng.error)
+                d_pos = lg.incidents.detail(ident)
+                rev_rf05 = d_pos["revision"]
+                self.assertTrue({"RF03", "RF04", "RF05"}.issubset({c["code"] for c in d_pos["evidence"]["candidates"]}))
+                self.assertNotIn("RF07", {c["code"] for c in d_pos["evidence"]["candidates"]})
+                self.assertTrue(d_pos["evidence"].get("neighbor_evidence"))
+                # Record operator review on rev_rf05
+                self.assertTrue(lg.incidents.review(ident, rev_rf05, "rev-rf05", "alice", "supported", "radio_evidence", "RF05")["recorded"])
+
+                # Now peer w2 changes field_connection on the SAME Radio sample (even at the same second or next second)!
+                wall_box[0] = 1366
+                eng.snapshots["w2"] = replace(eng.snapshots["w2"], field_connection="session-w2-reconnected")
+                eng.pulse()
+                self.assertIsNone(eng.error)
+
+                # Reopen SQLite fresh and verify current state, past revision, review, and reports!
+                reopened = Incidents(Store(root / "store", mode="diagnostic"))
+                d_ctx = reopened.detail(ident)
+                self.assertGreater(d_ctx["revision"], rev_rf05)
+                curr_codes = {c["code"] for c in d_ctx["evidence"]["candidates"]}
+                self.assertNotIn("RF05", curr_codes)
+                self.assertNotIn("RF07", curr_codes)  # Simple retraction MUST NOT confirm RF07!
+                self.assertIn("RF03", curr_codes)     # Independent compound cause preserved!
+                self.assertIn("RF04", curr_codes)
+                self.assertNotIn("neighbor_evidence", d_ctx["evidence"])
+                rf07_wh = next(w for w in d_ctx["evidence"]["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07")
+                self.assertEqual(rf07_wh["withhold_reason"], "neighbor_explanation_unclear")
+                self.assertEqual(rf07_wh["contrary_evidence"], [])
+                # Past revision and operator review remain intact & immutable!
+                old_rev_ev = next(x for x in d_ctx["timeline"] if x["revision"] == rev_rf05)
+                self.assertIn("RF05", {c["code"] for c in old_rev_ev["evidence"]["candidates"]})
+                self.assertTrue(old_rev_ev["evidence"].get("neighbor_evidence"))
+                self.assertTrue(any(rv["revision"] == rev_rf05 and rv["candidate"] == "RF05" for rv in d_ctx["reviews"]))
+                with self.assertRaises(ValueError):
+                    reopened.review(ident, d_ctx["revision"], "rev-rf05-after", "alice", "supported", "radio_evidence", "RF05")
+                # Summary / HTML / CSV all match current retracted judgment while retaining timeline & reviews!
+                rep_txt = summary(d_ctx)
+                rep_html = incident_html(d_ctx).decode("utf-8")
+                rep_csv = incident_csv(d_ctx).decode("utf-8-sig")
+                self.assertNotIn("동일 채널 경합 후보", rep_txt.split("- 조치내용")[0])
+                self.assertIn("neighbor_explanation_unclear", rep_txt)
+                self.assertIn("neighbor_explanation_unclear", rep_html)
+                import csv as _csv, io as _io
+                csv_rows = list(_csv.DictReader(_io.StringIO(rep_csv)))
+                sum_row = next(r for r in csv_rows if r["record_type"] == "summary")
+                self.assertNotIn("RF05", sum_row["candidates"].split(","))
+                self.assertNotIn("RF07", sum_row["candidates"].split(","))
+                self.assertEqual(sum_row["neighbor_evidence"], "")
+                self.assertIn("RF07:neighbor_explanation_unclear", sum_row["cause_withheld_reasons"])
+                self.assertNotIn("wifi_neighbor_contention_present", sum_row["cause_contrary_evidence"])
+                # Historical RF05 revision is still in CSV evidence rows
+                self.assertTrue(any(r["record_type"] == "evidence" and "RF05" in r["candidates"].split(",") for r in csv_rows))
+            finally:
+                eng.close()
+
+        # Scenario 2: Neighbor approval expiration on SAME sample (nb_until=1380 < radio field_until=2000)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, st, lg, nb_eng, eng, wall_box, r_ap1, ident = bootstrap(tmp, attest_rf07=True, nb_until=1380)
+            try:
+                wall_box[0] = 1365
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1365, [nb_row(1360)], generation=1, target=B1), eng.snapshots["w1"])
+                eng.next_tick["w1"] = eng.next_tick["w2"] = 3000
+                eng.pulse()
+                self.assertIn("RF05", {c["code"] for c in lg.incidents.detail(ident)["evidence"]["candidates"]})
+                # Advance wall to 1385 (>= nb_until=1380; radio 1360 is still fresh 25s <= 90s!)
+                wall_box[0] = 1385
+                eng.pulse()
+                self.assertIsNone(eng.error)
+                self.assertNotIn(r_ap1, eng.neighbor_views)
+                d_exp = Incidents(Store(root / "store", mode="diagnostic")).detail(ident)
+                self.assertNotIn("RF05", {c["code"] for c in d_exp["evidence"]["candidates"]})
+                self.assertNotIn("RF07", {c["code"] for c in d_exp["evidence"]["candidates"]})
+                rf07_wh = next(w for w in d_exp["evidence"]["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07")
+                self.assertEqual(rf07_wh["withhold_reason"], "neighbor_observation_expired")
+                self.assertEqual(rf07_wh["contrary_evidence"], [])
+            finally:
+                eng.close()
+
+        # Scenario 3: RF05 -> new empty scan & new truncated scan & revocation on SAME sample
+        with tempfile.TemporaryDirectory() as tmp:
+            root, st, lg, nb_eng, eng, wall_box, r_ap1, ident = bootstrap(tmp, attest_rf07=False)
+            try:
+                # Start with RF05
+                wall_box[0] = 1365
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1365, [nb_row(1360)], generation=1, target=B1), eng.snapshots["w1"])
+                eng.next_tick["w1"] = eng.next_tick["w2"] = 3000
+                eng.pulse()
+                self.assertIn("RF05", {c["code"] for c in lg.incidents.detail(ident)["evidence"]["candidates"]})
+
+                # New EMPTY scan replaces RF05 -> RF05 retracted, RF07 stays withheld (unvalidated_rf_semantics), NOT confirmed!
+                wall_box[0] = 1368
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1368, [], generation=1, target=B1), eng.snapshots["w1"])
+                eng.pulse()
+                d_empty = lg.incidents.detail(ident)
+                self.assertNotIn("RF05", {c["code"] for c in d_empty["evidence"]["candidates"]})
+                self.assertNotIn("RF07", {c["code"] for c in d_empty["evidence"]["candidates"]})
+                rf07_wh = next(w for w in d_empty["evidence"]["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07")
+                self.assertEqual(rf07_wh["withhold_reason"], "unvalidated_rf_semantics")
+                self.assertEqual(rf07_wh["contrary_evidence"], [])
+
+                # Re-establish RF05, then replace with TRUNCATED scan (101 unknown neighbors, no RF05/RF06)
+                wall_box[0] = 1370
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1370, [nb_row(1360)], generation=1, target=B1), eng.snapshots["w1"])
+                eng.pulse()
+                self.assertIn("RF05", {c["code"] for c in lg.incidents.detail(ident)["evidence"]["candidates"]})
+
+                wall_box[0] = 1372
+                many_unknown = [nb_row(1360, f"02:aa:00:00:{i // 256:02x}:{i % 256:02x}") for i in range(101)]
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1372, many_unknown, generation=1, target=B1), eng.snapshots["w1"])
+                eng.pulse()
+                d_trunc = lg.incidents.detail(ident)
+                self.assertNotIn("RF05", {c["code"] for c in d_trunc["evidence"]["candidates"]})
+                self.assertNotIn("RF07", {c["code"] for c in d_trunc["evidence"]["candidates"]})
+                rf07_wh = next(w for w in d_trunc["evidence"]["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07")
+                self.assertEqual(rf07_wh["withhold_reason"], "neighbor_evidence_incomplete")
+
+                # Re-establish RF05, then revoke neighbor approval -> RF05 retracted & RF07 withheld
+                wall_box[0] = 1374
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1374, [nb_row(1360)], generation=1, target=B1), eng.snapshots["w1"])
+                eng.pulse()
+                self.assertIn("RF05", {c["code"] for c in lg.incidents.detail(ident)["evidence"]["candidates"]})
+
+                wall_box[0] = 1376
+                nb_eng.approvals.pop("w1", None)
+                eng.pulse()
+                d_rev = lg.incidents.detail(ident)
+                self.assertNotIn("RF05", {c["code"] for c in d_rev["evidence"]["candidates"]})
+                self.assertNotIn("RF07", {c["code"] for c in d_rev["evidence"]["candidates"]})
+                rf07_wh = next(w for w in d_rev["evidence"]["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07")
+                self.assertEqual(rf07_wh["withhold_reason"], "neighbor_observation_expired")
+            finally:
+                eng.close()
+
+        # Scenario 4: Opposite arrival order (attested RF07 positive from 2 consecutive empty scans -> late RF05 arrives -> RF05 retracted via peer context change -> NEITHER RF05 nor RF07 active!)
+        with tempfile.TemporaryDirectory() as tmp:
+            root, st, lg, nb_eng, eng, wall_box, r_ap1, ident = bootstrap(tmp, attest_rf07=True)
+            try:
+                # 1st empty scan at 1361 -> single scan NEVER fabricates overlap_ratio -> withheld missing_time_or_window
+                wall_box[0] = 1361
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1361, [], generation=1, target=B1), eng.snapshots["w1"])
+                eng.next_tick["w1"] = eng.next_tick["w2"] = 3000
+                eng.pulse()
+                d1 = lg.incidents.detail(ident)
+                self.assertNotIn("RF07", {c["code"] for c in d1["evidence"]["candidates"]})
+                # 2nd consecutive empty scan at 1370 (aligned <=30s to 1360, overlap inside [1000,1360] -> Wait: 1361..1370 is after 1360!
+                # Use scans inside [1330, 1360] by delivering consecutive empty scans at 1335 and 1360? Wait: ingest checks 0<=now-obs<=30;
+                # let's advance a new radio sample at 1420 after empty scan at 1365 & 1415!)
+                wall_box[0] = 1365
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1365, [], generation=1, target=B1), eng.snapshots["w1"])
+                eng.pulse()
+                wall_box[0] = 1420
+                s1, s2, b1, b2 = make_snaps(1420)
+                eng.snapshots["w1"], eng.snapshots["w2"] = s1, s2
+                eng.neighbor_frames["w1"], eng.neighbor_frames["w2"] = (s1, b1), (s2, b2)
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1420, [], generation=1, target=B1), s1)
+                eng.pulse()
+                d_rf07 = lg.incidents.detail(ident)
+                self.assertIn("RF07", {c["code"] for c in d_rf07["evidence"]["candidates"]})
+                # Now late RF05 arrives on the SAME sample (1420) -> retracts RF07 into explained_by_wifi_neighbors!
+                wall_box[0] = 1425
+                eng.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1425, [nb_row(1420)], generation=1, target=B1), eng.snapshots["w1"])
+                eng.pulse()
+                d_late_rf05 = lg.incidents.detail(ident)
+                self.assertIn("RF05", {c["code"] for c in d_late_rf05["evidence"]["candidates"]})
+                self.assertNotIn("RF07", {c["code"] for c in d_late_rf05["evidence"]["candidates"]})
+                # Now peer w2 changes context -> RF05 retracted AND RF07 stays withheld (NOT restored to RF07!)
+                wall_box[0] = 1426
+                eng.snapshots["w2"] = replace(eng.snapshots["w2"], field_connection="session-w2-new")
+                eng.pulse()
+                d_after = lg.incidents.detail(ident)
+                self.assertNotIn("RF05", {c["code"] for c in d_after["evidence"]["candidates"]})
+                self.assertNotIn("RF07", {c["code"] for c in d_after["evidence"]["candidates"]})
+                rf07_wh = next(w for w in d_after["evidence"]["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07")
+                self.assertEqual(rf07_wh["withhold_reason"], "neighbor_explanation_unclear")
+            finally:
+                eng.close()
+
+    def test_final03r_production_service_adapter_full_context_binding_and_lifecycle_e2e(self):
+        """FINAL-03R: real service build_cause_input_provider (measurement_source=None!) driving D03/D07/LiveNeighbors/LiveClients, concrete context mismatch rejections, manifest narrowing/restart, input disappearance, and >512 cache eviction."""
+        import json
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.ap_port_status import COMMAND as PORT_CMD
+        from awqm.cause_candidates import (
+            CAUSE_INPUT_CONTRACT,
+            CAUSE_INPUT_DOMAIN_CHECKS,
+            _validate_bound_epoch_pair,
+            _build_epoch_pair,
+        )
+        from awqm.client_correlation import CorrelationApproval
+        from awqm.engine import Engine
+        from awqm.live_clients import ClientApproval, LiveClients
+        from awqm.live_neighbors import COMMAND as NEIGHBOR_CMD, LiveNeighbors, NeighborApproval
+        from awqm.live_radio_stats import COMMAND as STATS_CMD
+        from awqm.rf_neighbors import ChannelBlock
+        from awqm.service_runtime import build_cause_input_provider
+        from awqm.station_validation import AssociationStamp, StationApproval
+        from awqm.worker import ControllerWorker, Reading
+        from test_live_ap_ports import AP, HEADER as PORT_HEADER, KEY, MAC, Session, approval, radio_approval
+        from test_radio_stats import FIXTURE as STATS_FIXTURE
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            cfg = SimpleNamespace(root=root, site="fixture")
+            rad_app = {"w1": radio_approval()}
+
+            # Build production cause-input manifest WITH explicit attested rf08/rf02/ap02 parameters
+            domains_doc = {}
+            for dom, req_checks in CAUSE_INPUT_DOMAIN_CHECKS.items():
+                entry = {"checks": {k: True for k in req_checks}}
+                if dom == "ap02":
+                    entry["uplink_ports"] = [{"ap_name": AP, "wired_mac": MAC, "ports": [0], "expected_speed_mbps": 1000}]
+                elif dom == "rf08":
+                    entry["mgmt_counter"] = "tx_mgmt_frames"
+                    entry["excessive_frames_per_second"] = 50.0
+                elif dom == "rf02":
+                    entry["low_rate_mbps"] = 12.0
+                domains_doc[dom] = entry
+            manifest_path = root / "config/cause-input-validation.json"
+            valid_doc = {
+                "version": 1, "enabled": True, "site": "fixture",
+                "contract": CAUSE_INPUT_CONTRACT,
+                "controllers": [{
+                    "controller": "w1", "radio_tag": "tag-w1",
+                    "approved_at": 950, "valid_until": 1950,
+                    "reviewed_by": "field-admin", "domains": domains_doc,
+                }],
+            }
+            manifest_path.write_text(json.dumps(valid_doc), encoding="utf-8")
+
+            # Construct REAL service collectors: LiveClients + LiveNeighbors + ControllerWorker (D03 + D07)
+            store = Store(root / "store", mode="diagnostic")
+            ledger = QualityLedger(store)
+            c_app = {"w1": ClientApproval("tag-w1", 900, 1950, True, "client-tag")}
+            s_app = {"w1": StationApproval("client-tag", 900, 1950, "station-tag")}
+            corr_app = {"w1": CorrelationApproval("station-tag", 900, 1950, False, "corr-tag")}
+            live_clients = LiveClients(c_app, key=b"fixture", station_approvals=s_app, correlation_approvals=corr_app)
+            blocks = {("5GHz", "44+"): ChannelBlock("5GHz", 44, (44, 48), True), ("5GHz", "44"): ChannelBlock("5GHz", 44, (44,), True)}
+            nb_app = {"w1": NeighborApproval("tag-w1", 900, 1950, True, 0, blocks)}
+            live_neighbors = LiveNeighbors(nb_app, ledger.incidents, key=b"fixture")
+
+            # EXACT SAME factory call as run_service() — measurement_source=None!
+            provider = build_cause_input_provider(
+                cfg, rad_app, live_clients=live_clients, live_neighbors=live_neighbors, now=1000
+            )
+            self.assertIsNotNone(provider)
+            self.assertIsNone(provider.measurement_source)
+
+            now = [1000]
+            session = Session()
+            d07_t1 = "\n".join([
+                f'AP "{AP}" Port Status (updated every 60 seconds)', "-" * 50, PORT_HEADER, " ".join(["----"] * 15),
+                f"0 {MAC} GE N/A enabled up 2.5 Gb/s full N/A N/A N/A 100 10000 200 20000",
+                "1 02:00:00:00:00:02 GE N/A enabled up 1 Gb/s full N/A N/A N/A 1 100 1 100",
+            ])
+            d07_t2 = "\n".join([
+                f'AP "{AP}" Port Status (updated every 60 seconds)', "-" * 50, PORT_HEADER, " ".join(["----"] * 15),
+                f"0 {MAC} GE N/A enabled up 100 Mb/s half N/A N/A N/A 200 20000 300 30000",
+                "1 02:00:00:00:00:02 GE N/A enabled up 1 Gb/s full N/A N/A N/A 1 100 1 100",
+            ])
+            d03_t1 = STATS_FIXTURE
+            d03_t2 = (
+                STATS_FIXTURE
+                .replace("Total Radio Resets 0", "Total Radio Resets 2")
+                .replace("TX Timeouts 4", "TX Timeouts 24")
+                .replace("Tx Mgmt Frames 2", "Tx Mgmt Frames 8002")
+            )
+            session.responses[PORT_CMD] = d07_t1
+            session.responses[STATS_CMD] = d03_t1
+
+            with patch("awqm.worker.fingerprint", return_value=KEY):
+                sel_app = replace(approval(), valid_until=1950)
+                w = ControllerWorker(
+                    "w1", lambda: session, lambda: now[0], lambda: now[0],
+                    mode="standard", enable_bss=True, field_approval=radio_approval(), live_detail=True,
+                    port_approval=sel_app, stats_approval=sel_app,
+                )
+                try:
+                    for _ in range(len(w.schedule.polls)):
+                        self.assertEqual(w.tick().status, "success")
+                    # Ensure radio 0 is on 5GHz CH 44 (matches our NeighborApproval block) with high util + interference
+                    rs_rows = []
+                    for row in w.latest["show ap radio-summary"].data:
+                        rs_rows.append(dict(row, utilization=90, interference=45, noise=-75))
+                    w.latest["show ap radio-summary"] = w.outcomes["show ap radio-summary"] = replace(
+                        w.latest["show ap radio-summary"], data=rs_rows
+                    )
+                    r0_id = f"fixture:{MAC}:0"
+                    bss_rows = w.latest["show ap bss-table"].data
+                    bssid_5g = next(b["bssid"] for b in bss_rows if b["band"] == "5GHz")
+                    ssid_5g = next(b["ssid"] for b in bss_rows if b["band"] == "5GHz")
+                    ch_5g = next(b["channel"] for b in bss_rows if b["band"] == "5GHz")
+                    # Add exact raw channel block from radio 0 to NeighborApproval
+                    r0_mode = next(r["mode"] for r in w.latest["show ap radio-summary"].data if r["band"] == "5GHz")
+                    r0_raw = r0_mode.split(":", 1)[-1]
+                    b5g_width = next(b["width"] for b in bss_rows if b["bssid"] == bssid_5g)
+                    subch = (ch_5g, ch_5g + 4) if b5g_width == "40MHz" else (ch_5g,)
+                    live_neighbors.approvals["w1"] = NeighborApproval(
+                        "tag-w1", 900, 1950, True, 0, {("5GHz", r0_raw.rstrip("*")): ChannelBlock("5GHz", ch_5g, subch, True)}
+                    )
+
+                    # Prepare 3 clients on Radio 0: c_dom (dominant active sustained low-rate 6 Mbps), c_p1 & c_p2 (degraded peers)
+                    c_dom = "02:aa:bb:cc:00:01"
+                    c_p1 = "02:aa:bb:cc:00:02"
+                    c_p2 = "02:aa:bb:cc:00:03"
+                    c_idle = "02:aa:bb:cc:00:04"
+                    assoc_rows = [
+                        {"client_mac": m, "ap_name": AP, "bssid": bssid_5g, "ssid": ssid_5g, "active": True}
+                        for m in (c_dom, c_p1, c_p2, c_idle)
+                    ]
+
+                    engine = Engine(
+                        [w], store, site="fixture",
+                        clock=lambda: now[0], wall=lambda: now[0],
+                        quality_ledger=ledger, live_clients=live_clients, live_neighbors=live_neighbors,
+                        normalized_cause_inputs=provider,
+                    )
+                    try:
+                        def sync_snap(t_val, *, include_assoc=True):
+                            now[0] = t_val
+                            for cmd in tuple(w.latest):
+                                if cmd == "show ap association" and include_assoc:
+                                    w.latest[cmd] = w.outcomes[cmd] = Reading(cmd, "success", t_val, assoc_rows, generation=w.generation)
+                                else:
+                                    w.latest[cmd] = w.outcomes[cmd] = replace(w.latest[cmd], observed_at=t_val)
+                            w.schedule.due = {k: t_val + 2000 for k in w.schedule.polls}
+                            w.schedule.protection.cpu(20, t_val)
+                            snap = w.snapshot()
+                            engine.snapshots["w1"] = snap
+                            engine.inventory_associations["w1"] = w.latest["show ap association"]
+                            engine.neighbor_frames["w1"] = (snap, w.latest["show ap bss-table"])
+                            engine.next_tick["w1"] = t_val + 2000
+                            return snap
+
+                        # Step 1: Reach PERSISTENT by t=1270 (1000, 1090, 1180, 1270)
+                        for step_t in (1000, 1090, 1180, 1270):
+                            sync_snap(step_t)
+                            engine.pulse()
+                        self.assertEqual(engine.field_quality[r0_id]["status"], "PERSISTENT")
+                        ident = engine.field_quality[r0_id]["incident_id"]
+
+                        # Establish 5-15 min baseline for c_p1 & c_p2 at t=1270..1330 (healthy: health=90, retry=5%)
+                        # and first D07/D03/Neighbor polls!
+                        s1270 = sync_snap(1270)
+                        bss_1270 = w.latest["show ap bss-table"]
+                        assoc_1270 = w.latest["show ap association"]
+                        ct_base = [
+                            {"client_mac": c_dom, "bssid": bssid_5g, "ssid": ssid_5g, "health": 40, "ack_snr": 15, "tx_rate": 6.0},
+                            {"client_mac": c_p1, "bssid": bssid_5g, "ssid": ssid_5g, "health": 90, "ack_snr": 30, "tx_rate": 400.0},
+                            {"client_mac": c_p2, "bssid": bssid_5g, "ssid": ssid_5g, "health": 90, "ack_snr": 30, "tx_rate": 400.0},
+                            {"client_mac": c_idle, "bssid": bssid_5g, "ssid": ssid_5g, "health": 45, "ack_snr": 16, "tx_rate": 6.0},
+                        ]
+                        engine.live_details["w1"] = (Reading("show ap debug client-table", "success", 1270, ct_base, generation=1, target=AP), s1270, bss_1270, assoc_1270)
+                        engine.pulse()
+                        for mac_i, sent0 in ((c_dom, 1000), (c_p1, 1000), (c_p2, 1000), (c_idle, 1000)):
+                            st0 = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, 100, 1270)
+                            engine.live_details["w1"] = (
+                                Reading("show ap debug client-stats", "success", 1270, {"before": st0, "after": st0, "counters": {"sent": sent0, "retried": 50}}, generation=1, target=mac_i),
+                                s1270, bss_1270, assoc_1270,
+                            )
+                            engine.pulse()
+
+                        s1330 = sync_snap(1330)
+                        bss_1330 = w.latest["show ap bss-table"]
+                        assoc_1330 = w.latest["show ap association"]
+                        engine.live_details["w1"] = (Reading("show ap debug client-table", "success", 1330, ct_base, generation=1, target=AP), s1330, bss_1330, assoc_1330)
+                        engine.pulse()
+                        for mac_i, sent1, ret1 in ((c_dom, 1600, 100), (c_p1, 1200, 60), (c_p2, 1200, 60), (c_idle, 1000, 50)):
+                            st1 = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, 160, 1330)
+                            engine.live_details["w1"] = (
+                                Reading("show ap debug client-stats", "success", 1330, {"before": st1, "after": st1, "counters": {"sent": sent1, "retried": ret1}}, generation=1, target=mac_i),
+                                s1330, bss_1330, assoc_1330,
+                            )
+                            engine.pulse()
+
+                        # Continue observations at 1420, 1510, 1600 so LiveClients/ClientCorrelation maintain continuous
+                        # session history (no 180s disappearance gap) and preserve the 5-15 min healthy baseline (1330..1420 -> 1810)!
+                        age_base = 160
+                        sent_map = {c_dom: 1600, c_p1: 1200, c_p2: 1200, c_idle: 1000}
+                        ret_map = {c_dom: 100, c_p1: 60, c_p2: 60, c_idle: 50}
+                        for step_t in (1420, 1510, 1600):
+                            age_base += 90
+                            s_step = sync_snap(step_t)
+                            bss_step = w.latest["show ap bss-table"]
+                            assoc_step = w.latest["show ap association"]
+                            engine.live_details["w1"] = (Reading("show ap debug client-table", "success", step_t, ct_base, generation=1, target=AP), s_step, bss_step, assoc_step)
+                            engine.pulse()
+                            for mac_i, d_sent, d_ret in ((c_dom, 150, 10), (c_p1, 120, 6), (c_p2, 120, 6), (c_idle, 0, 0)):
+                                sent_map[mac_i] += d_sent
+                                ret_map[mac_i] += d_ret
+                                st_step = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, age_base, step_t)
+                                engine.live_details["w1"] = (
+                                    Reading("show ap debug client-stats", "success", step_t, {"before": st_step, "after": st_step, "counters": {"sent": sent_map[mac_i], "retried": ret_map[mac_i]}}, generation=1, target=mac_i),
+                                    s_step, bss_step, assoc_step,
+                                )
+                                engine.pulse()
+
+                        # At t=1630: 1st D07 poll (2.5 Gb/s up), 1st Neighbor empty scan, and 1st client-stats bracket for current episode!
+                        from awqm.jobs import Jobs
+                        now[0] = 1630
+                        for cmd in ("show version", "show ap database long", "show ap active details", "show ap association", "show ap bss-table"):
+                            w.latest[cmd] = w.outcomes[cmd] = replace(w.latest[cmd], observed_at=1630)
+                        w.jobs = Jobs()
+                        w.schedule.due = {k: 3000 for k in w.schedule.polls}
+                        w.schedule.protection.cpu(20, 1630)
+                        w.ap_ports.next_round = float("-inf"); w.ap_ports.next_ap.clear(); w.radio_stats.next_round = 3000
+                        self.assertEqual(w.tick().command, PORT_CMD)  # 1st D07 @ 1630
+
+                        # Verify single D07 scan alone does NOT fabricate overlap_ratio!
+                        s1630 = sync_snap(1630)
+                        engine.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1630, [], generation=1, target=bssid_5g), s1630)
+                        engine.pulse()
+                        d_single = ledger.incidents.detail(ident)
+                        self.assertNotIn("AP02", {c["code"] for c in d_single["evidence"]["candidates"]})
+                        self.assertNotIn("RF07", {c["code"] for c in d_single["evidence"]["candidates"]})
+
+                        # At t=1690: 1st D03 poll (60s after D07), and client-table/client-stats start of degraded window
+                        now[0] = 1690
+                        for cmd in ("show version", "show ap database long", "show ap active details", "show ap association", "show ap bss-table", "show ap radio-summary"):
+                            if cmd == "show ap association":
+                                w.latest[cmd] = w.outcomes[cmd] = Reading(cmd, "success", 1690, assoc_rows, generation=w.generation)
+                            else:
+                                w.latest[cmd] = w.outcomes[cmd] = replace(w.latest[cmd], observed_at=1690)
+                        w.jobs = Jobs()
+                        w.schedule.due = {k: 3000 for k in w.schedule.polls}
+                        w.schedule.protection.cpu(20, 1690)
+                        w.radio_stats.next_round = float("-inf"); w.radio_stats.next_ap.clear(); w.ap_ports.next_round = 3000
+                        self.assertEqual(w.tick().command, STATS_CMD)  # 1st D03 @ 1690
+
+                        s1690 = sync_snap(1690)
+                        bss_1690 = w.latest["show ap bss-table"]
+                        assoc_1690 = w.latest["show ap association"]
+                        ct_deg_1 = [
+                            {"client_mac": c_dom, "bssid": bssid_5g, "ssid": ssid_5g, "health": 35, "ack_snr": 14, "tx_rate": 6.0},
+                            {"client_mac": c_p1, "bssid": bssid_5g, "ssid": ssid_5g, "health": 60, "ack_snr": 22, "tx_rate": 200.0},
+                            {"client_mac": c_p2, "bssid": bssid_5g, "ssid": ssid_5g, "health": 55, "ack_snr": 20, "tx_rate": 200.0},
+                            {"client_mac": c_idle, "bssid": bssid_5g, "ssid": ssid_5g, "health": 45, "ack_snr": 16, "tx_rate": 6.0},
+                        ]
+                        engine.live_details["w1"] = (Reading("show ap debug client-table", "success", 1690, ct_deg_1, generation=1, target=AP), s1690, bss_1690, assoc_1690)
+                        engine.pulse()
+                        for mac_i, d_sent, d_ret in ((c_dom, 150, 10), (c_p1, 120, 6), (c_p2, 120, 6), (c_idle, 0, 0)):
+                            sent_map[mac_i] += d_sent
+                            ret_map[mac_i] += d_ret
+                            st2 = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, 520, 1690)
+                            engine.live_details["w1"] = (
+                                Reading("show ap debug client-stats", "success", 1690, {"before": st2, "after": st2, "counters": {"sent": sent_map[mac_i], "retried": ret_map[mac_i]}}, generation=1, target=mac_i),
+                                s1690, bss_1690, assoc_1690,
+                            )
+                            engine.pulse()
+
+                        # Verify single D03 sample does NOT invent AP01 or RF08 deltas!
+                        d_d03_1 = ledger.incidents.detail(ident)
+                        self.assertNotIn("AP01", {c["code"] for c in d_d03_1["evidence"]["candidates"]})
+                        self.assertNotIn("RF08", {c["code"] for c in d_d03_1["evidence"]["candidates"]})
+
+                        # At t=1750: 2nd D07 poll (100 Mb/s half -> speed degraded + half duplex! 120s after 1630 -> interval [1630,1750])
+                        session.responses[PORT_CMD] = d07_t2
+                        session.responses[STATS_CMD] = d03_t2
+                        now[0] = 1750
+                        for cmd in ("show version", "show ap database long", "show ap active details", "show ap association", "show ap bss-table", "show ap radio-summary"):
+                            if cmd == "show ap association":
+                                w.latest[cmd] = w.outcomes[cmd] = Reading(cmd, "success", 1750, assoc_rows, generation=w.generation)
+                            else:
+                                w.latest[cmd] = w.outcomes[cmd] = replace(w.latest[cmd], observed_at=1750)
+                        w.jobs = Jobs()
+                        w.schedule.due = {k: 3000 for k in w.schedule.polls}
+                        w.schedule.protection.cpu(20, 1750)
+                        w.ap_ports.next_round = float("-inf"); w.ap_ports.next_ap.clear(); w.radio_stats.next_round = 3000
+                        self.assertEqual(w.tick().command, PORT_CMD)  # 2nd D07 @ 1750
+
+                        s1760 = sync_snap(1760)
+                        bss_1760 = w.latest["show ap bss-table"]
+                        assoc_1760 = w.latest["show ap association"]
+                        engine.live_details["w1"] = (Reading("show ap debug client-table", "success", 1760, ct_deg_1, generation=1, target=AP), s1760, bss_1760, assoc_1760)
+                        engine.pulse()
+                        for mac_i, d_sent, d_ret in ((c_dom, 150, 10), (c_p1, 120, 6), (c_p2, 120, 6), (c_idle, 0, 0)):
+                            sent_map[mac_i] += d_sent
+                            ret_map[mac_i] += d_ret
+                            st2b = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, 590, 1760)
+                            engine.live_details["w1"] = (
+                                Reading("show ap debug client-stats", "success", 1760, {"before": st2b, "after": st2b, "counters": {"sent": sent_map[mac_i], "retried": ret_map[mac_i]}}, generation=1, target=mac_i),
+                                s1760, bss_1760, assoc_1760,
+                            )
+                            engine.pulse()
+
+                        now[0] = 1810
+                        for cmd in ("show version", "show ap database long", "show ap active details", "show ap association", "show ap bss-table", "show ap radio-summary"):
+                            if cmd == "show ap association":
+                                w.latest[cmd] = w.outcomes[cmd] = Reading(cmd, "success", 1810, assoc_rows, generation=w.generation)
+                            else:
+                                w.latest[cmd] = w.outcomes[cmd] = replace(w.latest[cmd], observed_at=1810)
+                        w.jobs = Jobs()
+                        w.schedule.due = {k: 3000 for k in w.schedule.polls}
+                        w.schedule.protection.cpu(20, 1810)
+                        w.radio_stats.next_round = float("-inf"); w.radio_stats.next_ap.clear(); w.ap_ports.next_round = 3000
+                        self.assertEqual(w.tick().command, STATS_CMD)  # 2nd D03 @ 1810 (interval [1690, 1810] = 120s, overlap 1.0!)
+
+                        s1810 = sync_snap(1810)
+                        bss_1810 = w.latest["show ap bss-table"]
+                        assoc_1810 = w.latest["show ap association"]
+                        ct_deg_2 = [
+                            {"client_mac": c_dom, "bssid": bssid_5g, "ssid": ssid_5g, "health": 30, "ack_snr": 14, "tx_rate": 6.0},
+                            {"client_mac": c_p1, "bssid": bssid_5g, "ssid": ssid_5g, "health": 50, "ack_snr": 20, "tx_rate": 180.0},  # drop 40pp >= 20pp!
+                            {"client_mac": c_p2, "bssid": bssid_5g, "ssid": ssid_5g, "health": 50, "ack_snr": 20, "tx_rate": 180.0},  # drop 40pp >= 20pp!
+                            {"client_mac": c_idle, "bssid": bssid_5g, "ssid": ssid_5g, "health": 45, "ack_snr": 16, "tx_rate": 6.0},
+                        ]
+                        engine.live_details["w1"] = (Reading("show ap debug client-table", "success", 1810, ct_deg_2, generation=1, target=AP), s1810, bss_1810, assoc_1810)
+                        engine.neighbor_pending["w1"] = (Reading(NEIGHBOR_CMD, "success", 1805, [], generation=1, target=bssid_5g), s1810)
+                        engine.pulse()
+                        # First deliver only c_p1, c_p2, and c_idle (NO active low-rate c_dom yet) -> idle low-rate c_idle MUST withhold as idle_low_rate_client!
+                        for mac_i, d_sent, d_ret in ((c_p1, 120, 48), (c_p2, 120, 48), (c_idle, 0, 0)):
+                            sent_map[mac_i] += d_sent
+                            ret_map[mac_i] += d_ret
+                            st3 = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, 640, 1810)
+                            engine.live_details["w1"] = (
+                                Reading("show ap debug client-stats", "success", 1810, {"before": st3, "after": st3, "counters": {"sent": sent_map[mac_i], "retried": ret_map[mac_i]}}, generation=1, target=mac_i),
+                                s1810, bss_1810, assoc_1810,
+                            )
+                            engine.pulse()
+                        d_idle_check = ledger.incidents.detail(ident)
+                        self.assertNotIn("RF02", {c["code"] for c in d_idle_check["evidence"]["candidates"]})
+                        wh_idle = {x["evaluated_for"]: x["withhold_reason"] for x in d_idle_check["evidence"]["cause_evaluation"]["withheld"]}
+                        self.assertEqual(wh_idle.get("RF02"), "idle_low_rate_client")
+
+                        # Now deliver active dominant low-rate c_dom (+1000 frames -> >80% share!) -> RF01 (indirect/low) + RF02 (indirect/low)!
+                        sent_map[c_dom] += 1000
+                        ret_map[c_dom] += 50
+                        st3_dom = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, 640, 1810)
+                        engine.live_details["w1"] = (
+                            Reading("show ap debug client-stats", "success", 1810, {"before": st3_dom, "after": st3_dom, "counters": {"sent": sent_map[c_dom], "retried": ret_map[c_dom]}}, generation=1, target=c_dom),
+                            s1810, bss_1810, assoc_1810,
+                        )
+                        engine.pulse()
+
+                        self.assertIsNone(engine.error)
+                        reopened = Incidents(Store(root / "store", mode="diagnostic"))
+                        d_all = reopened.detail(ident)
+                        by_code = {c["code"]: c for c in d_all["evidence"]["candidates"]}
+                        # Verify ALL production collector-derived domains reached SQLite WITHOUT any measurement_source lambda!
+                        self.assertTrue({"RF01", "RF02", "RF04", "RF07", "RF08", "AP01"}.issubset(by_code))
+                        self.assertEqual((by_code["RF01"]["method"], by_code["RF01"]["confidence"]), ("indirect", "low"))
+                        self.assertEqual((by_code["RF02"]["method"], by_code["RF02"]["confidence"]), ("indirect", "low"))
+                        self.assertEqual((by_code["RF07"]["method"], by_code["RF07"]["confidence"]), ("indirect", "low"))
+                        self.assertEqual((by_code["RF08"]["method"], by_code["RF08"]["confidence"]), ("indirect", "low"))
+                        self.assertEqual((by_code["AP01"]["method"], by_code["AP01"]["confidence"]), ("estimated", "medium"))
+                        self.assertIn("d03_reset_delta=2", by_code["AP01"]["basis"])
+                        self.assertIn("d03_tx_timeout_delta=20", by_code["AP01"]["basis"])
+                        # Also verify AP02 was persisted on the 1780 revision (speed degraded + half duplex from real D07x2)!
+                        ap02_revs = [ev for ev in d_all["timeline"] if any(c["code"] == "AP02" for c in ev["evidence"]["candidates"])]
+                        self.assertTrue(ap02_revs)
+                        ap02_cand = next(c for c in ap02_revs[-1]["evidence"]["candidates"] if c["code"] == "AP02")
+                        self.assertIn("ap_port_half_duplex", ap02_cand["basis"])
+                        self.assertIn("ap_port_speed_degraded", ap02_cand["basis"])
+                        # No raw client MAC/BSSID/SSID leaked into SQLite!
+                        d_json = json.dumps(d_all)
+                        for secret_val in (c_dom, c_p1, c_p2, c_idle, bssid_5g, ssid_5g):
+                            self.assertNotIn(secret_val, d_json)
+
+                        # Operator review + reports on production-adapter revision
+                        rev_prod = d_all["revision"]
+                        self.assertTrue(reopened.review(ident, rev_prod, "req-prod", "alice", "supported", "radio_evidence", "RF02")["recorded"])
+                        rep_s = summary(reopened.detail(ident))
+                        self.assertIn("단말 과점유/고부하", rep_s)
+                        self.assertIn("저속 단말 영향", rep_s)
+                        self.assertIn("외부 RF 간섭 의심", rep_s)
+                        self.assertIn("관리 프레임 과다", rep_s)
+                        self.assertIn("AP Radio 이상", rep_s)
+
+                        # Concrete context binding rejection matrix (target/radio/AP/source/generation/config/metric/unit/interval/reset)
+                        r0_live = next(r for r in store.snapshot()["radios"] if r["radio_id"] == r0_id)
+                        from awqm.model import Radio
+                        r0_model = Radio(r0_id, f"fixture:{MAC}", AP, "w1", "5GHz", ch_5g, 1810, 90.0, 45.0, -75.0, 5, epoch=f"w1:5GHz:{r0_mode}")
+                        ap_bind = w.ap_ports.approval.targets[0][1]
+                        app_w1 = provider.approvals["w1"]
+                        good_pair = _build_epoch_pair(
+                            generator_kind="ap", generator_id=ap_bind, target_id=r0_id,
+                            session_id=f"{s1810.field_connection}:{r0_id}", configuration_id=f"{s1810.field_tag}|{r0_model.epoch}",
+                            source_id="w1", generation_id=s1810.field_connection, metric_id="radio_resets",
+                            unit="events", scope="whole_interval", uac_id="w1",
+                            start_at=1690, end_at=1810, start_value=0, end_value=2,
+                        )
+                        _, ok_good, _ = _validate_bound_epoch_pair(
+                            good_pair, radio=r0_model, snapshot=s1810, approval=app_w1, now_int=1810,
+                            ap_binding=ap_bind, radio_num=0, expected_generator_kinds=("ap",),
+                            target_scope="radio", expected_units=frozenset(("events",)),
+                            expected_metrics=frozenset(("radio_resets",)), expected_interval_end=1810,
+                        )
+                        self.assertTrue(ok_good)
+
+                        bad_mutations = [
+                            ("bare_sta1_target", lambda p: (p["previous"].__setitem__("target_id", "sta-1"), p["current"].__setitem__("target_id", "sta-1"))),
+                            ("wrong_radio_1", lambda p: (p["previous"].__setitem__("target_id", f"fixture:{MAC}:1"), p["current"].__setitem__("target_id", f"fixture:{MAC}:1"))),
+                            ("wrong_ap_mac", lambda p: (p["previous"].__setitem__("generator_id", "02:ff:ff:ff:ff:ff"), p["current"].__setitem__("generator_id", "02:ff:ff:ff:ff:ff"))),
+                            ("wrong_source", lambda p: (p["previous"].__setitem__("source_id", "w2"), p["current"].__setitem__("source_id", "w2"))),
+                            ("wrong_generation", lambda p: (p["previous"].__setitem__("generation_id", "old-inst:0"), p["current"].__setitem__("generation_id", "old-inst:0"))),
+                            ("wrong_config", lambda p: (p["previous"].__setitem__("configuration_id", "other-tag"), p["current"].__setitem__("configuration_id", "other-tag"))),
+                            ("wrong_metric", lambda p: (p["previous"].__setitem__("metric_id", "tx_data_frames"), p["current"].__setitem__("metric_id", "tx_data_frames"))),
+                            ("wrong_unit", lambda p: (p["previous"].__setitem__("unit", "bytes"), p["current"].__setitem__("unit", "bytes"))),
+                            ("stale_interval_end", lambda p: (p["previous"].__setitem__("at", 1600), p["current"].__setitem__("at", 1700))),
+                            ("counter_reset", lambda p: (p["previous"].__setitem__("value", 10), p["current"].__setitem__("value", 2))),
+                        ]
+                        for label, mut in bad_mutations:
+                            with self.subTest(bad_binding=label):
+                                mutated = json.loads(json.dumps(good_pair))
+                                mut(mutated)
+                                _, ok_bad, _ = _validate_bound_epoch_pair(
+                                    mutated, radio=r0_model, snapshot=s1810, approval=app_w1, now_int=1810,
+                                    ap_binding=ap_bind, radio_num=0, expected_generator_kinds=("ap",),
+                                    target_scope="radio", expected_units=frozenset(("events",)),
+                                    expected_metrics=frozenset(("radio_resets",)), expected_interval_end=1810,
+                                )
+                                self.assertFalse(ok_bad, msg=f"{label} MUST be rejected")
+
+                        # Test >512 _active_domains capacity boundary + input disappearance -> SQLite STILL retracts cleanly!
+                        for idx_k in range(600):
+                            provider._active_domains[(f"{idx_k:032x}", 1000)] = {"rf01", "ap01"}
+                        provider._active_domains.pop((ident, 1810), None)
+                        self.assertNotIn((ident, 1810), provider._active_domains)
+                        # Remove D03 (source/input disappears!) and pulse -> AP01 & RF08 MUST be retracted in SQLite even though evicted from _active_domains!
+                        w.radio_stats.clear()
+                        now[0] = 1811
+                        engine.pulse()
+                        d_drop = reopened.detail(ident)
+                        self.assertNotIn("AP01", {c["code"] for c in d_drop["evidence"]["candidates"]})
+                        self.assertNotIn("RF08", {c["code"] for c in d_drop["evidence"]["candidates"]})
+
+                        # Live manifest narrowing/disable (one-way fail-closed, never hot-enables):
+                        # Rewrite config/cause-input-validation.json to disabled -> next pulse revokes & retracts RF01/RF02/RF07!
+                        manifest_path.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
+                        now[0] = 1812
+                        engine.pulse()
+                        d_disabled = reopened.detail(ident)
+                        codes_dis = {c["code"] for c in d_disabled["evidence"]["candidates"]}
+                        for revoked_code in ("RF01", "RF02", "RF07", "RF08", "AP01", "AP02"):
+                            self.assertNotIn(revoked_code, codes_dis)
+                        # Attempt to hot-re-enable manifest on disk WITHOUT restarting service -> MUST NOT re-enable!
+                        manifest_path.write_text(json.dumps(valid_doc), encoding="utf-8")
+                        now[0] = 1813
+                        engine.pulse()
+                        self.assertEqual(provider.approvals, {})
+                        self.assertNotIn("RF01", {c["code"] for c in reopened.detail(ident)["evidence"]["candidates"]})
+                        # Past revision & review preserved!
+                        self.assertTrue(any(rv["revision"] == rev_prod and rv["candidate"] == "RF02" for rv in reopened.detail(ident)["reviews"]))
+                    finally:
+                        engine.close()
+
+                    # Service restart after manifest disabled -> build_cause_input_provider returns None and new Engine stays safe!
+                    manifest_path.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
+                    restarted_provider = build_cause_input_provider(cfg, rad_app, live_clients=live_clients, live_neighbors=live_neighbors, now=1820)
+                    self.assertIsNone(restarted_provider)
+                    # Even if a new worker restarts (new instance_id -> CONTEXT_LOST for prior incident), old incident + reviews stay intact
+                    # and new observations stay default-off without any stale candidates.
+                    w2 = ControllerWorker(
+                        "w1", lambda: session, lambda: now[0], lambda: now[0],
+                        mode="standard", enable_bss=True, field_approval=radio_approval(), live_detail=True,
+                        port_approval=approval(), stats_approval=approval(),
+                    )
+                    try:
+                        now[0] = 1825
+                        for _ in range(len(w2.schedule.polls)):
+                            self.assertEqual(w2.tick().status, "success")
+                        rs2 = [dict(row, utilization=90, interference=45, noise=-75) for row in w2.latest["show ap radio-summary"].data]
+                        w2.latest["show ap radio-summary"] = w2.outcomes["show ap radio-summary"] = replace(
+                            w2.latest["show ap radio-summary"], data=rs2
+                        )
+                        eng2 = Engine([w2], Store(root / "store", mode="diagnostic"), site="fixture",
+                                      clock=lambda: now[0], wall=lambda: now[0],
+                                      quality_ledger=QualityLedger(Store(root / "store", mode="diagnostic")),
+                                      normalized_cause_inputs=restarted_provider)
+                        try:
+                            eng2.snapshots["w1"] = w2.snapshot()
+                            eng2.next_tick["w1"] = 3000
+                            eng2.pulse()
+                            self.assertIsNone(eng2.error)
+                            prior_after_restart = Incidents(Store(root / "store", mode="diagnostic")).detail(ident)
+                            self.assertEqual(prior_after_restart["state"], "CONTEXT_LOST")
+                            self.assertTrue(any(rv["revision"] == rev_prod and rv["candidate"] == "RF02" for rv in prior_after_restart["reviews"]))
+                            new_inc_id = eng2.field_quality[r0_id]["incident_id"]
+                            new_inc = Incidents(Store(root / "store", mode="diagnostic")).detail(new_inc_id)
+                            self.assertFalse({"RF01", "RF02", "RF07", "RF08", "AP01", "AP02"} & {c["code"] for c in new_inc["evidence"]["candidates"]})
+                        finally:
+                            eng2.close()
+                    finally:
+                        w2.close()
                 finally:
                     w.close()
 

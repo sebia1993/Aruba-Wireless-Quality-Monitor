@@ -132,6 +132,7 @@ class ApPorts:
         self.next_ap = {}
         self.records = {}
         self._port_previous = None
+        self.previous_records = {}
 
     def context(self, worker, target, key, now):
         a, radio = self.approval, worker.field_approval
@@ -189,6 +190,7 @@ class ApPorts:
         self.next_ap[target] = monotonic + self.interval
         if self.command == COMMAND:
             self._port_previous = (target, self.records.get(target))
+            self.previous_records.pop(target, None)
         self.records.pop(target, None)
 
     def record(self, target, context, received, result):
@@ -201,6 +203,11 @@ class ApPorts:
             if old_ap == context and 0 < received-old_at <= INTERVAL:
                 old_rows = {row["port"]: row for row in old}
                 old_contexts = contexts
+                self.previous_records[target] = (old_ap, old_at, tuple(dict(row) for row in old))
+            else:
+                self.previous_records.pop(target, None)
+        else:
+            self.previous_records.pop(target, None)
         rows, identities = [], {}
         for row in result["rows"]:
             number = row["port"]
@@ -219,10 +226,11 @@ class ApPorts:
     def clear(self):
         self.records.clear()
         self._port_previous = None
+        self.previous_records.clear()
 
     def validated_observation(self, worker, target, key, now):
         """Return one context- and freshness-verified D07 record for exact (ap_name, binding)."""
-        self._prune_unapproved()
+        self._prune_unapproved(self.previous_records)
         if (not isinstance(target, tuple) or len(target) != 2
                 or target not in self.approval.targets
                 or COMMAND in worker.detail_disabled):
@@ -233,6 +241,12 @@ class ApPorts:
         context = self.context(worker, target, key, now)
         if context is None or record[0] != context or not 0 <= now-record[1] <= INTERVAL:
             return None
+        prev = self.previous_records.get(target)
+        prev_at = None
+        prev_ports = None
+        if prev is not None and prev[0] == context and 0 < record[1]-prev[1] <= INTERVAL:
+            prev_at = prev[1]
+            prev_ports = [dict(r) for r in prev[2]]
         return {
             "ap_name": target[0],
             "ap_binding": target[1],
@@ -240,6 +254,8 @@ class ApPorts:
             "radio_tag": self.approval.radio_tag,
             "approved_until": min(self.approval.valid_until, worker.field_approval.valid_until),
             "received_at": record[1],
+            "previous_received_at": prev_at,
+            "previous_ports": prev_ports,
             "ports": [dict(r) for r in record[2]],
             "row_count_verified": False,
             "sample_time_verified": False,
@@ -248,7 +264,7 @@ class ApPorts:
         }
 
     def project(self, worker, key, now):
-        self._prune_unapproved()
+        self._prune_unapproved(self.previous_records)
         rows = []
         for target in self.approval.targets:
             record = self.records.get(target)
@@ -258,6 +274,7 @@ class ApPorts:
             if (COMMAND in worker.detail_disabled or context is None
                     or record[0] != context or not 0 <= now-record[1] <= INTERVAL):
                 self.records.pop(target, None)
+                self.previous_records.pop(target, None)
                 continue
             rows.append({"ap_name": target[0], "received_at": record[1],
                          "ports": [dict(r) for r in record[2]],

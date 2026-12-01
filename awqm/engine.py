@@ -278,10 +278,13 @@ class Engine:
             provider=self.normalized_cause_inputs
             if provider is not None and not isinstance(provider,AttestedCauseInputProvider):
                 raise TypeError("normalized_cause_inputs requires AttestedCauseInputProvider")
+            if provider is not None:
+                provider.check_manifest_revocation(now_wall)
             for cname in active_by_controller:
                 worker=self.workers.get(cname)
                 if worker is not None and hasattr(worker,"validated_detail_frame"):
                     detail_frames[cname]=worker.validated_detail_frame(now_wall,blocking=False)
+            neighbor_authoritative=self.live_neighbors is not None
             for r in radios:
                 q=self.field_quality.get(r.radio_id)
                 if not isinstance(q,dict) or q.get("status") not in ("DETECTED","PERSISTENT") or not q.get("incident_id"):
@@ -292,22 +295,47 @@ class Engine:
                 context=s.field_tag+"|"+s.field_connection+"|"+r.epoch
                 worker=self.workers.get(r.controller)
                 detail_frame=detail_frames.get(r.controller)
+                nb_inv=(self.live_neighbors.invalidation_for(r,s)
+                        if neighbor_authoritative and hasattr(self.live_neighbors,"invalidation_for") else None)
+                current_nb_matches=(self.live_neighbors.current_matches_for(r.radio_id)
+                                    if neighbor_authoritative and hasattr(self.live_neighbors,"current_matches_for") else None)
                 attested=None
                 if provider is not None:
                     attested=provider.resolve(
                         r,q,snapshot=s,detail_frame=detail_frame,worker=worker,
-                        neighbor_views=self.neighbor_views,now=now_wall)
+                        neighbor_views=self.neighbor_views,neighbor_invalidation=nb_inv,now=now_wall)
                 normalized=normalize_collection_inputs(
                     r,q,snapshot=s,worker=worker,detail_frame=detail_frame,
-                    neighbor_views=self.neighbor_views,now=now_wall,attested_inputs=attested)
-                if not normalized:
-                    continue
-                sig=json.dumps(normalized,sort_keys=True,allow_nan=False)
+                    neighbor_views=self.neighbor_views,neighbor_invalidation=nb_inv,
+                    now=now_wall,attested_inputs=attested)
+                domain_missing_reasons={
+                    code:("missing_input"
+                          if provider is not None and provider.permits_code(r.controller,s.field_tag,code,r.observed_at,now_wall)
+                          else "approval_expired_or_revoked")
+                    for code in ("RF01","RF02","RF07","RF08","AP01","AP02")
+                }
+                sig=json.dumps(
+                    {
+                        "normalized":normalized,
+                        "neighbor_authoritative":neighbor_authoritative,
+                        "current_nb":list(current_nb_matches) if current_nb_matches is not None else None,
+                        "missing_reasons":domain_missing_reasons,
+                    },
+                    sort_keys=True,allow_nan=False,
+                )
                 cache_key=(q["incident_id"],r.observed_at)
                 if self._normalized_cause_cache.get(r.radio_id)==(cache_key,sig):
                     continue
-                incidents.record_normalized_candidates(r,q,context,now_wall,normalized)
+                incidents.record_normalized_candidates(
+                    r,q,context,now_wall,normalized,
+                    neighbor_authoritative=neighbor_authoritative,
+                    current_neighbor_matches=current_nb_matches,
+                    complete_snapshot=True,
+                    domain_missing_reasons=domain_missing_reasons,
+                )
                 self._normalized_cause_cache[r.radio_id]=(cache_key,sig)
+                if len(self._normalized_cause_cache)>2048:
+                    del self._normalized_cause_cache[next(iter(self._normalized_cause_cache))]
         except (sqlite3.Error,OSError,ValueError,TypeError) as exc:
             self.error=type(exc).__name__
 
@@ -514,14 +542,16 @@ class Engine:
                     now_wall=int(self.wall())
                     if self.error or self.paused:
                         self.live_neighbors.clear();self.neighbor_pending.clear();self.neighbor_views={}
-                    elif self.neighbor_pending or self.neighbor_refresh_at!=now_wall:
-                        index=self.live_neighbors.index(radios,active,self.neighbor_frames,now_wall)
-                        for name,(reading,snap) in list(self.neighbor_pending.items()):
-                            self.live_neighbors.ingest(reading,name,snap,index,self.field_quality,now_wall)
-                        self.neighbor_pending.clear()
-                        self.live_neighbors.plan(index,self.field_quality,now_wall,self.workers)
-                        self.neighbor_views=self.live_neighbors.publish(radios,active,self.field_quality,now_wall)
-                        self.neighbor_refresh_at=now_wall
+                    else:
+                        if self.neighbor_pending or self.neighbor_refresh_at!=now_wall:
+                            index=self.live_neighbors.index(radios,active,self.neighbor_frames,now_wall)
+                            for name,(reading,snap) in list(self.neighbor_pending.items()):
+                                self.live_neighbors.ingest(reading,name,snap,index,self.field_quality,now_wall)
+                            self.neighbor_pending.clear()
+                            self.live_neighbors.plan(index,self.field_quality,now_wall,self.workers)
+                            self.neighbor_refresh_at=now_wall
+                        self.neighbor_views=self.live_neighbors.publish(
+                            radios,active,self.field_quality,now_wall,reconcile_incidents=False)
                 except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
                     self.live_neighbors.clear();self.neighbor_pending.clear();self.neighbor_views={}
                     self.error=type(exc).__name__

@@ -136,7 +136,7 @@ class ClientCorrelation:
             if hist and (x["end"]<hist[-1]["end"] or now<hist[-1]["end"]):
                 self.forget(ident);continue
             if not hist or x["end"]>hist[-1]["end"]:
-                hist.append({k:x[k] for k in ("start","end","health","retry","until")})
+                hist.append({k:x[k] for k in ("start","end","health","retry","until")}|{"last_phy_rate":x.get("last_phy_rate")})
             groups[(x["controller"],x["radio_id"],x["radio_epoch"],x["network"])].append((ident,x))
         result={}
         for rows in groups.values():

@@ -45,17 +45,20 @@ class RadioStats(RFSummary):
     def __init__(self, approval):
         super().__init__(approval)
         self._previous = None
+        self.previous_records = {}
 
     def begin(self, target, monotonic):
         # Capture only the prior live record of this exact requested Radio.
         # A failed attempt clears the live record and the next begin replaces
         # this one-slot private comparison input. No retained second history.
         self._previous = (target, self.records.get(target))
+        self.previous_records.pop(target, None)
         super().begin(target, monotonic)
 
     def clear(self):
         super().clear()
         self._previous = None
+        self.previous_records.clear()
 
     def candidates(self, worker, ap, key, now):
         base = super().context(worker, ap, key, now)
@@ -97,6 +100,11 @@ class RadioStats(RFSummary):
                 old_counts = {k: None if old["counters"][k] is None
                               else int(old["counters"][k]) for k in BOUNDARY_COUNTERS}
                 hint = counter_boundary_hint(old_counts, result["counters"])
+                self.previous_records[target] = (old_context, old_received, deepcopy(old["counters"]))
+            else:
+                self.previous_records.pop(target, None)
+        else:
+            self.previous_records.pop(target, None)
         self.records[target] = (context, received, {
             "counter_boundary_hint": hint,
             "counters": {k: None if v is None else str(v)
@@ -107,7 +115,7 @@ class RadioStats(RFSummary):
 
     def validated_observation(self, worker, target, key, now):
         """Return one context- and freshness-verified D03 record for exact (ap_name, binding, radio_id)."""
-        self._prune_unapproved()
+        self._prune_unapproved(self.previous_records)
         if (not isinstance(target, tuple) or len(target) != 3
                 or target[:2] not in self.approval.targets
                 or type(target[2]) is not int or target[2] not in (0, 1, 2)
@@ -119,6 +127,12 @@ class RadioStats(RFSummary):
         context = self.context(worker, target, key, now)
         if context is None or context != record[0] or not 0 <= now-record[1] <= INTERVAL:
             return None
+        prev = self.previous_records.get(target)
+        prev_at = None
+        prev_counters = None
+        if prev is not None and prev[0] == context and 0 < record[1]-prev[1] <= INTERVAL:
+            prev_at = prev[1]
+            prev_counters = deepcopy(prev[2])
         return {
             "ap_name": target[0],
             "ap_binding": target[1],
@@ -127,6 +141,8 @@ class RadioStats(RFSummary):
             "radio_tag": self.approval.radio_tag,
             "approved_until": min(self.approval.valid_until, worker.field_approval.valid_until),
             "received_at": record[1],
+            "previous_received_at": prev_at,
+            "previous_counters": prev_counters,
             **deepcopy(record[2]),
             "field_validated": False,
             "target_verified": False,
@@ -138,12 +154,13 @@ class RadioStats(RFSummary):
         }
 
     def project(self, worker, key, now):
-        self._prune_unapproved()
+        self._prune_unapproved(self.previous_records)
         rows = []
         for target, record in sorted(self.records.items()):
             if (COMMAND in worker.detail_disabled or self.context(worker, target, key, now) != record[0]
                     or not 0 <= now-record[1] <= INTERVAL):
                 self.records.pop(target, None)
+                self.previous_records.pop(target, None)
                 continue
             rows.append({"ap_name": target[0], "requested_radio": target[2],
                          "received_at": record[1], **deepcopy(record[2]),

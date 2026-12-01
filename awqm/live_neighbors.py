@@ -87,6 +87,7 @@ class LiveNeighbors:
     def __init__(self,approvals,incidents=None,key=None):
         self.approvals=dict(approvals);self.incidents=incidents
         self.key=key or secrets.token_bytes(32);self.rows={};self.last={};self.last_round={};self.views={}
+        self.invalidation_reasons={};self.clear_history={}
     def token(self,bssid):
         return hmac.new(self.key,bssid.encode("ascii"),hashlib.sha256).hexdigest()[:24]
     def attested(self,r,s,now,auto=False):
@@ -151,8 +152,10 @@ class LiveNeighbors:
         first,s,block=source
         if first.controller!=controller:return
         self.rows.pop(first.radio_id,None)
+        self.invalidation_reasons.pop(first.radio_id,None)
         if (reading.status!="success" or not snapshot or snapshot.field_connection!=s.field_connection
             or not 0<=now-reading.observed_at<=30 or block is None or not self.eligible(first,s,quality.get(first.radio_id),now)):
+            self.clear_history.pop((first.radio_id,s.field_connection),None)
             return
         a=self.approvals[controller]
         values=[]
@@ -184,8 +187,28 @@ class LiveNeighbors:
         # Retain strongest/candidate observations only, with explicit cap.
         values.sort(key=lambda x:(x["candidate"] is None,-(x["snr"] if x["snr"] is not None else -100),x["neighbor_id"]))
         selected=values[:100]
+        truncated=len(values)>100
         self.rows[first.radio_id]={"radio_at":first.observed_at,"context":s.field_connection,
-            "observed_at":reading.observed_at,"until":min(a.valid_until,s.field_until),"rows":selected,"truncated":len(values)>100}
+            "observed_at":reading.observed_at,"until":min(a.valid_until,s.field_until),"rows":selected,"truncated":truncated}
+        clear_key=(first.radio_id,s.field_connection)
+        is_clear=(not truncated and all(
+            x.get("candidate") not in ("RF05","RF06")
+            and x.get("relation")=="disjoint"
+            and x.get("reason") not in ("neighbor_not_mapped_or_attested","target_context_changed",
+                                        "target_attestation_expired","stale_neighbor_evidence",
+                                        "target_congestion_not_current")
+            for x in selected))
+        if is_clear:
+            prev=self.clear_history.get(clear_key)
+            if prev is not None and 1<=reading.observed_at-prev[1]<=180:
+                self.clear_history[clear_key]=(prev[1],reading.observed_at)
+            else:
+                self.clear_history[clear_key]=(reading.observed_at,reading.observed_at)
+        else:
+            self.clear_history.pop(clear_key,None)
+        if len(self.clear_history)>100:
+            keep_c=sorted(self.clear_history,key=lambda k:self.clear_history[k][1],reverse=True)[:100]
+            self.clear_history={k:self.clear_history[k] for k in keep_c}
         candidates=[x for x in selected if x["candidate"] in ("RF05","RF06")][:20]
         matches=[{k:x[k] for k in ("ap_name","band","channel","width","snr","discovery","neighbor_at","target_radio_at","relation","overlap_mhz","candidate","confidence")}
                  for x in candidates]
@@ -196,24 +219,121 @@ class LiveNeighbors:
         if len(self.rows)>100:
             keep=sorted(self.rows,key=lambda k:self.rows[k]["observed_at"],reverse=True)[:100]
             self.rows={k:self.rows[k] for k in keep}
-    def publish(self,radios,snapshots,quality,now):
+    def current_matches_for(self,radio_id):
+        """Return currently valid RF05/RF06 neighbor match dicts from the latest published view."""
+        view=self.views.get(radio_id)
+        if not isinstance(view,dict):
+            return ()
+        fields=("ap_name","band","channel","width","snr","discovery","neighbor_at",
+                "target_radio_at","relation","overlap_mhz","candidate","confidence")
+        return tuple({k:x[k] for k in fields} for x in view.get("rows",())
+                     if isinstance(x,dict) and x.get("candidate") in ("RF05","RF06"))[:20]
+    def invalidation_for(self,radio,snapshot):
+        """Return recorded invalidation reason for this exact Radio observation/context if view dropped."""
+        if snapshot is None or not getattr(snapshot,"field_connection",None):
+            return None
+        info=self.invalidation_reasons.get(radio.radio_id)
+        if info and info[0]==radio.observed_at and info[1]==snapshot.field_connection:
+            return info[2]
+        return None
+    def validated_rf07_window(self,radio,snapshot,now):
+        """Return (start, end) of consecutive verified non-truncated clear scans, never fabricating overlap."""
+        if snapshot is None or not getattr(snapshot,"field_connection",None):
+            return None
+        view=self.views.get(radio.radio_id)
+        if (not isinstance(view,dict) or view.get("truncated") is not False
+                or view.get("radio_at")!=radio.observed_at or view.get("context")!=snapshot.field_connection
+                or now>=view.get("until",0) or not 0<=now-view.get("observed_at",-1)<=180):
+            return None
+        rows=view.get("rows",())
+        if any(not isinstance(x,dict) or x.get("candidate") in ("RF05","RF06")
+               or x.get("relation")!="disjoint"
+               or x.get("reason") in ("neighbor_not_mapped_or_attested","target_context_changed",
+                                      "target_attestation_expired","stale_neighbor_evidence",
+                                      "target_congestion_not_current")
+               for x in rows):
+            return None
+        hist=self.clear_history.get((radio.radio_id,snapshot.field_connection))
+        if not hist or hist[1]!=view["observed_at"] or not 1<=hist[1]-hist[0]<=180:
+            return None
+        return hist
+    def publish(self,radios,snapshots,quality,now,*,reconcile_incidents=True):
         rs={r.radio_id:r for r in radios};by={s.controller:s for s in snapshots}
-        self.rows={k:v for k,v in self.rows.items() if 0<=now-v["observed_at"]<=180 and now<v["until"]}
+        kept_rows={}
+        for k,v in self.rows.items():
+            if 0<=now-v["observed_at"]<=180 and now<v["until"]:
+                kept_rows[k]=v
+            else:
+                self.invalidation_reasons[k]=(v["radio_at"],v["context"],"expired_or_stale")
+                self.clear_history.pop((k,v["context"]),None)
+        self.rows=kept_rows
         self.views={}
         for rid,v in self.rows.items():
             r=rs.get(rid);s=by.get(r.controller) if r else None
-            if not r or not s or s.field_connection!=v["context"] or r.observed_at!=v["radio_at"] or not self.eligible(r,s,quality.get(rid),now):continue
+            if not r or not s:continue
+            if s.field_connection!=v["context"]:
+                self.invalidation_reasons[rid]=(r.observed_at,s.field_connection,"context_mismatch")
+                self.clear_history.pop((rid,v["context"]),None)
+                continue
+            if r.observed_at!=v["radio_at"]:
+                continue
+            if not self.eligible(r,s,quality.get(rid),now):
+                self.invalidation_reasons[rid]=(r.observed_at,s.field_connection,"expired_or_stale")
+                self.clear_history.pop((rid,v["context"]),None)
+                continue
             shown=[]
+            invalidated_row=False
             for item in v["rows"]:
                 x=dict(item);target=rs.get(x.get("target_id"));other=by.get(target.controller) if target else None
                 if x.get("target_id") and (not target or not other or target.observed_at!=x["target_radio_at"] or
                     other.field_connection!=x["target_context"] or not self.attested(target,other,now)):
                     x.update(candidate=None,confidence="unavailable",relation="unknown",overlap_mhz=None,
                              reason="target_context_changed")
+                    invalidated_row=True
+                elif x.get("target_until") is not None and now>=x["target_until"]:
+                    x.update(candidate=None,confidence="unavailable",relation="unknown",overlap_mhz=None,
+                             reason="target_attestation_expired")
+                    invalidated_row=True
+                elif x["candidate"] and (x.get("neighbor_at") is None or x.get("target_radio_at") is None
+                    or not 0<=now-x["neighbor_at"]<=90 or not 0<=now-x["target_radio_at"]<=90):
+                    x.update(candidate=None,confidence="unavailable",reason="stale_neighbor_evidence")
+                    invalidated_row=True
                 elif x["candidate"] and not self.eligible(target,other,quality.get(target.radio_id),now):
                     x.update(candidate=None,confidence="unavailable",reason="target_congestion_not_current")
+                    invalidated_row=True
                 shown.append(x)
+            if invalidated_row or v["truncated"] or any(x.get("candidate") in ("RF05","RF06") for x in shown):
+                self.clear_history.pop((rid,v["context"]),None)
+            self.invalidation_reasons.pop(rid,None)
             self.views[rid]={**{k:v[k] for k in ("radio_at","context","observed_at","until","truncated")},"rows":shown}
+        if len(self.invalidation_reasons)>100:
+            for k in list(self.invalidation_reasons)[:-100]:
+                del self.invalidation_reasons[k]
+        if reconcile_incidents and self.incidents:
+            for r in radios:
+                q=quality.get(r.radio_id);s=by.get(r.controller)
+                if not q or q.get("status")!="PERSISTENT" or not q.get("incident_id") or not s or not s.field_tag or not s.field_connection:
+                    continue
+                active_matches=self.current_matches_for(r.radio_id)
+                rf07_reason="neighbor_evidence_unverified"
+                view=self.views.get(r.radio_id)
+                if view is not None:
+                    if view.get("truncated"):
+                        rf07_reason="neighbor_evidence_incomplete"
+                    elif any(row.get("reason") in ("stale_neighbor_evidence","target_attestation_expired") for row in view.get("rows",())):
+                        rf07_reason="neighbor_observation_expired"
+                    elif view.get("rows"):
+                        rf07_reason="neighbor_explanation_unclear"
+                else:
+                    inv=self.invalidation_for(r,s)
+                    if inv=="expired_or_stale":
+                        rf07_reason="neighbor_observation_expired"
+                    elif inv=="context_mismatch":
+                        rf07_reason="neighbor_context_mismatch"
+                source_context=s.field_tag+"|"+s.field_connection+"|"+r.epoch
+                self.incidents.reconcile_neighbors(
+                    r,q,source_context,now,active_matches=active_matches,
+                    rf07_retracted_reason=rf07_reason)
         return self.views
     def clear(self):
-        self.rows.clear();self.views={}
+        self.rows.clear();self.views={};self.invalidation_reasons.clear();self.clear_history.clear()

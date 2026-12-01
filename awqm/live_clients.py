@@ -81,6 +81,7 @@ class LiveClients:
         self.station_approvals=dict(station_approvals or {});self.station={};self.station_plan={}
         self.correlation=ClientCorrelation(correlation_approvals or {},max_rows)
         self.aggregate_written={}
+        self.rate_history={}
     def token(self,kind,value):
         return hmac.new(self.key,(kind+"|"+value).encode(),hashlib.sha256).hexdigest()[:32]
     @staticmethod
@@ -116,7 +117,7 @@ class LiveClients:
         for controller,_ in planned:self.last_plan[controller]=now
         return planned
     def _forget_station(self,ident):
-        self.station.pop(ident,None);self.correlation.forget(ident)
+        self.station.pop(ident,None);self.correlation.forget(ident);self.rate_history.pop(ident,None)
     def invalidate_ap(self,controller,target):
         removed=[k for k,r in self.rows.items() if r["controller"]==controller and r["ap_name"]==target]
         for ident in removed:
@@ -170,15 +171,26 @@ class LiveClients:
         for ident,row in new:
             previous.discard(ident)
             old=self.rows.get(ident)
-            if not old or (old["controller"],old["context"],old["association"],old["radio_id"],old["radio_epoch"],old["client_approval"])!=(row["controller"],row["context"],row["association"],row["radio_id"],row["radio_epoch"],row["client_approval"]):
+            row_ctx=(row["controller"],row["context"],row["association"],row["radio_id"],row["radio_epoch"],row["client_approval"])
+            if not old or (old["controller"],old["context"],old["association"],old["radio_id"],old["radio_epoch"],old["client_approval"])!=row_ctx:
                 self._forget_station(ident)
             self.rows[ident]=row
+            if row["last_phy_rate"] is not None:
+                hist_entry=self.rate_history.get(ident)
+                if hist_entry is None or hist_entry[0]!=row_ctx:
+                    self.rate_history[ident]=(row_ctx,[(row["observed_at"],row["last_phy_rate"])])
+                else:
+                    pts=[(t,v) for t,v in hist_entry[1] if 0<=row["observed_at"]-t<=900 and t<row["observed_at"]]
+                    pts.append((row["observed_at"],row["last_phy_rate"]))
+                    self.rate_history[ident]=(row_ctx,pts[-8:])
         for ident in previous:
             self.rows.pop(ident)
             self._forget_station(ident)
         if len(self.rows)>self.max_rows:
             keep=sorted(self.rows,key=lambda k:self.rows[k]["observed_at"],reverse=True)[:self.max_rows]
+            keep_set=set(keep)
             self.rows={k:self.rows[k] for k in keep}
+            self.rate_history={k:v for k,v in self.rate_history.items() if k in keep_set}
         return len(new)
     @staticmethod
     def _station_approval_context(approval):
@@ -222,6 +234,7 @@ class LiveClients:
                         "network":row["network"],"station_tag":approval.tag,"sequence":station["sequence"],
                         "start":station["start"],"end":station["at"],"activity":station["activity"],
                         "retry":station["ratio"],"health":row["health"],"score":row["quality_score"],
+                        "last_phy_rate":row["last_phy_rate"],
                         "link_at":row["observed_at"],"radio_at":r.observed_at,"persistent":True,
                         "utilization":r.utilization,"until":min(row["valid_until"],station["until"],s.field_until,ca.valid_until)}
             views.append(item)
@@ -229,6 +242,7 @@ class LiveClients:
         # station counters are ever written to disk by this component.
         visible={v["id"] for v in views}
         self.rows={k:v for k,v in self.rows.items() if k in visible}
+        self.rate_history={k:v for k,v in self.rate_history.items() if k in visible}
         for ident,station in list(self.station.items()):
             if ident not in visible or not self._station_matches(station,self.rows[ident],now):
                 self._forget_station(ident)
@@ -276,7 +290,119 @@ class LiveClients:
             self.aggregate_written[rid]=(r.observed_at,s.field_connection,r.epoch)
         return saved
     def clear(self):
-        self.rows.clear();self.station.clear();self.station_plan.clear();self.correlation.clear();self.aggregate_written.clear();self.views=[]
+        self.rows.clear();self.station.clear();self.station_plan.clear();self.correlation.clear();self.aggregate_written.clear();self.rate_history.clear();self.views=[]
+
+    def validated_cause_cohorts(self,radio,snapshot,quality,now):
+        """Return bounded, privacy-minimized same-Radio client cohorts for attested cause evaluation.
+
+        Reuses ClientApproval, StationApproval, CorrelationApproval, continuous bracket checks,
+        5-15 minute peer baselines, and ClientCorrelation._common_window. No raw MAC/BSSID/SSID
+        leaves this method.
+        """
+        from .client import overlap
+        from .client_correlation import _common_window
+        if not self.eligible(radio,snapshot,quality,now):
+            return []
+        ca=self.correlation.approvals.get(radio.controller)
+        sa=self.station_approvals.get(radio.controller)
+        if not ca or not sa:
+            return []
+        by_network={}
+        for ident,row in self.rows.items():
+            if (row["controller"]!=radio.controller or row["radio_id"]!=radio.radio_id
+                    or row["radio_epoch"]!=radio.epoch or row["context"]!=snapshot.field_connection
+                    or not self._client_matches(row,now)):
+                continue
+            st=self.station.get(ident)
+            if (not st or not self._station_matches(st,row,now) or st["start"] is None
+                    or not st.get("previous_counters")):
+                continue
+            start,end=st["start"],st["at"]
+            if (not 30<=end-start<=180 or not 0<=now-end<=90
+                    or abs(row["observed_at"]-end)>30 or abs(radio.observed_at-end)>30):
+                continue
+            if not all(ca.permits(sa.tag,at,now) for at in (start,end,row["observed_at"],radio.observed_at)):
+                continue
+            until=min(row["valid_until"],st["until"],snapshot.field_until,ca.valid_until)
+            if now>=until:
+                continue
+            by_network.setdefault(row["network"],[]).append((ident,row,st,until))
+        cohorts=[]
+        for net,members in sorted(by_network.items()):
+            if len(members)>32:
+                continue
+            active_deltas={
+                ident:st["counters"]["sent"]-st["previous_counters"]["sent"]
+                for ident,_row,st,_u in members
+                if st["activity"]=="successful_tx_observed"
+                and st["counters"]["sent"]>st["previous_counters"]["sent"]
+            }
+            cohort_sent_total=sum(active_deltas.values())
+            for ident,row,st,until in members:
+                start,end=st["start"],st["at"]
+                target_win={"start":start,"end":end}
+                peer_records=[]
+                peer_windows=[]
+                peer_baselines=[]
+                for other,orow,ost,ountil in members:
+                    if other==ident or ost["activity"]!="successful_tx_observed":
+                        continue
+                    ostart,oend=ost["start"],ost["at"]
+                    if abs(end-oend)>30 or overlap(start,end,ostart,oend)<0.8:
+                        continue
+                    hist_entry=self.correlation.history.get(other)
+                    expected_ctx=(ost["sequence"],orow["controller"],orow["radio_id"],
+                                  orow["radio_epoch"],orow["network"],sa.tag,ca)
+                    if not hist_entry or hist_entry[0]!=expected_ctx:
+                        continue
+                    baseline=[b for b in hist_entry[1]
+                              if 300<=oend-b["end"]<=900 and b["end"]<=ostart and now<b["until"]]
+                    if not baseline:
+                        continue
+                    base=baseline[-1]
+                    if orow["health"] is None or base["health"] is None:
+                        continue
+                    retry_inc=None
+                    if ost["ratio"] is not None and base["retry"] is not None:
+                        retry_inc=ost["ratio"]-base["retry"]
+                    peer_records.append({
+                        "active":True,"comparable":True,
+                        "health_drop_pp":base["health"]-orow["health"],
+                        "retry_increase_pp":retry_inc,
+                    })
+                    peer_windows.append({"start":ostart,"end":oend})
+                    peer_baselines.append(base)
+                cohort_overlap=None
+                valid_peers=[]
+                if len(peer_records)>=2 and _common_window([target_win]+peer_windows) and _common_window(peer_baselines):
+                    all_wins=[target_win]+peer_windows
+                    longest=max(w["end"]-w["start"] for w in all_wins)
+                    cohort_overlap=(min(w["end"] for w in all_wins)-max(w["start"] for w in all_wins))/longest
+                    valid_peers=peer_records
+                row_ctx=(row["controller"],row["context"],row["association"],row["radio_id"],row["radio_epoch"],row["client_approval"])
+                rate_pts=[]
+                rh=self.rate_history.get(ident)
+                if rh and rh[0]==row_ctx:
+                    recent=[pt for pt in rh[1] if 0<=end-pt[0]<=360]
+                    if len(recent)>=2 and 1<=recent[-1][0]-recent[-2][0]<=180:
+                        rate_pts=(recent[-2][1],recent[-1][1])
+                sent_prev=st["previous_counters"]["sent"]
+                sent_curr=st["counters"]["sent"]
+                sent_delta=sent_curr-sent_prev
+                share_pct=(100.0*sent_delta/cohort_sent_total) if (cohort_sent_total>0 and sent_delta>0 and st["activity"]=="successful_tx_observed") else 0.0
+                cohorts.append({
+                    "client_token":ident,
+                    "radio_id":radio.radio_id,
+                    "start":start,"end":end,
+                    "active_traffic":st["activity"]=="successful_tx_observed",
+                    "sent_prev":sent_prev,"sent_curr":sent_curr,"sent_delta":sent_delta,
+                    "indirect_sent_share_percent":share_pct,
+                    "recent_phy_rates":rate_pts,
+                    "cohort_overlap":cohort_overlap,
+                    "peers":valid_peers,
+                    "until":until,
+                })
+        return cohorts
 
     def ingest_station(self,reading,controller,snapshot,assoc,bss,radios,quality,clients,now):
         from .station_validation import continuous,successful_retry
@@ -308,7 +434,7 @@ class LiveClients:
         current=reading.data["counters"]
         if any(type(current[k]) is not int or not 0<=current[k]<=2**63-1 for k in ("sent","retried")) or current["retried"]>current["sent"]:
             self._forget_station(ident);return 0
-        old=self.station.get(ident);ratio=None;start=None;activity="unknown";sequence=secrets.token_hex(16)
+        old=self.station.get(ident);ratio=None;start=None;activity="unknown";sequence=secrets.token_hex(16);prev_counters=None
         if old and reading.observed_at<=old["at"]:return 0
         if old and self._station_matches(old,row,now) and old["stamp"]==stamp_token:
             dt=reading.observed_at-old["at"]
@@ -326,12 +452,15 @@ class LiveClients:
                     start=old["at"]
                     activity="successful_tx_observed" if sent>0 else "no_successful_tx_increase"
                     ratio=successful_retry(old["counters"],current,stamp_token,stamp_token)
+                    prev_counters={"sent":old["counters"]["sent"],"retried":old["counters"]["retried"]}
         if old and sequence!=old["sequence"]:self.correlation.forget(ident)
         self.station[ident]={"sequence":sequence,"radio_id":r.radio_id,"radio_epoch":row["radio_epoch"],"at":reading.observed_at,"start":start,"ratio":ratio,"activity":activity,
             "until":min(row["valid_until"],approval.valid_until,snapshot.field_until),"context":row["context"],
             "controller":controller,"approval":self._station_approval_context(approval),
             "bracket_start":before.at,"bracket_end":after.at,
-            "association":association,"stamp":stamp_token,"age":after.age,"counters":{"sent":current["sent"],"retried":current["retried"]}}
+            "association":association,"stamp":stamp_token,"age":after.age,
+            "previous_counters":prev_counters,
+            "counters":{"sent":current["sent"],"retried":current["retried"]}}
         return 1
 
     def plan_station(self,clients,now,workers):

@@ -36,7 +36,11 @@ from .storage import Store,disk_level
 from .engine import Engine
 from .maintenance import BackgroundMaintenance,Maintenance,write_json
 from .service_config import load_config,secret,safe_path,load_profile
-from .cause_candidates import AttestedCauseInputProvider,load_cause_input_approvals
+from .cause_candidates import (
+    AttestedCauseInputProvider,
+    ServiceCauseInputAdapter,
+    load_cause_input_approvals,
+)
 from .windows_security import check_identity,check_layout
 
 class SharedCredentialRejected(RuntimeError):pass
@@ -154,7 +158,8 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
         else:
             stop.wait(interval)
 
-def build_cause_input_provider(cfg, radio_approvals, *, measurement_source=None, now=None):
+def build_cause_input_provider(cfg, radio_approvals, *, live_clients=None, live_neighbors=None,
+                               measurement_source=None, now=None):
     """Build the default-off attested cause-input provider for the diagnostic service.
 
     Returns None unless config/cause-input-validation.json explicitly enables and
@@ -163,7 +168,14 @@ def build_cause_input_provider(cfg, radio_approvals, *, measurement_source=None,
     cause_approvals = load_cause_input_approvals(cfg, radio_approvals, now=now)
     if not cause_approvals:
         return None
-    return AttestedCauseInputProvider(cause_approvals, measurement_source=measurement_source)
+    adapter = ServiceCauseInputAdapter(live_clients=live_clients, live_neighbors=live_neighbors)
+    return AttestedCauseInputProvider(
+        cause_approvals,
+        collector_adapter=adapter,
+        measurement_source=measurement_source,
+        manifest_cfg=cfg,
+        radio_approvals=radio_approvals,
+    )
 
 
 def run_service(root,stop,on_ready=None):
@@ -194,7 +206,8 @@ def run_service(root,stop,on_ready=None):
         neighbor_approvals=load_neighbor_approvals(cfg,approvals)
         history_approvals=load_history_approvals(cfg,approvals,retention_enabled)
         history_key=load_key(cfg) if history_approvals else None
-        cause_input_provider=build_cause_input_provider(cfg,approvals)
+        # Preflight optional cause-input manifest fail-closed before touching credentials/sessions.
+        load_cause_input_approvals(cfg,approvals)
         # Preflight all blobs and known host entries before creating any session.
         import paramiko
         keys=paramiko.HostKeys(str(cfg.known_hosts))
@@ -209,10 +222,13 @@ def run_service(root,stop,on_ready=None):
         # inspectable after an attestation is revoked or expires.
         quality=QualityLedger(store)
         history=AssociationHistory(store,cfg.site,history_key,history_approvals) if history_key else None
+        live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
+        live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
+        cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors)
         engine=Engine(workers,store,site=cfg.site,simulation=False,durable_jobs=False,auto=False,
-                      quality_ledger=quality,live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None,
+                      quality_ledger=quality,live_clients=live_clients,
                       cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
-                      live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
+                      live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
                       normalized_cause_inputs=cause_input_provider)
         resources.callback(engine.close)
         backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")

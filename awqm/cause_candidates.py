@@ -11,20 +11,24 @@ Implements the initial correlation policy from AWQM Final Development Specificat
 - Unvalidated field meaning, epoch/source mismatch, reset/decrease, or window
   mismatch always withhold into UNKNOWN with an explicit withhold_reason.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import json
 import time
+from types import SimpleNamespace
 
 from .airtime_contract import (
     COUNTER_CHECKS,
     ESTIMATE_CHECKS,
+    PHYSICAL_COUNTER_MODEL,
+    PHYSICAL_ESTIMATE_MODEL,
     estimated_transmission,
     inspect_counter_pair,
 )
 from .aos8 import ParseError
 from .ap_detail_target import binding_from_physical_id
 from .collector import AP, MAC
-from .counter_epoch import CHECKS as EPOCH_CHECKS, inspect_epoch_pair
+from .counter_epoch import CHECKS as EPOCH_CHECKS, MODEL as EPOCH_MODEL, inspect_epoch_pair
 from .manual_jobs import bind_ap
 from .service_config import safe_path
 
@@ -440,11 +444,15 @@ def _physical_radio_identity(radio):
     return ap_binding, int(suffix)
 
 
-def _inspect_neighbor_view(radio, snapshot, neighbor_views, now):
+def _inspect_neighbor_view(radio, snapshot, neighbor_views, now, *, invalidation=None):
     """Validate LiveNeighbors.publish() view structure without fabricating overlap or absence."""
     nv = (neighbor_views or {}).get(radio.radio_id) if isinstance(neighbor_views, dict) else None
     required = {"radio_at", "context", "observed_at", "until", "truncated", "rows"}
     if not isinstance(nv, dict) or not required.issubset(nv):
+        if invalidation == "expired_or_stale":
+            return {"state": "expired_or_stale", "checked": False, "explained": None, "truncated": False}
+        if invalidation == "context_mismatch":
+            return {"state": "context_mismatch", "checked": False, "explained": None, "truncated": False}
         return {"state": "unobserved", "checked": False, "explained": None, "truncated": False}
     radio_at = nv["radio_at"]
     context = nv["context"]
@@ -470,11 +478,15 @@ def _inspect_neighbor_view(radio, snapshot, neighbor_views, now):
         return {"state": "observed_truncated", "checked": True, "explained": None, "truncated": True}
     if not rows:
         return {"state": "observed_empty", "checked": True, "explained": False, "truncated": False}
-    # Any unmapped, context-changed, or non-disjoint Wi-Fi neighbor row prevents claiming
-    # "no Wi-Fi neighbor explains the interference".
+    if any(isinstance(row, dict) and row.get("reason") in ("stale_neighbor_evidence", "target_attestation_expired")
+           for row in rows):
+        return {"state": "expired_or_stale", "checked": False, "explained": None, "truncated": False}
+    # Any unmapped, context-changed, congestion-ended, or non-disjoint Wi-Fi neighbor row
+    # prevents claiming "no Wi-Fi neighbor explains the interference".
     for row in rows:
         if (not isinstance(row, dict) or row.get("relation") != "disjoint"
-                or row.get("reason") in ("neighbor_not_mapped_or_attested", "target_context_changed")):
+                or row.get("reason") in ("neighbor_not_mapped_or_attested", "target_context_changed",
+                                         "target_congestion_not_current")):
             return {"state": "observed_ambiguous", "checked": True, "explained": None, "truncated": False}
     return {"state": "observed_disjoint", "checked": True, "explained": False, "truncated": False}
 
@@ -531,7 +543,7 @@ def _extract_validated_detail(radio, snapshot, detail_frame, worker, now_int):
 
 
 def normalize_collection_inputs(radio, quality, *, snapshot=None, worker=None, detail_frame=None,
-                                neighbor_views=None, now=None, attested_inputs=None):
+                                neighbor_views=None, neighbor_invalidation=None, now=None, attested_inputs=None):
     """Adapt real collection outputs into the approved normalized cause contract.
 
     Reuses RadioStats/ApPorts context/freshness validation and LiveNeighbors.publish()
@@ -549,7 +561,7 @@ def normalize_collection_inputs(radio, quality, *, snapshot=None, worker=None, d
         (isinstance(radio.interference, (int, float)) and not isinstance(radio.interference, bool) and radio.interference >= 30)
         or (isinstance(radio.noise, (int, float)) and not isinstance(radio.noise, bool) and radio.noise > -80)
     ):
-        nb = _inspect_neighbor_view(radio, snapshot, neighbor_views, now_int)
+        nb = _inspect_neighbor_view(radio, snapshot, neighbor_views, now_int, invalidation=neighbor_invalidation)
         out["rf07"] = {
             "radio_id": radio.radio_id,
             "observed_at": radio.observed_at,
@@ -629,6 +641,26 @@ CAUSE_INPUT_DOMAIN_CHECKS = {
                        "d07_physical_uplink_verified", "d07_sample_time_verified")),
 }
 
+RF08_ALLOWED_COUNTERS = frozenset(("tx_mgmt_frames", "rx_mgmt_frames", "rx_total_mgmt_frames"))
+AP01_PAIR_SPECS = (
+    ("reset_delta", "reset_pair", frozenset(("events",)),
+     frozenset(("radio_resets", "beacon_fail_resets", "tx_timeout_resets", "fatal_intr_resets"))),
+    ("tx_timeout_delta", "tx_timeout_pair", frozenset(("events",)),
+     frozenset(("tx_timeouts",))),
+    ("drop_delta", "drop_pair", frozenset(("frames",)),
+     frozenset(("tx_frames_dropped", "rx_frames_dropped"))),
+    ("rx_crc_delta", "rx_crc_pair", frozenset(("frames", "events")),
+     frozenset(("rx_crc_errors",))),
+)
+_CODE_TO_DOMAINS = {
+    "RF01": ("rf01_measured", "rf01_estimated", "rf01_indirect"),
+    "RF02": ("rf02",),
+    "RF07": ("rf07",),
+    "RF08": ("rf08",),
+    "AP01": ("ap01",),
+    "AP02": ("ap02",),
+}
+
 
 @dataclass(frozen=True)
 class CauseInputApproval:
@@ -638,6 +670,9 @@ class CauseInputApproval:
     valid_until: int
     domains: frozenset
     uplink_ports: dict  # (ap_name, ap_binding) -> frozenset[int]
+    tag: str = ""
+    domain_params: dict = field(default_factory=dict)
+    expected_uplink_speeds: dict = field(default_factory=dict)  # (ap_name, ap_binding) -> int Mbps
 
     def permits(self, radio_tag, domain, at, now):
         return (self.radio_tag == radio_tag and domain in self.domains
@@ -688,21 +723,50 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
             raise ValueError("invalid cause input domains")
         approved_domains = set()
         uplink_ports = {}
+        expected_uplink_speeds = {}
+        domain_params = {}
         for domain, spec in domains_raw.items():
-            req_keys = {"checks", "uplink_ports"} if domain == "ap02" else {"checks"}
-            if not isinstance(spec, dict) or set(spec) != req_keys:
+            if not isinstance(spec, dict) or "checks" not in spec:
+                raise ValueError(f"invalid domain specification: {domain}")
+            if domain == "ap02":
+                allowed_keys = {"checks", "uplink_ports"}
+                req_keys = {"checks", "uplink_ports"}
+            elif domain == "rf08":
+                allowed_keys = {"checks", "mgmt_counter", "excessive_frames_per_second"}
+                req_keys = {"checks"}
+            elif domain == "rf02":
+                allowed_keys = {"checks", "low_rate_mbps"}
+                req_keys = {"checks"}
+            else:
+                allowed_keys = {"checks"}
+                req_keys = {"checks"}
+            if not req_keys <= set(spec) <= allowed_keys:
                 raise ValueError(f"invalid domain specification: {domain}")
             checks = spec["checks"]
             if (not isinstance(checks, dict)
                     or set(checks) != CAUSE_INPUT_DOMAIN_CHECKS[domain]
                     or any(v is not True for v in checks.values())):
                 raise ValueError(f"all checks required for domain: {domain}")
+            if domain == "rf08" and ("mgmt_counter" in spec or "excessive_frames_per_second" in spec):
+                mc = spec.get("mgmt_counter")
+                fps = spec.get("excessive_frames_per_second")
+                if (mc not in RF08_ALLOWED_COUNTERS
+                        or isinstance(fps, bool) or not isinstance(fps, (int, float))
+                        or not 0 < fps <= 1_000_000):
+                    raise ValueError("invalid rf08 attested parameters")
+                domain_params["rf08"] = {"mgmt_counter": mc, "excessive_frames_per_second": float(fps)}
+            if domain == "rf02" and "low_rate_mbps" in spec:
+                lr = spec["low_rate_mbps"]
+                if isinstance(lr, bool) or not isinstance(lr, (int, float)) or not 0 < lr <= 1000:
+                    raise ValueError("invalid rf02 attested low_rate_mbps")
+                domain_params["rf02"] = {"low_rate_mbps": float(lr)}
             if domain == "ap02":
                 ports_list = spec["uplink_ports"]
                 if not isinstance(ports_list, list) or not 1 <= len(ports_list) <= 20:
                     raise ValueError("explicit physical uplink port mapping required for ap02")
                 for entry in ports_list:
-                    if not isinstance(entry, dict) or set(entry) != {"ap_name", "wired_mac", "ports"}:
+                    if (not isinstance(entry, dict)
+                            or not {"ap_name", "wired_mac", "ports"} <= set(entry) <= {"ap_name", "wired_mac", "ports", "expected_speed_mbps"}):
                         raise ValueError("invalid ap02 uplink port entry")
                     ap_name, wired_mac, ports = entry["ap_name"], entry["wired_mac"], entry["ports"]
                     if (type(ap_name) is not str or not AP.fullmatch(ap_name)
@@ -714,11 +778,22 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
                     if key in uplink_ports:
                         raise ValueError("duplicate ap02 uplink target")
                     uplink_ports[key] = frozenset(ports)
+                    if "expected_speed_mbps" in entry:
+                        spd = entry["expected_speed_mbps"]
+                        if type(spd) is not int or not 1 <= spd <= 100_000:
+                            raise ValueError("invalid ap02 expected_speed_mbps")
+                        expected_uplink_speeds[key] = spd
             approved_domains.add(domain)
+        tag = hashlib.sha256(
+            json.dumps({"site": cfg.site, "contract": CAUSE_INPUT_CONTRACT, "record": row},
+                       sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
         out[controller] = CauseInputApproval(
             controller=controller, radio_tag=radio.tag,
             approved_at=at, valid_until=until,
             domains=frozenset(approved_domains), uplink_ports=uplink_ports,
+            tag=tag, domain_params=domain_params,
+            expected_uplink_speeds=expected_uplink_speeds,
         )
     return out
 
@@ -731,6 +806,132 @@ def _as_json_str(value):
     return None
 
 
+def _as_dict_obj(value):
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
+def _interval_overlap_ratio(start, end, risk_first_at, risk_observed_at):
+    """Compute real overlap fraction of [start, end] against active risk window [risk_first_at, risk_observed_at]."""
+    if (type(start) is not int or type(end) is not int or end <= start
+            or type(risk_first_at) is not int or type(risk_observed_at) is not int
+            or risk_observed_at <= risk_first_at):
+        return None
+    covered = max(0, min(end, risk_observed_at) - max(start, risk_first_at))
+    return covered / (end - start)
+
+
+def _matches_physical_ap(generator_id, ap_binding):
+    """Verify generator_id binds to this exact physical AP (opaque binding or matching wired MAC)."""
+    if not isinstance(generator_id, str) or not ap_binding:
+        return False
+    if generator_id == ap_binding:
+        return True
+    if MAC.fullmatch(generator_id):
+        try:
+            return bind_ap(generator_id) == ap_binding
+        except ValueError:
+            return False
+    return False
+
+
+def _build_epoch_pair(*, generator_kind, generator_id, target_id, session_id, configuration_id,
+                      source_id, generation_id, metric_id, unit, scope, uac_id,
+                      start_at, end_at, start_value, end_value, width_bits=64):
+    """Construct a canonical physical-counter-epoch-pair-v1 manifest from verified collector samples."""
+    common = {
+        "generator_kind": generator_kind,
+        "generator_id": generator_id,
+        "target_id": target_id,
+        "session_id": session_id,
+        "configuration_id": configuration_id,
+        "source_id": source_id,
+        "generation_id": generation_id,
+        "metric_id": metric_id,
+        "unit": unit,
+        "scope": scope,
+        "counter_width_bits": width_bits,
+        "uac_id": uac_id,
+    }
+    return {
+        "version": 1,
+        "model": EPOCH_MODEL,
+        "previous": {**common, "at": int(start_at), "value": int(start_value)},
+        "current": {**common, "at": int(end_at), "value": int(end_value)},
+        "checks": {k: True for k in EPOCH_CHECKS},
+    }
+
+
+def _validate_bound_epoch_pair(
+    pair_raw, *, radio, snapshot, approval, now_int, ap_binding, radio_num,
+    expected_generator_kinds, target_scope, expected_units, expected_metrics=None,
+    expected_interval_end=None,
+):
+    """Reuse inspect_epoch_pair and enforce concrete physical/context/metric/interval binding.
+
+    Returns (pair_result_or_None, bound_ok, reasons_tuple).
+    """
+    raw_str = _as_json_str(pair_raw)
+    obj = _as_dict_obj(pair_raw)
+    if raw_str is None or obj is None:
+        return None, False, ("invalid_manifest",)
+    try:
+        pair = inspect_epoch_pair(raw_str)
+    except (ParseError, ValueError, TypeError):
+        return None, False, ("invalid_epoch_pair",)
+    if pair["status"] != "conditional_delta":
+        return pair, False, tuple(pair.get("boundary_reasons") or ("epoch_boundary",))
+    prev = obj.get("previous")
+    curr = obj.get("current")
+    if not isinstance(prev, dict) or not isinstance(curr, dict):
+        return pair, False, ("invalid_epoch_samples",)
+    reasons = []
+    if prev.get("generator_kind") not in expected_generator_kinds:
+        reasons.append("generator_kind_mismatch")
+    if not _matches_physical_ap(prev.get("generator_id"), ap_binding):
+        reasons.append("generator_id_mismatch")
+    target_id = prev.get("target_id")
+    if target_scope == "radio":
+        valid_targets = {radio.radio_id, f"{ap_binding}:radio:{radio_num}"}
+        if target_id not in valid_targets:
+            reasons.append("target_radio_mismatch")
+    elif target_scope == "client":
+        prefix = radio.radio_id + ":"
+        if (not isinstance(target_id, str) or not target_id.startswith(prefix)
+                or len(target_id) <= len(prefix)):
+            reasons.append("target_client_radio_mismatch")
+    else:
+        reasons.append("unsupported_target_scope")
+    if prev.get("source_id") != radio.controller or curr.get("source_id") != radio.controller:
+        reasons.append("source_id_mismatch")
+    if prev.get("generation_id") != snapshot.field_connection or curr.get("generation_id") != snapshot.field_connection:
+        reasons.append("generation_id_mismatch")
+    valid_configs = {snapshot.field_tag, f"{snapshot.field_tag}|{radio.epoch}"}
+    if prev.get("configuration_id") not in valid_configs:
+        reasons.append("configuration_id_mismatch")
+    if pair.get("unit") not in expected_units:
+        reasons.append("unit_mismatch")
+    if expected_metrics is not None and prev.get("metric_id") not in expected_metrics:
+        reasons.append("metric_id_mismatch")
+    start_at, end_at = pair["interval_start"], pair["interval_end"]
+    if not (approval.approved_at <= start_at < end_at <= now_int < approval.valid_until):
+        reasons.append("approval_window_mismatch")
+    if not (0 <= now_int - end_at <= 120):
+        reasons.append("interval_stale")
+    if abs(end_at - radio.observed_at) > MAX_TIME_DIFF_SECONDS:
+        reasons.append("interval_radio_misaligned")
+    if expected_interval_end is not None and end_at != expected_interval_end:
+        reasons.append("interval_end_mismatch")
+    return pair, (not reasons), tuple(reasons)
+
+
 def _retract_payload(domain_key, radio_id, *, approval_valid=False, observed_at=None):
     if domain_key in ("rf01", "rf02"):
         return {"target": {"radio_id": radio_id, "approval_valid": approval_valid, "observed_at": observed_at}, "peers": []}
@@ -739,37 +940,381 @@ def _retract_payload(domain_key, radio_id, *, approval_valid=False, observed_at=
     return {"radio_id": radio_id, "approval_valid": approval_valid, "observed_at": observed_at}
 
 
+class ServiceCauseInputAdapter:
+    """Production collector adapter sourcing attested cause inputs strictly from protected collectors.
+
+    Reuses RadioStats (D03), ApPorts (D07), LiveNeighbors, and LiveClients + ClientCorrelation.
+    Never issues SSH commands, never fabricates unverified field semantics or overlap ratios,
+    and only produces normalized inputs for domains explicitly attested in CauseInputApproval.
+    """
+
+    def __init__(self, *, live_clients=None, live_neighbors=None):
+        self.live_clients = live_clients
+        self.live_neighbors = live_neighbors
+
+    def collect(self, radio, quality, snapshot, d03_obs, d07_obs, neighbor_views, approval, now_int):
+        out = {}
+        ap_binding, radio_num = _physical_radio_identity(radio)
+        if ap_binding is None or radio_num is None or snapshot is None or approval is None:
+            return out
+        risk_first = quality.get("incident_first_at")
+        risk_at = radio.observed_at
+        config_id = f"{snapshot.field_tag}|{radio.epoch}"
+        gen_id = snapshot.field_connection
+
+        # 1. AP01 from consecutive validated D03 RadioStats observations
+        if (d03_obs is not None
+                and d03_obs.get("previous_received_at") is not None
+                and isinstance(d03_obs.get("previous_counters"), dict)
+                and isinstance(d03_obs.get("counters"), dict)
+                and approval.permits(snapshot.field_tag, "ap01", d03_obs["previous_received_at"], now_int)
+                and approval.permits(snapshot.field_tag, "ap01", d03_obs["received_at"], now_int)):
+            t0 = d03_obs["previous_received_at"]
+            t1 = d03_obs["received_at"]
+            prev_c = d03_obs["previous_counters"]
+            curr_c = d03_obs["counters"]
+            ap01_item = {
+                "overlap_ratio": _interval_overlap_ratio(t0, t1, risk_first, risk_at),
+                "evidence_method": "estimated",
+            }
+            pair_map = (
+                ("reset_pair", "radio_resets", "events"),
+                ("tx_timeout_pair", "tx_timeouts", "events"),
+                ("drop_pair", "tx_frames_dropped", "frames"),
+                ("rx_crc_pair", "rx_crc_errors", "frames"),
+            )
+            has_pair = False
+            for pair_key, counter_key, unit in pair_map:
+                v0_raw, v1_raw = prev_c.get(counter_key), curr_c.get(counter_key)
+                if v0_raw is None or v1_raw is None:
+                    continue
+                try:
+                    v0, v1 = int(v0_raw), int(v1_raw)
+                except (TypeError, ValueError):
+                    continue
+                ap01_item[pair_key] = _build_epoch_pair(
+                    generator_kind="ap", generator_id=ap_binding, target_id=radio.radio_id,
+                    session_id=f"{gen_id}:{radio.radio_id}", configuration_id=config_id,
+                    source_id=radio.controller, generation_id=gen_id,
+                    metric_id=counter_key, unit=unit, scope="whole_interval",
+                    uac_id=radio.controller, start_at=t0, end_at=t1, start_value=v0, end_value=v1,
+                )
+                has_pair = True
+            if has_pair:
+                out["ap01"] = ap01_item
+
+        # 2. RF08 from consecutive validated D03 RadioStats observations + attested manifest parameters
+        rf08_params = approval.domain_params.get("rf08")
+        if (rf08_params and d03_obs is not None
+                and d03_obs.get("previous_received_at") is not None
+                and isinstance(d03_obs.get("previous_counters"), dict)
+                and isinstance(d03_obs.get("counters"), dict)
+                and approval.permits(snapshot.field_tag, "rf08", d03_obs["previous_received_at"], now_int)
+                and approval.permits(snapshot.field_tag, "rf08", d03_obs["received_at"], now_int)):
+            mc = rf08_params["mgmt_counter"]
+            fps_threshold = rf08_params["excessive_frames_per_second"]
+            v0_raw = d03_obs["previous_counters"].get(mc)
+            v1_raw = d03_obs["counters"].get(mc)
+            if v0_raw is not None and v1_raw is not None:
+                try:
+                    v0, v1 = int(v0_raw), int(v1_raw)
+                except (TypeError, ValueError):
+                    v0 = v1 = None
+                if v0 is not None and v1 is not None:
+                    t0, t1 = d03_obs["previous_received_at"], d03_obs["received_at"]
+                    dt = t1 - t0
+                    pair = _build_epoch_pair(
+                        generator_kind="ap", generator_id=ap_binding, target_id=radio.radio_id,
+                        session_id=f"{gen_id}:{radio.radio_id}", configuration_id=config_id,
+                        source_id=radio.controller, generation_id=gen_id,
+                        metric_id=mc, unit="frames", scope="whole_interval",
+                        uac_id=radio.controller, start_at=t0, end_at=t1, start_value=v0, end_value=v1,
+                    )
+                    excessive = bool(dt > 0 and v1 >= v0 and ((v1 - v0) / dt) >= fps_threshold)
+                    out["rf08"] = {
+                        "counter_pair": pair,
+                        "overlap_ratio": _interval_overlap_ratio(t0, t1, risk_first, risk_at),
+                        "excessive_confirmed": excessive,
+                        "method": "indirect",
+                    }
+
+        # 3. AP02 from consecutive validated D07 ApPorts observations on explicitly approved uplink ports
+        if (d07_obs is not None
+                and "ap02" in approval.domains
+                and approval.permits(snapshot.field_tag, "ap02", d07_obs["received_at"], now_int)):
+            approved_ports = approval.uplink_ports.get((radio.ap_name, ap_binding))
+            prev_at = d07_obs.get("previous_received_at")
+            if approved_ports and prev_at is not None and approval.permits(snapshot.field_tag, "ap02", prev_at, now_int):
+                ov = _interval_overlap_ratio(prev_at, d07_obs["received_at"], risk_first, risk_at)
+                prev_by_port = {p["port"]: p for p in (d07_obs.get("previous_ports") or ()) if isinstance(p, dict)}
+                expected_spd = approval.expected_uplink_speeds.get((radio.ap_name, ap_binding))
+                speed_degraded = False
+                for p in d07_obs.get("ports", ()):
+                    pnum = p.get("port")
+                    if pnum not in approved_ports:
+                        continue
+                    curr_spd = p.get("speed_mbps")
+                    if type(curr_spd) is int:
+                        prev_row = prev_by_port.get(pnum)
+                        prev_spd = prev_row.get("speed_mbps") if prev_row else None
+                        if type(prev_spd) is int and curr_spd < prev_spd:
+                            speed_degraded = True
+                        if expected_spd is not None and curr_spd < expected_spd:
+                            speed_degraded = True
+                out["ap02"] = {
+                    "overlap_ratio": ov,
+                    "speed_degraded": speed_degraded,
+                    "evidence_method": "indirect",
+                }
+
+        # 4. RF07 from consecutive validated non-truncated clear LiveNeighbors scans (never fabricates 1.0)
+        if ("rf07" in approval.domains
+                and self.live_neighbors is not None
+                and hasattr(self.live_neighbors, "validated_rf07_window")
+                and approval.permits(snapshot.field_tag, "rf07", radio.observed_at, now_int)):
+            win = self.live_neighbors.validated_rf07_window(radio, snapshot, now_int)
+            if win is not None and approval.permits(snapshot.field_tag, "rf07", win[0], now_int):
+                out["rf07"] = {
+                    "overlap_ratio": _interval_overlap_ratio(win[0], win[1], risk_first, risk_at),
+                    "evidence_method": "indirect",
+                }
+
+        # 5. RF01 (indirect) and RF02 from real LiveClients + ClientCorrelation cohorts
+        if self.live_clients is not None and hasattr(self.live_clients, "validated_cause_cohorts"):
+            cohorts = self.live_clients.validated_cause_cohorts(radio, snapshot, quality, now_int)
+            if cohorts:
+                if approval.permits(snapshot.field_tag, "rf01_indirect", radio.observed_at, now_int):
+                    ranked_rf01 = sorted(
+                        cohorts,
+                        key=lambda c: (
+                            not (c["active_traffic"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
+                            -c["indirect_sent_share_percent"],
+                            c["client_token"],
+                        ),
+                    )
+                    top = ranked_rf01[0]
+                    inc_ov = _interval_overlap_ratio(top["start"], top["end"], risk_first, risk_at)
+                    coh_ov = top["cohort_overlap"]
+                    ov = min(inc_ov, coh_ov) if (inc_ov is not None and coh_ov is not None) else inc_ov
+                    pair = _build_epoch_pair(
+                        generator_kind="ap", generator_id=ap_binding,
+                        target_id=f"{radio.radio_id}:{top['client_token']}",
+                        session_id=f"{gen_id}:{top['client_token']}",
+                        configuration_id=config_id, source_id=radio.controller,
+                        generation_id=gen_id, metric_id="station_frames_transmitted",
+                        unit="frames", scope="tx", uac_id=radio.controller,
+                        start_at=top["start"], end_at=top["end"],
+                        start_value=top["sent_prev"], end_value=top["sent_curr"],
+                    )
+                    out["rf01"] = {
+                        "kind": "indirect",
+                        "counter_pair": pair,
+                        "airtime_percent": top["indirect_sent_share_percent"],
+                        "active_traffic": top["active_traffic"],
+                        "overlap_ratio": ov,
+                        "peers": top["peers"],
+                    }
+
+                rf02_params = approval.domain_params.get("rf02")
+                if rf02_params and approval.permits(snapshot.field_tag, "rf02", radio.observed_at, now_int):
+                    low_rate = rf02_params["low_rate_mbps"]
+                    sustained = [
+                        c for c in cohorts
+                        if len(c["recent_phy_rates"]) >= 2
+                        and all(r <= low_rate for r in c["recent_phy_rates"])
+                    ]
+                    if sustained:
+                        ranked_rf02 = sorted(
+                            sustained,
+                            key=lambda c: (
+                                not (c["active_traffic"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
+                                not c["active_traffic"],
+                                max(c["recent_phy_rates"]),
+                                c["client_token"],
+                            ),
+                        )
+                        cand = ranked_rf02[0]
+                        inc_ov = _interval_overlap_ratio(cand["start"], cand["end"], risk_first, risk_at)
+                        coh_ov = cand["cohort_overlap"]
+                        ov = min(inc_ov, coh_ov) if (inc_ov is not None and coh_ov is not None) else inc_ov
+                        pair = _build_epoch_pair(
+                            generator_kind="ap", generator_id=ap_binding,
+                            target_id=f"{radio.radio_id}:{cand['client_token']}",
+                            session_id=f"{gen_id}:{cand['client_token']}",
+                            configuration_id=config_id, source_id=radio.controller,
+                            generation_id=gen_id, metric_id="station_frames_transmitted",
+                            unit="frames", scope="tx", uac_id=radio.controller,
+                            start_at=cand["start"], end_at=cand["end"],
+                            start_value=cand["sent_prev"], end_value=cand["sent_curr"],
+                        )
+                        out["rf02"] = {
+                            "counter_pair": pair,
+                            "overlap_ratio": ov,
+                            "sustained_low_rate": True,
+                            "active_traffic": cand["active_traffic"],
+                            "evidence_method": "indirect",
+                            "occupancy_or_indirect_confirmed": bool(
+                                cand["active_traffic"] and cand["sent_delta"] > 0
+                                and cand["indirect_sent_share_percent"] >= 10.0
+                            ),
+                            "peers": cand["peers"],
+                        }
+        return out
+
+
 class AttestedCauseInputProvider:
     """Service-bound attested cause input normalizer.
 
     Reuses CauseInputApproval, airtime_contract, counter_epoch, validated D03/D07
-    frames, and LiveNeighbors.publish(). Never acts as an unrestricted bypass:
-    expired/revoked approvals, counter resets, source changes, or missing fields
-    withhold and retract previously active candidates on a new revision.
+    frames, LiveClients, and LiveNeighbors.publish(). Never acts as an unrestricted bypass:
+    expired/revoked approvals, counter resets, source/target/generation/metric/unit
+    mismatches, or missing fields withhold and retract previously active candidates.
     """
 
-    def __init__(self, approvals, *, measurement_source=None):
+    def __init__(self, approvals, *, collector_adapter=None, measurement_source=None,
+                 manifest_cfg=None, radio_approvals=None):
         if not isinstance(approvals, dict) or any(
             not isinstance(k, str) or not isinstance(v, CauseInputApproval)
             for k, v in approvals.items()
         ):
             raise TypeError("approvals must map controller IDs to CauseInputApproval")
+        if collector_adapter is not None and not isinstance(collector_adapter, ServiceCauseInputAdapter):
+            raise TypeError("collector_adapter must be ServiceCauseInputAdapter or None")
         if measurement_source is not None and not callable(measurement_source):
             raise TypeError("measurement_source must be callable or None")
         self.approvals = dict(approvals)
+        self.collector_adapter = collector_adapter
         self.measurement_source = measurement_source
         self._active_domains = {}
+        self._manifest_guard = None
+        if manifest_cfg is not None and radio_approvals is not None:
+            path = safe_path(manifest_cfg.root, "config/cause-input-validation.json")
+            if path.is_file():
+                st = path.stat()
+                raw_bytes = path.read_bytes()
+                self._manifest_guard = {
+                    "root": manifest_cfg.root,
+                    "site": manifest_cfg.site,
+                    "path": path,
+                    "radio_approvals": dict(radio_approvals),
+                    "stat": (st.st_mtime_ns, st.st_size),
+                    "digest": hashlib.sha256(raw_bytes).hexdigest(),
+                    "last_checked": None,
+                }
 
-    def revoke(self, controller):
-        """Revoke normalized cause input approval for one controller."""
-        self.approvals.pop(controller, None)
+    def revoke(self, controller, domain=None):
+        """Revoke normalized cause input approval for one controller or one domain."""
+        if domain is None:
+            self.approvals.pop(controller, None)
+            return
+        app = self.approvals.get(controller)
+        if app is None or domain not in app.domains:
+            return
+        remaining = app.domains - {domain}
+        if not remaining:
+            self.approvals.pop(controller, None)
+            return
+        self.approvals[controller] = CauseInputApproval(
+            controller=app.controller, radio_tag=app.radio_tag,
+            approved_at=app.approved_at, valid_until=app.valid_until,
+            domains=frozenset(remaining),
+            uplink_ports=app.uplink_ports if "ap02" in remaining else {},
+            tag=app.tag,
+            domain_params={k: v for k, v in app.domain_params.items() if k in remaining},
+            expected_uplink_speeds=app.expected_uplink_speeds if "ap02" in remaining else {},
+        )
+
+    def check_manifest_revocation(self, now_int):
+        """One-way fail-closed check of the startup manifest: narrows/revokes on removal/change, never hot-enables."""
+        guard = self._manifest_guard
+        if guard is None or not self.approvals:
+            return
+        if guard["last_checked"] == now_int:
+            return
+        guard["last_checked"] = now_int
+        path = guard["path"]
+        try:
+            if not path.is_file():
+                self.approvals.clear()
+                return
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            if sig == guard["stat"]:
+                return
+            raw_bytes = path.read_bytes()
+            digest = hashlib.sha256(raw_bytes).hexdigest()
+            guard["stat"] = sig
+            if digest == guard["digest"]:
+                return
+            guard["digest"] = digest
+            reloaded = load_cause_input_approvals(
+                SimpleNamespace(root=guard["root"], site=guard["site"]),
+                guard["radio_approvals"], now=now_int,
+            )
+        except (OSError, ValueError, TypeError):
+            self.approvals.clear()
+            return
+        # Strictly one-way narrowing: never add controllers/domains or extend valid_until at runtime.
+        narrowed = {}
+        for cid, old in self.approvals.items():
+            new = reloaded.get(cid)
+            if new is None or new.radio_tag != old.radio_tag:
+                continue
+            kept_domains = old.domains & new.domains
+            if not kept_domains:
+                continue
+            kept_uplinks = {}
+            if "ap02" in kept_domains:
+                for target, old_ports in old.uplink_ports.items():
+                    new_ports = new.uplink_ports.get(target)
+                    if new_ports:
+                        inter = old_ports & new_ports
+                        if inter:
+                            kept_uplinks[target] = frozenset(inter)
+                if not kept_uplinks:
+                    kept_domains = kept_domains - {"ap02"}
+            if not kept_domains:
+                continue
+            kept_params = {}
+            for dom in ("rf08", "rf02"):
+                if dom in kept_domains:
+                    if dom in old.domain_params and new.domain_params.get(dom) == old.domain_params[dom]:
+                        kept_params[dom] = old.domain_params[dom]
+                    elif dom in old.domain_params or dom in new.domain_params:
+                        kept_domains = kept_domains - {dom}
+            if not kept_domains:
+                continue
+            kept_speeds = {
+                k: v for k, v in old.expected_uplink_speeds.items()
+                if k in kept_uplinks and new.expected_uplink_speeds.get(k) == v
+            }
+            narrowed[cid] = CauseInputApproval(
+                controller=old.controller, radio_tag=old.radio_tag,
+                approved_at=max(old.approved_at, new.approved_at),
+                valid_until=min(old.valid_until, new.valid_until),
+                domains=frozenset(kept_domains),
+                uplink_ports=kept_uplinks,
+                tag=old.tag,
+                domain_params=kept_params,
+                expected_uplink_speeds=kept_speeds,
+            )
+        self.approvals = narrowed
+
+    def permits_code(self, controller, radio_tag, code, at, now):
+        """Return True iff the current approval permits at least one domain for this cause code."""
+        approval = self.approvals.get(controller)
+        if approval is None:
+            return False
+        doms = _CODE_TO_DOMAINS.get(code, ())
+        return any(approval.permits(radio_tag, dom, at, now) for dom in doms)
 
     def resolve(self, radio, quality, *, snapshot=None, detail_frame=None, worker=None,
-                neighbor_views=None, now=None):
+                neighbor_views=None, neighbor_invalidation=None, now=None):
         """Resolve and validate approved normalized cause inputs for one Radio risk sample."""
         if not isinstance(quality, dict) or quality.get("status") not in ("DETECTED", "PERSISTENT"):
             return {}
         now_int = int(now) if now is not None else int(time.time())
+        self.check_manifest_revocation(now_int)
         inc_key = (quality.get("incident_id"), radio.observed_at)
         prior_domains = set(self._active_domains.get(inc_key, ()))
         approval = self.approvals.get(radio.controller)
@@ -790,17 +1335,24 @@ class AttestedCauseInputProvider:
                 for k in sorted(prior_domains)
             }
 
-        raw = {}
-        if self.measurement_source is not None:
-            supplied = self.measurement_source(radio, quality, snapshot, detail_frame, neighbor_views, now_int)
-            if isinstance(supplied, dict):
-                raw = supplied
-
-        out = {}
         ap_binding, radio_num = _physical_radio_identity(radio)
         d03_obs, d07_obs = _extract_validated_detail(radio, snapshot, detail_frame, worker, now_int)
 
-        # 1. RF01: strictly separate measured vs estimated vs indirect Airtime contracts
+        raw = {}
+        if self.collector_adapter is not None:
+            adapted = self.collector_adapter.collect(
+                radio, quality, snapshot, d03_obs, d07_obs, neighbor_views, approval, now_int
+            )
+            if isinstance(adapted, dict):
+                raw.update(adapted)
+        if self.measurement_source is not None:
+            supplied = self.measurement_source(radio, quality, snapshot, detail_frame, neighbor_views, now_int)
+            if isinstance(supplied, dict):
+                raw.update(supplied)
+
+        out = {}
+
+        # 1. RF01: strictly separate measured vs estimated vs indirect Airtime contracts + concrete context binding
         if isinstance(raw.get("rf01"), dict):
             item = raw["rf01"]
             kind = item.get("kind")
@@ -809,12 +1361,22 @@ class AttestedCauseInputProvider:
                 if not approval.permits(snapshot.field_tag, "rf01_measured", radio.observed_at, now_int):
                     out["rf01"] = _retract_payload("rf01", radio.radio_id, approval_valid=False, observed_at=radio.observed_at)
                 else:
+                    manifest_obj = _as_dict_obj(item.get("counter_manifest"))
                     manifest = _as_json_str(item.get("counter_manifest"))
-                    try:
-                        res = inspect_counter_pair(manifest)
-                    except (ParseError, ValueError, TypeError):
-                        res = None
-                    if res is None or res.get("conditional_counter_percent") is None:
+                    pair_raw = manifest_obj.get("counter_pair") if (manifest_obj and manifest_obj.get("model") == PHYSICAL_COUNTER_MODEL) else None
+                    _pair, bound_ok, _reasons = _validate_bound_epoch_pair(
+                        pair_raw, radio=radio, snapshot=snapshot, approval=approval, now_int=now_int,
+                        ap_binding=ap_binding, radio_num=radio_num,
+                        expected_generator_kinds=("ap", "wlc"), target_scope="client",
+                        expected_units=frozenset(("us", "ms", "ns")),
+                    )
+                    res = None
+                    if bound_ok and manifest is not None:
+                        try:
+                            res = inspect_counter_pair(manifest)
+                        except (ParseError, ValueError, TypeError):
+                            res = None
+                    if not bound_ok or res is None or res.get("conditional_counter_percent") is None:
                         out["rf01"] = {
                             "target": {"radio_id": radio.radio_id, "epoch_valid": False, "source_conflict": True,
                                        "observed_at": radio.observed_at, "overlap_ratio": item.get("overlap_ratio"),
@@ -835,12 +1397,22 @@ class AttestedCauseInputProvider:
                 if not approval.permits(snapshot.field_tag, "rf01_estimated", radio.observed_at, now_int):
                     out["rf01"] = _retract_payload("rf01", radio.radio_id, approval_valid=False, observed_at=radio.observed_at)
                 else:
+                    manifest_obj = _as_dict_obj(item.get("estimate_manifest"))
                     manifest = _as_json_str(item.get("estimate_manifest"))
-                    try:
-                        res = estimated_transmission(manifest)
-                    except (ParseError, ValueError, TypeError):
-                        res = None
-                    if res is None or res.get("estimated_transmission_percent") is None:
+                    pair_raw = manifest_obj.get("counter_pair") if (manifest_obj and manifest_obj.get("model") == PHYSICAL_ESTIMATE_MODEL) else None
+                    _pair, bound_ok, _reasons = _validate_bound_epoch_pair(
+                        pair_raw, radio=radio, snapshot=snapshot, approval=approval, now_int=now_int,
+                        ap_binding=ap_binding, radio_num=radio_num,
+                        expected_generator_kinds=("ap", "wlc"), target_scope="client",
+                        expected_units=frozenset(("bytes",)),
+                    )
+                    res = None
+                    if bound_ok and manifest is not None:
+                        try:
+                            res = estimated_transmission(manifest)
+                        except (ParseError, ValueError, TypeError):
+                            res = None
+                    if not bound_ok or res is None or res.get("estimated_transmission_percent") is None:
                         out["rf01"] = {
                             "target": {"radio_id": radio.radio_id, "epoch_valid": False, "source_conflict": True,
                                        "observed_at": radio.observed_at, "overlap_ratio": item.get("overlap_ratio"),
@@ -861,49 +1433,37 @@ class AttestedCauseInputProvider:
                 if not approval.permits(snapshot.field_tag, "rf01_indirect", radio.observed_at, now_int):
                     out["rf01"] = _retract_payload("rf01", radio.radio_id, approval_valid=False, observed_at=radio.observed_at)
                 else:
-                    epoch_ok = True
-                    source_conflict = False
-                    obs_at = item.get("observed_at", radio.observed_at)
-                    if item.get("counter_pair") is not None:
-                        try:
-                            pair = inspect_epoch_pair(_as_json_str(item["counter_pair"]))
-                            if pair["status"] != "conditional_delta":
-                                epoch_ok = False
-                                source_conflict = True
-                            else:
-                                obs_at = pair["interval_end"]
-                        except (ParseError, ValueError, TypeError):
-                            epoch_ok = False
-                            source_conflict = True
+                    pair, bound_ok, _reasons = _validate_bound_epoch_pair(
+                        item.get("counter_pair"), radio=radio, snapshot=snapshot, approval=approval, now_int=now_int,
+                        ap_binding=ap_binding, radio_num=radio_num,
+                        expected_generator_kinds=("ap", "wlc"), target_scope="client",
+                        expected_units=frozenset(("frames", "bytes", "events", "us", "ms", "ns")),
+                    )
+                    obs_at = pair["interval_end"] if (bound_ok and pair is not None) else radio.observed_at
                     out["rf01"] = {
-                        "target": {"radio_id": radio.radio_id, "epoch_valid": epoch_ok, "source_conflict": source_conflict,
+                        "target": {"radio_id": radio.radio_id, "epoch_valid": bound_ok, "source_conflict": not bound_ok,
                                    "observed_at": obs_at, "overlap_ratio": item.get("overlap_ratio"),
                                    "active_traffic": item.get("active_traffic"), "airtime_method": "indirect",
-                                   "field_validated": epoch_ok, "airtime_percent": item.get("airtime_percent"),
+                                   "field_validated": bound_ok, "airtime_percent": item.get("airtime_percent"),
                                    "source": "attested-indirect-occupancy"},
                         "peers": peers,
                     }
 
-        # 2. RF02: low-rate active client with counter-epoch verification when pair supplied
+        # 2. RF02: low-rate active client with concrete counter-epoch context binding
         if isinstance(raw.get("rf02"), dict):
             item = raw["rf02"]
             if not approval.permits(snapshot.field_tag, "rf02", radio.observed_at, now_int):
                 out["rf02"] = _retract_payload("rf02", radio.radio_id, approval_valid=False, observed_at=radio.observed_at)
             else:
-                epoch_ok = bool(item.get("epoch_valid", True))
-                source_conflict = bool(item.get("source_conflict", False))
-                obs_at = item.get("observed_at", radio.observed_at)
-                if item.get("counter_pair") is not None:
-                    try:
-                        pair = inspect_epoch_pair(_as_json_str(item["counter_pair"]))
-                        if pair["status"] != "conditional_delta":
-                            epoch_ok = False
-                            source_conflict = True
-                        else:
-                            obs_at = pair["interval_end"]
-                    except (ParseError, ValueError, TypeError):
-                        epoch_ok = False
-                        source_conflict = True
+                pair, bound_ok, _reasons = _validate_bound_epoch_pair(
+                    item.get("counter_pair"), radio=radio, snapshot=snapshot, approval=approval, now_int=now_int,
+                    ap_binding=ap_binding, radio_num=radio_num,
+                    expected_generator_kinds=("ap", "wlc"), target_scope="client",
+                    expected_units=frozenset(("frames", "bytes", "events", "us", "ms", "ns")),
+                )
+                epoch_ok = bound_ok and bool(item.get("epoch_valid", True))
+                source_conflict = (not bound_ok) or bool(item.get("source_conflict", False))
+                obs_at = pair["interval_end"] if (bound_ok and pair is not None) else radio.observed_at
                 method = item.get("evidence_method", "indirect")
                 if method not in ("measured", "estimated", "indirect"):
                     method = "indirect"
@@ -925,7 +1485,7 @@ class AttestedCauseInputProvider:
             (isinstance(radio.interference, (int, float)) and not isinstance(radio.interference, bool) and radio.interference >= 30)
             or (isinstance(radio.noise, (int, float)) and not isinstance(radio.noise, bool) and radio.noise > -80)
         ):
-            nb = _inspect_neighbor_view(radio, snapshot, neighbor_views, now_int)
+            nb = _inspect_neighbor_view(radio, snapshot, neighbor_views, now_int, invalidation=neighbor_invalidation)
             rf07_meta = raw.get("rf07") if isinstance(raw.get("rf07"), dict) else {}
             if approval.permits(snapshot.field_tag, "rf07", radio.observed_at, now_int):
                 out["rf07"] = {
@@ -945,23 +1505,25 @@ class AttestedCauseInputProvider:
                     "source": "attested-rf-and-neighbors",
                 }
 
-        # 4. RF08: verified management frame counter pair via counter_epoch.inspect_epoch_pair
+        # 4. RF08: verified management frame counter pair with concrete physical Radio binding
         if isinstance(raw.get("rf08"), dict):
             item = raw["rf08"]
             if not approval.permits(snapshot.field_tag, "rf08", radio.observed_at, now_int):
                 out["rf08"] = _retract_payload("rf08", radio.radio_id, approval_valid=False, observed_at=radio.observed_at)
             else:
-                try:
-                    pair = inspect_epoch_pair(_as_json_str(item.get("counter_pair")))
-                except (ParseError, ValueError, TypeError):
-                    pair = None
+                pair, bound_ok, reasons = _validate_bound_epoch_pair(
+                    item.get("counter_pair"), radio=radio, snapshot=snapshot, approval=approval, now_int=now_int,
+                    ap_binding=ap_binding, radio_num=radio_num,
+                    expected_generator_kinds=("ap",), target_scope="radio",
+                    expected_units=frozenset(("frames",)), expected_metrics=RF08_ALLOWED_COUNTERS,
+                )
                 if pair is None:
                     out["rf08"] = {
                         "prev": {"radio_id": radio.radio_id, "counter_verified": False},
                         "curr": {"radio_id": radio.radio_id, "counter_verified": False, "source": "attested-rf08"},
                     }
-                elif pair["status"] != "conditional_delta" or pair.get("unit") != "frames":
-                    decreased = "counter_decrease" in (pair.get("boundary_reasons") or ())
+                elif not bound_ok:
+                    decreased = "counter_decrease" in reasons
                     out["rf08"] = {
                         "prev": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "prev", "source": "attested-rf08"},
                         "curr": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "changed",
@@ -980,7 +1542,7 @@ class AttestedCauseInputProvider:
                                  "method": item.get("method", "indirect")},
                     }
 
-        # 5. AP01: validated live D03 context + counter_epoch.inspect_epoch_pair error deltas
+        # 5. AP01: validated live D03 context + concretely bound counter_epoch pairs
         if isinstance(raw.get("ap01"), dict):
             item = raw["ap01"]
             if not approval.permits(snapshot.field_tag, "ap01", radio.observed_at, now_int):
@@ -989,21 +1551,25 @@ class AttestedCauseInputProvider:
                 deltas = {}
                 epoch_ok = True
                 source_conflict = False
-                for field_name, pair_key in (
-                    ("reset_delta", "reset_pair"),
-                    ("tx_timeout_delta", "tx_timeout_pair"),
-                    ("drop_delta", "drop_pair"),
-                    ("rx_crc_delta", "rx_crc_pair"),
-                ):
+                pair_window = None
+                for field_name, pair_key, exp_units, exp_metrics in AP01_PAIR_SPECS:
                     if item.get(pair_key) is None:
                         continue
-                    try:
-                        pair = inspect_epoch_pair(_as_json_str(item[pair_key]))
-                    except (ParseError, ValueError, TypeError):
+                    pair, bound_ok, _reasons = _validate_bound_epoch_pair(
+                        item[pair_key], radio=radio, snapshot=snapshot, approval=approval, now_int=now_int,
+                        ap_binding=ap_binding, radio_num=radio_num,
+                        expected_generator_kinds=("ap",), target_scope="radio",
+                        expected_units=exp_units, expected_metrics=exp_metrics,
+                        expected_interval_end=d03_obs["received_at"],
+                    )
+                    if not bound_ok or pair is None:
                         epoch_ok = False
                         source_conflict = True
                         break
-                    if pair["status"] != "conditional_delta":
+                    win = (pair["interval_start"], pair["interval_end"])
+                    if pair_window is None:
+                        pair_window = win
+                    elif pair_window != win:
                         epoch_ok = False
                         source_conflict = True
                         break
@@ -1011,12 +1577,12 @@ class AttestedCauseInputProvider:
                 out["ap01"] = {
                     "radio_id": radio.radio_id,
                     "requested_radio": d03_obs["requested_radio"],
-                    "observed_at": d03_obs["received_at"],
+                    "observed_at": pair_window[1] if (epoch_ok and pair_window is not None) else None,
                     "overlap_ratio": item.get("overlap_ratio"),
                     "epoch_valid": epoch_ok and bool(deltas),
                     "counter_epoch_verified": epoch_ok and bool(deltas),
                     "source_conflict": source_conflict,
-                    "field_validated": epoch_ok,
+                    "field_validated": epoch_ok and bool(deltas),
                     "evidence_method": item.get("evidence_method", "estimated"),
                     "source": "attested-d03-radio-stats",
                     **deltas,
@@ -1052,13 +1618,18 @@ class AttestedCauseInputProvider:
 
         # Retract any previously active domain whose measurement or validated observation disappeared.
         for missing_key in sorted(prior_domains - set(out)):
-            out[missing_key] = _retract_payload(missing_key, radio.radio_id, approval_valid=True, observed_at=None)
+            code = missing_key.upper()
+            still_approved = self.permits_code(radio.controller, snapshot.field_tag, code, radio.observed_at, now_int)
+            out[missing_key] = _retract_payload(missing_key, radio.radio_id, approval_valid=still_approved, observed_at=None)
 
         if out:
+            self._active_domains.pop(inc_key, None)
             self._active_domains[inc_key] = set(out)
             if len(self._active_domains) > 512:
                 oldest = next(iter(self._active_domains))
                 del self._active_domains[oldest]
+        else:
+            self._active_domains.pop(inc_key, None)
         return out
 
 
