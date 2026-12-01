@@ -37,6 +37,8 @@ from .live_monitor_ap import MonitorApList, COMMAND as MONITOR_AP_LIST
 from .cluster_history import COMMAND as CLUSTER_HISTORY, cluster_history
 from .cluster_peer_observations import HEARTBEAT as CLUSTER_HEARTBEAT, VLAN_PROBE as CLUSTER_VLAN_PROBE, heartbeat_counters, vlan_probe_status
 from .live_cluster_peer import ClusterPeerObservations, TARGET_TOKEN as CLUSTER_TARGET_TOKEN
+from .client_trail import COMMAND as CLIENT_TRAIL, client_trail
+from .live_client_trail import ClientTrailObservations
 from .selected_history import capture as capture_selected_history, Receipt
 
 PARSERS={
@@ -69,7 +71,7 @@ class Reading:
     selected_receipt: Receipt|None=None
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None):
         self.controller=controller;self.session_factory=session_factory
         self.clock=clock;self.wall=wall
         self.field_approval=field_approval;self.enable_cluster=enable_cluster;self.neighbor_approval=neighbor_approval;self.history_approval=history_approval;self.manual_detail=bool(manual_detail);self.resource_approval=resource_approval;self.anchor_approval=anchor_approval
@@ -80,6 +82,7 @@ class ControllerWorker:
         self.radio_stats=RadioStats(stats_approval) if live_detail and stats_approval is not None else None
         self.monitor_ap_list=MonitorApList(monitor_approval) if live_detail and monitor_approval is not None else None
         self.cluster_peer_obs=ClusterPeerObservations(cluster_peer_approval) if live_detail and enable_cluster and cluster_peer_approval is not None else None
+        self.client_trail_obs=ClientTrailObservations(client_trail_approval) if live_detail and client_trail_approval is not None else None
         self.selected_detail_next=float("-inf")
         self.retain_selected_history=False
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
@@ -109,6 +112,7 @@ class ControllerWorker:
         if self.radio_stats:self.radio_stats.clear()
         if self.monitor_ap_list:self.monitor_ap_list.clear()
         if self.cluster_peer_obs:self.cluster_peer_obs.clear()
+        if self.client_trail_obs:self.client_trail_obs.clear()
         if self.session is not None:
             try:self.session.close()
             finally:self.session=None
@@ -167,9 +171,9 @@ class ControllerWorker:
             if p is None:
                 reading=self._detail_tick()
                 # Existing detail reservations take priority over selected investigations.
-                if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list or self.cluster_peer_obs) and not self.jobs.pending(self.wall()):
+                if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list or self.cluster_peer_obs or self.client_trail_obs) and not self.jobs.pending(self.wall()):
                     reading=self._selected_detail_tick()
-                if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST,CLUSTER_HISTORY,CLUSTER_HEARTBEAT,CLUSTER_VLAN_PROBE)):
+                if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST,CLUSTER_HISTORY,CLUSTER_HEARTBEAT,CLUSTER_VLAN_PROBE,CLIENT_TRAIL)):
                     # Do not retain AP/client targets, payloads or exception text.
                     self.detail_outcomes[reading.command]=(reading.status,reading.observed_at,reading.generation)
                 return reading
@@ -261,6 +265,7 @@ class ControllerWorker:
                     "radio_stats_evidence":self.radio_stats.project(self,fingerprint(self.session),int(self.wall())) if self.radio_stats else None,
                     "monitor_ap_list_evidence":self.monitor_ap_list.project(self,fingerprint(self.session),int(self.wall())) if self.monitor_ap_list else None,
                     "cluster_peer_evidence":self.cluster_peer_obs.project(self,fingerprint(self.session),int(self.wall())) if self.cluster_peer_obs else None,
+                    "client_trail_evidence":self.client_trail_obs.project(self,fingerprint(self.session),int(self.wall())) if self.client_trail_obs else None,
                     "heartbeat_age_seconds":round(max(0,now-self.last_heartbeat),1)}
         finally:self.lock.release()
     def user_frame(self):
@@ -414,8 +419,41 @@ class ControllerWorker:
             finally:
                 self.schedule.protection.account(now,self.clock(),True)
         if self.cluster_peer_obs:
-            return self._cluster_peer_tick(now,available)
+            res=self._cluster_peer_tick(now,available)
+            if res is not None:return res
+        if self.client_trail_obs:
+            return self._client_trail_tick(now,available)
         return None
+    def _client_trail_tick(self,now,available):
+        protection=self.schedule.protection
+        selected=self.client_trail_obs.select(self,fingerprint(self.session),int(self.wall()),now)
+        if selected is None:return None
+        target,context=selected
+        if not protection.allowed(Poll(CLIENT_TRAIL,self.client_trail_obs.interval,10,5,True),now):return None
+        self.selected_detail_next=now+60
+        self.client_trail_obs.begin(target,now)
+        try:
+            raw=self.session.run(CLIENT_TRAIL,target=target,timeout=min(10,available),idle_timeout=min(10,available))
+            if DENIED.search(raw) or UNSUPPORTED.search(raw):
+                self.detail_disabled.add(CLIENT_TRAIL)
+                self.client_trail_obs.clear()
+                status="permission_denied" if DENIED.search(raw) else "unsupported"
+            else:
+                try:value=client_trail(raw,target)
+                except (ValueError,TypeError):status="parse_error"
+                else:
+                    at=int(self.wall())
+                    if self.client_trail_obs.context(self,target,fingerprint(self.session),at)!=context:
+                        status="withheld"
+                    else:
+                        self.client_trail_obs.record(target,context,at,value)
+                        status="success"
+            return Reading(CLIENT_TRAIL,status,int(self.wall()),generation=self.generation)
+        except Exception as exc:
+            self._failed(type(exc).__name__)
+            return Reading(CLIENT_TRAIL,"transport_error",int(self.wall()),generation=self.generation)
+        finally:
+            protection.account(now,self.clock(),True)
     def _cluster_peer_tick(self,now,available):
         protection=self.schedule.protection
         selected=self.cluster_peer_obs.select(self,fingerprint(self.session),int(self.wall()),now)

@@ -59,3 +59,8 @@ Optional default-off service collection is gated by `config/monitor-ap-validatio
 ### C08/C09/C11 protected conditional cluster peer collection
 
 Optional default-off service collection is gated by `config/cluster-peer-validation.json` (`aos8-cluster-peer-observation-v1`) with an explicit per-controller command subset (`C08`, `C09`, `C11`), requiring `enable_cluster=True`, standard profile, fresh `show lc-cluster group-membership` observation, and the explicit `cluster_approved` command builder token (`command(name)` without target remains rejected). Shares the existing 60-second WLC selected-detail cooldown, 180-second per-command cooldown, and denial/unsupported latch. Admin projection (`cluster_peer_evidence`) redacts peer IP addresses and raw timestamps, emitting only bounded status/reason/label/nonzero counts and explicit unverified provenance flags.
+
+
+### D09 protected conditional client trail collection
+
+Optional default-off service collection is gated by `config/client-trail-validation.json` (`aos8-client-trail-observation-v1`) with an explicit bounded target MAC list (max 5 per controller), requiring standard profile, valid Radio approval window, shared 60-second WLC cooldown, 180-second per-target cooldown, and denial/unsupported latch. Admin projection (`client_trail_evidence`) redacts all client MACs, BSSIDs, ESSIDs, AP names, reasons, and timestamps, emitting only aggregate event counts and explicit unverified flags.

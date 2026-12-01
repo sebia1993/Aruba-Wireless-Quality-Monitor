@@ -21,7 +21,7 @@ def command(name, target=None):
         return name
     if name in AP_COMMANDS and isinstance(target,str) and AP.fullmatch(target):
         return name+" ap-name "+target
-    if name in ("show ap association client-mac","show ap arm neighbors bssid") and isinstance(target,str) and MAC.fullmatch(target):
+    if name in ("show ap association client-mac","show ap arm neighbors bssid","show ap client trail-info") and isinstance(target,str) and MAC.fullmatch(target):
         return name+" "+target
     if (name=="show ap debug radio-stats" and type(target) is tuple and len(target)==2
             and isinstance(target[0],str) and AP.fullmatch(target[0])

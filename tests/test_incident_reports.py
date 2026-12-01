@@ -106,3 +106,22 @@ class IncidentReportTests(unittest.TestCase):
             self.assertNotIn("private-marker",incident_csv(bad).decode("utf-8-sig"))
             self.assertNotIn("private-marker",incident_html(bad).decode("utf-8"))
             self.assertNotIn("30분 이내 반복 RF 위험 관측",summary(bad))
+
+    def test_compound_cause_and_contrary_review_summary(self):
+        base={
+            "incident_id":"a"*32,"ap_name":"AP-1","controller":"w1","band":"5GHz",
+            "state":"PERSISTENT","revision":2,"first_at":1000,"last_at":1360,"ended_at":None,
+            "evidence":{"observed_at":1360,"utilization":88,"interference":35,"noise":-82,
+                        "quality_score":30,"candidates":[{"code":"RF04"},{"code":"RF05"}]},
+            "reviews":[{"revision":2,"at":1400,"verdict":"contradicted","reason":"conflicting_evidence","candidate":"RF04"}],
+            "timeline":[],"prior_resolved_observation":None,"repeat_observation_assessed":True,
+            "repeat_observation":None,
+        }
+        text=summary(base)
+        self.assertIn("복합 원인 후보 관측 : RF04, RF05 (단일 원인 확정 불가)",text)
+        self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",text)
+        single=dict(base,evidence=dict(base["evidence"],candidates=[{"code":"RF04"},{"code":"UNKNOWN"}]),reviews=[])
+        text_single=summary(single)
+        self.assertNotIn("복합 원인 후보 관측",text_single)
+        self.assertNotIn("반대 증거 기록 존재",text_single)
+

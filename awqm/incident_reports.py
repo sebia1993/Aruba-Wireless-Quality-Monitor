@@ -261,10 +261,16 @@ def summary(detail):
                     continue
                 lines.insert(-1,f'  * CL01 {stage} 과거 관측 : CPU {metric(row["common_cpu_percent"],"%")} ({row["common_cpu_at_kst"]}), Datapath 1초/4초 {metric(row["common_datapath_max_1s_percent"],"%")}/{metric(row["common_datapath_max_4s_percent"],"%")} ({row["common_datapath_at_kst"]}), Radio 관측 {row["common_radio_at_kst"]} (원인·서비스 영향 미확정)')
     reviews=detail.get("reviews",[])
+    distinct_codes=sorted({c["code"] for c in detail.get("evidence",{}).get("candidates",[])
+                           if isinstance(c,dict) and isinstance(c.get("code"),str) and c["code"]!="UNKNOWN"})
+    if len(distinct_codes)>=2:
+        lines.append(f'  * 복합 원인 후보 관측 : {", ".join(distinct_codes)} (단일 원인 확정 불가)')
     if reviews:
         r=reviews[0]
         current="현재 근거" if r["revision"]==detail["revision"] else "이전 근거"
         lines.append(f'  * 운영자 검증 : {VERDICTS.get(r["verdict"],"미확인")} / {CANDIDATES.get(r["candidate"],"미확인")} ({current} #{r["revision"]}, {time_label(r["at"])})')
+        if any(x.get("verdict")=="contradicted" or x.get("reason")=="conflicting_evidence" for x in reviews):
+            lines.append("  * 반대 증거 기록 존재 (원인 후보 재검토 필요)")
     else:lines.append("  * 운영자 검증 기록 없음")
     lines.append("  * 실제 장비 조치 및 서비스 정상화 여부는 기록되지 않음")
     if detail.get("timeline_truncated") or detail.get("reviews_truncated"):
