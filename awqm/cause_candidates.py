@@ -301,6 +301,8 @@ def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
                          source=str(mgmt_curr.get("source") or "unverified"))
     if not isinstance(mgmt_prev, dict) or not isinstance(mgmt_curr, dict) or not isinstance(radio_risk, dict):
         return _withheld("missing_input", target_code="RF08")
+    if mgmt_prev.get("approval_valid") is False:
+        return _withheld("approval_expired_or_revoked", target_code="RF08")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF08")
     risk_radio = radio_risk.get("radio_id")
@@ -316,7 +318,7 @@ def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
         return _withheld("unverified_management_counter", target_code="RF08",
                          source=str(mgmt_curr.get("source") or "unverified"))
     if (mgmt_prev.get("epoch") != mgmt_curr.get("epoch") or not mgmt_curr.get("epoch")
-            or mgmt_prev.get("source") != mgmt_curr.get("source")):
+            or not mgmt_curr.get("source") or mgmt_prev.get("source") != mgmt_curr.get("source")):
         return _withheld("epoch_or_source_mismatch", target_code="RF08")
     t0, t1 = mgmt_prev.get("observed_at"), mgmt_curr.get("observed_at")
     if type(t0) is not int or type(t1) is not int or t1 <= t0:
@@ -420,9 +422,9 @@ def evaluate_rf07(rf_obs, radio_risk):
     interference = rf_obs.get("interference")
     noise = rf_obs.get("noise")
     basis = []
-    if isinstance(interference, (int, float)) and not isinstance(interference, bool) and interference >= 30:
+    if type(interference) in (int, float) and 30 <= interference <= 100:
         basis.append("interference_at_or_above_30")
-    if isinstance(noise, (int, float)) and not isinstance(noise, bool) and noise > -80:
+    if type(noise) in (int, float) and -80 < noise <= 0:
         basis.append("noise_above_minus_80")
     if not basis:
         return _withheld("no_interference_or_noise_anomaly", target_code="RF07", source=source)
