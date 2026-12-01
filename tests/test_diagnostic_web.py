@@ -268,6 +268,17 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(req("POST",association_path,urlencode(search_form|{"csrf":"bad"}),{**form,**admin_h})[0],401)
                 with audit._db() as db:
                     self.assertEqual(db.execute("SELECT DISTINCT target FROM audit WHERE event='association_history'").fetchall(),[(None,)])
+                inventory_path="/api/admin/radio-inventory/search"
+                inventory_form={"csrf":auth.session(admin_token).csrf,"q":"","page":"1","size":"8","controller":"",
+                                "band":"","freshness":"","risk_status":"","ip":"192.0.2.15","group":"private-ap-group"}
+                for request_headers,expected in ((form,401),({**form,**h},403),({**form,**admin_h},200)):
+                    code,_,response=req("POST",inventory_path,urlencode(inventory_form),request_headers)
+                    self.assertEqual(code,expected)
+                    self.assertNotIn(b"private-ap-group",response)
+                    self.assertNotIn(b"192.0.2.15",response)
+                self.assertEqual(req("POST",inventory_path,urlencode(inventory_form|{"csrf":"bad"}),{**form,**admin_h})[0],401)
+                with audit._db() as db:
+                    self.assertEqual(db.execute("SELECT target FROM audit WHERE event='ap_inventory_search'").fetchall(),[(None,)])
                 status,_,raw=req("GET",history_path,headers=admin_h)
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw),{"enabled":False,"rows":[],"next_cursor":None})

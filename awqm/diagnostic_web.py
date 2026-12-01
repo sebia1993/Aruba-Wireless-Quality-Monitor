@@ -387,6 +387,16 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,view.association_page(d["id"],int(d["page"]),query=d["q"],
                         ssid=d["ssid"],controller=d["controller"],band=d["band"],
                         start=int(d["start"]) if d["start"] else None,end=int(d["end"]) if d["end"] else None))
+                elif self.path=="/api/admin/radio-inventory/search":
+                    s=auth.session(self._token())
+                    if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                    d=self._form({"csrf","q","page","size","controller","band","freshness","risk_status","ip","group"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    if not (d["ip"] or d["group"]):raise ValueError("inventory filter required")
+                    audit.record(s.username,"ap_inventory_search")
+                    self._json(200,view.page(d["q"],int(d["page"]),int(d["size"]),controller=d["controller"],
+                        band=d["band"],freshness=d["freshness"],risk_status=d["risk_status"],
+                        inventory_ip=d["ip"],ap_group=d["group"]))
                 elif self.path in ("/api/interests/add","/api/interests/add-ap","/api/interests/remove"):
                     s=auth.session(self._token())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")

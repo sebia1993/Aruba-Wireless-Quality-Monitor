@@ -4,7 +4,7 @@ The writer publishes snapshots; browser refresh does not trigger SSH. Radio
 identifiers contain wired MACs internally and are replaced by opaque tokens.
 No client MAC, username, SSID or raw CLI data is included in this interface.
 """
-import hashlib,hmac,secrets,re,sqlite3
+import hashlib,hmac,secrets,re,sqlite3,ipaddress
 from copy import deepcopy
 from threading import RLock
 from .reporting import csv_report,html_report,WINDOWS,timestamp
@@ -40,7 +40,7 @@ class DiagnosticView:
         if store.mode!="diagnostic":raise ValueError("diagnostic store required")
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.neighbor_views={};self.neighbor_enabled=False
-        self.publication_revision=0;self.ap_index={}
+        self.publication_revision=0;self.ap_index={};self.inventory_filters={}
         if selected_history is not None and selected_history.store is not store:
             raise ValueError("selected history store mismatch")
         self.selected_history=selected_history
@@ -58,9 +58,10 @@ class DiagnosticView:
     def radio_present(self,radio_id):
         with self.lock:
             return self.token(radio_id) in self.index
-    def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None):
+    def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None):
         now=int(self.clock())
         with self.lock:
+            self.inventory_filters={}
             if available:
                 snapshot=self.store.snapshot()
                 if snapshot["pending_writes"]:
@@ -79,6 +80,13 @@ class DiagnosticView:
                     live=(r["radio_id"],r["observed_at"]) in current
                     q=(quality or {}).get(r["radio_id"],{})
                     approved=bool(live and q.get("observed_at")==r["observed_at"] and now<q.get("valid_until",0))
+                    if approved and physical and inventory_claims:
+                        key=(r["controller"],physical.split(":",1)[1],r["ap_name"],r["band"],r["channel"],r["observed_at"])
+                        claim=inventory_claims.get(key)
+                        if claim and claim[3]==q.get("approval") and now<claim[2]:
+                            addr,group,until,_=claim
+                            self.inventory_filters[token]=(self.token("inventory-ip\0"+addr),
+                                self.token("inventory-group\0"+group) if group else None,min(until,q["valid_until"]))
                     rows.append(dict(id=token,ap_name=r["ap_name"],controller=r["controller"],band=r["band"],
                         channel=r["channel"],utilization=r["utilization"],interference=r["interference"],
                         noise=r["noise"],observed_at=r["observed_at"],
@@ -121,7 +129,7 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group=""):
         validate_filters(controller,band)
         if not isinstance(freshness,str) or freshness not in ("","observed","stale_or_unconfirmed"):
             raise ValueError("invalid Radio freshness filter")
@@ -130,6 +138,10 @@ class DiagnosticView:
         if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
+        ip_token=self.token("inventory-ip\0"+str(ipaddress.ip_address(inventory_ip))) if inventory_ip else None
+        if not isinstance(ap_group,str) or len(ap_group)>128 or any(ord(c)<32 for c in ap_group):
+            raise ValueError("invalid AP group")
+        group_token=self.token("inventory-group\0"+ap_group) if ap_group else None
         with self.lock:
             meta=dict(self.meta);meta.pop("operations",None);now=int(self.clock())
             stale=not meta.get("available") or not 0<=now-meta.get("published_at",0)<=20
@@ -141,6 +153,11 @@ class DiagnosticView:
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
+            if ip_token or group_token:
+                eligible={token for token,(ip,group,until) in self.inventory_filters.items()
+                          if not stale and now<until and (not ip_token or ip_token==ip)
+                          and (not group_token or group_token==group)}
+                rows=[r for r in rows if r["id"] in eligible]
             if freshness:
                 # Match the same public freshness that will be returned, not
                 # the cached value from an expired coordinator publication.

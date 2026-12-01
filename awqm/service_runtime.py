@@ -25,6 +25,7 @@ from .archive_retention import load_archive_retention
 from .live_neighbors import LiveNeighbors,load_neighbor_approvals
 from .association_history import AssociationHistory,load_history_approvals,load_key
 from .diagnostic_view import DiagnosticView
+from .search_filters import inventory_search_claims
 from .manual_jobs import load_manual_policy
 from .durable_jobs import ProtectedJobs
 from .operations import configured_ops
@@ -148,7 +149,9 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
                              client_enabled=bool(getattr(engine,"live_clients",None)),
                              neighbor_views=getattr(engine,"neighbor_views",{}),
                              neighbor_enabled=bool(getattr(engine,"live_neighbors",None)),
-                             anchor_views=getattr(engine,"anchor_views",{}))
+                             anchor_views=getattr(engine,"anchor_views",{}),
+                             inventory_claims=inventory_search_claims(getattr(engine,"snapshots",{}),
+                                 getattr(engine,"workers",{}),int(wall())) if level!="critical" and not engine.error else {})
             write_json(status_path,{"state":"running","at":int(wall()),"disk_level":level,
                 "result":result,"maintenance":getattr(engine,"last_maintenance",{}),
                 "operations":result.get("operations"),

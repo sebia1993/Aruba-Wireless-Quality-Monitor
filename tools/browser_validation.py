@@ -207,7 +207,11 @@ def fixture(root):
     client = dict(id="c"*32, ap_name=risk.ap_name, controller=risk.controller, band=risk.band,
                   valid_until=now+300, observed_at=now, health=72, snr=19, last_phy_rate=144,
                   quality_score=63, quality_status="degraded", private_marker="internal-client-fixture")
+    filtered=rows[0]
+    quality[filtered.radio_id]={"observed_at":filtered.observed_at,"valid_until":now+3600,"approval":"fixture"}
+    claim=(filtered.controller,filtered.ap_id.split(":",1)[1],filtered.ap_name,filtered.band,filtered.channel,filtered.observed_at)
     view.publish(meta,[(r.radio_id,r.observed_at) for r in rows],quality=quality,
+                 inventory_claims={claim:("192.0.2.15","fixture-private-group",now+300,"fixture")},
                  client_views=[client],client_enabled=True)
     return view
 
@@ -542,6 +546,7 @@ def browser_test(output):
                             expect(page.locator("#selected-history")).to_have_count(0)
                             expect(page.get_by_role("button",name="관리자 상태 조회",exact=True)).to_have_count(0)
                             expect(page.get_by_role("region",name="보호된 단말 접속 이력")).to_have_count(0)
+                            expect(page.locator("#inventory-ip")).to_have_count(0)
                             expect(page.locator("#cl02-history")).to_have_count(0)
                             require(verified_get(context,url,"/api/admin/cl02-history?start=0&end=1",cert)[0]==403,
                                     "operator CL02 history endpoint not denied")
@@ -609,6 +614,14 @@ def browser_test(output):
                         login(page,url,"admin",fragment)
                         expect(page.locator("#detailBody h3").first).to_contain_text("DEMO-BROWSER-0001")
                         page.get_by_role("link",name="목록으로 돌아가기").click()
+                        page.get_by_label("AP 관리 IP (정확히)").fill("192.0.2.15")
+                        page.get_by_label("AP 그룹 (정확히)").fill("fixture-private-group")
+                        with page.expect_response(lambda r: r.url.endswith("/api/admin/radio-inventory/search")) as filtered:
+                            page.get_by_role("search",name="통합 검색").get_by_role("button",name="검색",exact=True).click()
+                        require(filtered.value.status==200,"admin AP inventory search failed")
+                        found=page.get_by_role("region",name="AP / Radio")
+                        expect(found.get_by_text("DEMO-BROWSER-0001",exact=True)).to_be_visible()
+                        expect(found).not_to_contain_text("fixture-private-group")
                         page.locator('[data-view="admin"]').click()
                         page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()

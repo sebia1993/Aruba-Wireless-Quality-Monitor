@@ -25,7 +25,7 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){sessionGeneration++;interestSyncSeq++;knownServerUnloaded=0;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){for(const id of ["inventory-ip","inventory-group"]){const field=$(id);if(field){field.value="";field.disabled=true;}}sessionGeneration++;interestSyncSeq++;knownServerUnloaded=0;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await fetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Error("unavailable");return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -47,7 +47,7 @@ function neighborPanel(r){
 
 const manualAttempts=new Map();
 const jobLabels={queued:"접수 완료 · 대기",deferred:"보호 정책 대기",running:"CLI 조회 중",completed:"CLI 조회 완료",failed:"조회 실패",cancelled:"예약 취소",expired:"예약 만료",skipped:"조회 불가",receipt_unavailable:"결과 확인 불가"};
-const jobReasons={restart_context_lost:"서비스 재시작 후 예약 문맥 만료",interrupted_outcome_unknown:"중단된 작업의 결과 미확인",approval_changed:"승인 문맥 변경",collection_paused:"수집 일시정지",maintenance_context_changed:"점검 전 예약 종료",service_instance_changed:"서비스 인스턴스 변경 · 새로고침 필요",manual_detail_disabled:"수동 조사 비활성",current_attested_congestion_required:"현재 검증된 지속 혼잡 Radio 필요",observation_unavailable:"현재 관측 확인 불가",client_attestation_unavailable:"단말 지표 검증 필요",command_unavailable:"지원하지 않는 조회 명령",controller_ap_queue_full:"WLC 대기열 가득 참",ap_cooldown:"동일 AP 재조회 대기",queue_not_accepted:"예약 접수 불가",shared_job_not_cancellable:"공유 예약은 취소할 수 없음",receipt_capacity_reached:"접수 이력 상한 도달",service_stopping:"서비스 종료 중"};
+const jobReasons={dispatch_context_changed:"실행 직전 대상·승인·부하 상태 변경",restart_context_lost:"서비스 재시작 후 예약 문맥 만료",interrupted_outcome_unknown:"중단된 작업의 결과 미확인",approval_changed:"승인 문맥 변경",collection_paused:"수집 일시정지",maintenance_context_changed:"점검 전 예약 종료",service_instance_changed:"서비스 인스턴스 변경 · 새로고침 필요",manual_detail_disabled:"수동 조사 비활성",current_attested_congestion_required:"현재 검증된 지속 혼잡 Radio 필요",observation_unavailable:"현재 관측 확인 불가",client_attestation_unavailable:"단말 지표 검증 필요",command_unavailable:"지원하지 않는 조회 명령",controller_ap_queue_full:"WLC 대기열 가득 참",ap_cooldown:"동일 AP 재조회 대기",queue_not_accepted:"예약 접수 불가",shared_job_not_cancellable:"공유 예약은 취소할 수 없음",receipt_capacity_reached:"접수 이력 상한 도달",service_stopping:"서비스 종료 중"};
 async function jobPost(action,data){
   const csrf=document.querySelector("input[name=csrf]").value;
   const r=await fetch("/api/manual-jobs/"+action,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({...data,csrf}),cache:"no-store"});
@@ -1652,7 +1652,17 @@ function searchGroup(parent,kind,title,query,end,filters){
     }
     body.replaceChildren(el("p","조회 중"));
     try{
-      const result=await request("/api/"+kind+"?"+params);
+      let result;
+      if(kind==="radios"&&(filters.inventoryIp||filters.apGroup)){
+        const csrf=document.querySelector("input[name=csrf]").value;
+        const response=await fetch("/api/admin/radio-inventory/search",{method:"POST",cache:"no-store",
+          headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({csrf,
+            q:query,page:String(number),size:"8",controller:filters.controller,band:filters.band,
+            freshness:filters.radioFreshness,risk_status:filters.radioRisk,ip:filters.inventoryIp,group:filters.apGroup})});
+        if(response.status===401){invalidate();return;}
+        if(!response.ok)throw Error("inventory search unavailable");
+        result=await response.json();
+      }else result=await request("/api/"+kind+"?"+params);
       if(expired||!panel.isConnected||attempt!==serial)return;
       body.replaceChildren();
       if(!result.rows.length){
@@ -1751,7 +1761,10 @@ function render(){
       " · 위험 이력 상태: "+(historyStatus[submittedFilters.incidentStatus]||"전체")+
       " · 각 상태 필터는 해당 결과 그룹에만 적용됩니다. 관측 및 이력 상태는 실제 서비스 정상/장애 판정이 아닙니다."));
     const end=Math.floor(Date.now()/1000)+1;
-    if(/^parent:/i.test(submittedSearch)){
+    if(submittedFilters.inventoryIp||submittedFilters.apGroup){
+      c.append(el("p","입력한 AP 관리 IP·그룹과 정확히 일치하는 현재 승인 Radio만 표시합니다."));
+      searchGroup(c,"radios","AP / Radio",submittedSearch,end,submittedFilters);
+    }else if(/^parent:/i.test(submittedSearch)){
       c.append(el("p","상위 Incident ID 정확히 일치하는 최초 하위 구성원만 검색합니다. 정상화·서비스 영향 판정은 별도입니다."));
       searchGroup(c,"incidents","공통 Incident 하위 장애 이력",submittedSearch,end,submittedFilters);
     }else{
@@ -1818,12 +1831,19 @@ $("nav").addEventListener("click",e=>{const v=e.target.dataset.view;if(v)navigat
 $("interest-open").addEventListener("click",()=>navigate("interest"));
 window.addEventListener("pagehide",()=>{interestTargets.clear();});
 window.addEventListener("pageshow",event=>{if(event.persisted)location.reload();});
+if($("role").textContent.trim()==="권한: admin"){
+  for(const [id,title,limit] of [["inventory-ip","AP 관리 IP (정확히)",45],["inventory-group","AP 그룹 (정확히)",128]]){
+    const label=el("label",title),input=el("input");input.id=id;input.maxLength=limit;input.autocomplete="off";
+    label.append(input);$("global-search").querySelector(".global-filters").append(label);
+  }
+}
 $("global-search").addEventListener("submit",event=>{
   event.preventDefault();
   const query=$("global-query").value.trim();
   const filters={controller:$("global-wlc").value.trim(),band:$("global-band").value,
+    inventoryIp:$("inventory-ip")?.value.trim()||"",apGroup:$("inventory-group")?.value.trim()||"",
     radioFreshness:$("global-radio-freshness").value,radioRisk:$("global-radio-risk").value,incidentStatus:$("global-incident-status").value};
-  if(expired||(!query&&!filters.controller&&!filters.band&&!filters.radioFreshness&&!filters.radioRisk&&!filters.incidentStatus))return;
+  if(expired||(!query&&!Object.values(filters).some(Boolean)))return;
   if(filters.controller&&!/^[A-Za-z0-9_.-]{1,64}$/.test(filters.controller)){
     notice("WLC ID 형식 확인 · 영문, 숫자, 점, 밑줄, 하이픈만 허용");return;
   }

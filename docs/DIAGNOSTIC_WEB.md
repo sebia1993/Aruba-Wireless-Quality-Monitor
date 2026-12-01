@@ -75,6 +75,15 @@ of each segment. The service checks the current grants before counting and
 paginating. Filter values travel in the HTTPS form body and are omitted from
 the audit event. See [Association history](ASSOCIATION_HISTORY.md).
 
+Admins can filter current Radio results by an exact AP management IP or AP
+group. A match requires committed Radio data and a current approved AAC
+inventory, anchor, Radio summary and service connection. Group values must
+agree across the AP database and Radio summary. The authenticated POST sends
+filter values in its body. Responses contain the existing public Radio fields
+and the audit records only the access event. The lookup reads cached data.
+An absent result can mean missing approval, expired input or an unresolved
+mapping. The ordinary operator Radio search does not search these fields.
+
 ## Account interests
 
 Open a Radio detail and select **동일 물리 AP Radio 조회** to confirm the

@@ -1,8 +1,5 @@
-"""Exact filters for already-public diagnostic search fields.
-
-No raw device or client identifier is accepted as a new search field.
-Controller IDs are case-sensitive, matching their configured identity.
-"""
+"""Public diagnostic filters and transient approved AP inventory search metadata."""
+from collections import Counter, defaultdict
 import re
 
 _CONTROLLER = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
@@ -18,3 +15,46 @@ def validate_filters(controller="", band=""):
 
 def matches(row, controller="", band=""):
     return (not controller or row["controller"] == controller) and (not band or row["band"] == band)
+
+
+def inventory_search_claims(snapshots, workers, now):
+    """Join existing AAC readings only. The view matches these to committed Radio rows."""
+    claims = {}
+    groups = defaultdict(set)
+    for controller, snap in snapshots.items():
+        worker = workers.get(controller)
+        approval = getattr(worker, "field_approval", None)
+        if (snap is None or not approval or worker.session is None or worker.schedule.paused
+                or snap.field_connection != f"{worker.instance_id}:{worker.generation}"
+                or snap.field_tag != approval.tag or snap.inventory_at is None or snap.anchor_at is None
+                or not snap.field_until):
+            continue
+        radio_age = 360 if snap.field_profile == "safe" else 90
+        times = (snap.observed_at, snap.inventory_at, snap.anchor_at)
+        until = min(snap.field_until, snap.observed_at+radio_age+1, snap.inventory_at+661, snap.anchor_at+151)
+        if min(times) < approval.approved_at or max(times) > now or now >= until:
+            continue
+        inventory = defaultdict(list)
+        for ap in snap.inventory:
+            inventory[(ap["name"], ap["ip"])].append(ap)
+            if ap.get("group"):
+                groups[ap["mac"]].add(ap["group"])
+        owners = Counter((ap["name"], ap["ip"]) for ap in snap.active if "A" in ap["roles"])
+        for radio in snap.radios:
+            pair = (radio["name"], radio["ip"])
+            candidates = inventory.get(pair, ())
+            if not radio["service"] or owners[pair] != 1 or len(candidates) != 1:
+                continue
+            ap = candidates[0]
+            group = ap.get("group")
+            if not group or group in ("-", "N/A") or group != radio.get("group"):
+                group = None
+            key = (controller, ap["mac"], radio["name"], radio["band"], radio["channel"], snap.observed_at)
+            # Duplicate summaries cannot establish a unique Radio.
+            claims[key] = None if key in claims else (ap["ip"], group, until, snap.field_tag[:12])
+    confirmed = {}
+    for key, claim in claims.items():
+        if claim is not None:
+            addr, group, until, tag = claim
+            confirmed[key] = (addr, group if len(groups[key[1]]) == 1 else None, until, tag)
+    return confirmed

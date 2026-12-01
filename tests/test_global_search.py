@@ -27,6 +27,42 @@ class GlobalSearchTests(unittest.TestCase):
     def publish(self, enabled=True):
         self.view.publish({}, client_views=[self.client], client_enabled=enabled)
 
+    def test_admin_inventory_search_requires_current_anchor_approval_and_exact_values(self):
+        from types import SimpleNamespace
+        from awqm.aos8 import ControllerSnapshot
+        from awqm.search_filters import inventory_search_claims
+        ap="site:02:00:00:00:00:02"
+        radio=replace(observation(1000),ap_id=ap,radio_id=ap+":0")
+        self.store.save(radio)
+        addr,group="192.0.2.15","fixture-private-group"
+        inventory=dict(ip=addr, group=group, name=radio.ap_name,mac=radio.ap_id.split(":",1)[1])
+        summary=dict(name=radio.ap_name,ip=addr,band=radio.band,channel=radio.channel,group=group,service=True)
+        snap=ControllerSnapshot("w1",1000,[inventory],[dict(name=radio.ap_name,ip=addr,roles=["A"])],[summary],inventory_at=990,anchor_at=855,
+            field_tag="tag",field_until=1700,field_connection="session:1")
+        worker=SimpleNamespace(session=object(),instance_id="session",generation=1,
+            field_approval=SimpleNamespace(tag="tag",approved_at=850),schedule=SimpleNamespace(paused=False))
+        quality={radio.radio_id:dict(observed_at=1000,valid_until=1700,approval="tag")}
+        def publish(s):
+            claims=inventory_search_claims({"w1":s},{"w1":worker},self.now)
+            self.view.publish({},[(radio.radio_id,1000)],quality=quality,inventory_claims=claims)
+        publish(snap)
+        def lookup(**kwargs):
+            return self.view.page(**kwargs)
+        result=lookup(inventory_ip=addr,ap_group=group)
+        self.assertEqual(result["total"],1)
+        self.assertNotIn(addr,json.dumps(result))
+        self.assertNotIn(group,json.dumps(result))
+        self.assertEqual(lookup(query=addr)["total"],0)
+        self.assertEqual(lookup(ap_group=group[:-1])["total"],0)
+        self.now=1006
+        self.assertEqual(lookup(inventory_ip=addr)["total"],0)
+        self.now=1000
+        publish(replace(snap,radios=[dict(summary,group="other")]))
+        self.assertEqual(lookup(ap_group=group)["total"],0)
+        worker.generation=2
+        publish(snap)
+        self.assertEqual(lookup(inventory_ip=addr)["total"],0)
+
     def test_exact_client_rechecks_approval_and_publication_before_revealing_fields(self):
         token = self.client["id"]
         def lookup():
