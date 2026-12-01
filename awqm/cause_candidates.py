@@ -1762,7 +1762,8 @@ class AttestedCauseInputProvider:
                 uplink_rows = [p for p in d07_obs.get("ports", ()) if p.get("port") in approved_ports]
                 # Only confirmed physical uplink ports with explicit oper == "down" count as Down.
                 oper_down = any(p.get("admin") == "enabled" and p.get("oper") == "down" for p in uplink_rows)
-                half_duplex = any(p.get("duplex") == "half" and _live_port_speed(p) is not None for p in uplink_rows)
+                half_duplex = any(p.get("admin") == "enabled" and p.get("oper") == "up"
+                                  and p.get("duplex") == "half" for p in uplink_rows)
                 ctx_changed = any(p.get("counter_boundary_hint") == "reported_port_context_changed" for p in uplink_rows)
                 cnt_dec = any(p.get("counter_boundary_hint") == "reported_decrease" for p in uplink_rows)
                 out["ap02"] = {

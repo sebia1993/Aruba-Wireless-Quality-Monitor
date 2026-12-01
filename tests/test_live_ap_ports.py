@@ -194,10 +194,11 @@ class PortWorkerTests(unittest.TestCase):
         provider=AttestedCauseInputProvider({"w1":cause},collector_adapter=ServiceCauseInputAdapter())
         replaced=response().replace(MAC,"02:00:00:00:00:09").replace("2.5 Gb/s","1 Gb/s")
         faster=replaced.replace("1 Gb/s","5 Gb/s")
+        half_unknown_speed=faster.replace("5 Gb/s full","N/A half")
         for body,reason in (
-                (replaced,None), (replaced.replace("enabled up","disabled down"),None),
-                (replaced,None), (faster,None), (faster.replace("enabled up","enabled down"),"ap_port_oper_down"),
-                (faster,None), (replaced.replace(" full "," half "),"ap_port_half_duplex")):
+                (replaced,None), (half_unknown_speed.replace("enabled up","disabled up"),None),
+                (replaced,None), (faster,None), (half_unknown_speed.replace("enabled up","enabled down"),"ap_port_oper_down"),
+                (faster,None), (half_unknown_speed,"ap_port_half_duplex")):
             self.refresh(w)
             self.session.responses[COMMAND]=body
             self.assertEqual(w.tick().status,"success")
@@ -211,6 +212,7 @@ class PortWorkerTests(unittest.TestCase):
             snapshot=snap(self.now,tag=cause.radio_tag,connection=frame["connection"])
             data=provider.resolve(r,risk,snapshot=snapshot,detail_frame=frame,now=self.now)["ap02"]
             candidate=evaluate_ap02(data,risk)
+            self.assertEqual(data["duplex_mismatch_or_half"],reason=="ap_port_half_duplex")
             if reason:
                 self.assertEqual(candidate["code"],"AP02")
                 self.assertIn(reason,candidate["basis"])
