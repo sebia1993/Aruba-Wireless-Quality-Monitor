@@ -1237,8 +1237,11 @@ function operationsPanel(){
         ports.append(el("h4",id),el("p","선택 AP "+evidence.selected_count+"대 · 현재 관측 "+evidence.rows.length+"대"));
         if(!evidence.rows.length)ports.append(el("p","현재 관측 없음 또는 대상 검증·수집 보호로 보류"));
         for(const item of evidence.rows){
-          ports.append(el("h4",item.ap_name+" · 수신 "+kst(item.received_at)),
-            table(["포트","Admin","Oper","속도 Mbps","Duplex","STP","TX 패킷","TX Bytes","RX 패킷","RX Bytes","카운터 경계 참고"],
+          ports.append(el("h4",item.ap_name+" · 수신 "+kst(item.received_at)));
+          if(item.hardware_model==="AP-535"){
+            ports.append(el("p","AP-535 제조사 사양 · E0와 E1은 각각 100, 1000, 2500, 5000 Mbps를 지원합니다. 전원 공급과 IPM 설정에 따라 한 포트의 사용이 제한될 수 있습니다."));
+          }
+          ports.append(table(["보고 포트 번호","Admin","Oper","보고 속도 (Mbps)","Duplex","STP","TX 패킷","TX Bytes","RX 패킷","RX Bytes","카운터 경계 참고"],
               item.ports.map(p=>[p.port,p.admin,p.oper,p.speed_mbps,p.duplex,p.stp,p.tx_packets,p.tx_bytes,p.rx_packets,p.rx_bytes,portBoundaryLabel(p.counter_boundary_hint)])));
         }
       }

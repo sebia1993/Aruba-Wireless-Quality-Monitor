@@ -149,6 +149,74 @@ class PortWorkerTests(unittest.TestCase):
                 self.assertEqual(len(self.port_calls()),1)
             finally:engine.close()
 
+    def test_ap535_model_reference_requires_agreeing_current_inventory_and_radio(self):
+        w=self.worker()
+        self.assertEqual(w.tick().status,"success")
+        def reference():
+            return w.protection_frame()["ap_port_evidence"]["rows"][0].get("hardware_model")
+        self.assertEqual(reference(),"AP-535")
+        command="show ap radio-summary"
+        original=w.latest[command]
+        for changes in (
+                {"observed_at":self.now-91}, {"generation":w.generation+1},
+                {"status":"parse_error"}, {"data":[]},
+                {"data":[{**r,"model":"5350"} for r in original.data]},
+                {"data":[original.data[0],{**original.data[1],"model":"534"}]},
+                {"data":[{**r,"ip":"192.0.2.240"} for r in original.data]}):
+            with self.subTest(changes=list(changes)):
+                self.change(w,command,**changes)
+                self.assertIsNone(reference())
+                w.latest[command]=w.outcomes[command]=original
+        self.assertEqual(reference(),"AP-535")
+        self.assertEqual(len(self.port_calls()),1)
+
+    def test_previous_speed_rows_only_follow_the_same_private_port_identity(self):
+        w=self.worker()
+        self.assertEqual(w.tick().status,"success")
+        target=approval().targets[0]
+        for replacement,matched in ((MAC,True),("02:00:00:00:00:09",False)):
+            self.refresh(w)
+            self.session.responses[COMMAND]=response().replace(MAC,replacement).replace("2.5 Gb/s","1 Gb/s")
+            self.assertEqual(w.tick().status,"success")
+            obs=w.ap_ports.validated_observation(w,target,KEY,self.now)
+            self.assertEqual(bool(obs["previous_ports"]),matched)
+            self.assertNotIn(replacement,json.dumps(obs))
+
+    def test_context_changes_are_visible_but_do_not_alone_raise_ap02(self):
+        from awqm.cause_candidates import (AttestedCauseInputProvider, CauseInputApproval,
+                                            ServiceCauseInputAdapter, evaluate_ap02)
+        from test_incidents import observation, snap
+
+        w=self.worker()
+        self.assertEqual(w.tick().status,"success")
+        target=approval().targets[0]
+        cause=CauseInputApproval("w1","tag-w1",950,1900,frozenset(("ap02",)),{target:{0}})
+        provider=AttestedCauseInputProvider({"w1":cause},collector_adapter=ServiceCauseInputAdapter())
+        replaced=response().replace(MAC,"02:00:00:00:00:09").replace("2.5 Gb/s","1 Gb/s")
+        faster=replaced.replace("1 Gb/s","5 Gb/s")
+        for body,reason in (
+                (replaced,None), (replaced.replace("enabled up","disabled down"),None),
+                (replaced,None), (faster,None), (faster.replace("enabled up","enabled down"),"ap_port_oper_down"),
+                (faster,None), (replaced.replace(" full "," half "),"ap_port_half_duplex")):
+            self.refresh(w)
+            self.session.responses[COMMAND]=body
+            self.assertEqual(w.tick().status,"success")
+            frame=w.validated_detail_frame(self.now)
+            ports=frame["d07"][target]["ports"]
+            self.assertEqual(ports[0]["counter_boundary_hint"],"reported_port_context_changed")
+            ap_id="site:"+MAC
+            r=replace(observation(self.now),ap_name=AP,ap_id=ap_id,radio_id=ap_id+":0")
+            risk={"status":"PERSISTENT","incident_id":"demo","incident_first_at":self.now-120,
+                  "radio_id":r.radio_id,"observed_at":self.now}
+            snapshot=snap(self.now,tag=cause.radio_tag,connection=frame["connection"])
+            data=provider.resolve(r,risk,snapshot=snapshot,detail_frame=frame,now=self.now)["ap02"]
+            candidate=evaluate_ap02(data,risk)
+            if reason:
+                self.assertEqual(candidate["code"],"AP02")
+                self.assertIn(reason,candidate["basis"])
+            else:
+                self.assertEqual(candidate["withhold_reason"],"no_ap_port_anomaly_observed")
+
     def test_reported_port_boundary_identity_precision_and_failure(self):
         w=self.worker()
         baseline=response().replace(" N/A 300", " 10 300")

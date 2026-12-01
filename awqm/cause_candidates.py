@@ -499,12 +499,12 @@ def evaluate_ap02(port_obs, radio_risk):
         basis.append("ap_port_half_duplex")
     if port_obs.get("speed_degraded") is True:
         basis.append("ap_port_speed_degraded")
-    if port_obs.get("port_context_changed") is True:
-        basis.append("ap_port_context_changed")
     if port_obs.get("counter_decrease") is True:
         basis.append("ap_port_counter_decrease")
     if not basis:
         return _withheld("no_ap_port_anomaly_observed", target_code="AP02", source=source)
+    if port_obs.get("port_context_changed") is True:
+        basis.append("ap_port_context_changed")
     method = port_obs.get("evidence_method", "indirect")
     if method not in ("estimated", "indirect"):
         method = "indirect"
@@ -769,11 +769,44 @@ class CauseInputApproval:
     uplink_ports: dict  # (ap_name, ap_binding) -> frozenset[int]
     tag: str = ""
     domain_params: dict = field(default_factory=dict)
-    expected_uplink_speeds: dict = field(default_factory=dict)  # (ap_name, ap_binding) -> int Mbps
+    expected_uplink_speeds: dict = field(default_factory=dict)  # (ap_name, ap_binding, port) -> int Mbps
 
     def permits(self, radio_tag, domain, at, now):
         return (self.radio_tag == radio_tag and domain in self.domains
                 and self.approved_at <= at <= now < self.valid_until)
+
+
+def _port_speed_targets(entry, ports):
+    """Resolve the legacy AP-wide default and explicit overrides for approved ports only."""
+    def speed(value):
+        if type(value) is not int or not 1 <= value <= 100_000:
+            raise ValueError("invalid ap02 expected_speed_mbps")
+        return value
+
+    targets = {}
+    if "expected_speed_mbps" in entry:
+        targets = dict.fromkeys(ports, speed(entry["expected_speed_mbps"]))
+    if "port_speed_targets" in entry:
+        overrides = entry["port_speed_targets"]
+        if not isinstance(overrides, list) or not 1 <= len(overrides) <= len(ports):
+            raise ValueError("invalid ap02 port speed targets")
+        seen = set()
+        for override in overrides:
+            if not isinstance(override, dict) or set(override) != {"port", "expected_speed_mbps"}:
+                raise ValueError("invalid ap02 port speed target")
+            port = override["port"]
+            if type(port) is not int or port not in ports or port in seen:
+                raise ValueError("unapproved or duplicate ap02 port speed target")
+            seen.add(port)
+            targets[port] = speed(override["expected_speed_mbps"])
+    return targets
+
+
+def _live_port_speed(row):
+    if not row or row.get("admin") != "enabled" or row.get("oper") != "up":
+        return None
+    speed = row.get("speed_mbps")
+    return speed if type(speed) is int and 1 <= speed <= 100_000 else None
 
 
 def load_cause_input_approvals(cfg, radio_approvals, now=None):
@@ -863,7 +896,8 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
                     raise ValueError("explicit physical uplink port mapping required for ap02")
                 for entry in ports_list:
                     if (not isinstance(entry, dict)
-                            or not {"ap_name", "wired_mac", "ports"} <= set(entry) <= {"ap_name", "wired_mac", "ports", "expected_speed_mbps"}):
+                            or not {"ap_name", "wired_mac", "ports"} <= set(entry) <= {
+                                "ap_name", "wired_mac", "ports", "expected_speed_mbps", "port_speed_targets"}):
                         raise ValueError("invalid ap02 uplink port entry")
                     ap_name, wired_mac, ports = entry["ap_name"], entry["wired_mac"], entry["ports"]
                     if (type(ap_name) is not str or not AP.fullmatch(ap_name)
@@ -875,11 +909,8 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
                     if key in uplink_ports:
                         raise ValueError("duplicate ap02 uplink target")
                     uplink_ports[key] = frozenset(ports)
-                    if "expected_speed_mbps" in entry:
-                        spd = entry["expected_speed_mbps"]
-                        if type(spd) is not int or not 1 <= spd <= 100_000:
-                            raise ValueError("invalid ap02 expected_speed_mbps")
-                        expected_uplink_speeds[key] = spd
+                    for port, speed in _port_speed_targets(entry, uplink_ports[key]).items():
+                        expected_uplink_speeds[(*key, port)] = speed
             approved_domains.add(domain)
         tag = hashlib.sha256(
             json.dumps({"site": cfg.site, "contract": CAUSE_INPUT_CONTRACT, "record": row},
@@ -1144,20 +1175,18 @@ class ServiceCauseInputAdapter:
             if approved_ports and prev_at is not None and approval.permits(snapshot.field_tag, "ap02", prev_at, now_int):
                 ov = _interval_overlap_ratio(prev_at, d07_obs["received_at"], risk_first, risk_at)
                 prev_by_port = {p["port"]: p for p in (d07_obs.get("previous_ports") or ()) if isinstance(p, dict)}
-                expected_spd = approval.expected_uplink_speeds.get((radio.ap_name, ap_binding))
                 speed_degraded = False
                 for p in d07_obs.get("ports", ()):
                     pnum = p.get("port")
                     if pnum not in approved_ports:
                         continue
-                    curr_spd = p.get("speed_mbps")
-                    if type(curr_spd) is int:
-                        prev_row = prev_by_port.get(pnum)
-                        prev_spd = prev_row.get("speed_mbps") if prev_row else None
-                        if type(prev_spd) is int and curr_spd < prev_spd:
-                            speed_degraded = True
-                        if expected_spd is not None and curr_spd < expected_spd:
-                            speed_degraded = True
+                    curr_spd = _live_port_speed(p)
+                    prev_spd = _live_port_speed(prev_by_port.get(pnum))
+                    if curr_spd is None or prev_spd is None:
+                        continue
+                    expected_spd = approval.expected_uplink_speeds.get((radio.ap_name, ap_binding, pnum))
+                    if curr_spd < prev_spd or (expected_spd is not None and curr_spd < expected_spd):
+                        speed_degraded = True
                 out["ap02"] = {
                     "overlap_ratio": ov,
                     "speed_degraded": speed_degraded,
@@ -1407,7 +1436,7 @@ class AttestedCauseInputProvider:
                 continue
             kept_speeds = {
                 k: v for k, v in old.expected_uplink_speeds.items()
-                if k in kept_uplinks and new.expected_uplink_speeds.get(k) == v
+                if k[2] in kept_uplinks.get(k[:2], ()) and new.expected_uplink_speeds.get(k) == v
             }
             narrowed[cid] = CauseInputApproval(
                 controller=old.controller, radio_tag=old.radio_tag,
@@ -1733,7 +1762,7 @@ class AttestedCauseInputProvider:
                 uplink_rows = [p for p in d07_obs.get("ports", ()) if p.get("port") in approved_ports]
                 # Only confirmed physical uplink ports with explicit oper == "down" count as Down.
                 oper_down = any(p.get("admin") == "enabled" and p.get("oper") == "down" for p in uplink_rows)
-                half_duplex = any(p.get("duplex") == "half" for p in uplink_rows)
+                half_duplex = any(p.get("duplex") == "half" and _live_port_speed(p) is not None for p in uplink_rows)
                 ctx_changed = any(p.get("counter_boundary_hint") == "reported_port_context_changed" for p in uplink_rows)
                 cnt_dec = any(p.get("counter_boundary_hint") == "reported_decrease" for p in uplink_rows)
                 out["ap02"] = {

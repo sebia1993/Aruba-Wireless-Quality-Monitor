@@ -53,11 +53,43 @@ withdraws the observation.
 Admin collection status displays bounded port evidence with receive
 time, reported admin/oper and speed, duplex/STP and counters.
 Counters are exact decimal strings or null to avoid browser uint64
-rounding; no computed deltas, raw CLI, MAC or management IP in D07
-projection. No additional retained history or changed deletion policy.
-No AP Down, confirmed uplink or cause inference.
+rounding. The authenticated selected-history view shows the retained receipt
+time and sanitized port rows under the existing retention policy.
 
-Remaining: cross-WLC ownership reconciliation, full evidence retention
-and correlation before AP02 cause candidates; do not set field checks
-true based solely on CI. Actual Windows 11, WLC/AAA and 72-hour operation
-remain owner-owned and are not claimed passed.
+When the current inventory and Radio summary agree on AP-535 for the same
+verified AP, the live admin view also shows its hardware rating. E0 and E1
+each support 100/1000/2500/5000 Mbps and can participate in LACP. A single
+802.3at supply with IPM disabled can disable the other Ethernet port. With
+IPM enabled, the available power budget can impose restrictions dynamically.
+The table reports each observed port number and speed. Actual uplink wiring,
+LACP participation and the active power source require site evidence.
+[HPE 530 Series QuickSpecs](https://www.hpe.com/us/en/collaterals/collateral.a00060238enw.html)
+and [530 Series Installation Guide, Table 3](https://arubanetworking.hpe.com/techdocs/hardware/aps/ap530/ig/AP-530_Install_Guide_EN.pdf#page=8).
+
+For AP02, the separate protected `cause-input-validation.json` manifest
+identifies the approved physical uplink ports in `domains.ap02.uplink_ports`.
+An entry may give a default expected speed and individual overrides:
+
+```json
+{"ap_name":"DEMO-AP-001","wired_mac":"02:00:00:00:00:01","ports":[0,1],
+ "expected_speed_mbps":1000,
+ "port_speed_targets":[{"port":0,"expected_speed_mbps":2500}]}
+```
+
+Here port 0 is expected to negotiate 2500 Mbps and port 1 inherits 1000 Mbps.
+Omitting both speed settings leaves only comparisons of observed speeds. An
+override must name a unique approved port and an integer speed in the range
+1–100000 Mbps. Reloading can withdraw a target or expected speed. A changed
+or newly added expected speed takes effect after a service restart.
+
+AP02 compares two fresh enabled/up reports for the same bound physical port.
+It can flag a lower observed speed or a speed below the approved port target.
+An explicitly approved, administratively enabled port reporting down remains
+separate evidence. A port replacement, administrative change or speed
+increase is displayed as a comparison boundary. AP02 requires an observed
+anomaly such as an eligible lower speed, active half duplex, an enabled
+uplink reporting down or a comparable counter decrease. The default
+expected speed comes only from the local
+approval. Site validation covers the AP model, port numbering, physical
+uplinks and power policy on the deployed firmware.
+[HPE AOS-8 port-status command](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-port-stat.htm).

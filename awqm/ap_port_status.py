@@ -1,10 +1,10 @@
-"""D07 AP wired-port evidence: offline, documented AOS 8 layout only.
+"""D07 AP wired-port evidence from the documented AOS 8 layout.
 
 AOS 8 CLI guide, show ap port status: the live CLI has one long table.
 No documented row-count footer or device sample timestamp. A successful
 parse therefore cannot establish completeness, physical uplink identity,
-link freshness, AP availability, or a root cause. Do not enable live jobs
-until the local field/anchor/permission contracts have been implemented.
+link freshness, AP availability, or a root cause. The service requires
+separate target, anchor, permission and field approvals for live observations.
 """
 import re
 from .aos8 import cleaned, mac, norm, ParseError

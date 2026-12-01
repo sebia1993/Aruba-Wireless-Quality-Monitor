@@ -198,17 +198,16 @@ class ApPorts:
         # the old live record, and next begin replaces this private slot.
         previous, self._port_previous = self._port_previous, None
         old_rows, old_contexts = {}, {}
+        self.previous_records.pop(target, None)
+        previous_at = None
         if previous is not None and previous[0] == target and previous[1] is not None:
             old_ap, old_at, old, contexts = previous[1]
             if old_ap == context and 0 < received-old_at <= INTERVAL:
                 old_rows = {row["port"]: row for row in old}
                 old_contexts = contexts
-                self.previous_records[target] = (old_ap, old_at, tuple(dict(row) for row in old))
-            else:
-                self.previous_records.pop(target, None)
-        else:
-            self.previous_records.pop(target, None)
+                previous_at = old_at
         rows, identities = [], {}
+        matched_previous = []
         for row in result["rows"]:
             number = row["port"]
             identities[number] = _port_context(row)
@@ -216,12 +215,18 @@ class ApPorts:
             if number in old_rows:
                 hint = port_boundary_hint(old_rows[number], row,
                                           old_contexts[number], identities[number])
+                # Port number alone is reusable. Compare link speeds only for
+                # the same privately bound port MAC, even when the speed changes.
+                if old_contexts[number][0] == identities[number][0]:
+                    matched_previous.append(dict(old_rows[number]))
             clean = {k: str(row[k]) if k in COUNTERS and row[k] is not None else row[k]
                      for k in PUBLIC_FIELDS}
             clean["counter_boundary_hint"] = hint
             rows.append(clean)
         # Port identities are private memory only, not archived or displayed.
         self.records[target] = (context, received, tuple(rows), identities)
+        if previous_at is not None:
+            self.previous_records[target] = (context, previous_at, tuple(matched_previous))
 
     def clear(self):
         self.records.clear()
@@ -277,8 +282,25 @@ class ApPorts:
                 self.previous_records.pop(target, None)
                 continue
             rows.append({"ap_name": target[0], "received_at": record[1],
+                         "hardware_model": self._hardware_model(worker, target[0], context[1], now),
                          "ports": [dict(r) for r in record[2]],
                          "row_count_verified": False, "sample_time_verified": False,
                          "physical_uplink_verified": False, "field_validated": False})
         return {"configured": True, "selected_count": len(self.approval.targets),
                 "rows": rows, "field_validated": False}
+
+    def _hardware_model(self, worker, name, address, now):
+        """A current model reference for the displayed AP, independent of measured port state."""
+        summary = worker.latest.get("show ap radio-summary")
+        if (summary is None or worker.outcomes.get("show ap radio-summary") is not summary
+                or summary.status != "success" or summary.generation != worker.generation
+                or not 0 <= now-summary.observed_at <= 90
+                or not self.approval.permits(worker.field_approval.tag, summary.observed_at, now)):
+            return None
+        models = ("535", "AP-535")
+        inventory = worker.latest["show ap database long"].data
+        radios = [r for r in summary.data if r["name"] == name or r["ip"] == address]
+        if (any(r.get("model") in models for r in inventory if r["name"] == name and r["ip"] == address)
+                and radios and all(r["name"] == name and r["ip"] == address and r.get("model") in models for r in radios)):
+            return "AP-535"
+        return None
