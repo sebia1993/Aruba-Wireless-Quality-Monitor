@@ -88,6 +88,39 @@ def _run_probe(*args):
 
 
 class TestOfficialCliParsers(unittest.TestCase):
+    def test_standby_rejects_wrong_command_target_duplicate_rows_and_incomplete_totals(self):
+        for raw in (
+            STANDBY_BSS_810.replace("bss-table standby", "bss-table"),
+            STANDBY_BSS_810.replace("bss-table standby", "bss-table standby ap-name AP-FL1-02"),
+            STANDBY_BSS_810.replace("aa:bb:cc:dd:ee:02", "aa:bb:cc:dd:ee:01"),
+            STANDBY_BSS_810.replace("Num Associations:5", "Num Associations:4"),
+            STANDBY_BSS_810.replace("Num Associations:5", ""),
+            STANDBY_BSS_810 + "\n% Not authorized\n",
+        ):
+            with self.subTest(raw=raw[-80:]), self.assertRaises(ParseError):
+                standby_bss_table(raw)
+        empty = "\n".join(line for line in STANDBY_BSS_810.splitlines() if not line.startswith("aa:"))
+        parsed = standby_bss_table(empty.replace("Num APs:2", "Num APs:0").replace("Num Associations:5", "Num Associations:0"))
+        self.assertEqual(parsed["row_count"], 0)
+        self.assertFalse(parsed["service_impact_verified"])
+
+    def test_d10_subcommand_and_selected_bucket_must_match_observed_layout(self):
+        prefix = "#show aaa cluster essid Corp-WiFi"
+        for suffix in (" mac 02:00:00:00:00:01", " counters", " users", " bucketmap bucket 1"):
+            with self.subTest(suffix=suffix), self.assertRaises(ParseError):
+                aaa_cluster_essid(AAA_BUCKETMAP.replace(prefix, prefix + suffix), "Corp-WiFi")
+        raw = AAA_BUCKETMAP.replace(prefix, prefix + " bucketmap bucket 1")
+        single = "\n".join(line for line in raw.splitlines() if not line.startswith("Corp-WiFi  0"))
+        self.assertEqual(aaa_cluster_essid(single, "Corp-WiFi")["rows"][0]["bucket"], 1)
+        with self.assertRaises(ParseError):
+            aaa_cluster_essid(AAA_COUNTERS.replace(" counters\n", " bucketmap\n"), "Corp-WiFi")
+
+    def test_verbose_rejects_truncated_interface_blocks(self):
+        for suffix in ("Interface Name : wifi2", "Interface Name : wifi2\nphy-type :",
+                       "Interface Name : wifi4\nphy-type : 5GHz"):
+            with self.subTest(suffix=suffix), self.assertRaises(ParseError):
+                rf_summary_verbose(RF_SUMMARY_VERBOSE + suffix, "AP-FL1-01")
+
     def test_v02_standby_bss_with_and_without_echo(self):
         parsed = standby_bss_table(STANDBY_BSS_810)
         self.assertEqual(parsed["command_id"], "V02")
@@ -102,6 +135,9 @@ class TestOfficialCliParsers(unittest.TestCase):
         self.assertEqual(no_echo["row_count"], 1)
         self.assertFalse(no_echo["echo_matched"])
         self.assertEqual(no_echo["rows"][0]["ap_name"], "AP-FL2-01")
+        with_legends = STANDBY_BSS_810.replace("Aruba AP BSS Table",
+            "fm (forward mode): T-Tunnel\ncluster (cluster role): sA-Standby AAC\nAruba AP BSS Table")
+        self.assertEqual(standby_bss_table(with_legends)["rows"], parsed["rows"])
 
     def test_v02_rejects_invalid_and_probe_redacts(self):
         with self.assertRaises(ParseError):

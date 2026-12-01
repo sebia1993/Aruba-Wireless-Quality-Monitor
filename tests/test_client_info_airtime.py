@@ -23,6 +23,29 @@ def fixture(values=(0,100),target=MAC,peer=6,interface="wifi0",vdev="aruba000",k
     return "\n".join(rows)
 
 class ClientInfoTests(unittest.TestCase):
+    def test_target_echo_and_optional_probe_target_match_both_driver_samples(self):
+        echo = f"(fixture) [node] #show ap debug client-info client-mac {MAC}\n"
+        wrong = "02:ab:00:00:01:ff"
+        for raw in (echo.replace(MAC, wrong) + fixture(), echo + echo + fixture(),
+                    echo.replace("client-info", "client-stats") + fixture(), fixture() + "\n% Not authorized"):
+            with self.subTest(raw=raw[:65]), self.assertRaises(ParseError):
+                parse(raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp)/"a", Path(tmp)/"b"
+            a.write_text(echo + fixture())
+            b.write_text(fixture(target=wrong))
+            args = ["probe", "client-info-airtime", str(a), "--client-mac", MAC, "--detail"]
+            with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()) as output:
+                main()
+            self.assertIsNone(json.loads(output.getvalue())["airtime_percent"])
+            self.assertNotIn(MAC, output.getvalue())
+            with patch.object(sys, "argv", args + ["--compare-file", str(b)]), patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit) as rejected:
+                    main()
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertNotIn(MAC, err.getvalue())
+                self.assertNotIn(wrong, err.getvalue())
+
     def test_only_aggregate_layout_and_changes(self):
         a=parse(fixture());b=parse(fixture((5,90)))
         d=inspect(a,b)

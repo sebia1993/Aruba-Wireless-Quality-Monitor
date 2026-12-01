@@ -33,7 +33,10 @@ class ParseError(ValueError):
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
-FAIL = re.compile(r"(?im)^\s*(?:%\s*(?:invalid|incomplete|ambiguous|error|permission)|invalid command|permission denied|access denied|command not found|unknown command|error:)")
+FAIL = re.compile(r"(?im)^\s*(?:%\s*(?:invalid|incomplete|ambiguous|error|permission)|"
+                  r"(?:%\s*)?(?:not authorized|authorization failed|unrecognized command|"
+                  r"permission denied|access denied|unknown command|command not found|"
+                  r"invalid command|error:))")
 
 def cleaned(text):
     if not isinstance(text,str) or len(text)>16_000_000:

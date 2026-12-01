@@ -1,7 +1,8 @@
 """D04 offline Channel Summary subset of the documented AOS 8 CLI.
 
 This is not an attested live AP-535 contract. The secondary HT/VHT and
-interface sections are not interpreted, and D12 verbose is not implemented.
+interface sections are not interpreted by D04. D12 separately validates the
+documented interface subset. Its verbose history layout is unverified.
 """
 import re
 from .aos8 import cleaned, norm, ParseError
@@ -162,8 +163,8 @@ def rf_summary_verbose(text, expected_ap):
             if len(parts)!=2 or not parts[1].strip():
                 raise ParseError("invalid RF summary interface header")
             iface=parts[1].strip()
-            if iface in seen_interfaces:
-                raise ParseError("duplicate RF summary interface")
+            if not re.fullmatch(r"wifi[012]", iface) or iface in seen_interfaces:
+                raise ParseError("unsupported or duplicate RF summary interface")
             seen_interfaces.add(iface)
             current={"interface":iface,"phy_type":None,
                      "current_assignment":None,"arm_edge_state":None,"assignment_mode":None}
@@ -189,6 +190,8 @@ def rf_summary_verbose(text, expected_ap):
                 if current["assignment_mode"] is not None:
                     raise ParseError("duplicate or conflicting RF interface assignment mode")
                 current["assignment_mode"]=v
+    if any(not row["current_assignment"] or not row["assignment_mode"] for row in interfaces):
+        raise ParseError("incomplete RF summary interface block")
     return dict(base,command_id="D12",parser_contract=VERBOSE_CONTRACT,
                 interfaces=interfaces,interface_count=len(interfaces),
                 verbose_history_verified=False)

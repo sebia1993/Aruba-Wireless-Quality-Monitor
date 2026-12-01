@@ -17,6 +17,10 @@ TID="HTT_TX_TID_STATS_V1_TLV"
 PEER="HTT_PEER_DETAILS_TLV"
 CLIENT=re.compile(r"client-mac\s+([0-9a-fA-F:]{17})\s+at\s+(wifi[0-9]{1,3})\s+([A-Za-z0-9_.-]{1,32})")
 COMMAND=re.compile(r"cfg80211tool\s+(wifi[0-9]{1,3})\s+dp_peer_stats\s+([0-9a-fA-F:]{17})")
+ECHO = re.compile(
+    r"(?:\([^()\r\n]{1,128}\)(?:\s*\[[^\[\]\r\n]{1,128}\])?(?:\s*\(config\))?\s*#\s*)?"
+    r"show ap debug client-info client-mac ([0-9a-fA-F:]{17})", re.ASCII,
+)
 
 @dataclass(frozen=True)
 class Observation:
@@ -32,16 +36,23 @@ def _integer(value):
     if result>MAX_COUNTER:raise ParseError("driver numeric field out of range")
     return result
 
-def parse(text):
+def parse(text, expected_client=None):
     lines=[x.strip() for x in cleaned(text).splitlines() if x.strip()]
-    if sum(norm(x)=="client info" for x in lines)!=1:
+    echo = ECHO.fullmatch(lines[0])
+    if echo:
+        lines = lines[1:]
+    if not lines or norm(lines[0]) != "client info" or sum(norm(x)=="client info" for x in lines)!=1:
         raise ParseError("unique Client Info title required")
+    if any(re.search(r"(?:^|#\s*)show\s", line, re.I) for line in lines):
+        raise ParseError("unexpected command in client debug output")
     headers=[(i,m) for i,x in enumerate(lines) if (m:=CLIENT.fullmatch(x))]
     commands=[(i,m) for i,x in enumerate(lines) if (m:=COMMAND.fullmatch(x))]
     if len(headers)!=1 or len(commands)!=1:
         raise ParseError("unique driver target and peer stats block required")
     hi,h=headers[0];ci,c=commands[0];target=mac(h[1])
     if hi>=ci or h[2]!=c[1] or target!=mac(c[2]):raise ParseError("driver target mismatch")
+    if (echo and mac(echo[1]) != target) or (expected_client is not None and mac(expected_client) != target):
+        raise ParseError("client-info target mismatch")
     # Stop at the next tool invocation, not arbitrary text elsewhere in
     # the large client debug output.
     tail=lines[ci+1:]

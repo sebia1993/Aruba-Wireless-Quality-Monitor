@@ -35,10 +35,12 @@ def main():
     p.add_argument("--compare-file",type=Path,help="second local client-info-airtime output; no ratio calculation")
     p.add_argument("--ap-name",help="expected AP name for offline ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list validation")
     p.add_argument("--radio-id",type=int,choices=(0,1,2),help="expected Radio ID for offline radio-stats validation")
-    p.add_argument("--client-mac",help="expected MAC for local client-trail validation")
+    p.add_argument("--client-mac",help="expected MAC for client-trail (required) or client-info-airtime (optional)")
     p.add_argument("--essid",help="expected ESSID for offline aaa-cluster-essid validation")
     a=p.parse_args()
-    if (a.kind=="client-trail") != (a.client_mac is not None):p.error("--client-mac is required only for client-trail")
+    if a.kind=="client-trail" and a.client_mac is None:p.error("--client-mac is required for client-trail")
+    if a.client_mac is not None and a.kind not in ("client-trail", "client-info-airtime"):
+        p.error("--client-mac is accepted only for client-trail and client-info-airtime")
     if (a.kind=="aaa-cluster-essid") != (a.essid is not None):p.error("--essid is required only for aaa-cluster-essid")
     if (a.kind in ("ap-port","radio-stats","arm-history","rf-summary","rf-summary-verbose","monitor-ap-list")) != (a.ap_name is not None):p.error("--ap-name is required only for ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list")
     if (a.kind=="radio-stats") != (a.radio_id is not None):p.error("--radio-id is required only for radio-stats")
@@ -53,11 +55,11 @@ def main():
             print(json.dumps({"kind":a.kind,**PARSERS[a.kind](raw)},ensure_ascii=False,indent=2))
             return
         if a.kind=="client-info-airtime":
-            first=parse_client_info(raw)
+            first=parse_client_info(raw, a.client_mac)
             second=None
             if a.compare_file:
                 if a.compare_file.stat().st_size>16_000_000:raise ParseError("input too large")
-                second=parse_client_info(a.compare_file.read_text(encoding="utf-8-sig"))
+                second=parse_client_info(a.compare_file.read_text(encoding="utf-8-sig"), a.client_mac)
             # Safe summary even when --detail is supplied: no raw fields,
             # peer IDs, MACs, driver interfaces or counter values.
             print(json.dumps({"kind":a.kind,**inspect_client_info(first,second)},ensure_ascii=False,indent=2))

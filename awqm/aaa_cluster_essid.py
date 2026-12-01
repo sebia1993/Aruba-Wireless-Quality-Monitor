@@ -16,6 +16,11 @@ MAX_TEXT = 256_000
 MAX_ROWS = 256
 ESSID_RE = re.compile(r"[A-Za-z0-9_.:/@%+-]{1,64}", re.ASCII)
 BUCKET_HEADER = "essid bucket activeuac standbyuac l2conn is_active is_standby"
+ECHO = re.compile(
+    r"(?:\([^()\r\n]{1,128}\)(?:\s*\[[^\[\]\r\n]{1,128}\])?(?:\s*\(config\))?\s*#\s*)?"
+    r"show aaa cluster essid\s+(" + ESSID_RE.pattern + r")"
+    r"(?:\s+(counters|bucketmap)(?:\s+bucket\s+([0-9]{1,3}))?)?", re.ASCII,
+)
 
 
 def _uint(value, maximum=2**64 - 1):
@@ -42,20 +47,20 @@ def aaa_cluster_essid(text, expected_essid):
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
     if not lines:
         raise ParseError("empty AAA cluster output")
-    echo_prefix = re.compile(
-        r"(?:\([^()\r\n]{1,128}\)(?:\s*\[[^\[\]\r\n]{1,128}\])?(?:\s*\(config\))?\s*#\s*)?"
-        r"show aaa cluster essid\s+(" + ESSID_RE.pattern + r")(?:\s+.+)?",
-        re.ASCII,
-    )
-    if (m := echo_prefix.fullmatch(lines[0])):
-        if m[1] != expected_essid:
-            raise ParseError("AAA cluster ESSID target mismatch")
+    echo = ECHO.fullmatch(lines[0])
+    expected_layout = None
+    expected_bucket = None
+    if echo:
+        if echo[1] != expected_essid or (echo[3] and echo[2] != "bucketmap"):
+            raise ParseError("AAA cluster target or subcommand mismatch")
+        expected_layout = echo[2]
+        expected_bucket = _uint(echo[3], 255) if echo[3] else None
         lines.pop(0)
     if not lines:
         raise ParseError("incomplete AAA cluster output")
 
     # Documented format 1: Active Bucket Values table.
-    if norm(lines[0]) == "active bucket values":
+    if norm(lines[0]) == "active bucket values" and expected_layout in (None, "bucketmap"):
         if (len(lines) < 5 or not re.fullmatch(r"-{5,}", lines[1])
                 or norm(lines[2]) != BUCKET_HEADER
                 or not re.fullmatch(r"-+(?:\s+-+){6}", lines[3])):
@@ -73,6 +78,8 @@ def aaa_cluster_essid(text, expected_essid):
             if essid != expected_essid:
                 raise ParseError("AAA cluster bucket ESSID mismatch")
             b_idx = _uint(bucket, 255)
+            if expected_bucket is not None and b_idx != expected_bucket:
+                raise ParseError("AAA cluster bucket target mismatch")
             if b_idx in seen_buckets:
                 raise ParseError("duplicate AAA cluster bucket index")
             seen_buckets.add(b_idx)
@@ -101,7 +108,7 @@ def aaa_cluster_essid(text, expected_essid):
         )
 
     # Documented format 2: Counters for ESSID block.
-    if lines[0].startswith("Counters for ESSID:"):
+    if lines[0].startswith("Counters for ESSID:") and expected_layout in (None, "counters"):
         reported = lines[0].split(":", 1)[1].strip()
         if reported != expected_essid:
             raise ParseError("AAA cluster counters ESSID mismatch")
