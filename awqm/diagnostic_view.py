@@ -48,6 +48,16 @@ class DiagnosticView:
         self.selected_disclosure_days=validate_disclosure_days(selected_disclosure_days)
     def token(self,radio_id):
         return hmac.new(self.key,radio_id.encode("utf-8"),hashlib.sha256).hexdigest()[:32]
+    def resolve_radio(self,token):
+        with self.lock:
+            radio_id=self.index.get(token)
+            if radio_id is None:return None
+            row=next((r for r in self.rows if r["id"]==token),None)
+            label=f"{row['ap_name']} · {row['band']}" if row else token[:16]
+            return radio_id,label
+    def radio_present(self,radio_id):
+        with self.lock:
+            return self.token(radio_id) in self.index
     def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None):
         now=int(self.clock())
         with self.lock:

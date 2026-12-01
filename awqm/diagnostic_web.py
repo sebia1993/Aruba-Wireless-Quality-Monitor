@@ -20,6 +20,7 @@ from .operations import OperationConflict,OperationRejected
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
 from .http_bounds import ConnectionDeadline,HeaderBudget
+from .user_interests import UserInterests,InterestRejected
 
 COOKIE="__Host-awqm_session"
 
@@ -86,7 +87,7 @@ class RestrictedTLS(ThreadingHTTPServer):
             try:self.shutdown_request(conn if conn is not None else request)
             finally:self.capacity.release()
 
-def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None):
+def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None):
     notifications=Notifications(view,auth,cfg,stop)
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.0"
@@ -242,6 +243,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             (("Content-Disposition",'attachment; filename="awqm-diagnostic-history.'+fmt+'"'),))
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
+                elif self.path=="/api/interests":
+                    if s.role not in ("operator","admin"):raise AuthDenied("role denied")
+                    result=interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    audit.record(s.username,"interest_list","self")
+                    self._json(200,result)
                 elif path.path=="/api/neighbors":
                     q=self._query(path,{"id"})
                     result=view.neighbors(q["id"])
@@ -369,7 +375,21 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     # decision and timestamp in one core transaction.
                     self._json(200,view.incident_review(d["id"],int(d["revision"]),d["request_id"],
                         s.username,d["verdict"],d["reason"],d["candidate"]))
+                elif self.path in ("/api/interests/add","/api/interests/remove"):
+                    s=auth.session(self._token())
+                    if s.role not in ("operator","admin"):raise AuthDenied("role denied")
+                    d=self._form({"csrf","id"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    if interests is None:raise InterestRejected("interests_unavailable",503)
+                    if self.path.endswith("/add"):
+                        res=interests.add(s.username,d["id"],view)
+                        audit.record(s.username,"interest_add",d["id"])
+                    else:
+                        res=interests.remove(s.username,d["id"],view)
+                        audit.record(s.username,"interest_remove",d["id"])
+                    self._json(200,res)
                 else:self._send(404)
+            except InterestRejected as exc:self._json(exc.status,{"error":exc.reason})
             except (OperationConflict,OperationRejected) as exc:self._json(409,{"error":str(exc)})
             except ReservationRejected as exc:self._json(409,{"error":str(exc)})
             except ReviewConflict:self._json(409,{"error":"evidence_revision_unavailable"})
@@ -387,4 +407,5 @@ def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,
     # Conservative defaults; actual AAA lockout threshold is site-specific.
     auth=Auth(cfg.roles,verifier,user_limit=2,global_limit=20,window=300,audit_sink=audit.auth_event)
     manual=ManualReservations(view,workers,audit,stop,operations=operations) if manual_enabled else None
-    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,maintenance_status=maintenance_status),tls_context(cfg.cert,cfg.key))
+    interests=UserInterests(view.store.root/"interests.db")
+    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,maintenance_status=maintenance_status,interests=interests),tls_context(cfg.cert,cfg.key))
