@@ -1529,6 +1529,74 @@ class SelectedHistoryTests(unittest.TestCase):
         self.assertEqual(len(restarted_ledger.pending()), 0)
         self.assertEqual(len(self.rows(engine.store)), 1)
 
+    def test_subprocess_hard_exit_boundaries_a_b_c(self):
+        import json, subprocess, sys
+        cmd = sorted(COMMANDS)[0]
+        w, engine, _session = self.worker_engine(cmd)
+        receipt = Engine._step(w)[0].selected_receipt
+        self.assertIsNotNone(receipt)
+        rec_json = json.dumps({
+            "receipt_id": receipt.receipt_id,
+            "controller": receipt.controller,
+            "command": receipt.command,
+            "received_at": receipt.received_at,
+            "payload": receipt.payload,
+        })
+        repo_root = str(Path(__file__).resolve().parents[1])
+
+        def run_child(db_dir, mode):
+            code = "\n".join([
+                "import json, os, sys",
+                f"sys.path.insert(0, {repo_root!r})",
+                "from awqm.storage import Store",
+                "from awqm.selected_history import SelectedHistory, Receipt",
+                f"store = Store({db_dir!r}, mode='diagnostic')",
+                "ledger = SelectedHistory(store)",
+                f"r = Receipt(**json.loads({rec_json!r}))",
+                f"mode = {mode!r}",
+                "if mode == 'A':",
+                "    _mem = {'w1': r}",
+                "    os._exit(137)",
+                "elif mode == 'B':",
+                "    ledger.stage(r)",
+                "    os._exit(137)",
+                "elif mode == 'C':",
+                "    ledger.stage(r)",
+                "    ledger.save(r)",
+                "    os._exit(137)",
+            ])
+            return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+
+        # Boundary A: hard-exit after memory handoff, before durable stage -> 0 pending, 0 archived.
+        dir_a = str(Path(self.root.name) / "sub-a")
+        self.assertEqual(run_child(dir_a, "A").returncode, 137)
+        store_a = Store(dir_a, mode="diagnostic")
+        ledger_a = SelectedHistory(store_a)
+        self.assertEqual(len(ledger_a.pending()), 0)
+        self.assertEqual(len(self.rows(store_a)), 0)
+
+        # Boundary B: hard-exit after durable stage commit, before archive -> fresh process recovers exactly once.
+        dir_b = str(Path(self.root.name) / "sub-b")
+        self.assertEqual(run_child(dir_b, "B").returncode, 137)
+        store_b = Store(dir_b, mode="diagnostic")
+        ledger_b = SelectedHistory(store_b)
+        pending_b = ledger_b.pending()
+        self.assertEqual(list(pending_b.keys()), ["w1"])
+        self.assertEqual(pending_b["w1"].receipt_id, receipt.receipt_id)
+        self.assertTrue(ledger_b.save(pending_b["w1"]))
+        self.assertEqual(len(ledger_b.pending()), 0)
+        self.assertEqual(len(self.rows(store_b)), 1)
+
+        # Boundary C: hard-exit right after archive commit -> fresh process replay creates no duplicates.
+        dir_c = str(Path(self.root.name) / "sub-c")
+        self.assertEqual(run_child(dir_c, "C").returncode, 137)
+        store_c = Store(dir_c, mode="diagnostic")
+        ledger_c = SelectedHistory(store_c)
+        self.assertEqual(len(ledger_c.pending()), 0)
+        self.assertEqual(len(self.rows(store_c)), 1)
+        self.assertFalse(ledger_c.save(receipt))
+        self.assertEqual(len(self.rows(store_c)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

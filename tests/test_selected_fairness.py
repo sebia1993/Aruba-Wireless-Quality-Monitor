@@ -273,6 +273,79 @@ class TestSelectedDetailFairness(unittest.TestCase):
         self.assertEqual(res2.command, CLUSTER_HISTORY)
         self.assertEqual(res2.status, "success")
 
+    def test_real_worker_tick_mixed_collection_success_and_high_cpu_protection(self):
+        from unittest.mock import patch
+        from test_client_trail import MAC as TRAIL_MAC, fixture as trail_fixture
+        from test_cluster import membership
+        from test_cluster_peer_observations import HB_ROW, VP_ROW, hb, vp
+        from test_live_ap_ports import KEY as REAL_KEY, Session, radio_approval
+
+        now = [1000.0]
+        session = Session()
+        session.responses["show lc-cluster group-membership"] = membership("w1")
+        session.responses[CLUSTER_HISTORY] = CLUSTER_HIST_SAMPLE
+        session.responses[HEARTBEAT_COMMAND] = hb(HB_ROW)
+        session.responses[VLAN_PROBE_COMMAND] = vp(VP_ROW)
+        session.responses[CLIENT_TRAIL] = trail_fixture()
+
+        cluster_app = ClusterPeerApproval(
+            controller="w1",
+            radio_tag=radio_approval().tag,
+            approved_at=950,
+            valid_until=5000,
+            commands=(CLUSTER_HISTORY, HEARTBEAT_COMMAND, VLAN_PROBE_COMMAND),
+        )
+        trail_app = ClientTrailApproval(
+            controller="w1",
+            radio_tag=radio_approval().tag,
+            approved_at=950,
+            valid_until=5000,
+            targets=(TRAIL_MAC,),
+        )
+        with patch("awqm.worker.fingerprint", return_value=REAL_KEY):
+            w = ControllerWorker(
+                "w1",
+                lambda: session,
+                clock=lambda: now[0],
+                wall=lambda: now[0],
+                mode="standard",
+                field_approval=radio_approval(),
+                enable_cluster=True,
+                live_detail=True,
+                cluster_peer_approval=cluster_app,
+                client_trail_approval=trail_app,
+            )
+            self.addCleanup(w.close)
+
+            # Drive real worker.tick() across 60s intervals so base polling runs
+            # first, then C08/C09/C11 and D09 all execute cleanly with
+            # status=='success' (zero parse_error) and populate redacted projections.
+            selected_success = []
+            base_success = 0
+            selected_cmds = {CLUSTER_HISTORY, HEARTBEAT_COMMAND, VLAN_PROBE_COMMAND, CLIENT_TRAIL}
+            for _ in range(6):
+                for _step in range(len(w.schedule.polls) + 3):
+                    r = w.tick()
+                    if r is None:
+                        break
+                    self.assertEqual(r.status, "success", (r.command, r.status))
+                    if r.command in selected_cmds:
+                        selected_success.append(r.command)
+                        break
+                    base_success += 1
+                now[0] += 60.0
+
+            self.assertGreaterEqual(base_success, 5)
+            self.assertIn(CLIENT_TRAIL, selected_success[:2])
+            self.assertTrue(selected_cmds.issubset(set(selected_success)), selected_success)
+            frame = w.protection_frame()
+            self.assertGreaterEqual(len(frame["cluster_peer_evidence"]["observations"]), 1)
+            self.assertEqual(frame["client_trail_evidence"]["observed_targets"], 1)
+
+            # High CPU (>=85%) must withhold selected-detail commands while preserving base polling.
+            w.schedule.protection.cpu(92, now[0])
+            self.assertIsNone(w._selected_detail_tick())
+
 
 if __name__ == "__main__":
     unittest.main()
