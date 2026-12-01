@@ -9,6 +9,7 @@ class Selector:
     def __init__(self,per_wlc=5,per_round=2,cooldown=60,allow_attested=False):
         self.per_wlc=per_wlc;self.per_round=per_round;self.cooldown=cooldown
         self.last={};self.allow_attested=allow_attested
+        self.controller_last={}
     def plan(self,rows,now,workers):
         """Only fresh persistent service Radio observations; group by physical AP."""
         visible={(r["controller"],r["ap_id"]) for r in rows}
@@ -27,7 +28,8 @@ class Selector:
             old=group.get(r["ap_id"])
             if old is None or key<old[0]:group[r["ap_id"]]=(key,r)
         submitted=[]
-        for controller,group in ranked.items():
+        for controller in sorted(ranked,key=lambda name:self.controller_last.get(name,float("-inf"))):
+            group=ranked[controller]
             w=workers[controller]
             # The Worker checks live CPU/time budget and target ownership again.
             jobs=[j for j in w.jobs.list(now) if j.name==COMMAND]
@@ -57,6 +59,7 @@ class Selector:
                     # Live selection must carry the physical identity captured
                     # by the merged Radio observation. Demo jobs stay separate.
                     kwargs={"binding":binding_from_physical_id(r["ap_id"])} if self.allow_attested else {}
+                    if self.allow_attested and r.get("context"):kwargs["context"]=r["context"]
                     if self.allow_attested and hasattr(w,"admits_automatic_detail"):
                         if not w.admits_automatic_detail(r["ap_name"],kwargs["binding"]):continue
                     # Manual submissions hold the same per-WLC queue lock.
@@ -69,4 +72,5 @@ class Selector:
                 active_ap.add(r["ap_name"]);self.last[key]=now;n+=1
                 if common_group:used_groups.add(common_group)
                 submitted.append((controller,j.job_id))
+                self.controller_last[controller]=now
         return submitted

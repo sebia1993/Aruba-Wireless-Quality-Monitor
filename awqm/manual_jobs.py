@@ -1,4 +1,4 @@
-"""Session-scoped manual AP investigation receipts.
+"""Account-scoped manual AP investigation receipts.
 
 HTTP never executes CLI. Only an opaque, currently published Radio token may
 select a target. The existing worker rechecks the attestation, active anchor,
@@ -35,6 +35,22 @@ class ManualReservations:
         self.view=view;self.workers=dict(workers);self.audit=audit
         self.stop=stop;self.clock=clock;self.limit=limit;self.lock=RLock()
         self.epoch=uuid4().hex;self.receipts={};self.requests={};self.operations=operations
+        self.journal=next((w.jobs for w in self.workers.values() if hasattr(w.jobs,"receipts")),None)
+
+    def _sync(self):
+        if self.journal is None:return
+        with self.journal.lock:
+            retained={}
+            for controller,w in self.workers.items():
+                for req,stored in w.jobs.receipts.items():
+                    rid=stored["receipt_id"]
+                    retained[rid]=self.receipts.get(rid) or dict(
+                        stored,controller=controller,internal_request=req,ap_name=None,token=None,request_id=None)
+            self.receipts=retained
+            self.requests={(r["user"],r["internal_request"]):rid for rid,r in retained.items()}
+
+    def _owner(self,user):
+        return self.journal.ref("account",user) if self.journal is not None else user
 
     def _response(self,receipt):
         w=self.workers[receipt["controller"]]
@@ -58,24 +74,35 @@ class ManualReservations:
 
     def list(self,user):
         with self.lock:
-            mine=[r for r in self.receipts.values() if r["user"]==user]
+            self._sync()
+            owner=self._owner(user)
+            mine=sorted((r for r in self.receipts.values() if r["user"]==owner),
+                        key=lambda r:r["accepted_at"],reverse=True)
             return {"enabled":not self.stop.is_set(),"epoch":self.epoch,
-                    "rows":[self._response(r) for r in list(reversed(mine))[:100]],
+                    "rows":[self._response(r) for r in mine[:100]],
                     "total":len(mine),"restart_replays":False}
 
     def reserve(self,user,epoch,request_id,token):
         if epoch!=self.epoch:raise ReservationRejected("service_instance_changed")
         if not isinstance(request_id,str) or not REQUEST.fullmatch(request_id) or not isinstance(token,str) or not HEX.fullmatch(token):
             raise ReservationRejected("invalid_request")
-        key=(user,request_id)
+        owner=self._owner(user)
+        internal=("manual-"+self.journal.ref("owner-request",user,request_id) if self.journal is not None
+                  else "manual-"+hashlib.sha256((self.epoch+"\0"+user+"\0"+request_id).encode("utf-8")).hexdigest())
+        internal_key=self.journal._request_key(internal) if self.journal is not None else internal
+        key=(owner,internal_key)
         with self.lock:
+            self._sync()
             old=self.requests.get(key)
             if old:
                 receipt=self.receipts[old]
-                if receipt["token"]!=token:raise ReservationRejected("request_id_conflict")
+                if receipt["token"]!=token:
+                    resolved=self.view.resolve_radio(token) if self.journal is not None else None
+                    if not resolved or receipt.get("target_ref")!=self.journal.ref("radio",resolved[0]):
+                        raise ReservationRejected("request_id_conflict")
                 return self._response(receipt)
             if self.stop.is_set():raise ReservationRejected("service_stopping")
-            if len(self.receipts)>=self.limit:raise ReservationRejected("receipt_capacity_reached")
+            if self.journal is None and len(self.receipts)>=self.limit:raise ReservationRejected("receipt_capacity_reached")
             target=self.view.manual_target(token)
             w=self.workers.get(target["controller"])
             if w is None or not w.manual_detail or not w.live_detail:raise ReservationRejected("manual_detail_disabled")
@@ -86,7 +113,17 @@ class ManualReservations:
             if not a or not radio or now>=radio.valid_until or not a.permits(radio.tag,target["observed_at"],now):
                 raise ReservationRejected("client_attestation_unavailable")
             if COMMAND in w.detail_disabled:raise ReservationRejected("command_unavailable")
-            internal="manual-"+hashlib.sha256((self.epoch+"\0"+user+"\0"+request_id).encode("utf-8")).hexdigest()
+            rid=uuid4().hex
+            record={}
+            context=None
+            if self.journal is not None:
+                resolved=self.view.resolve_radio(token)
+                if not resolved:raise ReservationRejected("current_attested_congestion_required")
+                if hasattr(w,"detail_grants"):
+                    index,_=w.detail_grants
+                    context=index.get(resolved[0])
+                    if not context:raise ReservationRejected("current_attested_congestion_required")
+                record=dict(receipt_id=rid,user=owner,accepted_at=now,target_ref=self.journal.ref("radio",resolved[0]))
             with w.jobs.lock:
                 jobs=w.jobs.list(now)
                 active=[j for j in jobs if j.name==COMMAND and j.status not in TERMINAL]
@@ -94,16 +131,20 @@ class ManualReservations:
                 if not joined and len(active)>=5:raise ReservationRejected("controller_ap_queue_full")
                 # Bound deliberate repeat investigations, without preventing
                 # idempotent retransmission or joining an already active job.
-                if not joined and any(j.name==COMMAND and j.target==target["ap_name"] and j.finished is not None
+                if not joined and any(j.name==COMMAND and (j.target==target["ap_name"] or j.binding==target["binding"]) and j.finished is not None
                     and 0<=now-j.finished<60 for j in jobs):
                     raise ReservationRejected("ap_cooldown")
                 self.audit.record(user,"manual_job_request",token)
-                try:j=w.submit_detail(internal,COMMAND,target["ap_name"],ttl=180,binding=target["binding"])
+                try:
+                    if record:
+                        j=w.jobs.submit(internal,COMMAND,target["ap_name"],now,ttl=180,binding=target["binding"],
+                                        context=context,receipt=record)
+                    else:j=w.submit_detail(internal,COMMAND,target["ap_name"],ttl=180,binding=target["binding"])
                 except (ValueError,RuntimeError) as exc:raise ReservationRejected("queue_not_accepted") from None
-                receipt={"receipt_id":uuid4().hex,"user":user,"token":token,
-                    "internal_request":internal,"request_id":request_id,"job_id":j.job_id,
+                receipt={**record,"receipt_id":rid,"user":owner,"token":token,
+                    "internal_request":internal_key,"request_id":request_id,"job_id":j.job_id,
                     "controller":target["controller"],"ap_name":target["ap_name"],
-                    "joined":joined or j.request_id!=internal,"accepted_at":now,"deadline":j.deadline}
+                    "joined":joined or j.request_id!=internal_key,"accepted_at":now,"deadline":j.deadline}
                 self.receipts[receipt["receipt_id"]]=receipt
                 self.requests[key]=receipt["receipt_id"]
                 return self._response(receipt)
@@ -113,8 +154,9 @@ class ManualReservations:
         if not isinstance(receipt_id,str) or not HEX.fullmatch(receipt_id):
             raise ReservationRejected("invalid_receipt")
         with self.lock:
+            self._sync()
             r=self.receipts.get(receipt_id)
-            if not r or r["user"]!=user:raise ReservationRejected("unknown_receipt")
+            if not r or r["user"]!=self._owner(user):raise ReservationRejected("unknown_receipt")
             w=self.workers[r["controller"]]
             with w.jobs.lock:
                 response=self._response(r)

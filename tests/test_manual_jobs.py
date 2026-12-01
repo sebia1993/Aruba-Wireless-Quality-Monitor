@@ -106,6 +106,34 @@ class ManualTests(unittest.TestCase):
         self.assertFalse(self.reserve()["can_cancel"])
         self.assertEqual(self.broker.cancel("op",self.broker.epoch,a["receipt_id"])["status"],"queued")
 
+    def test_protected_restart_reissues_own_receipts_and_deduplicates_after_token_rotation(self):
+        from awqm.durable_jobs import ProtectedJobs
+        self.worker.jobs=ProtectedJobs(self.store,"w1",self.clock())
+        self.broker=ManualReservations(self.view,{"w1":self.worker},self.audit,self.stop,self.clock)
+        prior_epoch=self.broker.epoch
+        receipt=self.reserve()
+        shared=self.reserve(user="other")
+        self.assertFalse(self.reserve()["can_cancel"])
+        self.worker.jobs.start(receipt["job_id"],1001)
+        self.worker.jobs=ProtectedJobs(self.store,"w1",1002)
+        self.view=DiagnosticView(self.store,self.clock)
+        self.view.publish({},[(self.radio.radio_id,1000)],quality={self.radio.radio_id:
+            {"observed_at":1000,"status":"PERSISTENT","score":50,"valid_until":2000}})
+        self.token=self.view.token(self.radio.radio_id)
+        self.broker=ManualReservations(self.view,{"w1":self.worker},self.audit,self.stop,self.clock)
+        with self.assertRaises(ReservationRejected):self.broker.reserve("op",prior_epoch,"request-0000000001",self.token)
+        latest=self.reserve()
+        self.assertEqual(latest["receipt_id"],receipt["receipt_id"])
+        self.assertEqual(latest["reason"],"interrupted_outcome_unknown")
+        self.assertIsNone(latest["ap_name"])
+        self.assertEqual(self.broker.list("other")["rows"][0]["receipt_id"],shared["receipt_id"])
+        self.assertFalse(self.broker.list("unrelated")["rows"])
+        self.assertFalse(self.worker.jobs.pending(1002))
+        with self.store._db(self.store.root/"core.db") as db:
+            records=db.execute("SELECT request,receipt FROM protected_job_requests").fetchall()
+            for raw in ["other","request-0000000001",self.radio.radio_id,self.token]:
+                self.assertNotIn(raw,repr(records))
+
     def test_pause_requested_rejects_new_reservation(self):
         from awqm.operations import Operations
         ops=Operations(Path(self.temp.name)/"ops.db",("w1",),clock=self.clock)

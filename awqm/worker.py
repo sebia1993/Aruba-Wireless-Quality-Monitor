@@ -333,9 +333,9 @@ class ControllerWorker:
                     "_resource_radio_tag":self.resource_approval.radio_tag if self.resource_approval else None,
                     "readings":readings,"disabled":tuple(self.disabled),"resource_validation":validation,
                     "anchor_validation":anchor_validation}
-    def submit_detail(self,request_id,name,target,ttl=300,binding=None):
+    def submit_detail(self,request_id,name,target,ttl=300,binding=None,context=None):
         # Separate queue lock allows reservation even while the worker awaits SSH.
-        return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding)
+        return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding,context=context)
     def admits_automatic_detail(self,target,binding):
         """Do not reserve work against a busy, untrusted, or throttled WLC."""
         if not self.lock.acquire(blocking=False):return False
@@ -404,6 +404,10 @@ class ControllerWorker:
         if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at):return False
         if not a.permits(radio.tag,r.observed_at,now):return False
         target=job.target
+        if job.name=="show ap debug client-table" and hasattr(self,"detail_grants"):
+            _,evidence=self.detail_grants
+            grant=evidence.get((target,job.context))
+            if grant!=(r.observed_at,self.instance_id+":"+str(self.generation)):return False
         if job.name=="show ap debug client-stats":
             st=self.station_approval
             if not st or not st.permits(a.tag,r.observed_at,now):return False

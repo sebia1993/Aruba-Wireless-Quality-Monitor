@@ -4,6 +4,34 @@ from awqm.service_config import load_config,envelope,secret,safe_path
 from awqm.service_runtime import ConnectionGate,SharedCredentialRejected
 
 class ConfigTests(unittest.TestCase):
+    def test_service_worker_skips_revoked_manual_and_neighbor_grants_before_cli(self):
+        from unittest.mock import Mock,patch
+        from awqm.service_runtime import configure_detail_jobs
+        from awqm.storage import Store
+        from awqm.worker import ControllerWorker
+        calls=[]
+        with tempfile.TemporaryDirectory() as root:
+            path,_=self.make(root)
+            cfg=load_config(path)
+            store=Store(path/"data",mode="diagnostic")
+            w=ControllerWorker("w1",lambda:None,clock=lambda:1000,wall=lambda:1000,live_detail=True,
+                               field_approval=object(),client_approval=object(),neighbor_approval=object(),manual_detail=True)
+            configure_detail_jobs(cfg,[w],store,1000)
+            w.schedule.protection.cpu(20,1000)
+            w.session=Mock()
+            w.session.run.side_effect=lambda *a,**k:calls.append(a)
+            # The independent evidence and anchor gates already passed. Remove
+            # the local grant between reservation and the worker's dispatch.
+            with patch.object(w,"_live_detail_allowed",return_value=True),patch.object(w,"_detail_target",return_value=True), \
+                 patch("awqm.service_runtime.load_approvals",return_value={"w1":w.field_approval}), \
+                 patch("awqm.service_runtime.load_client_approvals",return_value={"w1":w.client_approval}):
+                for request,name,target in (("manual-private","show ap debug client-table","AP1"),
+                                            ("neighbor-test","show ap arm neighbors bssid","02:00:00:00:00:ab")):
+                    job=w.submit_detail(request,name,target)
+                    self.assertIsNone(w._detail_tick())
+                    self.assertEqual(w.jobs.get(job.job_id).reason,"approval_changed")
+            self.assertEqual(calls,[])
+
     def make(self,root):
         p=Path(root)
         (p/"config").mkdir();(p/"secrets").mkdir();(p/"secrets/known_hosts").touch()

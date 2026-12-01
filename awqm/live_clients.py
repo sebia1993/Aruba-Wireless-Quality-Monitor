@@ -113,18 +113,30 @@ class LiveClients:
                 members=tuple(group["incident_ids"])
                 for member in members:groups[node["controller"],member,review["radio_at"]]=members
         rows=[]
+        grants={name:({}, {}) for name,w in workers.items() if hasattr(w,"detail_grants")}
         for r in unambiguous_radios(radios).values():
-            if now-self.last_plan.get(r.controller,-1e20)<60:continue
             s=by.get(r.controller);q=quality.get(r.radio_id)
-            if (r.source!="aos8-cli-unvalidated" or not self.eligible(r,s,q,now,automatic=True)
+            if (r.source!="aos8-cli-unvalidated" or not self.eligible(r,s,q,now)
                 or r.observed_at!=s.observed_at or r.utilization<75):continue
+            context=None
+            if r.controller in grants:
+                if not q.get("incident_id") or not s.field_connection:continue
+                identity=(r.radio_id,r.epoch,s.field_tag,s.field_connection,
+                          self.approvals[r.controller].tag,q["incident_id"])
+                context=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                index,evidence=grants[r.controller]
+                index[r.radio_id]=context
+                evidence[r.ap_name,context]=(r.observed_at,s.field_connection)
+            if not self.approvals[r.controller].automatic or now-self.last_plan.get(r.controller,-1e20)<60:continue
             rows.append(dict(source="attested-radio",status="PERSISTENT",open_incident=True,complete=r.complete,
                 observed_at=r.observed_at,controller=r.controller,score=q["score"],clients=r.clients,
                 incident_first_at=q.get("incident_first_at"),
                 common_group=groups.get((r.controller,q.get("incident_id"),r.observed_at)),
+                context=context,
                 ap_id=r.ap_id,ap_name=r.ap_name))
         # A selection round is no more frequent than once per minute per WLC.
         # The worker still checks the current metadata and CPU/time budget.
+        for name,frame in grants.items():workers[name].detail_grants=frame
         planned=self.selector.plan(rows,now,workers)
         for controller,_ in planned:self.last_plan[controller]=now
         return planned

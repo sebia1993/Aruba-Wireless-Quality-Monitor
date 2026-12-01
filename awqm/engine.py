@@ -189,8 +189,11 @@ class Engine:
             protection=w.protection_frame()
             jobs=w.jobs.list(self.wall())
             counts={k:sum(j.status==k for j in jobs) for k in ("queued","deferred","running")}
+            recent=[{"job_id":j.job_id,"kind":"manual" if j.request_id.startswith("manual-") else "automatic",
+                     "command":j.name,"status":j.status,"reason":j.reason,"created":j.created,
+                     "started":j.started,"finished":j.finished} for j in jobs[-20:][::-1]]
             states.append({"controller":name,**wanted,"applied_revision":applied["revision"] if applied else None,
-                "phase":phase,"inflight":name in self.inflight,"jobs":counts,**protection})
+                "phase":phase,"inflight":name in self.inflight,"jobs":counts,"recent_jobs":recent,**protection})
         result={"revision":self.operation_revision,"error":self.operation_error,"controllers":states}
         if self.selected_history:
             with self.selected_handoff_lock:
