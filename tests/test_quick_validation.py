@@ -3,8 +3,8 @@ from unittest.mock import patch
 from tools.quick_validation import select,changed_paths
 
 AVAILABLE={"test_foundation","test_client_info_airtime","test_client","test_station_validation",
-           "test_quick_validation","test_storage_lifecycle","test_engine_demo","test_diagnostic_web",
-           "test_secure_preview","test_portable_launcher"}
+           "test_quick_validation","test_storage_lifecycle","test_device_settings_entry","test_diagnostic_web",
+           "test_desktop_startup","test_portable_launcher"}
 
 class QuickValidationTests(unittest.TestCase):
     def test_leaf_and_baseline(self):

@@ -15,8 +15,7 @@ from awqm.storage import Store
 from awqm.model import Radio
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS,handler_for,CoordinatedVerifier
-from awqm.secure_preview import tls_context
-from awqm.web_config import WebConfig,cert_expiry,load_web_config
+from awqm.web_config import WebConfig,cert_expiry,load_web_config, tls_context
 from awqm.scheduler import Protection
 from awqm.manual_jobs import ManualReservations
 from test_manual_jobs import Worker

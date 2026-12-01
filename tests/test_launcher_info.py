@@ -25,9 +25,8 @@ class LauncherInfoTests(unittest.TestCase):
     def test_help_lists_routed_commands(self):
         result = self.launch("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for flag in ("--demo", "--engine-demo", "--manager", "--stage-package",
-                     "--validate-scale", "--validate-cli", "--validate-ssh",
-                     "--dpapi-smoke-test", "--collect-once", "--auth-preview",
+        for flag in ("--manager", "--stage-package", "--validate-cli",
+                     "--dpapi-smoke-test", "--collect-once",
                      "--version", "--runtime-info"):
             with self.subTest(flag=flag):
                 self.assertIn(flag, result.stdout)
@@ -56,8 +55,9 @@ class LauncherInfoTests(unittest.TestCase):
             "cryptography_openssl": backend.openssl_version_text(),
         })
 
-    def test_command_help_still_reaches_scale_parser(self):
-        result = self.launch("--validate-scale", "--help")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("retained-full", result.stdout)
-        self.assertIn("--output", result.stdout)
+    def test_retired_modes_cannot_run(self):
+        help_text = self.launch("--help").stdout
+        for flag in ("--demo", "--engine-demo", "--validate-scale", "--validate-ssh", "--auth-preview"):
+            with self.subTest(flag=flag):
+                self.assertNotIn(flag, help_text)
+                self.assertEqual(self.launch(flag, "--help").returncode, 2)

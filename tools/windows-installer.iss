@@ -39,6 +39,18 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 Source: "{#ServiceArchive}"; DestDir: "{commonpf}\AWQM Setup\Packages\{#ProductVersion}"; Check: IsAdminInstallMode; Flags: ignoreversion
 Source: "{#ServiceManifest}"; DestDir: "{commonpf}\AWQM Setup\Packages\{#ProductVersion}"; Check: IsAdminInstallMode; Flags: ignoreversion
 
+[InstallDelete]
+; Remove only retired dashboard assets left by an older in-place installation.
+Type: files; Name: "{app}\_internal\awqm\static\index.html"; Check: not StageUpgrade
+Type: files; Name: "{app}\_internal\awqm\static\app.js"; Check: not StageUpgrade
+Type: files; Name: "{app}\capacity-result.json"; Check: not StageUpgrade
+Type: files; Name: "{app}\https-result.json"; Check: not StageUpgrade
+Type: files; Name: "{app}\retained-result.json"; Check: not StageUpgrade
+Type: files; Name: "{app}\lifecycle-result.json"; Check: not StageUpgrade
+Type: files; Name: "{app}\ssh-validation-result.json"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\ENGINE_DEMO.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\SECURITY_PREVIEW.md"; Check: not StageUpgrade
+
 [Icons]
 Name: "{autoprograms}\Aruba Wireless Quality Monitor"; Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; Check: not StageUpgrade
 Name: "{autodesktop}\Aruba Wireless Quality Monitor"; Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; Check: not StageUpgrade

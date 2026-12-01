@@ -24,11 +24,8 @@ GROUPS={
     "awqm/lifecycle_validation.py": ("test_lifecycle_validation","test_storage_lifecycle","test_maintenance"),
     "awqm/https_validation.py": ("test_https_validation","test_http_bounds","test_notifications"),
     "awqm/diagnostic_web.py": ("test_diagnostic_web","test_http_bounds","test_notifications","test_https_validation","test_auth","test_manual_jobs","test_operations"),
-    "awqm/secure_preview.py": ("test_secure_preview","test_diagnostic_web","test_http_bounds","test_auth"),
     "awqm/http_bounds.py": ("test_http_bounds","test_diagnostic_web","test_notifications"),
-    "awqm/web.py": ("test_foundation","test_demo_clients","test_engine_demo","test_secure_preview","test_diagnostic_web"),
-    "awqm/engine_demo.py": ("test_engine_demo","test_foundation"),
-    "tools/browser_validation.py": ("test_diagnostic_web","test_secure_preview"),
+    "tools/browser_validation.py": ("test_diagnostic_web","test_desktop_startup"),
     "tools/check_dependency_audit.py": ("test_dependency_audit",),
     "tools/quick_validation.py": ("test_quick_validation",),
 }
@@ -73,11 +70,11 @@ def select(paths,available):
             chosen.update({"test_quick_validation"}&available)
             continue
         if p.startswith("awqm/static/"):
-            chosen.update({"test_diagnostic_web","test_secure_preview","test_engine_demo"}&available)
+            chosen.update({"test_diagnostic_web","test_desktop_startup","test_device_settings_entry"}&available)
             continue
         if p=="launcher.py":
             chosen.update(set(PORTABLE)&available)
-            chosen.update({"test_engine_demo","test_scale_validation","test_ssh_validation"}&available)
+            chosen.update({"test_device_settings_entry","test_scale_validation","test_ssh_validation"}&available)
             continue
         if p.startswith("tests/test_") and p.endswith(".py") and "/" not in p[6:]:
             name=Path(p).stem

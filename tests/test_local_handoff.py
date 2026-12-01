@@ -20,10 +20,9 @@ def until(check):
         sleep(.01)
 
 
-def request(number, action="save"):
-    return {"action":action, "id":f"WLC-{number}", "host":f"192.0.2.{number}",
-            "username":"fixture", "password":"fixture-only", "remember":False,
-            "fingerprint":"", "known_hosts":""}
+def configure(count):
+    return {"action":"configure", "hosts":[f"192.0.2.{n}" for n in range(1, count + 1)],
+            "username":"fixture", "password":"fixture-only", "remember":False}
 
 
 class LocalHandoffTests(unittest.TestCase):
@@ -61,8 +60,14 @@ class LocalHandoffTests(unittest.TestCase):
             try:
                 with self.assertRaises(CollectionBusy):
                     web.dispatch({"action":"service_dashboard"})
-                web.dispatch(request(1))
-                web.dispatch(request(2))
+                web.dispatch(configure(2))
+                release.set()
+                web.dispatch({"action":"test_all"})
+                until(lambda: web.batch is None and monitor.ownership_state() == "idle")
+                calls.clear()
+                closing.clear()
+                release.clear()
+                web.dispatch({"action":"start_all"})
                 until(lambda: len(calls) == 2)
                 result = web.dispatch({"action":"prepare_handoff"})
                 self.assertTrue(result["handoff_pending"])
@@ -72,9 +77,9 @@ class LocalHandoffTests(unittest.TestCase):
                 with self.assertRaises(CollectionBusy):
                     web.dispatch({"action":"service_dashboard"})
                 self.assertEqual(resolutions, [])
-                for action in ("save", "test"):
+                for data in (configure(3), {"action":"test_all"}, {"action":"start_all"}):
                     with self.assertRaises(CollectionBusy) as caught:
-                        web.dispatch(request(3, action))
+                        web.dispatch(data)
                     self.assertEqual(caught.exception.reason, "handoff_pending")
                 self.assertEqual(len(web.profiles.list()), 2)
                 with self.assertRaises(CollectionBusy):
@@ -93,7 +98,7 @@ class LocalHandoffTests(unittest.TestCase):
                 self.assertEqual(snapshot["local_ownership"], "idle")
                 # Handoff remains latched even after the last close.
                 with self.assertRaises(CollectionBusy):
-                    web.dispatch(request(3))
+                    web.dispatch(configure(3))
                 self.assertEqual(web.dispatch({"action":"service_dashboard"}),
                                  {"url":"https://ops.example:8443/"})
                 self.assertEqual(resolutions, [True])
@@ -104,7 +109,7 @@ class LocalHandoffTests(unittest.TestCase):
                 # Explicit enable is not a service lease, nor a grant of access.
                 with lease():
                     with self.assertRaises(CollectionBusy):
-                        web.dispatch(request(3, "test"))
+                        web.dispatch({"action":"test_one", "id":"WLC-1"})
                 self.assertEqual(len(calls), 2)
             finally:
                 release.set()
@@ -119,7 +124,8 @@ class LocalHandoffTests(unittest.TestCase):
             monitor = DeviceMonitor(lambda *a, **k: FailedClose(1))
             web = DeviceWeb(Profiles(root), monitor)
             try:
-                web.dispatch(request(1, "test"))
+                web.dispatch(configure(1))
+                web.dispatch({"action":"test_all"})
                 until(lambda: monitor.ownership_state() == "close_unconfirmed")
                 result = web.dispatch({"action":"prepare_handoff"})
                 self.assertTrue(result["handoff_pending"])

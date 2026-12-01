@@ -58,6 +58,30 @@ def verify_report(report):
         if report.get(name) != expected:
             raise ValueError(f"Unexpected {name}: {report.get(name)!r}, expected {expected!r}")
 
+
+def verify_live_payload(executable, onefile):
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(executable))
+    modules = archive.open_embedded_archive("PYZ.pyz").toc
+    forbidden = {
+        "awqm.demo", "awqm.web", "awqm.engine_demo", "awqm.secure_preview",
+        "awqm.fixture_session", "awqm.scale_validation", "awqm.ssh_validation",
+        "awqm.https_validation", "awqm.retained_validation", "awqm.lifecycle_validation",
+    }
+    unexpected = forbidden.intersection(modules)
+    if unexpected or "awqm.desktop_web" not in modules:
+        raise ValueError(f"Unexpected frozen module inventory: {sorted(unexpected)}")
+    if onefile:
+        assets = {name.replace("\\", "/") for name in archive.toc}
+    else:
+        static = executable.parent / "_internal" / "awqm" / "static"
+        assets = {"awqm/static/" + path.name for path in static.iterdir()}
+    if "awqm/static/devices.html" not in assets or assets.intersection(
+        {"awqm/static/index.html", "awqm/static/app.js"}
+    ):
+        raise ValueError("Unexpected frozen dashboard files")
+
 def embedded_sqlite_digest(executable):
     from PyInstaller.archive.readers import CArchiveReader
 
@@ -86,6 +110,7 @@ def main():
     payload = subprocess.check_output([args.executable.resolve(), "--runtime-info"], text=True, timeout=90)
     report = json.loads(payload)
     verify_report(report)
+    verify_live_payload(args.executable, args.onefile)
     if args.onefile:
         report["embedded_sqlite3_sha256"] = embedded_sqlite_digest(args.executable)
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

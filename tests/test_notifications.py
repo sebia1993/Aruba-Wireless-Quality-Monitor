@@ -11,9 +11,8 @@ from email.message import Message
 from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS,handler_for
-from awqm.secure_preview import tls_context
 from awqm.audit import AuditLog
-from awqm.web_config import WebConfig,cert_expiry
+from awqm.web_config import WebConfig,cert_expiry, tls_context
 from test_diagnostic_web import certificate
 
 class NotificationTests(unittest.TestCase):

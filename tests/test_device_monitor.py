@@ -78,7 +78,7 @@ class DeviceMonitorTests(unittest.TestCase):
             "Num APs:1")
         tables = self.collect_once(session)["tables"]
         result = dict(zip(tables["SSID / BSSID"][0], tables["SSID / BSSID"][1][0]))
-        self.assertEqual((result["BSS 연결 수"], result["활성 연결 수"]), ("미확인", "0"))
+        self.assertEqual((result["BSS 연결 수"], result["활성 연결 수"]), ("미측정", "0"))
         self.assertIn(("활성 연결 수", "0"), tables["장비"][1])
 
     def test_partial_command_results_do_not_hide_other_supported_tables(self):
@@ -92,14 +92,14 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertIn("DEMO-AP-001", str(state["tables"]["AP"]))
         cols, rows = state["tables"]["Radio"]
         radio = dict(zip(cols, rows[0]))
-        self.assertEqual([radio[k] for k in ("대역", "채널", "연결 수", "이용률(%)")], ["5GHz", "44", "4", "미확인"])
-        self.assertIn(("활성 연결 수", "미확인"), state["tables"]["장비"][1])
+        self.assertEqual([radio[k] for k in ("대역", "채널", "연결 수", "이용률(%)")], ["5GHz", "44", "4", "미측정"])
+        self.assertIn(("활성 연결 수", "미측정"), state["tables"]["장비"][1])
         cols, rows = state["tables"]["SSID / BSSID"]
-        self.assertEqual(dict(zip(cols, rows[0]))["활성 연결 수"], "미확인")
+        self.assertEqual(dict(zip(cols, rows[0]))["활성 연결 수"], "미측정")
 
     def test_unknown_or_high_cpu_performs_only_the_cpu_command(self):
-        for raw, value in (("user 60%, system 10%, idle 30%", "70"), ("unexpected", "미확인"),
-                           ("% Permission denied", "미확인"), ("% Invalid command", "미확인")):
+        for raw, value in (("user 60%, system 10%, idle 30%", "70"), ("unexpected", "미측정"),
+                           ("% Permission denied", "미측정"), ("% Invalid command", "미측정")):
             with self.subTest(raw=raw):
                 s = Session()
                 s.responses["show cpuload"] = raw
@@ -158,7 +158,7 @@ class DeviceMonitorTests(unittest.TestCase):
         state = monitor.state("WLC-1")
         self.assertTrue(state["stale"])
         self.assertIsNotNone(state["observed_at"])
-        self.assertIn(("CPU 이용률(%)", "미확인"), state["tables"]["장비"][1])
+        self.assertIn(("CPU 이용률(%)", "미측정"), state["tables"]["장비"][1])
         self.assertEqual(state["tables"]["Radio"][1], [])
 
     def test_conflicting_active_associations_keep_the_unique_total_and_unknown_per_bss(self):
@@ -171,7 +171,7 @@ class DeviceMonitorTests(unittest.TestCase):
         tables = self.collect_once(s)["tables"]
         self.assertIn(("활성 연결 수", "1"), tables["장비"][1])
         cols, rows = tables["SSID / BSSID"]
-        self.assertEqual([dict(zip(cols, row))["활성 연결 수"] for row in rows], ["미확인", "미확인", "0", "0"])
+        self.assertEqual([dict(zip(cols, row))["활성 연결 수"] for row in rows], ["미측정", "미측정", "0", "0"])
 
     def test_poll_sources_have_times_in_their_own_results(self):
         tables = self.collect_once(Session())["tables"]

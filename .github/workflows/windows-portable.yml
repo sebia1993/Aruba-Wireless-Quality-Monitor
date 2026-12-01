@@ -39,16 +39,16 @@ jobs:
         run: python -m pip check
       - name: Unit tests
         run: python -m unittest discover -s tests -v
-      - name: Source demo smoke test
-        run: python launcher.py --demo --smoke-test
+      - name: Source launcher help
+        run: python launcher.py --help
       - name: Full synthetic capacity cycle (no SSH)
-        run: python launcher.py --validate-scale capacity --output capacity-validation
+        run: python -m awqm.scale_validation capacity --output capacity-validation
       - name: Full synthetic concurrent HTTPS and WSS (loopback only)
-        run: python launcher.py --validate-scale https --output https-validation
+        run: python -m awqm.scale_validation https --output https-validation
       - name: Retained history representative read benchmark (32 Radios)
-        run: python launcher.py --validate-scale retained --output retained-validation
+        run: python -m awqm.scale_validation retained --output retained-validation
       - name: Representative actual SQLite lifecycle validation
-        run: python launcher.py --validate-scale lifecycle --output lifecycle-validation
+        run: python -m awqm.scale_validation lifecycle --output lifecycle-validation
       - name: Build Windows single EXE
         run: python -m PyInstaller --noconfirm --clean --onefile --name AWQM --hidden-import win32timezone --add-data "awqm/static;awqm/static" launcher.py
       - name: Verify frozen runtime and embedded SQLite DLL
@@ -66,11 +66,7 @@ jobs:
             $modes = @(
               @{ Args = @('--service','--smoke-test') },
               @{ Args = @('--manager','smoke-test') },
-              @{ Args = @('--demo','--smoke-test') },
-              @{ Args = @('--engine-demo','--smoke-test') },
               @{ Args = @('--collect-once','--help') },
-              @{ Args = @('--auth-preview','--help') },
-              @{ Args = @('--validate-ssh') },
               @{ Args = @('--dpapi-smoke-test') }
             )
             foreach ($mode in $modes) {
@@ -208,7 +204,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "AWQM ${version} - Windows x64 portable preview" \
             --prerelease --latest=false \
-            --notes "Development/field-validation preview, not production-approved. Extract the Windows ZIP once: AWQM.exe only. Run without administrator privileges; select an explicit synthetic mode or approved offline/read-only diagnostics. Actual Windows SCM service lifecycle and privileged manager operation are excluded from this portable preview; legacy protected onedir source path retained. Windows CI, synthetic capacity/HTTPS/history/SQLite lifecycle checks, actual synthetic Chromium UI and exact dependency advisory audit must pass before this publication. Source commit: $GITHUB_SHA. Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            --notes "Development/field-validation preview, not production-approved. Extract the Windows ZIP once: AWQM.exe only. Run without administrator privileges; open live device settings or use approved offline/read-only diagnostics. Actual Windows SCM service lifecycle and privileged manager operation are excluded from this portable preview; legacy protected onedir source path retained. Windows CI, synthetic capacity/HTTPS/history/SQLite lifecycle checks, actual synthetic Chromium UI and exact dependency advisory audit must pass before this publication. Source commit: $GITHUB_SHA. Build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
 
   browser-ui:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[awqm-full]') || contains(github.event.head_commit.message, '[publish-awqm-portable]') }}

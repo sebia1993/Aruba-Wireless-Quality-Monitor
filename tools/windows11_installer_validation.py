@@ -25,6 +25,7 @@ else:
 REGISTRATION = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
 SHORTCUT_NAME = "Aruba Wireless Quality Monitor.lnk"
 V0501_SHA256 = "8d8b1af6012fa97b73c946c7a0dd24118283e96a4e1e3589e356dcdc9311515f"
+V0502_SHA256 = "049a9f2e97ea14ca448a19e5edf194d247be22e62cdfae74c792ef38180490b9"
 
 
 def registration():
@@ -54,7 +55,7 @@ def run_on_desktop(name, command, directory, timeout):
         process.Close()
 
 
-def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None):
+def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None, upgrade_from_v0502=None):
     system = sys.getwindowsversion()
     if system.product_type != 1 or system.build < 22000 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run on Windows 11 under a non-elevated account")
@@ -63,10 +64,13 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
     with installer.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != expected_digest.lower():
             raise ValueError("Installer digest mismatch")
-    if upgrade_from_v0501 is not None:
-        with upgrade_from_v0501.open("rb") as file:
-            if hashlib.file_digest(file, "sha256").hexdigest() != V0501_SHA256:
-                raise ValueError("Expected the published v0.50.1 installer")
+    baseline = upgrade_from_v0501 or upgrade_from_v0502
+    baseline_version = "0.50.1" if upgrade_from_v0501 else "0.50.2"
+    if baseline is not None:
+        baseline_hash = V0501_SHA256 if upgrade_from_v0501 else V0502_SHA256
+        with baseline.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != baseline_hash:
+                raise ValueError("Unexpected baseline installer digest")
     local = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_LOCAL_APPDATA, None, 0))
     app = local / "Programs" / "AWQM" / "AWQM.exe"
     metadata = local / "Programs" / "AWQM Setup"
@@ -96,20 +100,22 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
     receipt = output / "first-launch.json"
     try:
         try:
-            first = installer if upgrade_from_v0501 is None else upgrade_from_v0501
-            run_on_desktop(name, [sys.executable, helper, "--install-defaults", first,
+            first = baseline or installer
+            mode = "--install-baseline" if baseline else "--install-defaults"
+            run_on_desktop(name, [sys.executable, helper, mode, first,
                                   receipt, win32api.GetUserName()], output, 145)
             if json.loads(receipt.read_text(encoding="utf-8")).get("passed") is not True:
                 raise RuntimeError("Default dashboard launch was not observed")
-            if upgrade_from_v0501 is not None:
+            if baseline is not None:
                 version_file = app.with_name("VERSION.txt")
-                if version_file.read_text(encoding="utf-8").strip() != "0.50.1" or desktop_links():
-                    raise RuntimeError("Expected v0.50.1 installed without a desktop shortcut")
+                baseline_links = set() if upgrade_from_v0501 else {desktop_shortcut}
+                if version_file.read_text(encoding="utf-8").strip() != baseline_version or desktop_links() != baseline_links:
+                    raise RuntimeError("Unexpected baseline version or desktop shortcut")
                 run_on_desktop(name, [sys.executable, helper, "--upgrade-download", installer, app], output, 145)
                 binary = win32api.GetFileVersionInfo(str(installer), "\\")
                 ms, ls = binary["FileVersionMS"], binary["FileVersionLS"]
                 expected_version = f"{ms >> 16}.{ms & 0xffff}.{ls >> 16}"
-                if expected_version == "0.50.1" or version_file.read_text(encoding="utf-8").strip() != expected_version:
+                if expected_version == baseline_version or version_file.read_text(encoding="utf-8").strip() != expected_version:
                     raise RuntimeError("Candidate did not upgrade the installed version")
             if desktop_links() != {desktop_shortcut} or not desktop_shortcut.is_file():
                 raise RuntimeError("Expected one current-user desktop shortcut")
@@ -139,12 +145,13 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
     finally:
         user32.CloseDesktop(desktop)
     result = {"status": "pass", "windows_build": system.build, "installer_sha256": expected_digest,
-              "no_argument_install": True, "dashboard_data": True, "start_menu_relaunch": True,
+              "no_argument_install": True, "empty_live_dashboard": True, "sample_routes_removed": True, "start_menu_relaunch": True,
               "download_relaunch_without_reinstall": True, "duplicate_window_restored": True,
               "desktop_shortcut_launch": True, "single_desktop_shortcut": True,
               "desktop_shortcut_removed": True, "uninstall_verified": True}
-    if upgrade_from_v0501 is not None:
-        result["desktop_shortcut_upgrade_from_v0501"] = True
+    if baseline is not None:
+        result["upgraded_from"] = baseline_version
+        result["desktop_shortcut_upgrade_from_v" + baseline_version.replace(".", "")] = True
     if device_settings:
         result["device_settings"] = json.loads((output / "device-settings.json").read_text(encoding="utf-8"))
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -157,8 +164,12 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--device-settings", action="store_true", help="Also exercise in-app setup against loopback SSH")
-    parser.add_argument("--upgrade-from-v0501", type=Path,
+    versions = parser.add_mutually_exclusive_group()
+    versions.add_argument("--upgrade-from-v0501", type=Path,
                         help="Install the official v0.50.1 EXE first, then test the upgrade")
+    versions.add_argument("--upgrade-from-v0502", type=Path,
+                        help="Install the verified v0.50.2 EXE first, then test the upgrade")
     args = parser.parse_args()
     verify(args.installer.resolve(strict=True), args.sha256, args.output.resolve(), args.device_settings,
-           args.upgrade_from_v0501.resolve(strict=True) if args.upgrade_from_v0501 else None)
+           args.upgrade_from_v0501.resolve(strict=True) if args.upgrade_from_v0501 else None,
+           args.upgrade_from_v0502.resolve(strict=True) if args.upgrade_from_v0502 else None)

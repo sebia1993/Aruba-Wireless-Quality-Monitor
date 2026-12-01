@@ -130,6 +130,7 @@ internal static class DownloadLauncher
         {
             bool elevated = Elevated();
             // Explicit options preserve the admin/service/silent installation contract.
+            if (args.Any(arg => arg.StartsWith("--", StringComparison.Ordinal))) return 2;
             if (args.Length != 0) return RunSetup(args, elevated);
             if (elevated)
                 throw new InvalidOperationException("일반 사용자 권한으로 실행하세요. 서비스 설치는 /ALLUSERS를 사용하세요.");

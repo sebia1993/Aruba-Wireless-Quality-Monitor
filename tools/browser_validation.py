@@ -33,11 +33,10 @@ from awqm.https_validation import certificate
 from awqm.maintenance import write_json
 from awqm.model import Radio
 from awqm.quality_ledger import QualityLedger
-from awqm.secure_preview import tls_context
 from awqm.user_interests import UserInterests
 from awqm.storage import Store
 from awqm.selected_history import SelectedHistory, Receipt, PORT, STATS, RF, ARM
-from awqm.web_config import WebConfig, cert_expiry
+from awqm.web_config import WebConfig, cert_expiry, tls_context
 
 PASSWORD="synthetic-browser-only"
 ROLES={"fixture-operator":"operator","fixture-admin":"admin"}

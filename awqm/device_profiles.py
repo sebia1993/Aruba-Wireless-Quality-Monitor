@@ -64,6 +64,7 @@ def _validate_password(password, *, required):
 
 
 _COLUMNS = "id, host, username, fingerprint, known_hosts"
+SLOTS = tuple(f"WLC-{n}" for n in range(1, 5))
 
 
 def _store_default_account(db, username, *, replace=False):
@@ -82,6 +83,7 @@ class Profiles:
             root = Path(local) / "AWQM" / "desktop"
         self.root = Path(root)
         self._transient = {}
+        self._shared_session = None
         self._lock = RLock()
 
     @contextmanager
@@ -103,6 +105,9 @@ class Profiles:
                         SELECT 1, username FROM profiles ORDER BY id LIMIT 1""")
                     db.commit()
                 _initialize_host_pins(db)
+                db.execute("""CREATE TABLE IF NOT EXISTS shared_account (
+                    id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL,
+                    revision BLOB NOT NULL, credential BLOB)""")
                 yield db
         except sqlite3.IntegrityError:
             raise ValueError("같은 관리 IP의 장비가 이미 등록되어 있습니다.") from None
@@ -156,6 +161,92 @@ class Profiles:
         with self._database() as db:
             row = db.execute("SELECT username FROM default_account WHERE id=1").fetchone()
             return row[0] if row else ""
+
+    def _read_shared(self, db):
+        row = db.execute("SELECT username, revision, credential FROM shared_account WHERE id=1").fetchone()
+        if row is None:
+            legacy = db.execute("SELECT username FROM default_account WHERE id=1").fetchone()
+            return (legacy[0] if legacy else "", "", False)
+        username, revision, encrypted = row
+        if encrypted is None:
+            cached = self._shared_session
+            return (username, cached[1] if cached and cached[0] == revision else "", False)
+        try:
+            data = json.loads(dpapi.unprotect(encrypted))
+            if (isinstance(data, dict) and data.get("scope") == "shared-controller-account"
+                    and data.get("username") == username and data.get("revision") == revision.hex()):
+                password = data.get("password")
+                _validate_password(password, required=True)
+                return username, password, True
+        except (dpapi.DPAPIError, ValueError, TypeError):
+            pass
+        return username, "", True
+
+    def shared_credentials(self):
+        """Never promote an old slot-specific credential to the common account."""
+        if not (self.root / "devices.sqlite3").exists():
+            return "", "", False
+        with self._lock, self._database() as db:
+            return self._read_shared(db)
+
+    def forget_session(self):
+        with self._lock:
+            self._shared_session = None
+            self._transient.clear()
+
+    def configure_shared(self, username, password, remember, hosts):
+        """Replace the address list and common account together after validating all inputs."""
+        _validate_username(username)
+        _validate_password(password, required=False)
+        if type(remember) is not bool or not isinstance(hosts, list) or len(hosts) > len(SLOTS):
+            raise ValueError("서로 다른 WLC 관리 IP를 최대 네 대까지 입력하세요.")
+        with self._lock:
+            revision = secrets.token_bytes(16)
+            with self._database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                old_user, old_password, _ = self._read_shared(db)
+                if not password and username == old_user:
+                    password = old_password
+                _validate_password(password, required=True)
+                previous = {p.host: p for p in (DeviceProfile(*row) for row in
+                            db.execute(f"SELECT {_COLUMNS} FROM profiles"))}
+                inputs = {}
+                for item in hosts:
+                    if isinstance(item, str):
+                        item = {"host": item}
+                    if (not isinstance(item, dict) or "host" not in item
+                            or item.keys() - {"host", "fingerprint", "known_hosts"}):
+                        raise ValueError("장비 주소와 SSH 신뢰 설정을 확인하세요.")
+                    host = DeviceProfile(SLOTS[0], item["host"], username).host
+                    if host in inputs:
+                        raise ValueError("중복된 WLC 관리 IP가 있습니다.")
+                    inputs[host] = item
+                reserved = {previous[h].id for h in inputs if h in previous}
+                free = iter(slot for slot in SLOTS if slot not in reserved)
+                updated = []
+                for host, values in inputs.items():
+                    old = previous.get(host)
+                    updated.append(DeviceProfile(old.id if old else next(free), host, username,
+                        values.get("fingerprint", old.fingerprint if old else ""),
+                        values.get("known_hosts", old.known_hosts if old else "")))
+                # The endpoint-key table is independent of profile order and lifetime.
+                db.execute("DELETE FROM profiles")
+                db.executemany("""INSERT INTO profiles(id, host, username, fingerprint, known_hosts,
+                                  revision, credential) VALUES(?,?,?,?,?,?,NULL)""", [
+                    (p.id, p.host, username, p.fingerprint, p.known_hosts, revision) for p in updated])
+                _store_default_account(db, username, replace=True)
+                encrypted = None
+                if remember:
+                    payload = {"scope":"shared-controller-account", "username":username,
+                               "revision":revision.hex(), "password":password}
+                    encrypted = dpapi.protect(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                db.execute("""INSERT INTO shared_account(id,username,revision,credential) VALUES(1,?,?,?)
+                           ON CONFLICT(id) DO UPDATE SET username=excluded.username,
+                           revision=excluded.revision, credential=excluded.credential""",
+                           (username, revision, encrypted))
+            self._shared_session = None if remember else (revision, password)
+            self._transient.clear()
+            return old_user != username or old_password != password
 
     def set_default_username(self, username, *, replace=False):
         _validate_username(username)

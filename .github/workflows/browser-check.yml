@@ -8,7 +8,7 @@ on:
       - 'awqm/auth.py'
       - 'awqm/audit.py'
       - 'awqm/web*.py'
-      - 'awqm/secure_preview.py'
+      - 'awqm/desktop_web.py'
       - 'awqm/http_bounds.py'
       - 'awqm/notifications.py'
       - 'awqm/reporting.py'

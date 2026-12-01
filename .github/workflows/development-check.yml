@@ -37,5 +37,5 @@ jobs:
           AWQM_HEAD: ${{ github.sha }}
           AWQM_REF: ${{ github.ref }}
         run: python -m tools.quick_validation
-      - name: Source demo smoke
-        run: python launcher.py --demo --smoke-test
+      - name: Source launcher help
+        run: python launcher.py --help

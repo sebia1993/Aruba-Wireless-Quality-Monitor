@@ -18,9 +18,8 @@ from .audit import AuditLog
 from .diagnostic_view import DiagnosticView
 from .diagnostic_web import RestrictedTLS,handler_for
 from .maintenance import write_json
-from .secure_preview import tls_context
 from .storage import Store
-from .web_config import WebConfig,cert_expiry
+from .web_config import WebConfig,cert_expiry, tls_context
 
 def certificate(root):
     from cryptography import x509

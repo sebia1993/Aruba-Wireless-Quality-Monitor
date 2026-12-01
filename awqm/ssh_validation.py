@@ -162,3 +162,7 @@ def validate():
 
 def main():
     print(json.dumps(validate(),indent=2,ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

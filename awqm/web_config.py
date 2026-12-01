@@ -6,6 +6,13 @@ from datetime import datetime,timezone
 from .service_config import safe_path
 from .auth import validate_roles
 
+def tls_context(cert, key):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(str(cert), str(key))
+    return context
+
+
 @dataclass(frozen=True)
 class WebConfig:
     bind:str

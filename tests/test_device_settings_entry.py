@@ -25,8 +25,10 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                     self.assertEqual(desktop.browser_url("https://awqm.example/"), "https://awqm.example/")
                     with opener.open(base + "devices") as page:
                         self.assertIn("장비 및 계정 설정", page.read().decode())
-                    with opener.open(base + "api/snapshot") as response:
-                        self.assertNotIn(token, response.read().decode())
+                    with self.assertRaises(HTTPError) as result:
+                        opener.open(base + "api/snapshot")
+                    self.assertEqual(result.exception.code, 404)
+                    result.exception.close()
                     def request(origin, key, data):
                         req = Request(base + "api/desktop/devices", data=json.dumps(data).encode(), method="POST",
                                       headers={"Origin": origin, "X-AWQM-Settings": key, "Content-Type": "application/json"})

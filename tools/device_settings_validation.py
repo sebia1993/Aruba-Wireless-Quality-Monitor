@@ -150,10 +150,17 @@ def collected(sessions, index, description):
     return session
 
 
-def browser_api(capture, expected_path):
+def probed(sessions, index):
+    wait_for("SSH probe did not close", lambda: len(sessions) > index and sessions[index].disconnected.is_set())
+    session = sessions[index]
+    if session.attempts != [USER] or session.commands:
+        raise RuntimeError("Connection test must authenticate without collecting inventory")
+
+
+def browser_api(capture):
     address = wait_for("Browser entry did not open", lambda: capture.read_text() if capture.exists() else None)
     url = urlsplit(address)
-    if url.hostname != "127.0.0.1" or url.scheme != "http" or url.path != expected_path:
+    if url.hostname != "127.0.0.1" or url.scheme != "http" or url.path not in ("/", "/devices"):
         raise RuntimeError("Unexpected local dashboard address")
     origin = f"http://127.0.0.1:{url.port}"
     token = parse_qs(url.fragment)["settings"][0]
@@ -190,9 +197,9 @@ def slot(call, id="WLC-1"):
     return next(item for item in read(call, id)["slots"] if item["id"] == id)
 
 
-def edit(call, action, id, host, password=PASSWORD):
-    return call({"action": action, "id": id, "host": host, "username": USER,
-                 "password": password, "remember": False, "fingerprint": "", "known_hosts": ""})
+def configure(call, password, *, remember=False):
+    return call({"action": "configure", "username": USER, "password": password, "remember": remember,
+                 "hosts": [FIRST_HOST, SECOND_HOST]})
 
 
 def verify(entry, report, wait_for_refresh=False):
@@ -207,17 +214,25 @@ def verify(entry, report, wait_for_refresh=False):
         env = dict(os.environ, LOCALAPPDATA=str(profile), USERPROFILE=str(profile), AWQM_CAPTURE_FILE=str(capture),
                    BROWSER=f'"{Path(sys.executable).as_posix()}" "{handler.as_posix()}" --capture %s')
         with running(entry, env) as (proc, hwnd):
-            call = browser_api(capture, "/")
+            call = browser_api(capture)
             if any(s["profile"] for s in read(call)["slots"]):
                 raise RuntimeError("Fresh setup already contains a profile")
-            edit(call, "test", "WLC-1", FIRST_HOST)
-            first = collected(sessions, 0, "First contact did not complete with only three login fields")
-            if not first.disconnected.wait(5):
-                raise RuntimeError("Connection test failed to disconnect")
-            wait_for("Test did not finish", lambda: not slot(call)["running"])
+            configure(call, "deliberately-incorrect-fixture-password")
+            call({"action":"test_all"})
+            wait_for("Invalid credential did not stop the batch",
+                     lambda: slot(call)["test_status"] == "auth_failed" and slot(call, "WLC-2")["test_status"] == "skipped")
+            if len(sessions) != 1 or sessions[0].attempts != [USER] or second_sessions:
+                raise RuntimeError("Failed common credential was used more than once")
+            configure(call, PASSWORD)
+            call({"action":"test_all"})
+            wait_for("Tests did not finish", lambda: not read(call)["testing"] and
+                     all(slot(call, id)["test_status"] == "success" for id in ("WLC-1", "WLC-2")))
+            probed(sessions, 1)
+            probed(second_sessions, 0)
             wait_for("First test owner did not drain", lambda: read(call)["local_ownership"] == "idle")
-            edit(call, "save", "WLC-1", FIRST_HOST)
-            monitor = collected(sessions, 1, "Monitoring did not reconnect")
+            call({"action":"start_all"})
+            monitor = collected(sessions, 2, "Monitoring did not reconnect")
+            second = collected(second_sessions, 1, "Second WLC did not start monitoring")
             counts = {}
             for table, expected in (("AP", 1), ("Radio", 2), ("SSID / BSSID", 4)):
                 wait_for("Wrong row count: " + table,
@@ -230,7 +245,8 @@ def verify(entry, report, wait_for_refresh=False):
                 if monitor.commands.count("show ap database long") != 1:
                     raise RuntimeError("Full AP inventory repeated during the first minute")
             call({"action":"stop","id":"WLC-1"})
-            if not monitor.disconnected.wait(5):
+            call({"action":"stop","id":"WLC-2"})
+            if not all(session.disconnected.wait(5) for session in (monitor, second)):
                 raise RuntimeError("Stopping monitoring did not close SSH")
             # Report only the fixed categorical ownership state if teardown
             # fails. Never write profile data, host keys or credentials.
@@ -241,61 +257,57 @@ def verify(entry, report, wait_for_refresh=False):
                 return ownership == "idle"
             wait_for("Stopped WLC owner did not drain", drained)
             state = read(call)
-            if state["default_username"] != USER or slot(call, "WLC-2")["has_password"]:
-                raise RuntimeError("Default username or per-WLC password isolation failed")
-            edit(call, "save", "WLC-2", SECOND_HOST)
-            second = collected(second_sessions, 0, "Second WLC did not connect")
-            call({"action":"stop","id":"WLC-2"})
-            if not second.disconnected.wait(5):
-                raise RuntimeError("Stopping the second WLC did not close SSH")
-            wait_for("Second WLC owner did not drain", lambda: read(call)["local_ownership"] == "idle")
+            if state["account"] != {"username":USER,"has_password":True,"remember":False}:
+                raise RuntimeError("Unexpected session-only shared-account state")
             call({"action":"interval","seconds":120})
         capture.unlink(missing_ok=True)
         with running(entry, env) as (proc, hwnd):
-            call = browser_api(capture, "/devices")
+            call = browser_api(capture)
             state = read(call)
-            if state["interval"] != 120 or state["default_username"] != USER:
+            if state["interval"] != 120 or state["account"] != {"username":USER,"has_password":False,"remember":False}:
                 raise RuntimeError("Local settings did not survive restart")
             for id, host in (("WLC-1", FIRST_HOST), ("WLC-2", SECOND_HOST)):
                 item = slot(call, id)
-                if item["profile"]["host"] != host or item["profile"]["username"] != USER or item["has_password"]:
+                if item["profile"]["host"] != host:
                     raise RuntimeError("Saved account or transient password handling failed")
-            if len(sessions) != 2 or len(second_sessions) != 1:
+            if len(sessions) != 3 or len(second_sessions) != 2:
                 raise RuntimeError("Unexpected automatic SSH connection on restart")
-            edit(call, "test", "WLC-1", FIRST_HOST)
-            reconnect = collected(sessions, 2, "Same host key failed after restarting")
-            if not reconnect.disconnected.wait(5):
-                raise RuntimeError("Connection test did not disconnect")
+            configure(call, PASSWORD, remember=True)
+            call({"action":"test_one", "id":"WLC-1"})
+            probed(sessions, 3)
         capture.unlink(missing_ok=True)
         change_key()
         with running(entry, env) as (proc, hwnd):
-            call = browser_api(capture, "/devices")
-            edit(call, "test", "WLC-1", FIRST_HOST)
+            call = browser_api(capture)
+            if read(call)["account"] != {"username":USER,"has_password":True,"remember":True}:
+                raise RuntimeError("Remembered shared account did not survive restart")
+            call({"action":"test_one", "id":"WLC-1"})
             mismatch = wait_for("Changed key did not produce a localized mismatch",
-                                lambda: (s if (s := slot(call))["status"] == "SSH 키 불일치" else None))
+                                lambda: (s if (s := slot(call))["test_status"] == "key_changed" else None))
             if "비밀번호 전송 전" not in mismatch["connection"] or mismatch["cli"] != "미실행":
                 raise RuntimeError("Mismatch did not explain that authentication and commands were stopped")
-            wait_for("Changed-key connection did not close", lambda: len(sessions) == 4 and sessions[3].disconnected.is_set())
-            rejected = sessions[3]
+            wait_for("Changed-key connection did not close", lambda: len(sessions) == 5 and sessions[4].disconnected.is_set())
+            rejected = sessions[4]
             if rejected.attempts or rejected.shell_requests or rejected.commands:
                 raise RuntimeError("Changed key reached authentication or a device command")
-        if len(sessions) != 4 or len(second_sessions) != 1:
+        if len(sessions) != 5 or len(second_sessions) != 2:
             raise RuntimeError("Unexpected SSH connection")
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             credentials = db.execute("SELECT id, credential IS NOT NULL FROM profiles ORDER BY id").fetchall()
-        if credentials != [("WLC-1", 0), ("WLC-2", 0)]:
-            raise RuntimeError("Expected two profiles without stored passwords")
+            common_count = db.execute("SELECT COUNT(*) FROM shared_account WHERE credential IS NOT NULL").fetchone()[0]
+        if credentials != [("WLC-1", 0), ("WLC-2", 0)] or common_count != 1:
+            raise RuntimeError("Expected exactly one protected common credential and no per-WLC credentials")
         if any(PASSWORD.encode() in p.read_bytes() for p in profile.rglob("*") if p.is_file()):
             raise RuntimeError("Password persisted in the user profile")
         result = {"fixture":"two loopback SSH controllers", "application":entry.name,
                   "tables":counts, "web_direct_settings":True, "same_key_after_restart":True,
-                  "default_username_and_profiles_persisted":True, "interval_persisted":True,
-                  "session_password_forgotten":True, "password_isolated_by_wlc":True,
+                  "common_account_and_profiles_persisted":True, "interval_persisted":True,
+                  "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,
                   "changed_key_status":mismatch["status"], "changed_key_authentication_attempts":len(rejected.attempts),
                   "changed_key_device_commands":len(rejected.commands), "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
-                  "stored_password_blobs":0}
+                  "stored_common_password_blobs":common_count}
         if entry.suffix.lower() == ".exe":
             with entry.open("rb") as application:
                 result["application_sha256"] = hashlib.file_digest(application, "sha256").hexdigest()

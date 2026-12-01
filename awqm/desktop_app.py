@@ -8,7 +8,7 @@ import threading
 import webbrowser
 
 from .desktop_endpoint import approved_endpoint
-from .web import demo_server
+from .desktop_web import desktop_server
 
 
 TITLE = "Aruba Wireless Quality Monitor"
@@ -18,7 +18,7 @@ WINDOW_CLASS = "AWQM.Desktop"
 class Dashboard:
     def __init__(self):
         self.resources = ExitStack()
-        self.demo_port = None
+        self.local_port = None
         self.settings_token = secrets.token_urlsafe(32)
         self.devices = None
 
@@ -31,22 +31,22 @@ class Dashboard:
     def select(self, approved_url):
         if approved_url:
             return approved_url
-        if self.demo_port is None:
+        if self.local_port is None:
             from .device_web import DeviceWeb
             self.devices = DeviceWeb(service_endpoint=resolve_service_dashboard)
             self.resources.callback(self.devices.close)
-            server = self.resources.enter_context(demo_server(
+            server = self.resources.enter_context(desktop_server(
                 0, settings_token=self.settings_token, devices=self.devices))
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
             thread.start()
             self.resources.callback(thread.join)
             self.resources.callback(server.shutdown)
-            self.demo_port = server.server_port
-        return f"http://127.0.0.1:{self.demo_port}/"
+            self.local_port = server.server_port
+        return f"http://127.0.0.1:{self.local_port}/"
 
     def browser_url(self, url):
-        if self.demo_port is not None and url in (
-                f"http://127.0.0.1:{self.demo_port}/", f"http://127.0.0.1:{self.demo_port}/devices"):
+        if self.local_port is not None and url in (
+                f"http://127.0.0.1:{self.local_port}/", f"http://127.0.0.1:{self.local_port}/devices"):
             return url + "#settings=" + self.settings_token
         return url
 
@@ -275,8 +275,8 @@ class DesktopWindow:
             try:
                 local = self.dashboard.select(None)
                 registered = bool(self.dashboard.devices.profiles.list()) if not self.smoke else False
-                self.url = self.dashboard.local_devices() if registered else local
-                mode = "실제 장비 · 로컬 웹 관제" if registered else "모의 대시보드 · 웹에서 실제 장비 설정"
+                self.url = local
+                mode = "실제 장비 · 로컬 웹 관제" if registered else "로컬 웹 설정 · WLC 등록 필요"
             except (OSError, RuntimeError, ValueError):
                 self.url = None
                 mode = "로컬 웹 서버를 열 수 없습니다."
@@ -471,7 +471,6 @@ def run_desktop(portable):
 
 
 def desktop_smoke():
-    import json
     from urllib.request import ProxyHandler, build_opener
     import win32gui
     with Dashboard() as dashboard:
@@ -481,10 +480,9 @@ def desktop_smoke():
             if win32gui.IsWindowVisible(window.hwnd) or not win32gui.IsWindow(window.controls[window.OPEN]):
                 raise RuntimeError("Hidden desktop controls failed to initialize")
             opener = build_opener(ProxyHandler({}))
-            with opener.open(window.url + "api/snapshot", timeout=5) as response:
-                radios = len(json.load(response)["radios"])
-            if not radios:
-                raise RuntimeError("Desktop demo did not publish its inventory")
-            return {"native_controls": True, "loopback_dashboard": True, "radios": radios}
+            with opener.open(window.url, timeout=5) as response:
+                if 'id="settings"' not in response.read().decode("utf-8"):
+                    raise RuntimeError("Local WLC settings did not open")
+            return {"native_controls": True, "loopback_dashboard": True}
         finally:
             window.close()

@@ -1,16 +1,15 @@
 """Capability-scoped current-user device settings and observations for the local browser."""
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import re
-from threading import RLock
+from threading import RLock, Thread
 import time
 
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor
 from .desktop_endpoint import dashboard_url
-from .device_profiles import DeviceProfile, Profiles
+from .device_profiles import Profiles, SLOTS
 
-SLOTS = tuple(f"WLC-{i}" for i in range(1, 5))
 PAGE_SIZE = 100
 TABLES = ("장비", "AP", "Radio", "SSID / BSSID", "명령 결과")
 SEARCH_FIELDS = {"AP": (0, 1), "Radio": (0,), "SSID / BSSID": (0, 1, 2)}
@@ -53,6 +52,13 @@ FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "인증 실패",
                       "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패"))
 
 
+@dataclass
+class _LoginBatch:
+    remaining: deque
+    probe: bool
+    current: str = ""
+
+
 class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
     def __init__(self, profiles=None, monitor=None, *, service_endpoint=None):
@@ -67,13 +73,17 @@ class DeviceWeb:
         self.monitored = set()
         self.alert_conditions = {}
         self.alert_history = deque(maxlen=50)
+        self.batch = None
+        self.checks = {}
         if monitor is None:
             self.monitor.configure_interval(self.interval)
 
     def close(self):
         with self.lock:
             self.closed = True
+            self._cancel_batch()
             self.monitor.close()
+            self.profiles.forget_session()
 
     def poll_alerts(self):
         """Called by the desktop timer independently of browser activity.
@@ -111,6 +121,7 @@ class DeviceWeb:
 
     def _snapshot(self, id, table, page, *, query=None):
         saved = self._saved()
+        username, password, remember = self.profiles.shared_credentials()
         entries = []
         states = {}
         for slot in SLOTS:
@@ -120,8 +131,8 @@ class DeviceWeb:
             observed = state.get("profile")
             entries.append({
                 "id": slot, "profile": asdict(p) if p else None,
-                "remember": self.profiles.remembered(p) if p else False,
-                "has_password": bool(self.profiles.password(p)) if p else False,
+                "test_status": self.checks.get(slot, "untested"),
+                "can_start": self._can_start(slot, state) and bool(password),
                 "observed_host": observed.host if observed else None,
                 "status": state.get("status", "대기"), "running": state.get("running", False),
                 "stale": state.get("stale", False), "observed_at": state.get("observed_at"),
@@ -134,11 +145,107 @@ class DeviceWeb:
         start = page * PAGE_SIZE
         return {"local_ownership": self._ownership(),
                 "handoff_pending": self.handoff_pending,
-                "slots": entries, "default_username": self.profiles.default_username(),
+                "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
+                "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
                 "alerts": list(self.alert_history), "table": {"name": table, "headers": headers,
                 "rows": rows[start:start + PAGE_SIZE], "total": len(rows), "page": page,
                 "page_size": PAGE_SIZE, "scope": "all" if query is not None else "slot"}}
+
+    def _can_start(self, id, state):
+        return self.checks.get(id) == "success" and not state.get("running") and state.get("status") not in FAILURES
+
+    def _cancel_batch(self):
+        batch, self.batch = self.batch, None
+        if batch is not None:
+            self.monitor.stop(batch.current)
+            self.checks.pop(batch.current, None)
+            for p in batch.remaining:
+                self.checks[p.id] = "skipped"
+
+    def _next_login(self, batch):
+        profile = batch.remaining.popleft()
+        batch.current = profile.id
+        username, password, _ = self.profiles.shared_credentials()
+        if not password or username != profile.username:
+            raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
+        login = self.monitor.start(profile, password, probe=batch.probe)
+        self.checks[profile.id] = "testing"
+        self.alert_conditions.pop(profile.id, None)
+        if batch.probe:
+            self.monitored.discard(profile.id)
+        else:
+            self.monitored.add(profile.id)
+        return login
+
+    def _finish_sequence(self, batch, login):
+        while True:
+            result = login.result()
+            with self.lock:
+                if self.batch is not batch:
+                    return
+                self.checks[batch.current] = result if result != "cancelled" else "untested"
+                if result in ("auth_failed", "cancelled") or self._ownership() == "close_unconfirmed":
+                    for p in batch.remaining:
+                        self.checks[p.id] = "skipped"
+                    self.batch = None
+                    return
+                if not batch.remaining:
+                    self.batch = None
+                    return
+                try:
+                    login = self._next_login(batch)
+                except (ValueError, OSError, RuntimeError):
+                    self.checks[batch.current] = "failed"
+                    for p in batch.remaining:
+                        self.checks[p.id] = "skipped"
+                    self.batch = None
+                    return
+
+    def _begin_sequence(self, action, id):
+        if self.batch is not None:
+            raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
+        saved = self._saved()
+        if action == "test_one" and id not in saved:
+            raise ValueError("등록된 WLC를 선택하세요.")
+        targets = [saved[id]] if action == "test_one" else list(saved.values())
+        probe = action != "start_all"
+        if probe:
+            targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
+        else:
+            targets = [p for p in targets if self._can_start(p.id, self.monitor.state(p.id))]
+        if not targets:
+            raise ValueError("시험할 장비를 등록하거나 수집을 중지하세요." if probe else "먼저 장비 연결 테스트를 완료하세요.")
+        batch = _LoginBatch(deque(targets), probe)
+        login = self._next_login(batch)
+        for p in batch.remaining:
+            self.checks[p.id] = "pending"
+        self.batch = batch
+        try:
+            Thread(target=self._finish_sequence, args=(batch, login), name="AWQM-login-sequence", daemon=True).start()
+        except RuntimeError:
+            self._cancel_batch()
+            raise
+        return {"ok": True}
+
+    def _configure(self, data):
+        if set(data) != {"action","username","password","remember","hosts"}:
+            raise ValueError("공통 계정과 WLC 목록을 확인하세요.")
+        before = self._saved()
+        account_changed = self.profiles.configure_shared(data["username"], data["password"], data["remember"], data["hosts"])
+        after = self._saved()
+        self._cancel_batch()
+        for id, old in before.items():
+            current = after.get(id)
+            if current != old or account_changed:
+                self.checks.pop(id, None)
+                self.monitored.discard(id)
+                self.alert_conditions.pop(id, None)
+                if current is not None and current.host == old.host:
+                    self.monitor.stop(id)
+                else:
+                    self.monitor.forget(id)
+        return {"ok": True}
 
     def dispatch(self, data):
         if type(data) is not dict or not isinstance(data.get("action"), str):
@@ -183,6 +290,8 @@ class DeviceWeb:
                     # Serialize with every web start/save request. Set the latch
                     # before cancellation so an error cannot reopen collection.
                     self.handoff_pending = True
+                    self._cancel_batch()
+                    self.checks.clear()
                     self.monitored.clear()
                     self.alert_conditions.clear()
                     self.monitor.stop_all()
@@ -212,52 +321,29 @@ class DeviceWeb:
                     self.alerts_enabled = data["enabled"]
                     self.alert_conditions.clear()
                 return {"ok": True}
-            if action == "default_account":
-                if set(data) != {"action", "username"}:
-                    raise ValueError("기본 계정을 확인하세요.")
-                self.profiles.set_default_username(data["username"], replace=True)
-                return {"ok": True}
             id = data.get("id")
-            if id not in SLOTS:
-                raise ValueError("WLC 슬롯을 확인하세요.")
             if action in ("stop", "remove"):
-                if set(data) != {"action", "id"}:
+                if id not in SLOTS or set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
+                if self.batch and (id == self.batch.current or any(p.id == id for p in self.batch.remaining)):
+                    self._cancel_batch()
                 self.monitored.discard(id)
                 self.alert_conditions.pop(id, None)
                 if action == "stop":
                     self.monitor.stop(id)
                 else:
+                    self.checks.pop(id, None)
                     self.monitor.forget(id)
                     self.profiles.remove(id)
                 return {"ok": True}
-            if action not in ("test", "save") or set(data) != {
-                "action", "id", "host", "username", "password", "remember", "fingerprint", "known_hosts"
-            }:
-                raise ValueError("장비 설정 요청을 확인하세요.")
             if self.handoff_pending:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
-            profile = DeviceProfile(id, data["host"], data["username"], data["fingerprint"], data["known_hosts"])
-            password, remember = data["password"], data["remember"]
-            if type(remember) is not bool or not isinstance(password, str) or len(password) > 1024:
-                raise ValueError("조회 계정 비밀번호를 확인하세요.")
-            saved = self._saved().get(id)
-            if not password and saved == profile:
-                password = self.profiles.password(profile)
-            if not password:
-                raise ValueError("이 장비의 조회 계정 비밀번호를 입력하세요.")
-            if action == "save":
-                self.profiles.save(profile, password, remember)
-                if saved != profile:
-                    self.monitor.forget(id)
-            elif not self.profiles.default_username():
-                self.profiles.set_default_username(profile.username)
-            self.monitor.start(profile, password, once=action == "test")
-            self.alert_conditions.pop(id, None)
-            if action == "save":
-                self.monitored.add(id)
-            else:
-                self.monitored.discard(id)
-            return {"ok": True}
+            if action == "configure":
+                return self._configure(data)
+            if action in ("test_all", "start_all") and set(data) == {"action"}:
+                return self._begin_sequence(action, None)
+            if action == "test_one" and id in SLOTS and set(data) == {"action", "id"}:
+                return self._begin_sequence(action, id)
+            raise ValueError("장비 설정 요청을 확인하세요.")

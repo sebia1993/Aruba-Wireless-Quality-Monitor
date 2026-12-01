@@ -1,9 +1,10 @@
-import json
 import socket
 import sys
 import unittest
 from contextlib import ExitStack
+from tempfile import TemporaryDirectory
 from urllib.request import ProxyHandler, build_opener
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 from awqm.desktop_endpoint import POLICY_KEY, SERVICE_KEY, approved_endpoint, dashboard_url
@@ -54,8 +55,10 @@ class DesktopStartupTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 dashboard_url(value)
 
-    def test_desktop_demo_owns_its_port_and_is_closed(self):
+    def test_local_dashboard_owns_its_port_and_never_serves_sample_data(self):
         with ExitStack() as resources:
+            root = resources.enter_context(TemporaryDirectory())
+            resources.enter_context(patch.dict("os.environ", {"LOCALAPPDATA": root}))
             blocker = resources.enter_context(socket.socket())
             blocker.bind(("127.0.0.1", 0))
             blocker.listen()
@@ -64,18 +67,25 @@ class DesktopStartupTests(unittest.TestCase):
             url = first.select(None)
             self.assertEqual(first.select(None), url)
             self.assertNotEqual(other.select(None), url)
-            self.assertNotEqual(blocker.getsockname()[1], first.demo_port)
+            self.assertNotEqual(blocker.getsockname()[1], first.local_port)
             opener = build_opener(ProxyHandler({}))
-            with opener.open(url + "api/snapshot", timeout=3) as response:
-                self.assertGreater(len(json.load(response)["radios"]), 0)
+            for path in ("", "devices"):
+                with opener.open(url + path, timeout=3) as response:
+                    self.assertIn('id="hosts"', response.read().decode("utf-8"))
+            for path in ("api/snapshot", "api/demo/jobs", "api/history", "api/history.html", "api/history.csv", "app.js"):
+                with self.subTest(path=path), self.assertRaises(HTTPError) as caught:
+                    opener.open(url + path, timeout=3)
+                self.assertEqual(caught.exception.code, 404)
+                caught.exception.close()
             self.assertEqual(first.select("https://awqm.example:8443/"), "https://awqm.example:8443/")
-            port = first.demo_port
+            port = first.local_port
         with socket.socket() as check:
             self.assertNotEqual(check.connect_ex(("127.0.0.1", port)), 0)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows controls")
     def test_real_hidden_desktop_never_opens_a_browser_or_manages_services(self):
-        with patch("webbrowser.open", side_effect=AssertionError), patch("awqm.manager.control", side_effect=AssertionError):
+        with TemporaryDirectory() as root, patch.dict("os.environ", {"LOCALAPPDATA": root}), \
+                patch("webbrowser.open", side_effect=AssertionError), \
+                patch("awqm.desktop_app.DesktopWindow.manage", side_effect=AssertionError):
             result = desktop_smoke()
         self.assertTrue(result["native_controls"] and result["loopback_dashboard"])
-        self.assertGreater(result["radios"], 0)

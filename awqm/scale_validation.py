@@ -218,3 +218,7 @@ def main():
     else:result=scale_test(a.output) if a.kind=="capacity" else soak(a.output)
     print(json.dumps(result,ensure_ascii=False,indent=2))
     if result.get("result",result.get("state")) not in ("pass","passed"):raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

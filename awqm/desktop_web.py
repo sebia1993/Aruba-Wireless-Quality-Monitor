@@ -1,0 +1,104 @@
+"""Loopback-only HTTP interface for the current desktop user's WLC profiles."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import json
+from pathlib import Path
+import sqlite3
+
+from .collection_owner import CollectionBusy
+
+
+_STATIC = Path(__file__).resolve().parent / "static"
+_ROUTES = {
+    "/": ("devices.html", "text/html"),
+    "/devices": ("devices.html", "text/html"),
+    "/devices.css": ("devices.css", "text/css"),
+    "/devices.js": ("devices.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+}
+
+
+class DesktopHandler(BaseHTTPRequestHandler):
+    def _local_host(self):
+        host = self.headers.get("Host", "")
+        return (self.headers.get_all("Host") == [host] and
+                host in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"))
+
+    def _send(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status, value):
+        self._send(status, "application/json", json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    def do_GET(self):
+        if not self._local_host():
+            return self._json(403, {"error": "로컬 주소를 확인하세요."})
+        route = _ROUTES.get(self.path)
+        if route is None:
+            return self._json(404, {"error": "페이지가 없습니다."})
+        name, content_type = route
+        try:
+            body = (_STATIC / name).read_bytes()
+        except OSError:
+            return self._json(503, {"error": "설치된 화면 파일을 읽을 수 없습니다."})
+        self._send(200, content_type, body)
+
+    def do_POST(self):
+        if self.path != "/api/desktop/devices":
+            return self._json(404, {"error": "요청 경로가 없습니다."})
+        supplied = self.headers.get("X-AWQM-Settings", "")
+        if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
+                or self.headers.get_all("X-AWQM-Settings") != [supplied] or not supplied.isascii()
+                or not hmac.compare_digest(supplied, self.server.settings_token)):
+            return self._json(403, {"error": "현재 PC의 AWQM에서 웹 화면을 다시 여세요."})
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()
+                    or self.headers.get_all("Transfer-Encoding") or self.headers.get_content_type() != "application/json"):
+                raise ValueError
+            length = int(lengths[0])
+            if not 1 <= length <= 32768:
+                raise ValueError
+            self.connection.settimeout(5)
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError
+            request = json.loads(raw)
+        except (ValueError, OSError, RecursionError):
+            return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
+        try:
+            value = self.server.devices.dispatch(request)
+        except CollectionBusy as exc:
+            message = ("운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
+                       if exc.reason == "handoff_pending" else
+                       "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요.")
+            return self._json(409, {"reason": exc.reason, "error": message})
+        except ValueError as error:
+            return self._json(400, {"error": str(error)[:160] if type(error) is ValueError else "장비 설정 요청을 확인하세요."})
+        except (TypeError, KeyError):
+            return self._json(400, {"error": "장비 설정 요청을 확인하세요."})
+        except (RuntimeError, OSError, sqlite3.Error):
+            return self._json(503, {"error": "장비 설정 또는 조회를 처리할 수 없습니다."})
+        self._json(200, value)
+
+    def log_message(self, *args):
+        pass
+
+
+@contextmanager
+def desktop_server(port, *, settings_token, devices):
+    if not settings_token or not settings_token.isascii():
+        raise ValueError("A local desktop session token is required")
+    with ThreadingHTTPServer(("127.0.0.1", port), DesktopHandler) as server:
+        server.settings_token = settings_token
+        server.devices = devices
+        yield server

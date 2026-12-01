@@ -4,7 +4,7 @@ For the unified Windows distribution updated in v0.48, the full Windows workflow
 
 Ordinary development pushes use quick, change-aware Windows source checks:
 runtime dependencies, compile check, explicit leaf test groups, baseline
-and demo smoke. Unknown changes, requirements, broad/shared modules or
+and launcher help. Unknown changes, requirements, broad/shared modules or
 missing/untrusted diff ranges fall back to all unit tests. Portable sync
 merges use the verified foundation second parent as diff baseline; portable
 launcher tests always run. Quick checks are not release qualification.
@@ -47,7 +47,7 @@ The full folder-package workflow installs the frozen service under a temporary, 
 
 ### Windows 11 first-launch release check
 
-Run the following from a verification environment with Python 3.12+ and pywin32 on a clean, non-elevated Windows 11 profile. The check opens the installer without arguments on an isolated desktop, observes the dashboard window and browser request, reads the dashboard and sample data, relaunches from Start and the same downloaded EXE, verifies unchanged program files and duplicate-window restoration, closes the app and removes its test installation. Retain the JSON result with the tested installer's digest. GitHub's Windows Server job separately checks current-user installation, the Start menu entry and removal. Non-elevated Windows 11 relaunch evidence is required; a hosted elevated runner skips the no-argument relaunch. Every build runs version-selection policy tests.
+Run the following from a verification environment with Python 3.12+ and pywin32 on a clean, non-elevated Windows 11 profile. The check opens the installer without arguments on an isolated desktop, observes the dashboard window and browser request, checks live device settings with no inventory, relaunches from Start and the same downloaded EXE, verifies unchanged program files and duplicate-window restoration, closes the app and removes its test installation. Retain the JSON result with the tested installer's digest. GitHub's Windows Server job separately checks current-user installation, the Start menu entry and removal. Non-elevated Windows 11 relaunch evidence is required; a hosted elevated runner skips the no-argument relaunch. Every build runs version-selection policy tests.
 
 ```powershell
 python tools/windows11_installer_validation.py .\AWQM.exe --sha256 $expectedHash --output .\first-launch-result
@@ -55,15 +55,15 @@ python tools/windows11_installer_validation.py .\AWQM.exe --sha256 $expectedHash
 
 The check also opens the dashboard from the Windows desktop shortcut, checks that the download leaves a single shortcut, and verifies its removal on uninstall. To exercise the upgrade, repeat the check with a new output directory and add `--upgrade-from-v0501 <path-to-v0.50.1-AWQM.exe>`. The validator checks the published baseline's SHA-256 before installing it.
 
-For a desktop device-settings release, add `--device-settings` to that command. Use a test host with TCP port 22 free on loopback and the runtime test requirements installed. Two loopback controllers exercise first-use key registration, username reuse, per-device passwords, AP/Radio/BSS results, refresh, stop and profile relaunch. A replacement SSH key must be rejected before the server receives a login. The fixture redirects the application's per-user storage to a temporary directory and uses synthetic credentials.
+For a desktop device-settings release, add `--device-settings` to that command. Use a test host with TCP port 22 free on loopback and the runtime test requirements installed. Two loopback controllers exercise first-use key registration, shared-account testing and authentication-failure handling, AP/Radio/BSS results, refresh, stop and profile relaunch. A replacement SSH key must be rejected before the server receives a login. The fixture redirects the application's per-user storage to a temporary directory and uses synthetic credentials.
 
 
 ### Web-first desktop candidate
 
-The full workflow includes an actual Chromium local-settings test (desktop/mobile viewports, registration/test/monitor, account reuse, stop/delete and persisted interval). The installed application is tested against two loopback SSH fixtures using the protected local web API, including no-browser-polling refresh, persistent host-key mismatch rejection before authentication, and no plaintext password persistence. An explicit desktop Quit command replaces WM_CLOSE in validation because window close hides to the tray. This is synthetic CI evidence, not corporate WLC or Windows 11 field qualification.
+The full workflow includes an actual Chromium local-settings test (desktop/mobile viewports, registration/test/monitor, shared credentials, stop/delete and persisted interval). The installed application is tested against two loopback SSH fixtures using the protected local web API, including no-browser-polling refresh, persistent host-key mismatch rejection before authentication, and no plaintext password persistence. An explicit desktop Quit command replaces WM_CLOSE in validation because window close hides to the tray. This is synthetic CI evidence, not corporate WLC or Windows 11 field qualification.
 
 ### Standard-user hosted launch gate
 
 The full Windows workflow also runs the actual public EXE from a disposable, non-administrative local account on a hosted Windows Server runner. It checks the loaded user profile and token, first no-argument installation, unchanged installed executable and version marker on repeated launches, restored visibility of the same HWND/PID, Start menu launch and removal. Evidence is tied to the actual download file SHA-256 and records the Windows product type and build. This is an additional CI gate, not the native Windows 11 trial. The fixture refuses to create accounts on non-hosted machines.
 
-The hosted standard-user fixture explicitly initializes shell folders for the fresh account, then installs the exact candidate, checks repeat launch and uninstalls. A second phase installs the pinned official v0.47.0 setup (SHA-256 verified), seeds its v0.47 schema using synthetic user-scope DPAPI, upgrades with the candidate and verifies the actual browser API and unchanged profile, credential and SSH-pin rows, including after uninstall. Native Windows 11 validation remains distinct.
+The hosted standard-user fixture explicitly initializes shell folders for the fresh account, then installs the exact candidate, checks repeat launch and uninstalls. A second phase installs the pinned official v0.47.0 setup (SHA-256 verified), seeds its v0.47 schema using synthetic user-scope DPAPI, upgrades with the candidate and verifies the actual browser API and preserved device addresses and SSH trust without sharing old per-device passwords, including after uninstall. Native Windows 11 validation remains distinct.

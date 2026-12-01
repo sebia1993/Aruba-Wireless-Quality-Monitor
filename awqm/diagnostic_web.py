@@ -5,13 +5,13 @@ Its bounded request pool never starts collection commands. The sole SSH
 operation is coordinated, temporary personal-credential verification.
 """
 import html,hmac,ipaddress,json,ssl,sqlite3,threading,time,re
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier
-from .secure_preview import tls_context
+from .web_config import tls_context
 from .reporting import csv_report,html_report,cl02_page_report
-from .web import STATIC
 from .audit import AuditLog
 from .incidents import ReviewConflict
 from .incident_reports import summary,incident_csv,incident_html
@@ -22,6 +22,7 @@ from wsproto.utilities import LocalProtocolError,RemoteProtocolError
 from .http_bounds import ConnectionDeadline,HeaderBudget
 from .user_interests import UserInterests,InterestRejected
 
+STATIC = Path(__file__).with_name("static")
 COOKIE="__Host-awqm_session"
 
 class CoordinatedVerifier:

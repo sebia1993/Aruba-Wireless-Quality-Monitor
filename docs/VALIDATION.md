@@ -4,7 +4,7 @@ The approved capacity is 4 WLCs, 2,000 APs, 4,000 Radios and 20,000 clients. The
 
 Run a full capacity cycle in a NEW output directory:
 ```powershell
-AWQM.exe --validate-scale capacity --output C:\AWQM-Validation\capacity-01
+python -m awqm.scale_validation capacity --output C:\AWQM-Validation\capacity-01
 ```
 The CI development build runs the equivalent source command and stores only its result JSON (not synthetic database partitions) in the ZIP artifact. Fixture shape and small real-engine execution are also unit-tested.
 
@@ -18,7 +18,7 @@ integration, security, performance or Windows service lifecycle tests.
 
 Use a dedicated Windows 11 x64 client PC with at least 100 GB free. From the extracted package directory, run the following in PowerShell. Choose a new output directory for each attempt. The four synthetic workers exercise SQLite persistence, maintenance and 60-second target scheduling without device credentials. Keep the machine awake and the process running for 72 real hours. Schedule the Windows restart trial at a different time.
 ```powershell
-.\AWQM.exe --validate-scale soak --output D:\AWQM-Validation\soak-01
+python -m awqm.scale_validation soak --output D:\AWQM-Validation\soak-01
 ```
 The harness updates `D:\AWQM-Validation\soak-01\soak-result.json` during the run. Inspect it locally with `Get-Content -Raw -LiteralPath D:\AWQM-Validation\soak-01\soak-result.json | ConvertFrom-Json`. For acceptance, the final `state` must be `passed`. Both `elapsed_seconds` and `wall_elapsed_seconds` must reach 259,200, with at least 4,300 checks, zero `missed_checks`, `max_read_model_seconds` at most 2, and `failure` null. Each coverage check expects four coherent controllers, 4,000 mapped Radios and 20,000 active clients. The harness also checks the published inventory count and rejects clock/execution gaps, storage errors and failed maintenance.
 
@@ -30,7 +30,7 @@ The target-PC service restart has a separate [Windows 11 reboot procedure](WINDO
 
 ## Actual loopback TLS/WSS capacity (v0.29)
 
-Run `AWQM.exe --validate-scale https --output C:\\AWQM-Validation\\https-01` in a new synthetic destination. It runs a full fixture ingestion, starts only a 127.0.0.1 TLS listener with a temporary generated certificate and synthetic local verifier, opens ten distinct authenticated WSS connections, and issues 50 concurrent HTTPS dashboard/search requests while measuring real notification fanout. It tests duplicate and eleventh WSS admission rejection, cross-origin rejection, logout revocation, and response coverage/identity masking. HTTPS P95 <=2s and all ten WSS notification deliveries <=2s are the gate. Only the result JSON is included in the CI artifact. No test private key, raw database, tokens or credentials are exported. These numbers exclude browser rendering, enterprise AAA and real WLC delays. Actual browser, full retained DB, Windows SCM, and 72-hour qualification remain separate.
+Run `python -m awqm.scale_validation https --output C:\\AWQM-Validation\\https-01` in a new synthetic destination. It runs a full fixture ingestion, starts only a 127.0.0.1 TLS listener with a temporary generated certificate and synthetic local verifier, opens ten distinct authenticated WSS connections, and issues 50 concurrent HTTPS dashboard/search requests while measuring real notification fanout. It tests duplicate and eleventh WSS admission rejection, cross-origin rejection, logout revocation, and response coverage/identity masking. HTTPS P95 <=2s and all ten WSS notification deliveries <=2s are the gate. Only the result JSON is included in the CI artifact. No test private key, raw database, tokens or credentials are exported. These numbers exclude browser rendering, enterprise AAA and real WLC delays. Actual browser, full retained DB, Windows SCM, and 72-hour qualification remain separate.
 
 
 ## Retained-history benchmark (v0.30)
@@ -40,7 +40,7 @@ The approved sizing model is 40,320,000 raw observations (7 days), 34,560,000 5-
 CI runs 32 Radios (879,360 historical rows) over the full date windows. It is explicitly a representative smaller-cardinality read test. Full-cardinality execution is separate:
 
 ```powershell
-AWQM.exe --validate-scale retained-full --output D:\AWQM-Validation\retained-full-01
+python -m awqm.scale_validation retained-full --output D:\AWQM-Validation\retained-full-01
 ```
 Use a dedicated fixed local test drive, a nonexistent output directory, and at least 150 GB free. Actual storage can be tens of GB or more; reserve checks may stop generation. The harness does not remove or overwrite any existing data, and leaves its own synthetic data for inspection. Remove it manually only after reviewing the result. The result contains row counts, data bytes, generation time and measured per-query timing. It is not a cold-cache claim, concurrent writer stress, full ingestion/aggregation or backup/retention validation. A representative pass does not satisfy the full-scale read gate. Windows service lifecycle, browser rendering, security and 72-hour soak remain separate.
 
@@ -59,7 +59,7 @@ A read-only inspection confirmed 365 completed historical manifest entries and t
 
 ## SSH dependency regression (v0.32)
 
-Run AWQM.exe --validate-ssh. Generates temporary in-memory 2048-bit
+Run python -m awqm.ssh_validation. Generates temporary in-memory 2048-bit
 fixture RSA keys, starts ephemeral 127.0.0.1 servers, and performs actual
 SSH handshake/authentication, a single read-only fixture CLI, auth-only
 verification, wrong-password rejection and changed/missing key rejection.
@@ -69,7 +69,7 @@ No real-controller compatibility claim. 72-hour execution remains user-owned.
 
 ## Representative actual SQLite lifecycle trial (v0.38)
 
-Run `AWQM.exe --validate-scale lifecycle --output C:\\AWQM-Validation\\lifecycle-01` in a NEW isolated destination. CI uses 32 invented Radios and 120 minute cycles (3,840 rows) through the actual Store writer, deliberately interrupts one cycle after staging, reopens the Store and verifies recovered receipts and identical replay. It rebuilds both closed-day aggregate resolutions, checks every Radio's exact time/value/coverage, creates and checks a full raw+aggregate backup, restores into a separate directory, tests approved/unapproved retirement and verifies both surviving aggregate series and unchanged source data. Reports real per-cycle P95, aggregation, backup and restore seconds. The synthetic files remain in the new destination; only result JSON is packaged by CI. This is a correctness trial, not a full day/4,000-Radio writer or 109.92-million-row retained benchmark, concurrent writer, production recovery, browser, real-device, SCM or 72-hour qualification.
+Run `python -m awqm.scale_validation lifecycle --output C:\\AWQM-Validation\\lifecycle-01` in a NEW isolated destination. CI uses 32 invented Radios and 120 minute cycles (3,840 rows) through the actual Store writer, deliberately interrupts one cycle after staging, reopens the Store and verifies recovered receipts and identical replay. It rebuilds both closed-day aggregate resolutions, checks every Radio's exact time/value/coverage, creates and checks a full raw+aggregate backup, restores into a separate directory, tests approved/unapproved retirement and verifies both surviving aggregate series and unchanged source data. Reports real per-cycle P95, aggregation, backup and restore seconds. The synthetic files remain in the new destination; only result JSON is packaged by CI. This is a correctness trial, not a full day/4,000-Radio writer or 109.92-million-row retained benchmark, concurrent writer, production recovery, browser, real-device, SCM or 72-hour qualification.
 
 ## Actual browser UI trial
 

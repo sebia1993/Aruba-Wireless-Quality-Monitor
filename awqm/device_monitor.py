@@ -1,5 +1,6 @@
 """In-memory observations for the local user's native device window."""
 from collections import Counter, defaultdict
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from contextlib import nullcontext
 from datetime import datetime
@@ -16,7 +17,7 @@ from .diagnostic import COMMANDS, collect_readings
 
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
-# Number of one-minute ticks between polls. A manual connection test collects all six.
+# Number of base intervals between monitoring polls.
 PERIODS = {CPU: 1, RADIO: 1, ACTIVE: 2, INVENTORY: 10, ASSOCIATION: 5, BSS: 5}
 OUTCOMES = {
     "parsed": "조회 성공", "permission_denied": "권한 부족", "unsupported": "명령 미지원",
@@ -25,11 +26,12 @@ OUTCOMES = {
     "not_run": "미실행",
 }
 UNKNOWN = "미확인"
+UNMEASURED = "미측정"
 
 
-def _display(value):
+def _display(value, missing=UNKNOWN):
     if value is None or value == "":
-        return UNKNOWN
+        return missing
     return format(value, "g") if isinstance(value, float) else str(value)
 
 
@@ -77,13 +79,15 @@ def _radio_rows(values, dates):
     for radio, key in zip(radios, radio_keys):
         candidates = radio_clients.get(key, ())
         match = radio_clients.pop(key)[0] if key_counts[key] == len(candidates) == 1 else {}
-        radio_rows.append(tuple(map(_display, (radio["name"], radio["band"], radio["channel"],
-            radio["mode"], radio["utilization"], radio["interference"], radio["noise"], match.get("clients"),
-            match.get("radio_id"), dates[RADIO], dates[ACTIVE] if match else "—"))))
+        radio_rows.append((_display(radio["name"]), _display(radio["band"]), _display(radio["channel"]),
+            _display(radio["mode"]), _display(radio["utilization"], UNMEASURED),
+            _display(radio["interference"], UNMEASURED), _display(radio["noise"], UNMEASURED),
+            _display(match.get("clients"), UNMEASURED), _display(match.get("radio_id")),
+            dates[RADIO], dates[ACTIVE] if match else "—"))
     # Active details can supply radio identity, channel and count even when RF metrics fail.
     for (name, _, band, channel), radios in radio_clients.items():
         for radio in radios:
-            radio_rows.append((name, band, str(channel), "활성 목록", UNKNOWN, UNKNOWN, UNKNOWN,
+            radio_rows.append((name, band, str(channel), "활성 목록", UNMEASURED, UNMEASURED, UNMEASURED,
                                str(radio["clients"]), str(radio["radio_id"]), "—", dates[ACTIVE]))
     return radio_rows
 
@@ -96,11 +100,12 @@ def _bss_rows(values, dates):
         key = b["ap_name"], b["bssid"], b["ssid"]
         known_bsses.add(key)
         count = by_bss.get(key, 0) if associations is not None else None
-        bss_rows.append(tuple(map(_display, (b["ap_name"], b["ssid"], b["bssid"], b["band"],
-                                             b["channel"], b["clients"], count, dates[BSS], dates[ASSOCIATION]))))
+        bss_rows.append((_display(b["ap_name"]), _display(b["ssid"]), _display(b["bssid"]), _display(b["band"]),
+                         _display(b["channel"]), _display(b["clients"], UNMEASURED),
+                         _display(count, UNMEASURED), dates[BSS], dates[ASSOCIATION]))
     for name, bssid, ssid in sorted(by_bss.keys() - known_bsses):
-        bss_rows.append((name, ssid, bssid, UNKNOWN, UNKNOWN, UNKNOWN,
-                         _display(by_bss[name, bssid, ssid]), "—", dates[ASSOCIATION]))
+        bss_rows.append((name, ssid, bssid, UNKNOWN, UNKNOWN, UNMEASURED,
+                         _display(by_bss[name, bssid, ssid], UNMEASURED), "—", dates[ASSOCIATION]))
     return bss_rows
 
 
@@ -114,8 +119,8 @@ def _tables(profile, values, times, outcomes):
                              _display(outcome["rows"]) if outcome.get("rows") is not None else "—",
                              dates[cmd]))
     return {
-        "장비": (("항목", "관측값"), [("관리 IP", profile.host), ("CPU 이용률(%)", _display(values.get(CPU))),
-                ("활성 연결 수", _display(associations))]),
+        "장비": (("항목", "관측값"), [("관리 IP", profile.host), ("CPU 이용률(%)", _display(values.get(CPU), UNMEASURED)),
+                ("활성 연결 수", _display(associations, UNMEASURED))]),
         "AP": (("AP 이름", "관리 IP", "그룹", "모델", "장비 보고 상태", "활성 목록",
                 "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates)),
         "Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수",
@@ -128,7 +133,7 @@ def _tables(profile, values, times, outcomes):
 
 def _initial(profile=None):
     return dict(profile=profile, running=False, stale=False, observed_at=None,
-                status="대기", connection="미연결", cli="미실행", tables={})
+                status="수집 대기", connection="미연결", cli="미실행", tables={})
 
 
 def _login_failure(exc):
@@ -158,7 +163,9 @@ class _Slot:
             cancel = getattr(self.session, "cancel", None)
             if cancel is not None:
                 cancel()
-        self.pending = None
+        if self.pending is not None:
+            self.pending[-1].set_result("cancelled")
+            self.pending = None
 
 
 class DeviceMonitor:
@@ -184,7 +191,7 @@ class DeviceMonitor:
         with self._lock:
             self._interval = seconds
 
-    def start(self, profile, password, *, once=False):
+    def start(self, profile, password, *, once=False, probe=False):
         with self._lock:
             if self._closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
@@ -201,11 +208,13 @@ class DeviceMonitor:
                 self._owner = lease
             previous = self._states.get(profile.id)
             self._states[profile.id] = dict(_initial(profile), running=True, status="연결 중", connection="연결 중")
+            login = Future()
+            request = (profile, password, once, probe, login)
             if slot is not None:
                 slot.cancel()
-                slot.pending = (profile, password, once)
-                return
-            slot = _Slot(pending=(profile, password, once))
+                slot.pending = request
+                return login
+            slot = _Slot(pending=request)
             self._slots[profile.id] = slot
             try:
                 Thread(target=self._serve, args=(profile.id, slot), daemon=True, name="AWQM-device").start()
@@ -217,6 +226,7 @@ class DeviceMonitor:
                     self._states[profile.id] = previous
                 self._release_idle_owner()
                 raise
+            return login
 
     def _release_idle_owner(self):
         # Called under _lock, only after all pending logins and session closes
@@ -295,26 +305,35 @@ class DeviceMonitor:
                     del self._slots[id]
                     self._release_idle_owner()
                     return
-                profile, password, once = slot.pending
+                profile, password, once, probe, login = slot.pending
                 slot.active_host = profile.host
                 slot.pending = None
                 stopped = slot.stopped = Event()
             session = None
             final = {}
+            result = "failed"
             try:
-                if stopped.is_set():
-                    continue
-                session = self._factory(profile, password, stopped=stopped)
-                del password
+                try:
+                    if not stopped.is_set():
+                        session = self._factory(profile, password, stopped=stopped)
+                finally:
+                    del password
                 with self._lock:
                     slot.session = session
-                if not stopped.is_set():
-                    self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중")
-                    final = self._poll(profile, session, stopped, once)
+                if session is not None and not stopped.is_set():
+                    result = "success"
+                    if probe:
+                        final = dict(status="연결 성공", connection="SSH 인증 성공 · 연결 종료", cli="수집 대기")
+                    else:
+                        self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중")
+                        login.set_result(result)
+                        final = self._poll(profile, session, stopped, once)
             except Exception as exc:
                 if session is None:
                     status, connection, cli = _login_failure(exc)
                     final = dict(status=status, connection=connection, cli=cli)
+                    result = {"인증 실패":"auth_failed", "SSH 키 불일치":"key_changed",
+                              "SSH 연결 실패":"unreachable"}.get(status, "failed")
                 else:
                     final = dict(status="조회 실패", connection="SSH 인증 성공 · 연결 종료", cli="조회 처리 실패",
                                  stale=self.state(id)["observed_at"] is not None)
@@ -323,6 +342,7 @@ class DeviceMonitor:
                     try:
                         session.close()
                     except Exception:
+                        result = "failed"
                         with self._lock:
                             self._owner_failed = True
                             # Do not dispatch queued replacements or other work
@@ -336,6 +356,8 @@ class DeviceMonitor:
                 with self._lock:
                     slot.session = None
             self._publish(id, stopped, running=False, **final)
+            if not login.done():
+                login.set_result("cancelled" if stopped.is_set() else result)
 
     def _poll(self, profile, session, stopped, once):
         values, times, outcomes, due = {}, {}, {}, {}

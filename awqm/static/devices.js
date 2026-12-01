@@ -2,10 +2,16 @@
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 const slotIds = ["WLC-1","WLC-2","WLC-3","WLC-4"];
-let snapshot = null, selected = slotIds[0], page = 0, view = "overview", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
+let snapshot = null, selected = slotIds[0], page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const searchable = ["AP","Radio","SSID / BSSID"];
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
-const fields = ["host","username","fingerprint","known_hosts"];
+const trustChanges = new Map();
+let edited = false, displayedConfig = "", pollTimer;
+const testLabels = {
+  untested: "미검사", pending: "테스트 대기", testing: "연결 확인 중", success: "연결 성공",
+  unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경", failed: "연결 실패",
+  skipped: "테스트 보류"
+};
 function status(message) { $("notice").textContent = message; }
 function el(tag, value) {const node=document.createElement(tag);if(value!==undefined)node.textContent=String(value??"—");return node;}
 function options(node) {
@@ -28,17 +34,104 @@ function show(name) {
   for(const b of $("device-nav").querySelectorAll("[data-view]")) {
     if(b.dataset.view===name)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
-  if(name==="observations")refresh();
+  if(name==="observations" && !busy)refresh();
+}
+function hostLines() {
+  return $("hosts").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+}
+function storedProfile(host) {
+  return snapshot?.slots.find(slot => slot.profile?.host === host)?.profile;
+}
+function fillTrust() {
+  const host = $("trust-host").value;
+  const trust = {...storedProfile(host), ...trustChanges.get(host)};
+  for (const key of ["fingerprint", "known_hosts"]) {
+    $(key).disabled = !host;
+    $(key).value = trust[key] || "";
+  }
+}
+function updateTrustChoices() {
+  const select = $("trust-host"), old = select.value;
+  const addresses = [...new Set(hostLines())];
+  select.replaceChildren();
+  for (const host of addresses) {
+    const option = el("option", host);
+    option.value = host;
+    select.append(option);
+  }
+  if (addresses.includes(old)) select.value = old;
+  select.disabled = !addresses.length;
+  fillTrust();
 }
 function fill() {
-  const s=active(), p=s?.profile;
-  for(const k of fields)$(k).value=p?.[k]??(k==="username"?snapshot?.default_username??"":"");
-  $("password").value="";$("remember").checked=!!s?.remember;
-  $("credential-note").textContent=s?.has_password?"설정을 변경하지 않으면 기존 비밀번호를 사용할 수 있습니다.":"장비별 비밀번호를 입력하세요.";
+  const account = snapshot.account;
+  $("username").value = account.username || "";
+  $("password").value = "";
+  $("remember").checked = account.remember;
+  $("credential-note").textContent = account.has_password
+    ? (account.remember ? "이 Windows 계정에 공통 비밀번호를 암호화해 저장했습니다." : "AWQM을 종료하면 입력한 비밀번호를 지웁니다.")
+    : "모든 WLC에 사용할 비밀번호를 입력하세요. 저장을 선택하지 않으면 AWQM을 종료할 때 지웁니다.";
+  $("hosts").value = snapshot.slots.filter(s => s.profile).map(s => s.profile.host).join("\n");
+  trustChanges.clear();
+  updateTrustChoices();
+  edited = false;
 }
 function resetSearch() {searchQuery="";$("observation-query").value="";page=0;}
 function select(id) {
-  resetSearch();selected=id;page=0;$("slot").value=id;$("observed-slot").value=id;fill();refresh();
+  resetSearch();selected=id;page=0;$("slot").value=id;$("observed-slot").value=id;render();refresh();
+}
+function collectConfiguration() {
+  const username = $("username").value.trim(), password = $("password").value, hosts = hostLines();
+  if (!username || (!password && !(snapshot.account.has_password && username === snapshot.account.username)))
+    throw Error("공통 조회 계정명과 비밀번호를 입력하세요.");
+  if (hosts.length > 4) throw Error("WLC 관리 IP는 최대 4개까지 입력하세요.");
+  if (new Set(hosts).size !== hosts.length) throw Error("중복된 관리 IP가 있습니다.");
+  return {action:"configure", username, password, remember:$("remember").checked,
+    hosts:hosts.map(host => trustChanges.has(host) ? {host,...trustChanges.get(host)} : host)};
+}
+function noteEdit() {
+  edited = true;
+  renderControls();
+}
+function renderControls() {
+  const blocked = !snapshot || busy || snapshot.handoff_pending;
+  for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
+  $("save").disabled = blocked || !edited;
+  $("test").disabled = blocked || snapshot.testing || !hostLines().length;
+  $("start").disabled = blocked || edited || snapshot.testing || !snapshot.slots.some(s => s.can_start);
+  $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || active().running || !snapshot.account.has_password;
+  $("stop").disabled = !active()?.running || busy;
+  $("remove").disabled = !active()?.profile || busy || !!snapshot?.testing || edited;
+}
+function renderTestResults() {
+  const rows = $("test-results"), slots = snapshot.slots.filter(slot => slot.profile);
+  rows.replaceChildren();
+  if (!slots.length) {
+    const row = el("tr"), cell = el("td", "등록된 WLC가 없습니다.");
+    cell.colSpan = 4;
+    row.append(cell); rows.append(row);
+  }
+  for (const slot of slots) {
+    const row = el("tr");
+    row.dataset.id = slot.id;
+    row.dataset.testStatus = slot.test_status;
+    const detail = slot.test_status === "failed" ? " · " + slot.status : "";
+    const status = slot.status === "대기" ? "수집 대기" : slot.status;
+    for (const text of [slot.id, slot.profile.host, (testLabels[slot.test_status] || "미검사") + detail, status])
+      row.append(el("td",text));
+    rows.append(row);
+  }
+  let summary = "연결 테스트 후 성공한 장비의 모니터링을 시작하세요.";
+  if (snapshot.testing) summary = "장비를 차례로 연결하고 있습니다.";
+  else if (slots.some(slot => slot.test_status === "auth_failed"))
+    summary = "인증 실패. 공통 계정과 비밀번호를 확인하세요.";
+  else if (slots.some(slot => slot.test_status === "skipped"))
+    summary = "확인을 마치지 않은 장비가 있습니다. 해당 장비를 선택해 다시 시도하세요.";
+  else if (slots.some(slot => slot.can_start))
+    summary = "연결이 확인된 WLC의 모니터링을 시작할 수 있습니다.";
+  else if (slots.some(slot => slot.running))
+    summary = "모니터링 중인 WLC는 실시간 관측에서 확인하세요.";
+  $("test-summary").textContent = summary;
 }
 function render() {
   if(!snapshot)return;
@@ -52,8 +145,8 @@ function render() {
   $("prepare-handoff").disabled=busy;
   $("enable-local").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
-  $("test").disabled=busy||!!snapshot.handoff_pending;
-  $("save").disabled=busy||!!snapshot.handoff_pending;
+  renderControls();
+  renderTestResults();
   const cards=$("cards");cards.replaceChildren();
   for(const s of snapshot.slots) {
     const card=el("div");card.className="kpi";
@@ -74,13 +167,18 @@ function render() {
     history.append(list);
   }
   const s=active();
-  $("remove").disabled=busy||!s?.profile;
+
   const data=snapshot.table;
-  $("observed").textContent=data.scope==="all"?"전체 WLC 검색 · 출처별 관측 (통합/장애 확정 아님)":[s?.observed_host??"관측 없음",s?.status,s?.connection,s?.cli,
+  $("observed").textContent=data.scope==="all"?"전체 WLC 검색 · 출처별 관측 (통합/장애 확정 아님)":[s?.observed_host??"미측정",s?.status,s?.connection,s?.cli,
     s?.observed_at?new Date(s.observed_at*1000).toLocaleString("ko-KR"):"시각 없음",s?.stale?"오래된 관측":""].filter(Boolean).join(" · ");
   const table=$("readings");table.replaceChildren();
   const thead=el("thead"), h=el("tr");for(const title of data.headers)h.append(el("th",title));thead.append(h);table.append(thead);
   const tbody=el("tbody");for(const row of data.rows){const tr=el("tr");for(const value of row)tr.append(el("td",value));tbody.append(tr);}table.append(tbody);
+  if (!data.rows.length) {
+    const empty = el("td", data.scope === "all" ? "검색 결과가 없습니다." : (s?.observed_at ? "표시할 관측 결과가 없습니다." : "미측정"));
+    empty.colSpan = Math.max(1, data.headers.length);
+    const tr = el("tr"); tr.append(empty); tbody.append(tr);
+  }
   $("page").textContent=data.total+"행 · "+(page+1)+"/"+Math.max(1,Math.ceil(data.total/data.page_size));
   $("previous").disabled=page===0;$("next").disabled=(page+1)*data.page_size>=data.total;
 }
@@ -89,15 +187,40 @@ async function refresh() {
   try {
     const data=await api(searchQuery?{action:"search",table,query:searchQuery,page:p}:{action:"read",id,table,page:p});
     if(order!==sequence)return;
-    const initial=snapshot===null;snapshot=data;render();if(initial)fill();
-    if(initial||loading)status("현재 PC의 실제 관측 · 미수집 데이터는 정상으로 간주하지 않습니다.");
+    const initial = snapshot === null;
+    snapshot = data;
+    const configKey = JSON.stringify([data.account, data.slots.map(s => s.profile)]);
+    if (initial || (!edited && displayedConfig !== configKey)) {
+      fill();
+      displayedConfig = configKey;
+    }
+    if (initial) {
+      const first = data.slots.find(s => s.profile);
+      if (first) {
+        selected = first.id;
+        $("slot").value = selected;
+        $("observed-slot").value = selected;
+      }
+      show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
+    }
+    render();
+    if (initial || loading) {
+      const registered = data.slots.filter(slot => slot.profile);
+      if (!registered.length) status("공통 조회 계정과 WLC 관리 IP를 입력하세요.");
+      else if (!data.account.has_password) status("등록된 WLC에 사용할 공통 비밀번호를 입력하세요.");
+      else if (data.testing) status("등록된 WLC에 차례로 연결하고 있습니다.");
+      else if (registered.some(slot => slot.observed_at)) status("현재 PC에서 수집한 실제 장비 상태입니다.");
+      else if (registered.some(slot => slot.running)) status("WLC의 첫 관측을 기다리고 있습니다.");
+      else status("연결 테스트 후 모니터링을 시작하세요.");
+    }
     loading=false;
   } catch(error) {if(order===sequence){loading=true;status(error.message);}}
-}
-function form(action) {
-  return {action,id:selected,host:$("host").value.trim(),username:$("username").value.trim(),
-    password:$("password").value,remember:$("remember").checked,fingerprint:$("fingerprint").value.trim(),
-    known_hosts:$("known_hosts").value.trim()};
+  finally {
+    if (order === sequence) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(refresh, snapshot?.testing ? 800 : 5000);
+    }
+  }
 }
 async function openServiceDashboard() {
   if(busy||!snapshot?.handoff_pending||snapshot.local_ownership!=="idle")return;
@@ -116,20 +239,47 @@ async function openServiceDashboard() {
   finally{busy=false;render();}
 }
 async function act(data, message, after) {
-  if(busy)return;
-  busy=true;
-  const controls=["test","save","stop","remove","default-account","save-interval","save-alerts","slot","observed-slot","prepare-handoff","enable-local","open-service-dashboard"];
-  for(const id of controls)$(id).disabled=true;
+  if(busy || !snapshot) return;
+  busy = true;
+  ++sequence;
+  clearTimeout(pollTimer);
+  const controls = ["save-interval","save-alerts","slot","observed-slot","prepare-handoff","enable-local","open-service-dashboard"];
+  for(const id of controls) $(id).disabled = true;
+  renderControls();
   try {
-    await api(data);status(message);
-    if(after)after();
+    await api(data);
+    if (data.action === "configure") {
+      $("password").value = "";
+      edited = false;
+      displayedConfig = "";
+    }
+    if(after) await after();
+    status(message);
+  } catch(error) { status(error.message); }
+  finally {
+    busy = false;
+    for(const id of controls) $(id).disabled = false;
     await refresh();
-    if(data.action==="save"||data.action==="remove")fill();
-  }catch(error){status(error.message);}
-  finally{busy=false;for(const id of controls)$(id).disabled=false;render();}
+    render();
+  }
+}
+function configure(test) {
+  if (busy || !snapshot) return;
+  if (test && !edited) {
+    if (!snapshot.account.has_password) { status("공통 비밀번호를 입력하세요."); return; }
+    act({action:"test_all"}, "연결 테스트를 요청했습니다.");
+    return;
+  }
+  try {
+    const data = collectConfiguration();
+    const missing = snapshot.slots.filter(s => s.profile && !hostLines().includes(s.profile.host));
+    if (missing.length && !confirm("목록에서 빠진 WLC " + missing.length + "대의 등록을 삭제할까요?")) return;
+    act(data, test ? "연결 테스트를 요청했습니다." : "공통 계정과 WLC 목록을 저장했습니다.",
+      test ? () => api({action:"test_all"}) : null);
+  } catch (error) { status(error.message); }
 }
 $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
-$("sample").addEventListener("click",()=>{location.href="/#settings="+encodeURIComponent(token||"");});
+
 $("slot").addEventListener("change",()=>select($("slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
@@ -147,14 +297,30 @@ $("refresh").addEventListener("click",refresh);
 $("prepare-handoff").addEventListener("click",()=>act({action:"prepare_handoff"},"서비스 전환 준비를 요청했습니다. SSH 종료 상태를 확인하세요."));
 $("enable-local").addEventListener("click",()=>act({action:"enable_local"},"로컬 조회 요청을 허용했습니다. 자동 접속은 하지 않습니다."));
 $("open-service-dashboard").addEventListener("click",openServiceDashboard);
-$("test").addEventListener("click",()=>act(form("test"),"연결 테스트를 요청했습니다.",()=>{resetSearch();show("observations");}));
-$("save").addEventListener("click",()=>act(form("save"),"장비를 저장하고 수집을 요청했습니다.",()=>{resetSearch();show("observations");}));
+$("test").addEventListener("click", () => configure(true));
+$("save").addEventListener("click", () => configure(false));
+$("start").addEventListener("click", () => act({action:"start_all"}, "연결이 확인된 WLC의 수집을 요청했습니다.", () => {
+  const first = snapshot.slots.find(s => s.can_start);
+  if (first) { selected = first.id; $("slot").value = selected; $("observed-slot").value = selected; }
+  resetSearch();
+  show("observations");
+}));
+$("retry").addEventListener("click", () => act({action:"test_one",id:selected}, "선택한 WLC의 연결 테스트를 요청했습니다."));
 $("stop").addEventListener("click",()=>act({action:"stop",id:selected},"조회 중지를 요청했습니다."));
-$("remove").addEventListener("click",()=>{if(confirm(selected+" 등록 정보와 저장된 비밀번호를 삭제할까요?"))act({action:"remove",id:selected},"등록을 삭제했습니다.");});
-$("default-account").addEventListener("click",()=>act({action:"default_account",username:$("username").value.trim()},"새 장비 기본 계정을 변경했습니다."));
+$("remove").addEventListener("click",()=>{
+  if(confirm(selected+" 장비 등록을 삭제할까요?")) act({action:"remove",id:selected},"장비 등록을 삭제했습니다.");
+});
+$("trust-host").addEventListener("change",fillTrust);
+for (const key of ["fingerprint", "known_hosts"]) $(key).addEventListener("input", () => {
+  const host = $("trust-host").value;
+  if (host) trustChanges.set(host, {...trustChanges.get(host), [key]:$(key).value.trim()});
+  noteEdit();
+});
+$("hosts").addEventListener("input", () => { updateTrustChoices(); noteEdit(); });
+for (const id of ["username","password","remember"]) $(id).addEventListener("input", noteEdit);
 $("interval").addEventListener("input",()=>{intervalEdited=true;});
 $("alerts-enabled").addEventListener("change",()=>{alertsEdited=true;});
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
-for(const id of ["host","username"])$(id).addEventListener("input",()=>{$("password").value="";$("remember").checked=false;});
-refresh();setInterval(()=>{if(!busy)refresh();},5000);
+renderControls();
+refresh();

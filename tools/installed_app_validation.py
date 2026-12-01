@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.parse import parse_qs
@@ -31,7 +32,51 @@ def wait_for(description, probe, timeout=45):
     raise TimeoutError(description)
 
 
-def validate(entry, application, *, installer=False, repeat=False, expected_profile=None, progress=lambda phase: None):
+def check_live_dashboard(opener, base, token, expected_profile):
+    def call(data):
+        request = Request(base + "/api/desktop/devices", method="POST",
+                          data=json.dumps(data).encode(),
+                          headers={"Origin": base, "X-AWQM-Settings": token, "Content-Type": "application/json"})
+        with opener.open(request, timeout=5) as response:
+            return json.load(response)
+
+    for path, method in (("/api/snapshot", "GET"), ("/api/history", "GET"),
+                         ("/api/history.csv", "GET"), ("/api/history.html", "GET"),
+                         ("/api/demo/jobs", "POST"), ("/api/demo/jobs/cancel", "POST")):
+        request = Request(base + path, method=method, headers={"Origin": base})
+        try:
+            with opener.open(request, timeout=5):
+                raise RuntimeError("Retired sample route still accessible: " + path)
+        except HTTPError as exc:
+            with exc:
+                if exc.code != 404:
+                    raise RuntimeError("Unexpected status for retired sample route: " + path) from None
+    state = call({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
+    if state["table"]["total"] or any(s["running"] or s["observed_at"] is not None for s in state["slots"]):
+        raise RuntimeError("Unstarted dashboard presented observations")
+    if state["account"]["has_password"] or state["account"]["remember"]:
+        raise RuntimeError("Fresh or migrated installation provided an unexpected common credential")
+    saved = [s["profile"] for s in state["slots"] if s["profile"]]
+    if expected_profile is None:
+        if saved:
+            raise RuntimeError("Fresh settings contain unexpected devices")
+        return
+    trust_keys = ("id", "host", "fingerprint", "known_hosts")
+    if len(saved) != 1 or any(saved[0][key] != expected_profile[key] for key in trust_keys):
+        raise RuntimeError("Upgrade did not preserve the device address and SSH trust settings")
+    call({"action": "configure", "username": "shared-upgrade", "password": secrets.token_urlsafe(24),
+          "remember": False, "hosts": [expected_profile["host"]]})
+    migrated = call({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
+    if (not migrated["account"]["has_password"] or migrated["account"]["remember"]
+            or migrated["account"]["username"] != "shared-upgrade"):
+        raise RuntimeError("Could not select a common account after upgrade")
+    item = next(s for s in migrated["slots"] if s["id"] == expected_profile["id"])
+    if item["running"] or any(item["profile"][key] != expected_profile[key] for key in trust_keys):
+        raise RuntimeError("Applying the common account changed device identity or started collection")
+
+
+def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
+             legacy_baseline=False, progress=lambda phase: None):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -98,28 +143,15 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     raise RuntimeError("Fresh installation opened an unexpected URL")
                 base = f"http://127.0.0.1:{url.port}"
                 local = build_opener(ProxyHandler({}))
-                with local.open(base + "/", timeout=5) as page:
+                if url.path not in ("/", "/devices"):
+                    raise RuntimeError("Unexpected local dashboard entry")
+                with local.open(base + url.path, timeout=5) as page:
                     if page.status != 200 or "AWQM" not in page.read().decode("utf-8"):
                         raise RuntimeError("Dashboard page not available")
-                with local.open(base + "/api/snapshot", timeout=5) as response:
-                    snapshot = json.load(response)
-                if not snapshot.get("radios") or not snapshot.get("clients"):
-                    raise RuntimeError("Fresh dashboard is missing its initial sample data")
-                progress("dashboard response contained sample radio and client data")
-                if expected_profile is not None:
-                    if url.path != "/devices":
-                        raise RuntimeError("Upgrade did not open the saved-device dashboard")
+                if not legacy_baseline:
                     token = parse_qs(url.fragment)["settings"][0]
-                    request = Request(base + "/api/desktop/devices", method="POST",
-                                      data=json.dumps({"action":"read","id":"WLC-1","table":"AP","page":0}).encode(),
-                                      headers={"Origin":base,"X-AWQM-Settings":token,"Content-Type":"application/json"})
-                    with local.open(request, timeout=5) as response:
-                        state = json.load(response)
-                    item = next(x for x in state["slots"] if x["id"] == "WLC-1")
-                    if (item["profile"] != expected_profile or not item["remember"] or not item["has_password"]
-                            or item["running"] or state["default_username"] != expected_profile["username"]):
-                        raise RuntimeError("Migrated profile or DPAPI credential was not available in the installed app")
-                    progress("Saved profile and DPAPI credential verified through actual upgraded application")
+                    check_live_dashboard(local, base, token, expected_profile)
+                    progress("empty live observations and retired sample routes verified")
                 if repeat:
                     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
                     user32.IsIconic.argtypes = [wintypes.HWND]
@@ -139,8 +171,7 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                         if duplicate.poll() is None:
                             duplicate.terminate()
                     progress("Existing window restored without reinstalling")
-                print(f"Installed application opened its dashboard: "
-                      f"{len(snapshot['radios'])} sample radios, {len(snapshot['clients'])} clients")
+                print("Installed application opened its dashboard")
             finally:
                 if not user32.PostMessageW(hwnd, 0x0111, 105, 0):  # WM_COMMAND: explicit AWQM exit
                     raise ctypes.WinError(ctypes.get_last_error())
@@ -248,9 +279,13 @@ def seed_legacy_profile(local):
 
     Only synthetic values; no network connection or real credential.
     """
-    from fixture_dpapi import protect
+    try:
+        from fixture_dpapi import protect  # Hosted standalone copy in a disposable account.
+    except ModuleNotFoundError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from awqm.dpapi import protect
     profile = {"id":"WLC-1","host":"192.0.2.5","username":"fixture-upgrade",
-               "fingerprint":"SHA256:" + "A" * 43,"known_hosts":""}
+               "fingerprint":"SHA256:" + "A" * 43,"known_hosts":str(local / "fixture_known_hosts")}
     password = secrets.token_urlsafe(24)
     credential = protect(json.dumps({"profile":profile,"password":password}).encode("utf-8"))
     db_path = local / "AWQM" / "desktop" / "devices.sqlite3"
@@ -271,10 +306,19 @@ def seed_legacy_profile(local):
 def legacy_rows(db_path):
     with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri()+"?mode=ro", uri=True)) as db:
         return tuple(db.execute(query).fetchall() for query in (
-            "SELECT * FROM profiles ORDER BY id", "SELECT * FROM default_account", "SELECT * FROM ssh_host_keys ORDER BY host,port"))
+            "SELECT id,host,fingerprint,known_hosts FROM profiles ORDER BY id",
+            "SELECT * FROM ssh_host_keys ORDER BY host,port"))
 
 
-def standard_user_trial(installer, receipt, username, *, full=False, previous=None):
+def verify_migrated_storage(db_path, identity):
+    if legacy_rows(db_path) != identity:
+        raise RuntimeError("Upgrade modified an existing device address or SSH trust setting")
+    with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("SELECT COUNT(credential) FROM profiles").fetchone()[0]:
+            raise RuntimeError("A superseded per-device credential remains after configuring the common account")
+
+
+def standard_user_trial(installer, receipt, username, *, full=False, previous=None, legacy_baseline=False):
     record = {"passed": False}
     def progress(phase):
         temporary = receipt.with_suffix(".phase.tmp")
@@ -313,7 +357,7 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         if app.exists():
             raise RuntimeError("Existing current-user application detected")
         progress("standard-user identity and fresh application directory verified")
-        validate(installer.resolve(strict=True), app, installer=True, progress=progress)
+        validate(installer.resolve(strict=True), app, installer=True, legacy_baseline=legacy_baseline, progress=progress)
         progress("application exited cleanly")
         record["first_install"] = True
         if full:
@@ -343,8 +387,7 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                 validate(installer.resolve(strict=True), app, installer=True, expected_profile=profile, progress=progress)
                 if app.with_name("VERSION.txt").read_text(encoding="utf-8").strip() != candidate_version:
                     raise RuntimeError("Candidate did not update the old installation")
-                if legacy_rows(db_path) != rows:
-                    raise RuntimeError("Upgrade modified the original profile, credential or SSH pin")
+                verify_migrated_storage(db_path, rows)
                 record["v047_upgrade_preserves_settings"] = True
                 progress("removing upgraded installation and checking settings")
                 uninstall_current_user(app, local, shortcut)
@@ -372,14 +415,24 @@ if __name__ == "__main__":
         pending.replace(path)
     elif len(sys.argv) == 5 and sys.argv[1] == "--install-defaults":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    elif len(sys.argv) == 5 and sys.argv[1] == "--install-baseline":
+        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], legacy_baseline=True)
     elif len(sys.argv) == 6 and sys.argv[1] == "--hosted-standard-user":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]))
     elif len(sys.argv) == 4 and sys.argv[1] == "--repeat-download":
         validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
                  installer=True, repeat=True)
     elif len(sys.argv) == 4 and sys.argv[1] == "--upgrade-download":
-        validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
-                 installer=True)
+        # The real installer resolves the Windows known folder for Programs.
+        # The desktop profile store reads LOCALAPPDATA, so fixture settings can
+        # accompany the upgrade without writing private data to the actual user profile.
+        with tempfile.TemporaryDirectory(prefix="awqm-upgrade-profile-") as isolated:
+            os.environ["LOCALAPPDATA"] = isolated
+            db, profile = seed_legacy_profile(Path(isolated))
+            identity = legacy_rows(db)
+            validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
+                     installer=True, expected_profile=profile)
+            verify_migrated_storage(db, identity)
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("shortcut", type=Path)

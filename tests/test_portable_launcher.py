@@ -52,22 +52,7 @@ class PortableLauncherTests(unittest.TestCase):
             self.run_args()
             desktop.assert_called_once_with(portable=False)
 
-    def test_cli_demo_interrupt_exits_normally(self):
-        with patch("awqm.web.serve", side_effect=KeyboardInterrupt):
-            self.run_args("--demo")
-
-    def test_explicit_demo_keeps_browser_opt_in(self):
-        with patch("awqm.web.serve") as demo:
-            self.run_args("--demo","--smoke-test")
-            demo.assert_called_once_with(8765,True,open_browser=False)
-
-    def test_new_offline_validation_routes_preserved(self):
-        with patch("awqm.ssh_validation.main") as ssh:
-            self.run_args("--validate-ssh")
-            ssh.assert_called_once()
-        with patch("awqm.scale_validation.main") as scale:
-            self.run_args("--validate-scale","retained","--output","fixture")
-            scale.assert_called_once()
+    def test_saved_controller_output_parser_remains_available(self):
         with patch("awqm.probe.main") as probe:
             self.run_args("--validate-cli","client-info-airtime","fixture.txt")
             probe.assert_called_once()

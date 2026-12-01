@@ -22,9 +22,8 @@ from awqm.diagnostic_web import RestrictedTLS, handler_for
 from awqm.https_validation import certificate
 from awqm.maintenance import write_json
 from awqm.scale_validation import p95, scale_test, win11
-from awqm.secure_preview import tls_context
 from awqm.storage import Store
-from awqm.web_config import WebConfig, cert_expiry
+from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_validation import PASSWORD, fixture_spki, require
 
 

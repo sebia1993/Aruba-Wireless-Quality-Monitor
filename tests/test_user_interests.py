@@ -13,7 +13,7 @@ from awqm.audit import AuditLog
 from awqm.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS, handler_for
-from awqm.secure_preview import tls_context
+from awqm.web_config import tls_context
 from awqm.storage import Radio, Store
 from awqm.user_interests import MAX_PER_USER, InterestRejected, UserInterests
 from test_diagnostic_web import certificate

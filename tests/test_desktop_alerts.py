@@ -1,4 +1,6 @@
 import unittest
+from concurrent.futures import Future
+from threading import Event
 from tempfile import TemporaryDirectory
 
 from awqm.device_profiles import Profiles
@@ -9,14 +11,18 @@ class Monitor:
     def __init__(self):
         self.states = {}
 
-    def start(self, profile, password, *, once=False):
-        self.states[profile.id] = {"profile": profile, "status":"연결 중", "running":True}
+    def start(self, profile, password, *, probe=False):
+        self.states[profile.id] = {"profile": profile, "status":"연결 성공", "running":not probe}
+        done = Future()
+        done.set_result("success")
+        return done
 
     def state(self, id):
         return self.states.get(id, {})
 
     def stop(self, id):
-        self.states[id].update(status="중지됨", running=False)
+        if id in self.states:
+            self.states[id].update(status="중지됨", running=False)
 
     def forget(self, id):
         self.states.pop(id, None)
@@ -31,10 +37,20 @@ class DesktopAlertsTests(unittest.TestCase):
             profiles = Profiles(root)
             monitor = Monitor()
             web = DeviceWeb(profiles, monitor)
-            data = {"action":"save","id":"WLC-1","host":"192.0.2.5","username":"test",
-                    "password":"fixture","remember":False,"fingerprint":"","known_hosts":""}
+            data = {"action":"configure","hosts":["192.0.2.5"],"username":"test",
+                    "password":"fixture","remember":False}
             self.assertFalse(web.alerts_enabled)
             web.dispatch(data)
+            def run_sequence(action):
+                web.dispatch({"action":action})
+                for _ in range(100):
+                    with web.lock:
+                        if web.batch is None:
+                            return
+                    Event().wait(.01)
+                self.fail("Test login sequence did not finish")
+            run_sequence("test_all")
+            run_sequence("start_all")
             monitor.states["WLC-1"].update(status="SSH 연결 실패", running=False)
             self.assertEqual(web.poll_alerts(), [])
             web.dispatch({"action":"alerts","enabled":True})
@@ -48,7 +64,7 @@ class DesktopAlertsTests(unittest.TestCase):
             web.dispatch({"action":"stop","id":"WLC-1"})
             monitor.states["WLC-1"].update(status="인증 실패")
             self.assertEqual(web.poll_alerts(), [])
-            web.dispatch({**data,"action":"test"})
+            run_sequence("test_all")
             monitor.states["WLC-1"].update(status="인증 실패",running=False)
             self.assertEqual(web.poll_alerts(), [])
             read = web.dispatch({"action":"read","id":"WLC-1","table":"AP","page":0})
