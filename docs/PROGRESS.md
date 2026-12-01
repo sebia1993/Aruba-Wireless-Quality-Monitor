@@ -2,6 +2,8 @@
 
 The [v1.0.0 remaining-development report](REMAINING_DEVELOPMENT_REPORT_KO.md) records the current feature-branch commits, verification and outstanding FR acceptance criteria. Baseline `4769d97` was qualified for v0.50.7 in [Windows CI 46676454352](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46676454352).
 
+For 0.51.0, the developer cadence trial committed 12,000 of 12,000 valid slots across three staggered fleet passes. Ten Windows 11 Chromium sessions observed both subsequent fleet commits (20/20, commit-to-screen P95 1.248 s). The exact downloaded installer, dependency inventory and SBOM are bound to the source SHA in the run's `AWQM-candidate-evidence` artifact. The Korean report maps these results and outstanding field and full-retention gates to individual requirements.
+
 ## Historical v0.42.1-dev portable integration
 
 The [v0.41 folder package](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/45536314896) and [single executable](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/45536519893) passed full candidate CI. On Windows 11, 10 synthetic operators completed 50 browser searches and dashboard reads with a render P95 of 0.482 seconds. The v0.42 candidate extends search across authorized diagnostic views, validates the comparison group used for client quality, and checks the SCM recovery policy before enabling startup. The 109,920,000-row trial remains deferred by the owner.

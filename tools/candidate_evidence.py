@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -55,6 +56,10 @@ def write_evidence(installer, freeze, native, destination):
     source_report = checkout / "docs" / "REMAINING_DEVELOPMENT_REPORT_KO.md"
     report = source_report.read_text(encoding="utf-8") + "\n## 이 빌드의 후보 식별 정보\n\n"
     report += f"- 소스 커밋 `{sha}`\n- 버전 `{version}`\n"
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if run_id.isascii() and run_id.isdecimal():
+        report += (f"- [이 소스의 Windows 검증 실행 {run_id}]"
+                   f"(https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/{run_id})\n")
     for name, key in ((installer.name, "installer"), (sbom.name, "build_sbom"),
                       (native.name, "native_runtime"), (freeze.name, "build_dependencies")):
         report += f"- {name} SHA-256 `{receipt[key + '_sha256']}`\n"

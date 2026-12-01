@@ -16,7 +16,7 @@
 
 | RD · 관련 FR | 상태 | 실제 구현 또는 재사용 | 주요 파일 및 커밋 | 검증과 남은 조건 |
 |---|---|---|---|---|
-| 01 · 01/03/08/09/11/12 | implemented_verified | 서비스 상태 조회는 수집을 중지하지 않는다. 명시적 전환 후 SSH가 모두 종료되면 승인 주소 유무를 확인하고 실제 HTTPS 로그인으로 이동한다. 기존 단일 수집권·별도 인증·다섯 운영 메뉴를 재사용했다. | `awqm/{desktop_app,device_web}.py`, `static/devices.{html,js}`, `tests/test_local_handoff.py`, `tools/browser_device_validation.py` · `b1023d4` | 소유권 9건, 전환 4건, HTTP 진입 2건 및 Chromium 전환 시험. 수집권은 한 Windows 호스트에서 공유한다. 별도 PC 사이의 WLC 담당 범위는 현장 배치에서 지정한다. |
+| 01 · 01/03/08/09/11/12 | implemented_verified | 서비스 상태 조회는 수집을 중지하지 않는다. 명시적 전환 후 SSH가 모두 종료되면 승인 주소 유무를 확인하고 실제 HTTPS 로그인으로 이동한다. 기존 단일 수집권·별도 인증·다섯 운영 메뉴를 재사용했다. | `awqm/{desktop_app,device_web}.py`, `awqm/static/devices.{html,js}`, `tests/test_local_handoff.py`, `tools/browser_device_validation.py` · `b1023d4` | 소유권 9건, 전환 4건, HTTP 진입 2건 및 Chromium 전환 시험. 수집권은 한 Windows 호스트에서 공유한다. 별도 PC 사이의 WLC 담당 범위는 현장 배치에서 지정한다. |
 | 02 · 03/05/06/08/10 | partial | 운영 승인을 받은 Radio·물리 AP·RF 세대·사건·부하에 근거해 오래 기다린 AP와 공통 사건 대표를 선택한다. 수동/자동 접수·취소·보류·완료를 보호된 core.db에 기록한다. 재시작 때 대기 문맥 소실, 만료, 실행 결과 불명을 구분한다. | `awqm/{selection,live_clients,engine,worker,service_runtime,durable_jobs,jobs,manual_jobs,storage}.py`, `tests/test_protected_job_flow.py` · `8b4cc28`, `143628c`, `f0fc69c` | 회귀 44건. 다중 WLC 상한·취소·중복·강제 종료·디스크 실패·승인 철회·복원 확인. 계정 개인 관심 대상을 서비스 전체 자동 우선순위에 쓰는 정책은 미승인이다. 관심 화면에서 수동 예약은 가능하다. [작업 원장](MANUAL_JOBS.md) |
 | 03 · 01~05 | partial | D10/D11/D12/V02에서 명령 에코, 대상, 하위 출력의 상충을 거부한다. D11 비교 파일에도 대상 검사를 적용했다. 기존 D03/D07 및 C08/C09/C11/D06/D09 수집기를 유지했다. | `awqm/{aaa_cluster_essid,aos8,arm_rf_summary,standby_bss,client_info_airtime,probe}.py`, `tests/test_official_cli_parsers.py` · `8375810` | 관련 회귀 85건. C10 행 구조, D10 개별 MAC 응답, D12 상세 이력, V02 standby 전용 레이아웃의 운영 수집은 공개 근거 부족으로 보류했다. [명령·버전·필드 매트릭스](CLI_VALIDATION.md) |
 | 04 · 04/05/06/07/09 | partial | 단말군의 SSID·시각·영향 대상이 일치할 때 후보를 선택한다. 신원 누락, 범위 밖 RF 값, 승인 상실, D03 카운터 감소는 미확인으로 처리한다. 기존 평가기·13개 코드·revision과 보고서를 재사용했다. | `awqm/cause_candidates.py`, `tests/{test_cause_candidates,test_labelled_cause_boundaries}.py` · `1825b32`, `5845585` | 원인·Epoch·DB 재조회·보고서 관련 회귀 63건. 별도 RF07/08 혼합·경계 20개 정답 중 20개 일치. D11 실측 단위·범위와 운영 rate 분포/오버헤드가 미확정이므로 실측·추정 수치는 보류했다. [Airtime 및 RF01/02 기준](AIRTIME_VALIDATION.md) |
@@ -24,6 +24,12 @@
 | 06 · 07/09/10/11 | implemented_verified | 수집된 AP·WLC·대역·SSID·기간으로 허용된 단말 접속 이력을 찾고, 관리자가 DB·디스크·역할 수·보존 정책·작업 상태를 조회한다. 기존 사건 상태·공통 사건·운영자 검토·HTML/CSV·주간보고를 재사용했다. | `awqm/{association_history,auth,maintenance,diagnostic_web}.py`, `awqm/static/diagnostic.js`, `tools/browser_validation.py` · `ae1b5e1` | RD-05/06 기본 회귀 60건, 후속 검색 회귀 29건, 브라우저 시나리오 12개. Radio 원시 7일·5분 30일·시간 365일, 연결 이력 30일, 종료 사건 365일. 실제 정리에는 기존 로컬 승인·백업 조건을 적용한다. [이력](ASSOCIATION_HISTORY.md) · [권한과 관리 화면](DIAGNOSTIC_WEB.md) |
 | 07 · 10/11/12 | implemented_verified | 0.51.0 단일 설치 후보, 소스에서 실행하는 합성 시험, 설치 파일 해시·native runtime·고정 의존성·CycloneDX 빌드 환경 SBOM을 연결했다. 기존 트레이·업데이트·SCM·DPAPI 시험을 유지했다. | `VERSION.txt`, `awqm/__init__.py`, `tools/{candidate_evidence,windows_runtime}.py`, `.github/workflows/windows-build.yml`, `docs/VALIDATION.md`, `README.md`, `AGENTS.md` · `d0e3ef2` | 후보 식별자·해시 회귀 및 동결 모듈 검사. G3의 실제 대상 PC 재부팅 및 기업 정책 시험은 사용자 인수다. [후보 재현 절차](VALIDATION.md) |
 | 08 · 01~12 | partial | 전체 회귀에 WLC별 시차를 둔 실제 60초 주기 시험과, 10개 인증 브라우저가 조회하는 동안 새 Radio 관측이 SQLite에서 화면까지 전달되는 시험을 추가했다. | `awqm/{scale_validation,cadence_validation}.py`, `tools/{browser_load_validation,browser_ingestion_validation}.py`, 관련 테스트 · `d0e3ef2`, `18bdf14` | T01~08의 개발자 실행과 잔여는 아래에 기록했다. 109,920,000행 시험, 기업 장비, 대상 PC, 실제 72시간은 별도다. |
+
+### Windows 업그레이드와 화면 반영 추가 검증
+
+RD-07의 Windows 11 업그레이드 시험은 `tools/windows11_installer_validation.py --upgrade-from-v0507`으로 실행한다. `3f6a90e`에서 0.50.7 기준 EXE의 공식 해시 일치를 설치 전에 확인하고 성공 시 두 EXE의 해시를 기록하도록 했다. 다른 해시와 기존 설치 프로필을 거부하는 회귀 2건이 통과했다. 대상 PC에서 수행하는 절차는 [Windows 인수 명령](CI_WORKFLOW.md)에 있다.
+
+RD-08은 `fb1a4fb`에서 `awqm/service_runtime.py`의 새 Radio 관측 발행과 상태 파일 기록 주기를 분리하고 `awqm/static/diagnostic.js`에서 연속 알림 후 마지막 화면 갱신을 보장했다. Windows 11에서 `tools/browser_load_validation.py --active-collection`을 실행한 결과, 10개 세션·2회 수집에서 신규 Radio 8,000건, 수집 중 조회 590건의 렌더링 P95 0.448초, 전체 Radio의 마지막 DB 커밋부터 수동 조작 없이 화면에 표시되기까지 20건의 P95 1.248초(기준 2초 이내)였다. 서비스 및 브라우저 관련 회귀 26건과 JS 문법 검사가 통과했다.
 
 ## FR별 인수 상태
 
