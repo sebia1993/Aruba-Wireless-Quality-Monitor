@@ -192,7 +192,8 @@ class TestSelectedDetailFairness(unittest.TestCase):
         clock.advance(-30.0)
         self.assertIsNone(w._selected_detail_tick())
 
-    def test_all_seven_mixed_paths_complete_in_bounded_order_with_overload_visibility(self):
+    def test_stub_attempt_order_across_seven_paths_and_overload_visibility(self):
+        """Unit test for attempt-order fairness & overload count using _StubApPath (not live parse success)."""
         clock = _FakeClock(2000.0)
         session = _FakeSession({
             CLUSTER_HISTORY: CLUSTER_HIST_SAMPLE,
@@ -345,6 +346,116 @@ class TestSelectedDetailFairness(unittest.TestCase):
             # High CPU (>=85%) must withhold selected-detail commands while preserving base polling.
             w.schedule.protection.cpu(92, now[0])
             self.assertIsNone(w._selected_detail_tick())
+
+    def test_real_worker_tick_all_five_ap_cluster_and_d09_mixed_success_and_cpu_critical(self):
+        """R3 real integration: AP 5 paths + C08/C09/C11 + D09 via worker.tick() with valid fixtures."""
+        from unittest.mock import patch
+        from awqm.ap_port_status import COMMAND as PORT_CMD
+        from awqm.arm_rf_summary import COMMAND as RF_CMD
+        from awqm.live_arm_history import COMMAND as ARM_CMD
+        from awqm.live_radio_stats import COMMAND as STATS_CMD
+        from awqm.monitor_ap_list import COMMAND as MONITOR_CMD
+        from test_arm_history import LEGACY as ARM_FIXTURE
+        from test_live_rf_summary import fixture as rf_fixture
+        from test_client_trail import MAC as TRAIL_MAC, fixture as trail_fixture
+        from test_cluster import membership
+        from test_cluster_peer_observations import HB_ROW, VP_ROW, hb, vp
+        from test_live_ap_ports import KEY as REAL_KEY, Session, approval as ap_approval, radio_approval
+        from test_live_monitor_ap import fixture as monitor_fixture
+        from test_radio_stats import FIXTURE as STATS_FIXTURE
+
+        now = [1000.0]
+        session = Session()
+        session.responses["show lc-cluster group-membership"] = membership("w1")
+        session.responses[RF_CMD] = rf_fixture()
+        session.responses[ARM_CMD] = ARM_FIXTURE
+        session.responses[STATS_CMD] = STATS_FIXTURE.replace("TX Timeouts 4", "TX Timeouts 18446744073709551615")
+        session.responses[MONITOR_CMD] = monitor_fixture()
+        session.responses[CLUSTER_HISTORY] = CLUSTER_HIST_SAMPLE
+        session.responses[HEARTBEAT_COMMAND] = hb(HB_ROW)
+        session.responses[VLAN_PROBE_COMMAND] = vp(VP_ROW)
+        session.responses[CLIENT_TRAIL] = trail_fixture()
+
+        ap_app = ap_approval()
+        cluster_app = ClusterPeerApproval(
+            controller="w1",
+            radio_tag=radio_approval().tag,
+            approved_at=950,
+            valid_until=9000,
+            commands=(CLUSTER_HISTORY, HEARTBEAT_COMMAND, VLAN_PROBE_COMMAND),
+        )
+        trail_app = ClientTrailApproval(
+            controller="w1",
+            radio_tag=radio_approval().tag,
+            approved_at=950,
+            valid_until=9000,
+            targets=(TRAIL_MAC,),
+        )
+        with patch("awqm.worker.fingerprint", return_value=REAL_KEY):
+            w = ControllerWorker(
+                "w1",
+                lambda: session,
+                clock=lambda: now[0],
+                wall=lambda: now[0],
+                mode="standard",
+                field_approval=radio_approval(),
+                enable_cluster=True,
+                live_detail=True,
+                port_approval=ap_app,
+                rf_approval=ap_app,
+                arm_approval=ap_app,
+                stats_approval=ap_app,
+                monitor_approval=ap_app,
+                cluster_peer_approval=cluster_app,
+                client_trail_approval=trail_app,
+            )
+            self.addCleanup(w.close)
+
+            # Drive real worker.tick() across 60s intervals so base polling AND
+            # all 5 AP paths + C08/C09/C11 + D09 execute cleanly with status=='success'.
+            all_selected = {
+                PORT_CMD, RF_CMD, ARM_CMD, STATS_CMD, MONITOR_CMD,
+                CLUSTER_HISTORY, HEARTBEAT_COMMAND, VLAN_PROBE_COMMAND, CLIENT_TRAIL,
+            }
+            succeeded = []
+            for _ in range(21):
+                for _step in range(len(w.schedule.polls) + 3):
+                    r = w.tick()
+                    if r is None:
+                        break
+                    self.assertEqual(r.status, "success", (r.command, r.status))
+                    if r.command in all_selected:
+                        succeeded.append(r.command)
+                        break
+                now[0] += 60.0
+
+            # Every one of the 9 selected commands must have succeeded (zero parse_error).
+            self.assertEqual(set(succeeded), all_selected, f"missing: {all_selected - set(succeeded)}")
+            # Verify generated redacted observation projections exist.
+            frame = w.protection_frame()
+            self.assertTrue(frame["ap_port_evidence"]["configured"])
+            self.assertTrue(frame["rf_summary_evidence"]["configured"])
+            self.assertTrue(frame["arm_history_evidence"]["configured"])
+            self.assertTrue(frame["radio_stats_evidence"]["configured"])
+            self.assertTrue(frame["monitor_ap_list_evidence"]["configured"])
+            self.assertGreaterEqual(len(frame["cluster_peer_evidence"]["observations"]), 1)
+            self.assertEqual(frame["client_trail_evidence"]["observed_targets"], 1)
+
+            # Under CPU critical (92%), selected detail collection is blocked,
+            # while minimum allowed base polling (show cpuload, show lc-cluster group-membership)
+            # continues via worker.tick().
+            w.schedule.protection.cpu(92, now[0])
+            self.assertIsNone(w._selected_detail_tick())
+            now[0] += 65.0
+            minimal_ran = set()
+            for _ in range(len(w.schedule.polls) + 2):
+                r = w.tick()
+                if r is None:
+                    break
+                self.assertNotIn(r.command, all_selected)
+                minimal_ran.add(r.command)
+            self.assertIn("show cpuload", minimal_ran)
+            self.assertIn("show lc-cluster group-membership", minimal_ran)
 
 
 if __name__ == "__main__":

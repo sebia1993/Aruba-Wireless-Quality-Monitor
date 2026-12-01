@@ -611,7 +611,13 @@ Statuses are evidence-based; partial means primitives or conditional integration
   - `FOLLOW-02`: `awqm/static/diagnostic.js`에 서버 삭제 항목 `saved` 해제 대조(`reconcileServerRows`), 세션 내 요청 순서 가드(`interestSyncSeq`), 미로딩 서버 항목까지 포함하는 전체 계정 삭제(`clearSaved`), 불확실 오류 후 서버 재확인 동기화 반영.
   - `FOLLOW-03`: 승인 원본 13개 원인 코드(`RF02=저속 단말 영향`, `RF08=관리 프레임 과다`, `AP01=AP Radio 이상` 등) 복원 및 `awqm/cause_candidates.py` (`evaluate_rf01/rf02/rf08/ap01`, `combine_candidates`, `tests/test_cause_candidates.py`) 구현·보고서 연계.
   - `FOLLOW-04`: 실제 별도 subprocess `os._exit(137)` 강제 종료 복구 시험 A/B/C (`tests/test_selected_history.py`) 및 실제 `worker.tick()` + 유효 CLI fixture 혼합 수집 성공·고CPU 보호 시험 (`tests/test_selected_fairness.py`) 추가.
-  - `FOLLOW-05`: `awqm/arm_rf_summary.py::rf_summary_verbose` 중복/상충 인터페이스 필드 fail-closed 검증 추가(`tests/test_official_cli_parsers.py`); `D10 mac` 개별 UAC, `D12 verbose` 채널 이력, `C10`은 공식 출력 미게시로 pending/미검증 유지 및 `docs/CLI_VALIDATION.md`에 정확히 기록. 새 SHA 전체 CI 요청(`[awqm-full]`).
+  - `FOLLOW-05`: `awqm/arm_rf_summary.py::rf_summary_verbose` 중복/상충 인터페이스 필드 fail-closed 검증 추가(`tests/test_official_cli_parsers.py`); `D10 mac` 개별 UAC, `D12 verbose` 채널 이력, `C10`은 공식 출력 미게시로 pending/미검증 유지 및 `docs/CLI_VALIDATION.md`에 정확히 기록.
+- `67b2d784621b82c3b3b844d089f7d2ec2da018fd` (FOLLOW-01~05 묶음): [full CI 46597579281](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46597579281) **completed / success** (6/6; Windows 648 tests: 647 passed, 1 non-Windows skip).
+- **R1 / R2 / R3 잔여 보완 완료**:
+  - `R1` (원인 평가 실제 연결 및 입력 검증): `awqm/cause_candidates.py` 입력 검증 강화(`RF01` `active_traffic` 필수, `RF08` 위험 Radio와 동일 `radio_id` 일치 필수, `AP01` `epoch_valid`·`counter_epoch_verified`·`field_validated`·`overlap_ratio` 명시 필수), `awqm/incidents.py::record_normalized_candidates`로 실제 단일 Writer SQLite `rf_incidents`/`rf_incident_events` 저장 연결, `Incidents.review` 13개 승인 코드 허용(해당 revision 근거에 실제 존재하는 후보만 허용 유지), `awqm/static/diagnostic.js` `candidateLabels` 13개 동기화 (`tests/test_cause_candidates.py` 실제 Store→QualityLedger→Incidents→DB 재개방→DiagnosticView.incident_review→summary/HTML/CSV E2E 검증 완료; 현장 live 입력 연결은 필드 의미 승인 대기 유지).
+  - `R2` (관심 목록 전체 삭제/새 저장 동시성): `awqm/static/diagnostic.js` `clearSaved.onclick`에서 맹목적 빈 목록 대조 제거, 시퀀스 가드(`startSeq`/`verifySeq`) 기반 최종 서버 재조회·동기화 적용(재조회 실패 시 잔여 개수 미확정 안내), `tests/test_interest_ui_race.py` Node.js 지연 응답 순서 제어 자동 회귀 추가.
+  - `R3` (AP 5종 + C08/C09/C11 + D09 정상 혼합 수집 통합 시험): `tests/test_selected_fairness.py`에 실제 5종 AP 승인+유효 응답 + 클러스터 3종 + D09 전체 9개 명령의 `worker.tick()` 정상 수집(`status=='success'`, 관측 투영 확인) 및 CPU critical(92%) 시 선택 수집 차단 + 최소 폴링(`show cpuload`, `show lc-cluster group-membership`) 지속 검증 추가. 새 SHA 전체 CI 요청(`[awqm-full]`).
+
 
 
 
