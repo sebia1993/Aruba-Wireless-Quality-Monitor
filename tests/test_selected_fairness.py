@@ -1,0 +1,278 @@
+"""ATG-03 mixed selected-detail CLI fairness tests (AP 5 paths + C08/C09/C11 + D09)."""
+import unittest
+from types import SimpleNamespace
+
+from awqm.aos8 import Radio
+from awqm.client_trail import COMMAND as CLIENT_TRAIL
+from awqm.cluster_history import COMMAND as CLUSTER_HISTORY
+from awqm.cluster_peer_observations import HEARTBEAT as HEARTBEAT_COMMAND, VLAN_PROBE as VLAN_PROBE_COMMAND
+from awqm.live_client_trail import ClientTrailApproval
+from awqm.live_cluster_peer import ClusterPeerApproval
+from awqm.worker import ControllerWorker, Reading
+
+from test_cluster_history import A as HIST_A, fixture as history_fixture
+CLUSTER_HIST_SAMPLE = history_fixture(HIST_A)
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyFixture"
+MAC = "02:aa:bb:cc:dd:ee"
+
+HEARTBEAT_SAMPLE = """Heartbeat Counters
+------------------
+Peer IP        RES   RSR   MIS   Dead
+-------        ---   ---   ---   ----
+198.51.100.2   10    10    0     0
+"""
+
+VLAN_PROBE_SAMPLE = """VLAN Probe Status
+-----------------
+Peer IP        VLAN  Connection  START  STOP
+-------        ----  ----------  -----  ----
+198.51.100.2   10    L2          1      0
+"""
+
+CLIENT_TRAIL_SAMPLE = f"""Client Trail Info
+-----------------
+MAC                BSSID              ESSID      AP Name   Status
+---                -----              -----      -------   ------
+{MAC}  02:11:22:33:44:55  Corp-WiFi  AP-01     Associated
+
+Deauth Reason
+-------------
+Timestamp                  Reason
+---------                  ------
+Mon Nov 30 12:00:01 2026   Deauth-Test
+
+Alert
+-----
+Timestamp                  Alert
+---------                  -----
+Mon Nov 30 12:00:02 2026   Alert-Test
+
+Mobility Trail
+--------------
+Timestamp                  Event
+---------                  -----
+Mon Nov 30 12:00:03 2026   Roam-Test
+"""
+
+
+class _FakeClock:
+    def __init__(self, start=1000.0):
+        self.t = float(start)
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, seconds):
+        self.t += seconds
+
+
+class _FakeSession:
+    def __init__(self, responses):
+        self.responses = dict(responses)
+        self.calls = []
+        self.host_key = KEY
+
+    def run(self, cmd, target=None, timeout=10, idle_timeout=10):
+        self.calls.append((cmd, target))
+        val = self.responses.get(cmd, "")
+        return val(target) if callable(val) else val
+
+    def close(self):
+        pass
+
+
+class _StubApPath:
+    def __init__(self, command, interval=180):
+        self.command = command
+        self.interval = interval
+        self.next_round = float("-inf")
+        self.calls = 0
+
+    def select(self, worker, key, wall, now):
+        if now < self.next_round or self.command in worker.detail_disabled:
+            return None
+        target = ("AP-01", "02:00:00:00:00:01", 0) if self.command == "show ap debug radio-stats" else ("AP-01", "02:00:00:00:00:01")
+        return (target, "ctx")
+
+    def begin(self, target, now):
+        self.next_round = now + self.interval
+        self.calls += 1
+
+    def context(self, worker, target, key, at):
+        return "ctx"
+
+    def record(self, target, context, at, value):
+        pass
+
+    def clear(self):
+        pass
+
+
+def _seed_fresh(w, clock):
+    now = int(clock())
+    w.schedule.protection.cpu(20, clock())
+    ver = Reading("show version", "success", now, ("7210", "8.10.0.24"), generation=1)
+    w.latest["show version"] = ver
+    w.outcomes["show version"] = ver
+    mem = Reading("show lc-cluster group-membership", "success", now, {"peers": 2}, generation=1)
+    w.latest["show lc-cluster group-membership"] = mem
+    w.outcomes["show lc-cluster group-membership"] = mem
+
+
+def _make_worker(clock, session, *, cluster_approval=None, trail_approval=None):
+    radio_approval = SimpleNamespace(
+        tag="radio-tag-1",
+        permits=lambda *_a, **_kw: True,
+    )
+    w = ControllerWorker(
+        "w1",
+        lambda: session,
+        clock=clock,
+        wall=clock,
+        mode="standard",
+        field_approval=radio_approval,
+        enable_cluster=True,
+        live_detail=True,
+        cluster_peer_approval=cluster_approval,
+        client_trail_approval=trail_approval,
+    )
+    w.session = session
+    w.generation = 1
+    _seed_fresh(w, clock)
+    return w
+
+
+class TestSelectedDetailFairness(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        p = patch("awqm.worker.fingerprint", return_value=KEY)
+        self.addCleanup(p.stop)
+        p.start()
+
+    def test_cluster_plus_d09_no_starvation_and_historical_client_preserved(self):
+        clock = _FakeClock(1000.0)
+        session = _FakeSession({
+            CLUSTER_HISTORY: CLUSTER_HIST_SAMPLE,
+            HEARTBEAT_COMMAND: HEARTBEAT_SAMPLE,
+            VLAN_PROBE_COMMAND: VLAN_PROBE_SAMPLE,
+            CLIENT_TRAIL: CLIENT_TRAIL_SAMPLE,
+        })
+        cluster_app = ClusterPeerApproval(
+            controller="w1",
+            radio_tag="radio-tag-1",
+            approved_at=900,
+            valid_until=5000,
+            commands=(CLUSTER_HISTORY, HEARTBEAT_COMMAND, VLAN_PROBE_COMMAND),
+        )
+        trail_app = ClientTrailApproval(
+            controller="w1",
+            radio_tag="radio-tag-1",
+            approved_at=900,
+            valid_until=5000,
+            targets=(MAC,),
+        )
+        w = _make_worker(clock, session, cluster_approval=cluster_app, trail_approval=trail_app)
+
+        executed = []
+        for _ in range(6):
+            _seed_fresh(w, clock)
+            res = w._selected_detail_tick()
+            self.assertIsNotNone(res)
+            executed.append(res.command)
+            clock.advance(60.0)
+
+        # D09 must NOT be starved by C08/C09/C11; it must run within the first 2 ticks.
+        self.assertIn(CLIENT_TRAIL, executed[:2])
+        self.assertIn(CLUSTER_HISTORY, executed)
+        self.assertIn(HEARTBEAT_COMMAND, executed)
+        self.assertIn(VLAN_PROBE_COMMAND, executed)
+
+        # Verify 1-per-60s WLC cooldown is still strictly enforced.
+        clock.advance(-30.0)
+        self.assertIsNone(w._selected_detail_tick())
+
+    def test_all_seven_mixed_paths_complete_in_bounded_order_with_overload_visibility(self):
+        clock = _FakeClock(2000.0)
+        session = _FakeSession({
+            CLUSTER_HISTORY: CLUSTER_HIST_SAMPLE,
+            HEARTBEAT_COMMAND: HEARTBEAT_SAMPLE,
+            VLAN_PROBE_COMMAND: VLAN_PROBE_SAMPLE,
+            CLIENT_TRAIL: CLIENT_TRAIL_SAMPLE,
+        })
+        cluster_app = ClusterPeerApproval(
+            controller="w1",
+            radio_tag="radio-tag-1",
+            approved_at=1900,
+            valid_until=9000,
+            commands=(CLUSTER_HISTORY, HEARTBEAT_COMMAND, VLAN_PROBE_COMMAND),
+        )
+        trail_app = ClientTrailApproval(
+            controller="w1",
+            radio_tag="radio-tag-1",
+            approved_at=1900,
+            valid_until=9000,
+            targets=(MAC,),
+        )
+        w = _make_worker(clock, session, cluster_approval=cluster_app, trail_approval=trail_app)
+        w.ap_ports = _StubApPath("show ap port status", interval=60)
+        w.rf_summary = _StubApPath("show ap arm rf-summary", interval=60)
+        w.arm_history = _StubApPath("show ap arm history", interval=60)
+        w.radio_stats = _StubApPath("show ap debug radio-stats", interval=60)
+        w.monitor_ap_list = _StubApPath("show ap monitor ap-list", interval=60)
+
+        seen = []
+        deferred_counts = []
+        for _ in range(7):
+            _seed_fresh(w, clock)
+            res = w._selected_detail_tick()
+            self.assertIsNotNone(res)
+            seen.append(res.command)
+            deferred_counts.append(w.selected_detail_deferred)
+            clock.advance(60.0)
+
+        # Every single one of the 7 paths (5 AP + cluster + D09) executes within 7 ticks!
+        self.assertEqual(len(set(seen)), 7)
+        self.assertIn(CLIENT_TRAIL, seen)
+        self.assertIn("show ap port status", seen)
+        self.assertIn("show ap monitor ap-list", seen)
+        # Overload visibility: first tick sees 6 other eligible paths deferred.
+        self.assertEqual(deferred_counts[0], 6)
+
+    def test_d09_permission_denied_latches_without_blocking_cluster(self):
+        clock = _FakeClock(3000.0)
+        session = _FakeSession({
+            CLUSTER_HISTORY: CLUSTER_HIST_SAMPLE,
+            CLIENT_TRAIL: "% Not authorized to execute command",
+        })
+        cluster_app = ClusterPeerApproval(
+            controller="w1",
+            radio_tag="radio-tag-1",
+            approved_at=2900,
+            valid_until=9000,
+            commands=(CLUSTER_HISTORY,),
+        )
+        trail_app = ClientTrailApproval(
+            controller="w1",
+            radio_tag="radio-tag-1",
+            approved_at=2900,
+            valid_until=9000,
+            targets=(MAC,),
+        )
+        w = _make_worker(clock, session, cluster_approval=cluster_app, trail_approval=trail_app)
+        # Force D09 to go first by marking cluster already run.
+        w._selected_last_run["cluster_peer"] = 2950.0
+        res1 = w._selected_detail_tick()
+        self.assertEqual(res1.command, CLIENT_TRAIL)
+        self.assertEqual(res1.status, "permission_denied")
+        self.assertIn(CLIENT_TRAIL, w.detail_disabled)
+
+        clock.advance(60.0)
+        _seed_fresh(w, clock)
+        res2 = w._selected_detail_tick()
+        self.assertEqual(res2.command, CLUSTER_HISTORY)
+        self.assertEqual(res2.status, "success")
+
+
+if __name__ == "__main__":
+    unittest.main()

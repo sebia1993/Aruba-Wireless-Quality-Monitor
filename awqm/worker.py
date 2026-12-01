@@ -84,6 +84,8 @@ class ControllerWorker:
         self.cluster_peer_obs=ClusterPeerObservations(cluster_peer_approval) if live_detail and enable_cluster and cluster_peer_approval is not None else None
         self.client_trail_obs=ClientTrailObservations(client_trail_approval) if live_detail and client_trail_approval is not None else None
         self.selected_detail_next=float("-inf")
+        self._selected_last_run={}
+        self.selected_detail_deferred=0
         self.retain_selected_history=False
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
         if enable_cluster:polls=polls+(Poll(AP_LOAD,120,20,2),Poll(CLIENT_LOAD,120,20,2))
@@ -378,58 +380,84 @@ class ControllerWorker:
         protection=self.schedule.protection
         available=min(10-protection.budget(now,60,True),150-protection.budget(now,300))
         if available<1:return None
-        options=[(path,parser) for path,parser in ((self.ap_ports,port_status),(self.rf_summary,rf_summary),(self.arm_history,arm_history),(self.radio_stats,radio_stats),(self.monitor_ap_list,monitor_ap_list)) if path]
-        # Oldest eligible command path first; one combined selected
-        # attempt per WLC/60s. Never expand the existing detail budget.
-        for path,parser in sorted(options,key=lambda x:x[0].next_round):
-            cmd=path.command
-            if not protection.allowed(Poll(cmd,path.interval,10,5,True),now):continue
-            selected=path.select(self,fingerprint(self.session),int(self.wall()),now)
-            if selected is None:continue
-            target,context=selected
-            self.selected_detail_next=now+60
-            path.begin(target,now)
-            started=int(self.wall())
-            receipt=None
-            try:
-                cli_target=(target[0],target[2]) if cmd==RADIO_STATS else target[0]
-                raw=self.session.run(cmd,target=cli_target,timeout=min(10,available),idle_timeout=min(10,available))
-                if DENIED.search(raw) or UNSUPPORTED.search(raw):
-                    self.detail_disabled.add(cmd)
-                    path.clear()
-                    status="permission_denied" if DENIED.search(raw) else "unsupported"
-                else:
-                    try:value=parser(raw,target[0],target[2]) if cmd==RADIO_STATS else parser(raw,target[0])
-                    except (ValueError,TypeError):status="parse_error"
-                    else:
-                        at=int(self.wall())
-                        if path.context(self,target,fingerprint(self.session),at)!=context:
-                            status="withheld"
-                        else:
-                            path.record(target,context,at,value)
-                            status="success"
-                            if self.retain_selected_history and cmd in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS):
-                                receipt=capture_selected_history(self,path,target,fingerprint(self.session),started,at)
-                                if receipt is None:status="withheld"
-                # Generic engine ingestion must never treat these as client data.
-                return Reading(cmd,status,int(self.wall()),generation=self.generation,selected_receipt=receipt)
-            except Exception as exc:
-                self._failed(type(exc).__name__)
-                return Reading(cmd,"transport_error",int(self.wall()),generation=self.generation)
-            finally:
-                self.schedule.protection.account(now,self.clock(),True)
+        key_fp=fingerprint(self.session)
+        wall_now=int(self.wall())
+        candidates=[]
+        for idx,(path,parser) in enumerate(((self.ap_ports,port_status),(self.rf_summary,rf_summary),(self.arm_history,arm_history),(self.radio_stats,radio_stats),(self.monitor_ap_list,monitor_ap_list))):
+            if path:candidates.append(("ap:"+path.command,"ap",path,parser,idx))
         if self.cluster_peer_obs:
-            res=self._cluster_peer_tick(now,available)
-            if res is not None:return res
+            candidates.append(("cluster_peer","cluster",self.cluster_peer_obs,None,10))
         if self.client_trail_obs:
-            return self._client_trail_tick(now,available)
-        return None
-    def _client_trail_tick(self,now,available):
-        protection=self.schedule.protection
-        selected=self.client_trail_obs.select(self,fingerprint(self.session),int(self.wall()),now)
-        if selected is None:return None
+            candidates.append(("client_trail","client_trail",self.client_trail_obs,None,11))
+        # Unified oldest-served candidate set across AP detail, cluster peer,
+        # and client trail paths; one combined selected attempt per WLC/60s.
+        # Never expand the existing detail budget.
+        candidates.sort(key=lambda c:(self._selected_last_run.get(c[0],float("-inf")),c[2].next_round,c[4]))
+        eligible=[]
+        for key,kind,obj,parser,_idx in candidates:
+            if kind=="ap":
+                if not protection.allowed(Poll(obj.command,obj.interval,10,5,True),now):continue
+                sel=obj.select(self,key_fp,wall_now,now)
+                if sel is not None:eligible.append((key,kind,obj,parser,sel))
+            elif kind=="cluster":
+                sel=obj.select(self,key_fp,wall_now,now)
+                if sel is not None and protection.allowed(Poll(sel[0],obj.interval,10,5,True),now):
+                    eligible.append((key,kind,obj,parser,sel))
+            else:
+                sel=obj.select(self,key_fp,wall_now,now)
+                if sel is not None and protection.allowed(Poll(CLIENT_TRAIL,obj.interval,10,5,True),now):
+                    eligible.append((key,kind,obj,parser,sel))
+        if not eligible:
+            self.selected_detail_deferred=0
+            return None
+        self.selected_detail_deferred=len(eligible)-1
+        key,kind,obj,parser,selected=eligible[0]
+        self._selected_last_run[key]=now
+        if kind=="cluster":
+            return self._cluster_peer_tick(now,available,selected=selected)
+        if kind=="client_trail":
+            return self._client_trail_tick(now,available,selected=selected)
+        path=obj
+        cmd=path.command
         target,context=selected
-        if not protection.allowed(Poll(CLIENT_TRAIL,self.client_trail_obs.interval,10,5,True),now):return None
+        self.selected_detail_next=now+60
+        path.begin(target,now)
+        started=int(self.wall())
+        receipt=None
+        try:
+            cli_target=(target[0],target[2]) if cmd==RADIO_STATS else target[0]
+            raw=self.session.run(cmd,target=cli_target,timeout=min(10,available),idle_timeout=min(10,available))
+            if DENIED.search(raw) or UNSUPPORTED.search(raw):
+                self.detail_disabled.add(cmd)
+                path.clear()
+                status="permission_denied" if DENIED.search(raw) else "unsupported"
+            else:
+                try:value=parser(raw,target[0],target[2]) if cmd==RADIO_STATS else parser(raw,target[0])
+                except (ValueError,TypeError):status="parse_error"
+                else:
+                    at=int(self.wall())
+                    if path.context(self,target,fingerprint(self.session),at)!=context:
+                        status="withheld"
+                    else:
+                        path.record(target,context,at,value)
+                        status="success"
+                        if self.retain_selected_history and cmd in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS):
+                            receipt=capture_selected_history(self,path,target,fingerprint(self.session),started,at)
+                            if receipt is None:status="withheld"
+            # Generic engine ingestion must never treat these as client data.
+            return Reading(cmd,status,int(self.wall()),generation=self.generation,selected_receipt=receipt)
+        except Exception as exc:
+            self._failed(type(exc).__name__)
+            return Reading(cmd,"transport_error",int(self.wall()),generation=self.generation)
+        finally:
+            self.schedule.protection.account(now,self.clock(),True)
+    def _client_trail_tick(self,now,available,selected=None):
+        protection=self.schedule.protection
+        if selected is None:
+            selected=self.client_trail_obs.select(self,fingerprint(self.session),int(self.wall()),now)
+            if selected is None:return None
+            if not protection.allowed(Poll(CLIENT_TRAIL,self.client_trail_obs.interval,10,5,True),now):return None
+        target,context=selected
         self.selected_detail_next=now+60
         self.client_trail_obs.begin(target,now)
         try:
@@ -454,12 +482,13 @@ class ControllerWorker:
             return Reading(CLIENT_TRAIL,"transport_error",int(self.wall()),generation=self.generation)
         finally:
             protection.account(now,self.clock(),True)
-    def _cluster_peer_tick(self,now,available):
+    def _cluster_peer_tick(self,now,available,selected=None):
         protection=self.schedule.protection
-        selected=self.cluster_peer_obs.select(self,fingerprint(self.session),int(self.wall()),now)
-        if selected is None:return None
+        if selected is None:
+            selected=self.cluster_peer_obs.select(self,fingerprint(self.session),int(self.wall()),now)
+            if selected is None:return None
+            if not protection.allowed(Poll(selected[0],self.cluster_peer_obs.interval,10,5,True),now):return None
         cmd,context=selected
-        if not protection.allowed(Poll(cmd,self.cluster_peer_obs.interval,10,5,True),now):return None
         parsers={CLUSTER_HISTORY:cluster_history,CLUSTER_HEARTBEAT:heartbeat_counters,CLUSTER_VLAN_PROBE:vlan_probe_status}
         self.selected_detail_next=now+60
         self.cluster_peer_obs.begin(cmd,now)
