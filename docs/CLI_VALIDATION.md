@@ -68,12 +68,12 @@ Optional default-off service collection is gated by `config/client-trail-validat
 
 ## RD-03 명령별 검증 범위
 
-대상은 ArubaOS 8.10.0.24, 7240XM 관리 장비, AP-535이다. 아래 HPE 문서는 AOS 8 명령 참조이며 일부 예시는 8.9/8.10 또는 이전 버전이다. 각 행은 오프라인 파싱 범위와 실제 수집 진입점을 구분한다. 문서 예시와 합성 시험만으로 대상 장비의 필드 의미를 승인할 수 없다.
+대상은 ArubaOS 8.10.0.24, 7240XM 관리 장비, AP-535이다. 2026-12-02 FUP-05에서 아래 일곱 명령의 HPE 공식 참조와 8.10 사용자 가이드를 다시 대조했다. 일부 명령 예시는 8.9/8.10 또는 이전 버전이다. 각 행에는 확인된 오프라인 파싱 범위, 실제 수집 진입점, 공개 근거에서 확인할 수 없었던 조건을 기록했다.
 
 | ID 및 명령 | 오프라인 파서와 probe | 운영 수집 | 확인 근거와 남은 조건 |
 | --- | --- | --- | --- |
 | C10 `show lc-cluster global-events` | 출력 계약·파서·probe 보류 | 비활성 | 명령과 클러스터 이벤트 조회 용도는 명시돼 있다. 검토한 예시에 행 구조, 시간대, 잘림 판별 정보가 없어 사건 발생·종료를 판정할 수 없다. [HPE cluster](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-lc-cluster.htm) |
-| D10 `show aaa cluster essid <SSID> mac <MAC>` | `aaa-cluster-essid --essid`로 기존 bucket/counters 하위 출력만 검사 | 비활성 | Bucket 번호·플래그·UAC 주소를 확인한다. 하위 명령·SSID·지정 bucket이 충돌하면 거부한다. 별도 HPE 예시는 `users`로 단말별 UAC를 표시한다. `mac` 출력으로 대체할 수 없다. [HPE ESSID](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-aaa-cl-essid.htm), [HPE 클러스터 지원 문서](https://support.hpe.com/hpesc/public/docDisplay?docId=sf000095864en_us&docLocale=en_US) |
+| D10 `show aaa cluster essid <SSID> mac <MAC>` | `aaa-cluster-essid --essid`로 기존 bucket/counters 하위 출력만 검사 | 비활성 | 8.10 사용자 가이드는 클러스터의 관리 장비에서 지정 단말의 A-UAC·S-UAC를 조회하는 용도를 설명한다. 명령 참조의 출력 예시는 `bucketmap`과 `counters`이며, 지원 문서의 단말별 예시는 `users`이다. `mac` 응답에서 대상·역할·완결성을 확인할 행 구조는 보류한다. [HPE 8.10 사용자 가이드](https://arubanetworking.hpe.com/techdocs/ArubaOS-8.x-Books/810/ArubaOS-8.10.0.0-User-Guide.pdf#page=406), [HPE 기본 조회 명령](https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Consolidated%20User%20Guide/cluster/using-basic-show-commands.html), [HPE ESSID](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-aaa-cl-essid.htm), [HPE 클러스터 지원 문서](https://support.hpe.com/hpesc/public/docDisplay?docId=sf000095864en_us&docLocale=en_US) |
 | D11 `show ap debug client-info client-mac <MAC>` | `client-info-airtime`에서 TID 필드 구조·변화 수 검사. 선택 인수 `--client-mac`은 비교 파일에도 적용 | 비활성 | 출력에 명령 에코가 있으면 내부 드라이버 대상과 일치해야 한다. 802.11ax 예시에 Tx TID 필드가 있으나 단위·누적 범위·Rx·공유 전송시간·연속성이 확인되지 않았다. [HPE client-info](https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-debug-client-info.html) |
 | D12 `show ap arm rf-summary ap-name <AP> verbose` | `rf-summary-verbose --ap-name`에서 명령 에코, 채널 표, 인터페이스 보고 필드 검사 | 비활성. 별도로 승인된 D04 유지 | 공개 예시는 채널·대역·ARM 배정·모드를 보여준다. `verbose` 채널 품질 이력의 개별 시점·단위·행 구조는 보류한다. 불완전하거나 상충하는 인터페이스 블록은 거부한다. [HPE RF summary](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-arm-rf-sum.htm) |
 | V02 `show ap bss-table standby` | `bss-standby`에서 공통 BSS 표의 행 수와 연관 합계, AP 지정 시 해당 이름을 검사 | 비활성 | HPE의 8.9/8.10 표 예시는 active AP를 사용한다. 에코 없는 저장본은 공통 표의 구조만 확인한다. 같은 BSSID 중복, 다른 명령, 합계 불일치를 거부한다. 빈 표로 AP Down을 판정하지 않는다. [HPE BSS table](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-bss-table.htm) |
@@ -83,3 +83,9 @@ Optional default-off service collection is gated by `config/client-trail-validat
 모든 probe의 실행 형식은 `python -m awqm.probe <종류> <로컬 파일> [인수]`이다. 체크아웃에서 `python -m awqm.probe --help`로 현재 종류를 확인할 수 있다. 기본 응답은 건수와 범주를 제공한다. D11은 상세 출력에서도 MAC과 TID 원시값을 생략한다. 단위와 기간이 확인되지 않은 필드는 미확인 상태로 남긴다. 실제 장비 자료를 외부로 전달할 필요가 없다.
 
 합성 회귀는 `tests/test_official_cli_parsers.py`, `tests/test_client_info_airtime.py`, `tests/test_live_radio_stats.py`, `tests/test_live_ap_ports.py`, `tests/test_cli_capabilities.py`, `tests/test_cause_candidates.py`에서 확인할 수 있다.
+
+### Windows에서 공개 launcher 검증
+
+체크아웃에서는 `py -3.13 launcher.py --validate-cli --help`, Windows 배포 ZIP의 `AWQM` 폴더에서는 `.\AWQM.exe --validate-cli --help`로 지원 종류와 인수를 조회한다. 두 실행 경로 모두 같은 오프라인 파서를 호출한다.
+
+2026-12-02에 0.51.1 소스와 0.51.0 Windows ZIP의 실행 파일을 각각 임시 폴더에서 실행했다. 도움말은 종료 코드 0이었다. UTF-8 한글 경로의 합성 파일 `user 6.9%, system 7.7%, idle 85.4%`를 `--validate-cli cpu <파일>`에 입력했을 때 양쪽 모두 `cpu_percent=14.6`, `field_validated=false`, 종료 코드 0을 반환했다. 합계가 맞지 않는 `user 50%, system 50%, idle 85%`에는 양쪽 모두 오류와 종료 코드 2를 반환했다. 검증한 0.51.0 ZIP SHA-256은 `ea1effb0362fc8e719d0e0e31371abe1b3ed0fb90bbf195a16bc9447a098c6be`이며 소스 커밋은 `256719950fc36ad7d97bd5bbdcd75659861cc2b5`이다. [Windows 후보 빌드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46691527235)
