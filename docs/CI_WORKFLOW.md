@@ -53,7 +53,13 @@ Run the following from a verification environment with Python 3.12+ and pywin32 
 python tools/windows11_installer_validation.py .\AWQM.exe --sha256 $expectedHash --output .\first-launch-result
 ```
 
-The check also opens the dashboard from the Windows desktop shortcut, checks that the download leaves a single shortcut, and verifies its removal on uninstall. To exercise the upgrade, repeat the check with a new output directory and add `--upgrade-from-v0501 <path-to-v0.50.1-AWQM.exe>`. The validator checks the published baseline's SHA-256 before installing it.
+The check also opens the dashboard from the Windows desktop shortcut, checks that the download leaves a single shortcut, and verifies its removal on uninstall. For the owner's v0.50.7 upgrade check, put the approved candidate and published baseline in separate directories and use a fresh output directory. Set `$expectedHash` to the candidate artifact's verified SHA-256. The validator checks the published baseline against `9346451424593f500375c6639236c770b14c4bdf0f1b2771dd38426f4bae39fa` and records both digests in `result.json`. [v0.50.7 release](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v0.50.7)
+
+```powershell
+python tools/windows11_installer_validation.py .\candidate\AWQM.exe --sha256 $expectedHash --upgrade-from-v0507 .\v0.50.7\AWQM.exe --output .\upgrade-from-v0507-result
+```
+
+Use one baseline per trial. The earlier switches from `--upgrade-from-v0501` through `--upgrade-from-v0506` remain available.
 
 For a desktop device-settings release, add `--device-settings` to that command. Use a test host with TCP port 22 free on loopback and the runtime test requirements installed. Two loopback controllers exercise first-use key registration, shared-account testing and authentication-failure handling, AP/Radio/BSS results, refresh, stop and profile relaunch. A replacement SSH key must be rejected before the server receives a login. The fixture redirects the application's per-user storage to a temporary directory and uses synthetic credentials.
 
