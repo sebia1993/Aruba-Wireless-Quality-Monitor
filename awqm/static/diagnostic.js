@@ -830,7 +830,12 @@ function associationPanel(query="",filters={}){
       const d=await response.json();
       if(expired||!panel.isConnected||serial!==attempt)return;
       out.replaceChildren(el("p",d.enabled?"최근 관측 시각 기준 "+d.total+"건 · 최근 30일의 접속 관측":"이력 수집 비활성 또는 현장 승인 만료"));
-      if(d.rows.length)out.append(table(["보호 ID","AP","대역","AAC","A-UAC 관측","S-UAC 관측","관측 유형","첫 관측","최근 관측"],d.rows.map(r=>[r.id,r.ap_name,r.band,r.aac,r.auac,r.suac,({first_observation:"첫 관측",after_observation_gap:"관측 공백 후",attachment_changed:"접속 위치 변경 관측",anchor_context_changed:"앵커 컨텍스트 변경",user_anchor_observation_changed:"UAC 관측 변경",metadata_changed:"메타데이터 변경",physical_mapping_unverified:"물리 AP·Radio 연결 미검증"})[r.event]||r.event,kst(r.first_at),kst(r.last_at)])));
+      const uacLabels={positive_table_observation:"사용자 테이블에서 관측",unknown:"관측 자료 없음",
+        conflict:"역할 관측 충돌",not_applicable_or_unverified:"터널 모드 미확인 또는 비대상"};
+      if(d.rows.length)out.append(table(
+        ["보호 ID","AP","대역","AAC","A-UAC 관측","S-UAC 관측","UAC 판정 상태","관측 유형","첫 관측","최근 관측"],
+        d.rows.map(r=>[r.id,r.ap_name,r.band,r.aac,r.auac,r.suac,uacLabels[r.uac_status]||"판정 상태 미확인",
+          ({first_observation:"첫 관측",after_observation_gap:"관측 공백 후",attachment_changed:"접속 위치 변경 관측",anchor_context_changed:"앵커 컨텍스트 변경",user_anchor_observation_changed:"UAC 관측 변경",metadata_changed:"메타데이터 변경",physical_mapping_unverified:"물리 AP·Radio 연결 미검증"})[r.event]||r.event,kst(r.first_at),kst(r.last_at)])));
       const prev=el("button","이전"),next=el("button","다음");
       prev.disabled=p<=1;next.disabled=p*d.size>=d.total;
       prev.addEventListener("click",()=>{p--;load();});next.addEventListener("click",()=>{p++;load();});
@@ -1248,7 +1253,9 @@ function operationsPanel(){
       out.append(ports);
       const rf=el("details");
       rf.append(el("summary","승인 AP 주변 채널 RF 관측 (D04)"),
-        el("p","선택 AP의 최근 Radio 이상 지표가 조회 조건입니다. 아래는 CLI 원시 보고값이며 실제 측정 시각, Noise 단위, Utilization 측정 구간 및 물리 Radio는 미검증입니다. Airtime이나 장애 원인으로 판정하지 않습니다."));
+        el("p","‘조회 조건과 일치’는 이 AP에서 조회를 유발한 Radio와 보고 대역·채널이 같다는 뜻입니다. 채널별 CLI 보고값의 측정 시각, Noise 단위, Utilization 측정 구간과 물리 Radio는 미검증입니다. Airtime과 장애 원인 판정은 보류합니다."));
+      const triggerStatus={shown:"아래 표에 표시",outside_display_limit:"표시 한도 밖에 일치 행 있음",
+        band_unreported:"같은 채널 번호의 보고 대역 미확인",not_reported:"응답에 일치 행 없음"};
       for(const id of Object.keys(state.controllers)){
         const evidence=rows.get(id)?.rf_summary_evidence;
         if(!evidence?.configured)continue;
@@ -1258,9 +1265,13 @@ function operationsPanel(){
         const util=x=>x==null?"—":[x.channel_utilization,x.rx,x.tx,x.extension_channel_utilization,x.quality].join("/");
         for(const item of evidence.rows){
           rf.append(el("h4",item.ap_name+" · 수신 "+kst(item.received_at)),
+            el("p","조회 조건 대역·채널 · "+(item.trigger_channels?.map(t=>t.band+" 채널 "+t.channel+
+              " ("+(triggerStatus[t.row_status]||"대조 미확인")+")").join(", ")||"미확인")),
             el("p","채널 "+item.channels.length+" / "+item.row_count+"행"+(item.truncated?" · 표시 제한":"")+" · 미해석 후속 행 "+item.unparsed_tail_lines),
-            table(["보고 Band","채널","Retry","PHY Err","MAC Err","Noise 원시","Util/RX/TX/Ext/Qual","Coverage (합계)","Interference (합계)"],
-              item.channels.map(c=>[c.reported_band,c.channel,c.retry_raw,c.phy_error_raw,c.mac_error_raw,c.noise_raw,util(c.utilization),index(c.coverage_index),index(c.interference_index)])));
+            table(["보고 대역","채널","조회 조건 대조","Retry","PHY Err","MAC Err","Noise 원시","Util/RX/TX/Ext/Qual","Coverage (합계)","Interference (합계)"],
+              item.channels.map(c=>[c.reported_band,c.channel,c.matches_trigger===true?el("strong","조회 조건과 일치"):
+                c.matches_trigger===false?"다른 대역·채널":"대조 미확인",c.retry_raw,c.phy_error_raw,c.mac_error_raw,
+                c.noise_raw,util(c.utilization),index(c.coverage_index),index(c.interference_index)])));
         }
       }
       out.append(rf);

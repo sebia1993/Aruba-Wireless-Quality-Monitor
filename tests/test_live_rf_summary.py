@@ -18,7 +18,7 @@ from awqm.engine import Engine
 from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView
 from test_live_ap_ports import AP, MAC, KEY, Session, radio_approval, approval
-from test_arm_rf_summary import capture, ROW
+from test_arm_rf_summary import capture, HEADER, ROW
 
 
 def fixture():
@@ -81,6 +81,44 @@ class RFWorkerTests(unittest.TestCase):
 
     def calls(self):
         return [x for x in self.session.calls if x[0] in (COMMAND,PORT)]
+
+    def test_trigger_matches_reported_band_and_channel_only_in_current_ap_context(self):
+        w=self.worker()
+        # A valid channel shared by the 5 GHz and 6 GHz bands.
+        cmd="show ap radio-summary"
+        active="show ap active details"
+        radio=w.latest[cmd].data
+        self.change(w,cmd,data=[{**r,"channel":149} if r["band"]=="5GHz" else r for r in radio])
+        anchor=w.latest[active].data[0]
+        self.change(w,active,data=[{**anchor,"radios":[
+            {**r,"channel":149} if r["band"]=="5GHz" else r for r in anchor["radios"]]}])
+        self.session.responses[COMMAND]=capture(*[
+            ROW.replace("36 ",value+" ",1) for value in ("149 6GHz","36 5GHz","149 5GHz")],
+            header=HEADER.replace("channel ","channel band ",1))
+        self.assertEqual(w.tick().status,"success")
+        item=w.protection_frame()["rf_summary_evidence"]["rows"][0]
+        self.assertEqual(item.get("trigger_channels"),[{"band":"5GHz","channel":149,"row_status":"shown"}])
+        self.assertEqual([c.get("matches_trigger") for c in item["channels"]],[False,False,True])
+        self.assertFalse(item["radio_binding_verified"])
+        self.assertEqual(len(self.calls()),1)
+        self.now+=91
+        self.assertEqual(w.protection_frame()["rf_summary_evidence"]["rows"],[])
+
+    def test_unreported_band_and_truncated_trigger_rows_do_not_mark_other_rows(self):
+        for state,raw in (
+                ("band_unreported",capture(ROW.replace("36 ","44 ",1))),
+                ("not_reported",capture("5GHz "+ROW,header="phy-type "+HEADER)),
+                ("outside_display_limit",capture(*["6GHz "+ROW.replace("36 ",f"{i} ",1)
+                    for i in range(1,65)],"5GHz "+ROW.replace("36 ","44 ",1),header="phy-type "+HEADER))):
+            with self.subTest(state=state):
+                w=self.worker()
+                self.session.responses[COMMAND]=raw
+                self.assertEqual(w.tick().status,"success")
+                item=w.protection_frame()["rf_summary_evidence"]["rows"][0]
+                self.assertEqual(item.get("trigger_channels"),[{"band":"5GHz","channel":44,"row_status":state}])
+                self.assertFalse(any(c["matches_trigger"] for c in item["channels"]))
+                self.assertIs(item["channels"][0]["matches_trigger"],None if state=="band_unreported" else False)
+                self.assertEqual(item["truncated"],state=="outside_display_limit")
 
     def test_worker_and_sanitized_admin_view(self):
         w=self.worker()

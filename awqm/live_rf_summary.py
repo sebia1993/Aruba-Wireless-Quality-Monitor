@@ -54,11 +54,17 @@ class RFSummary(ApPorts):
         return (*base, tuple(sorted(matched))) if matched else None
 
     def record(self, target, context, received, result):
+        triggers = {(band, channel) for _, band, channel, _ in context[2]}
+        reported = {(r["reported_band"], r["channel"]) for r in result["rows"]}
+        shown = set()
         rows = []
         for row in result["rows"][:MAX_PUBLIC_ROWS]:
             # Numeric fields without verified rate semantics remain raw
             # decimal strings. Never convert a noise magnitude into dBm.
             clean = {k: row[k] for k in ("channel", "reported_band", "noise_raw", "split_scan_reported")}
+            pair = (row["reported_band"], row["channel"])
+            shown.add(pair)
+            clean["matches_trigger"] = None if row["reported_band"] is None else pair in triggers
             for k in ("retry_raw", "phy_error_raw", "mac_error_raw"):
                 clean[k] = None if row[k] is None else str(row[k])
             clean["utilization"] = deepcopy(row["utilization"])
@@ -69,8 +75,20 @@ class RFSummary(ApPorts):
                     "reported_total": str(idx["reported_total"]),
                     "total_consistent": idx["total_consistent"]}
             rows.append(clean)
+        trigger_channels = []
+        for band, channel in sorted(triggers):
+            if (band, channel) in shown:
+                status = "shown"
+            elif (band, channel) in reported:
+                status = "outside_display_limit"
+            elif (None, channel) in reported:
+                status = "band_unreported"
+            else:
+                status = "not_reported"
+            trigger_channels.append({"band": band, "channel": channel, "row_status": status})
         self.records[target] = (context, received, {
             "layout": result["layout"], "row_count": result["row_count"],
+            "trigger_channels": trigger_channels,
             "truncated": result["row_count"] > len(rows),
             "unparsed_tail_lines": result["unparsed_tail_lines"],
             "channels": rows})

@@ -266,6 +266,60 @@ def check_collection_reauthentication(page,operations):
     require(len(operations.recent())==2,"unexpected number of collection changes")
 
 
+def check_anchor_and_rf_evidence(page, view):
+    from awqm.association_history import AssociationHistory, HistoryApproval, MAPPING_PREFIX
+    from awqm.arm_rf_summary import rf_summary
+    from awqm.live_rf_summary import RFSummary
+    now=int(view.clock())
+    history=AssociationHistory(view.store,"fixture",b"a"*32,
+        {"WLC-1":HistoryApproval("fixture",now-300,now+300)})
+    states=(("positive_table_observation","WLC-1","사용자 테이블에서 관측"),
+            ("unknown",None,"관측 자료 없음"),("conflict",None,"역할 관측 충돌"),
+            ("not_applicable_or_unverified",None,"터널 모드 미확인 또는 비대상"))
+    with view.store.lock, view.store._db(view.store.root/"association.db") as db:
+        for i,(state,active,_) in enumerate(states):
+            db.execute("INSERT INTO association_segments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{i:032x}",now-1,now,"ap",f"UAC-AP-{i}","radio","5GHz","bss",
+                 history.token("network","fixture-network"),"WLC-1",MAPPING_PREFIX+"0"*32,
+                 active,None,state,"first_observation"))
+    view.association_history=history
+    region=page.get_by_role("region",name="보호된 단말 접속 이력")
+    region.get_by_role("button",name="접속 이력 조회").click()
+    expect(region.get_by_role("columnheader",name="UAC 판정 상태")).to_be_visible()
+    for i,(_,_,label) in enumerate(states):
+        row=region.get_by_role("row").filter(has_text=f"UAC-AP-{i}")
+        expect(row.get_by_role("cell",name=label,exact=True)).to_be_visible()
+
+    # The same worker projection is exercised with live target, freshness and
+    # approval gates in test_live_rf_summary. Here a synthetic AP receipt drives the GUI.
+    header="channel band retry phy-err mac-err noise util(Qual) cov-idx(Total) intf_idx(Total)"
+    data=" 0 0 0 92 8/3/2/1/95 7/1(8) 18/11//4/1(34)"
+    command="\n".join(("Channel Summary","----------------",header," ".join(["---"]*9),
+                       "149 6GHz"+data,"149 5GHz"+data,"Columns:util(Qual): ch-util/rx/tx/ext-ch-util/quality"))
+    path=RFSummary(None)
+    target=("RF-AP", "synthetic-private-binding")
+    trigger=(None,None,((0,"5GHz",149,"AP:149"),))
+    path.record(target,trigger,now,rf_summary(command,target[0]))
+    legacy=("RF-LEGACY","another-private-binding")
+    no_band="\n".join(("Channel Summary","----------------",header.replace("channel band","channel"),
+                       " ".join(["---"]*8),"149"+data,"Columns:util(Qual): ch-util/rx/tx/ext-ch-util/quality"))
+    path.record(legacy,trigger,now,rf_summary(no_band,legacy[0]))
+    evidence={"configured":True,"selected_count":2,"rows":[
+        {"ap_name":ap,"received_at":now,**record[2]} for (ap,_),record in path.records.items()]}
+    with view.lock:
+        view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence}]}
+    page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
+    rf=page.locator("details").filter(has=page.get_by_text("승인 AP 주변 채널 RF 관측 (D04)",exact=True))
+    rf.locator("summary").click()
+    marked=rf.get_by_role("row").filter(has_text="조회 조건과 일치")
+    expect(marked).to_have_count(1)
+    expect(marked.get_by_role("cell",name="5GHz",exact=True)).to_be_visible()
+    expect(marked.get_by_role("cell",name="149",exact=True)).to_be_visible()
+    expect(rf.get_by_role("row").filter(has_text="6GHz")).not_to_contain_text("조회 조건과 일치")
+    expect(rf.get_by_text("대조 미확인",exact=True)).to_have_count(1)
+    expect(rf).to_contain_text("같은 채널 번호의 보고 대역 미확인")
+
+
 def cross_menu_search(page):
     page.locator('[data-view="admin"]').click()
     search = page.get_by_role("search", name="통합 검색")
@@ -675,6 +729,8 @@ def browser_test(output, display_channels=()):
                             association.get_by_role("button",name="접속 이력 조회").click()
                         require(filtered.value.status==200,"admin association history filter failed")
                         expect(association).to_contain_text("이력 수집 비활성 또는 현장 승인 만료")
+                        check_anchor_and_rf_evidence(page,view)
+                        result["scenarios"]["uac_status_and_trigger_channel"]="pass"
                         capacity=page.locator("#selected-history-capacity")
                         expect(capacity).to_contain_text("저장 이력 24 / 50000건")
                         expect(capacity).to_contain_text("조회 범위 밖에 보존된 이력 0건")
