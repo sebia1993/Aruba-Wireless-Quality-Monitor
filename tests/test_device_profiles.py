@@ -262,7 +262,7 @@ class DeviceSSHTests(unittest.TestCase):
                 devices.open_session(self.profile, PASSWORD)
             self.assertEqual(peer.attempts, [])
 
-    def test_known_hosts_cannot_replace_remembered_key_without_saved_exact_fingerprint(self):
+    def test_changed_known_hosts_and_legacy_fingerprint_cannot_replace_remembered_key(self):
         path = self.ssh_dir / "known_hosts"
         path.write_text(f"127.0.0.1 {self.trusted.get_name()} {self.trusted.get_base64()}\n", encoding="ascii")
         with self.peer_at_endpoint(self.trusted):
@@ -275,13 +275,15 @@ class DeviceSSHTests(unittest.TestCase):
                     devices.open_session(profile, PASSWORD)
                 self.assertEqual(peer.attempts, [])
         devices.Profiles().save(rotated, "", False)
-        with self.peer_at_endpoint(self.changed):
-            self.read_cpu(rotated)
-        path.unlink()
-        with self.peer_at_endpoint(self.trusted) as peer:
+        with self.peer_at_endpoint(self.changed) as peer:
             with self.assertRaises(devices.HostKeyMismatch):
-                devices.open_session(self.profile, PASSWORD)
+                self.read_cpu(rotated)
             self.assertEqual(peer.attempts, [])
+        path.unlink()
+        devices.Profiles().remove(rotated.id)
+        with self.peer_at_endpoint(self.trusted) as peer:
+            self.read_cpu(self.profile)
+            self.assertEqual(peer.attempts, [USER])
 
     def test_unsaved_draft_cannot_bypass_saved_trust_before_first_pin(self):
         known_hosts = self.home / "approved-keys"

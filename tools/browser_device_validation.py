@@ -99,6 +99,9 @@ def verify(output):
             expect(page.locator("#heading")).to_have_text("장비 설정")
             expect(page.locator("#notice")).to_contain_text("WLC 관리 IP")
             expect(page.locator("#start")).to_be_disabled()
+            expect(page.locator("#host-inputs :is(input, textarea, select, button, summary)")).to_have_count(1)
+            expect(page.locator("#host-inputs #hosts")).to_be_editable()
+            expect(page.locator("#settings :is(#trust-host, #fingerprint, #known_hosts)")).to_have_count(0)
             page.locator("#device-nav [data-view=observations]").click()
             expect(page.locator("#readings tbody")).to_have_text("미측정")
             page.locator("#device-nav [data-view=settings]").click()
@@ -107,7 +110,11 @@ def verify(output):
             page.locator("#hosts").fill(addresses)
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
-            page.locator("#test").click()
+            with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/desktop/devices")
+                                     and req.post_data_json.get("action") == "configure") as pending:
+                page.locator("#test").click()
+            if pending.value.post_data_json["hosts"] != addresses.splitlines():
+                raise RuntimeError("Expected address strings only for device registration")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
             expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
@@ -248,7 +255,7 @@ def verify(output):
             if devices.monitor.requests != expected:
                 raise RuntimeError("Service navigation initiated local collection")
             result = {"status":"pass","desktop_and_mobile":True,"direct_web_registration":True,
-                      "browser_close_keeps_collection":True,"account_reuse":True,
+                      "address_only_registration":True, "browser_close_keeps_collection":True,"account_reuse":True,
                       "password_not_returned_to_form":True,"persisted_interval":True,"stop_and_remove":True,
                       "persisted_alert_preference":True,"deduplicated_alert_log":True,
                       "registered_controllers":len(ids),"hostname_search_and_selection":True,

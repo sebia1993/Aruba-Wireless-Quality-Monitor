@@ -169,44 +169,35 @@ class DeviceWindowTests(unittest.TestCase):
         self.assertEqual(self.text(self.w.PASSWORD), "")
         self.assertEqual([p.username for p in self.profiles.list()], ["operator", "site2"])
 
-    def test_trust_controls_are_optional_and_existing_pinned_profile_opens_expanded(self):
-        self.enter_login()
-        for field in (self.w.FINGERPRINT, self.w.KNOWN_HOSTS, self.w.BROWSE):
-            self.assertFalse(self.g.IsWindowVisible(self.ctl(field)))
-        self.assertIn("자동", self.text(self.w.KEY_HELP))
-        self.assertIn("차단", self.text(self.w.KEY_HELP))
-        self.button(self.w.TRUST_OPTIONS)
-        self.assertTrue(self.g.IsWindowVisible(self.ctl(self.w.FINGERPRINT)))
-        pin = "SHA256:" + "A"*43
-        self.edit(self.w.FINGERPRINT, pin)
-        self.button(self.w.SAVE)
-        self.reopen_app()
-        self.assertTrue(self.g.IsWindowVisible(self.ctl(self.w.FINGERPRINT)))
-        self.assertEqual(self.text(self.w.FINGERPRINT), pin)
-        self.button(self.w.NEW)
-        self.assertFalse(self.g.IsWindowVisible(self.ctl(self.w.FINGERPRINT)))
-
-    def test_key_guidance_fits_at_minimum_window_size_with_advanced_options_open_or_closed(self):
+    def test_settings_have_only_address_and_login_inputs(self):
+        edit_ids = {id for id, hwnd in self.w.controls.items() if self.g.GetClassName(hwnd) == "Edit"}
+        self.assertEqual(edit_ids, {self.w.HOST, self.w.USERNAME, self.w.PASSWORD})
+        captions = [self.g.GetWindowText(hwnd).lower() for hwnd in self.w.controls.values()]
+        for caption in captions:
+            for removed in ("ssh 키", "지문", "known_hosts", "찾아보기"):
+                self.assertNotIn(removed, caption)
         self.g.SetWindowPos(self.w.hwnd, 0, 0, 0, 540, 462, self.c.SWP_NOMOVE | self.c.SWP_NOZORDER)
-        label = self.ctl(self.w.KEY_HELP)
-        dc = self.g.GetDC(label)
-        try:
-            old_font = self.g.SelectObject(dc, self.w.font)
-            try:
-                for expanded in (False, True):
-                    with self.subTest(expanded=expanded):
-                        if expanded:
-                            self.button(self.w.TRUST_OPTIONS)
-                        _, _, width, height = self.g.GetClientRect(label)
-                        flags = self.c.DT_CALCRECT | self.c.DT_WORDBREAK | self.c.DT_NOPREFIX
-                        _, bounds = self.g.DrawText(dc, self.text(self.w.KEY_HELP), -1, (0, 0, width, 0), flags)
-                        self.assertLessEqual(bounds[3], height)
-                        self.assertLessEqual(self.g.GetWindowRect(self.ctl(self.w.SAVE))[3],
-                                             self.g.GetWindowRect(self.ctl(self.w.STATUS))[1])
-            finally:
-                self.g.SelectObject(dc, old_font)
-        finally:
-            self.g.ReleaseDC(label, dc)
+        self.assertLessEqual(self.g.GetWindowRect(self.ctl(self.w.PASSWORD))[3],
+                             self.g.GetWindowRect(self.ctl(self.w.SAVE))[1])
+        self.assertLessEqual(self.g.GetWindowRect(self.ctl(self.w.SAVE))[3],
+                             self.g.GetWindowRect(self.ctl(self.w.STATUS))[1])
+
+    def test_legacy_trust_follows_same_endpoint_through_account_edit(self):
+        from awqm.device_profiles import DeviceProfile
+        pin = "SHA256:" + "A" * 43
+        trusted = DeviceProfile("WLC-1", "2001:db8::1", "old", pin, str(self.profiles.root / "known_hosts"))
+        self.profiles.save(trusted, "fixture", False)
+        self.reopen_app()
+        self.edit(self.w.HOST, "2001:0db8:0:0:0:0:0:1")
+        self.edit(self.w.USERNAME, "new")
+        self.edit(self.w.PASSWORD, "new fixture")
+        self.button(self.w.TEST)
+        updated = DeviceProfile(trusted.id, trusted.host, "new", trusted.fingerprint, trusted.known_hosts)
+        self.assertEqual(self.monitor.starts[-1][0], updated)
+        self.assertEqual(self.profiles.list(), [trusted])
+        self.button(self.w.SETTINGS)
+        self.button(self.w.SAVE)
+        self.assertEqual(self.profiles.list(), [updated])
 
     def test_advanced_dashboard_requires_approved_url(self):
         self.button(self.w.ADVANCED)
@@ -235,18 +226,15 @@ class DeviceWindowTests(unittest.TestCase):
             self.button(self.w.REMOVE)
         self.assertEqual(counts, [1, 0])
 
-    def test_file_selection_fills_known_hosts_and_cancel_preserves_it(self):
-        import pywintypes
-        path = self.profiles.root / "known_hosts"
-        path.touch()
-        responses = [(str(path), "", 0), pywintypes.error(0, "GetOpenFileNameW", "cancelled")]
-        self.button(self.w.TRUST_OPTIONS)
-        with patch("win32gui.GetOpenFileNameW", side_effect=responses) as picker:
-            self.button(self.w.BROWSE)
-            self.assertEqual(self.g.GetWindowText(self.ctl(self.w.KNOWN_HOSTS)), str(path))
-            self.button(self.w.BROWSE)
-            self.assertEqual(self.g.GetWindowText(self.ctl(self.w.KNOWN_HOSTS)), str(path))
-        self.assertEqual(picker.call_count, 2)
-        for invocation in picker.call_args_list:
-            self.assertEqual(invocation.kwargs["hwndOwner"], self.w.hwnd)
-            self.assertTrue(invocation.kwargs["Flags"] & self.c.OFN_FILEMUSTEXIST)
+    def test_replacing_address_in_same_slot_does_not_copy_legacy_trust(self):
+        from awqm.device_profiles import DeviceProfile
+        trusted = DeviceProfile("WLC-1", "192.0.2.1", "operator",
+                                "SHA256:" + "A" * 43, str(self.profiles.root / "known_hosts"))
+        self.profiles.save(trusted, "fixture", False)
+        self.reopen_app()
+        self.edit(self.w.HOST, "192.0.2.3")
+        self.edit(self.w.PASSWORD, "new fixture")
+        self.button(self.w.SAVE)
+        replacement = DeviceProfile("WLC-1", "192.0.2.3", "operator")
+        self.assertEqual(self.profiles.list(), [replacement])
+        self.assertEqual(self.monitor.starts[-1][0], replacement)

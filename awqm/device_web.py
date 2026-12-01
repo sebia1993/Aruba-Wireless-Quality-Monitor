@@ -1,6 +1,6 @@
 """Capability-scoped current-user device settings and observations for the local browser."""
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import re
 from threading import RLock, Thread
 import time
@@ -145,7 +145,7 @@ class DeviceWeb:
                 name_status = None
             names[slot] = hostname
             entries.append({
-                "id": slot, "profile": asdict(p),
+                "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),

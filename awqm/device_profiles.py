@@ -1,6 +1,6 @@
 """Current-user controller profiles and verified, password-only SSH sessions."""
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from fnmatch import fnmatchcase
 from itertools import count
 from pathlib import Path
@@ -53,11 +53,11 @@ class DeviceProfile:
         object.__setattr__(self, "host", str(address))
         if not isinstance(self.fingerprint, str) or (
                 self.fingerprint and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]", self.fingerprint)):
-            raise ValueError("확인한 OpenSSH SHA256 지문을 입력하세요.")
+            raise ValueError("저장된 SSH 지문 형식이 올바르지 않습니다.")
         path = self.known_hosts
         if not isinstance(path, str) or (path and (
                 "\x00" in path or path.startswith(("\\\\", "//")) or not Path(path).is_absolute())):
-            raise ValueError("로컬 known_hosts 파일을 선택하세요.")
+            raise ValueError("저장된 SSH 키 파일 경로가 올바르지 않습니다.")
 
 
 def _validate_password(password, *, required):
@@ -239,6 +239,9 @@ class Profiles:
         _validate_password(password, required=False)
         if type(remember) is not bool or not isinstance(hosts, list):
             raise ValueError("서로 다른 WLC 관리 IP를 입력하세요.")
+        addresses = [DeviceProfile("WLC-1", host, username).host for host in hosts]
+        if len(addresses) != len(set(addresses)):
+            raise ValueError("중복된 WLC 관리 IP가 있습니다.")
         with self._lock:
             revision = secrets.token_bytes(16)
             with self._database() as db:
@@ -249,28 +252,14 @@ class Profiles:
                 _validate_password(password, required=True)
                 previous = {p.host: p for p in (DeviceProfile(*row) for row in
                             db.execute(f"SELECT {_COLUMNS} FROM profiles"))}
-                inputs = {}
-                for item in hosts:
-                    if isinstance(item, str):
-                        item = {"host": item}
-                    if (not isinstance(item, dict) or "host" not in item
-                            or item.keys() - {"host", "fingerprint", "known_hosts"}):
-                        raise ValueError("장비 주소와 SSH 신뢰 설정을 확인하세요.")
-                    host = DeviceProfile("WLC-1", item["host"], username).host
-                    if host in inputs:
-                        raise ValueError("중복된 WLC 관리 IP가 있습니다.")
-                    inputs[host] = item
-                reserved = {previous[h].id for h in inputs if h in previous}
+                reserved = {previous[h].id for h in addresses if h in previous}
                 ids = (f"WLC-{n}" for n in count(1))
                 free = (slot for slot in ids if slot not in reserved)
                 updated = []
-                for host, values in inputs.items():
+                for host in addresses:
                     old = previous.get(host)
-                    profile = DeviceProfile(old.id if old else next(free), host, username,
-                        values.get("fingerprint", old.fingerprint if old else ""),
-                        values.get("known_hosts", old.known_hosts if old else ""))
-                    if old and (old.fingerprint, old.known_hosts) != (profile.fingerprint, profile.known_hosts):
-                        db.execute("DELETE FROM controller_names WHERE host=?", (host,))
+                    profile = (replace(old, username=username) if old else
+                               DeviceProfile(next(free), host, username))
                     updated.append(profile)
                 # The endpoint-key table is independent of profile order and lifetime.
                 db.execute("DELETE FROM profiles")
@@ -388,13 +377,13 @@ def _remember_host_key(profile, port, fingerprint, stopped):
             db.execute("BEGIN IMMEDIATE")
             if stopped is not None and stopped.is_set():
                 raise ConnectionAbortedError("장비 연결을 중지했습니다.")
-            saved = db.execute("SELECT id, username, fingerprint, known_hosts FROM profiles WHERE host=?",
+            saved = db.execute("SELECT fingerprint, known_hosts FROM profiles WHERE host=?",
                                (profile.host,)).fetchone()
-            if port == 22 and saved and any(saved[2:]) and saved[2:] != (profile.fingerprint, profile.known_hosts):
+            if port == 22 and saved and any(saved) and saved != (profile.fingerprint, profile.known_hosts):
                 # An unsaved draft for the same endpoint must honor the stored
                 # profile's trust settings, including a legacy selected file.
-                keys, revoked = _configured_keys(profile.host, port, saved[2], saved[3])
-                if (fingerprint in revoked or (saved[2] and saved[2] != fingerprint)
+                keys, revoked = _configured_keys(profile.host, port, *saved)
+                if (fingerprint in revoked or (saved[0] and saved[0] != fingerprint)
                         or (keys and all(key.fingerprint != fingerprint for key in keys))):
                     raise HostKeyMismatch("저장된 장비 설정의 SSH 키와 일치하지 않습니다.")
             existing = db.execute("SELECT fingerprint FROM ssh_host_keys WHERE host=? AND port=?",
@@ -403,15 +392,7 @@ def _remember_host_key(profile, port, fingerprint, stopped):
                 db.execute("INSERT INTO ssh_host_keys(host, port, fingerprint) VALUES(?, ?, ?)",
                            (*endpoint, fingerprint))
             elif existing[0] != fingerprint:
-                # A file edit alone cannot rotate a pin. The currently saved profile
-                # must explicitly authorize this exact, independently verified key.
-                if profile.fingerprint != fingerprint or saved != (
-                        profile.id, profile.username, fingerprint, profile.known_hosts):
-                    raise HostKeyMismatch("이전에 저장한 SSH 키와 달라 인증을 중단했습니다.")
-                db.execute("UPDATE ssh_host_keys SET fingerprint=? WHERE host=? AND port=?",
-                           (fingerprint, *endpoint))
-                if port == 22:
-                    db.execute("DELETE FROM controller_names WHERE host=?", (profile.host,))
+                raise HostKeyMismatch("이전에 저장한 SSH 키와 달라 인증을 중단했습니다.")
     except (HostKeyUnapproved, ConnectionAbortedError):
         raise
     except (OSError, RuntimeError, ValueError):

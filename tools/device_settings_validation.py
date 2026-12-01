@@ -320,11 +320,13 @@ def verify(entry, report, wait_for_refresh=False):
             wait_for("Name lookup failure was not separate from CLI availability", lookup_refused)
         capture.unlink(missing_ok=True)
         change_key()
+        devices[-2][2]["deny_cli"] = False
+        devices[-1][2]["deny_name"] = False
         with running(entry, env) as (proc, hwnd):
             call = browser_api(capture)
             if read(call)["account"] != {"username":USER,"has_password":True,"remember":True}:
                 raise RuntimeError("Remembered shared account did not survive restart")
-            call({"action":"test_one", "id":"WLC-1"})
+            call({"action":"test_all"})
             mismatch = wait_for("Changed key did not produce a localized mismatch",
                                 lambda: (s if (s := slot(call))["test_status"] == "key_changed" else None))
             if ("비밀번호 전송 전" not in mismatch["connection"] or mismatch["cli"] != "미실행"
@@ -334,7 +336,15 @@ def verify(entry, report, wait_for_refresh=False):
             rejected = sessions[4]
             if rejected.attempts or rejected.shell_requests or rejected.commands:
                 raise RuntimeError("Changed key reached authentication or a device command")
-        if [len(attempts) for attempts, _, _ in devices] != [5, 2, 2, 2, 3, 3]:
+            def remaining_identified():
+                state = read(call)
+                return (not state["testing"] and state["slots"][0]["test_status"] == "key_changed"
+                        and all(item["test_status"] == "success" and item["hostname_status"] == "confirmed"
+                                for item in state["slots"][1:]))
+            wait_for("A changed key prevented another registered WLC from being queried", remaining_identified)
+            for attempts, _, _ in devices[1:]:
+                probed(attempts, len(attempts) - 1)
+        if [len(attempts) for attempts, _, _ in devices] != [5, 3, 3, 3, 4, 4]:
             raise RuntimeError("Unexpected SSH connection")
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
@@ -350,6 +360,7 @@ def verify(entry, report, wait_for_refresh=False):
                   "tables":counts, "web_direct_settings":True, "same_key_after_restart":True,
                   "common_account_and_profiles_persisted":True, "interval_persisted":True,
                   "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,
+                  "unchanged_devices_queried_after_key_change":len(devices) - 1,
                   "changed_key_status":mismatch["status"], "changed_key_authentication_attempts":len(rejected.attempts),
                   "changed_key_device_commands":len(rejected.commands), "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,

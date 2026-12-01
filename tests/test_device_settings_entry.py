@@ -28,10 +28,11 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                            "Content-Type": "application/x-ndjson"}
                 def send(payload):
                     return opener.open(Request(base + "api/desktop/devices", data=payload, headers=headers), timeout=15)
-                with self.assertRaises(HTTPError) as bad:
-                    send(body + b'\n"invalid-ip"')
-                self.assertEqual(bad.exception.code, 400)
-                bad.exception.close()
+                for tail in (b'"invalid-ip"', b'{"host":"192.0.2.1","fingerprint":""}'):
+                    with self.assertRaises(HTTPError) as bad:
+                        send(body + b"\n" + tail)
+                    self.assertEqual(bad.exception.code, 400)
+                    bad.exception.close()
                 self.assertEqual(profiles.list(), [])
                 with send(body) as response:
                     self.assertTrue(json.load(response)["ok"])

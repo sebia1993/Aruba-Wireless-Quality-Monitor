@@ -25,6 +25,7 @@ else:
 REGISTRATION = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
 SHORTCUT_NAME = "Aruba Wireless Quality Monitor.lnk"
 V0501_SHA256 = "8d8b1af6012fa97b73c946c7a0dd24118283e96a4e1e3589e356dcdc9311515f"
+V0504_SHA256 = "91a10a4770f769cb99f95379f1d2150a5d398524319d13e8df36905904bd6358"
 V0503_SHA256 = "24b38da6bd0edea79d5178f30724d57f246e5dd1f06c6d7cc6c3d06bdd91b396"
 V0502_SHA256 = "049a9f2e97ea14ca448a19e5edf194d247be22e62cdfae74c792ef38180490b9"
 
@@ -56,7 +57,8 @@ def run_on_desktop(name, command, directory, timeout):
         process.Close()
 
 
-def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None, upgrade_from_v0502=None, upgrade_from_v0503=None):
+def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None, upgrade_from_v0502=None, upgrade_from_v0503=None,
+           upgrade_from_v0504=None):
     system = sys.getwindowsversion()
     if system.product_type != 1 or system.build < 22000 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run on Windows 11 under a non-elevated account")
@@ -68,7 +70,7 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
     baseline, baseline_version, baseline_hash = next(
         ((path, version, digest) for path, version, digest in (
             (upgrade_from_v0501, "0.50.1", V0501_SHA256), (upgrade_from_v0502, "0.50.2", V0502_SHA256),
-            (upgrade_from_v0503, "0.50.3", V0503_SHA256)) if path is not None), (None, None, None))
+            (upgrade_from_v0503, "0.50.3", V0503_SHA256), (upgrade_from_v0504, "0.50.4", V0504_SHA256)) if path is not None), (None, None, None))
     if baseline is not None:
         with baseline.open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != baseline_hash:
@@ -140,9 +142,9 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
                                               Path(record["UninstallString"].strip('"')), app, local)
                 run_on_desktop(name, [remove, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], output, 90)
             deadline = time.monotonic() + 15
-            while (app.exists() or shortcut.exists() or desktop_links() or registration()) and time.monotonic() < deadline:
+            while (app.parent.exists() or metadata.exists() or shortcut.exists() or desktop_links() or registration()) and time.monotonic() < deadline:
                 time.sleep(.25)
-            if app.exists() or shortcut.exists() or desktop_links() or registration():
+            if app.parent.exists() or metadata.exists() or shortcut.exists() or desktop_links() or registration():
                 raise RuntimeError("Test installation cleanup could not be verified")
     finally:
         user32.CloseDesktop(desktop)
@@ -172,8 +174,10 @@ if __name__ == "__main__":
     versions.add_argument("--upgrade-from-v0502", type=Path,
                         help="Install the verified v0.50.2 EXE first, then test the upgrade")
     versions.add_argument("--upgrade-from-v0503", type=Path, help="Install the verified v0.50.3 EXE first")
+    versions.add_argument("--upgrade-from-v0504", type=Path, help="Install the verified v0.50.4 EXE first")
     args = parser.parse_args()
     verify(args.installer.resolve(strict=True), args.sha256, args.output.resolve(), args.device_settings,
            args.upgrade_from_v0501.resolve(strict=True) if args.upgrade_from_v0501 else None,
            args.upgrade_from_v0502.resolve(strict=True) if args.upgrade_from_v0502 else None,
-           args.upgrade_from_v0503.resolve(strict=True) if args.upgrade_from_v0503 else None)
+           args.upgrade_from_v0503.resolve(strict=True) if args.upgrade_from_v0503 else None,
+           args.upgrade_from_v0504.resolve(strict=True) if args.upgrade_from_v0504 else None)

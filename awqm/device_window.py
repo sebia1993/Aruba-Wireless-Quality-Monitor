@@ -1,4 +1,5 @@
 """Current user's native editor and read-only controller observations."""
+from dataclasses import replace
 from datetime import datetime
 import sys
 import webbrowser
@@ -19,11 +20,12 @@ if sys.platform == "win32":
 class DeviceWindow:
     CLASS = "AWQM.DeviceSettings"
     SLOT, NEW, REMOVE, SETTINGS, RESULTS, ADVANCED = range(200, 206)
-    (HOST, USERNAME, PASSWORD, REMEMBER, FINGERPRINT, KNOWN_HOSTS, BROWSE,
-     TEST, SAVE, STOP, STATUS, OBSERVED, TABLE, GRID, OPEN_HTTPS) = range(210, 225)
+    HOST, USERNAME, PASSWORD, REMEMBER = range(210, 214)
+    TEST, SAVE, STOP, STATUS, OBSERVED, TABLE, GRID, OPEN_HTTPS = range(217, 225)
     PREVIOUS, NEXT, PAGE, DETAILS, ADV_TEXT, ADV_URL = range(225, 231)
-    TRUST_OPTIONS, DEFAULT_ACCOUNT = 231, 232
-    HOST_LABEL, USER_LABEL, PASS_LABEL, KEY_HELP, FP_LABEL, FILE_LABEL, TABLE_LABEL = range(240, 247)
+    DEFAULT_ACCOUNT = 232
+    HOST_LABEL, USER_LABEL, PASS_LABEL = range(240, 243)
+    TABLE_LABEL = 246
     PAGE_SIZE = 100
 
     def __init__(self, owner_hwnd, profiles, monitor, approved_url=None):
@@ -41,7 +43,6 @@ class DeviceWindow:
         self.saved = {}
         self.default_username = ""
         self.draft_username = ""
-        self.trust_expanded = False
         self.slot = "WLC-1"
         self.slot_ids = []
         self.view = self.SETTINGS
@@ -94,13 +95,6 @@ class DeviceWindow:
         label(self.PASS_LABEL, "비밀번호")
         edit(self.PASSWORD, c.ES_PASSWORD)
         self._child(self.REMEMBER, "BUTTON", "Windows 계정에 비밀번호 저장", tab | c.BS_AUTOCHECKBOX)
-        label(self.KEY_HELP, "")
-        button(self.TRUST_OPTIONS, "SSH 키 고급 설정 펼치기")
-        label(self.FP_LABEL, "SHA256 지문")
-        edit(self.FINGERPRINT)
-        label(self.FILE_LABEL, "known_hosts 파일")
-        edit(self.KNOWN_HOSTS)
-        button(self.BROWSE, "찾아보기…")
         button(self.TEST, "연결 테스트")
         button(self.SAVE, "저장하고 모니터링")
         label(self.DETAILS, "")
@@ -169,14 +163,21 @@ class DeviceWindow:
         return bool(g.SendMessage(self.controls[self.REMEMBER], c.BM_GETCHECK))
 
     def _fields(self):
-        return tuple(self._text(id).strip() for id in (self.HOST, self.USERNAME, self.FINGERPRINT, self.KNOWN_HOSTS))
+        return self._text(self.HOST).strip(), self._text(self.USERNAME).strip()
+
+    def _current_profile(self):
+        profile = DeviceProfile(self.slot, *self._fields())
+        saved = self.saved.get(self.slot)
+        if saved and saved.host == profile.host:
+            return replace(saved, username=profile.username)
+        return profile
 
     def _store_draft(self):
         fields = self._fields()
-        host, username, fingerprint, path = fields
+        host, username = fields
         password, remember = self._text(self.PASSWORD), self._checked()
         suggested = self.default_username or self.draft_username
-        if self.slot in self.saved or any((host, fingerprint, path, password, remember, username and username != suggested)):
+        if self.slot in self.saved or any((host, password, remember, username and username != suggested)):
             self.drafts[self.slot] = (fields, password, remember, self.reuse_password)
         else:
             self.drafts.pop(self.slot, None)
@@ -205,15 +206,14 @@ class DeviceWindow:
         if id in self.drafts:
             fields, password, remember, reuse = self.drafts[id]
         elif profile:
-            fields = (profile.host, profile.username, profile.fingerprint, profile.known_hosts)
+            fields = (profile.host, profile.username)
             password, remember, reuse = "", self.profiles.remembered(profile), bool(self.profiles.password(profile))
         else:
-            fields = ("", self.default_username or self.draft_username, "", "")
+            fields = ("", self.default_username or self.draft_username)
             password, remember, reuse = "", False, False
-        self.trust_expanded = bool(fields[2] or fields[3])
         self.loading = True
         try:
-            for control, value in zip((self.HOST, self.USERNAME, self.FINGERPRINT, self.KNOWN_HOSTS), fields):
+            for control, value in zip((self.HOST, self.USERNAME), fields):
                 self._set(control, value)
             self._set(self.PASSWORD, password)
             g.SendMessage(self.controls[self.REMEMBER], c.BM_SETCHECK, int(remember), 0)
@@ -251,7 +251,7 @@ class DeviceWindow:
         self._select(next(iter(self.saved), self.slot))
 
     def _start(self, once):
-        profile = DeviceProfile(self.slot, *self._fields())
+        profile = self._current_profile()
         password = self._text(self.PASSWORD)
         if not password and self.reuse_password and self.saved.get(self.slot) == profile:
             password = self.profiles.password(profile)
@@ -275,16 +275,6 @@ class DeviceWindow:
         self.notice = ""
         self._switch(self.RESULTS)
         g.SetFocus(self.controls[self.TABLE])
-
-    def _browse(self):
-        try:
-            path, _, _ = g.GetOpenFileNameW(hwndOwner=self.hwnd, Title="신뢰한 OpenSSH known_hosts 파일 선택",
-                Filter="모든 파일\0*.*\0", Flags=c.OFN_EXPLORER | c.OFN_FILEMUSTEXIST | c.OFN_NOCHANGEDIR)
-        except pywintypes.error as error:
-            if error.winerror:
-                self.notice = "파일을 열 수 없습니다. known_hosts 파일 경로를 직접 입력하세요."
-            return
-        self._set(self.KNOWN_HOSTS, path)
 
     def _approved(self):
         try:
@@ -316,23 +306,14 @@ class DeviceWindow:
             username = self._text(self.USERNAME).strip()
             can_set_default = self.default_username and username != self.default_username and USER.fullmatch(username)
             self._set(self.USER_LABEL, "조회 계정" if can_set_default else "조회 계정  ·  새 장비에 자동 입력")
-            self._set(self.KEY_HELP, "키 교체 시 관리자가 확인한 새 지문을 입력하고 저장하세요."
-                      if self.trust_expanded else "첫 연결 시 SSH 키를 자동 등록하고, 키가 바뀌면 연결을 차단합니다.")
-            self._set(self.TRUST_OPTIONS, "SSH 키 고급 설정 접기" if self.trust_expanded else "SSH 키 고급 설정 펼치기")
             if can_set_default:
                 boxes[self.DEFAULT_ACCOUNT] = (w-pad-150, 81, 150, 24)
-            if self.trust_expanded:
-                boxes.update({self.FP_LABEL:(pad,264,122,23), self.FINGERPRINT:(pad+125,260,inner-125,27),
-                              self.FILE_LABEL:(pad,298,122,23), self.KNOWN_HOSTS:(pad+125,294,inner-222,27),
-                              self.BROWSE:(w-pad-90,293,90,29)})
-            actions_y = 333 if self.trust_expanded else 264
             boxes.update({
                 self.HOST_LABEL:(pad,85,half,20), self.USER_LABEL:(second,85,half-155 if can_set_default else half,20),
                 self.HOST:(pad,106,half,27), self.USERNAME:(second,106,half,27),
                 self.PASS_LABEL:(pad,138,inner,20), self.PASSWORD:(pad,159,half,27),
-                self.REMEMBER:(second,158,half,28), self.KEY_HELP:(pad,187,inner,40),
-                self.TRUST_OPTIONS:(pad,228,185,28), self.TEST:(pad,actions_y,122,32),
-                self.SAVE:(pad+131,actions_y,164,32), self.STOP:(w-pad-99,actions_y,99,32)})
+                self.REMEMBER:(second,158,half,28), self.TEST:(pad,200,122,32),
+                self.SAVE:(pad+131,200,164,32), self.STOP:(w-pad-99,200,99,32)})
         elif self.view == self.RESULTS:
             bottom = h-93
             boxes.update({
@@ -403,7 +384,7 @@ class DeviceWindow:
         state = self.monitor.state(self.slot)
         g.EnableWindow(self.controls[self.STOP], bool(state.get("running")))
         try:
-            current = DeviceProfile(self.slot, *self._fields())
+            current = self._current_profile()
         except ValueError:
             current = None
         other = state.get("profile") if state.get("running") and state.get("profile") != current else None
@@ -432,12 +413,11 @@ class DeviceWindow:
     def _command(self, id, notification):
         if self.loading:
             return
-        if id in (self.HOST, self.USERNAME, self.FINGERPRINT, self.KNOWN_HOSTS):
+        if id in (self.HOST, self.USERNAME):
             if notification == c.EN_CHANGE:
                 self.reuse_password = False
-                if id in (self.HOST, self.USERNAME):
-                    self._set(self.PASSWORD, "")
-                    g.SendMessage(self.controls[self.REMEMBER], c.BM_SETCHECK, 0, 0)
+                self._set(self.PASSWORD, "")
+                g.SendMessage(self.controls[self.REMEMBER], c.BM_SETCHECK, 0, 0)
                 self._password_label()
                 if id == self.USERNAME:
                     self._layout()
@@ -462,11 +442,6 @@ class DeviceWindow:
             self._new()
         elif id == self.REMOVE:
             self._remove()
-        elif id == self.BROWSE:
-            self._browse()
-        elif id == self.TRUST_OPTIONS:
-            self.trust_expanded = not self.trust_expanded
-            self._layout()
         elif id == self.DEFAULT_ACCOUNT:
             username = self._text(self.USERNAME).strip()
             self.default_username = self.profiles.set_default_username(username, replace=True)

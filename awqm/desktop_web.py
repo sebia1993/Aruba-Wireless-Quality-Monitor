@@ -68,7 +68,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         hosts = []
         while remaining:
             host = line()
-            if not isinstance(host, (dict, str)):
+            if not isinstance(host, str):
                 raise ValueError
             hosts.append(host)
         return {**header, "hosts": hosts}

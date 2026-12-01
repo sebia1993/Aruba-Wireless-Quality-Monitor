@@ -21,15 +21,6 @@
     <legend>WLC 관리 주소</legend>
     <label for="hosts">관리 IP를 한 줄에 하나씩 입력하세요.</label>
     <textarea id="hosts" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-    <details>
-      <summary>장비별 SSH 키 설정</summary>
-      <p>첫 연결에서 키를 등록합니다. 이후 키가 바뀌면 인증을 중단합니다. 이미 확인한 키가 있으면 장비별로 지정하세요.</p>
-      <div class="device-grid">
-        <label>관리 IP<select id="trust-host"></select></label>
-        <label>확인한 SHA256 지문<input id="fingerprint" maxlength="80" autocomplete="off"></label>
-        <label>로컬 known_hosts 경로<input id="known_hosts" maxlength="1024" autocomplete="off"></label>
-      </div>
-    </details>
   </fieldset>
   <div class="actions">
     <button type="button" id="save">설정 저장</button>

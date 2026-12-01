@@ -50,6 +50,12 @@ class SharedAccountTests(unittest.TestCase):
         self.store.configure_shared("common", "new-test", False, [HOSTS[2], HOSTS[1], HOSTS[0]])
         self.assertEqual([p.id for p in self.store.list()], ["WLC-1","WLC-2","WLC-3"])
         self.assertEqual(self.store.list()[1], DeviceProfile("WLC-2", HOSTS[1], "common", pin, known))
+        web = DeviceWeb(Profiles(self.root))
+        try:
+            public = web.dispatch(READ)["slots"][1]["profile"]
+            self.assertEqual(public, {"id":"WLC-2", "host":HOSTS[1], "username":"common"})
+        finally:
+            web.close()
         self.assertEqual(self.store.shared_credentials(), ("common","new-test",False))
         self.assertEqual(Profiles(self.root).shared_credentials(), ("common","",False))
         with self.store._database() as db:
@@ -61,7 +67,9 @@ class SharedAccountTests(unittest.TestCase):
     def test_invalid_full_list_never_partially_changes_account_or_hosts(self):
         self.store.configure_shared("common", "first-test", False, HOSTS[:2])
         for hosts in ([HOSTS[3]] * 2, ["2001:db8:0::1","2001:db8::1"], [HOSTS[3], "not-an-ip"], HOSTS * 2,
-                      [HOSTS[0], {"host":HOSTS[2],"fingerprint":"invalid"}]):
+                      [HOSTS[0], {"host":HOSTS[2], "fingerprint":"SHA256:" + "A" * 43}],
+                      [HOSTS[0], {"host":HOSTS[2], "known_hosts":str(self.root / "other-hosts")}],
+                      [{"host":HOSTS[0]}]):
             with self.subTest(hosts=hosts), self.assertRaises(ValueError):
                 self.store.configure_shared("other","second-test",False,hosts)
             self.assertEqual([p.host for p in self.store.list()], HOSTS[:2])

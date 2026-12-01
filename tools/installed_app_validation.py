@@ -57,13 +57,15 @@ def check_live_dashboard(opener, base, token, expected_profile):
     if state["account"]["has_password"] or state["account"]["remember"]:
         raise RuntimeError("Fresh or migrated installation provided an unexpected common credential")
     saved = [s["profile"] for s in state["slots"] if s["profile"]]
+    if any("fingerprint" in profile or "known_hosts" in profile for profile in saved):
+        raise RuntimeError("Desktop settings exposed private SSH trust configuration")
     if expected_profile is None:
         if saved:
             raise RuntimeError("Fresh settings contain unexpected devices")
         return
-    trust_keys = ("id", "host", "fingerprint", "known_hosts")
-    if len(saved) != 1 or any(saved[0][key] != expected_profile[key] for key in trust_keys):
-        raise RuntimeError("Upgrade did not preserve the device address and SSH trust settings")
+    identity_keys = ("id", "host")
+    if len(saved) != 1 or any(saved[0][key] != expected_profile[key] for key in identity_keys):
+        raise RuntimeError("Upgrade did not preserve the registered device address")
     call({"action": "configure", "username": "shared-upgrade", "password": secrets.token_urlsafe(24),
           "remember": False, "hosts": [expected_profile["host"]]})
     migrated = call({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
@@ -71,7 +73,7 @@ def check_live_dashboard(opener, base, token, expected_profile):
             or migrated["account"]["username"] != "shared-upgrade"):
         raise RuntimeError("Could not select a common account after upgrade")
     item = next(s for s in migrated["slots"] if s["id"] == expected_profile["id"])
-    if item["running"] or any(item["profile"][key] != expected_profile[key] for key in trust_keys):
+    if item["running"] or any(item["profile"][key] != expected_profile[key] for key in identity_keys):
         raise RuntimeError("Applying the common account changed device identity or started collection")
 
 

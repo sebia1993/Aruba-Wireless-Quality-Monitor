@@ -4,7 +4,6 @@ const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const searchable = ["AP","Radio","SSID / BSSID"];
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
-const trustChanges = new Map();
 let edited = false, displayedConfig = "", pollTimer;
 const testLabels = {
   untested: "미검사", pending: "테스트 대기", testing: "연결 확인 중", success: "연결 성공",
@@ -18,7 +17,7 @@ function deviceName(slot) {
   return (name || "이름 미확인") + " (" + slot.profile.host + ")";
 }
 function identityStatus(slot) {
-  if (slot.hostname_status === "key_changed") return "SSH 키 변경 · 장비 신원 확인 필요";
+  if (slot.hostname_status === "key_changed") return "SSH 키 변경 · 비밀번호 전송 전 연결 중단";
   const states = {
     confirmed: "이름 확인됨", cached: "저장된 이름",
     permission_denied: "호스트네임 조회 실패 · 권한 부족",
@@ -77,30 +76,6 @@ function show(name) {
 function hostLines() {
   return $("hosts").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 }
-function storedProfile(host) {
-  return snapshot?.slots.find(slot => slot.profile?.host === host)?.profile;
-}
-function fillTrust() {
-  const host = $("trust-host").value;
-  const trust = {...storedProfile(host), ...trustChanges.get(host)};
-  for (const key of ["fingerprint", "known_hosts"]) {
-    $(key).disabled = !host;
-    $(key).value = trust[key] || "";
-  }
-}
-function updateTrustChoices() {
-  const select = $("trust-host"), old = select.value;
-  const addresses = [...new Set(hostLines())];
-  select.replaceChildren();
-  for (const host of addresses) {
-    const option = el("option", host);
-    option.value = host;
-    select.append(option);
-  }
-  if (addresses.includes(old)) select.value = old;
-  select.disabled = !addresses.length;
-  fillTrust();
-}
 function fill() {
   const account = snapshot.account;
   $("username").value = account.username || "";
@@ -110,8 +85,6 @@ function fill() {
     ? (account.remember ? "이 Windows 계정에 공통 비밀번호를 암호화해 저장했습니다." : "AWQM을 종료하면 입력한 비밀번호를 지웁니다.")
     : "모든 WLC에 사용할 비밀번호를 입력하세요. 저장을 선택하지 않으면 AWQM을 종료할 때 지웁니다.";
   $("hosts").value = snapshot.slots.filter(s => s.profile).map(s => s.profile.host).join("\n");
-  trustChanges.clear();
-  updateTrustChoices();
   edited = false;
 }
 function resetSearch() {searchQuery="";$("observation-query").value="";page=0;}
@@ -123,8 +96,7 @@ function collectConfiguration() {
   if (!username || (!password && !(snapshot.account.has_password && username === snapshot.account.username)))
     throw Error("공통 조회 계정명과 비밀번호를 입력하세요.");
   if (new Set(hosts).size !== hosts.length) throw Error("중복된 관리 IP가 있습니다.");
-  return {action:"configure", username, password, remember:$("remember").checked,
-    hosts:hosts.map(host => trustChanges.has(host) ? {host,...trustChanges.get(host)} : host)};
+  return {action:"configure", username, password, remember:$("remember").checked, hosts};
 }
 function noteEdit() {
   edited = true;
@@ -235,7 +207,7 @@ async function refresh() {
     snapshot = data;
     selected = data.table.scope === "slot" ? data.table.id :
       (data.slots.some(s => s.id === selected) ? selected : data.slots[0]?.id || null);
-    const configKey = JSON.stringify([data.account, data.slots.map(s => s.profile)]);
+    const configKey = JSON.stringify([data.account, data.slots.map(s => s.profile.host)]);
     if (initial || (!edited && displayedConfig !== configKey)) {
       fill();
       displayedConfig = configKey;
@@ -352,14 +324,7 @@ $("stop").addEventListener("click",()=>act({action:"stop",id:selected},"조회 �
 $("remove").addEventListener("click",()=>{
   if(active() && confirm(deviceName(active())+" 장비 등록을 삭제할까요?")) act({action:"remove",id:selected},"장비 등록을 삭제했습니다.");
 });
-$("trust-host").addEventListener("change",fillTrust);
-for (const key of ["fingerprint", "known_hosts"]) $(key).addEventListener("input", () => {
-  const host = $("trust-host").value;
-  if (host) trustChanges.set(host, {...trustChanges.get(host), [key]:$(key).value.trim()});
-  noteEdit();
-});
-$("hosts").addEventListener("input", () => { updateTrustChoices(); noteEdit(); });
-for (const id of ["username","password","remember"]) $(id).addEventListener("input", noteEdit);
+for (const id of ["username","password","remember","hosts"]) $(id).addEventListener("input", noteEdit);
 $("interval").addEventListener("input",()=>{intervalEdited=true;});
 $("alerts-enabled").addEventListener("change",()=>{alertsEdited=true;});
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
