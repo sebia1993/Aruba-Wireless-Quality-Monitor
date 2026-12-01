@@ -1229,6 +1229,19 @@ function operationsPanel(){
         })));
       }
       out.append(cpeer);
+      const trail=el("details");
+      trail.append(el("summary","승인 단말 Trail 관측 요약 (D09)"),
+        el("p","승인된 단말의 Deauth·Alert·Mobility 집계 요약입니다. 원문 단말 MAC·BSSID·ESSID·AP·타임스탬프는 노출하지 않으며 현재 연결 상태나 장애 원인으로 해석하지 않습니다."));
+      for(const id of Object.keys(state.controllers)){
+        const evidence=rows.get(id)?.client_trail_evidence;
+        if(!evidence?.configured)continue;
+        trail.append(el("h4",id),table(["선택 단말","관측 단말","최신 수신 KST","Deauth 합계","Alert 합계","Mobility 합계"],[[
+          evidence.selected_count,evidence.observed_targets,
+          evidence.latest_received_at==null?"-":kst(evidence.latest_received_at),
+          evidence.total_deauth_events,evidence.total_alert_events,evidence.total_mobility_events
+        ]]));
+      }
+      out.append(trail);
       if(applied?.error)out.append(el("p","운영 상태 저장소 오류 · 신규 수집 차단","warn"));
       if(d.recent.length)out.append(el("h3","최근 요청 이력"),table(["시각","대상","요청"],d.recent.slice(0,20).map(x=>[kst(x.at),x.target,x.requested_paused?"일시정지":"재개"])));
     }catch(e){state=null;if(!expired)out.textContent="관리자 권한 필요 또는 상태 조회 실패";}
@@ -1314,15 +1327,48 @@ function interestPanel(parent){
           const box=$("detailBody").querySelector(".manual-jobs-panel");
           if(box)box.scrollIntoView({block:"start"});
         };
-        actions.append(reserveNav);
+        const saveServer=el("button","서버 저장");
+        saveServer.onclick=async()=>{
+          if(expired||!interestTargets.has(key))return;
+          saveServer.disabled=true;
+          try{
+            const csrf=document.querySelector("input[name=csrf]").value;
+            const r=await fetch("/api/interests/add",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+              body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
+            if(r.status===401){invalidate();return;}
+            notice(r.ok?"관심 Radio를 사용자 계정에 저장했습니다.":"관심 대상 저장 실패");
+          }catch(e){if(!expired)notice("관심 대상 저장 실패");}
+          finally{saveServer.disabled=false;}
+        };
+        actions.append(reserveNav,saveServer);
       }
       actions.append(remove);
       return [item.kind==="radios"?"AP / Radio":item.kind==="aps"?"물리 AP":"단말 (임시 ID)",item.label,actions];
     })));
   }
+  const controls=el("div",null,"pager");
+  const loadSaved=el("button","서버 저장 목록 불러오기");
+  loadSaved.onclick=async()=>{
+    if(expired)return;
+    loadSaved.disabled=true;
+    try{
+      const d=await request("/api/interests");
+      let added=0;
+      for(const row of d.rows||[]){
+        const key=interestKey("radios",row.id);
+        if(!key||interestTargets.has(key)||interestTargets.size>=INTEREST_LIMIT)continue;
+        interestTargets.set(key,{kind:"radios",id:row.id,label:row.label});
+        added++;
+      }
+      draw();
+      notice(added?"저장된 관심 Radio "+added+"건을 불러왔습니다.":"새로 불러올 저장 관심 대상이 없습니다.");
+    }catch(e){if(!expired)notice("저장된 관심 목록 조회 실패");}
+    finally{loadSaved.disabled=false;}
+  };
   const clear=el("button","관심 전체 해제");
   clear.onclick=()=>{if(!expired){interestTargets.clear();clearDetail();draw();}};
-  panel.append(clear);parent.append(panel);draw();
+  controls.append(loadSaved,clear);
+  panel.append(controls);parent.append(panel);draw();
 }
 function searchGroup(parent,kind,title,query,end,filters){
   const panel=el("section",null,"search-group"),body=el("div");
