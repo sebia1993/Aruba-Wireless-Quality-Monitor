@@ -268,9 +268,11 @@ def summary(detail):
     if reviews:
         r=reviews[0]
         current="현재 근거" if r["revision"]==detail["revision"] else "이전 근거"
-        lines.append(f'  * 운영자 검증 : {VERDICTS.get(r["verdict"],"미확인")} / {CANDIDATES.get(r["candidate"],"미확인")} ({current} #{r["revision"]}, {time_label(r["at"])})')
-        if any(x.get("verdict")=="not_supported" or x.get("reason")=="conflicting_evidence" for x in reviews):
-            lines.append("  * 반대 증거 기록 존재 (원인 후보 재검토 필요)")
+        lines.append(f'  * 운영자 검증 : {VERDICTS.get(r["verdict"],"미확인")} / {REASONS.get(r["reason"],"미확인")} / {CANDIDATES.get(r["candidate"],"미확인")} ({current} #{r["revision"]}, {time_label(r["at"])})')
+        if any(x.get("reason")=="conflicting_evidence" for x in reviews):
+            lines.append("  * 상충 증거 기록 존재 (원인 후보 재검토 필요)")
+        if any(x.get("reason")=="insufficient_evidence" for x in reviews):
+            lines.append("  * 자료 부족 검토 기록 존재 (추가 근거 확인 필요)")
     else:lines.append("  * 운영자 검증 기록 없음")
     lines.append("  * 실제 장비 조치 및 서비스 정상화 여부는 기록되지 않음")
     if detail.get("timeline_truncated") or detail.get("reviews_truncated"):

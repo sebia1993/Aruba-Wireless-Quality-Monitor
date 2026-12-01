@@ -119,52 +119,71 @@ class IncidentReportTests(unittest.TestCase):
         }
         text=summary(base)
         self.assertIn("복합 원인 후보 관측 : RF04, RF05 (단일 원인 확정 불가)",text)
-        self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",text)
+        self.assertIn("상충 증거 기록 존재 (원인 후보 재검토 필요)",text)
+        self.assertNotIn("자료 부족 검토 기록 존재",text)
         single=dict(base,evidence=dict(base["evidence"],candidates=[{"code":"RF04"},{"code":"UNKNOWN"}]),reviews=[])
         text_single=summary(single)
         self.assertNotIn("복합 원인 후보 관측",text_single)
-        self.assertNotIn("반대 증거 기록 존재",text_single)
+        self.assertNotIn("상충 증거 기록 존재",text_single)
 
     def test_real_review_api_db_to_report_contrary_combinations(self):
         from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            store=Store(Path(tmp)/"s1",mode="diagnostic")
+        from awqm.diagnostic_view import DiagnosticView
+
+        def make_case(base_dir, name):
+            store=Store(Path(base_dir)/name,mode="diagnostic")
             ledger=QualityLedger(store)
             for t in (1000,1180,1360):
                 r=observation(t)
                 store.save(r);q=ledger.evaluate([r],[snap(t)],t,{r.radio_id:t})
+            view=DiagnosticView(store,lambda:1400,incidents=ledger.incidents)
             ident=q[r.radio_id]["incident_id"]
             rev=ledger.incidents.detail(ident)["revision"]
+            return view,ledger,ident,rev
 
-            # Disallowed verdict must be rejected by real ledger validation.
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) supported + radio_evidence -> no conflicting/insufficient lines.
+            view1,ledger1,ident1,rev1=make_case(tmp,"s1")
             with self.assertRaises(ValueError):
-                ledger.incidents.review(ident,rev,"req-bad","alice","contradicted","conflicting_evidence","RF04")
+                view1.incident_review(ident1,rev1,"req-bad","alice","contradicted","conflicting_evidence","RF04")
+            view1.incident_review(ident1,rev1,"req-sup","alice","supported","radio_evidence","RF04")
+            d1=ledger1.incidents.detail(ident1)
+            self.assertIn("근거 지지 / Radio 관측 근거",summary(d1))
+            self.assertNotIn("상충 증거",summary(d1))
+            self.assertNotIn("반대 증거",summary(d1))
+            self.assertNotIn("자료 부족 검토 기록",summary(d1))
 
-            # Supported review with radio_evidence must NOT emit contrary-evidence warning.
-            ledger.incidents.review(ident,rev,"req-sup","alice","supported","radio_evidence","RF04")
-            d_sup=ledger.incidents.detail(ident)
-            self.assertNotIn("반대 증거 기록 존재",summary(d_sup))
-            self.assertNotIn("반대 증거 기록 존재",incident_html(d_sup).decode("utf-8"))
+            # 2) not_supported + insufficient_evidence -> must NOT claim conflicting/contrary evidence.
+            view2,ledger2,ident2,rev2=make_case(tmp,"s2")
+            view2.incident_review(ident2,rev2,"req-insuf","bob","not_supported","insufficient_evidence","RF04")
+            d2=ledger2.incidents.detail(ident2)
+            s2=summary(d2);h2=incident_html(d2).decode("utf-8");c2=incident_csv(d2).decode("utf-8-sig")
+            self.assertIn("자료 부족 검토 기록 존재 (추가 근거 확인 필요)",s2)
+            self.assertIn("자료 부족 검토 기록 존재 (추가 근거 확인 필요)",h2)
+            self.assertNotIn("상충 증거",s2)
+            self.assertNotIn("반대 증거",s2)
+            self.assertNotIn("상충 증거",h2)
+            self.assertNotIn("반대 증거",h2)
+            self.assertIn("not_supported",c2)
+            self.assertIn("insufficient_evidence",c2)
 
-            # Allowed verdict='not_supported' with reason='radio_evidence' MUST emit contrary-evidence warning.
-            ledger.incidents.review(ident,rev,"req-ns","bob","not_supported","radio_evidence","RF04")
-            d_ns=ledger.incidents.detail(ident)
-            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",summary(d_ns))
-            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",incident_html(d_ns).decode("utf-8"))
-            csv_text=incident_csv(d_ns).decode("utf-8-sig")
-            self.assertIn("not_supported",csv_text)
+            # 3) not_supported + conflicting_evidence -> emits conflicting evidence, not insufficient.
+            view3,ledger3,ident3,rev3=make_case(tmp,"s3")
+            view3.incident_review(ident3,rev3,"req-conf1","alice","not_supported","conflicting_evidence","RF04")
+            d3=ledger3.incidents.detail(ident3)
+            s3=summary(d3);h3=incident_html(d3).decode("utf-8")
+            self.assertIn("상충 증거 기록 존재 (원인 후보 재검토 필요)",s3)
+            self.assertIn("상충 증거 기록 존재 (원인 후보 재검토 필요)",h3)
+            self.assertNotIn("자료 부족 검토 기록",s3)
 
-            # Separate incident: verdict='inconclusive' with reason='conflicting_evidence' MUST emit warning.
-            store2=Store(Path(tmp)/"s2",mode="diagnostic")
-            ledger2=QualityLedger(store2)
-            for t in (1000,1180,1360):
-                r2=observation(t)
-                store2.save(r2);q2=ledger2.evaluate([r2],[snap(t)],t,{r2.radio_id:t})
-            ident2=q2[r2.radio_id]["incident_id"]
-            rev2=ledger2.incidents.detail(ident2)["revision"]
-            ledger2.incidents.review(ident2,rev2,"req-conf","alice","inconclusive","conflicting_evidence","RF04")
-            d_conf=ledger2.incidents.detail(ident2)
-            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",summary(d_conf))
-            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",incident_html(d_conf).decode("utf-8"))
+            # 4) inconclusive + conflicting_evidence -> preserves inconclusive verdict + conflicting note.
+            view4,ledger4,ident4,rev4=make_case(tmp,"s4")
+            view4.incident_review(ident4,rev4,"req-conf2","alice","inconclusive","conflicting_evidence","RF04")
+            d4=ledger4.incidents.detail(ident4)
+            s4=summary(d4);h4=incident_html(d4).decode("utf-8")
+            self.assertIn("판단 보류 / 상충 자료",s4)
+            self.assertIn("상충 증거 기록 존재 (원인 후보 재검토 필요)",s4)
+            self.assertIn("상충 증거 기록 존재 (원인 후보 재검토 필요)",h4)
+
 
 
