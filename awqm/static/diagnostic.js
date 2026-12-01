@@ -1222,11 +1222,11 @@ function operationsPanel(){
       for(const id of Object.keys(state.controllers)){
         capability.append(el("h4",id));
         const entries=rows.get(id)?.cli_capabilities;
-        if(!Array.isArray(entries)){capability.append(el("p","현재 CLI 상태 미확인"));continue;}
-        const version=entries.find(x=>x.id==="C01");
+        const version=Array.isArray(entries)?entries.find(x=>x.id==="C01"):null;
         const observed=version?.firmware;
         capability.append(el("p","기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 "+
           (observed?observed+" · 수신 "+kst(version.observed_at):"미확인")));
+        if(!Array.isArray(entries)){capability.append(el("p","현재 CLI 상태 미확인"));continue;}
         capability.append(table(["ID","CLI (템플릿)","구현","설정","차단 유지","최근 관측","관측 시각 KST"],
           entries.map(x=>[x.id,x.command,implementations[x.implementation]||"미확인",
             x.configured?"설정됨":"미설정",x.disabled_latched?"차단":"—",

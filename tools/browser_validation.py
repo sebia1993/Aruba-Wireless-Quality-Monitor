@@ -306,9 +306,16 @@ def check_anchor_and_rf_evidence(page, view):
     path.record(legacy,trigger,now,rf_summary(no_band,legacy[0]))
     evidence={"configured":True,"selected_count":2,"rows":[
         {"ap_name":ap,"received_at":now,**record[2]} for (ap,_),record in path.records.items()]}
+    version = {"id":"C01", "command":"show version", "implementation":"base", "configured":True,
+               "observation":"parsed_response", "observed_at":now, "firmware":"8.10.0.23"}
     with view.lock:
-        view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence}]}
+        view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence,
+                                                "cli_capabilities":[version]}]}
     page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
+    matrix=page.locator("details").filter(has=page.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True))
+    matrix.locator("summary").click()
+    expect(matrix.get_by_text("기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 8.10.0.23",exact=False)).to_be_visible()
+    expect(matrix.get_by_text("기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 미확인",exact=True)).to_be_visible()
     rf=page.locator("details").filter(has=page.get_by_text("승인 AP 주변 채널 RF 관측 (D04)",exact=True))
     rf.locator("summary").click()
     marked=rf.get_by_role("row").filter(has_text="조회 조건과 일치")
