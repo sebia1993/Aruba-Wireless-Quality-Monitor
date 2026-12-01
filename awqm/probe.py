@@ -1,0 +1,163 @@
+"""Offline parser validation entry point. Does not connect to any device."""
+import argparse
+import json
+from pathlib import Path
+from .aos8 import radio_summary,inventory,active_details,associations,cpu_load,ParseError
+
+from .client import client_table,station_stats,bss_table
+from .field_validation import version_identity
+from .rf_neighbors import arm_neighbors
+from .cluster import group_membership,ap_load,client_load
+from .association_history import user_table
+from .controller_resources import memory,datapath
+from .ap_anchors import standby,uac_database
+from .ap_port_status import port_status
+from .radio_stats import radio_stats
+from .arm_history import arm_history
+from .arm_rf_summary import rf_summary,rf_summary_verbose
+from .client_info_airtime import client_info,parse as parse_client_info,inspect as inspect_client_info
+from .airtime_contract import estimated_transmission,inspect_counter_pair
+from .counter_epoch import inspect_epoch_pair
+from .cluster_peer_observations import heartbeat_counters, vlan_probe_status
+from .cluster_history import cluster_history
+from .client_trail import client_trail
+from .monitor_ap_list import monitor_ap_list
+from .standby_bss import standby_bss_table
+from .aaa_cluster_essid import aaa_cluster_essid
+PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
+         "client":client_table,"stats":station_stats,"bss":bss_table,"bss-standby":standby_bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"rf-summary-verbose":rf_summary_verbose,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history,"client-trail":client_trail,"monitor-ap-list":monitor_ap_list,"aaa-cluster-essid":aaa_cluster_essid}
+
+def main():
+    p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
+    p.add_argument("kind",choices=PARSERS)
+    p.add_argument("file",type=Path)
+    p.add_argument("--detail",action="store_true",help="show parsed fields locally; may include sensitive data")
+    p.add_argument("--compare-file",type=Path,help="second local client-info-airtime output; no ratio calculation")
+    p.add_argument("--ap-name",help="expected AP name for offline ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list validation")
+    p.add_argument("--radio-id",type=int,choices=(0,1,2),help="expected Radio ID for offline radio-stats validation")
+    p.add_argument("--client-mac",help="expected MAC for local client-trail validation")
+    p.add_argument("--essid",help="expected ESSID for offline aaa-cluster-essid validation")
+    a=p.parse_args()
+    if (a.kind=="client-trail") != (a.client_mac is not None):p.error("--client-mac is required only for client-trail")
+    if (a.kind=="aaa-cluster-essid") != (a.essid is not None):p.error("--essid is required only for aaa-cluster-essid")
+    if (a.kind in ("ap-port","radio-stats","arm-history","rf-summary","rf-summary-verbose","monitor-ap-list")) != (a.ap_name is not None):p.error("--ap-name is required only for ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list")
+    if (a.kind=="radio-stats") != (a.radio_id is not None):p.error("--radio-id is required only for radio-stats")
+    if a.compare_file and a.kind!="client-info-airtime":p.error("--compare-file is only for client-info-airtime")
+    try:
+        if a.file.stat().st_size>16_000_000:
+            raise ParseError("input too large")
+        raw=a.file.read_text(encoding="utf-8-sig")
+        if a.kind in ("airtime-estimate","airtime-counter","counter-epoch"):
+            # Offline numerical summaries never disclose supplied epochs,
+            # raw counter values, distributions or identifiers, even with --detail.
+            print(json.dumps({"kind":a.kind,**PARSERS[a.kind](raw)},ensure_ascii=False,indent=2))
+            return
+        if a.kind=="client-info-airtime":
+            first=parse_client_info(raw)
+            second=None
+            if a.compare_file:
+                if a.compare_file.stat().st_size>16_000_000:raise ParseError("input too large")
+                second=parse_client_info(a.compare_file.read_text(encoding="utf-8-sig"))
+            # Safe summary even when --detail is supplied: no raw fields,
+            # peer IDs, MACs, driver interfaces or counter values.
+            print(json.dumps({"kind":a.kind,**inspect_client_info(first,second)},ensure_ascii=False,indent=2))
+            return
+        if a.kind=="bss-standby":
+            result=standby_bss_table(raw)
+            report={k:v for k,v in result.items() if k != "rows"}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="aaa-cluster-essid":
+            result=aaa_cluster_essid(raw,a.essid)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("command_id","parser_contract","layout","row_count","field_validated")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="monitor-ap-list":
+            result=monitor_ap_list(raw,a.ap_name)
+            report={k:v for k,v in result.items() if k != "rows"}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="client-trail":
+            result=client_trail(raw,a.client_mac)
+            report={k:v for k,v in result.items() if k not in ("rows","summary")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind in ("cluster-heartbeat","cluster-vlan-probe","cluster-history"):
+            result=PARSERS[a.kind](raw)
+            report={k:v for k,v in result.items() if k != "rows"}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="rf-summary":
+            result=rf_summary(raw,a.ap_name)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("field_validated","row_count","unparsed_tail_lines")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="rf-summary-verbose":
+            result=rf_summary_verbose(raw,a.ap_name)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("field_validated","row_count","unparsed_tail_lines","interface_count")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="arm-history":
+            result=arm_history(raw,a.ap_name)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("field_validated","interface_count","event_count")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="radio-stats":
+            result=radio_stats(raw,a.ap_name,a.radio_id)
+            report={k:v for k,v in result.items() if k.endswith("_verified") or k in ("field_validated","observed_field_count","ignored_row_count")}
+            report.update(status="parsed",kind=a.kind)
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        if a.kind=="ap-port":
+            result=port_status(raw,a.ap_name)
+            report={"status":"parsed","kind":a.kind,"count":result["row_count"],"field_validated":False,"row_count_verified":False,"physical_uplink_verified":False,"sample_time_verified":False}
+            if a.detail:report["observation"]=result
+            print(json.dumps(report,ensure_ascii=False,indent=2))
+            return
+        result=PARSERS[a.kind](raw)
+    except (OSError,UnicodeError,ParseError) as exc:
+        if a.kind=="bss-standby":
+            p.exit(2,"Parser validation failed: invalid or unreadable standby BSS table\n")
+        if a.kind=="aaa-cluster-essid":
+            p.exit(2,"Parser validation failed: invalid or unreadable AAA cluster ESSID output\n")
+        if a.kind=="monitor-ap-list":
+            p.exit(2,"Parser validation failed: invalid or unreadable monitor AP list\n")
+        if a.kind=="client-trail":
+            p.exit(2,"Parser validation failed: invalid or unreadable client trail\n")
+        if a.kind=="cluster-history":
+            p.exit(2,"Parser validation failed: invalid or unreadable cluster history\n")
+        if a.kind=="counter-epoch":
+            p.exit(2,"Parser validation failed: invalid or unreadable physical counter manifest\n")
+        if a.kind in ("airtime-estimate","airtime-counter"):
+            p.exit(2,"Parser validation failed: invalid or unreadable airtime manifest\n")
+        p.exit(2,"Parser validation failed: "+str(exc)+"\n")
+    if isinstance(result,list):
+        report={"status":"parsed","kind":a.kind,"count":len(result),"field_validated":False}
+        if a.detail:report["rows"]=result
+    elif isinstance(result,tuple):
+        report={"status":"parsed","kind":a.kind,"model":result[0],"firmware":result[1],"field_validated":False}
+    elif isinstance(result,dict):
+        report={"status":"parsed","kind":a.kind,"fields":sorted(result),"field_validated":False}
+        if a.detail:report["counters"]=result
+    else:
+        report={"status":"parsed","kind":a.kind,"cpu_percent":result,"field_validated":False}
+    print(json.dumps(report,ensure_ascii=False,indent=2))
+if __name__=="__main__":
+    main()

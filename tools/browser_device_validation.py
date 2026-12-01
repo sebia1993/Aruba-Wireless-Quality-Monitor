@@ -1,0 +1,192 @@
+"""Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import tempfile
+import threading
+
+from playwright.sync_api import sync_playwright, expect
+from awqm.device_profiles import Profiles
+from awqm.device_web import DeviceWeb
+from awqm.web import demo_server
+
+
+class Monitor:
+    def __init__(self):
+        self.states = {}
+        self.requests = []
+        self.interval = 60
+
+    def configure_interval(self, seconds):
+        self.interval = seconds
+
+    def state(self, id):
+        return self.states.get(id, {})
+
+    def start(self, profile, password, *, once=False):
+        self.requests.append((profile.id, password, once))
+        self.states[profile.id] = dict(profile=profile, running=not once, status="시험 관측 완료",
+            connection="SSH 인증 성공", cli="조회 완료", observed_at=1700000000,
+            tables={"Radio": (("채널",), [("36",), ("40",)])})
+
+    def stop(self, id):
+        self.states[id].update(running=False, status="중지됨")
+
+    def stop_all(self):
+        for id in self.states:
+            self.stop(id)
+
+    def ownership_state(self):
+        return "active" if any(s["running"] for s in self.states.values()) else "idle"
+
+    def forget(self, id):
+        self.states.pop(id, None)
+
+    def close(self):
+        pass
+
+
+@contextmanager
+def server(root):
+    devices = DeviceWeb(Profiles(root), Monitor())
+    token = "browser-test-" + "a" * 40
+    with demo_server(0, settings_token=token, devices=devices) as http:
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{http.server_port}/", token, devices
+        finally:
+            http.shutdown()
+            worker.join()
+            devices.close()
+
+
+def verify(output):
+    with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width":1280,"height":800})
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base + "devices")
+            expect(page.locator("#notice")).to_contain_text("Windows AWQM")
+            page.goto(base + "#settings=" + token)
+            page.locator("#device-settings").click()
+            expect(page.locator("#heading")).to_have_text("종합 현황")
+            expect(page.locator("#cards .kpi")).to_have_count(4)
+            page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#host").fill("192.0.2.10")
+            page.locator("#username").fill("fixture")
+            page.locator("#password").fill("fixture-only-password")
+            page.locator("#test").click()
+            expect(page.locator("#heading")).to_have_text("실시간 관측")
+            expect(page.locator("#observed")).to_contain_text("시험 관측 완료")
+            page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#save").click()
+            expect(page.locator("#notice")).to_contain_text("저장하고 수집")
+            page.locator("#table").select_option("Radio")
+            expect(page.locator("#readings tbody tr")).to_have_count(2)
+            page.locator("#observation-query").fill("WLC-1")
+            page.locator("#observation-search button[type=submit]").click()
+            expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
+            expect(page.locator("#readings tbody tr")).to_have_count(2)
+            expect(page.locator("#readings tbody tr").first).to_contain_text("WLC-1")
+            page.locator("#observation-query").fill("no-such-identifier")
+            page.locator("#observation-search button[type=submit]").click()
+            expect(page.locator("#readings tbody tr")).to_have_count(0)
+            page.locator("#clear-search").click()
+            expect(page.locator("#readings tbody tr")).to_have_count(2)
+            if devices.monitor.requests != [("WLC-1","fixture-only-password",True),("WLC-1","fixture-only-password",False)]:
+                raise RuntimeError("Browser did not reach the expected collector actions")
+            page.close()
+            if not devices.monitor.state("WLC-1")["running"]:
+                raise RuntimeError("Closing the browser stopped the collector")
+            page = browser.new_page(viewport={"width":390,"height":844})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base + "devices#settings=" + token)
+            expect(page.locator("#cards .kpi")).to_have_count(4)
+            page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#slot").select_option("WLC-2")
+            expect(page.locator("#username")).to_have_value("fixture")
+            expect(page.locator("#password")).to_have_value("")
+            page.locator("#device-nav [data-view=operations]").click()
+            page.locator("#interval").fill("120")
+            page.locator("#save-interval").click()
+            expect(page.locator("#notice")).to_contain_text("수집 주기를 저장")
+            if devices.profiles.poll_interval() != 120 or devices.monitor.interval != 120:
+                raise RuntimeError("Interval was not applied and persisted")
+            page.locator("#alerts-enabled").check()
+            page.locator("#save-alerts").click()
+            expect(page.locator("#notice")).to_contain_text("알림 설정을 저장")
+            if not devices.profiles.alerts_enabled():
+                raise RuntimeError("Alert preference was not persisted")
+            devices.monitor.states["WLC-1"].update(status="SSH 연결 실패",running=False)
+            if len(devices.poll_alerts()) != 1 or devices.poll_alerts():
+                raise RuntimeError("Alert deduplication failed")
+            page.locator("#refresh").click()
+            expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
+            page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#prepare-handoff").click()
+            expect(page.locator("#handoff-status")).to_contain_text("전환 준비 완료")
+            expect(page.locator("#open-service-dashboard")).to_be_enabled()
+            page.locator("#open-service-dashboard").click()
+            expect(page.locator("#notice")).to_contain_text("승인된 HTTPS 운영 주소를 확인할 수 없습니다")
+            page.locator("#device-nav [data-view=settings]").click()
+            expect(page.locator("#save")).to_be_disabled()
+            expect(page.locator("#test")).to_be_disabled()
+            page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#enable-local").click()
+            expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
+            if len(devices.monitor.requests) != 2:
+                raise RuntimeError("Handoff must not reconnect to WLC")
+            page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#slot").select_option("WLC-1")
+            page.locator("#stop").click()
+            expect(page.locator("#notice")).to_contain_text("조회 중지")
+            if devices.monitor.state("WLC-1")["running"]:
+                raise RuntimeError("Stop did not reach collector")
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.locator("#remove").click()
+            expect(page.locator("#notice")).to_contain_text("삭제")
+            if devices.profiles.list() or errors:
+                raise RuntimeError("Profile removal or browser execution failed")
+            if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+                raise RuntimeError("Mobile layout overflows")
+            page.locator("#device-nav [data-view=overview]").click()
+            expect(page.locator("#open-service-dashboard")).to_be_disabled()
+            page.locator("#prepare-handoff").click()
+            expect(page.locator("#open-service-dashboard")).to_be_enabled()
+            devices.service_endpoint = lambda: "https://ops.example:8443/"
+            navigations = []
+            def intercept(route):
+                navigations.append((route.request.url, route.request.all_headers()))
+                route.fulfill(status=200, content_type="text/html", body="<h1>Fixture service login</h1>")
+            page.route("https://ops.example:8443/", intercept)
+            page.locator("#open-service-dashboard").click()
+            expect(page).to_have_url("https://ops.example:8443/")
+            expect(page.locator("h1")).to_have_text("Fixture service login")
+            if len(navigations) != 1:
+                raise RuntimeError("Expected exactly one explicit service navigation")
+            url, headers = navigations[0]
+            if token in url or token in str(headers) or "x-awqm-settings" in headers or "referer" in headers:
+                raise RuntimeError("Local capability or referrer leaked across service boundary")
+            if len(devices.monitor.requests) != 2:
+                raise RuntimeError("Service navigation initiated local collection")
+            result = {"status":"pass","desktop_and_mobile":True,"direct_web_registration":True,
+                      "browser_close_keeps_collection":True,"account_reuse":True,
+                      "password_not_returned_to_form":True,"persisted_interval":True,"stop_and_remove":True,
+                      "persisted_alert_preference":True,"deduplicated_alert_log":True,
+                      "cached_all_wlc_search":True,"explicit_local_handoff":True,
+                      "approved_service_navigation":True}
+            output.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            print(json.dumps(result))
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    verify(args.output)
