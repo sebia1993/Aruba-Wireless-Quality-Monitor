@@ -628,6 +628,15 @@ class Engine:
             for w in self.workers.values():
                 w.identity_peers=()
                 w.retain_selected_history=False
+    def wait_for_work(self,stop,interval):
+        """Wait until worker completion/receipt handoff, stop signal, or interval expiry."""
+        if self._wake.is_set() or stop.is_set():
+            return
+        deadline=time.monotonic()+interval
+        while not stop.is_set():
+            remaining=deadline-time.monotonic()
+            if remaining<=0 or self._wake.wait(min(remaining,0.02)):
+                break
     def run(self,stop,interval=.25,maintenance=None):
         try:
             while not stop.is_set():
@@ -635,11 +644,5 @@ class Engine:
                 self.pulse()
                 if maintenance is not None and not self.error:
                     self.last_maintenance=maintenance.tick()
-                if self._wake.is_set() or stop.is_set():
-                    continue
-                deadline=time.monotonic()+interval
-                while not stop.is_set():
-                    remaining=deadline-time.monotonic()
-                    if remaining<=0 or self._wake.wait(min(remaining,0.02)):
-                        break
+                self.wait_for_work(stop,interval)
         finally:self.close()

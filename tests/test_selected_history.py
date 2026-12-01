@@ -1417,6 +1417,118 @@ class SelectedHistoryTests(unittest.TestCase):
             runner.join(timeout=3.0)
             self.assertFalse(runner.is_alive())
 
+    def test_pump_wakes_before_long_interval_on_receipt_handoff(self):
+        import json, threading, time as _time
+        from types import SimpleNamespace
+        from awqm.service_runtime import pump
+
+        cmd = sorted(COMMANDS)[0]
+        w, engine, _session = self.worker_engine(cmd)
+        receipt = Engine._step(w)[0].selected_receipt
+        self.assertIsNotNone(receipt)
+
+        class _NoopMaintenance:
+            def tick(self):
+                return {"status": "ok"}
+
+        status_path = Path(self.root.name) / "service-status.json"
+        stop = threading.Event()
+        ok_usage = lambda _p: SimpleNamespace(total=100 * 1024**3, free=60 * 1024**3)
+        runner = threading.Thread(
+            target=pump,
+            args=(engine, _NoopMaintenance(), stop, status_path),
+            kwargs={"usage": ok_usage, "interval": 10.0},
+            daemon=True,
+        )
+        runner.start()
+        try:
+            _time.sleep(0.05)
+            started = _time.monotonic()
+            engine._offer_selected("w1", receipt)
+            deadline = started + 2.0
+            while _time.monotonic() < deadline and not self.rows(engine.store):
+                _time.sleep(0.01)
+            elapsed = _time.monotonic() - started
+            self.assertEqual(len(self.rows(engine.store)), 1)
+            self.assertLess(elapsed, 1.5)
+        finally:
+            stop.set()
+            runner.join(timeout=3.0)
+            self.assertFalse(runner.is_alive())
+        self.assertEqual(json.loads(status_path.read_text(encoding="utf-8"))["state"], "stopped")
+
+    def test_pump_critical_disk_blocks_handoff_wake(self):
+        import threading, time as _time
+        from types import SimpleNamespace
+        from awqm.service_runtime import pump
+
+        cmd = sorted(COMMANDS)[0]
+        w, engine, _session = self.worker_engine(cmd)
+        receipt = Engine._step(w)[0].selected_receipt
+        self.assertIsNotNone(receipt)
+
+        class _NoopMaintenance:
+            def tick(self):
+                return {"status": "ok"}
+
+        status_path = Path(self.root.name) / "critical-status.json"
+        stop = threading.Event()
+        crit_usage = lambda _p: SimpleNamespace(total=100 * 1024**3, free=1 * 1024**3)
+        runner = threading.Thread(
+            target=pump,
+            args=(engine, _NoopMaintenance(), stop, status_path),
+            kwargs={"usage": crit_usage, "interval": 0.05},
+            daemon=True,
+        )
+        runner.start()
+        try:
+            _time.sleep(0.05)
+            engine._offer_selected("w1", receipt)
+            _time.sleep(0.15)
+            # Critical disk protection must not stage or archive receipts.
+            self.assertEqual(len(self.rows(engine.store)), 0)
+            self.assertEqual(len(engine.selected_history.pending()), 0)
+        finally:
+            # Clear in-memory handoff before shutdown so engine.close() doesn't
+            # raise RuntimeError while intentionally testing blocked critical disk.
+            with engine.selected_handoff_lock:
+                engine.selected_handoff.clear()
+            stop.set()
+            runner.join(timeout=3.0)
+            self.assertFalse(runner.is_alive())
+
+    def test_durable_crash_boundaries_a_b_c(self):
+        cmd = sorted(COMMANDS)[0]
+        w, engine, _session = self.worker_engine(cmd)
+        receipt = Engine._step(w)[0].selected_receipt
+        self.assertIsNotNone(receipt)
+        ledger = engine.selected_history
+
+        # Boundary A: after memory handoff, before durable stage commit -> no durable record exists.
+        engine._offer_selected("w1", receipt)
+        self.assertEqual(len(ledger.pending()), 0)
+        self.assertEqual(len(self.rows(engine.store)), 0)
+
+        # Boundary B: after durable stage commit, before archive commit -> restart replays without loss.
+        with engine.selected_handoff_lock:
+            engine.selected_handoff.clear()
+        ledger.stage(receipt)
+        self.assertEqual(len(ledger.pending()), 1)
+        self.assertEqual(len(self.rows(engine.store)), 0)
+        restarted_ledger = SelectedHistory(engine.store)
+        restarted_pending = restarted_ledger.pending()
+        self.assertEqual(len(restarted_pending), 1)
+        self.assertEqual(restarted_pending["w1"].receipt_id, receipt.receipt_id)
+        self.assertTrue(restarted_ledger.save(restarted_pending["w1"]))
+        self.assertEqual(len(restarted_ledger.pending()), 0)
+        self.assertEqual(len(self.rows(engine.store)), 1)
+
+        # Boundary C: if pending entry were still present after archive commit, replay is idempotent (no duplicate).
+        restarted_ledger.stage(receipt)
+        self.assertFalse(restarted_ledger.save(receipt))
+        self.assertEqual(len(restarted_ledger.pending()), 0)
+        self.assertEqual(len(self.rows(engine.store)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

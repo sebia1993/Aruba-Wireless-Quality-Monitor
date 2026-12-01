@@ -130,6 +130,8 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
             # in-flight tasks may finish; stale samples are not synthesized.
             result={"mode":"diagnostic","field_validated":False,"paused":True,"storage_error":"disk_protection"}
         else:
+            wake=getattr(engine,"_wake",None)
+            if wake is not None:wake.clear()
             result=engine.pulse() or engine.last_result
             if not engine.error:engine.last_maintenance=maintenance.tick()
         if now-last_status>=5:
@@ -147,7 +149,10 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
                 "operations":result.get("operations"),
                 "web_enabled":view is not None,"field_validated":False})
             last_status=now
-        stop.wait(interval)
+        if level!="critical" and hasattr(engine,"wait_for_work"):
+            engine.wait_for_work(stop,interval)
+        else:
+            stop.wait(interval)
 
 def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
