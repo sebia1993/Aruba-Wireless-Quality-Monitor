@@ -1,0 +1,96 @@
+"""Exercise the dashboard on real browser engines with isolated display profiles."""
+import json
+import math
+from pathlib import Path
+
+from playwright.sync_api import expect
+
+
+# Physical viewport pixels and Windows-style device scale factors. The
+# browser's native page zoom is applied separately in a disposable profile.
+DISPLAYS = ((1280, 720, 1), (1280, 720, 2), (1920, 1080, 1.25),
+            (2560, 1440, 1.5), (3840, 2160, 1.75), (3840, 2160, 1),
+            (3840, 2160, 2))
+
+
+def check_page(page, views, width, height, dpi, zoom, theme):
+    page.emulate_media(color_scheme=theme)
+    page.wait_for_function("theme => matchMedia('(prefers-color-scheme: '+theme+')').matches", arg=theme)
+    dark_palette = page.evaluate("""() => {
+      const style=getComputedStyle(document.body);
+      const brightness=color=>color.match(/[0-9]+/g).slice(0,3).reduce((sum,c)=>sum+Number(c),0);
+      return brightness(style.backgroundColor)<brightness(style.color);
+    }""")
+    if dark_palette != (theme == "dark"):
+        raise AssertionError("Application palette does not follow the selected system theme")
+    observed = page.evaluate("([innerWidth,innerHeight,devicePixelRatio,visualViewport.scale])")
+    expected = (width / dpi / zoom, height / dpi / zoom, dpi * zoom, 1)
+    if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
+        raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
+    for view, marker in views.items():
+        menu = page.locator(f'nav button[data-view="{view}"]')
+        menu.click()
+        expect(menu).to_have_attribute("aria-current", "page")
+        expect(page.locator(marker).first).to_be_visible()
+        # Vertical scrolling and horizontal scrolling inside tables are expected.
+        # Check individual controls too: a clipped button inside an overflow-
+        # hidden panel would not increase the document's total scroll width.
+        issues = page.evaluate("""() => {
+          const root=document.documentElement, issues=[];
+          if(root.scrollWidth>root.clientWidth+1) issues.push('document');
+          for(const e of document.querySelectorAll('nav button, header button, #content button, #content input, #content select')){
+            if(!e.getClientRects().length || e.closest('.table-wrap')) continue;
+            const r=e.getBoundingClientRect();
+            if(r.left < -1 || r.right > root.clientWidth+1 || e.scrollWidth>e.clientWidth+2 && e.tagName==='BUTTON')
+              issues.push(e.id||e.textContent.trim().slice(0,30)||e.tagName);
+            for(let n=e.parentElement;n&&n!==root;n=n.parentElement){
+              if(!['hidden','clip'].includes(getComputedStyle(n).overflowX)) continue;
+              const p=n.getBoundingClientRect();if(r.left<p.left-1||r.right>p.right+1) issues.push('clipped '+e.tagName);
+            }
+          }
+          return [...new Set(issues)];
+        }""")
+        if issues:
+            raise AssertionError(f"Layout {width}x{height}/{dpi}/{zoom}/{view}: {issues}")
+    page.locator('[data-view="radios"]').click()
+    page.locator("#search").fill("DEMO-BROWSER-0001")
+    page.get_by_role("button", name="DEMO-BROWSER-0001", exact=True).click()
+    expect(page.locator("#detailBody")).to_contain_text("DEMO-BROWSER-0001")
+    page.locator("#close").click()
+    expect(page.locator("#detail")).to_be_hidden()
+    page.locator("#search").fill("")
+    return {"physical_pixels":[width,height], "display_scale":dpi, "browser_zoom":zoom,
+            "system_theme":theme, "css_viewport":observed[:2], "device_pixel_ratio":observed[2]}
+
+
+def display_matrix(playwright, channels, root, url, spki, cookies):
+    views = {"overview":"#content .kpis", "radios":"#content .table-wrap tbody tr",
+             "clients":"#content .table-wrap tbody tr", "history":"#content .pager",
+             "admin":"#content button"}
+    results = {}
+    for channel in channels:
+        results[channel] = {"cases":[]}
+        for zoom in (1, 2):
+            profile = Path(root) / f"display-{channel}-{zoom}"
+            default = profile / "Default"
+            default.mkdir(parents=True)
+            # The default storage partition has key "x" in Chromium's zoom prefs.
+            prefs = {"partition":{"default_zoom_level":{"x":math.log(zoom,1.2)}}}
+            (default/"Preferences").write_text(json.dumps(prefs), encoding="utf-8")
+            with playwright.chromium.launch_persistent_context(
+                    profile, channel=channel, headless=True,
+                    args=["--ignore-certificate-errors-spki-list="+spki]) as context:
+                context.add_cookies(cookies)
+                page = context.pages[0]
+                page.goto(url)
+                expect(page.locator("#role")).to_have_text("권한: admin")
+                session = context.new_cdp_session(page)
+                results[channel]["browser_version"] = session.send("Browser.getVersion")["product"]
+                for index,(width,height,dpi) in enumerate(DISPLAYS):
+                    viewport = {"width":round(width/dpi),"height":round(height/dpi)}
+                    session.send("Emulation.setDeviceMetricsOverride", {
+                        **viewport, "screenWidth":viewport["width"], "screenHeight":viewport["height"],
+                        "deviceScaleFactor":dpi, "mobile":False})
+                    theme = "dark" if (index+zoom)%2 else "light"
+                    results[channel]["cases"].append(check_page(page,views,width,height,dpi,zoom,theme))
+    return results

@@ -149,6 +149,11 @@ jobs:
           if ($files.Count -ne 1 -or $files[0].Name -cne 'AWQM.exe' -or $files[0].PSIsContainer) { throw 'Unexpected delivery layout' }
       - name: Record exact source, installer hash and build SBOM
         run: python -m tools.candidate_evidence installer-output/AWQM.exe BUILD-DEPENDENCIES.txt native-runtime.json candidate-evidence
+      - name: Record scored T04 fixture decisions
+        shell: pwsh
+        run: |
+          python tests/t04_evidence.py | Set-Content -Encoding utf8 candidate-evidence/t04-evidence.json
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         with:
           name: AWQM-candidate-evidence
@@ -445,7 +450,7 @@ jobs:
       - name: Install Chromium for CI only
         run: python -m playwright install chromium
       - name: Actual synthetic diagnostic browser validation
-        run: python -m tools.browser_validation --output browser-validation
+        run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Ten concurrent Chromium sessions on the full synthetic inventory

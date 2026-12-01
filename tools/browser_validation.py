@@ -396,7 +396,7 @@ def cross_menu_search(page):
     expect(page.locator("#detail")).to_be_hidden()
 
 
-def browser_test(output):
+def browser_test(output, display_channels=()):
     output=Path(output).absolute()
     output.mkdir(parents=True,exist_ok=False)
     result_path=output/"browser-result.json"
@@ -841,6 +841,10 @@ def browser_test(output):
                         finally:
                             page.unroute(pattern)
                         result["scenarios"]["admin_cl02_historical_index"]="pass"
+                        if display_channels:
+                            from .browser_display_validation import display_matrix
+                            result["display_matrix"]=display_matrix(
+                                p,display_channels,root,url,fixture_spki(cert),context.cookies(url))
                         submit_form(page,url,"/auth/logout",page.get_by_role("button",name="로그아웃",exact=True))
                         expect(page.locator('input[name="username"]')).to_be_visible()
                         result["scenarios"]["admin_login_status_logout"]="pass"
@@ -876,5 +880,6 @@ def browser_test(output):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--display-channels",choices=("chrome","msedge"),nargs="+")
     args=parser.parse_args()
-    print(json.dumps(browser_test(args.output),ensure_ascii=False))
+    print(json.dumps(browser_test(args.output,args.display_channels),ensure_ascii=False))
