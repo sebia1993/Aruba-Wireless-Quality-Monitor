@@ -272,6 +272,203 @@ def evaluate_ap01(radio_stats_obs, radio_risk):
     }
 
 
+def evaluate_rf07(rf_obs, radio_risk):
+    """RF07 = 외부 RF 간섭 의심 (suspected external RF interference; never confirms non-Wi-Fi source)."""
+    if not isinstance(rf_obs, dict) or not isinstance(radio_risk, dict):
+        return _withheld("missing_input", target_code="RF07")
+    if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
+        return _withheld("radio_not_in_risk", target_code="RF07")
+    if not rf_obs.get("radio_id") or rf_obs.get("radio_id") != radio_risk.get("radio_id"):
+        return _withheld("radio_identity_mismatch", target_code="RF07")
+    if rf_obs.get("epoch_valid") is not True or rf_obs.get("source_conflict") is True:
+        return _withheld("epoch_or_source_mismatch", target_code="RF07",
+                         source=str(rf_obs.get("source") or "unverified"))
+    win_err = _check_window(rf_obs.get("observed_at"), radio_risk.get("observed_at"),
+                            rf_obs.get("overlap_ratio"))
+    if win_err:
+        return _withheld(win_err, target_code="RF07", source=str(rf_obs.get("source") or "unverified"))
+    if rf_obs.get("field_validated") is not True:
+        return _withheld("unvalidated_rf_semantics", target_code="RF07",
+                         source=str(rf_obs.get("source") or "unverified"))
+    interference = rf_obs.get("interference")
+    noise = rf_obs.get("noise")
+    basis = []
+    if isinstance(interference, (int, float)) and interference >= 30:
+        basis.append("interference_at_or_above_30")
+    if isinstance(noise, (int, float)) and noise > -80:
+        basis.append("noise_above_minus_80")
+    if not basis:
+        return _withheld("no_interference_or_noise_anomaly", target_code="RF07",
+                         source=str(rf_obs.get("source") or "unverified"))
+    if rf_obs.get("neighbor_checked") is not True:
+        return _withheld("neighbor_evidence_unverified", target_code="RF07",
+                         source=str(rf_obs.get("source") or "unverified"))
+    if rf_obs.get("wifi_neighbor_explained") is True:
+        return _withheld("explained_by_wifi_neighbors", target_code="RF07",
+                         source=str(rf_obs.get("source") or "attested"),
+                         contrary=["wifi_neighbor_contention_present"])
+    basis.append("no_aligned_wifi_neighbor_explanation")
+    method = rf_obs.get("evidence_method", "indirect")
+    if method not in ("estimated", "indirect"):
+        method = "indirect"
+    return {
+        "code": "RF07",
+        "label": CAUSE_LABELS["RF07"],
+        "confidence": _cap_confidence("medium", method),
+        "method": method,
+        "source": str(rf_obs.get("source") or "attested-rf-observation"),
+        "withhold_reason": None,
+        "basis": basis,
+        "contrary_evidence": [],
+        "limit": "Suspected external RF interference only; non-Wi-Fi source unconfirmed and service impact unverified",
+        "service_impact": "unverified",
+    }
+
+
+def evaluate_ap02(port_obs, radio_risk):
+    """AP02 = AP 업링크 이상 (AP port observation only; switch-side CRC/errors never inferred)."""
+    if not isinstance(port_obs, dict) or not isinstance(radio_risk, dict):
+        return _withheld("missing_input", target_code="AP02")
+    if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
+        return _withheld("radio_not_in_risk", target_code="AP02")
+    if not port_obs.get("radio_id") or port_obs.get("radio_id") != radio_risk.get("radio_id"):
+        return _withheld("radio_identity_mismatch", target_code="AP02")
+    if port_obs.get("epoch_valid") is not True or port_obs.get("source_conflict") is True:
+        return _withheld("epoch_or_source_mismatch", target_code="AP02",
+                         source=str(port_obs.get("source") or "unverified"))
+    if port_obs.get("physical_uplink_verified") is not True or port_obs.get("field_validated") is not True:
+        return _withheld("unvalidated_ap_port_semantics", target_code="AP02",
+                         source=str(port_obs.get("source") or "d07-ap-port"))
+    win_err = _check_window(port_obs.get("observed_at"), radio_risk.get("observed_at"),
+                            port_obs.get("overlap_ratio"))
+    if win_err:
+        return _withheld(win_err, target_code="AP02", source=str(port_obs.get("source") or "d07-ap-port"))
+    basis = []
+    if port_obs.get("oper_down") is True:
+        basis.append("ap_port_oper_down")
+    if port_obs.get("duplex_mismatch_or_half") is True:
+        basis.append("ap_port_half_duplex")
+    if port_obs.get("speed_degraded") is True:
+        basis.append("ap_port_speed_degraded")
+    if port_obs.get("port_context_changed") is True:
+        basis.append("ap_port_context_changed")
+    if port_obs.get("counter_decrease") is True:
+        basis.append("ap_port_counter_decrease")
+    if not basis:
+        return _withheld("no_ap_port_anomaly_observed", target_code="AP02",
+                         source=str(port_obs.get("source") or "d07-ap-port"))
+    method = port_obs.get("evidence_method", "indirect")
+    if method not in ("estimated", "indirect"):
+        method = "indirect"
+    return {
+        "code": "AP02",
+        "label": CAUSE_LABELS["AP02"],
+        "confidence": _cap_confidence("medium", method),
+        "method": method,
+        "source": str(port_obs.get("source") or "d07-ap-port"),
+        "withhold_reason": None,
+        "basis": basis,
+        "contrary_evidence": [],
+        "limit": "AP port observation only; switch-side CRC/link errors not inferred and service impact unverified",
+        "service_impact": "unverified",
+    }
+
+
+def normalize_collection_inputs(radio, quality, *, worker=None, neighbor_views=None, now=None, attested_inputs=None):
+    """Adapt real collection outputs into the approved normalized cause contract.
+
+    Never fabricates unverified field semantics, units, or counter epochs:
+    - Live D03/D07 records carry field_validated=False / counter_epoch_verified=False /
+      physical_uplink_verified=False until field attestation is complete, so evaluators
+      withhold them into UNKNOWN with exact reasons.
+    - D11/Airtime (RF01/RF02) and management frame counters (RF08) remain pending
+      unless explicitly provided by an attested normalized source.
+    """
+    out = {}
+    if not isinstance(quality, dict) or quality.get("status") not in ("DETECTED", "PERSISTENT"):
+        return out
+    # 1. RF07 adapter from live Radio metrics + verified neighbor observation view
+    if getattr(radio, "valid", False) and (
+        (isinstance(radio.interference, (int, float)) and radio.interference >= 30)
+        or (isinstance(radio.noise, (int, float)) and radio.noise > -80)
+    ):
+        nv = (neighbor_views or {}).get(radio.radio_id) if isinstance(neighbor_views, dict) else None
+        neighbor_checked = isinstance(nv, dict) and nv.get("status") in ("observed", "no_neighbor_match")
+        wifi_explained = bool(
+            isinstance(nv, dict)
+            and any(isinstance(row, dict) and row.get("candidate") in ("RF05", "RF06")
+                    for row in (nv.get("rows") or ()))
+        )
+        out["rf07"] = {
+            "radio_id": radio.radio_id,
+            "observed_at": radio.observed_at,
+            "overlap_ratio": 1.0 if neighbor_checked else None,
+            "epoch_valid": bool(getattr(radio, "epoch", None)),
+            "source_conflict": False,
+            "field_validated": False,  # Field attestation required before live RF07 scoring
+            "interference": radio.interference,
+            "noise": radio.noise,
+            "neighbor_checked": neighbor_checked,
+            "wifi_neighbor_explained": wifi_explained,
+            "source": "live-rf-and-neighbors",
+        }
+    # 2. AP01 adapter from live D03 RadioStats (unvalidated -> withheld with explicit reason)
+    radio_stats = getattr(worker, "radio_stats", None) if worker is not None else None
+    d03_records = getattr(radio_stats, "records", None) if radio_stats is not None else None
+    if isinstance(d03_records, dict) and d03_records:
+        matched_d03 = [
+            rec for target, rec in sorted(d03_records.items())
+            if isinstance(target, tuple) and len(target) >= 3 and target[0] == radio.ap_name
+        ]
+        if matched_d03:
+            _ctx, received_at, payload = matched_d03[-1]
+            out["ap01"] = {
+                "radio_id": radio.radio_id,
+                "observed_at": received_at,
+                "overlap_ratio": None,  # Sample time & counter epoch not yet field-verified
+                "epoch_valid": False,
+                "counter_epoch_verified": False,
+                "source_conflict": False,
+                "field_validated": False,
+                "counter_boundary_hint": payload.get("counter_boundary_hint", "not_assessed"),
+                "source": "d03-radio-stats",
+            }
+    # 3. AP02 adapter from live D07 ApPorts (unvalidated -> withheld with explicit reason)
+    ap_ports = getattr(worker, "ap_ports", None) if worker is not None else None
+    d07_records = getattr(ap_ports, "records", None) if ap_ports is not None else None
+    if isinstance(d07_records, dict) and d07_records:
+        matched_d07 = [
+            rec for target, rec in sorted(d07_records.items())
+            if isinstance(target, tuple) and len(target) >= 2 and target[0] == radio.ap_name
+        ]
+        if matched_d07:
+            _ctx, received_at, port_rows, _identities = matched_d07[-1]
+            oper_down = any(r.get("admin") == "enabled" and r.get("oper") != "up" for r in port_rows)
+            half_duplex = any(r.get("duplex") == "half" for r in port_rows)
+            ctx_changed = any(r.get("counter_boundary_hint") == "reported_port_context_changed" for r in port_rows)
+            cnt_dec = any(r.get("counter_boundary_hint") == "reported_decrease" for r in port_rows)
+            out["ap02"] = {
+                "radio_id": radio.radio_id,
+                "observed_at": received_at,
+                "overlap_ratio": None,  # Sample time not yet field-verified
+                "epoch_valid": False,
+                "source_conflict": False,
+                "physical_uplink_verified": False,
+                "field_validated": False,
+                "oper_down": oper_down,
+                "duplex_mismatch_or_half": half_duplex,
+                "port_context_changed": ctx_changed,
+                "counter_decrease": cnt_dec,
+                "source": "d07-ap-port",
+            }
+    # 4. Explicitly attested normalized inputs (if provided for this radio)
+    if isinstance(attested_inputs, dict):
+        for key in ("rf01", "rf02", "rf07", "rf08", "ap01", "ap02"):
+            if key in attested_inputs and attested_inputs[key] is not None:
+                out[key] = attested_inputs[key]
+    return out
+
+
 def combine_candidates(evaluated):
     """Combine normalized candidate results without dropping UNKNOWN/withheld or contrary evidence."""
     active = [c for c in evaluated if isinstance(c, dict) and c.get("code") and c["code"] != "UNKNOWN"]

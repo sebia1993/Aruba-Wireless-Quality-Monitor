@@ -231,6 +231,98 @@ async function flush() {
   assert.strictEqual(sandbox.interestTargets.has("radios:" + idA), true, "tab item retained");
   assert.strictEqual(sandbox.interestTargets.get("radios:" + idA).saved, false, "saved badge cleared after external delete");
 
+  // --- Scenario 4 (잔여-04 문제 A): GET started DURING clearSaved arrives AFTER clearSaved finishes ---
+  const idC = "c".repeat(32);
+  serverSet.clear();
+  serverSet.set(idC, { id: idC, label: "AP-C · 5GHz", currently_published: true });
+  sandbox.interestTargets.clear();
+  sandbox.interestTargets.set("radios:" + idC, { kind: "radios", id: idC, label: "AP-C · 5GHz", saved: true, currently_published: true });
+  host.replaceChildren();
+  sandbox.interestPanel(host);
+
+  const holdRemoveC = deferred();
+  const removeCHit = deferred();
+  const holdMidGet = deferred();
+  const midGetHit = deferred();
+  let s4GetCount = 0;
+  fetchHandler = async (url, opts) => {
+    if (url === "/api/interests") {
+      s4GetCount++;
+      if (s4GetCount === 1) {
+        // Initial list inside clearSaved
+        return jsonResp(200, { rows: [...serverSet.values()] });
+      }
+      if (s4GetCount === 2) {
+        // loadSaved started DURING clearSaved -> returns stale pre-delete snapshot AFTER clearSaved ends!
+        midGetHit.resolve();
+        await holdMidGet.promise;
+        return jsonResp(200, { rows: [{ id: idC, label: "AP-C · 5GHz", currently_published: true }] });
+      }
+      // Final verification GET inside clearSaved
+      return jsonResp(200, { rows: [...serverSet.values()] });
+    }
+    if (url === "/api/interests/remove") {
+      const id = opts.body.get("id");
+      removeCHit.resolve();
+      await holdRemoveC.promise;
+      const existed = serverSet.delete(id);
+      return jsonResp(200, { removed: existed });
+    }
+    throw new Error("unexpected url " + url);
+  };
+
+  const clearC = btn("계정 저장 전체 삭제").onclick();
+  await removeCHit.promise;
+  // User clicks "서버 저장 목록 불러오기" while clearSaved is in-flight
+  const midLoad = btn("서버 저장 목록 불러오기").onclick();
+  await midGetHit.promise;
+  // Complete clearSaved (remove C + final verify GET -> 0 rows)
+  holdRemoveC.resolve();
+  await clearC;
+  await flush();
+  assert.strictEqual(sandbox.interestTargets.has("radios:" + idC), false, "C removed after clearSaved");
+  // Now the stale GET started during clearSaved arrives -> MUST be invalidated!
+  holdMidGet.resolve();
+  await midLoad;
+  await flush();
+  assert.strictEqual(sandbox.interestTargets.has("radios:" + idC), false, "mid-delete stale GET must NOT restore C");
+
+  // --- Scenario 5 (잔여-04 문제 B): final verification GET throws TypeError('Failed to fetch') ---
+  const idD = "d".repeat(32);
+  serverSet.clear();
+  serverSet.set(idD, { id: idD, label: "AP-D · 5GHz", currently_published: true });
+  sandbox.interestTargets.clear();
+  sandbox.interestTargets.set("radios:" + idD, { kind: "radios", id: idD, label: "AP-D · 5GHz", saved: true, currently_published: true });
+  host.replaceChildren();
+  sandbox.interestPanel(host);
+
+  let s5GetCount = 0;
+  fetchHandler = async (url, opts) => {
+    if (url === "/api/interests") {
+      s5GetCount++;
+      if (s5GetCount === 1) return jsonResp(200, { rows: [...serverSet.values()] });
+      // Final verification GET fails with a real network TypeError!
+      throw new TypeError("Failed to fetch");
+    }
+    if (url === "/api/interests/remove") {
+      const id = opts.body.get("id");
+      const existed = serverSet.delete(id);
+      return jsonResp(200, { removed: existed });
+    }
+    throw new Error("unexpected url " + url);
+  };
+
+  // Must NOT throw unhandled exception; must update local UI & show unverified final-state notice.
+  await btn("계정 저장 전체 삭제").onclick();
+  await flush();
+  assert.strictEqual(sandbox.interestTargets.has("radios:" + idD), false, "confirmed deleted D removed locally");
+  const renderedText = host.findAll(n => n.tagName === "TD").map(n => n.textContent).join(" ");
+  assert(!renderedText.includes("AP-D"), "UI must be re-drawn without deleted D: " + renderedText);
+  const notice5 = doc.getElementById("notice").textContent;
+  assert(notice5.includes("최종 서버 상태 재확인에 실패"), "notice must warn final state unverified: " + notice5);
+  assert(!notice5.includes("모두 삭제"), "notice must NOT claim all deleted when final GET threw: " + notice5);
+  assert(!notice5.includes("남아 있습니다"), "notice must NOT assert a definite remaining count: " + notice5);
+
   console.log("ALL_RACE_SCENARIOS_PASSED");
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -248,6 +340,13 @@ class TestInterestUIRaces(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("ALL_RACE_SCENARIOS_PASSED", proc.stdout)
+
+    def test_diagnostic_js_renders_withhold_reasons_and_contrary_evidence(self):
+        js = DIAGNOSTIC_JS.read_text(encoding="utf-8")
+        self.assertIn("cause_evaluation", js)
+        self.assertIn("withholdLabels", js)
+        self.assertIn("보류 사유:", js)
+        self.assertIn("반대 근거:", js)
 
 
 if __name__ == "__main__":

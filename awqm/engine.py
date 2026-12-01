@@ -21,10 +21,11 @@ from .cluster_transition_review import ClusterTransitionReview
 from .cluster_transition_archive import ClusterTransitionArchive
 from .common_incidents import CommonIncidents
 from .selected_history import SelectedHistory
+from .cause_candidates import normalize_collection_inputs
 import json
 
 class Engine:
-    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,simulation=False,durable_jobs=False,auto=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False):
+    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,simulation=False,durable_jobs=False,auto=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None):
         self.workers={w.controller:w for w in workers}
         if not 1<=len(workers)<=4 or len(self.workers)!=len(workers):
             raise ValueError("one to four unique workers required")
@@ -60,6 +61,8 @@ class Engine:
         self.operation_requested={};self.operation_applied={};self.operation_error=None;self.operation_revision=None
         self.published_radios=()
         self.quality_ledger=quality_ledger;self.field_quality={}
+        self.normalized_cause_inputs=normalized_cause_inputs
+        self._normalized_cause_cache={}
         self.live_clients=live_clients
         if simulation and live_clients:raise ValueError("live client path is separate from demo")
         self.live_details={};self.live_client_views=[]
@@ -257,6 +260,40 @@ class Engine:
             return False
         self.common_recovery_attempts[name]=frame
         return saved
+
+    def _evaluate_normalized_causes(self,radios,active,now_wall):
+        """Adapt live collection outputs into approved normalized cause evaluations under the single writer."""
+        incidents=getattr(self.quality_ledger,"incidents",None)
+        if incidents is None:
+            return
+        active_by_controller={s.controller:s for s in active}
+        try:
+            for r in radios:
+                q=self.field_quality.get(r.radio_id)
+                if not isinstance(q,dict) or q.get("status") not in ("DETECTED","PERSISTENT") or not q.get("incident_id"):
+                    continue
+                s=active_by_controller.get(r.controller)
+                if s is None or not s.field_tag or not s.field_connection:
+                    continue
+                context=s.field_tag+"|"+s.field_connection+"|"+r.epoch
+                worker=self.workers.get(r.controller)
+                attested=None
+                if callable(self.normalized_cause_inputs):
+                    attested=self.normalized_cause_inputs(r,q,worker,self.neighbor_views,now_wall)
+                elif isinstance(self.normalized_cause_inputs,dict):
+                    attested=self.normalized_cause_inputs.get(r.radio_id)
+                normalized=normalize_collection_inputs(
+                    r,q,worker=worker,neighbor_views=self.neighbor_views,now=now_wall,attested_inputs=attested)
+                if not normalized:
+                    continue
+                sig=json.dumps(normalized,sort_keys=True,allow_nan=False)
+                cache_key=(q["incident_id"],r.observed_at)
+                if self._normalized_cause_cache.get(r.radio_id)==(cache_key,sig):
+                    continue
+                incidents.record_normalized_candidates(r,q,context,now_wall,normalized)
+                self._normalized_cause_cache[r.radio_id]=(cache_key,sig)
+        except (sqlite3.Error,OSError,ValueError,TypeError) as exc:
+            self.error=type(exc).__name__
 
     def pulse(self):
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
@@ -472,6 +509,8 @@ class Engine:
                 except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
                     self.live_neighbors.clear();self.neighbor_pending.clear();self.neighbor_views={}
                     self.error=type(exc).__name__
+            if self.quality_ledger and not self.error and not self.paused and not self.simulation:
+                self._evaluate_normalized_causes(radios,active,int(self.wall()))
             if self.association_history and not self.error and not self.paused:
                 now_wall=int(self.wall())
                 if self.association_refresh_at!=now_wall:

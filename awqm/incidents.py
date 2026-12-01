@@ -18,6 +18,7 @@ REASONS=frozenset(("radio_evidence","other_evidence","insufficient_evidence","co
 IDENT=re.compile(r"^[0-9a-f]{32}$")
 REQUEST=re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
 USER=re.compile(r"^[A-Za-z0-9_.@\\-]{1,128}$")
+NORMALIZED_CANDIDATE_CODES=frozenset(("RF01","RF02","RF07","RF08","AP01","AP02"))
 
 def evidence_for(r,state,score):
     candidates=[]
@@ -197,6 +198,12 @@ class Incidents:
             return None
         return {"peer_incident_id":ident,"peer_incident_revision":row[0]}
 
+    @staticmethod
+    def _preserve_normalized_evidence(old,evidence):
+        if "cause_evaluation" in old:
+            evidence["cause_evaluation"]=old["cause_evaluation"]
+            evidence["candidates"].extend(c for c in old.get("candidates",[]) if c.get("code") in NORMALIZED_CANDIDATE_CODES)
+
     def record_neighbors(self,r,quality,at,matches,*,source_context=None,peer_claims=None):
         """Append bounded evidence; private attested peer claims are never copied."""
         ident=quality.get("incident_id")
@@ -215,9 +222,11 @@ class Incidents:
             evidence=evidence_for(r,SimpleNamespace(status="PERSISTENT"),quality.get("score"))
             # A second evidence source for the same Radio sample must not
             # erase the first. This is historical evidence, not live status.
-            if old.get("observed_at")==r.observed_at and "client_correlation" in old:
-                evidence["client_correlation"]=old["client_correlation"]
-                evidence["candidates"].extend(c for c in old["candidates"] if c["code"]=="RF03")
+            if old.get("observed_at")==r.observed_at:
+                if "client_correlation" in old:
+                    evidence["client_correlation"]=old["client_correlation"]
+                    evidence["candidates"].extend(x for x in old["candidates"] if x["code"]=="RF03")
+                self._preserve_normalized_evidence(old,evidence)
             evidence["neighbor_observed_at"]=at
             evidence["neighbor_evidence"]=[{k:x[k] for k in ("ap_name","band","channel","width","snr","discovery","neighbor_at","target_radio_at","relation","overlap_mhz","candidate","confidence")} for x in matches]
             if (peer_claims is not None and source_context==row[5] and r.utilization>=75
@@ -231,7 +240,7 @@ class Incidents:
                         "explicit_channel_block_overlap","aligned_persistent_congestion"],
                     "limit":"Correlation only; actual cause, client impact and service outage unverified"})
             if old.get("observed_at")==r.observed_at and old.get("neighbor_observed_at",-1)>at:return False
-            evidence["candidates"].sort(key=lambda c:c["code"])
+            evidence["candidates"].sort(key=lambda c:(c["code"],c.get("confidence",""),c.get("label","")))
             if old==evidence:return False
             rev=row[2]+1;payload=json.dumps(evidence,sort_keys=True,allow_nan=False)
             c.execute("UPDATE rf_incidents SET evidence_rev=?,evidence=? WHERE incident_id=?",(rev,payload,ident))
@@ -262,10 +271,12 @@ class Incidents:
             old=json.loads(row[3])
             if old.get("observed_at")==r.observed_at and "client_correlation" in old:return False
             evidence=evidence_for(r,SimpleNamespace(status="PERSISTENT"),quality.get("score"))
-            if old.get("observed_at")==r.observed_at and "neighbor_evidence" in old:
-                evidence["neighbor_observed_at"]=old["neighbor_observed_at"]
-                evidence["neighbor_evidence"]=old["neighbor_evidence"]
-                evidence["candidates"].extend(x for x in old["candidates"] if x["code"] in ("RF05","RF06"))
+            if old.get("observed_at")==r.observed_at:
+                if "neighbor_evidence" in old:
+                    evidence["neighbor_observed_at"]=old["neighbor_observed_at"]
+                    evidence["neighbor_evidence"]=old["neighbor_evidence"]
+                    evidence["candidates"].extend(x for x in old["candidates"] if x["code"] in ("RF05","RF06"))
+                self._preserve_normalized_evidence(old,evidence)
             evidence["client_correlation"]={**summary,"scope":"aggregate_historical_observation",
                 "confidence":"low","baseline_minutes":[5,15],"minimum_interval_overlap_percent":80,
                 "minimum_retry_percent":25,"minimum_health_decline_points":20,"minimum_retry_increase_points":15}
@@ -273,14 +284,15 @@ class Incidents:
                 "confidence":"low","basis":["aligned_successful_retry","two_or_more_degraded_comparison_clients",
                     "same_radio_network_and_observed_sequence","comparison_baseline_5_to_15_minutes"],
                 "limit":"Historical aggregate correlation only; no client attribution, Airtime or service impact"})
-            evidence["candidates"].sort(key=lambda c:c["code"])
+            evidence["candidates"].sort(key=lambda c:(c["code"],c.get("confidence",""),c.get("label","")))
             rev=row[2]+1;payload=json.dumps(evidence,sort_keys=True,allow_nan=False)
             c.execute("UPDATE rf_incidents SET evidence_rev=?,evidence=? WHERE incident_id=?",(rev,payload,ident))
             c.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",(ident,rev,now,"PERSISTENT",payload))
             return True
     def record_normalized_candidates(self,r,quality,context,now,normalized_inputs):
-        """Evaluate approved normalized RF01/RF02/RF08/AP01 inputs and append to an open incident revision."""
-        from .cause_candidates import evaluate_ap01,evaluate_rf01,evaluate_rf02,evaluate_rf08
+        """Evaluate approved normalized RF01/RF02/RF07/RF08/AP01/AP02 inputs and merge into an open incident revision."""
+        from .cause_candidates import (evaluate_ap01,evaluate_ap02,evaluate_rf01,
+                                       evaluate_rf02,evaluate_rf07,evaluate_rf08)
         ident=quality.get("incident_id")
         status=quality.get("status")
         if (not ident or not IDENT.fullmatch(ident) or status not in ("DETECTED","PERSISTENT")
@@ -288,44 +300,75 @@ class Incidents:
             return False
         risk={"status":status,"observed_at":r.observed_at,"radio_id":r.radio_id}
         evaluated=[]
+        evaluated_targets=set()
         if "rf01" in normalized_inputs:
             inp=normalized_inputs["rf01"] or {}
             evaluated.append(evaluate_rf01(inp.get("target"),inp.get("peers"),risk))
+            evaluated_targets.add("RF01")
         if "rf02" in normalized_inputs:
             inp=normalized_inputs["rf02"] or {}
             evaluated.append(evaluate_rf02(inp.get("target"),inp.get("peers"),risk))
+            evaluated_targets.add("RF02")
+        if "rf07" in normalized_inputs:
+            evaluated.append(evaluate_rf07(normalized_inputs["rf07"],risk))
+            evaluated_targets.add("RF07")
         if "rf08" in normalized_inputs:
             inp=normalized_inputs["rf08"] or {}
             evaluated.append(evaluate_rf08(inp.get("prev"),inp.get("curr"),risk))
+            evaluated_targets.add("RF08")
         if "ap01" in normalized_inputs:
             evaluated.append(evaluate_ap01(normalized_inputs["ap01"],risk))
+            evaluated_targets.add("AP01")
+        if "ap02" in normalized_inputs:
+            evaluated.append(evaluate_ap02(normalized_inputs["ap02"],risk))
+            evaluated_targets.add("AP02")
         if not evaluated:
             return False
         with self.store.lock,self.store._db(self.store.root/"core.db") as c:
             row=c.execute("SELECT state,last_at,evidence_rev,evidence,ended_at,context FROM rf_incidents WHERE incident_id=? AND radio_id=?",(ident,r.radio_id)).fetchone()
             if not row or row[0] not in ("DETECTED","PERSISTENT") or row[1]!=r.observed_at or row[4] is not None or row[5]!=context:
                 return False
-            evidence=json.loads(row[3])
-            existing_codes={x["code"] for x in evidence.get("candidates",[])}
-            withheld=[]
+            old=json.loads(row[3])
+            same_sample=old.get("observed_at")==r.observed_at
+            evidence=evidence_for(r,SimpleNamespace(status=row[0]),quality.get("score"))
+            if same_sample:
+                if "client_correlation" in old:
+                    evidence["client_correlation"]=old["client_correlation"]
+                    evidence["candidates"].extend(x for x in old["candidates"] if x["code"]=="RF03")
+                if "neighbor_evidence" in old:
+                    evidence["neighbor_observed_at"]=old["neighbor_observed_at"]
+                    evidence["neighbor_evidence"]=old["neighbor_evidence"]
+                    evidence["candidates"].extend(x for x in old["candidates"] if x["code"] in ("RF05","RF06"))
+                # Preserve previously evaluated normalized candidates/withheld for codes not re-evaluated in this call.
+                for x in old.get("candidates",[]):
+                    if x.get("code") in NORMALIZED_CANDIDATE_CODES and x["code"] not in evaluated_targets:
+                        evidence["candidates"].append(x)
+                prior_withheld=[w for w in old.get("cause_evaluation",{}).get("withheld",[])
+                                if w.get("evaluated_for") not in evaluated_targets]
+            else:
+                prior_withheld=[]
+            withheld=list(prior_withheld)
             for item in evaluated:
                 if item["code"]=="UNKNOWN":
                     withheld.append({"evaluated_for":item.get("evaluated_for"),
                                      "withhold_reason":item.get("withhold_reason"),
-                                     "contrary_evidence":item.get("contrary_evidence",[])})
+                                     "contrary_evidence":list(item.get("contrary_evidence",[]))})
                     continue
-                if item["code"] not in existing_codes:
-                    evidence["candidates"].append({
-                        "code":item["code"],"label":item["label"],"confidence":item["confidence"],
-                        "method":item["method"],"source":item["source"],
-                        "basis":item["basis"],"limit":item["limit"],
-                    })
-                    existing_codes.add(item["code"])
-            evidence["candidates"].sort(key=lambda x:x["code"])
+                evidence["candidates"].append({
+                    "code":item["code"],"label":item["label"],"confidence":item["confidence"],
+                    "method":item["method"],"source":item["source"],
+                    "basis":item["basis"],"limit":item["limit"],
+                })
+            withheld.sort(key=lambda w:(w.get("evaluated_for") or "",w.get("withhold_reason") or ""))
+            evidence["candidates"].sort(key=lambda x:(x["code"],x.get("confidence",""),x.get("label","")))
             evidence["cause_evaluation"]={
                 "evaluated_at":int(now),"withheld":withheld,
                 "service_impact":"unverified",
             }
+            if (same_sample and "cause_evaluation" in old
+                    and old.get("candidates")==evidence["candidates"]
+                    and old.get("cause_evaluation",{}).get("withheld")==withheld):
+                return False
             rev=row[2]+1;payload=json.dumps(evidence,sort_keys=True,allow_nan=False)
             c.execute("UPDATE rf_incidents SET evidence_rev=?,evidence=? WHERE incident_id=?",(rev,payload,ident))
             c.execute("INSERT INTO rf_incident_events VALUES(?,?,?,?,?)",(ident,rev,int(now),row[0],payload))

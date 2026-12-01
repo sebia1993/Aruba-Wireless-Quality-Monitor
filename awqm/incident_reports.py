@@ -13,6 +13,37 @@ CANDIDATES={"RF01":"단말 과점유/고부하","RF02":"저속 단말 영향","R
     "AP02":"AP 업링크 이상","CL01":"컨트롤러 부하","CL02":"클러스터 전환 영향","UNKNOWN":"원인 미확인"}
 VERDICTS={"supported":"근거 지지","not_supported":"근거 반대/불충분","inconclusive":"판단 보류"}
 REASONS={"radio_evidence":"Radio 관측 근거","other_evidence":"별도 운영자 확인","insufficient_evidence":"자료 부족","conflicting_evidence":"상충 자료"}
+WITHHOLD_REASONS={
+    "missing_input":"필수 입력 누락",
+    "radio_not_in_risk":"Radio 위험 상태 아님",
+    "radio_identity_mismatch":"대상 Radio 불일치",
+    "epoch_or_source_mismatch":"Epoch 또는 출처 불일치",
+    "epoch_or_source_unverified":"Counter Epoch 또는 출처 미검증",
+    "missing_time_or_window":"관측 시각 또는 구간 겹침 정보 누락",
+    "time_alignment_exceeded":"관측 시각 정렬 기준(30초) 초과",
+    "counter_overlap_below_80pct":"카운터 구간 겹침 80% 미만",
+    "inactive_or_contradictory_traffic":"활성 트래픽 미확인 또는 입력 모순",
+    "unvalidated_airtime_semantics":"Airtime 필드 의미 현장 미검증",
+    "missing_airtime_value":"Airtime 값 누락",
+    "insufficient_peer_impact":"동일 Radio 비교 단말 영향 기준 미달",
+    "below_occupancy_candidate_floor":"과점유 후보 기준 미달",
+    "no_sustained_low_rate":"지속 저속 전송 미확인",
+    "idle_low_rate_client":"유휴 저속 단말(활성 트래픽 없음)",
+    "missing_occupancy_or_indirect_evidence":"점유 또는 간접 근거 부족",
+    "unverified_management_counter":"관리 프레임 카운터 미검증",
+    "invalid_observation_interval":"유효하지 않은 관측 구간",
+    "missing_management_counter":"관리 프레임 카운터 값 누락",
+    "counter_reset_or_decrease":"카운터 초기화 또는 감소 감지",
+    "no_excessive_management_frames":"과다 관리 프레임 기준 미달",
+    "unvalidated_radio_stats_semantics":"D03 Radio 통계 필드 의미 미검증",
+    "missing_radio_error_evidence":"AP Radio 오류 증가 근거 없음",
+    "unvalidated_rf_semantics":"RF 간섭 관측 필드 현장 미검증",
+    "no_interference_or_noise_anomaly":"RF 간섭/노이즈 이상 기준 미달",
+    "neighbor_evidence_unverified":"인접 Wi-Fi 관측 미확인",
+    "explained_by_wifi_neighbors":"인접 Wi-Fi 경합으로 설명됨",
+    "unvalidated_ap_port_semantics":"AP 포트 업링크 필드 현장 미검증",
+    "no_ap_port_anomaly_observed":"AP 포트 이상 미관측",
+}
 
 def line(value):
     if value is None:return "미확인"
@@ -26,6 +57,25 @@ def metric(value,unit):
 
 def names(evidence):
     return ", ".join(CANDIDATES.get(c["code"],"미확인 후보") for c in evidence.get("candidates",[])) or "원인 미확인"
+
+def _withheld_entries(evidence):
+    ce=evidence.get("cause_evaluation")
+    if not isinstance(ce,dict):return []
+    raw=ce.get("withheld")
+    if not isinstance(raw,list):return []
+    out=[]
+    for item in raw:
+        if not isinstance(item,dict):continue
+        code=item.get("evaluated_for")
+        reason=item.get("withhold_reason")
+        if not reason:continue
+        contrary=[line(c) for c in (item.get("contrary_evidence") or ()) if c]
+        out.append({"code":line(code) if code else "미지정",
+                    "label":CANDIDATES.get(code,"미확인 후보") if code else "원인 미확인",
+                    "reason_code":line(reason),
+                    "reason_label":WITHHOLD_REASONS.get(reason,line(reason)),
+                    "contrary":contrary})
+    return out
 
 def _common_group(detail):
     """Bounded privacy-minimized projection of validated historical detail."""
@@ -268,6 +318,15 @@ def summary(detail):
                            if isinstance(c,dict) and isinstance(c.get("code"),str) and c["code"]!="UNKNOWN"})
     if len(distinct_codes)>=2:
         lines.append(f'  * 복합 원인 후보 관측 : {", ".join(distinct_codes)} (단일 원인 확정 불가)')
+    withheld_entries=_withheld_entries(e)
+    if withheld_entries:
+        parts=[]
+        for w in withheld_entries:
+            part=f'{w["code"]}({w["label"]}): {w["reason_label"]} [{w["reason_code"]}]'
+            if w["contrary"]:
+                part+=f' / 반대 근거: {", ".join(w["contrary"])}'
+            parts.append(part)
+        lines.append("  * 원인 후보 보류 사유 : "+"; ".join(parts))
     if reviews:
         r=reviews[0]
         current="현재 근거" if r["revision"]==detail["revision"] else "이전 근거"
@@ -294,13 +353,17 @@ HEADERS=("record_type","incident_id","ap_name","controller","band","revision","o
     "common_policy_normal_radio_count","relation_status","relation_window_seconds",
     "related_incident_id","related_first_at_kst","related_persistent_at_kst",
     "related_ended_at_kst","relation_gap_seconds",
-    "common_closed_count","common_context_lost_count","common_last_closed_at_kst")
+    "common_closed_count","common_context_lost_count","common_last_closed_at_kst",
+    "cause_withheld_reasons","cause_contrary_evidence")
 
 def rows(detail):
     common={"incident_id":detail["incident_id"],"ap_name":detail["ap_name"],"controller":detail["controller"],
         "band":detail["band"],"service_impact":"unverified",
         "truncated":bool(detail.get("timeline_truncated") or detail.get("reviews_truncated"))}
     def observation(kind,revision,state,e,event_at=None):
+        wh=_withheld_entries(e)
+        wh_reasons="; ".join(f'{w["code"]}:{w["reason_code"]}({w["reason_label"]})' for w in wh)
+        wh_contrary="; ".join(f'{w["code"]}:{",".join(w["contrary"])}' for w in wh if w["contrary"])
         return dict(common,record_type=kind,revision=revision,observed_at_kst=time_label(e.get("observed_at")),
             event_at_kst=time_label(event_at) if event_at is not None else None,state=state,
             utilization_percent=e.get("utilization"),interference_percent=e.get("interference"),
@@ -311,7 +374,9 @@ def rows(detail):
                 " / min comparable "+str(e["client_correlation"]["min_comparable"])+
                 " / min degraded "+str(e["client_correlation"]["min_degraded"])+" / low confidence" if e.get("client_correlation") else ""),
             neighbor_evidence="; ".join(line(n.get("ap_name"))+" "+line(n.get("candidate"))+" CH "+line(n.get("channel"))+
-                " / overlap "+line(n.get("overlap_mhz"))+" MHz / OTA "+time_label(n.get("neighbor_at")) for n in e.get("neighbor_evidence",[])))
+                " / overlap "+line(n.get("overlap_mhz"))+" MHz / OTA "+time_label(n.get("neighbor_at")) for n in e.get("neighbor_evidence",[])),
+            cause_withheld_reasons=wh_reasons,
+            cause_contrary_evidence=wh_contrary)
     yield observation("summary",detail["revision"],detail.get("display_state",detail["state"]),detail["evidence"])
     for relation in _recurrence_rows(detail):
         yield dict(incident_id=detail["incident_id"],service_impact="unverified",**relation)
