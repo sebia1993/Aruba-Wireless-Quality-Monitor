@@ -286,10 +286,16 @@ def cross_menu_search(page):
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
     expect(interests.get_by_text("계정 저장 · 관측 중", exact=True)).to_be_visible()
-    with page.expect_response(lambda reply: "/api/interests/remove" in reply.url and reply.status == 200):
-        interests.get_by_role("button", name="계정 저장 삭제", exact=True).click()
+    interests.get_by_role("button", name="탭에서 제외", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
-    expect(page.locator("#notice")).to_contain_text("계정 저장 목록에서 삭제했습니다.")
+    expect(page.locator("#notice")).to_contain_text("계정 저장 항목은 유지됩니다.")
+    with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
+        interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
+    expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
+    with page.expect_response(lambda reply: "/api/interests/remove" in reply.url and reply.status == 200):
+        interests.get_by_role("button", name="계정 저장 전체 삭제", exact=True).click()
+    expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
+    expect(page.locator("#notice")).to_contain_text("계정 저장 관심 Radio 1건을 모두 삭제했습니다.")
     with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
@@ -560,6 +566,11 @@ def browser_test(output):
                             toggle.click()
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
+                            # Closing live WebSocket must not break HTTP fallback queries.
+                            page.evaluate("if(updateSocket)updateSocket.close()")
+                            with page.expect_response(lambda reply: "/api/radios?" in reply.url and reply.status == 200):
+                                page.get_by_role("button", name="AP 품질 관측", exact=True).click()
+                            expect(page.locator("#content table tbody tr").first).to_be_visible()
                             if theme=="light":
                                 # Server-side session revocation while UI is open.
                                 with auth.lock:

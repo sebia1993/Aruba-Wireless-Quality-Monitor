@@ -113,7 +113,7 @@ class IncidentReportTests(unittest.TestCase):
             "state":"PERSISTENT","revision":2,"first_at":1000,"last_at":1360,"ended_at":None,
             "evidence":{"observed_at":1360,"utilization":88,"interference":35,"noise":-82,
                         "quality_score":30,"candidates":[{"code":"RF04"},{"code":"RF05"}]},
-            "reviews":[{"revision":2,"at":1400,"verdict":"contradicted","reason":"conflicting_evidence","candidate":"RF04"}],
+            "reviews":[{"revision":2,"at":1400,"verdict":"not_supported","reason":"conflicting_evidence","candidate":"RF04"}],
             "timeline":[],"prior_resolved_observation":None,"repeat_observation_assessed":True,
             "repeat_observation":None,
         }
@@ -124,4 +124,47 @@ class IncidentReportTests(unittest.TestCase):
         text_single=summary(single)
         self.assertNotIn("복합 원인 후보 관측",text_single)
         self.assertNotIn("반대 증거 기록 존재",text_single)
+
+    def test_real_review_api_db_to_report_contrary_combinations(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp)/"s1",mode="diagnostic")
+            ledger=QualityLedger(store)
+            for t in (1000,1180,1360):
+                r=observation(t)
+                store.save(r);q=ledger.evaluate([r],[snap(t)],t,{r.radio_id:t})
+            ident=q[r.radio_id]["incident_id"]
+            rev=ledger.incidents.detail(ident)["revision"]
+
+            # Disallowed verdict must be rejected by real ledger validation.
+            with self.assertRaises(ValueError):
+                ledger.incidents.review(ident,rev,"req-bad","alice","contradicted","conflicting_evidence","RF04")
+
+            # Supported review with radio_evidence must NOT emit contrary-evidence warning.
+            ledger.incidents.review(ident,rev,"req-sup","alice","supported","radio_evidence","RF04")
+            d_sup=ledger.incidents.detail(ident)
+            self.assertNotIn("반대 증거 기록 존재",summary(d_sup))
+            self.assertNotIn("반대 증거 기록 존재",incident_html(d_sup).decode("utf-8"))
+
+            # Allowed verdict='not_supported' with reason='radio_evidence' MUST emit contrary-evidence warning.
+            ledger.incidents.review(ident,rev,"req-ns","bob","not_supported","radio_evidence","RF04")
+            d_ns=ledger.incidents.detail(ident)
+            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",summary(d_ns))
+            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",incident_html(d_ns).decode("utf-8"))
+            csv_text=incident_csv(d_ns).decode("utf-8-sig")
+            self.assertIn("not_supported",csv_text)
+
+            # Separate incident: verdict='inconclusive' with reason='conflicting_evidence' MUST emit warning.
+            store2=Store(Path(tmp)/"s2",mode="diagnostic")
+            ledger2=QualityLedger(store2)
+            for t in (1000,1180,1360):
+                r2=observation(t)
+                store2.save(r2);q2=ledger2.evaluate([r2],[snap(t)],t,{r2.radio_id:t})
+            ident2=q2[r2.radio_id]["incident_id"]
+            rev2=ledger2.incidents.detail(ident2)["revision"]
+            ledger2.incidents.review(ident2,rev2,"req-conf","alice","inconclusive","conflicting_evidence","RF04")
+            d_conf=ledger2.incidents.detail(ident2)
+            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",summary(d_conf))
+            self.assertIn("반대 증거 기록 존재 (원인 후보 재검토 필요)",incident_html(d_conf).decode("utf-8"))
+
 

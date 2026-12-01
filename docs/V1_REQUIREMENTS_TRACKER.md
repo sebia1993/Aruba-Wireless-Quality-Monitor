@@ -599,3 +599,8 @@ Statuses are evidence-based; partial means primitives or conditional integration
 - **실제 72시간 연속 운전**: 실제 경과시간 기반 운영 기록 필요.
 - **정식 v1.0.0 릴리스 상태**: **미충족 (보류)** — 최신 정식 릴리스 `v0.47.0` 유지.
 
+### 후속 검증 기록
+- `5982057e40646600f7d8d8239cd6556283cad489` (ATG-01/02/03/04/07/08/10 묶음): [full CI 46590196736](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46590196736) **completed / success** (6/6: `browser-ui`, `windows`, `service-lifecycle`, `dependency-audit`, `installed-app`, `standard-user-launch`; Windows 639 tests: 638 passed, 1 non-Windows skip; qualified release `46590196752` skipped).
+- 후속 ATG-06/ATG-09 보강: `awqm/incident_reports.py`의 반대 증거 판별식을 실제 허용 verdict(`not_supported` / `conflicting_evidence`)로 정정하고 실제 `QualityLedger` DB → `review()` → `summary`/`incident_html`/`incident_csv` E2E 회귀를 추가(`tests/test_incident_reports.py`). `tools/browser_validation.py`에 `탭에서 제외`(서버 보존)·`계정 저장 전체 삭제` 및 WSS 종료 후 HTTP fallback 검증을 추가. 새 SHA 전체 CI 요청(`[awqm-full]`).
+
+
