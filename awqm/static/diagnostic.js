@@ -25,7 +25,7 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){sessionGeneration++;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){sessionGeneration++;interestSyncSeq++;knownServerUnloaded=0;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await fetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Error("unavailable");return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -1270,6 +1270,7 @@ function operationsPanel(){
 let submittedSearch="",submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""},refreshSearchClients=null;
 // Tab-memory only: no localStorage, durable identity, or extra collection.
 const interestTargets=new Map(),INTEREST_LIMIT=20;
+let interestSyncSeq=0,knownServerUnloaded=0;
 function interestKey(kind,id){
   if(!["radios","clients","aps"].includes(kind)||typeof id!=="string"||!/^[0-9a-f]{32}$/.test(id))return null;
   return kind+":"+id;
@@ -1321,11 +1322,36 @@ function interestPanel(parent){
   const clear=el("button","관심 전체 해제");
   clear.title="현재 탭의 표시 목록만 비웁니다. 계정 저장 목록은 삭제하지 않습니다.";
   const clearSaved=el("button","계정 저장 전체 삭제");
-  clearSaved.title="현재 목록에 불러온 계정 저장 Radio 항목을 서버에서 삭제합니다.";
+  clearSaved.title="현재 탭에 불러오지 않은 항목을 포함하여 계정에 저장된 모든 Radio를 서버에서 삭제합니다.";
   function syncClearSaved(){
     let savedCount=0;
     for(const item of interestTargets.values())if(item.saved)savedCount++;
-    clearSaved.disabled=expired||savedCount===0;
+    clearSaved.disabled=expired||(savedCount===0&&knownServerUnloaded===0);
+  }
+  function reconcileServerRows(rows){
+    const serverKeys=new Set();
+    for(const row of rows){
+      const key=interestKey("radios",row.id);
+      if(key)serverKeys.add(key);
+    }
+    let cleared=0;
+    for(const [key,item] of interestTargets.entries()){
+      if(item.saved&&!serverKeys.has(key)){
+        item.saved=false;
+        item.currently_published=null;
+        cleared++;
+      }
+    }
+    return {serverKeys,cleared};
+  }
+  async function fetchServerRows(gen){
+    const r=await fetch("/api/interests",{cache:"no-store"});
+    if(expired||gen!==sessionGeneration)return null;
+    if(r.status===401){invalidate();return null;}
+    let d=null;try{d=await r.json();}catch(_){}
+    if(expired||gen!==sessionGeneration)return null;
+    if(!r.ok||!d)return {error:interestErrorMessage(r.status,d,"저장된 관심 목록 조회 실패")};
+    return {rows:Array.isArray(d.rows)?d.rows:[]};
   }
   function draw(){
     if(expired||!panel.isConnected)return;
@@ -1357,6 +1383,7 @@ function interestPanel(parent){
           saveServer.onclick=async()=>{
             if(expired||!interestTargets.has(key))return;
             const gen=sessionGeneration;
+            interestSyncSeq++;
             saveServer.disabled=true;
             try{
               const csrf=document.querySelector("input[name=csrf]").value;
@@ -1370,6 +1397,7 @@ function interestPanel(parent){
                 notice(interestErrorMessage(r.status,payload,"관심 대상 저장 실패"));
                 return;
               }
+              interestSyncSeq++;
               const cur=interestTargets.get(key);
               if(cur){cur.saved=true;cur.currently_published=true;}
               if(panel.isConnected)draw();
@@ -1383,7 +1411,27 @@ function interestPanel(parent){
           removeSaved.onclick=async()=>{
             if(expired||!interestTargets.has(key))return;
             const gen=sessionGeneration;
+            interestSyncSeq++;
             removeSaved.disabled=true;
+            const reconcileAfterError=async(fallbackMsg)=>{
+              try{
+                const check=await fetchServerRows(gen);
+                if(!check||check.error||expired||gen!==sessionGeneration){
+                  if(!expired&&gen===sessionGeneration)notice(fallbackMsg);
+                  return;
+                }
+                interestSyncSeq++;
+                const {serverKeys}=reconcileServerRows(check.rows);
+                if(!serverKeys.has(key)){
+                  interestTargets.delete(key);
+                  if(panel.isConnected){clearDetail();draw();}
+                  notice("서버 상태 재확인 결과 해당 항목은 이미 삭제되어 목록을 동기화했습니다.");
+                  return;
+                }
+                if(panel.isConnected)draw();
+                notice(fallbackMsg);
+              }catch(_){if(!expired&&gen===sessionGeneration)notice(fallbackMsg);}
+            };
             try{
               const csrf=document.querySelector("input[name=csrf]").value;
               const r=await fetch("/api/interests/remove",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
@@ -1393,20 +1441,23 @@ function interestPanel(parent){
               let payload=null;try{payload=await r.json();}catch(_){}
               if(expired||gen!==sessionGeneration)return;
               if(!r.ok||!payload){
-                notice(interestErrorMessage(r.status,payload,"계정 저장 삭제 실패"));
+                await reconcileAfterError(interestErrorMessage(r.status,payload,"계정 저장 삭제 실패"));
                 return;
               }
+              interestSyncSeq++;
               if(payload.removed!==true){
                 const cur=interestTargets.get(key);
-                if(cur)cur.saved=false;
+                if(cur){cur.saved=false;cur.currently_published=null;}
                 if(panel.isConnected)draw();
-                notice("계정 저장 목록에 해당 항목이 없습니다.");
+                notice("계정 저장 목록에 이미 없는 항목입니다. 목록을 동기화했습니다.");
                 return;
               }
               interestTargets.delete(key);
               if(panel.isConnected){clearDetail();draw();}
               notice("계정 저장 목록에서 삭제했습니다.");
-            }catch(e){if(!expired&&gen===sessionGeneration)notice("계정 저장 삭제 실패");}
+            }catch(e){
+              if(!expired&&gen===sessionGeneration)await reconcileAfterError("계정 저장 삭제 실패");
+            }
             finally{if(removeSaved.isConnected)removeSaved.disabled=false;}
           };
           const removeTab=el("button","탭에서 제외");
@@ -1429,19 +1480,18 @@ function interestPanel(parent){
   }
   loadSaved.onclick=async()=>{
     if(expired)return;
-    const gen=sessionGeneration;
+    const gen=sessionGeneration,seq=interestSyncSeq;
     loadSaved.disabled=true;
     try{
-      const r=await fetch("/api/interests",{cache:"no-store"});
-      if(expired||gen!==sessionGeneration)return;
-      if(r.status===401){invalidate();return;}
-      let d=null;try{d=await r.json();}catch(_){}
-      if(expired||gen!==sessionGeneration)return;
-      if(!r.ok||!d){notice(interestErrorMessage(r.status,d,"저장된 관심 목록 조회 실패"));return;}
-      const rows=Array.isArray(d.rows)?d.rows:[];
+      const res=await fetchServerRows(gen);
+      if(!res||expired||gen!==sessionGeneration||seq!==interestSyncSeq)return;
+      if(res.error){notice(res.error);return;}
+      const rows=res.rows;
+      const {cleared}=reconcileServerRows(rows);
       if(!rows.length){
+        knownServerUnloaded=0;
         if(panel.isConnected)draw();
-        notice("계정에 저장된 관심 Radio가 없습니다.");
+        notice(cleared?"서버에서 삭제된 "+cleared+"건의 저장 상태를 해제했습니다. 계정에 저장된 관심 Radio가 없습니다.":"계정에 저장된 관심 Radio가 없습니다.");
         return;
       }
       let added=0,updated=0,skippedFull=0;
@@ -1459,12 +1509,14 @@ function interestPanel(parent){
         interestTargets.set(key,{kind:"radios",id:row.id,label:row.label,saved:true,currently_published:Boolean(row.currently_published)});
         added++;
       }
+      knownServerUnloaded=skippedFull;
       if(!panel.isConnected)return;
       draw();
       if(skippedFull>0)notice("현재 탭 목록(20건)이 가득 차 계정 저장 항목 "+skippedFull+"건을 불러오지 못했습니다. (추가 "+added+"건, 동기화 "+updated+"건)");
-      else if(added>0)notice("계정 저장 관심 Radio "+added+"건을 불러왔습니다.");
+      else if(added>0)notice("계정 저장 관심 Radio "+added+"건을 불러왔습니다."+(cleared?" (서버 삭제 반영 "+cleared+"건)":""));
+      else if(cleared>0)notice("서버 삭제 "+cleared+"건을 반영했습니다. 계정 저장 관심 Radio "+updated+"건이 동기화되어 있습니다.");
       else notice("계정 저장 관심 Radio "+updated+"건이 이미 현재 탭 목록에 표시되어 있습니다.");
-    }catch(e){if(!expired&&gen===sessionGeneration)notice("저장된 관심 목록 조회 실패");}
+    }catch(e){if(!expired&&gen===sessionGeneration&&seq===interestSyncSeq)notice("저장된 관심 목록 조회 실패");}
     finally{if(loadSaved.isConnected)loadSaved.disabled=false;}
   };
   clear.onclick=()=>{
@@ -1474,31 +1526,58 @@ function interestPanel(parent){
   };
   clearSaved.onclick=async()=>{
     if(expired)return;
-    const savedEntries=[...interestTargets.entries()].filter(([,item])=>item.saved);
-    if(!savedEntries.length)return;
     const gen=sessionGeneration;
+    interestSyncSeq++;
     clearSaved.disabled=true;
-    let removed=0,failed=0;
+    let removed=0,failed=0,hadUncertain=false;
     try{
+      const listRes=await fetchServerRows(gen);
+      if(!listRes||expired||gen!==sessionGeneration)return;
+      if(listRes.error){notice(listRes.error);return;}
+      const serverRows=listRes.rows;
+      if(!serverRows.length){
+        interestSyncSeq++;
+        reconcileServerRows([]);
+        knownServerUnloaded=0;
+        if(panel.isConnected)draw();
+        notice("계정에 저장된 관심 Radio가 없습니다.");
+        return;
+      }
       const csrf=document.querySelector("input[name=csrf]").value;
-      for(const [key,item] of savedEntries){
+      for(const row of serverRows){
         if(expired||gen!==sessionGeneration)return;
+        const key=interestKey("radios",row.id);
         try{
           const r=await fetch("/api/interests/remove",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-            body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
+            body:new URLSearchParams({csrf,id:row.id}),cache:"no-store"});
           if(expired||gen!==sessionGeneration)return;
           if(r.status===401){invalidate();return;}
           let payload=null;try{payload=await r.json();}catch(_){}
           if(expired||gen!==sessionGeneration)return;
-          if(r.ok&&payload&&payload.removed===true){
-            interestTargets.delete(key);
-            removed++;
-          }else{failed++;}
-        }catch(_){failed++;}
+          if(r.ok&&payload){
+            if(payload.removed===true)removed++;
+            if(key&&interestTargets.has(key)&&interestTargets.get(key).saved)interestTargets.delete(key);
+          }else{failed++;hadUncertain=true;}
+        }catch(_){failed++;hadUncertain=true;}
+      }
+      interestSyncSeq++;
+      if(hadUncertain){
+        const after=await fetchServerRows(gen);
+        if(after&&!after.error&&!expired&&gen===sessionGeneration){
+          const {serverKeys}=reconcileServerRows(after.rows);
+          for(const [k,v] of [...interestTargets.entries()]){
+            if(v.saved&&!serverKeys.has(k))interestTargets.delete(k);
+          }
+          failed=after.rows.length;
+          knownServerUnloaded=after.rows.filter(r=>{const k=interestKey("radios",r.id);return k&&!interestTargets.has(k);}).length;
+        }
+      }else{
+        reconcileServerRows([]);
+        knownServerUnloaded=0;
       }
       if(!panel.isConnected||expired||gen!==sessionGeneration)return;
       clearDetail();draw();
-      notice(failed?"계정 저장 "+removed+"건 삭제, "+failed+"건 삭제 실패":"계정 저장 관심 Radio "+removed+"건을 모두 삭제했습니다.");
+      notice(failed?"계정 저장 "+removed+"건 삭제, 서버에 "+failed+"건이 남아 있습니다.":"계정 저장 관심 Radio "+removed+"건을 모두 삭제했습니다.");
     }finally{if(clearSaved.isConnected)syncClearSaved();}
   };
   controls.append(loadSaved,clear,clearSaved);
