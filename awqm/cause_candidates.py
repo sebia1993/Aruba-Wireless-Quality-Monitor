@@ -79,7 +79,8 @@ def _withheld(reason, *, target_code=None, basis=(), contrary=(), method="unknow
 
 
 def _check_window(obs_at, risk_at, overlap_ratio):
-    if obs_at is None or risk_at is None or overlap_ratio is None:
+    if (type(obs_at) is not int or type(risk_at) is not int
+            or type(overlap_ratio) not in (float, int) or not 0 <= overlap_ratio <= 1):
         return "missing_time_or_window"
     if abs(obs_at - risk_at) > MAX_TIME_DIFF_SECONDS:
         return "time_alignment_exceeded"
@@ -96,8 +97,8 @@ def _peer_impact(peers):
     for p in comparable:
         h_drop = p.get("health_drop_pp")
         r_inc = p.get("retry_increase_pp")
-        if (isinstance(h_drop, (int, float)) and h_drop >= MIN_HEALTH_DROP_PP) or (
-            isinstance(r_inc, (int, float)) and r_inc >= MIN_RETRY_INCREASE_PP
+        if (type(h_drop) in (int, float) and MIN_HEALTH_DROP_PP <= h_drop <= 100) or (
+            type(r_inc) in (int, float) and MIN_RETRY_INCREASE_PP <= r_inc <= 100
         ):
             impacted += 1
     return impacted >= MIN_COMPARABLE_PEERS, len(comparable), impacted
@@ -109,7 +110,7 @@ def evaluate_rf01(target, peers, radio_risk):
         return _withheld("missing_input", target_code="RF01")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF01")
-    if radio_risk.get("radio_id") and target.get("radio_id") and target.get("radio_id") != radio_risk.get("radio_id"):
+    if not target.get("radio_id") or target["radio_id"] != radio_risk.get("radio_id"):
         return _withheld("radio_identity_mismatch", target_code="RF01")
     source = str(target.get("source") or "unverified")
     if target.get("approval_valid") is False:
@@ -145,7 +146,7 @@ def evaluate_rf01(target, peers, radio_risk):
                              method="indirect", source=source)
         if target.get("indirect_evidence_confirmed") is not True:
             frame_share = target.get("indirect_frame_share")
-            if frame_share is not None and not isinstance(frame_share, bool) and isinstance(frame_share, (int, float)):
+            if type(frame_share) in (int, float) and 0 <= frame_share <= 100:
                 contrary = [f"indirect_frame_share={round(float(frame_share), 1)}pct_not_airtime"]
             else:
                 contrary = ["indirect_activity_not_confirmed"]
@@ -179,7 +180,7 @@ def evaluate_rf01(target, peers, radio_risk):
         return _withheld("unvalidated_airtime_semantics", target_code="RF01",
                          method=str(method or "unknown"), source=source)
     share = target.get("airtime_percent")
-    if share is None or isinstance(share, bool) or not isinstance(share, (int, float)):
+    if type(share) not in (int, float) or not 0 <= share <= 100:
         return _withheld("missing_airtime_value", target_code="RF01", method=method, source=source)
     impacted_ok, comp_count, imp_count = _peer_impact(peers)
     if not impacted_ok:
@@ -209,7 +210,7 @@ def evaluate_rf02(target, peers, radio_risk):
         return _withheld("missing_input", target_code="RF02")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF02")
-    if radio_risk.get("radio_id") and target.get("radio_id") and target.get("radio_id") != radio_risk.get("radio_id"):
+    if not target.get("radio_id") or target["radio_id"] != radio_risk.get("radio_id"):
         return _withheld("radio_identity_mismatch", target_code="RF02")
     source = str(target.get("source") or "unverified")
     if target.get("approval_valid") is False:
@@ -243,7 +244,7 @@ def evaluate_rf02(target, peers, radio_risk):
             frame_share = target.get("indirect_frame_share")
             contrary = (
                 [f"indirect_frame_share={round(float(frame_share), 1)}pct_not_airtime"]
-                if (frame_share is not None and not isinstance(frame_share, bool) and isinstance(frame_share, (int, float)))
+                if type(frame_share) in (int, float) and 0 <= frame_share <= 100
                 else []
             )
             return _withheld("missing_occupancy_or_indirect_evidence", target_code="RF02",
@@ -1175,10 +1176,20 @@ class ServiceCauseInputAdapter:
         if self.live_clients is not None and hasattr(self.live_clients, "validated_cause_cohorts"):
             cohorts = self.live_clients.validated_cause_cohorts(radio, snapshot, quality, now_int)
             if cohorts:
+                def supported_cohort(cohort, domain, activity_flag):
+                    # A stronger transmitter on another SSID cannot explain
+                    # this candidate without its own aligned, impacted peers.
+                    incident_overlap = _interval_overlap_ratio(cohort["start"], cohort["end"], risk_first, risk_at)
+                    return (cohort["active_traffic"] and cohort["cohort_aligned"] and cohort[activity_flag]
+                            and approval.permits(snapshot.field_tag, domain, cohort["start"], now_int)
+                            and _check_window(cohort["end"], risk_at, incident_overlap) is None
+                            and _peer_impact(cohort["peers"])[0])
+
                 if approval.permits(snapshot.field_tag, "rf01_indirect", radio.observed_at, now_int):
                     ranked_rf01 = sorted(
                         cohorts,
                         key=lambda c: (
+                            not supported_cohort(c, "rf01_indirect", "indirect_dominant_tx"),
                             not (c["active_traffic"] and c["cohort_aligned"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
                             not c["indirect_dominant_tx"],
                             -(c["indirect_frame_share"] if c["indirect_frame_share"] is not None else -1.0),
@@ -1228,6 +1239,7 @@ class ServiceCauseInputAdapter:
                         ranked_rf02 = sorted(
                             sustained,
                             key=lambda c: (
+                                not supported_cohort(c, "rf02", "rf02_aligned_activity_ok"),
                                 not (c["active_traffic"] and c["cohort_aligned"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
                                 not c["rf02_aligned_activity_ok"],
                                 not c["active_traffic"],
@@ -1632,13 +1644,17 @@ class AttestedCauseInputProvider:
                     expected_generator_kinds=("ap",), target_scope="radio",
                     expected_units=frozenset(("frames",)), expected_metrics=RF08_ALLOWED_COUNTERS,
                 )
+                same_interval_decrease = (bound_ok and d03_obs is not None
+                    and d03_obs.get("counter_boundary_hint") == "reported_decrease"
+                    and d03_obs.get("previous_received_at") == pair["interval_start"]
+                    and d03_obs["received_at"] == pair["interval_end"])
                 if pair is None:
                     out["rf08"] = {
                         "prev": {"radio_id": radio.radio_id, "counter_verified": False},
                         "curr": {"radio_id": radio.radio_id, "counter_verified": False, "source": "attested-rf08"},
                     }
-                elif not bound_ok:
-                    decreased = "counter_decrease" in reasons
+                elif not bound_ok or same_interval_decrease:
+                    decreased = same_interval_decrease or "counter_decrease" in reasons
                     out["rf08"] = {
                         "prev": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "prev", "source": "attested-rf08"},
                         "curr": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "changed",

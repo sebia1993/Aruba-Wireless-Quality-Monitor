@@ -1,4 +1,18 @@
-# Client-info Airtime field inspection (v0.36)
+# 단말 Airtime과 원인 후보 검증
+
+## RD-04 운영 입력과 판정 범위
+
+| 방법 | 운영 입력 경로 | 결과와 승인 조건 |
+| --- | --- | --- |
+| A 실측 | 현재 D11의 AP-535 Tx TID 예시만으로 실제 점유율을 생성할 수 없다. 물리 counter pair v2 계산은 오프라인에서 검증한다. | 단위, Tx/Rx 방향, 전체 카운터 범위, 실제 관측 구간, counter epoch와 MU/OFDMA 비중복이 모두 필요하다. 해당 근거가 없는 운영 표시는 미측정이다. [HPE client-info](https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-debug-client-info.html) |
+| B 추정 | 검증된 byte 증가량과 rate별 byte 분포, 명시적 오버헤드가 있는 오프라인 v2 경로가 있다. 운영 수집기의 최근 PHY rate는 이 입력을 충족하지 않는다. | 추정 송신 시간과 계산 모델을 구분해 표시한다. 운영 측정치와 점유 점수는 보류한다. |
+| C 간접 비교 | 보호된 단말·스테이션 수집 이력 → 동일 Radio·SSID·관측 구간의 활성 단말군 → 승인된 원인 입력 → SQLite Incident → 상세 화면과 HTML·CSV | 다른 SSID의 더 큰 송신량보다 해당 단말군에서 확인된 동반 저하를 우선한다. RF01/RF02는 낮은 신뢰도의 정성 후보다. 재접속, 자료 누락, 구간 불일치, 승인 철회 시 기존 근거를 다시 평가한다. |
+
+원본 §6.2~6.3은 다수의 일치하는 간접 근거, 활성 트래픽, Radio 혼잡 및 비교 단말 영향을 요구한다. 현재 간접 규칙에서 RF01은 정렬된 단말군 내 최대 송신량이며 비교 단말 평균의 2배 이상이어야 한다. RF02는 승인된 저속 기준을 지속해서 충족하고 송신량이 같은 단말군 평균 이상이어야 한다. 이 두 상대 기준의 수치는 원본에 명시되지 않았다. 해당 정책에 대한 운영 승인 여부를 별도로 확인한다. 실제 Airtime을 포함하는 영향 점수의 0.60/0.20/0.20 가중치는 방법 A의 필요한 입력이 충족될 때만 적용할 수 있다.
+
+동일 Radio 식별이 없거나, 관측 시각이 잘못됐거나, 구간 비율·점유율·동반 저하값이 유효 범위를 벗어나면 후보 근거로 채택하지 않는다. D03에서 같은 관측 쌍의 경계 카운터가 감소한 경우 관리 프레임 수가 늘었더라도 RF08을 보류한다. 합성 시험은 코호트 선정, 승인과 철회, 카운터 감소, 충돌, 복합 원인, SQLite 재조회와 보고서 출력을 다룬다. [원인 판정 회귀](../tests/test_cause_candidates.py)
+
+## Client-info offline field inspection (introduced in v0.36)
 
 Official CLI reference:
 https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-debug-client-info.html
@@ -20,10 +34,13 @@ of association continuity or counter behavior. It produces no identifiers,
 raw values or measured/estimated occupancy, even with --detail.
 
 ```powershell
-AWQM.exe --validate-cli client-info-airtime .\sample1.txt
-AWQM.exe --validate-cli client-info-airtime .\sample1.txt --compare-file .\sample2.txt
+.\AWQM.exe --validate-cli client-info-airtime .\sample1.txt
+.\AWQM.exe --validate-cli client-info-airtime .\sample1.txt --compare-file .\sample2.txt
 ```
 
+Run installed-program commands from the installed application directory. The optional
+`--client-mac` argument checks both files against the expected client. When a
+command echo is present, it must agree with the driver and client headers.
 Only use locally authorized output files. Do not upload actual debug output.
 This tool never connects to devices. For a future live integration, separately
 validate exact firmware/AP model, full layout and key coverage, elapsed time
@@ -72,7 +89,7 @@ Synthetic example only (not real CLI output):
 ```
 
 ```powershell
-AWQM.exe --validate-cli airtime-estimate .\estimate.json
+.\AWQM.exe --validate-cli airtime-estimate .\estimate.json
 ```
 
 Expected synthetic calculation: 2 seconds payload + 1 second attested
@@ -110,7 +127,7 @@ The following example is entirely synthetic:
 ```
 
 ```powershell
-AWQM.exe --validate-cli airtime-counter .\counter-pair.json
+.\AWQM.exe --validate-cli airtime-counter .\counter-pair.json
 ```
 
 Expected: conditional counter ratio 50% for the Tx direction in 60 seconds.
@@ -132,7 +149,7 @@ Radio configuration epoch and the Airtime A/B numerical checks. For two
 locally attested normalized counter samples 1–180 seconds apart, use:
 
 ```powershell
-AWQM.exe --validate-cli counter-epoch .\epoch-pair.json
+.\AWQM.exe --validate-cli counter-epoch .\epoch-pair.json
 ```
 
 The manifest is JSON with version 1, model "physical-counter-epoch-pair-v1",

@@ -27,6 +27,90 @@ def _peers(impacted=2):
 
 
 class TestApprovedCauseCandidates(unittest.TestCase):
+    def test_rf08_withholds_rising_management_counter_across_reported_d03_decrease(self):
+        from dataclasses import replace
+        from awqm.ap_detail_target import binding_from_physical_id
+        from awqm.cause_candidates import AttestedCauseInputProvider, CauseInputApproval, ServiceCauseInputAdapter
+
+        radio = observation(1360)
+        radio = replace(radio, ap_id=radio.radio_id.rsplit(":", 1)[0])
+        binding = binding_from_physical_id(radio.ap_id)
+        quality = {"status": "PERSISTENT", "incident_id": "synthetic", "incident_first_at": 1180,
+                   "radio_id": radio.radio_id, "observed_at": radio.observed_at}
+        approval = CauseInputApproval("w1", "tag", 900, 2000, frozenset(("rf08",)), {},
+            domain_params={"rf08": {"mgmt_counter": "tx_mgmt_frames", "excessive_frames_per_second": 10}})
+        provider = AttestedCauseInputProvider({"w1": approval}, collector_adapter=ServiceCauseInputAdapter())
+        row = {"ap_name": radio.ap_name, "ap_binding": binding, "requested_radio": 0, "radio_tag": "tag",
+               "connection": "session", "approved_until": 2000, "received_at": 1360, "previous_received_at": 1300,
+               "previous_counters": {"tx_mgmt_frames": "100", "rx_crc_errors": "990"},
+               "counters": {"tx_mgmt_frames": "1500", "rx_crc_errors": "1"},
+               "counter_boundary_hint": "reported_decrease"}
+        frame = {"controller": "w1", "connection": "session", "radio_tag": "tag",
+                 "d03": {(radio.ap_name, binding, 0): row}}
+        args = provider.resolve(radio, quality, snapshot=snap(1360), detail_frame=frame, now=1360)["rf08"]
+        result = evaluate_rf08(args["prev"], args["curr"], quality)
+        self.assertEqual((result["code"], result["withhold_reason"]), ("UNKNOWN", "counter_reset_or_decrease"))
+
+    def test_service_prefers_supported_client_cohort_across_ssids_and_persists_evidence(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from awqm.cause_candidates import AttestedCauseInputProvider, CauseInputApproval, ServiceCauseInputAdapter
+
+        # The stronger transmitter belongs to an unaffected SSID. Only the
+        # second SSID has aligned, degraded peers on this same physical Radio.
+        common = dict(start=1300, end=1360, active_traffic=True, cohort_aligned=True,
+                      cohort_reason="aligned", indirect_dominant_tx=True, rf02_aligned_activity_ok=True,
+                      cohort_overlap=1.0, sent_prev=0, recent_phy_rates=(6, 6))
+        unaffected = dict(common, client_token="client-a", sent_delta=1000, sent_curr=1000,
+                          indirect_frame_share=95, peers=[dict(p, health_drop_pp=0) for p in _peers()])
+        impacted = dict(common, client_token="client-b", sent_delta=200, sent_curr=200,
+                        indirect_frame_share=75, peers=_peers())
+        clients = Mock()
+        clients.validated_cause_cohorts.return_value = [unaffected, impacted]
+        approval = CauseInputApproval("w1", "tag", 900, 2000, frozenset(("rf01_indirect", "rf02")),
+                                      {}, domain_params={"rf02": {"low_rate_mbps": 12}})
+        provider = AttestedCauseInputProvider({"w1": approval}, collector_adapter=ServiceCauseInputAdapter(live_clients=clients))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root, mode="diagnostic")
+            ledger = QualityLedger(store)
+            for t in (1000, 1180, 1360):
+                radio = observation(t)
+                radio = replace(radio, ap_id=radio.radio_id.rsplit(":", 1)[0])
+                snapshot = snap(t)
+                store.save(radio)
+                q = ledger.evaluate([radio], [snapshot], t, {radio.radio_id: t})[radio.radio_id]
+            normalized = provider.resolve(radio, q, snapshot=snapshot, now=1360)
+            ctx = f"{snapshot.field_tag}|{snapshot.field_connection}|{radio.epoch}"
+            ledger.incidents.record_normalized_candidates(radio, q, ctx, 1360, normalized)
+            reopened = Incidents(Store(root, mode="diagnostic"))
+            detail = reopened.detail(q["incident_id"])
+            codes = {row["code"]: row for row in detail["evidence"]["candidates"]}
+            for code in ("RF01", "RF02"):
+                self.assertIn(code, codes)
+                self.assertEqual((codes[code]["method"], codes[code]["confidence"]), ("indirect", "low"))
+            for report in (summary(detail), incident_html(detail).decode(), incident_csv(detail).decode("utf-8-sig")):
+                for code in ("RF01", "RF02"):
+                    self.assertIn(code, report)
+                self.assertNotIn("client-b", report)
+
+    def test_invalid_normalized_airtime_window_identity_or_peer_values_withhold(self):
+        risk = {"status": "PERSISTENT", "observed_at": 1000, "radio_id": "site:ap:0"}
+        target = dict(risk, epoch_valid=True, overlap_ratio=0.9, active_traffic=True,
+                      airtime_method="measured", field_validated=True, airtime_percent=40,
+                      sustained_low_rate=True, occupancy_or_indirect_confirmed=True, evidence_method="estimated")
+        for method in (evaluate_rf01, evaluate_rf02):
+            for change in ({"observed_at": float("nan")}, {"observed_at": "1000"}, {"observed_at": True},
+                           {"overlap_ratio": float("nan")}, {"overlap_ratio": 1.01}, {"overlap_ratio": True},
+                           {"radio_id": None}):
+                with self.subTest(method=method.__name__, change=change):
+                    self.assertEqual(method(dict(target, **change), _peers(), risk)["code"], "UNKNOWN")
+            for invalid in (float("inf"), 101, True):
+                malformed = [dict(p, health_drop_pp=invalid, retry_increase_pp=None) for p in _peers()]
+                self.assertEqual(method(target, malformed, risk)["code"], "UNKNOWN")
+        for invalid in (float("nan"), float("inf"), 101):
+            self.assertEqual(evaluate_rf01(dict(target, airtime_percent=invalid), _peers(), risk)["code"], "UNKNOWN")
+
     def test_approved_spec_13_code_mapping(self):
         expected = {
             "RF01": "단말 과점유/고부하",
