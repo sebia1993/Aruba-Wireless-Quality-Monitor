@@ -101,15 +101,27 @@ class LiveClients:
             q.get("observed_at")==r.observed_at and q.get("status")=="PERSISTENT" and
             s.field_tag and now<(s.field_until or 0) and 0<=now-r.observed_at<=90 and
             a.permits(s.field_tag,r.observed_at,now))
-    def plan(self,radios,snapshots,quality,now,workers):
+    def plan(self,radios,snapshots,quality,now,workers,cluster=None):
         by={s.controller:s for s in snapshots}
+        groups={}
+        for node in (cluster or {}).get("nodes",()):
+            review=node.get("load_review",{})
+            common=review.get("common_incident_review",{})
+            if (review.get("status")!="review_candidate" or common.get("status")!="review_pairs"
+                or now>=common.get("valid_until",0)):continue
+            for group in common.get("group_review",{}).get("groups",()):
+                members=tuple(group["incident_ids"])
+                for member in members:groups[node["controller"],member,review["radio_at"]]=members
         rows=[]
         for r in unambiguous_radios(radios).values():
             if now-self.last_plan.get(r.controller,-1e20)<60:continue
             s=by.get(r.controller);q=quality.get(r.radio_id)
-            if not self.eligible(r,s,q,now,automatic=True) or r.utilization<75:continue
+            if (r.source!="aos8-cli-unvalidated" or not self.eligible(r,s,q,now,automatic=True)
+                or r.observed_at!=s.observed_at or r.utilization<75):continue
             rows.append(dict(source="attested-radio",status="PERSISTENT",open_incident=True,complete=r.complete,
                 observed_at=r.observed_at,controller=r.controller,score=q["score"],clients=r.clients,
+                incident_first_at=q.get("incident_first_at"),
+                common_group=groups.get((r.controller,q.get("incident_id"),r.observed_at)),
                 ap_id=r.ap_id,ap_name=r.ap_name))
         # A selection round is no more frequent than once per minute per WLC.
         # The worker still checks the current metadata and CPU/time budget.

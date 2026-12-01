@@ -178,6 +178,26 @@ def build_cause_input_provider(cfg, radio_approvals, *, live_clients=None, live_
     )
 
 
+def detail_policy_current(cfg,worker,job):
+    """Recheck protected grants immediately before an authorized detail CLI."""
+    controller=worker.controller
+    try:
+        radios=load_approvals(cfg)
+        if radios.get(controller)!=worker.field_approval:return False
+        if job.name=="show ap arm neighbors bssid":
+            approved=load_neighbor_approvals(cfg,radios).get(controller)
+            return approved is not None and approved==worker.neighbor_approval
+        clients=load_client_approvals(cfg,radios)
+        if clients.get(controller) is None or clients[controller]!=worker.client_approval:return False
+        if job.request_id.startswith("manual-") and not load_manual_policy(cfg):return False
+        if job.name=="show ap debug client-stats":
+            station=load_station_approvals(cfg,clients).get(controller)
+            return station is not None and station==worker.station_approval
+        return job.name=="show ap debug client-table"
+    except (OSError,ValueError,TypeError,KeyError):
+        return False
+
+
 def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
     check_identity(cfg.account);check_layout(cfg)
@@ -218,6 +238,8 @@ def run_service(root,stop,on_ready=None):
         store=Store(safe_path(cfg.root,"data"),mode="diagnostic")
         gate=ConnectionGate(cfg.known_hosts,stop=stop)
         workers=[ControllerWorker(t.id,lambda t=t:gate.connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
+        for worker in workers:
+            worker.detail_policy_current=lambda w,j:detail_policy_current(cfg,w,j)
         # Always open the local history ledger so old incidents remain
         # inspectable after an attestation is revoked or expires.
         quality=QualityLedger(store)

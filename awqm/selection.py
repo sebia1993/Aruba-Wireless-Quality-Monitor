@@ -11,7 +11,8 @@ class Selector:
         self.last={};self.allow_attested=allow_attested
     def plan(self,rows,now,workers):
         """Only fresh persistent service Radio observations; group by physical AP."""
-        self.last={k:v for k,v in self.last.items() if now-v<max(3600,self.cooldown*2)}
+        visible={(r["controller"],r["ap_id"]) for r in rows}
+        self.last={k:v for k,v in self.last.items() if k in visible or now-v<max(3600,self.cooldown*2)}
         ranked=defaultdict(dict)
         for r in rows:
             if (r.get("source")!=("attested-radio" if self.allow_attested else "synthetic") or r.get("status")!="PERSISTENT" or
@@ -20,7 +21,8 @@ class Selector:
                 continue
             score=r.get("score")
             if score is None:continue
-            key=(score,-(r.get("clients") or 0),r["ap_id"])
+            key=(score,r.get("incident_first_at") if r.get("incident_first_at") is not None else now,
+                 -(r.get("clients") or 0),r["ap_id"])
             group=ranked[r["controller"]]
             old=group.get(r["ap_id"])
             if old is None or key<old[0]:group[r["ap_id"]]=(key,r)
@@ -28,22 +30,43 @@ class Selector:
         for controller,group in ranked.items():
             w=workers[controller]
             # The Worker checks live CPU/time budget and target ownership again.
-            choices=sorted(group.values(),key=lambda x:x[0])[:self.per_wlc]
-            pending=w.jobs.pending(now)
-            active_ap={j.target for j in pending if j.name==COMMAND}
-            active_ap.update(j.target for j in w.jobs.list(now) if j.name==COMMAND and j.status=="running")
+            jobs=[j for j in w.jobs.list(now) if j.name==COMMAND]
+            active_ap={j.target for j in jobs if j.status in ("queued","running","deferred")}
+            bindings={j.binding:j for j in jobs if j.binding}
+            if self.allow_attested:
+                # Last admission survives restart in the protected AP ledger.
+                for ap_id in group:
+                    try:binding=binding_from_physical_id(ap_id)
+                    except ValueError:continue
+                    previous=bindings.get(binding)
+                    if previous:
+                        ident=(controller,ap_id)
+                        self.last[ident]=max(self.last.get(ident,float("-inf")),previous.created)
+            choices=sorted(group.values(),key=lambda x:(
+                self.last.get((controller,x[1]["ap_id"]),float("-inf")),x[0]))
+            used_groups={r.get("common_group") for _,r in choices if r["ap_name"] in active_ap}
             n=0
             for _,r in choices:
                 if n>=self.per_round or len(active_ap)>=self.per_wlc:break
                 key=(controller,r["ap_id"])
                 if r["ap_name"] in active_ap or now-self.last.get(key,-1e20)<self.cooldown:continue
+                common_group=r.get("common_group")
+                if common_group and common_group in used_groups:continue
                 rid=hashlib.sha256(f'{controller}|{r["ap_id"]}|{r["observed_at"]//60}'.encode()).hexdigest()[:32]
                 try:
                     # Live selection must carry the physical identity captured
                     # by the merged Radio observation. Demo jobs stay separate.
                     kwargs={"binding":binding_from_physical_id(r["ap_id"])} if self.allow_attested else {}
-                    j=w.submit_detail("auto-"+rid,COMMAND,r["ap_name"],ttl=180,**kwargs)
+                    if self.allow_attested and hasattr(w,"admits_automatic_detail"):
+                        if not w.admits_automatic_detail(r["ap_name"],kwargs["binding"]):continue
+                    # Manual submissions hold the same per-WLC queue lock.
+                    with w.jobs.lock:
+                        current=[j for j in w.jobs.list(now) if j.name==COMMAND
+                                 and j.status in ("queued","deferred","running")]
+                        if len(current)>=self.per_wlc or any(j.target==r["ap_name"] for j in current):continue
+                        j=w.submit_detail("auto-"+rid,COMMAND,r["ap_name"],ttl=180,**kwargs)
                 except (RuntimeError,ValueError):continue
                 active_ap.add(r["ap_name"]);self.last[key]=now;n+=1
+                if common_group:used_groups.add(common_group)
                 submitted.append((controller,j.job_id))
         return submitted

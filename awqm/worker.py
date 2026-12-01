@@ -336,6 +336,16 @@ class ControllerWorker:
     def submit_detail(self,request_id,name,target,ttl=300,binding=None):
         # Separate queue lock allows reservation even while the worker awaits SSH.
         return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding)
+    def admits_automatic_detail(self,target,binding):
+        """Do not reserve work against a busy, untrusted, or throttled WLC."""
+        if not self.lock.acquire(blocking=False):return False
+        try:
+            name="show ap debug client-table"
+            return bool(self.live_detail and self.client_approval and self.client_approval.automatic
+                        and name not in self.detail_disabled
+                        and self.schedule.protection.allowed(Poll(name,60,10,3,True),self.clock())
+                        and current_ap_binding(self,target,int(self.wall()))==binding)
+        finally:self.lock.release()
     def _detail_target(self,job):
         now=int(self.wall())
         if job.name==NEIGHBOR:
@@ -556,6 +566,9 @@ class ControllerWorker:
             available=min(10-self.schedule.protection.budget(now,60,True),150-self.schedule.protection.budget(now,300))
             if not self.schedule.protection.allowed(poll,now) or available<1:
                 self.jobs.defer(job.job_id,"controller_protection");continue
+            guard=getattr(self,"detail_policy_current",None)
+            if guard is not None and not guard(self,job):
+                self.jobs.finish(job.job_id,"skipped","approval_changed",self.wall());continue
             if not self.jobs.start(job.job_id,self.wall()):continue
             try:
                 if self.live_detail and job.name=="show ap debug client-stats":

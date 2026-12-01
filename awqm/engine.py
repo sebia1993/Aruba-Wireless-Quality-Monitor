@@ -528,7 +528,6 @@ class Engine:
                         for name,(reading,snap,bss,assoc) in list(self.live_details.items()):
                             self.live_clients.ingest(reading,name,snap,assoc,bss,radios,self.field_quality,clients,now_wall)
                         self.live_details.clear()
-                        self.live_clients.plan(radios,active,self.field_quality,now_wall,self.workers)
                         self.live_client_views=self.live_clients.publish(radios,active,self.field_quality,clients,now_wall)
                         if self.quality_ledger:
                             self.live_clients.persist_correlations(self.quality_ledger.incidents,radios,active,self.field_quality,now_wall)
@@ -602,6 +601,10 @@ class Engine:
                         self.common_initial_previews.pop(name,None)
                         self.common_initial_captures.pop(name,None)
                         self.controller_load_history[name].clear()
+            if self.live_clients and not self.error and not self.paused:
+                try:self.live_clients.plan(radios,active,self.field_quality,int(self.wall()),self.workers,self.cluster_view)
+                except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
+                    self.error=type(exc).__name__
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
             self.last_result={"mode":"demo" if self.simulation else "diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
