@@ -71,6 +71,9 @@ class Store:
         self.root=Path(root)
         self.root.mkdir(parents=True,exist_ok=True)
         self.lock=RLock()
+        # Shared across protected worker queues for the cluster-wide admission
+        # cap. Idle queue reads need no database or backup lock.
+        self.detail_job_lock=RLock()
         # A backup and another rebuild cannot straddle changes to monthly files.
         # Acquire this lock before the foreground lock and never in the opposite order.
         self._aggregate_lock = Lock()

@@ -5,13 +5,13 @@ not process-local monotonic time. A running job found at startup is failed with
 unknown outcome and never replayed automatically. A still-valid queued job must
 pass fresh target and safety checks before execution.
 """
-import hashlib,hmac,json,secrets,sqlite3,time
+import hashlib,hmac,json,re,secrets,sqlite3,time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict,replace
 from pathlib import Path
 from threading import RLock
-from .jobs import Jobs,Job,TERMINAL
+from .jobs import Jobs,Job,TERMINAL,DETAIL_COMMANDS
 
 class _QueueOperations:
     def get(self,*a):return self._apply(lambda q:q.get(*a))
@@ -74,6 +74,10 @@ class DurableJobs(_QueueOperations):
     def by_request(self,*a):return self._apply(lambda q:q.by_request(*a))
 
 
+class JobJournalError(sqlite3.OperationalError):
+    """The observation finished but its terminal receipt has not committed."""
+
+
 class ProtectedJobs(_QueueOperations):
     """Journal opaque job state in the diagnostic store's single-writer transaction.
 
@@ -84,12 +88,13 @@ class ProtectedJobs(_QueueOperations):
         if store.mode!="diagnostic":raise ValueError("protected jobs require diagnostic storage")
         self.store=store
         self.scope=scope
-        self.lock=store.lock
+        self.lock=store.detail_job_lock
         self.queue=Jobs(history_limit=history_limit)
         self.peers=(self,)
         self.receipts={}
+        self.unacknowledged={}
         self.path=store.root/"core.db"
-        with self.lock,store._db(self.path) as db:
+        with self.lock,store.lock,store._db(self.path) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS protected_jobs(
                     scope TEXT NOT NULL,id TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(scope,id));
@@ -98,17 +103,37 @@ class ProtectedJobs(_QueueOperations):
                     PRIMARY KEY(scope,request));
                 CREATE INDEX IF NOT EXISTS protected_requests_by_job ON protected_job_requests(scope,job);
             """)
-            db.execute("INSERT OR IGNORE INTO metadata VALUES('protected_job_key',?)",(secrets.token_hex(32),))
-            self.key=bytes.fromhex(db.execute("SELECT value FROM metadata WHERE key='protected_job_key'").fetchone()[0])
+            key=db.execute("SELECT value FROM metadata WHERE key='protected_job_key'").fetchone()
+            if key is None:
+                if db.execute("SELECT 1 FROM protected_jobs LIMIT 1").fetchone():
+                    raise ValueError("protected journal key missing")
+                key=(secrets.token_hex(32),)
+                db.execute("INSERT INTO metadata VALUES('protected_job_key',?)",key)
+            if not re.fullmatch("[a-f0-9]{64}",key[0]):raise ValueError("invalid protected journal key")
+            self.key=bytes.fromhex(key[0])
             for ident,raw in db.execute("SELECT id,record FROM protected_jobs WHERE scope=? ORDER BY rowid",(scope,)):
                 job=Job(**json.loads(raw))
-                if ident!=job.job_id or job.target:raise ValueError("invalid protected job")
+                if (ident!=job.job_id or not re.fullmatch("[a-f0-9]{32}",ident) or job.target
+                    or job.name not in DETAIL_COMMANDS or job.status not in TERMINAL|{"queued","deferred","running"}
+                    or not re.fullmatch("(?:manual|auto)-[a-f0-9]{64}",job.request_id)
+                    or not re.fullmatch("[A-Za-z0-9_]{0,96}",job.reason)):
+                    raise ValueError("invalid protected job")
                 self.queue.records[ident]=job
             for request,job,receipt in db.execute(
                 "SELECT request,job,receipt FROM protected_job_requests WHERE scope=?",(scope,)):
-                if job not in self.queue.records:raise ValueError("invalid protected request")
+                if job not in self.queue.records or not re.fullmatch("(?:manual|auto)-[a-f0-9]{64}",request):
+                    raise ValueError("invalid protected request")
                 self.queue.requests[request]=job
-                if receipt:self.receipts[request]=json.loads(receipt)
+                if receipt:
+                    item=json.loads(receipt)
+                    proof=item.pop("proof",None)
+                    expected=self.ref("receipt-v1",scope,request,job,item)
+                    if (not isinstance(proof,str) or not hmac.compare_digest(expected,proof)
+                        or item.get("job_id")!=job or not request.startswith("manual-")):
+                        raise ValueError("invalid protected receipt")
+                    self.receipts[request]=item
+            if any(self.queue.requests.get(j.request_id)!=j.job_id for j in self.queue.records.values()):
+                raise ValueError("protected job missing request")
         def recover(q):
             q.pending(now)
             for job in list(q.records.values()):
@@ -119,10 +144,11 @@ class ProtectedJobs(_QueueOperations):
         self._apply(recover)
 
     def ref(self,kind,*parts):
-        return hmac.new(self.key,json.dumps([kind,*parts],ensure_ascii=False).encode(),hashlib.sha256).hexdigest()
+        return hmac.new(self.key,json.dumps([kind,*parts],sort_keys=True,ensure_ascii=False).encode(),hashlib.sha256).hexdigest()
 
     def _request_key(self,request):
-        if not isinstance(request,str) or not 1<=len(request)<=96:raise ValueError("invalid request ID")
+        if not isinstance(request,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}",request):
+            raise ValueError("invalid request ID")
         kind="manual" if request.startswith("manual-") else "auto"
         return kind+"-"+self.ref("queue-request",request)
 
@@ -136,7 +162,7 @@ class ProtectedJobs(_QueueOperations):
             result=fn(q)
             if q.records==old.records and q.requests==old.requests and receipt is None:return result
             removed=old.records.keys()-q.records.keys()
-            with self.store._db(self.path) as db:
+            with self.store.lock,self.store._db(self.path) as db:
                 for ident in removed:
                     db.execute("DELETE FROM protected_job_requests WHERE scope=? AND job=?",(self.scope,ident))
                     db.execute("DELETE FROM protected_jobs WHERE scope=? AND id=?",(self.scope,ident))
@@ -151,8 +177,9 @@ class ProtectedJobs(_QueueOperations):
                 if receipt is not None:
                     req,details=receipt
                     details=dict(details,job_id=result.job_id,deadline=result.deadline,joined=req!=result.request_id)
+                    proof=self.ref("receipt-v1",self.scope,req,result.job_id,details)
                     db.execute("UPDATE protected_job_requests SET receipt=? WHERE scope=? AND request=?",
-                               (json.dumps(details,allow_nan=False),self.scope,req))
+                               (json.dumps(dict(details,proof=proof),allow_nan=False),self.scope,req))
             self.queue=q
             if removed:self.receipts={k:v for k,v in self.receipts.items() if k in q.requests}
             if receipt is not None:self.receipts[req]=details
@@ -163,6 +190,20 @@ class ProtectedJobs(_QueueOperations):
 
     def get(self,job_id):
         with self.lock:return self.queue.get(job_id)
+
+    def finish(self,job_id,status,reason,now):
+        with self.lock:
+            try:result=super().finish(job_id,status,reason,now)
+            except (sqlite3.Error,OSError) as exc:
+                self.unacknowledged[job_id]=(status,reason,now)
+                raise JobJournalError("job outcome commit failed") from exc
+            self.unacknowledged.pop(job_id,None)
+            return result
+
+    def acknowledge_outcomes(self):
+        with self.lock:
+            for ident,args in tuple(self.unacknowledged.items()):
+                self.finish(ident,*args)
 
     def submit(self,request,name,target,now,ttl=300,binding=None,receipt=None,context=None):
         req=self._request_key(request)

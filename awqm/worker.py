@@ -13,6 +13,7 @@ from .aos8 import (radio_summary,inventory,active_details,associations,cpu_load,
 from .scheduler import Scheduler,DEFAULT_POLLS,Poll
 from .collector import DENIED, UNSUPPORTED
 from .jobs import Jobs
+from .durable_jobs import JobJournalError
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity,fingerprint
 from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
@@ -574,6 +575,17 @@ class ControllerWorker:
             if guard is not None and not guard(self,job):
                 self.jobs.finish(job.job_id,"skipped","approval_changed",self.wall());continue
             if not self.jobs.start(job.job_id,self.wall()):continue
+            if guard is not None:
+                # A verified backup or competing writer can delay the durable
+                # running transition. Re-evaluate at the moment of dispatch.
+                now=self.clock()
+                available=min(10-self.schedule.protection.budget(now,60,True),150-self.schedule.protection.budget(now,300))
+                if self.wall()>=job.deadline:
+                    self.jobs.finish(job.job_id,"expired","deadline_elapsed",self.wall());continue
+                if (self.maintenance_requested or self.schedule.paused or not self.schedule.protection.allowed(poll,now)
+                    or available<1 or not self._live_detail_allowed(job) or not self._detail_target(job)
+                    or not guard(self,job)):
+                    self.jobs.finish(job.job_id,"skipped","dispatch_context_changed",self.wall());continue
             try:
                 if self.live_detail and job.name=="show ap debug client-stats":
                     try:
@@ -608,6 +620,10 @@ class ControllerWorker:
                     while len(self.detail_latest)>100:self.detail_latest.pop(next(iter(self.detail_latest)))
                 self.jobs.finish(job.job_id,"completed","field_validation_pending",self.wall())
                 return reading
+            except JobJournalError:
+                # Retry the receipt commit on explicit storage recovery. The
+                # CLI already ran, so neither reconnect nor retry the command.
+                raise
             except Exception as exc:
                 self.jobs.finish(job.job_id,"failed",type(exc).__name__,self.wall())
                 self._failed(type(exc).__name__)

@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -23,6 +22,16 @@ from awqm.worker import ControllerWorker
 
 
 class ProtectedJobFlowTests(unittest.TestCase):
+    def test_idle_base_poll_cleanup_does_not_wait_for_online_backup(self):
+        with tempfile.TemporaryDirectory() as root:
+            store=Store(root,mode="diagnostic")
+            q=ProtectedJobs(store,"w1",1000)
+            def idle_worker():
+                q.purge_station(1001)
+                return q.pending(1001)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with store.lock:self.assertEqual(pool.submit(idle_worker).result(timeout=2),[])
+
     def test_fixture_poll_to_attested_selection_and_reloaded_receipt(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)
@@ -92,7 +101,32 @@ class ProtectedJobFlowTests(unittest.TestCase):
             with patch.object(store,"_db",side_effect=sqlite3.OperationalError("write failed")):
                 with self.assertRaises(sqlite3.OperationalError):chosen.start(job.job_id,1001)
             self.assertEqual(chosen.get(job.job_id).status,"queued")
-            self.assertEqual(ProtectedJobs(store,chosen.scope,1002).get(job.job_id).reason,"restart_context_lost")
+            chosen.start(job.job_id,1001)
+            from awqm.durable_jobs import JobJournalError
+            with patch.object(store,"_db",side_effect=sqlite3.OperationalError("disk full")):
+                with self.assertRaises(JobJournalError):chosen.finish(job.job_id,"completed","ok",1001)
+            self.assertEqual(chosen.get(job.job_id).status,"running")
+            chosen.acknowledge_outcomes()
+            self.assertEqual(ProtectedJobs(store,chosen.scope,1002).get(job.job_id).status,"completed")
+
+    def test_dispatch_rechecks_deadline_after_slow_running_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            store=Store(root,mode="diagnostic")
+            now=[1000]
+            w=ControllerWorker("w1",lambda:None,clock=lambda:now[0],wall=lambda:now[0],live_detail=True)
+            configure_detail_jobs(None,[w],store,1000)
+            w.detail_policy_current=lambda w,j: True
+            w.schedule.protection.cpu(20,1000)
+            job=w.submit_detail("auto-slow","show ap debug client-table","AP1",ttl=2)
+            start=w.jobs.start
+            def delayed_start(*args):
+                result=start(*args)
+                now[0]=1003
+                return result
+            with patch.object(w.jobs,"start",side_effect=delayed_start), \
+                 patch.object(w,"_live_detail_allowed",return_value=True),patch.object(w,"_detail_target",return_value=True):
+                self.assertIsNone(w._detail_tick())
+            self.assertEqual(w.jobs.get(job.job_id).status,"expired")
 
     def test_abrupt_process_exit_never_replays_inflight_request(self):
         script="""import os,sys

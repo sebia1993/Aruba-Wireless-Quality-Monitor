@@ -632,6 +632,8 @@ class Engine:
     def recover_storage(self):
         with self.lock:
             self.store.recover()
+            for w in self.workers.values():
+                if hasattr(w.jobs,"acknowledge_outcomes"):w.jobs.acknowledge_outcomes()
             self.error=None
     def client_views(self):
         if self.error:return []

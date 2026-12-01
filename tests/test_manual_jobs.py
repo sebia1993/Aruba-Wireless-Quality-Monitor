@@ -133,6 +133,33 @@ class ManualTests(unittest.TestCase):
             records=db.execute("SELECT request,receipt FROM protected_job_requests").fetchall()
             for raw in ["other","request-0000000001",self.radio.radio_id,self.token]:
                 self.assertNotIn(raw,repr(records))
+            data=json.loads(records[0][1])
+            data["user"]=self.worker.jobs.ref("account","unrelated")
+            db.execute("UPDATE protected_job_requests SET receipt=? WHERE request=?",(json.dumps(data),records[0][0]))
+        with self.assertRaisesRegex(ValueError,"invalid protected receipt"):
+            ProtectedJobs(self.store,"w1",1003)
+
+    def test_core_backup_restores_only_retained_aliases_and_never_resends(self):
+        from awqm.durable_jobs import ProtectedJobs
+        from awqm.maintenance import verified_backup,restore_new
+        root=Path(self.temp.name)
+        q=ProtectedJobs(self.store,"w1",1000,history_limit=2)
+        self.worker.jobs=q
+        self.broker=ManualReservations(self.view,{"w1":self.worker},self.audit,self.stop,self.clock)
+        old=self.reserve()
+        q.cancel(old["job_id"],1001)
+        queued=q.submit("auto-2",COMMAND,"AP2",1002)
+        running=q.submit("auto-3",COMMAND,"AP3",1002)
+        q.start(running.job_id,1003)
+        self.assertEqual(self.broker.list("op")["total"],0)
+        verified_backup(self.store,root/"backup")
+        restore_new(root/"backup",root/"restored")
+        restored=ProtectedJobs(Store(root/"restored",mode="diagnostic"),"w1",1004)
+        self.assertFalse(restored.receipts)
+        self.assertIsNone(restored.get(old["job_id"]))
+        self.assertEqual(restored.get(queued.job_id).reason,"restart_context_lost")
+        self.assertEqual(restored.get(running.job_id).reason,"interrupted_outcome_unknown")
+        self.assertFalse(restored.pending(1004))
 
     def test_pause_requested_rejects_new_reservation(self):
         from awqm.operations import Operations

@@ -199,12 +199,12 @@ def detail_policy_current(cfg,worker,job):
         return False
 
 
-def configure_detail_jobs(cfg,workers,store,now):
+def configure_detail_jobs(cfg,workers,store,now,stop=None):
     queues=[]
     for worker in workers:
         worker.jobs=ProtectedJobs(store,worker.controller,now=now)
         worker.detail_grants=({}, {})
-        worker.detail_policy_current=lambda w,j:detail_policy_current(cfg,w,j)
+        worker.detail_policy_current=lambda w,j:(stop is None or not stop.is_set()) and detail_policy_current(cfg,w,j)
         queues.append(worker.jobs)
     for queue in queues:queue.peers=tuple(queues)
 
@@ -249,7 +249,7 @@ def run_service(root,stop,on_ready=None):
         store=Store(safe_path(cfg.root,"data"),mode="diagnostic")
         gate=ConnectionGate(cfg.known_hosts,stop=stop)
         workers=[ControllerWorker(t.id,lambda t=t:gate.connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
-        configure_detail_jobs(cfg,workers,store,time.time())
+        configure_detail_jobs(cfg,workers,store,time.time(),stop)
         # Always open the local history ledger so old incidents remain
         # inspectable after an attestation is revoked or expires.
         quality=QualityLedger(store)
