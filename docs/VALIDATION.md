@@ -2,33 +2,58 @@
 
 ## Prepare the candidate source on a developer PC
 
-Use the candidate run's `AWQM-candidate-evidence` and `AWQM-Windows-dev-x64` artifacts. Place `candidate.json`, `build-sbom.cdx.json`, `BUILD-DEPENDENCIES.txt` and `native-runtime.json` together in a new evidence directory. Use the separately downloaded `AWQM-unified-installer/AWQM.exe` for Windows installation checks. Synthetic modules are available in the Git checkout. The offline installer and the installed app both exclude the fixture generators.
+Download `AWQM-candidate-evidence`, `AWQM-Windows-dev-x64` and `AWQM-unified-installer` from the same candidate run. Place `candidate.json`, `build-sbom.cdx.json`, `BUILD-DEPENDENCIES.txt`, `native-runtime.json` and the installer `AWQM.exe` together in a new evidence directory. Use this installer for Windows installation checks. The Git checkout supplies the synthetic validators.
 
-The following PowerShell example assumes the evidence is in `D:\AWQM-Validation\evidence` and uses two **new** directories for this checkout and private interpreter. Start it on the developer PC with Windows x64 CPython 3.14.10. The preparation step verifies the vendor SQLite download. A restricted PC can use the prepared environment and source locally.
+The PowerShell example uses new directories for the source, private interpreter and isolated virtual environment. Start on a developer PC with Windows x64 CPython 3.14.10. Preparation verifies the vendor SQLite download and installs the recorded dependency versions. Run subsequent trials in this PowerShell session. For offline use, retain the prepared directories at the same absolute paths.
 
 ```powershell
 $evidence = 'D:\AWQM-Validation\evidence'
-$candidate = Get-Content -Raw (Join-Path $evidence 'candidate.json') | ConvertFrom-Json
+$candidate = Get-Content -Raw -ErrorAction Stop (Join-Path $evidence 'candidate.json') | ConvertFrom-Json
 $pins = Join-Path $evidence 'BUILD-DEPENDENCIES.txt'
-if ($candidate.source_sha -cnotmatch '^[0-9a-f]{40}$' -or
-    (Get-FileHash $pins -Algorithm SHA256).Hash -ine $candidate.build_dependencies_sha256) { throw 'Candidate evidence mismatch' }
+if ($candidate.source_sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing candidate source SHA' }
+$digests = @{
+    'AWQM.exe' = $candidate.installer_sha256
+    'BUILD-DEPENDENCIES.txt' = $candidate.build_dependencies_sha256
+    'native-runtime.json' = $candidate.native_runtime_sha256
+    'build-sbom.cdx.json' = $candidate.build_sbom_sha256
+}
+foreach ($name in $digests.Keys) {
+    $actual = (Get-FileHash -LiteralPath (Join-Path $evidence $name) -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($digests[$name] -notmatch '^[0-9a-fA-F]{64}$' -or $actual -ine $digests[$name]) { throw "Hash mismatch for $name" }
+}
 git clone --no-checkout --branch feature/unified-launcher https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor.git D:\AWQM-Validation\src
 if ($LASTEXITCODE) { throw 'Fresh checkout required' }
 Set-Location D:\AWQM-Validation\src
 git checkout --detach $candidate.source_sha
 if ($LASTEXITCODE -or (git rev-parse HEAD) -cne $candidate.source_sha) { throw 'Candidate source mismatch' }
-py -3.14 tools/windows_runtime.py prepare D:\AWQM-Validation\private-python
+py -3.14 -I tools/windows_runtime.py prepare D:\AWQM-Validation\private-python
 if ($LASTEXITCODE) { throw 'Pinned x64 Python and SQLite required' }
+$venv = 'D:\AWQM-Validation\candidate-venv'
+if (Test-Path -LiteralPath $venv) { throw 'Choose a new virtual environment directory' }
+& 'D:\AWQM-Validation\private-python\python.exe' -I -m venv $venv
+if ($LASTEXITCODE) { throw 'Could not create isolated candidate environment' }
+$env:PYTHONPATH = $null
+$env:PYTHONHOME = $null
 $env:PYTHONNOUSERSITE = '1'
-$env:PATH = "D:\AWQM-Validation\private-python;$env:PATH"
-python -m pip install -r $pins
+$env:PATH = "$venv\Scripts;$env:PATH"
+python -I -m pip --isolated install --no-deps -r $pins
 if ($LASTEXITCODE) { throw 'Candidate dependency installation failed' }
 python -m pip check
 if ($LASTEXITCODE) { throw 'Inconsistent dependencies' }
+$installed = @(python -m pip freeze)
+if ($LASTEXITCODE) { throw 'Could not read installed versions' }
+if (Compare-Object @(Get-Content -LiteralPath $pins | Sort-Object) @($installed | Sort-Object)) { throw 'Installed inventory differs from candidate' }
+$runtimeText = python launcher.py --runtime-info
+if ($LASTEXITCODE) { throw 'Native runtime inspection failed' }
+$runtime = $runtimeText | ConvertFrom-Json
+$expected = Get-Content -Raw (Join-Path $evidence 'native-runtime.json') | ConvertFrom-Json
+foreach ($component in 'python','sqlite','openssl','cryptography_openssl') {
+    if (!$expected.$component -or $runtime.$component -cne $expected.$component) { throw "Native runtime mismatch for $component" }
+}
 python -m awqm.scale_validation --help
 ```
 
-Keep the receipt beside the result JSON and verify `installer_sha256` against `Get-FileHash -Algorithm SHA256` of the downloaded EXE. Record the SHA from `git rev-parse HEAD`. Each trial requires a fresh output path. Observe the 100 GB minimum for soak and 150 GB minimum for retained-full. Full retained generation also requires more than 20% of the disk and 20 GB free throughout generation. Last measured dataset size was about 43 GB.
+Keep the verified receipt beside the result JSON and record the SHA from `git rev-parse HEAD`. Each trial requires a fresh output path. Observe the 100 GB minimum for soak and 150 GB minimum for retained-full. Full retained generation also requires more than 20% of the disk and 20 GB free throughout generation. Last measured dataset size was about 43 GB.
 
 The approved capacity is 4 WLCs, 2,000 APs, 4,000 Radios and 20,000 clients. The capacity harness synthesizes documentation-shaped CLI responses and drives real ControllerWorker, Engine, merge, Store and read-model paths without SSH or live data. It uses a controlled poll clock to complete the first collection cycle; elapsed performance durations are real. Ten concurrent in-process read clients issue 50 requests. It does not measure browser rendering, authenticated HTTPS load, real WLC latency, or Windows Service lifecycle.
 

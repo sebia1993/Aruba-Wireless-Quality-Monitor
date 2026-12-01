@@ -8,6 +8,24 @@ from awqm.aos8 import radio_summary,associations,inventory,active_details
 from awqm.client import bss_table
 
 class ScaleValidationTests(unittest.TestCase):
+    def test_cadence_credits_only_exact_valid_committed_radios(self):
+        from dataclasses import replace
+        from awqm.cadence_validation import valid_publications
+        from awqm.model import Radio
+        from awqm.storage import Store
+        with tempfile.TemporaryDirectory() as root:
+            store=Store(root,mode="diagnostic")
+            radio=Radio("ok","ap","AP","w1","5GHz",44,12,0,0,-95,source="aos8-cli-unvalidated")
+            rows=[radio, replace(radio,radio_id="noise",noise=None),
+                  replace(radio,radio_id="range",interference=101),replace(radio,radio_id="util",utilization=None),
+                  replace(radio,radio_id="partial",complete=False),replace(radio,radio_id="old",observed_at=11),
+                  replace(radio,radio_id="wrong-wlc",controller="w2")]
+            store.save_batch(rows)
+            published={r.radio_id:("w1",12) for r in rows}
+            data=store.snapshot()
+            self.assertEqual(valid_publications(data,published),{"ok":12})
+            self.assertFalse(valid_publications(dict(data,pending_writes=1),published))
+
     def test_cadence_never_credits_stale_or_late_publications(self):
         from awqm.cadence_validation import cadence_slot
         self.assertEqual(cadence_slot(15, 74.9, 15, 3), 0)

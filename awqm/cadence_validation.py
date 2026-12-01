@@ -1,9 +1,11 @@
 """Measure scheduled Radio coverage over three real 60-second fixture cycles."""
+from dataclasses import fields
 from pathlib import Path
 import time
 
 from .engine import Engine
 from .maintenance import write_json
+from .model import Radio
 from .scale_validation import mac, p95, workers
 from .storage import Store
 
@@ -14,6 +16,22 @@ def cadence_slot(observed, committed, offset, cycles):
     if 0 <= slot < cycles and observed <= committed < offset + (slot + 1) * 60:
         return slot
     return None
+
+
+def valid_publications(snapshot, published):
+    """Match a new publication to its exact durable WLC, sample and RF data."""
+    if snapshot["pending_writes"]:
+        return {}
+    radio_fields = [field.name for field in fields(Radio)]
+    valid = {}
+    for row in snapshot["radios"]:
+        rid = row["radio_id"]
+        if published.get(rid) != (row["controller"], row["observed_at"]):
+            continue
+        sample = Radio(**{name: row[name] for name in radio_fields})
+        if sample.valid:
+            valid[rid] = sample.observed_at
+    return valid
 
 
 def cadence_test(root):
@@ -39,6 +57,7 @@ def cadence_test(root):
     seen = {}
     delays = {}
     failures = set()
+    unqualified = 0
     max_clients = 0
     start = time.monotonic()
     try:
@@ -51,12 +70,18 @@ def cadence_test(root):
             for controller, outcome in state.get("controllers", {}).items():
                 if outcome.get("command") == "show ap radio-summary" and outcome["status"] != "success":
                     failures.add((controller, outcome.get("observed_at"), outcome["status"]))
-            for rid, observed_at in engine.published_radios:
-                if seen.get(rid) == observed_at:
-                    continue
+            fresh = {rid: (fleet[owners[rid]].controller, at) for rid, at in engine.published_radios
+                     if seen.get(rid) != at}
+            valid = {}
+            if fresh:
+                snapshot = store.snapshot()
+                if not snapshot["pending_writes"]:
+                    valid = valid_publications(snapshot, fresh)
+                    unqualified += len(fresh) - len(valid)
+                    seen.update((rid, at) for rid, (_, at) in fresh.items())
+            for rid, observed_at in valid.items():
                 index = owners[rid]
                 observed = observed_at - epoch
-                seen[rid] = observed_at
                 batch = index, observed
                 delays[batch] = max(delays.get(batch, 0), committed - observed)
                 slot = cadence_slot(observed, committed, index * 15, cycles)
@@ -72,6 +97,7 @@ def cadence_test(root):
         report = {"kind": "synthetic_real_elapsed_radio_cadence", "elapsed_seconds": round(clock(), 3),
                   "slot_seconds": 60, "cycles": cycles, "controller_offsets_seconds": [0, 15, 30, 45],
                   "expected_radio_slots": expected, "valid_on_time": total, "missing_or_late": expected - total,
+                  "unqualified_publications": unqualified,
                   "on_time_ratio": total / expected, "valid_counts_by_wlc_and_cycle": counts,
                   "observed_radio_failures": len(failures),
                   "scheduler_skips_all_commands": [w.schedule.skipped for w in fleet],
