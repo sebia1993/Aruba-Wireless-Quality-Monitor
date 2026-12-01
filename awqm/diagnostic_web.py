@@ -30,10 +30,10 @@ def certificate_status(expires_at, now):
     seconds_left=expires_at-now
     days=max(0,seconds_left//86400)
     if seconds_left<=0: level="expired"
-    elif days<=7: level="urgent"
-    elif days<=30: level="warning"
+    elif seconds_left<=7*86400: level="urgent"
+    elif seconds_left<=30*86400: level="warning"
     else: level="normal"
-    return {"certificate_days":days,"certificate_warning":days<=30,"certificate_warning_level":level}
+    return {"certificate_days":int(days),"certificate_warning":level!="normal","certificate_warning_level":level}
 
 class CoordinatedVerifier:
     def __init__(self,worker,gate,verify,stop,operations=None):

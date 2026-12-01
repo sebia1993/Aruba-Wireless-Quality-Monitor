@@ -391,7 +391,8 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw)["selected_history_capacity"],{"enabled":False,"available":False})
                 self.assertEqual(json.loads(raw)["configured_role_counts"],{"admin":1,"operator":1})
-                for days,level in ((31,"normal"),(30,"warning"),(8,"warning"),(7,"urgent"),(1,"urgent"),(0,"expired")):
+                for days,level in ((31,"normal"),(30.5,"normal"),(30,"warning"),(8,"warning"),
+                                   (7.5,"warning"),(7,"urgent"),(1,"urgent"),(0,"expired")):
                     with self.subTest(expiry_days=days), patch("awqm.diagnostic_web.time.time",return_value=t):
                         proxy.expires_at=t+days*86400
                         if days==0:
