@@ -2,6 +2,7 @@ import tempfile,json,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
+from t04_evidence import labels
 from awqm.client_correlation import ClientCorrelation,CorrelationApproval,load_correlation_approvals,CHECKS
 from awqm.station_validation import StationApproval,AssociationStamp
 from awqm.live_clients import LiveClients,ClientApproval
@@ -23,7 +24,7 @@ class CorrelationTests(unittest.TestCase):
         t=1360
         rows={"a":observation(t,20,35,0),"b":observation(t,60,25,60),"c":observation(t,65,22,70)}
         got=c.evaluate(rows,t)
-        self.assertEqual(got["a"]["candidate"],"RF03")
+        labels(self, "M10", got["a"]["candidate"], "RF03")
         self.assertEqual(got["a"]["confidence"],"low")
         self.assertEqual(got["a"]["peer_degraded"],2)
         self.assertEqual(got["a"]["peer_comparable"],2)
@@ -42,14 +43,17 @@ class CorrelationTests(unittest.TestCase):
     def test_peer_baselines_require_common_time_window(self):
         # Current intervals coincide; earlier peer intervals may not.
         # Twelve seconds of skew is exactly 80% overlap for 60s intervals.
-        for shift,expected in ((0,True),(12,True),(13,False),(60,False)):
+        for case,shift,expected in (("B21",0,True),("B22",12,True),("B23",13,False),("B24",60,False)):
             with self.subTest(shift=shift):
                 c=ClientCorrelation({"w1":CorrelationApproval("station",900,3000)})
                 c.evaluate({"a":observation(1000),"b":observation(1000),
                             "c":observation(1000+shift)},1000+shift)
                 rows={"a":observation(1360,20,35,0),"b":observation(1360,60,25,60),
                       "c":observation(1360,65,22,70)}
-                self.assertEqual("a" in c.evaluate(rows,1360),expected)
+                result = c.evaluate(rows,1360)
+                labels(self, case, result.get("a", {}).get("candidate", "UNKNOWN"),
+                       "RF03" if expected else "UNKNOWN", () if expected else ("RF03",))
+                self.assertEqual("a" in result,expected)
         # 80% overlap is insufficient when the baseline ends differ >30s.
         c=ClientCorrelation({"w1":CorrelationApproval("station",900,3000)})
         c.evaluate({"a":observation(1100),"b":{**observation(1100),"start":920},
@@ -66,7 +70,7 @@ class CorrelationTests(unittest.TestCase):
         self.assertFalse(c.evaluate(rows,1360))
 
     def test_current_cohort_requires_common_window(self):
-        for shift,expected in ((0,True),(6,True),(7,False),(12,False)):
+        for case,shift,expected in (("B25",0,True),("B26",6,True),("B27",7,False),("B28",12,False)):
             with self.subTest(shift=shift):
                 c=ClientCorrelation({"w1":CorrelationApproval("station",900,3000)})
                 c.evaluate({k:observation(1000) for k in ("a","b","c")},1000)
@@ -74,6 +78,8 @@ class CorrelationTests(unittest.TestCase):
                       "b":observation(1360-shift,60,25,60),
                       "c":observation(1360+shift,65,22,70)}
                 result=c.evaluate(rows,1360+shift)
+                labels(self, case, result.get("a", {}).get("candidate", "UNKNOWN"),
+                       "RF03" if expected else "UNKNOWN", () if expected else ("RF03",))
                 self.assertEqual("a" in result,expected)
                 if expected:
                     self.assertEqual(result["a"]["peer_comparable"],2)

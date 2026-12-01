@@ -1,6 +1,8 @@
 """Additional T04 labelled combinations at the validated measurement boundary."""
 import unittest
 
+from t04_evidence import labels
+
 from awqm.cause_candidates import evaluate_rf07, evaluate_rf08
 
 
@@ -19,9 +21,10 @@ class LabelledCauseBoundaryTests(unittest.TestCase):
             ({"noise": -75, "wifi_neighbor_explained": True}, "UNKNOWN"),
             ({"noise": -75, "overlap_ratio": .799}, "UNKNOWN"),
         )
-        for changes, label in rf_cases:
+        for index, (changes, label) in enumerate(rf_cases, 1):
             with self.subTest(domain="RF07", changes=changes):
-                self.assertEqual(evaluate_rf07(dict(rf, **changes), risk)["code"], label)
+                observed = evaluate_rf07(dict(rf, **changes), risk)["code"]
+                labels(self, f"B{index:02}", observed, label, ("RF07",) if label == "UNKNOWN" else ())
 
         prev = dict(radio_id="r1", observed_at=940, epoch="ep", source="d03",
                     counter_verified=True, mgmt_frames=100)
@@ -33,6 +36,7 @@ class LabelledCauseBoundaryTests(unittest.TestCase):
             ({"approval_valid": False}, {}, "UNKNOWN"),
             ({"radio_id":"r2"}, {}, "UNKNOWN"), ({}, {"overlap_ratio": .799}, "UNKNOWN"),
         )
-        for before, after, label in counter_cases:
+        for index, (before, after, label) in enumerate(counter_cases, 13):
             with self.subTest(domain="RF08", before=before, after=after):
-                self.assertEqual(evaluate_rf08(dict(prev, **before), dict(curr, **after), risk)["code"], label)
+                observed = evaluate_rf08(dict(prev, **before), dict(curr, **after), risk)["code"]
+                labels(self, f"B{index:02}", observed, label, ("RF08",) if label == "UNKNOWN" else ())

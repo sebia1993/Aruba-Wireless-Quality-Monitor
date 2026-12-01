@@ -1,6 +1,7 @@
 import json, tempfile, unittest
 from dataclasses import asdict, replace
 from awqm.model import Radio, delta, select_active
+from t04_evidence import labels
 from awqm.analysis import State, advance, radio_score, retry_ratio, client_quality, client_impact
 from awqm.collector import command, TaskQueue, Task
 from awqm.parser import normalized_snapshot
@@ -24,7 +25,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(s.open_incident)
         for t in (300,360,420):
             s=advance(s,radio(t,u=40))
-        self.assertEqual(s.status,"RESOLVED")
+        labels(self, "M11", s.status, "RESOLVED")
         self.assertFalse(s.open_incident)
     def test_missing_never_recovers(self):
         s=State()
@@ -32,7 +33,7 @@ class AnalysisTests(unittest.TestCase):
             s=advance(s,radio(t))
         for t in (240,300,360):
             s=advance(s,radio(t,u=None))
-        self.assertEqual(s.status,"UNKNOWN")
+        labels(self, "M08", s.status, "UNKNOWN", ("RESOLVED", "NORMAL"))
         self.assertTrue(s.open_incident)
     def test_gap_duplicate_epoch(self):
         s=advance(State(),radio())

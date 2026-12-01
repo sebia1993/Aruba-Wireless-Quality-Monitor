@@ -2,6 +2,7 @@ import unittest,tempfile,json
 from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
+from t04_evidence import labels
 from awqm.station_validation import (age_seconds,stamp,continuous,collect,successful_retry,
     StationApproval,load_station_approvals,CHECKS,StationUnavailable,AssociationStamp,station_target_binding)
 from awqm.aos8 import ParseError
@@ -171,7 +172,8 @@ class StationTests(unittest.TestCase):
         for bad in (replace(b,validated=False),replace(b,unit="ms"),replace(b,epoch="new"),
                     replace(b,value=0),replace(b,value=100_000_000),replace(b,scope="tx")):
             self.assertIsNone(measured(a,bad))
-        self.assertEqual(measured(replace(a,scope="tx"),replace(b,scope="tx")).scope,"tx")
+        directional = measured(replace(a,scope="tx"),replace(b,scope="tx"))
+        labels(self, "M07", directional.scope, "tx", ("whole_interval",))
 
     def test_worker_live_station_job(self):
         from awqm.worker import ControllerWorker

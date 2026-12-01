@@ -17,6 +17,7 @@ from awqm.incidents import Incidents, ReviewConflict
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
 from test_incidents import observation, snap
+from t04_evidence import labels
 
 
 def _peers(impacted=2):
@@ -49,7 +50,8 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                  "d03": {(radio.ap_name, binding, 0): row}}
         args = provider.resolve(radio, quality, snapshot=snap(1360), detail_frame=frame, now=1360)["rf08"]
         result = evaluate_rf08(args["prev"], args["curr"], quality)
-        self.assertEqual((result["code"], result["withhold_reason"]), ("UNKNOWN", "counter_reset_or_decrease"))
+        labels(self, "M09", result["code"], "UNKNOWN", ("RF08",))
+        self.assertEqual(result["withhold_reason"], "counter_reset_or_decrease")
 
     def test_service_prefers_supported_client_cohort_across_ssids_and_persists_evidence(self):
         from dataclasses import replace
@@ -523,7 +525,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
             self.assertEqual(ev_norm_first["cause_evaluation"]["withheld"], other["cause_evaluation"]["withheld"])
 
         codes = {c["code"] for c in ev_norm_first["candidates"]}
-        self.assertEqual(codes, {"AP01", "AP02", "RF01", "RF03", "RF04", "RF05", "RF08"})
+        labels(self, "M06", codes, {"AP01", "AP02", "RF01", "RF03", "RF04", "RF05", "RF08"}, ("RF07",))
         self.assertNotIn("RF07", codes)
         rf07_wh = [w for w in ev_norm_first["cause_evaluation"]["withheld"] if w["evaluated_for"] == "RF07"]
         self.assertEqual(rf07_wh, [{
@@ -752,7 +754,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
 
         # 3) Missing or unclear wifi_neighbor_explained MUST NEVER pass as False.
         clear_rf07 = dict(norm_empty["rf07"], field_validated=True, overlap_ratio=0.90)
-        self.assertEqual(evaluate_rf07(clear_rf07, risk0)["code"], "RF07")
+        labels(self, "M05", evaluate_rf07(clear_rf07, risk0)["code"], "RF07")
         self.assertEqual(evaluate_rf07({k: v for k, v in clear_rf07.items() if k != "wifi_neighbor_explained"}, risk0)["withhold_reason"], "neighbor_explanation_unclear")
         self.assertEqual(evaluate_rf07(dict(clear_rf07, wifi_neighbor_explained=None), risk0)["withhold_reason"], "neighbor_explanation_unclear")
 
@@ -784,7 +786,9 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         self.assertEqual(views_rf05[r0.radio_id]["rows"][0]["candidate"], "RF05")
         norm_rf05 = normalize_collection_inputs(r0, q0, snapshot=s0, neighbor_views=views_rf05, now=1367)
         res_rf05 = evaluate_rf07(norm_rf05["rf07"], risk0)
-        self.assertEqual((res_rf05["code"], res_rf05["withhold_reason"]), ("UNKNOWN", "explained_by_wifi_neighbors"))
+        labels(self, "M04", (views_rf05[r0.radio_id]["rows"][0]["candidate"], res_rf05["code"]),
+               ("RF05", "UNKNOWN"), ("RF07",))
+        self.assertEqual(res_rf05["withhold_reason"], "explained_by_wifi_neighbors")
         self.assertEqual(res_rf05["contrary_evidence"], ["wifi_neighbor_contention_present"])
 
         # 8) Real Engine(live_neighbors=LiveNeighbors(...)).pulse() passes LiveNeighbors.publish() to RF07 evaluation!
@@ -2210,7 +2214,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                                     {
                                         "client_mac": sp["mac"], "bssid": bssid_5g, "ssid": ssid_5g,
                                         "health": sp["final_health"] if et >= sp["start_at"] else sp.get("base_health", 90),
-                                        "ack_snr": 18 if et >= sp["start_at"] else 32,
+                                        "ack_snr": sp.get("final_snr", 18) if et >= sp["start_at"] else 32,
                                         "tx_rate": sp["final_rate"] if et >= sp["start_at"] else sp.get("base_rate", 180.0),
                                     }
                                     for sp in active_specs
@@ -2286,6 +2290,7 @@ class TestApprovedCauseCandidates(unittest.TestCase):
             {"mac": "02:aa:bb:cc:dd:05", "start_at": 1780, "end_at": 1810, "final_delta": 50000, "final_ret_delta": 500, "final_health": None, "base_health": None, "final_rate": 180.0, "has_baseline": False},  # incomparable health=None!
         ])
         by1 = {c["code"]: c for c in d1["evidence"]["candidates"]}
+        labels(self, "M01", {"RF01", "RF02"} & by1.keys(), ("RF01", "RF02"))
         self.assertEqual((by1["RF01"]["method"], by1["RF01"]["confidence"]), ("indirect", "low"))
         self.assertEqual((by1["RF02"]["method"], by1["RF02"]["confidence"]), ("indirect", "low"))
         self.assertIn("indirect_qualitative_activity", by1["RF01"]["basis"])
@@ -2372,9 +2377,26 @@ class TestApprovedCauseCandidates(unittest.TestCase):
             {"mac": "02:aa:bb:cc:dd:72", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
             {"mac": "02:aa:bb:cc:dd:73", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
         ])
-        self.assertFalse({"RF01", "RF02"} & {c["code"] for c in d8["evidence"]["candidates"]})
+        idle_codes = {c["code"] for c in d8["evidence"]["candidates"]}
+        labels(self, "M02", {"RF01", "RF02"} & idle_codes, (), ("RF01", "RF02"))
         wh8 = {x["evaluated_for"]: x["withhold_reason"] for x in d8["evidence"]["cause_evaluation"]["withheld"]}
         self.assertEqual(wh8.get("RF02"), "idle_low_rate_client")
+
+        # Heavy, fast transmitter on a congested Radio, with two active and healthy peers.
+        healthy = dict(start_at=1780, end_at=1810, final_health=90, final_snr=32,
+                       final_rate=180.0)
+        stations = [
+            dict(healthy, mac="02:aa:bb:cc:dd:81", final_delta=1000, final_ret_delta=50),
+            dict(healthy, mac="02:aa:bb:cc:dd:82", final_delta=120, final_ret_delta=6),
+            dict(healthy, mac="02:aa:bb:cc:dd:83", final_delta=120, final_ret_delta=6),
+        ]
+        healthy_detail, _, _, _, _ = run_cohort_scenario("healthy_dominant_sender", client_specs=stations)
+        healthy_evidence = healthy_detail["evidence"]
+        labels(self, "M03", {row["code"] for row in healthy_evidence["candidates"]},
+               ("RF04",), ("RF01", "RF02", "RF03"))
+        healthy_withheld = {row["evaluated_for"]: row for row in healthy_evidence["cause_evaluation"]["withheld"]}
+        self.assertEqual(healthy_withheld["RF01"]["withhold_reason"], "insufficient_peer_impact")
+        self.assertIn("comparable_peers=2,impacted=0", healthy_withheld["RF01"]["contrary_evidence"])
 
         # 9) Measured/estimated Airtime contract preserved & legacy indirect read-only report compat (no DB mutation)!
         risk = {"status": "PERSISTENT", "observed_at": 1810, "radio_id": "fixture:ap1:0"}
