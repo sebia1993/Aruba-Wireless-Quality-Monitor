@@ -70,7 +70,8 @@ def matrix(worker):
         elif ((command_id == "D07" and getattr(worker,"ap_ports",None) is not None)
               or (command_id == "D04" and getattr(worker,"rf_summary",None) is not None)
               or (command_id == "D08" and getattr(worker,"arm_history",None) is not None)
-              or (command_id == "D03" and getattr(worker,"radio_stats",None) is not None)):
+              or (command_id == "D03" and getattr(worker,"radio_stats",None) is not None)
+              or (command_id == "D06" and getattr(worker,"monitor_ap_list",None) is not None)):
             implementation = "protected_detail"
             configured = True
             latched = name in worker.detail_disabled

@@ -32,6 +32,8 @@ from .arm_history import arm_history
 from .live_arm_history import ARMHistory, COMMAND as ARM_HISTORY
 from .radio_stats import radio_stats
 from .live_radio_stats import RadioStats, COMMAND as RADIO_STATS
+from .monitor_ap_list import monitor_ap_list
+from .live_monitor_ap import MonitorApList, COMMAND as MONITOR_AP_LIST
 from .selected_history import capture as capture_selected_history, Receipt
 
 PARSERS={
@@ -64,7 +66,7 @@ class Reading:
     selected_receipt: Receipt|None=None
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None):
         self.controller=controller;self.session_factory=session_factory
         self.clock=clock;self.wall=wall
         self.field_approval=field_approval;self.enable_cluster=enable_cluster;self.neighbor_approval=neighbor_approval;self.history_approval=history_approval;self.manual_detail=bool(manual_detail);self.resource_approval=resource_approval;self.anchor_approval=anchor_approval
@@ -73,6 +75,7 @@ class ControllerWorker:
         self.rf_summary=RFSummary(rf_approval) if live_detail and rf_approval is not None else None
         self.arm_history=ARMHistory(arm_approval) if live_detail and arm_approval is not None else None
         self.radio_stats=RadioStats(stats_approval) if live_detail and stats_approval is not None else None
+        self.monitor_ap_list=MonitorApList(monitor_approval) if live_detail and monitor_approval is not None else None
         self.selected_detail_next=float("-inf")
         self.retain_selected_history=False
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
@@ -100,6 +103,7 @@ class ControllerWorker:
         if self.rf_summary:self.rf_summary.clear()
         if self.arm_history:self.arm_history.clear()
         if self.radio_stats:self.radio_stats.clear()
+        if self.monitor_ap_list:self.monitor_ap_list.clear()
         if self.session is not None:
             try:self.session.close()
             finally:self.session=None
@@ -158,9 +162,9 @@ class ControllerWorker:
             if p is None:
                 reading=self._detail_tick()
                 # Existing detail reservations take priority over selected investigations.
-                if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats) and not self.jobs.pending(self.wall()):
+                if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list) and not self.jobs.pending(self.wall()):
                     reading=self._selected_detail_tick()
-                if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS)):
+                if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST)):
                     # Do not retain AP/client targets, payloads or exception text.
                     self.detail_outcomes[reading.command]=(reading.status,reading.observed_at,reading.generation)
                 return reading
@@ -250,6 +254,7 @@ class ControllerWorker:
                     "rf_summary_evidence":self.rf_summary.project(self,fingerprint(self.session),int(self.wall())) if self.rf_summary else None,
                     "arm_history_evidence":self.arm_history.project(self,fingerprint(self.session),int(self.wall())) if self.arm_history else None,
                     "radio_stats_evidence":self.radio_stats.project(self,fingerprint(self.session),int(self.wall())) if self.radio_stats else None,
+                    "monitor_ap_list_evidence":self.monitor_ap_list.project(self,fingerprint(self.session),int(self.wall())) if self.monitor_ap_list else None,
                     "heartbeat_age_seconds":round(max(0,now-self.last_heartbeat),1)}
         finally:self.lock.release()
     def user_frame(self):
@@ -362,7 +367,7 @@ class ControllerWorker:
         protection=self.schedule.protection
         available=min(10-protection.budget(now,60,True),150-protection.budget(now,300))
         if available<1:return None
-        options=[(path,parser) for path,parser in ((self.ap_ports,port_status),(self.rf_summary,rf_summary),(self.arm_history,arm_history),(self.radio_stats,radio_stats)) if path]
+        options=[(path,parser) for path,parser in ((self.ap_ports,port_status),(self.rf_summary,rf_summary),(self.arm_history,arm_history),(self.radio_stats,radio_stats),(self.monitor_ap_list,monitor_ap_list)) if path]
         # Oldest eligible command path first; one combined selected
         # attempt per WLC/60s. Never expand the existing detail budget.
         for path,parser in sorted(options,key=lambda x:x[0].next_round):
@@ -392,7 +397,7 @@ class ControllerWorker:
                         else:
                             path.record(target,context,at,value)
                             status="success"
-                            if self.retain_selected_history:
+                            if self.retain_selected_history and cmd in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS):
                                 receipt=capture_selected_history(self,path,target,fingerprint(self.session),started,at)
                                 if receipt is None:status="withheld"
                 # Generic engine ingestion must never treat these as client data.

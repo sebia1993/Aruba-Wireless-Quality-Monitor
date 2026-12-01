@@ -49,3 +49,8 @@ The [official AOS 8 client trail reference](https://arubanetworking.hpe.com/tech
 ## D06 monitored AP list (offline only)
 
 The [AOS 8 CLI reference](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-mon-list.htm) documents the AOS 8.9+ Monitored AP Table and Start/Length/Total/capacity footer. Use `python -m awqm.probe monitor-ap-list local.txt --ap-name DEMO-AP`. Preserve the exact command echo in the local capture; this binds the expected textual target, not a verified physical observer. This bounded contract accepts a complete single page with unambiguous single-token or blank ESSID and known column layout. It refuses other versions, wrapped rows, duplicate BSSIDs and inconsistent pagination. Reported SNR/RSSI, timer ticks, classification and channel fields remain raw; no RF occupancy, current interferer, coverage or cause claim. Default output is identity-free; --detail is sensitive and for local review only. Empty data does not prove absence. No live CLI admission or scheduler integration.
+
+
+### D06 protected conditional service collection
+
+Optional default-off service collection is gated by `config/monitor-ap-validation.json` (`aos8-monitor-ap-list-v1`), reusing the selected physical AP preflight, unique RF anomaly trigger (`RFSummary`), shared 60-second WLC selected-detail cooldown, 180-second per-AP cooldown, and standard-profile-only protection. Raw neighbor BSSIDs and ESSIDs are never retained or exposed in the admin operations projection (`monitor_ap_list_evidence`); only bounded band/AP-type counts, non-transmitted count, raw SNR maxima, and unverified provenance flags are reported.
