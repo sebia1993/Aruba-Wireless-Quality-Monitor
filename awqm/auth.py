@@ -122,3 +122,6 @@ class Auth:
         with self.lock:
             self.roles=validate_roles(mapping)
             self._prune(self.clock())
+    def role_counts(self):
+        with self.lock:
+            return {role: sum(current == role for current in self.roles.values()) for role in ("admin","operator")}

@@ -18,6 +18,8 @@ class MaintenanceTests(unittest.TestCase):
             m=Maintenance(s,p/"backups",lambda:now[0],lambda _:Usage(100*10**9,40*10**9,60*10**9))
             a=m.tick()
             self.assertEqual(a["status"],"ok")
+            self.assertGreater(a["database_bytes"],0)
+            self.assertEqual(a["data_free_bytes"],60*10**9)
             self.assertEqual(a["last_aggregated_day"],"20261101")
             b=p/"backups"/a["last_backup"]
             self.assertTrue(verify(b)["include_aggregates"])

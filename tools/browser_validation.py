@@ -294,11 +294,11 @@ def cross_menu_search(page):
     with page.expect_response(lambda reply: "/api/interests/remove" in reply.url and reply.status == 200):
         interests.get_by_role("button", name="계정 저장 전체 삭제", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
-    expect(page.locator("#notice")).to_contain_text("계정 저장 관심 Radio 1건을 모두 삭제했습니다.")
+    expect(page.locator("#notice")).to_contain_text("계정 저장 관심 대상 1건을 모두 삭제했습니다.")
     with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
-    expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 Radio가 없습니다.")
+    expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 대상이 없습니다.")
     search.get_by_role("button", name="검색", exact=True).click()
     radios = page.get_by_role("region", name="AP / Radio")
     expect(radios.get_by_role("button", name="관심 추가", exact=True)).to_be_visible()
@@ -450,10 +450,18 @@ def browser_test(output):
                             expect(interests.get_by_text("1 / 20건",exact=True)).to_be_visible()
                             expect(interests.get_by_text("물리 AP",exact=True)).to_be_visible()
                             expect(interests).not_to_contain_text("02:00:00:00:00:01")
+                            with page.expect_response(lambda r: "/api/interests/add-ap" in r.url and r.status == 200):
+                                interests.get_by_role("button",name="서버 저장",exact=True).click()
+                            page.reload()
+                            page.get_by_role("button",name="관심 대상",exact=True).click()
+                            interests.get_by_role("button",name="서버 저장 목록 불러오기",exact=True).click()
+                            expect(interests.get_by_text("물리 AP",exact=True)).to_be_visible()
+                            expect(interests.get_by_text("계정 저장 · 관측 중",exact=True)).to_be_visible()
                             with page.expect_response(lambda reply:"/api/ap-radios?" in reply.url):
                                 interests.get_by_role("button",name="현재 관측 조회",exact=True).click()
                             expect(page.locator(".physical-ap-panel tbody tr")).to_have_count(2)
-                            interests.get_by_role("button",name="관심 전체 해제",exact=True).click()
+                            with page.expect_response(lambda r: "/api/interests/remove" in r.url and r.status == 200):
+                                interests.get_by_role("button",name="계정 저장 삭제",exact=True).click()
                             expect(interests.get_by_text("등록된 관심 대상 없음",exact=True)).to_be_visible()
                             page.locator('[data-view="radios"]').click()
                             page.locator("#search").fill("DEMO-BROWSER-0001")
@@ -532,6 +540,8 @@ def browser_test(output):
                             page.locator('[data-view="admin"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
+                            expect(page.get_by_role("button",name="관리자 상태 조회",exact=True)).to_have_count(0)
+                            expect(page.get_by_role("region",name="보호된 단말 접속 이력")).to_have_count(0)
                             expect(page.locator("#cl02-history")).to_have_count(0)
                             require(verified_get(context,url,"/api/admin/cl02-history?start=0&end=1",cert)[0]==403,
                                     "operator CL02 history endpoint not denied")
@@ -602,6 +612,13 @@ def browser_test(output):
                         page.locator('[data-view="admin"]').click()
                         page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
+                        expect(page.get_by_text("등록 계정 · 관리자 1명 · 운영자 1명",exact=True)).to_be_visible()
+                        association=page.get_by_role("region",name="보호된 단말 접속 이력")
+                        association.get_by_role("textbox",name="정확한 SSID").fill("fixture-network")
+                        with page.expect_response(lambda r: r.url.endswith("/api/association-history/search")) as filtered:
+                            association.get_by_role("button",name="접속 이력 조회").click()
+                        require(filtered.value.status==200,"admin association history filter failed")
+                        expect(association).to_contain_text("이력 수집 비활성 또는 현장 승인 만료")
                         capacity=page.locator("#selected-history-capacity")
                         expect(capacity).to_contain_text("저장 이력 24 / 50000건")
                         expect(capacity).to_contain_text("조회 범위 밖에 보존된 이력 0건")

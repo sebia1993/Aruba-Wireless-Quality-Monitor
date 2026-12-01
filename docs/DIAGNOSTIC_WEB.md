@@ -46,9 +46,10 @@ Raw history limited to seven days and 2,000 rows; missing data stays unknown.
 CSV/HTML export is field-unvalidated and contains no internal Radio MAC.
 An existing authorized user may read old observations when collection fails.
 Reports and login/logout/admin status access are recorded in protected
-logs/web-audit.db, not including credentials or tokens. Audit retention and
-comprehensive backup remain pending. Access to audit records is local
-administrative only; the admin endpoint returns counts, not identities.
+logs/web-audit.db, without credentials or tokens. The protected retention
+policy covers 365 days of audit history. Authorized daily/weekly backups can
+include the audit database. Access to individual audit records requires local
+administrative access. The admin endpoint returns aggregate counts.
 
 ## Global search and client detail
 
@@ -67,7 +68,34 @@ The client ID is a process-local pseudonym. A new tab, refresh, or direct link
 checks the active session and revalidates the current publication and metric
 approvals. The dashboard clears client values when the observation expires or
 is withdrawn. Both operator and admin roles can view eligible ephemeral client
-observations. Stored association history remains a separate admin-only query.
+observations. Admin search also provides an explicit retained association
+query with the submitted AP name, WLC, band or exact protected client ID.
+The optional exact SSID and KST interval apply to the last positive observation
+of each segment. The service checks the current grants before counting and
+paginating. Filter values travel in the HTTPS form body and are omitted from
+the audit event. See [Association history](ASSOCIATION_HISTORY.md).
+
+## Account interests
+
+Open a Radio detail and select **동일 물리 AP Radio 조회** to confirm the
+physical group. Add the AP or Radio to the tab, then choose **서버 저장** in
+**관심 대상**. The account shares 20 saved slots between APs and Radios.
+After signing in or refreshing, choose **서버 저장 목록 불러오기**. A saved AP
+can reopen through a different Radio on the same physical AP after a restart
+or rename. When its mapping is absent, the account can still delete the AP.
+The SQLite AP table stores the keyed digest of the scoped physical identity,
+creation time and account owner. Public IDs rotate with the running service.
+Verified backups of interests.db preserve the protected digest key. An account
+entry lasts until the operator deletes it. Clients stay in tab memory because
+the live ID rotates and the separate 30-day history requires admin grants.
+
+## Administrative status
+
+In **운영 관리**, admins can inspect aggregate role counts, certificate lifetime,
+audit totals, SQLite file sizes and free capacity at the last maintenance pass.
+SQLite size includes WAL and shared-memory files in the data directory. Expiry
+remains driven by the existing protected retention settings. Account mapping,
+approval policies and restore operations use the protected local procedures.
 
 Actual network sharing, certificate chain/client trust, Windows firewall,
 service ACL, WLC account/CPU and 72-hour field operation are not verified

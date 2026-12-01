@@ -200,7 +200,31 @@ class DiagnosticView:
                             or not 0<=now-resource["observed_at"]<=(360 if label=="memory" else 240)):
                             resource.update(status="stale",data=None)
             return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows)}
-    def ap_radios(self,token,page=1,size=20):
+    def physical_interest_target(self, anchor):
+        """Return a private identity only for a Radio with a validated AP mapping."""
+        with self.lock:
+            return self.ap_index.get(anchor)
+
+    def physical_interest_anchors(self, fingerprints, ap_fingerprint):
+        """Resolve saved APs against one cached publication, including sibling Radio changes."""
+        anchors = {}
+        with self.lock:
+            current = bool(self.meta.get("available") and 0 <= int(self.clock())-self.meta["published_at"] <= 20)
+            seen = {}
+            for row in self.rows:
+                physical = self.ap_index.get(row["id"])
+                if physical is None:
+                    continue
+                if physical not in seen:
+                    seen[physical] = ap_fingerprint(physical)
+                fingerprint = seen[physical]
+                if fingerprint in fingerprints:
+                    observed = current and row["freshness"] == "observed"
+                    if fingerprint not in anchors or (observed and not anchors[fingerprint][2]):
+                        anchors[fingerprint] = (row["id"], row["ap_name"], observed)
+        return anchors
+
+    def ap_radios(self,token,page=1,size=20,*,ap_fingerprint=None):
         """Resolve an opaque Radio token to stored physical AP identity.
 
         Reuse freshness/attestation masking, including stale retained rows.
@@ -213,7 +237,8 @@ class DiagnosticView:
             physical=self.ap_index.get(token)
             # Domain-separated, process-scoped opaque group key; not an
             # address, inventory identifier or additional lookup capability.
-            group_id=self.token("physical-ap\x00"+physical) if physical is not None else None
+            identity=ap_fingerprint(physical) if physical is not None and ap_fingerprint else physical
+            group_id=self.token("physical-ap\x00"+identity) if identity is not None else None
             return {**{k:result.get(k) for k in ("available","published_at","rows","total","page","size")},
                     "identity_available":physical is not None,"group_id":group_id}
     def operation_status(self):
@@ -295,9 +320,9 @@ class DiagnosticView:
                 "rows":[receipt_summary(row,self.token) for row in page],
                 "next_cursor":None if cursor is None else
                     {"received_at":cursor[0],"receipt_id":cursor[1]}}
-    def association_page(self,ident,page):
+    def association_page(self,ident,page,**filters):
         if self.association_history is None:return {"enabled":False,"rows":[],"total":0,"page":page,"size":50}
-        return self.association_history.page(int(self.clock()),ident,page)
+        return self.association_history.page(int(self.clock()),ident,page,**filters)
     def history(self,token,start,end,resolution="raw"):
         if (not isinstance(token,str) or len(token)!=32 or resolution not in WINDOWS
             or type(start) is not int or type(end) is not int or not 0<=start<end or end-start>WINDOWS[resolution]):

@@ -258,6 +258,16 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(req("GET",history_path,headers=h)[0],403)
                 admin_token=auth.login("admin","fixture")
                 admin_h={"Cookie":"__Host-awqm_session="+admin_token}
+                association_path="/api/association-history/search"
+                search_form={"id":"","page":"1","q":"DEMO","ssid":"private-network-filter",
+                             "controller":"w1","band":"5GHz","start":"","end":"","csrf":auth.session(admin_token).csrf}
+                for request_headers,expected in ((form,401),({**form,**h},403),({**form,**admin_h},200)):
+                    code,_,response=req("POST",association_path,urlencode(search_form),request_headers)
+                    self.assertEqual(code,expected)
+                    self.assertNotIn(b"private-network-filter",response)
+                self.assertEqual(req("POST",association_path,urlencode(search_form|{"csrf":"bad"}),{**form,**admin_h})[0],401)
+                with audit._db() as db:
+                    self.assertEqual(db.execute("SELECT DISTINCT target FROM audit WHERE event='association_history'").fetchall(),[(None,)])
                 status,_,raw=req("GET",history_path,headers=admin_h)
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw),{"enabled":False,"rows":[],"next_cursor":None})
@@ -331,6 +341,7 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 status,_,raw=req("GET","/api/admin/status",headers=admin_h)
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw)["selected_history_capacity"],{"enabled":False,"available":False})
+                self.assertEqual(json.loads(raw)["configured_role_counts"],{"admin":1,"operator":1})
                 from awqm.selected_history import SelectedHistory, Receipt, PORT, ARM
                 archive=SelectedHistory(s)
                 view.selected_history=archive

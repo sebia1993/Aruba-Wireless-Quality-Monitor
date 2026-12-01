@@ -10,6 +10,7 @@ import hashlib,hmac,json,re,secrets,time
 from .service_config import safe_path
 from .dpapi import protect,unprotect
 from .aos8 import cleaned,norm,mac,ParseError
+from .search_filters import validate_filters
 
 COMMANDS=("show user-table","show user-table standby")
 CHECKS=frozenset(("active_association_mapping","bss_radio_mapping","active_table_uac_scope",
@@ -206,19 +207,34 @@ class AssociationHistory:
                 changed+=1
         self.signature=sig
         return changed
-    def page(self,now,ident="",page=1):
+    def page(self,now,ident="",page=1,*,query="",ssid="",controller="",band="",start=None,end=None):
         if not isinstance(ident,str) or ident and not re.fullmatch(r"[a-f0-9]{32}",ident) or type(page) is not int or not 1<=page<=10000:
             raise ValueError("exact pseudonymous ID or empty filter required")
+        validate_filters(controller,band)
+        if (not isinstance(query,str) or len(query)>128 or not isinstance(ssid,str)
+                or len(ssid.encode("utf-8"))>32 or any(ord(c)<32 for c in query+ssid)):
+            raise ValueError("invalid history filter")
+        oldest=max(0,now-LIMIT)
+        start=oldest if start is None else start
+        end=now if end is None else end
+        if type(start) is not int or type(end) is not int or not oldest<=start<=end<=now:
+            raise ValueError("invalid history interval")
         active = {controller: grant.approved_at for controller, grant in self.approvals.items()
                   if grant.approved_at <= now < grant.valid_until}
         if not active:return {"enabled":False,"rows":[],"total":0,"page":page,"size":50}
         # Filter observation ownership before counting or paginating.
         scopes = " OR ".join("(aac=? AND first_at>=?)" for _ in active)
         where = "last_at BETWEEN ? AND ? AND (" + scopes + ")"
-        args = [now - LIMIT, now]
-        for controller, approved_at in active.items():
-            args.extend((controller, approved_at))
+        args = [start, end]
+        for approved_controller, approved_at in active.items():
+            args.extend((approved_controller, approved_at))
         if ident:where+=" AND id=?";args.append(ident)
+        if query:
+            where+=" AND (instr(lower(ap_name),lower(?))>0 OR aac=? OR id=?)"
+            args.extend((query,query,query))
+        if ssid:where+=" AND network_token=?";args.append(self.token("network",ssid))
+        if controller:where+=" AND aac=?";args.append(controller)
+        if band:where+=" AND band=?";args.append(band)
         if not self.store.lock.acquire(blocking=False):raise RuntimeError("storage busy")
         try:
             with self.store._db(self.store.root/"association.db") as c:

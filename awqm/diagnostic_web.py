@@ -228,7 +228,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     else:self._json(404,{"error":"unknown_radio"})
                 elif path.path=="/api/ap-radios":
                     q=self._query(path,{"id","page"})
-                    result=view.ap_radios(q["id"],int(q["page"]))
+                    result=view.ap_radios(q["id"],int(q["page"]),
+                                          ap_fingerprint=interests.ap_fingerprint if interests else None)
                     audit.record(s.username,"ap_radio_view",q["id"])
                     self._json(200,result)
                 elif path.path in ("/api/history","/api/history.csv","/api/history.html"):
@@ -329,6 +330,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     remaining=max(0,(cfg.expires_at-int(time.time()))//86400)
                     self._json(200,{"audit":audit.summary(),"certificate_days":remaining,
                         "certificate_warning":remaining<=30,"field_validated":False,
+                        "configured_role_counts":auth.role_counts(),
                         "automatic_detail":view.client_enabled,"raw_client_identity_storage":False,
                         "pseudonymous_association_history":view.association_history is not None,
                         "selected_history_capacity":view.selected_history_capacity(),
@@ -376,13 +378,26 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     # decision and timestamp in one core transaction.
                     self._json(200,view.incident_review(d["id"],int(d["revision"]),d["request_id"],
                         s.username,d["verdict"],d["reason"],d["candidate"]))
-                elif self.path in ("/api/interests/add","/api/interests/remove"):
+                elif self.path=="/api/association-history/search":
+                    s=auth.session(self._token())
+                    if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                    d=self._form({"csrf","id","page","q","ssid","controller","band","start","end"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    audit.record(s.username,"association_history")
+                    self._json(200,view.association_page(d["id"],int(d["page"]),query=d["q"],
+                        ssid=d["ssid"],controller=d["controller"],band=d["band"],
+                        start=int(d["start"]) if d["start"] else None,end=int(d["end"]) if d["end"] else None))
+                elif self.path in ("/api/interests/add","/api/interests/add-ap","/api/interests/remove"):
                     s=auth.session(self._token())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
-                    d=self._form({"csrf","id"})
+                    add_ap=self.path.endswith("/add-ap")
+                    d=self._form({"csrf","id","anchor"} if add_ap else {"csrf","id"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
                     if interests is None:raise InterestRejected("interests_unavailable",503)
-                    if self.path.endswith("/add"):
+                    if add_ap:
+                        res=interests.add_ap(s.username,d["id"],d["anchor"],view)
+                        audit.record(s.username,"interest_add",d["id"])
+                    elif self.path.endswith("/add"):
                         res=interests.add(s.username,d["id"],view)
                         audit.record(s.username,"interest_add",d["id"])
                     else:

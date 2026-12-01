@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 from .archive_retention import ArchiveRetention
+from .user_interests import verify_schema as verify_interest_schema
 from .storage import DAY,MONTH,day_for,day_start,disk_level,Store,AggregateCancelled,AggregateRevisionChanged
 
 def digest(path):
@@ -59,7 +60,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             try:
                 a.backup(b)
                 if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
-                b.execute("SELECT username,radio_id,label,created_at FROM user_interests LIMIT 0")
+                verify_interest_schema(b)
             finally:a.close();b.close()
             manifest["files"].append("interests.db")
         manifest["sha256"]={name:digest(snap/name) for name in manifest["files"]}
@@ -93,7 +94,7 @@ def verify(source):
             if name=="web-audit.db":
                 c.execute("SELECT id,at,event FROM audit LIMIT 0")
             if name=="interests.db":
-                c.execute("SELECT username,radio_id,label,created_at FROM user_interests LIMIT 0")
+                verify_interest_schema(c)
             if name=="core.db":
                 if c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()!=(m["mode"],):
                     raise ValueError("backup mode mismatch")
@@ -231,6 +232,9 @@ class BackgroundMaintenance:
         def level(key):
             value = state.get(key)
             return value if value in ("normal", "limited", "critical", "warning", "unknown") else "unknown"
+        def byte_count(key):
+            value = state.get(key)
+            return value if type(value) is int and 0 <= value < 2**53 else None
         allowed = ("ok", "failed", "pending_writes", "disk_protection", "backup_deferred_disk",
                    "revision_changed", "cancelled")
         current = state.get("status")
@@ -241,10 +245,12 @@ class BackgroundMaintenance:
             "last_core_backup": timestamp("last_core_backup"),
             "last_aggregate_backup": timestamp("last_aggregate_backup"),
             "disk_level": level("disk_level"), "backup_disk_level": level("backup_disk_level"),
+            "database_bytes": byte_count("database_bytes"), "data_free_bytes": byte_count("data_free_bytes"),
+            "backup_free_bytes": byte_count("backup_free_bytes"),
             "core_backup_interval_days": 1, "aggregate_backup_interval_days": 7,
             "retention_enabled": bool(retention_enabled),
             "retention_days": {"raw": 7, "five_minute": 30, "hourly": 365,
-                               "closed_incident": 365, "audit": 365},
+                               "association": 30, "closed_incident": 365, "audit": 365},
             "archive_expiration_days": archive_days,
             "last_retention_attempt": timestamp("last_retention_attempt"),
             "last_archive_retention_attempt": timestamp("last_archive_retention_attempt"),
@@ -286,6 +292,15 @@ class Maintenance:
             level=disk_level(data_usage.free,data_usage.total)
             backup_level=disk_level(backup_usage.free,backup_usage.total)
             self.state.update(disk_level=level,backup_disk_level=backup_level)
+            self.state.update(data_free_bytes=data_usage.free,backup_free_bytes=backup_usage.free,database_bytes=None)
+            # Read cached summaries from the web. Stat only the immediate SQLite
+            # files on the maintenance thread; WAL/SHM can disappear mid-pass.
+            try:
+                with os.scandir(self.store.root) as entries:
+                    self.state["database_bytes"]=sum(e.stat(follow_symlinks=False).st_size for e in entries
+                        if e.name.endswith((".db",".db-wal",".db-shm")) and e.is_file(follow_symlinks=False))
+            except OSError:
+                self.state["database_bytes"]=None
             if self.store.pending_count():
                 self.state["status"]="pending_writes";return dict(self.state)
             if level in ("limited","critical"):

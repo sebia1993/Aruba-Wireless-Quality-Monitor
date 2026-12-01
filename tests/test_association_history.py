@@ -35,6 +35,23 @@ def frame(t,bssid=BSS,conflict=False,anchor="w1"):
     return [r],snaps,frames,{MAC:row}
 
 class AssociationTests(unittest.TestCase):
+    def test_search_uses_positive_time_network_and_current_grants_before_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            history = AssociationHistory(Store(root, mode="diagnostic"), "lab", KEY, approvals())
+            history.ingest(*frame(1000), 1000)
+            history.ingest(*frame(1080, BSS2, anchor="w2"), 1080)
+            args = dict(query="AP1", ssid=SSID, controller="w1", band="5GHz", start=990, end=1010)
+            result = history.page(1100, **args)
+            self.assertEqual([r["last_at"] for r in result["rows"]], [1000])
+            self.assertNotIn(SSID, json.dumps(result))
+            self.assertNotIn(MAC, json.dumps(result))
+            for change in (dict(ssid="other"), dict(query=MAC), dict(start=1001), dict(band="6GHz")):
+                self.assertEqual(history.page(1100, **(args | change))["total"], 0)
+            with self.assertRaises(ValueError):
+                history.page(1100, **(args | dict(end=1101)))
+            del history.approvals["w1"]
+            self.assertEqual(history.page(1100, **args)["total"], 0)
+
     def test_old_and_unknown_physical_mapping_records_survive_upgrade_without_claiming_continuity(self):
         def token(kind, value):
             return hmac.digest(KEY, ("lab\0" + kind + "\0" + value).encode(), "sha256").hex()[:32]

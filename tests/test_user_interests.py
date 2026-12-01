@@ -39,6 +39,78 @@ def make_radio(idx, at=1000):
 
 
 class UserInterestsUnitTests(unittest.TestCase):
+    def test_ap_sibling_rebinding_rotation_and_unpublished_removal(self):
+        from dataclasses import replace
+        with tempfile.TemporaryDirectory() as root:
+            p = Path(root)
+            radio = make_radio(1)
+            other = make_radio(2)
+            sibling = replace(radio, radio_id=radio.ap_id + ":1", ap_name="AP-renamed")
+            db = p / "interests.db"
+            interests = UserInterests(db)
+
+            def publication(name, radios, key):
+                store = Store(p / name, mode="diagnostic")
+                if radios:
+                    store.save_batch(radios)
+                view = DiagnosticView(store, lambda: 1000, key=key)
+                view.publish({}, [(r.radio_id, 1000) for r in radios])
+                return view
+
+            view = publication("first", [radio, sibling, other], b"a"*32)
+            anchor = view.token(radio.radio_id)
+            group = view.ap_radios(anchor, ap_fingerprint=interests.ap_fingerprint)["group_id"]
+            with self.assertRaises(InterestRejected):
+                interests.add_ap("alice", group, view.token(other.radio_id), view)
+            self.assertFalse(interests.add_ap("alice", group, anchor, view)["duplicate"])
+            self.assertTrue(interests.add_ap("alice", group, view.token(sibling.radio_id), view)["duplicate"])
+            self.assertNotIn(radio.ap_id.encode(), db.read_bytes())
+            interests = UserInterests(db)
+            restarted = publication("second", [sibling], b"b"*32)
+            row, = interests.list("alice", restarted)["rows"]
+            self.assertEqual(row["kind"], "aps")
+            self.assertNotEqual(row["id"], group)
+            self.assertEqual(row["anchor"], restarted.token(sibling.radio_id))
+            self.assertEqual(row["id"], restarted.ap_radios(row["anchor"], ap_fingerprint=interests.ap_fingerprint)["group_id"])
+            restarted.publish({}, available=False)
+            stale, = interests.list("alice", restarted)["rows"]
+            self.assertFalse(stale["currently_published"])
+            self.assertEqual(stale["anchor"], row["anchor"])
+            self.assertFalse(interests.remove("bob", row["id"], restarted)["removed"])
+            empty = publication("empty", [], b"b"*32)
+            absent, = interests.list("alice", empty)["rows"]
+            self.assertEqual(absent["id"], row["id"])
+            self.assertIsNone(absent["anchor"])
+            self.assertFalse(absent["currently_published"])
+            self.assertTrue(interests.remove("alice", absent["id"], empty)["removed"])
+
+    def test_ap_and_radio_concurrent_limit_across_reopened_connections(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as root:
+            p = Path(root)
+            store = Store(p / "data", mode="diagnostic")
+            radios = [make_radio(i) for i in range(1, MAX_PER_USER + 1)]
+            store.save_batch(radios)
+            view = DiagnosticView(store, lambda: 1000)
+            view.publish({}, [(r.radio_id, 1000) for r in radios])
+            first, second = (UserInterests(p / "interests.db") for _ in range(2))
+            for r in radios[:-1]:
+                first.add("alice", view.token(r.radio_id), view)
+            anchor = view.token(radios[-1].radio_id)
+            ap = view.ap_radios(anchor, ap_fingerprint=first.ap_fingerprint)["group_id"]
+            def attempt(add):
+                try:
+                    add()
+                    return "saved"
+                except InterestRejected as exc:
+                    return exc.reason
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(attempt, (lambda: first.add_ap("alice", ap, anchor, view),
+                                                  lambda: second.add("alice", anchor, view))))
+            self.assertCountEqual(results, ["saved", "interest_limit_reached"])
+            self.assertEqual(first.list("alice", view)["total"], MAX_PER_USER)
+
     def test_per_user_isolation_token_rotation_and_limit(self):
         with tempfile.TemporaryDirectory() as root:
             p = Path(root)
@@ -245,6 +317,8 @@ class UserInterestsBackupRestoreTests(unittest.TestCase):
             interests = UserInterests(store.root / "interests.db", clock=lambda: 1000)
             interests.add("alice", view1.token(r1.radio_id), view1)
             interests.add("bob", view1.token(r2.radio_id), view1)
+            ap = view1.ap_radios(view1.token(r1.radio_id), ap_fingerprint=interests.ap_fingerprint)["group_id"]
+            interests.add_ap("ap-owner", ap, view1.token(r1.radio_id), view1)
             dst = verified_backup(store, p / "backup-with-interests")
             m = verify(dst)
             self.assertIn("interests.db", m["files"])
@@ -262,6 +336,10 @@ class UserInterestsBackupRestoreTests(unittest.TestCase):
             self.assertEqual(alice_rows[0]["label"], "AP-01 · 5GHz")
             self.assertEqual(len(bob_rows), 1)
             self.assertEqual(bob_rows[0]["label"], "AP-02 · 5GHz")
+            restored_ap, = restored_interests.list("ap-owner", view2)["rows"]
+            self.assertEqual(restored_ap["anchor"], view2.token(r1.radio_id))
+            self.assertNotEqual(restored_ap["id"], ap)
+            self.assertTrue(restored_interests.remove("ap-owner", restored_ap["id"], view2)["removed"])
             # Cross-user removal stays blocked; owner removal with rotated token succeeds.
             self.assertFalse(restored_interests.remove("bob", alice_rows[0]["id"], view2)["removed"])
             self.assertTrue(restored_interests.remove("alice", alice_rows[0]["id"], view2)["removed"])

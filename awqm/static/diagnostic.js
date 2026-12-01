@@ -47,7 +47,7 @@ function neighborPanel(r){
 
 const manualAttempts=new Map();
 const jobLabels={queued:"접수 완료 · 대기",deferred:"보호 정책 대기",running:"CLI 조회 중",completed:"CLI 조회 완료",failed:"조회 실패",cancelled:"예약 취소",expired:"예약 만료",skipped:"조회 불가",receipt_unavailable:"결과 확인 불가"};
-const jobReasons={collection_paused:"수집 일시정지",maintenance_context_changed:"점검 전 예약 종료",service_instance_changed:"서비스 인스턴스 변경 · 새로고침 필요",manual_detail_disabled:"수동 조사 비활성",current_attested_congestion_required:"현재 검증된 지속 혼잡 Radio 필요",observation_unavailable:"현재 관측 확인 불가",client_attestation_unavailable:"단말 지표 검증 필요",command_unavailable:"지원하지 않는 조회 명령",controller_ap_queue_full:"WLC 대기열 가득 참",ap_cooldown:"동일 AP 재조회 대기",queue_not_accepted:"예약 접수 불가",shared_job_not_cancellable:"공유 예약은 취소할 수 없음",receipt_capacity_reached:"접수 이력 상한 도달",service_stopping:"서비스 종료 중"};
+const jobReasons={restart_context_lost:"서비스 재시작 후 예약 문맥 만료",interrupted_outcome_unknown:"중단된 작업의 결과 미확인",approval_changed:"승인 문맥 변경",collection_paused:"수집 일시정지",maintenance_context_changed:"점검 전 예약 종료",service_instance_changed:"서비스 인스턴스 변경 · 새로고침 필요",manual_detail_disabled:"수동 조사 비활성",current_attested_congestion_required:"현재 검증된 지속 혼잡 Radio 필요",observation_unavailable:"현재 관측 확인 불가",client_attestation_unavailable:"단말 지표 검증 필요",command_unavailable:"지원하지 않는 조회 명령",controller_ap_queue_full:"WLC 대기열 가득 참",ap_cooldown:"동일 AP 재조회 대기",queue_not_accepted:"예약 접수 불가",shared_job_not_cancellable:"공유 예약은 취소할 수 없음",receipt_capacity_reached:"접수 이력 상한 도달",service_stopping:"서비스 종료 중"};
 async function jobPost(action,data){
   const csrf=document.querySelector("input[name=csrf]").value;
   const r=await fetch("/api/manual-jobs/"+action,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({...data,csrf}),cache:"no-store"});
@@ -67,7 +67,7 @@ function jobsPanel(r=null){
       const d=await request("/api/manual-jobs");
       if(expired||!panel.isConnected)return;
       epoch=d.epoch;
-      out.replaceChildren(el("p",d.enabled?"이번 서비스 실행 중 내 예약 "+d.total+"건 · CLI 완료는 분석 성공과 별개":"수동 예약 비활성"));
+      out.replaceChildren(el("p",d.enabled?"내 예약 이력 "+d.total+"건 · CLI 완료는 분석 성공과 별개":"수동 예약 비활성"));
       if(d.enabled&&d.rows.length){
         out.append(table(["AP","WLC","예약 ID","상태","접수 시각","취소"],d.rows.map(x=>{
           const b=el("button","예약 취소");b.disabled=!x.can_cancel;
@@ -737,26 +737,41 @@ function clusterPanel(d){
   return c;
 }
 
-function associationPanel(){
+function associationPanel(query="",filters={}){
   const panel=el("section"),out=el("div"),input=el("input"),button=el("button","접속 이력 조회"),pager=el("div",null,"pager");
-  let p=1;
+  const network=el("input"),start=el("input"),end=el("input");
+  network.maxLength=32;network.autocomplete="off";network.setAttribute("aria-label","정확한 SSID");
+  start.type=end.type="datetime-local";
+  const field=(name,control)=>{const label=el("label",name);label.append(control);return label;};
+  let p=1,serial=0;
   input.placeholder="보호된 단말 ID (전체 조회는 공란)";input.maxLength=32;input.setAttribute("aria-label","보호된 단말 ID");
   async function load(){
-    button.disabled=true;
+    const attempt=++serial;
+    pager.replaceChildren();out.replaceChildren(el("p","조회 중"));button.disabled=true;
     try{
-      const d=await request("/api/association-history?"+new URLSearchParams({id:input.value.trim(),page:String(p)}));
-      if(expired||!panel.isConnected)return;
-      out.replaceChildren(el("p",d.enabled?"최근 30일 양성 관측 이력 · 관측 공백은 접속 종료가 아님":"이력 수집 비활성 또는 현장 승인 만료"));
+      const instant=control=>control.value?String(Date.parse(control.value+"+09:00")/1000):"";
+      const csrf=document.querySelector("input[name=csrf]").value;
+      const response=await fetch("/api/association-history/search",{method:"POST",
+        headers:{"Content-Type":"application/x-www-form-urlencoded"},cache:"no-store",
+        body:new URLSearchParams({csrf,id:input.value.trim(),page:String(p),q:query,ssid:network.value,
+          controller:filters.controller||"",band:filters.band||"",start:instant(start),end:instant(end)})});
+      if(response.status===401){invalidate();return;}
+      if(!response.ok)throw Error(response.status===400?"invalid":"unavailable");
+      const d=await response.json();
+      if(expired||!panel.isConnected||serial!==attempt)return;
+      out.replaceChildren(el("p",d.enabled?"최근 관측 시각 기준 "+d.total+"건 · 최근 30일의 접속 관측":"이력 수집 비활성 또는 현장 승인 만료"));
       if(d.rows.length)out.append(table(["보호 ID","AP","대역","AAC","A-UAC 관측","S-UAC 관측","관측 유형","첫 관측","최근 관측"],d.rows.map(r=>[r.id,r.ap_name,r.band,r.aac,r.auac,r.suac,({first_observation:"첫 관측",after_observation_gap:"관측 공백 후",attachment_changed:"접속 위치 변경 관측",anchor_context_changed:"앵커 컨텍스트 변경",user_anchor_observation_changed:"UAC 관측 변경",metadata_changed:"메타데이터 변경",physical_mapping_unverified:"물리 AP·Radio 연결 미검증"})[r.event]||r.event,kst(r.first_at),kst(r.last_at)])));
       const prev=el("button","이전"),next=el("button","다음");
       prev.disabled=p<=1;next.disabled=p*d.size>=d.total;
       prev.addEventListener("click",()=>{p--;load();});next.addEventListener("click",()=>{p++;load();});
       pager.replaceChildren(prev,el("span",p+" / "+Math.max(1,Math.ceil(d.total/d.size))+" · "+d.total+"건"),next);
-    }catch(e){if(!expired)out.textContent="관리자 권한 필요 또는 이력 조회 불가";}
-    finally{button.disabled=false;}
+    }catch(e){if(!expired&&panel.isConnected&&attempt===serial)out.textContent=e.message==="invalid"?"최근 30일 이내의 시각 범위, 보호 ID 또는 SSID를 확인하세요.":"관리자 권한 필요 또는 이력 조회 불가";}
+    finally{if(attempt===serial)button.disabled=false;}
   }
   button.addEventListener("click",()=>{p=1;load();});
-  panel.append(el("h3","보호된 단말 접속 이력"),el("p","관리자 전용 · MAC/IP/사용자명/SSID/BSSID 원문 미저장 · UAC는 테이블 관측"),input,button,out,pager);
+  panel.setAttribute("aria-label","보호된 단말 접속 이력");
+  panel.append(el("h3","보호된 단말 접속 이력"),el("p","관리자 전용 · 승인된 WLC의 접속 관측을 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
+    field("보호된 단말 ID",input),field("정확한 SSID",network),field("시작 시각 KST",start),field("종료 시각 KST",end),button,out,pager);
   return panel;
 }
 
@@ -1114,6 +1129,17 @@ function operationsPanel(){
             a?.cli_seconds_300,a?.detail_seconds_60,a?.jobs?(a.jobs.queued+a.jobs.deferred)+" / "+a.jobs.running:"미확인",b];
         })));
       const capability=el("details");
+      const jobHistory=el("details");jobHistory.append(el("summary","WLC별 최근 정밀 작업 이력"));
+      for(const id of Object.keys(state.controllers)){
+        const jobs=rows.get(id)?.recent_jobs;
+        jobHistory.append(el("h4",id));
+        if(!Array.isArray(jobs)){jobHistory.append(el("p","작업 이력 미확인"));continue;}
+        if(!jobs.length){jobHistory.append(el("p","저장된 작업 이력 없음"));continue;}
+        jobHistory.append(table(["작업 ID","유형","조회 명령","상태","사유","접수","시작","종료"],
+          jobs.map(j=>[j.job_id,({manual:"수동",automatic:"자동"})[j.kind],j.command,
+            jobLabels[j.status]||j.status,jobReasons[j.reason]||j.reason||"—",kst(j.created),kst(j.started),kst(j.finished)])));
+      }
+      out.append(jobHistory);
       capability.append(el("summary","WLC별 CLI 지원·관측 매트릭스"),
         el("p","구현·설정 상태와 현재 연결의 최근 파싱 결과를 구분합니다. 성공한 파싱도 실제 장비 지원·권한·지표 의미 검증을 보장하지 않습니다. 조회 시 SSH 명령을 추가 실행하지 않습니다."));
       const implementations={base:"기본 수집",detail:"정밀 수집",detail_variant:"정밀 수집 (BSSID 변형)",protected_detail:"승인 대상 정밀 수집",offline:"오프라인 파서",pending:"미구현"};
@@ -1283,7 +1309,7 @@ function interestErrorMessage(status,payload,fallback){
   const code=payload&&typeof payload.error==="string"?payload.error:"";
   if(code==="interest_limit_reached")return "계정당 최대 20건 한도를 초과하여 저장할 수 없습니다.";
   if(code==="interest_store_full")return "서버 관심 저장소 전체 용량 한도에 도달했습니다.";
-  if(code==="target_not_found")return "현재 관측에서 해당 Radio를 찾을 수 없어 저장할 수 없습니다.";
+  if(code==="target_not_found")return "현재 관측에서 대상과 연결된 Radio를 확인할 수 없습니다.";
   if(code==="interests_unavailable")return "계정 관심 저장소가 비활성화되어 있습니다.";
   if(code==="invalid_token")return "유효하지 않은 관심 대상 식별자입니다.";
   if(status===403)return "권한이 없어 계정 관심 목록을 변경할 수 없습니다.";
@@ -1320,13 +1346,16 @@ function interestPanel(parent){
     b.onclick=()=>{if(!expired){activeKind=k;draw();}};
     filters.append(b);return [k,b];
   });
-  panel.append(el("p","탭 임시 목록(최대 20건 · 새로고침/로그아웃 시 삭제)과 계정 저장 Radio 목록을 구분해 표시합니다. 물리 AP와 단말 임시 ID는 현재 탭에서만 유지됩니다. 현재 관측 없음은 AP Down이나 정상 상태의 근거가 아니며, 자동 수집·예약은 수행하지 않습니다."),filters,body);
+  panel.append(el("p","물리 AP와 Radio는 계정당 총 20건까지 저장할 수 있습니다. 단말 임시 ID는 현재 탭에서만 유지됩니다. 새로고침 후 계정 목록은 ‘서버 저장 목록 불러오기’로 조회하세요."),filters,body);
   const controls=el("div",null,"pager");
   const loadSaved=el("button","서버 저장 목록 불러오기");
   const clear=el("button","관심 전체 해제");
   clear.title="현재 탭의 표시 목록만 비웁니다. 계정 저장 목록은 삭제하지 않습니다.";
   const clearSaved=el("button","계정 저장 전체 삭제");
-  clearSaved.title="현재 탭에 불러오지 않은 항목을 포함하여 계정에 저장된 모든 Radio를 서버에서 삭제합니다.";
+  clearSaved.title="현재 탭에 불러오지 않은 항목을 포함하여 계정에 저장된 물리 AP와 Radio를 삭제합니다.";
+  function savedKey(row){
+    return ["aps","radios"].includes(row.kind??"radios")?interestKey(row.kind??"radios",row.id):null;
+  }
   function syncClearSaved(){
     let savedCount=0;
     for(const item of interestTargets.values())if(item.saved)savedCount++;
@@ -1335,7 +1364,7 @@ function interestPanel(parent){
   function reconcileServerRows(rows){
     const serverKeys=new Set();
     for(const row of rows){
-      const key=interestKey("radios",row.id);
+      const key=savedKey(row);
       if(key)serverKeys.add(key);
     }
     let cleared=0;
@@ -1365,8 +1394,9 @@ function interestPanel(parent){
     if(!interestTargets.size){body.append(el("p","등록된 관심 대상 없음"));return;}
     const entries=[...interestTargets].filter(([,item])=>activeKind==="all"||item.kind===activeKind);
     if(!entries.length){body.append(el("p","선택한 구분의 관심 대상 없음"));return;}
-    body.append(table(["구분","등록 당시 표시","저장 상태","동작"],entries.map(([key,item])=>{
+    body.append(table(["구분","대상","저장 상태","동작"],entries.map(([key,item])=>{
       const actions=el("div"),open=el("button","현재 관측 조회");
+      open.disabled=item.kind==="aps"&&!item.anchor;
       open.onclick=()=>{
         if(expired||!interestTargets.has(key))return;
         if(item.kind==="radios")openRadio(item.id);else if(item.kind==="aps")openInterestedAP(item);else openClient(item.id);
@@ -1382,6 +1412,8 @@ function interestPanel(parent){
           if(box)box.scrollIntoView({block:"start"});
         };
         actions.append(reserveNav);
+      }
+      if(item.kind==="radios"||item.kind==="aps"){
         if(!item.saved){
           const saveServer=el("button","서버 저장");
           saveServer.onclick=async()=>{
@@ -1391,8 +1423,9 @@ function interestPanel(parent){
             saveServer.disabled=true;
             try{
               const csrf=document.querySelector("input[name=csrf]").value;
-              const r=await fetch("/api/interests/add",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-                body:new URLSearchParams({csrf,id:item.id}),cache:"no-store"});
+              const ap=item.kind==="aps";
+              const r=await fetch(ap?"/api/interests/add-ap":"/api/interests/add",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
+                body:new URLSearchParams(ap?{csrf,id:item.id,anchor:item.anchor}:{csrf,id:item.id}),cache:"no-store"});
               if(expired||gen!==sessionGeneration)return;
               if(r.status===401){invalidate();return;}
               let payload=null;try{payload=await r.json();}catch(_){}
@@ -1403,9 +1436,9 @@ function interestPanel(parent){
               }
               interestSyncSeq++;
               const cur=interestTargets.get(key);
-              if(cur){cur.saved=true;cur.currently_published=true;}
+              if(cur){cur.saved=true;cur.currently_published=payload.currently_published??true;}
               if(panel.isConnected)draw();
-              notice(payload.duplicate?"이미 계정에 저장된 관심 Radio입니다.":"관심 Radio를 사용자 계정에 저장했습니다.");
+              notice(payload.duplicate?"이미 계정에 저장된 대상입니다.":"관심 대상을 사용자 계정에 저장했습니다.");
             }catch(e){if(!expired&&gen===sessionGeneration)notice("관심 대상 저장 실패");}
             finally{if(saveServer.isConnected)saveServer.disabled=false;}
           };
@@ -1495,31 +1528,32 @@ function interestPanel(parent){
       if(!rows.length){
         knownServerUnloaded=0;
         if(panel.isConnected)draw();
-        notice(cleared?"서버에서 삭제된 "+cleared+"건의 저장 상태를 해제했습니다. 계정에 저장된 관심 Radio가 없습니다.":"계정에 저장된 관심 Radio가 없습니다.");
+        notice(cleared?"서버에서 삭제된 "+cleared+"건의 저장 상태를 해제했습니다. 계정에 저장된 관심 대상이 없습니다.":"계정에 저장된 관심 대상이 없습니다.");
         return;
       }
       let added=0,updated=0,skippedFull=0;
       for(const row of rows){
-        const key=interestKey("radios",row.id);
+        const key=savedKey(row);
         if(!key)continue;
         if(interestTargets.has(key)){
           const existing=interestTargets.get(key);
           existing.saved=true;
           existing.currently_published=Boolean(row.currently_published);
+          if(existing.kind==="aps"){existing.anchor=row.anchor;existing.label=row.label;}
           updated++;
           continue;
         }
         if(interestTargets.size>=INTEREST_LIMIT){skippedFull++;continue;}
-        interestTargets.set(key,{kind:"radios",id:row.id,label:row.label,saved:true,currently_published:Boolean(row.currently_published)});
+        interestTargets.set(key,{kind:row.kind??"radios",id:row.id,label:row.label,anchor:row.anchor,saved:true,currently_published:Boolean(row.currently_published)});
         added++;
       }
       knownServerUnloaded=skippedFull;
       if(!panel.isConnected)return;
       draw();
       if(skippedFull>0)notice("현재 탭 목록(20건)이 가득 차 계정 저장 항목 "+skippedFull+"건을 불러오지 못했습니다. (추가 "+added+"건, 동기화 "+updated+"건)");
-      else if(added>0)notice("계정 저장 관심 Radio "+added+"건을 불러왔습니다."+(cleared?" (서버 삭제 반영 "+cleared+"건)":""));
-      else if(cleared>0)notice("서버 삭제 "+cleared+"건을 반영했습니다. 계정 저장 관심 Radio "+updated+"건이 동기화되어 있습니다.");
-      else notice("계정 저장 관심 Radio "+updated+"건이 이미 현재 탭 목록에 표시되어 있습니다.");
+      else if(added>0)notice("계정 저장 관심 대상 "+added+"건을 불러왔습니다."+(cleared?" (서버 삭제 반영 "+cleared+"건)":""));
+      else if(cleared>0)notice("서버 삭제 "+cleared+"건을 반영했습니다. 계정 저장 관심 대상 "+updated+"건이 동기화되어 있습니다.");
+      else notice("계정 저장 관심 대상 "+updated+"건이 이미 현재 탭 목록에 표시되어 있습니다.");
     }catch(e){if(!expired&&gen===sessionGeneration&&seq===interestSyncSeq)notice("저장된 관심 목록 조회 실패");}
     finally{if(loadSaved.isConnected)loadSaved.disabled=false;}
   };
@@ -1545,13 +1579,13 @@ function interestPanel(parent){
           knownServerUnloaded=0;
         }
         if(panel.isConnected)draw();
-        notice(startSeq===interestSyncSeq?"계정에 저장된 관심 Radio가 없습니다.":"진행 중 새 변경이 반영되어 최신 상태를 유지합니다.");
+        notice(startSeq===interestSyncSeq?"계정에 저장된 관심 대상이 없습니다.":"진행 중 새 변경이 반영되어 최신 상태를 유지합니다.");
         return;
       }
       const csrf=document.querySelector("input[name=csrf]").value;
       for(const row of serverRows){
         if(expired||gen!==sessionGeneration)return;
-        const key=interestKey("radios",row.id);
+        const key=savedKey(row);
         try{
           const r=await fetch("/api/interests/remove",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
             body:new URLSearchParams({csrf,id:row.id}),cache:"no-store"});
@@ -1582,17 +1616,18 @@ function interestPanel(parent){
       }
       reconcileServerRows(after.rows);
       for(const row of after.rows){
-        const k=interestKey("radios",row.id);
+        const k=savedKey(row);
         if(k&&interestTargets.has(k)){
           const existing=interestTargets.get(k);
           existing.saved=true;
           existing.currently_published=Boolean(row.currently_published);
+          if(existing.kind==="aps"){existing.anchor=row.anchor;existing.label=row.label;}
         }
       }
-      knownServerUnloaded=after.rows.filter(r=>{const k=interestKey("radios",r.id);return k&&!interestTargets.has(k);}).length;
+      knownServerUnloaded=after.rows.filter(r=>{const k=savedKey(r);return k&&!interestTargets.has(k);}).length;
       if(!panel.isConnected)return;
       clearDetail();draw();
-      if(after.rows.length===0)notice("계정 저장 관심 Radio "+removed+"건을 모두 삭제했습니다.");
+      if(after.rows.length===0)notice("계정 저장 관심 대상 "+removed+"건을 모두 삭제했습니다.");
       else notice("요청 시점의 계정 저장 "+removed+"건을 삭제했습니다. 현재 서버에 "+after.rows.length+"건이 남아 있습니다.");
     }finally{if(clearSaved.isConnected)syncClearSaved();}
   };
@@ -1693,11 +1728,13 @@ function maintenancePanel(value){
     revision_changed:"다음 주기에 재시도",cancelled:"중단",unknown:"미확인"};
   const levels={normal:"정상",warning:"주의",limited:"제한",critical:"위험",unknown:"미확인"};
   const days=value.retention_days||{};
+  const mib=n=>Number.isSafeInteger(n)&&n>=0?(n/1048576).toFixed(1)+" MiB":"미확인";
   root.append(el("p","유지보수 상태: "+(statuses[value.status]||"미확인")+" · 최근 시도 "+kst(value.last_attempt)),
     el("p","핵심 DB 백업: "+kst(value.last_core_backup)+" · 매일 / 집계 DB 백업: "+kst(value.last_aggregate_backup)+" · 매주"),
     el("p","데이터 디스크: "+(levels[value.disk_level]||"미확인")+" · 백업 디스크: "+(levels[value.backup_disk_level]||"미확인")),
+    el("p","최근 점검 시점 SQLite 파일 합계 "+mib(value.database_bytes)+" · 데이터 여유 "+mib(value.data_free_bytes)+" · 백업 여유 "+mib(value.backup_free_bytes)),
     el("p","데이터 보존: "+(value.retention_enabled?"보호된 정책 승인됨":"자동 삭제 비활성")+" · 최근 시도 "+kst(value.last_retention_attempt)),
-    el("p","정책 기준: 원본 "+(days.raw??"—")+"일 · 5분 "+(days.five_minute??"—")+"일 · 1시간 "+(days.hourly??"—")+"일 · 종료된 장애 및 감사 "+(days.audit??"—")+"일"),
+    el("p","정책 기준: 원본 "+(days.raw??"—")+"일 · 5분 "+(days.five_minute??"—")+"일 · 1시간 "+(days.hourly??"—")+"일 · 단말 접속 "+(days.association??"—")+"일 · 종료된 장애 "+(days.closed_incident??"—")+"일 · 감사 "+(days.audit??"—")+"일"),
     el("p","백업 보관 만료: "+(value.archive_expiration_days==null?"자동 삭제 비활성":value.archive_expiration_days+"일")+" · 최근 시도 "+kst(value.last_archive_retention_attempt)),
     el("p","위 값은 서비스에서 승인된 적용 상태입니다. 삭제 기준을 충족하지 못한 데이터는 더 오래 남을 수 있습니다. 경로 및 자격 증명은 표시하지 않습니다. 보존 정책 변경은 보호된 로컬 관리자 절차로만 수행합니다."));
   return root;
@@ -1721,13 +1758,32 @@ function render(){
       for(const [kind,title] of [["radios","AP / Radio"],["clients","사용자 단말"],["incidents","장애 이력"]]){
         searchGroup(c,kind,title,submittedSearch,end,submittedFilters);
       }
+      if($("role").textContent.trim()==="권한: admin")c.append(associationPanel(submittedSearch,submittedFilters));
     }
     return;
   }
   if(view==="interest"){interestPanel(c);return;}
   if(view==="clients"){loadClients();return;}
   if(view==="history"){loadIncidents();return;}
-  if(view==="admin"){const b=el("button","관리자 상태 조회"),out=el("div");b.addEventListener("click",async()=>{try{const a=await request("/api/admin/status");out.replaceChildren(el("p","인증서 잔여 "+a.certificate_days+"일"+(a.certificate_warning?" · 갱신 확인 필요":"")),el("p","감사 기록 "+a.audit.events+"건 · 최근 "+kst(a.audit.last_event_at)),maintenancePanel(a.maintenance),selectedHistoryCapacityPanel(a.selected_history_capacity));}catch(e){if(!expired)out.textContent="관리자 권한 필요 또는 조회 불가";}});c.append(el("p","조회 전용 서비스 상태입니다. 장비 설정 및 자동 정밀 분석은 이 화면에서 변경할 수 없습니다."),b,out,operationsPanel(),jobsPanel(),associationPanel());if($("role").textContent.trim()==="권한: admin")c.append(selectedHistoryPanel(),cl02HistoryPanel());return;}
+  if(view==="admin"){
+    if($("role").textContent.trim()!=="권한: admin"){
+      c.append(el("p","운영자는 내 예약 이력을 조회할 수 있습니다. 수집 제어와 정책 조회에는 관리자 계정이 필요합니다."),jobsPanel());return;
+    }
+    const b=el("button","관리자 상태 조회"),out=el("div");
+    b.addEventListener("click",async()=>{
+      try{
+        const a=await request("/api/admin/status");
+        if(expired||!out.isConnected)return;
+        out.replaceChildren(el("p","인증서 잔여 "+a.certificate_days+"일"+(a.certificate_warning?" · 갱신 확인 필요":"")),
+          el("p","감사 기록 "+a.audit.events+"건 · 최근 "+kst(a.audit.last_event_at)),
+          el("p","등록 계정 · 관리자 "+(a.configured_role_counts?.admin??"미확인")+"명 · 운영자 "+(a.configured_role_counts?.operator??"미확인")+"명"),
+          el("p","단말 접속 이력 구성 "+(a.pseudonymous_association_history?"사용":"미구성")+" · 조회 시점에 WLC별 승인 유효기간을 확인합니다."),
+          el("p","역할은 보호된 로컬 web.json에서, 분석 근거는 서비스의 로컬 승인 설정에서 관리합니다."),
+          maintenancePanel(a.maintenance),selectedHistoryCapacityPanel(a.selected_history_capacity));
+      }catch(e){if(!expired)out.textContent="관리자 상태 조회 불가";}
+    });
+    c.append(b,out,operationsPanel(),jobsPanel(),associationPanel(),selectedHistoryPanel(),cl02HistoryPanel());return;
+  }
   if(!snapshot){c.append(el("p","자료 확인 중"));return;}
   if(view==="overview"){const k=el("div",null,"kpis");k.append(metric("관측 WLC",snapshot.coherent_controllers==null?null:snapshot.coherent_controllers+" / "+snapshot.expected_controllers),metric("저장된 Radio",snapshot.inventory_radios),metric("현재 매핑 Radio",snapshot.mapped_radios),metric("활성 단말 관측",snapshot.active_clients));c.append(k,el("p","최근 게시: "+kst(snapshot.published_at)+" · "+(snapshot.available?"관측 자료 제공":"현재 관측 확인 불가")),clusterPanel(snapshot.cluster));}
   c.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","품질 점수","위험 관측","관측 시각 KST","수집 상태"],snapshot.rows.map(r=>{const b=el("button",r.ap_name);b.addEventListener("click",()=>openHistory(r));const cell=el("div");cell.append(b);if(r.incident_id){const i=el("button","위험 이력");i.addEventListener("click",()=>openIncident(r.incident_id));cell.append(i);}return [cell,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,r.quality_score==null?"미검증":r.quality_score,r.risk_status==="UNKNOWN"?"미확인":r.risk_status,kst(r.observed_at),r.freshness==="observed"?(r.quality==="local_operator_attested"?"최근 관측 · 현장 승인 지표":"최근 관측 · 미검증"):"오래됨 / 확인 불가"];})));
