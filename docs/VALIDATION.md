@@ -1,5 +1,7 @@
 # Synthetic full-capacity / real elapsed-time validation
 
+The [current follow-up report](FOLLOWUP_DEVELOPMENT_REPORT_KO.md) lists the verified scope and remaining acceptance gates. Run `python tests/t04_evidence.py` from the candidate checkout for individual labelled decisions. From the isolated browser environment with Chrome and Microsoft Edge installed, run `python -m tools.browser_validation --output <new-directory> --display-channels chrome msedge` for the display matrix. The JSON records actual browser zoom, emulated display scale, CSS viewport and browser build.
+
 ## Prepare the candidate source on a developer PC
 
 Download `AWQM-candidate-evidence`, `AWQM-Windows-dev-x64` and `AWQM-unified-installer` from the same candidate run. Place `candidate.json`, `build-sbom.cdx.json`, `BUILD-DEPENDENCIES.txt`, `native-runtime.json` and the installer `AWQM.exe` together in a new evidence directory. Use this installer for Windows installation checks. The Git checkout supplies the synthetic validators.

@@ -53,7 +53,7 @@ def write_evidence(installer, freeze, native, destination):
                "installer_sha256": installer_hash, "build_dependencies_sha256": digest(freeze),
                "native_runtime_sha256": digest(native), "build_sbom_sha256": digest(sbom)}
     (destination / "candidate.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    source_report = checkout / "docs" / "REMAINING_DEVELOPMENT_REPORT_KO.md"
+    source_report = checkout / "docs" / "FOLLOWUP_DEVELOPMENT_REPORT_KO.md"
     report = source_report.read_text(encoding="utf-8") + "\n## 이 빌드의 후보 식별 정보\n\n"
     report += f"- 소스 커밋 `{sha}`\n- 버전 `{version}`\n"
     run_id = os.environ.get("GITHUB_RUN_ID", "")
@@ -63,7 +63,8 @@ def write_evidence(installer, freeze, native, destination):
     for name, key in ((installer.name, "installer"), (sbom.name, "build_sbom"),
                       (native.name, "native_runtime"), (freeze.name, "build_dependencies")):
         report += f"- {name} SHA-256 `{receipt[key + '_sha256']}`\n"
-    (destination / source_report.name).write_text(report, encoding="utf-8")
+    # Keep the established candidate-artifact filename used by recovery tools.
+    (destination / "REMAINING_DEVELOPMENT_REPORT_KO.md").write_text(report, encoding="utf-8")
 
 
 if __name__ == "__main__":

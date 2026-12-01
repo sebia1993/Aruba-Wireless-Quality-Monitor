@@ -1,6 +1,6 @@
 # AWQM development progress
 
-The [v1.0.0 remaining-development report](REMAINING_DEVELOPMENT_REPORT_KO.md) records the current feature-branch commits, verification and outstanding FR acceptance criteria. Baseline `4769d97` was qualified for v0.50.7 in [Windows CI 46676454352](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46676454352).
+The [current FUP-01–05 report](FOLLOWUP_DEVELOPMENT_REPORT_KO.md) traces the follow-up to the qualified 0.51.0 source, its tests and the gates that remain open. The [RD-01–08 report](REMAINING_DEVELOPMENT_REPORT_KO.md) preserves the 0.51.0 results. Baseline `4769d97` was qualified for v0.50.7 in [Windows CI 46676454352](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46676454352).
 
 For 0.51.0, the developer cadence trial committed 12,000 of 12,000 valid slots across three staggered fleet passes. Ten Windows 11 Chromium sessions observed both subsequent fleet commits (20/20, commit-to-screen P95 1.248 s). The exact downloaded installer, dependency inventory and SBOM are bound to the source SHA in the run's `AWQM-candidate-evidence` artifact. The Korean report maps these results and outstanding field and full-retention gates to individual requirements.
 

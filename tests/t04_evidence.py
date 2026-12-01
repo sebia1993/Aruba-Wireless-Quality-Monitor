@@ -87,4 +87,3 @@ if __name__ == "__main__":
     report["analysis_and_test_sources_clean"] = not bool(changes.strip())
     print(json.dumps(report, indent=2, sort_keys=True))
     sys.exit(report["result"] != "pass")
-

@@ -1,6 +1,6 @@
 # AWQM v1.0.0 requirements completion tracker
 
-2026-12-02 재대조 결과와 현재 인수 조건은 [FR별 개발 결과 보고서](REMAINING_DEVELOPMENT_REPORT_KO.md)에 기록한다. 아래 날짜별 기록과 과거 진행률은 해당 커밋 당시의 근거다.
+현재 개발 후보의 FUP-01~05, FR-01~12, 정책 승인 및 현장 인수 상태는 [후속 개발 결과](FOLLOWUP_DEVELOPMENT_REPORT_KO.md)에 모았다. [0.51.0 RD 결과](REMAINING_DEVELOPMENT_REPORT_KO.md)는 후속 작업의 기준선이다. 아래의 날짜별 기록·릴리즈 표기·진행률은 각 커밋 당시의 판단이다.
 
 ## Authority and scope
 - User-approved final design, 2026-11-24, HTML document `AWQM_Final_Development_Specification_v1.0-draft.html` (Drive file ID `1ZvYbaTZ95eQ6gHrzfL5Qebjs79Wf_aB1`; original Markdown SHA-256 as recorded in HTML footer: `a8e49476e3d706c3a6abcc496ab7f468217c73db3c3313a16272fa5797527f69`).
@@ -696,7 +696,9 @@ Statuses are evidence-based; partial means primitives or conditional integration
     - `/home/antigravity/.venv-awqm/bin/python -m unittest discover -s tests -p "test_*.py" -v`: 664개 실행, 628개 통과, 36개 건너뜀(Windows 전용), 0 실패/오류.
     - Hosted Windows Server 2025 6-job CI: `[awqm-full]` 푸시 후 정확한 SHA로 확인(결과는 후속 기록).
 
-### 4단계 상태 구분표 (2026-12-01 기준)
+### 역사 기록 — 2026-12-01의 4단계 상태 구분표
+
+이 표에 등장하는 `v0.47.0`과 `AWQM.exe --validate-scale`은 당시 배포 및 검증 경로다. 현재 전체 보존 시험은 [검증 환경 준비](VALIDATION.md)에 따라 후보 SHA를 체크아웃하고 `python -m awqm.scale_validation retained-full --output <새 경로>`로 실행한다. 단일 설치 EXE와 소스 기반 규모 검증 도구는 각각 별도로 제공한다.
 
 | 상태 구분 | 해당 항목 | 현재 확보 범위 및 비고 |
 |---|---|---|

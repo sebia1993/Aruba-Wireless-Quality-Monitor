@@ -1,6 +1,6 @@
 # Development and qualification status
 
-The current feature branch targets v1.0.0. Its single Windows installer opens the approved HTTPS dashboard or local WLC registration. See the [current RD and FR results](REMAINING_DEVELOPMENT_REPORT_KO.md) for the development build, candidate evidence and open acceptance items.
+The current feature branch targets v1.0.0. Its single Windows installer opens the approved HTTPS dashboard or local WLC registration. The [follow-up FUP and FR results](FOLLOWUP_DEVELOPMENT_REPORT_KO.md) identify the current development build, candidate evidence and open acceptance items.
 
 ## Historical v0.45.0 description
 
