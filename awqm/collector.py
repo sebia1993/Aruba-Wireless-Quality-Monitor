@@ -10,11 +10,14 @@ BASE_COMMANDS=frozenset(("show version","show cpuload","show lc-cluster group-me
     "show user-table","show user-table standby","show ap bss-table","show ap standby",
     "show memory","show datapath utilization","show ap uac-database"))
 AP_COMMANDS=frozenset(("show ap debug client-table","show ap arm neighbors","show ap arm rf-summary","show ap arm history","show ap port status","show ap monitor ap-list"))
+PROTECTED_CLUSTER_COMMANDS=frozenset(("show lc-cluster history","show lc-cluster heartbeat counters","show lc-cluster vlan-probe status"))
 MAC=re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}",re.ASCII)
 AP=re.compile(r"[A-Za-z0-9_.-]{1,128}",re.ASCII)
 
 def command(name, target=None):
     if name in BASE_COMMANDS and target is None:
+        return name
+    if name in PROTECTED_CLUSTER_COMMANDS and target=="cluster_approved":
         return name
     if name in AP_COMMANDS and isinstance(target,str) and AP.fullmatch(target):
         return name+" ap-name "+target
