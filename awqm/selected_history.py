@@ -22,7 +22,7 @@ POLICY = {"version": 1, "enabled": True, "policy": "bounded-selected-receipts-v1
 MAX_ROWS = 50000
 MAX_BYTES = 128 * 1024 * 1024
 MAX_RECEIPT = 128 * 1024
-MAX_PENDING = 4
+DEFAULT_PENDING_LIMIT = 4
 MAX_QUERY_ROWS = 20
 MAX_DISCLOSURE_DAYS = 30
 MAX_QUERY_SECONDS = MAX_DISCLOSURE_DAYS * 86400
@@ -372,10 +372,11 @@ class SelectedHistoryFull(RuntimeError):
 
 
 class SelectedHistory:
-    def __init__(self, store):
+    def __init__(self, store, pending_limit=DEFAULT_PENDING_LIMIT):
         if store.mode != "diagnostic":
             raise ValueError("diagnostic store required")
         self.store = store
+        self.pending_limit = pending_limit
         with store.lock, store._db(store.root / "core.db") as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS selected_detail_receipts(
@@ -454,8 +455,8 @@ class SelectedHistory:
                 FROM (SELECT payload_bytes,received_at FROM selected_detail_receipts LIMIT ?)
                 """,(MAX_RECEIPT,disclosure_floor,MAX_RECEIPT,MAX_TIMESTAMP,MAX_ROWS+1)).fetchone()
             pending=db.execute("""SELECT COUNT(*) FROM
-                (SELECT 1 FROM selected_detail_pending LIMIT ?)""",(MAX_PENDING+1,)).fetchone()[0]
-        if invalid or count>MAX_ROWS or pending>MAX_PENDING:
+                (SELECT 1 FROM selected_detail_pending LIMIT ?)""",(self.pending_limit+1,)).fetchone()[0]
+        if invalid or count>MAX_ROWS or pending>self.pending_limit:
             raise RuntimeError("selected history capacity unavailable")
         if count>=MAX_ROWS or size>=MAX_BYTES:
             state="full"
@@ -466,7 +467,7 @@ class SelectedHistory:
         return {"archive_rows":count,"archive_row_limit":MAX_ROWS,
                 "archive_payload_bytes":size,"archive_payload_byte_limit":MAX_BYTES,
                 "restricted_archive_rows":restricted,
-                "durable_pending_rows":pending,"durable_pending_limit":MAX_PENDING,
+                "durable_pending_rows":pending,"durable_pending_limit":self.pending_limit,
                 "archive_capacity":state}
 
     @staticmethod
@@ -507,7 +508,7 @@ class SelectedHistory:
 
     def stage_many(self, receipts):
         """Atomically stage the bounded set already harvested by the coordinator."""
-        if not isinstance(receipts, (tuple, list)) or len(receipts) > MAX_PENDING:
+        if not isinstance(receipts, (tuple, list)) or len(receipts) > self.pending_limit:
             raise ValueError("selected pending batch bounds")
         batch = tuple(receipts)
         if not batch:
@@ -530,7 +531,7 @@ class SelectedHistory:
                         raise ValueError("pending selected receipt conflict")
                 else:
                     additions.append(row)
-            if db.execute("SELECT COUNT(*) FROM selected_detail_pending").fetchone()[0] + len(additions) > MAX_PENDING:
+            if db.execute("SELECT COUNT(*) FROM selected_detail_pending").fetchone()[0] + len(additions) > self.pending_limit:
                 raise SelectedHistoryFull("selected pending capacity")
             db.executemany("""INSERT INTO selected_detail_pending
                 (receipt_id,controller,command,received_at,payload,payload_bytes)
@@ -543,11 +544,11 @@ class SelectedHistory:
             count, largest = db.execute("""SELECT COUNT(*),
                 COALESCE(MAX(length(CAST(payload AS BLOB))),0)
                 FROM selected_detail_pending""").fetchone()
-            if count > MAX_PENDING or largest > MAX_RECEIPT:
+            if count > self.pending_limit or largest > MAX_RECEIPT:
                 raise ValueError("invalid selected pending bounds")
             rows = db.execute("""SELECT receipt_id,controller,command,received_at,payload,payload_bytes
                 FROM selected_detail_pending ORDER BY controller LIMIT ?""",
-                              (MAX_PENDING + 1,)).fetchall()
+                              (self.pending_limit + 1,)).fetchall()
         result = {}
         for row in rows:
             receipt = Receipt(*row[:5])

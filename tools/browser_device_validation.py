@@ -13,9 +13,11 @@ from awqm.desktop_web import desktop_server
 
 
 class Monitor:
-    def __init__(self):
+    def __init__(self, profiles):
+        self.profiles = profiles
         self.states = {}
         self.requests = []
+        self.names = {}
         self.interval = 60
 
     def configure_interval(self, seconds):
@@ -26,15 +28,28 @@ class Monitor:
 
     def start(self, profile, password, *, once=False, probe=False):
         self.requests.append((profile.id, probe))
-        success = profile.username == "fixture" and password == "fixture-only-password"
+        authenticated = profile.username == "fixture" and password == "fixture-only-password"
+        fingerprint = "SHA256:" + "A" * 43
+        if authenticated:
+            # Model the host-key pin written by the SSH transport to this temporary profile store.
+            with self.profiles._database() as db:
+                db.execute("INSERT OR IGNORE INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                           (profile.host, fingerprint))
+        success = authenticated and profile.id != "WLC-7"
+        has_name = success and profile.id != "WLC-6"
         collecting = success and not probe and not once
+        lookup = "confirmed" if has_name else "permission_denied" if success else "unknown"
         self.states[profile.id] = dict(profile=profile, running=collecting,
-            status=("조회 완료" if collecting else "연결 성공") if success else "인증 실패",
-            connection="SSH 인증 성공" if success else "SSH 인증 실패", cli="조회 완료" if collecting else "미실행",
+            status=("조회 완료" if collecting else "연결 성공") if success else
+                   ("CLI 열기 실패" if authenticated else "인증 실패"),
+            hostname=self.names.get(profile.id, "fixture-" + profile.id) if has_name else None,
+            hostname_checked_at=1700000000 if has_name else None, hostname_status=lookup,
+            host_key_fingerprint=fingerprint if authenticated else None,
+            connection="SSH 인증 성공" if authenticated else "SSH 인증 실패", cli="조회 완료" if collecting else "미실행",
             observed_at=1700000000 if collecting else None,
             tables={"Radio": (("채널",), [("36",), ("40",)])} if collecting else {})
         future = Future()
-        future.set_result("success" if success else "auth_failed")
+        future.set_result("success" if success else "failed" if authenticated else "auth_failed")
         return future
 
     def stop(self, id):
@@ -57,7 +72,8 @@ class Monitor:
 
 @contextmanager
 def server(root):
-    devices = DeviceWeb(Profiles(root), Monitor())
+    profiles = Profiles(root)
+    devices = DeviceWeb(profiles, Monitor(profiles))
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
         worker = threading.Thread(target=http.serve_forever, daemon=True)
@@ -86,31 +102,41 @@ def verify(output):
             page.locator("#device-nav [data-view=observations]").click()
             expect(page.locator("#readings tbody")).to_have_text("미측정")
             page.locator("#device-nav [data-view=settings]").click()
-            addresses = "192.0.2.10\n192.0.2.11"
+            ids = [f"WLC-{n}" for n in range(1, 8)]
+            addresses = "\n".join(f"192.0.2.{n}" for n in range(10, 17))
             page.locator("#hosts").fill(addresses)
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
             page.locator("#test").click()
-            expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
+            expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
+            fifth_name = "fixture-WLC-5 (192.0.2.14)"
+            expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text(fifth_name)
+            name_denied = page.locator("#test-results tr[data-id=WLC-6]")
+            expect(name_denied).to_contain_text("연결 성공")
+            expect(name_denied).to_contain_text("호스트네임 조회 실패 · 권한 부족")
+            expect(page.locator("#test-results tr[data-id=WLC-7]")).to_contain_text("CLI 열기 실패")
             expect(page.locator("#password")).to_have_value("")
-            if any(devices.monitor.state(id).get("observed_at") for id in ("WLC-1", "WLC-2")):
+            if any(devices.monitor.state(id).get("observed_at") for id in ids):
                 raise RuntimeError("Connection testing started inventory collection")
             page.locator("#start").click()
             expect(page.locator("#heading")).to_have_text("실시간 관측")
             expect(page.locator("#observed")).to_contain_text("조회 완료")
             page.locator("#table").select_option("Radio")
             expect(page.locator("#readings tbody tr")).to_have_count(2)
-            page.locator("#observation-query").fill("WLC-1")
+            page.locator("#observed-slot").select_option(label=fifth_name)
+            expect(page.locator("#observed")).to_contain_text(fifth_name)
+            expect(page.locator("#readings tbody tr")).to_have_count(2)
+            page.locator("#observation-query").fill("fixture-WLC-5")
             page.locator("#observation-search button[type=submit]").click()
             expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
             expect(page.locator("#readings tbody tr")).to_have_count(2)
-            expect(page.locator("#readings tbody tr").first).to_contain_text("WLC-1")
+            expect(page.locator("#readings tbody tr").first).to_contain_text("fixture-WLC-5")
             page.locator("#observation-query").fill("no-such-identifier")
             page.locator("#observation-search button[type=submit]").click()
             expect(page.locator("#readings tbody")).to_have_text("검색 결과가 없습니다.")
             page.locator("#clear-search").click()
             expect(page.locator("#readings tbody tr")).to_have_count(2)
-            expected = [("WLC-1",True), ("WLC-2",True), ("WLC-1",False), ("WLC-2",False)]
+            expected = [(id, True) for id in ids] + [(id, False) for id in ids[:-1]]
             if devices.monitor.requests != expected:
                 raise RuntimeError("Browser did not reach the expected collector actions")
             page.close()
@@ -119,12 +145,36 @@ def verify(output):
             page = browser.new_page(viewport={"width":390,"height":844})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base + "devices#settings=" + token)
-            expect(page.locator("#cards .kpi")).to_have_count(4)
+            expect(page.locator("#cards .kpi")).to_have_count(7)
+            expect(page.locator("#cards")).to_contain_text(fifth_name)
             page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#slot").select_option(label=fifth_name)
+            if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+                raise RuntimeError("Registered WLC names overflow the mobile viewport")
             page.locator("#slot").select_option("WLC-2")
             expect(page.locator("#username")).to_have_value("fixture")
             expect(page.locator("#hosts")).to_have_value(addresses)
             expect(page.locator("#password")).to_have_value("")
+            page.locator("#slot").select_option(label=fifth_name)
+            page.locator("#stop").click()
+            expect(page.locator("#stop")).to_be_disabled()
+            devices.monitor.names["WLC-5"] = "renamed-controller"
+            page.locator("#retry").click()
+            renamed = "renamed-controller (192.0.2.14)"
+            expect(page.locator("#slot option:checked")).to_have_text(renamed)
+            expect(page.locator("#test-results tr[data-id=WLC-5]")).to_contain_text("마지막 확인")
+            expected.append(("WLC-5", True))
+            # Reopen the same profile store with a new monitor and no session credentials.
+            with server(root) as (reopened, other_token, other_devices):
+                restored = browser.new_page()
+                restored.goto(reopened + "devices#settings=" + other_token)
+                restored_row = restored.locator("#test-results tr[data-id=WLC-5]")
+                expect(restored_row).to_contain_text(renamed)
+                expect(restored_row).to_contain_text("저장된 이름 · 마지막 확인")
+                expect(restored_row).to_contain_text("미검사")
+                if other_devices.monitor.requests:
+                    raise RuntimeError("Reading a saved hostname initiated a connection")
+                restored.close()
             page.locator("#device-nav [data-view=operations]").click()
             page.locator("#interval").fill("120")
             page.locator("#save-interval").click()
@@ -169,6 +219,9 @@ def verify(output):
             expect(page.locator("#notice")).to_contain_text("삭제")
             page.locator("#slot").select_option("WLC-2")
             page.locator("#remove").click()
+            expect(page.locator("#slot option")).to_have_count(5)
+            page.locator("#hosts").fill("")
+            page.locator("#save").click()
             expect(page.locator("#test-results")).to_contain_text("등록된 WLC가 없습니다.")
             if devices.profiles.list() or errors:
                 raise RuntimeError("Profile removal or browser execution failed")
@@ -198,6 +251,8 @@ def verify(output):
                       "browser_close_keeps_collection":True,"account_reuse":True,
                       "password_not_returned_to_form":True,"persisted_interval":True,"stop_and_remove":True,
                       "persisted_alert_preference":True,"deduplicated_alert_log":True,
+                      "registered_controllers":len(ids),"hostname_search_and_selection":True,
+                      "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
                       "approved_service_navigation":True}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")

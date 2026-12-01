@@ -34,7 +34,7 @@ def configured_ops(cfg):
 class Operations:
     def __init__(self,path,controllers,binding="fixture",clock=time.time):
         self.path=Path(path);self.controllers=tuple(controllers);self.binding=binding;self.clock=clock
-        if not 1<=len(self.controllers)<=4 or len(set(self.controllers))!=len(self.controllers) or any(not ID.fullmatch(k) or k=="all" for k in self.controllers):
+        if not self.controllers or len(set(self.controllers))!=len(self.controllers) or any(not ID.fullmatch(k) or k=="all" for k in self.controllers):
             raise ValueError("invalid controller configuration")
         with self._db(write=True) as c:
             c.execute("CREATE TABLE IF NOT EXISTS ops_meta(id INTEGER PRIMARY KEY CHECK(id=1),binding TEXT NOT NULL,revision INTEGER NOT NULL)")

@@ -1,4 +1,4 @@
-"""Exercise the packaged local web settings against two read-only loopback SSH fixtures."""
+"""Exercise the packaged local web settings against six read-only loopback SSH fixtures."""
 import argparse
 import ctypes
 import hashlib
@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from urllib.parse import urlsplit, parse_qs
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
@@ -24,17 +24,27 @@ import win32process
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from awqm.diagnostic import COMMANDS
 from awqm.fixture_session import fixtures
-from awqm.ssh_validation import FixtureInterface, PASSWORD, PROMPT, USER
+from awqm.ssh_validation import FixtureInterface, PASSWORD, USER
 from tools.installed_app_validation import wait_for
 
 
-FIRST_HOST, SECOND_HOST = "127.0.0.1", "127.0.0.2"
+HOSTS = [f"127.0.0.{index}" for index in range(1, 7)]
+HOSTNAME_COMMAND = "show hostname"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
 
 
 @contextmanager
 def controller(host):
     key = paramiko.RSAKey.generate(2048)
+    state = {"name": "fixture-" + host.rsplit(".", 1)[1], "deny_name": False, "deny_cli": False}
+    prompt = "fixture-prompt*#"
+
+    class Interface(FixtureInterface):
+        def check_channel_shell_request(self, channel):
+            if state["deny_cli"]:
+                self.shell_requests += 1
+                return False
+            return super().check_channel_shell_request(channel)
 
     def change_key():
         nonlocal key
@@ -54,7 +64,7 @@ def controller(host):
                     peer, _ = listener.accept()
                 except TimeoutError:
                     continue
-                interface = FixtureInterface()
+                interface = Interface()
                 interface.disconnected = threading.Event()
                 try:
                     with peer, paramiko.Transport(peer) as transport:
@@ -68,7 +78,7 @@ def controller(host):
                             if not interface.shell_ready.wait(3):
                                 continue
                             channel.settimeout(.2)
-                            channel.sendall(PROMPT.encode())
+                            channel.sendall(prompt.encode())
                             buffer = b""
                             while not stopped.is_set():
                                 try:
@@ -81,11 +91,14 @@ def controller(host):
                                 while b"\n" in buffer:
                                     line, buffer = buffer.split(b"\n", 1)
                                     name = line.decode().strip()
-                                    if name not in READ_ONLY_COMMANDS:
+                                    if name == HOSTNAME_COMMAND:
+                                        body = "Permission denied" if state["deny_name"] else "hostname is " + state["name"]
+                                    elif name in READ_ONLY_COMMANDS:
+                                        body = replies[name].replace("\n", "\r\n")
+                                    else:
                                         raise ValueError("Unexpected device command")
                                     interface.commands.append(name)
-                                    body = replies[name].replace("\n", "\r\n")
-                                    channel.sendall((name + "\r\n" + body + "\r\n" + PROMPT).encode())
+                                    channel.sendall((name + "\r\n" + body + "\r\n" + prompt).encode())
                 except (EOFError, OSError, paramiko.SSHException):
                     # A failed key check or app cancellation intentionally closes the socket.
                     pass
@@ -96,7 +109,7 @@ def controller(host):
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
-            yield sessions, change_key
+            yield sessions, change_key, state
         finally:
             stopped.set()
             thread.join(8)
@@ -142,8 +155,9 @@ def running(entry, env):
 
 
 def collected(sessions, index, description):
+    expected = [HOSTNAME_COMMAND, *READ_ONLY_COMMANDS]
     wait_for(description, lambda: len(sessions) > index and
-             sessions[index].commands[:len(READ_ONLY_COMMANDS)] == READ_ONLY_COMMANDS)
+             sessions[index].commands[:len(expected)] == expected)
     session = sessions[index]
     if session.attempts != [USER] or session.shell_requests != 1:
         raise RuntimeError("Unexpected SSH authentication or shell count")
@@ -153,7 +167,7 @@ def collected(sessions, index, description):
 def probed(sessions, index):
     wait_for("SSH probe did not close", lambda: len(sessions) > index and sessions[index].disconnected.is_set())
     session = sessions[index]
-    if session.attempts != [USER] or session.commands:
+    if session.attempts != [USER] or session.commands != [HOSTNAME_COMMAND]:
         raise RuntimeError("Connection test must authenticate without collecting inventory")
 
 
@@ -199,13 +213,14 @@ def slot(call, id="WLC-1"):
 
 def configure(call, password, *, remember=False):
     return call({"action": "configure", "username": USER, "password": password, "remember": remember,
-                 "hosts": [FIRST_HOST, SECOND_HOST]})
+                 "hosts": HOSTS})
 
 
 def verify(entry, report, wait_for_refresh=False):
-    with (tempfile.TemporaryDirectory(prefix="awqm-device-ui-") as temp,
-          controller(FIRST_HOST) as (sessions, change_key),
-          controller(SECOND_HOST) as (second_sessions, _)):
+    with tempfile.TemporaryDirectory(prefix="awqm-device-ui-") as temp, ExitStack() as stack:
+        devices = [stack.enter_context(controller(host)) for host in HOSTS]
+        ids = [f"WLC-{index}" for index in range(1, len(devices) + 1)]
+        sessions, change_key, first = devices[0]
         root = Path(temp)
         profile = root / "user"
         profile.mkdir()
@@ -221,18 +236,27 @@ def verify(entry, report, wait_for_refresh=False):
             call({"action":"test_all"})
             wait_for("Invalid credential did not stop the batch",
                      lambda: slot(call)["test_status"] == "auth_failed" and slot(call, "WLC-2")["test_status"] == "skipped")
-            if len(sessions) != 1 or sessions[0].attempts != [USER] or second_sessions:
+            if len(sessions) != 1 or sessions[0].attempts != [USER] or any(device[0] for device in devices[1:]):
                 raise RuntimeError("Failed common credential was used more than once")
             configure(call, PASSWORD)
             call({"action":"test_all"})
-            wait_for("Tests did not finish", lambda: not read(call)["testing"] and
-                     all(slot(call, id)["test_status"] == "success" for id in ("WLC-1", "WLC-2")))
-            probed(sessions, 1)
-            probed(second_sessions, 0)
+            def identified():
+                state = read(call)
+                return (not state["testing"] and [row["id"] for row in state["slots"]] == ids
+                        and all(row["test_status"] == "success" and row["hostname_status"] == "confirmed"
+                                and row["hostname"] == device[2]["name"] and row["hostname_checked_at"]
+                                for row, device in zip(state["slots"], devices)))
+            wait_for("Not all devices returned their hostname", identified)
+            for index, (attempts, _, _) in enumerate(devices):
+                probed(attempts, int(index == 0))
             wait_for("First test owner did not drain", lambda: read(call)["local_ownership"] == "idle")
             call({"action":"start_all"})
-            monitor = collected(sessions, 2, "Monitoring did not reconnect")
-            second = collected(second_sessions, 1, "Second WLC did not start monitoring")
+            monitors = [collected(attempts, 1 + int(index == 0), "A registered WLC did not collect")
+                        for index, (attempts, _, _) in enumerate(devices)]
+            monitor = monitors[0]
+            for id in ids:
+                wait_for("A registered WLC did not provide observations",
+                         lambda: read(call, id)["table"]["total"] == 1)
             counts = {}
             for table, expected in (("AP", 1), ("Radio", 2), ("SSID / BSSID", 4)):
                 wait_for("Wrong row count: " + table,
@@ -244,9 +268,9 @@ def verify(entry, report, wait_for_refresh=False):
                          lambda: monitor.commands.count("show ap radio-summary") >= 2, timeout=80)
                 if monitor.commands.count("show ap database long") != 1:
                     raise RuntimeError("Full AP inventory repeated during the first minute")
-            call({"action":"stop","id":"WLC-1"})
-            call({"action":"stop","id":"WLC-2"})
-            if not all(session.disconnected.wait(5) for session in (monitor, second)):
+            for id in ids:
+                call({"action":"stop","id":id})
+            if not all(session.disconnected.wait(5) for session in monitors):
                 raise RuntimeError("Stopping monitoring did not close SSH")
             # Report only the fixed categorical ownership state if teardown
             # fails. Never write profile data, host keys or credentials.
@@ -266,15 +290,34 @@ def verify(entry, report, wait_for_refresh=False):
             state = read(call)
             if state["interval"] != 120 or state["account"] != {"username":USER,"has_password":False,"remember":False}:
                 raise RuntimeError("Local settings did not survive restart")
-            for id, host in (("WLC-1", FIRST_HOST), ("WLC-2", SECOND_HOST)):
+            for id, host, (attempts, _, expected) in zip(ids, HOSTS, devices):
                 item = slot(call, id)
-                if item["profile"]["host"] != host:
-                    raise RuntimeError("Saved account or transient password handling failed")
-            if len(sessions) != 3 or len(second_sessions) != 2:
-                raise RuntimeError("Unexpected automatic SSH connection on restart")
+                if (item["profile"]["host"] != host or item["hostname"] != expected["name"]
+                        or not item["hostname_checked_at"] or item["hostname_status"] != "cached"):
+                    raise RuntimeError("Trusted hostname, address or time did not persist")
+                if len(attempts) != (3 if id == ids[0] else 2):
+                    raise RuntimeError("Unexpected automatic SSH connection on restart")
             configure(call, PASSWORD, remember=True)
-            call({"action":"test_one", "id":"WLC-1"})
+            first["name"] = "renamed-fixture"
+            call({"action":"test_one", "id":ids[0]})
             probed(sessions, 3)
+            wait_for("Reconnection did not pick up the new name",
+                     lambda: not read(call)["testing"] and slot(call)["hostname"] == first["name"])
+            devices[-2][2]["deny_cli"] = True
+            call({"action":"test_one", "id":ids[-2]})
+            def cli_refused():
+                item = slot(call, ids[-2])
+                return (not read(call)["testing"] and item["status"] == "CLI 열기 실패" and item["cli"].startswith("CLI 열기 실패") and not item["can_start"]
+                        and item["test_status"] != "success" and not devices[-2][0][-1].commands)
+            wait_for("CLI refusal was not reported separately", cli_refused)
+            devices[-1][2]["deny_name"] = True
+            call({"action":"test_one", "id":ids[-1]})
+            def lookup_refused():
+                item = slot(call, ids[-1])
+                return (not read(call)["testing"] and item["test_status"] == "success" and item["can_start"]
+                        and item["hostname_status"] == "permission_denied"
+                        and item["hostname"] == devices[-1][2]["name"])
+            wait_for("Name lookup failure was not separate from CLI availability", lookup_refused)
         capture.unlink(missing_ok=True)
         change_key()
         with running(entry, env) as (proc, hwnd):
@@ -284,23 +327,26 @@ def verify(entry, report, wait_for_refresh=False):
             call({"action":"test_one", "id":"WLC-1"})
             mismatch = wait_for("Changed key did not produce a localized mismatch",
                                 lambda: (s if (s := slot(call))["test_status"] == "key_changed" else None))
-            if "비밀번호 전송 전" not in mismatch["connection"] or mismatch["cli"] != "미실행":
+            if ("비밀번호 전송 전" not in mismatch["connection"] or mismatch["cli"] != "미실행"
+                    or mismatch["hostname"] is not None):
                 raise RuntimeError("Mismatch did not explain that authentication and commands were stopped")
             wait_for("Changed-key connection did not close", lambda: len(sessions) == 5 and sessions[4].disconnected.is_set())
             rejected = sessions[4]
             if rejected.attempts or rejected.shell_requests or rejected.commands:
                 raise RuntimeError("Changed key reached authentication or a device command")
-        if len(sessions) != 5 or len(second_sessions) != 2:
+        if [len(attempts) for attempts, _, _ in devices] != [5, 2, 2, 2, 3, 3]:
             raise RuntimeError("Unexpected SSH connection")
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             credentials = db.execute("SELECT id, credential IS NOT NULL FROM profiles ORDER BY id").fetchall()
             common_count = db.execute("SELECT COUNT(*) FROM shared_account WHERE credential IS NOT NULL").fetchone()[0]
-        if credentials != [("WLC-1", 0), ("WLC-2", 0)] or common_count != 1:
+        if credentials != [(id, 0) for id in ids] or common_count != 1:
             raise RuntimeError("Expected exactly one protected common credential and no per-WLC credentials")
         if any(PASSWORD.encode() in p.read_bytes() for p in profile.rglob("*") if p.is_file()):
             raise RuntimeError("Password persisted in the user profile")
-        result = {"fixture":"two loopback SSH controllers", "application":entry.name,
+        result = {"fixture":"six loopback SSH controllers", "registered_and_queried":len(ids),
+                  "bare_star_prompt":True, "hostname_retained_after_restart":True, "renamed_hostname_refreshed":True,
+                  "cli_rejection_and_hostname_denial_distinguished":True, "changed_key_hides_old_name":True, "application":entry.name,
                   "tables":counts, "web_direct_settings":True, "same_key_after_restart":True,
                   "common_account_and_profiles_persisted":True, "interval_persisted":True,
                   "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,

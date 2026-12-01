@@ -8,7 +8,8 @@ import time
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor
 from .desktop_endpoint import dashboard_url
-from .device_profiles import Profiles, SLOTS
+from .device_profiles import Profiles
+from .service_config import ID
 
 PAGE_SIZE = 100
 TABLES = ("장비", "AP", "Radio", "SSID / BSSID", "명령 결과")
@@ -20,7 +21,7 @@ def _mac(value):
     return re.sub(r"[:.\-]", "", value).casefold() if MAC_QUERY.fullmatch(value) else None
 
 
-def _search_rows(states, table, query):
+def _search_rows(states, names, table, query):
     """Search only displayed identifiers from existing observations, not raw CLI or credentials.
 
     Preserve the individual WLC claims and their observation timestamps. This is
@@ -28,8 +29,7 @@ def _search_rows(states, table, query):
     """
     headers, matches = (), []
     folded, mac = query.casefold(), _mac(query)
-    for slot in SLOTS:
-        state = states[slot]
+    for slot, state in states.items():
         observed = state.get("profile")
         if observed is None:
             continue
@@ -37,7 +37,8 @@ def _search_rows(states, table, query):
         if columns:
             headers = columns
         host = observed.host
-        source_match = folded in slot.casefold() or folded in host.casefold()
+        source = names.get(slot) or slot
+        source_match = any(folded in field.casefold() for field in (source, slot, host))
         freshness = ("갱신 지연 / 이전 관측" if state.get("stale") else
                      "수집 중" if state.get("running") else "수집 중 아님")
         for row in rows:
@@ -45,11 +46,11 @@ def _search_rows(states, table, query):
             bssid_match = (table == "SSID / BSSID" and len(row) > 2 and
                            mac is not None and _mac(str(row[2])) == mac)
             if source_match or bssid_match or any(folded in v.casefold() for v in identifiers):
-                matches.append((slot, host, freshness, *row))
+                matches.append((source, host, freshness, *row))
     return ("출처 WLC", "관측 WLC IP", "수집 상태", *headers), matches
 # Collection failure is not evidence of AP Down or a service outage.
 FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "인증 실패", "CLI 열기 실패",
-                      "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패"))
+                      "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패", "호스트네임 조회 중 CLI 연결 종료"))
 
 
 @dataclass
@@ -75,6 +76,8 @@ class DeviceWeb:
         self.alert_history = deque(maxlen=50)
         self.batch = None
         self.checks = {}
+        self.unsaved_names = set()
+        self.invalid_names = set()
         if monitor is None:
             self.monitor.configure_interval(self.interval)
 
@@ -124,13 +127,27 @@ class DeviceWeb:
         username, password, remember = self.profiles.shared_credentials()
         entries = []
         states = {}
-        for slot in SLOTS:
-            p = saved.get(slot)
+        names = {}
+        cached = self.profiles.hostnames()
+        for slot, p in saved.items():
             state = self.monitor.state(slot)
             states[slot] = state
             observed = state.get("profile")
+            hostname, checked_at = cached.get(slot, (None, None))
+            name_status = state.get("hostname_status")
+            if state.get("status") == "SSH 키 불일치" or p.host in self.invalid_names:
+                hostname, checked_at, name_status = None, None, "key_changed"
+            elif slot in self.unsaved_names:
+                name_status = "save_failed"
+            elif name_status == "confirmed" and (not hostname or hostname != state.get("hostname")
+                    or self.checks.get(slot) != "success" or state.get("stale")
+                    or state.get("status") == "중지됨" or state.get("status") in FAILURES):
+                name_status = None
+            names[slot] = hostname
             entries.append({
-                "id": slot, "profile": asdict(p) if p else None,
+                "id": slot, "profile": asdict(p),
+                "hostname": hostname, "hostname_checked_at": checked_at,
+                "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
                 "can_start": self._can_start(slot, state) and bool(password),
                 "observed_host": observed.host if observed else None,
@@ -139,16 +156,20 @@ class DeviceWeb:
                 "connection": state.get("connection", "미연결"), "cli": state.get("cli", "미실행"),
             })
         if query is None:
-            headers, rows = states[id].get("tables", {}).get(table, ((), ()))
+            if id not in saved:
+                id = next(iter(saved), None)
+            headers, rows = states.get(id, {}).get("tables", {}).get(table, ((), ()))
+            if table == "장비" and rows and names.get(id):
+                rows = [("호스트네임", names[id]), *rows]
         else:
-            headers, rows = _search_rows(states, table, query)
+            headers, rows = _search_rows(states, names, table, query)
         start = page * PAGE_SIZE
         return {"local_ownership": self._ownership(),
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
-                "alerts": list(self.alert_history), "table": {"name": table, "headers": headers,
+                "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
                 "rows": rows[start:start + PAGE_SIZE], "total": len(rows), "page": page,
                 "page_size": PAGE_SIZE, "scope": "all" if query is not None else "slot"}}
 
@@ -171,6 +192,7 @@ class DeviceWeb:
             raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
         login = self.monitor.start(profile, password, probe=batch.probe)
         self.checks[profile.id] = "testing"
+        self.unsaved_names.discard(profile.id)
         self.alert_conditions.pop(profile.id, None)
         if batch.probe:
             self.monitored.discard(profile.id)
@@ -184,6 +206,7 @@ class DeviceWeb:
             with self.lock:
                 if self.batch is not batch:
                     return
+                self._save_identity(batch.current, result)
                 self.checks[batch.current] = result if result != "cancelled" else "untested"
                 if result in ("auth_failed", "cancelled") or self._ownership() == "close_unconfirmed":
                     for p in batch.remaining:
@@ -201,6 +224,24 @@ class DeviceWeb:
                         self.checks[p.id] = "skipped"
                     self.batch = None
                     return
+
+    def _save_identity(self, id, result):
+        state = self.monitor.state(id)
+        profile = state.get("profile")
+        if not profile:
+            return
+        if result == "key_changed":
+            self.invalid_names.add(profile.host)
+        try:
+            if profile.host in self.invalid_names:
+                self.profiles.discard_hostname(profile)
+                self.invalid_names.remove(profile.host)
+            if result == "success" and state.get("hostname_status") == "confirmed":
+                if not self.profiles.record_hostname(profile, state.get("host_key_fingerprint"),
+                        state["hostname"], state["hostname_checked_at"]):
+                    self.unsaved_names.add(id)
+        except (ValueError, RuntimeError, OSError):
+            self.unsaved_names.add(id)
 
     def _begin_sequence(self, action, id):
         if self.batch is not None:
@@ -239,9 +280,10 @@ class DeviceWeb:
             current = after.get(id)
             if current != old or account_changed:
                 self.checks.pop(id, None)
+                self.unsaved_names.discard(id)
                 self.monitored.discard(id)
                 self.alert_conditions.pop(id, None)
-                if current is not None and current.host == old.host:
+                if current and (current.host, current.fingerprint, current.known_hosts) == (old.host, old.fingerprint, old.known_hosts):
                     self.monitor.stop(id)
                 else:
                     self.monitor.forget(id)
@@ -258,14 +300,15 @@ class DeviceWeb:
                 if set(data) != {"action", "id", "table", "page"}:
                     raise ValueError("조회 요청을 확인하세요.")
                 id, table, page = data["id"], data["table"], data["page"]
-                if id not in SLOTS or table not in TABLES or type(page) is not int or not 0 <= page <= 10000:
+                if ((id is not None and (not isinstance(id, str) or not ID.fullmatch(id)))
+                        or table not in TABLES or type(page) is not int or page < 0):
                     raise ValueError("조회 범위를 확인하세요.")
                 return self._snapshot(id, table, page)
             if action == "search":
                 if set(data) != {"action", "table", "query", "page"}:
                     raise ValueError("검색 요청을 확인하세요.")
                 table, query, page = data["table"], data["query"], data["page"]
-                if (type(table) is not str or table not in SEARCH_FIELDS or type(page) is not int or not 0 <= page <= 10000
+                if (type(table) is not str or table not in SEARCH_FIELDS or type(page) is not int or page < 0
                         or type(query) is not str or len(query) > 128 or not query.strip()
                         or any(ord(ch) < 32 or ord(ch) == 127 for ch in query)):
                     raise ValueError("검색 범위를 확인하세요.")
@@ -323,7 +366,7 @@ class DeviceWeb:
                 return {"ok": True}
             id = data.get("id")
             if action in ("stop", "remove"):
-                if id not in SLOTS or set(data) != {"action", "id"}:
+                if not isinstance(id, str) or id not in self._saved() or set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
                 if self.batch and (id == self.batch.current or any(p.id == id for p in self.batch.remaining)):
                     self._cancel_batch()
@@ -333,6 +376,7 @@ class DeviceWeb:
                     self.monitor.stop(id)
                 else:
                     self.checks.pop(id, None)
+                    self.unsaved_names.discard(id)
                     self.monitor.forget(id)
                     self.profiles.remove(id)
                 return {"ok": True}
@@ -344,6 +388,6 @@ class DeviceWeb:
                 return self._configure(data)
             if action in ("test_all", "start_all") and set(data) == {"action"}:
                 return self._begin_sequence(action, None)
-            if action == "test_one" and id in SLOTS and set(data) == {"action", "id"}:
+            if action == "test_one" and isinstance(id, str) and set(data) == {"action", "id"}:
                 return self._begin_sequence(action, id)
             raise ValueError("장비 설정 요청을 확인하세요.")

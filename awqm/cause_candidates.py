@@ -790,7 +790,7 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
         raise ValueError("invalid cause input approval manifest")
     now = int(time.time()) if now is None else int(now)
     rows = doc["controllers"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= min(4, len(radio_approvals)):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= len(radio_approvals):
         raise ValueError("invalid cause input controllers")
     out = {}
     for row in rows:

@@ -25,6 +25,37 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):safe_path(p,bad)
             c["authorized"]=False;(p/"config/service.json").write_text(json.dumps(c))
             with self.assertRaises(ValueError):load_config(p)
+    def test_six_configured_controllers_reach_service_and_diagnostic_collection(self):
+        from awqm.cluster import ClusterMonitor
+        from awqm.diagnostic import run_trial
+        from awqm.engine import Engine
+        from awqm.fixture_session import FixtureSession
+        from awqm.operations import configured_ops
+        from awqm.storage import Store
+        from awqm.worker import ClusterWorkers, ControllerWorker
+
+        with tempfile.TemporaryDirectory() as root:
+            path, config = self.make(root)
+            config["controllers"] = [
+                {"id": f"w{i}", "ip": f"192.0.2.{i}", "username": "operator", "credential": f"secrets/w{i}.dpapi"}
+                for i in range(1, 7)]
+            (path/"config/service.json").write_text(json.dumps(config))
+            cfg = load_config(path)
+            targets = {t.id: t.ip for t in cfg.targets}
+            self.assertEqual(set(configured_ops(cfg).controllers), set(targets))
+            workers = [ControllerWorker(name, lambda: FixtureSession(1)) for name in targets]
+            self.assertEqual(ClusterWorkers(workers).coherent()["expected"], 6)
+            store = Store(path/"results", mode="diagnostic")
+            engine = Engine(workers, store, cluster_monitor=ClusterMonitor(targets), selected_history=True)
+            try:
+                self.assertEqual(set(engine.workers), set(targets))
+                self.assertGreaterEqual(engine.selected_history.capacity(0)["durable_pending_limit"], 6)
+            finally:
+                engine.close()
+            trial = run_trial(list(targets.items()), lambda _: FixtureSession(1), store)
+            self.assertEqual(trial["coherent_controllers"], 6)
+            self.assertEqual(list(trial["connections"].values()), ["connected"] * 6)
+
     def test_shared_auth_gate(self):
         with tempfile.TemporaryDirectory() as root:
             p,c=self.make(root);cfg=load_config(p)

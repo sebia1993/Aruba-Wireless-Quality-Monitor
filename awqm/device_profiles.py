@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from fnmatch import fnmatchcase
+from itertools import count
 from pathlib import Path
 from threading import RLock
 import errno
@@ -19,8 +20,9 @@ import time
 
 from . import dpapi
 from .collector import HostKeyUnapproved, PinnedSSH
+from .controller_identity import valid_hostname
 from .service_config import ID, USER
-from .ssh_shell import ShellSession
+from .ssh_shell import ShellPromptTimeout, ShellSession
 
 
 def _validate_username(username):
@@ -64,7 +66,11 @@ def _validate_password(password, *, required):
 
 
 _COLUMNS = "id, host, username, fingerprint, known_hosts"
-SLOTS = tuple(f"WLC-{n}" for n in range(1, 5))
+
+
+def _profile_order(profile):
+    number = re.fullmatch(r"WLC-([0-9]+)", profile.id)
+    return (0, int(number[1]), profile.id) if number else (1, 0, profile.id)
 
 
 def _store_default_account(db, username, *, replace=False):
@@ -105,6 +111,9 @@ class Profiles:
                         SELECT 1, username FROM profiles ORDER BY id LIMIT 1""")
                     db.commit()
                 _initialize_host_pins(db)
+                db.execute("""CREATE TABLE IF NOT EXISTS controller_names (
+                    host TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, hostname TEXT NOT NULL,
+                    checked_at REAL NOT NULL)""")
                 db.execute("""CREATE TABLE IF NOT EXISTS shared_account (
                     id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL,
                     revision BLOB NOT NULL, credential BLOB)""")
@@ -120,7 +129,37 @@ class Profiles:
         except FileNotFoundError:
             return []
         with self._database() as db:
-            return [DeviceProfile(*row) for row in db.execute(f"SELECT {_COLUMNS} FROM profiles ORDER BY id")]
+            return sorted((DeviceProfile(*row) for row in db.execute(f"SELECT {_COLUMNS} FROM profiles")),
+                          key=_profile_order)
+
+    def hostnames(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return {}
+        with self._database() as db:
+            rows = db.execute("""SELECT p.id, n.hostname, n.checked_at FROM profiles p
+                JOIN controller_names n ON n.host=p.host
+                JOIN ssh_host_keys k ON k.host=p.host AND k.port=22 AND k.fingerprint=n.fingerprint
+                WHERE p.fingerprint='' OR p.fingerprint=n.fingerprint""")
+            return {id: (name, at) for id, name, at in rows if valid_hostname(name)}
+
+    def record_hostname(self, profile, fingerprint, hostname, checked_at):
+        """Only the still-configured endpoint with this authenticated SSH key may update its name."""
+        if not fingerprint or not valid_hostname(hostname):
+            return False
+        with self._lock, self._database() as db:
+            changed = db.execute("""INSERT INTO controller_names(host, fingerprint, hostname, checked_at)
+                SELECT p.host, k.fingerprint, ?, ? FROM profiles p JOIN ssh_host_keys k
+                ON k.host=p.host AND k.port=22 WHERE p.id=? AND p.host=? AND k.fingerprint=?
+                AND p.fingerprint=? AND p.known_hosts=? AND (p.fingerprint='' OR p.fingerprint=k.fingerprint)
+                ON CONFLICT(host) DO UPDATE SET fingerprint=excluded.fingerprint,
+                    hostname=excluded.hostname, checked_at=excluded.checked_at""",
+                (hostname, checked_at, profile.id, profile.host, fingerprint, profile.fingerprint, profile.known_hosts))
+            return changed.rowcount == 1
+
+    def discard_hostname(self, profile):
+        with self._lock, self._database() as db:
+            db.execute("DELETE FROM controller_names WHERE host=? AND EXISTS (SELECT 1 FROM profiles WHERE id=? AND host=?)",
+                       (profile.host, profile.id, profile.host))
 
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():
@@ -198,8 +237,8 @@ class Profiles:
         """Replace the address list and common account together after validating all inputs."""
         _validate_username(username)
         _validate_password(password, required=False)
-        if type(remember) is not bool or not isinstance(hosts, list) or len(hosts) > len(SLOTS):
-            raise ValueError("서로 다른 WLC 관리 IP를 최대 네 대까지 입력하세요.")
+        if type(remember) is not bool or not isinstance(hosts, list):
+            raise ValueError("서로 다른 WLC 관리 IP를 입력하세요.")
         with self._lock:
             revision = secrets.token_bytes(16)
             with self._database() as db:
@@ -217,23 +256,28 @@ class Profiles:
                     if (not isinstance(item, dict) or "host" not in item
                             or item.keys() - {"host", "fingerprint", "known_hosts"}):
                         raise ValueError("장비 주소와 SSH 신뢰 설정을 확인하세요.")
-                    host = DeviceProfile(SLOTS[0], item["host"], username).host
+                    host = DeviceProfile("WLC-1", item["host"], username).host
                     if host in inputs:
                         raise ValueError("중복된 WLC 관리 IP가 있습니다.")
                     inputs[host] = item
                 reserved = {previous[h].id for h in inputs if h in previous}
-                free = iter(slot for slot in SLOTS if slot not in reserved)
+                ids = (f"WLC-{n}" for n in count(1))
+                free = (slot for slot in ids if slot not in reserved)
                 updated = []
                 for host, values in inputs.items():
                     old = previous.get(host)
-                    updated.append(DeviceProfile(old.id if old else next(free), host, username,
+                    profile = DeviceProfile(old.id if old else next(free), host, username,
                         values.get("fingerprint", old.fingerprint if old else ""),
-                        values.get("known_hosts", old.known_hosts if old else "")))
+                        values.get("known_hosts", old.known_hosts if old else ""))
+                    if old and (old.fingerprint, old.known_hosts) != (profile.fingerprint, profile.known_hosts):
+                        db.execute("DELETE FROM controller_names WHERE host=?", (host,))
+                    updated.append(profile)
                 # The endpoint-key table is independent of profile order and lifetime.
                 db.execute("DELETE FROM profiles")
                 db.executemany("""INSERT INTO profiles(id, host, username, fingerprint, known_hosts,
                                   revision, credential) VALUES(?,?,?,?,?,?,NULL)""", [
                     (p.id, p.host, username, p.fingerprint, p.known_hosts, revision) for p in updated])
+                db.execute("DELETE FROM controller_names WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, username, replace=True)
                 encrypted = None
                 if remember:
@@ -266,9 +310,9 @@ class Profiles:
         with self._lock:
             with self._database() as db:
                 db.execute("BEGIN IMMEDIATE")
-                other_count = db.execute("SELECT COUNT(*) FROM profiles WHERE id<>?", (profile.id,)).fetchone()[0]
-                if other_count >= 4:
-                    raise ValueError("장비는 최대 네 대까지 등록할 수 있습니다.")
+                db.execute("""DELETE FROM controller_names WHERE host IN (SELECT host FROM profiles
+                    WHERE id=? AND (host<>? OR fingerprint<>? OR known_hosts<>?))""",
+                    (profile.id, profile.host, profile.fingerprint, profile.known_hosts))
                 db.execute("""INSERT INTO profiles (id, host, username, fingerprint, known_hosts, revision, credential)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET host=excluded.host, username=excluded.username,
@@ -313,6 +357,7 @@ class Profiles:
     def remove(self, id):
         with self._lock:
             with self._database() as db:
+                db.execute("DELETE FROM controller_names WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
             self._transient.pop(id, None)
 
@@ -365,6 +410,8 @@ def _remember_host_key(profile, port, fingerprint, stopped):
                     raise HostKeyMismatch("이전에 저장한 SSH 키와 달라 인증을 중단했습니다.")
                 db.execute("UPDATE ssh_host_keys SET fingerprint=? WHERE host=? AND port=?",
                            (fingerprint, *endpoint))
+                if port == 22:
+                    db.execute("DELETE FROM controller_names WHERE host=?", (profile.host,))
     except (HostKeyUnapproved, ConnectionAbortedError):
         raise
     except (OSError, RuntimeError, ValueError):
@@ -373,6 +420,10 @@ def _remember_host_key(profile, port, fingerprint, stopped):
 
 class DeviceShellUnavailable(RuntimeError):
     """The login succeeded, but the Aruba CLI channel could not be opened."""
+
+
+class DevicePromptUnavailable(DeviceShellUnavailable):
+    """The channel opened but the CLI prompt could not be recognized."""
 
 
 class _FingerprintPolicy:
@@ -546,6 +597,7 @@ class _DeviceSSH(PinnedSSH):
             # Called after key exchange and known_hosts verification on this transport.
             key = client.get_transport().get_remote_server_key()
             _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
+            self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
                 raise ConnectionAbortedError("장비 연결을 중지했습니다.")
             return password
@@ -595,7 +647,7 @@ def open_session(profile, password, *, port=22, stopped=None):
         session.open()
         if stopped is not None and stopped.is_set():
             raise ConnectionAbortedError
-    except Exception:
+    except Exception as exc:
         try:
             session.close()
         except (EOFError, OSError, paramiko.SSHException):
@@ -604,5 +656,8 @@ def open_session(profile, password, *, port=22, stopped=None):
             transport.close()
         if stopped is not None and stopped.is_set():
             raise ConnectionAbortedError("장비 연결을 중지했습니다.") from None
+        if isinstance(exc, ShellPromptTimeout):
+            raise DevicePromptUnavailable("CLI 프롬프트를 확인하지 못했습니다.") from None
         raise DeviceShellUnavailable("SSH 인증에 성공했으나 장비 CLI를 열 수 없습니다.") from None
+    session.host_key_fingerprint = transport.host_key_fingerprint
     return session

@@ -7,11 +7,12 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
 import paramiko
 
 from awqm.device_monitor import DeviceMonitor
-from awqm.device_profiles import DeviceProfile, HostKeyMismatch, Profiles
+from awqm.device_profiles import DeviceProfile, DeviceShellUnavailable, HostKeyMismatch, Profiles
 from awqm.device_web import DeviceWeb
 from awqm.fixture_session import FixtureSession
 
@@ -165,3 +166,127 @@ class SharedAccountTests(unittest.TestCase):
         finally:
             release.set()
             web.close()
+
+    def test_dynamic_registration_remembers_verified_names_and_updates_after_reconnect(self):
+        hosts = [f"192.0.2.{i}" for i in range(1, 13)]
+        names = {host: f"floor-{i}" for i, host in enumerate(hosts, 1)}
+        pin = "SHA256:" + "A" * 43
+        failures = {}
+
+        def connect(profile, password, *, stopped):
+            failure = failures.get(profile.host)
+            if isinstance(failure, Exception):
+                raise failure
+            session = FixtureSession(int(profile.id[4:]))
+            session.host_key_fingerprint = pin
+            session.responses["show hostname"] = failure or f"hostname is {names[profile.host]}"
+            return session
+
+        def run(web, action, **fields):
+            web.dispatch({"action":action, **fields})
+            until(lambda: not web.dispatch(READ)["testing"])
+            return web.dispatch(READ)["slots"]
+
+        config = {"action":"configure", "hosts":hosts, "username":"common", "password":"test", "remember":False}
+        web = DeviceWeb(self.store, DeviceMonitor(connect))
+        try:
+            web.dispatch(config)
+            with self.store._database() as db:
+                db.executemany("INSERT INTO ssh_host_keys VALUES(?,22,?)", [(host, pin) for host in hosts])
+            rows = run(web, "test_all")
+            self.assertEqual([row["profile"]["host"] for row in rows], hosts)
+            self.assertEqual([row["hostname"] for row in rows], list(names.values()))
+            self.assertTrue(all(row["hostname_status"] == "confirmed" for row in rows))
+            stamps = [row["hostname_checked_at"] for row in rows]
+            self.assertTrue(all(at > 0 for at in stamps))
+            run(web, "start_all")
+            until(lambda: all(web.monitor.state(row["id"])["observed_at"] for row in rows))
+            self.assertTrue(all(web.monitor.state(row["id"])["running"] for row in rows))
+            table = web.dispatch({"action":"search", "table":"AP", "page":0, "query":"floor-12"})["table"]
+            self.assertEqual(table["rows"][0][:2], ("floor-12", hosts[-1]))
+            stamps = [row["hostname_checked_at"] for row in web.dispatch(READ)["slots"]]
+        finally:
+            web.close()
+            until(lambda: web.monitor.ownership_state() == "idle")
+
+        web = DeviceWeb(Profiles(self.root), DeviceMonitor(connect))
+        try:
+            rows = web.dispatch(dict(READ, id=None))["slots"]
+            self.assertEqual([r["hostname_checked_at"] for r in rows], stamps)
+            self.assertTrue(all(r["hostname_status"] == "cached" for r in rows))
+            web.dispatch(dict(config, hosts=list(reversed(hosts))))
+            names[hosts[4]] = "new floor 5"
+            failures[hosts[0]] = DeviceShellUnavailable()
+            failures[hosts[1]] = "% Permission denied"
+            failures[hosts[2]] = TimeoutError()
+            failures[hosts[3]] = HostKeyMismatch()
+            rows = run(web, "test_all")
+            self.assertEqual((rows[0]["status"], rows[0]["hostname_status"]), ("CLI 열기 실패", "cached"))
+            self.assertEqual((rows[1]["test_status"], rows[1]["hostname"], rows[1]["hostname_status"]),
+                             ("success", "floor-2", "permission_denied"))
+            self.assertEqual((rows[2]["hostname"], rows[2]["hostname_checked_at"]), ("floor-3", stamps[2]))
+            self.assertEqual((rows[3]["hostname"], rows[3]["hostname_status"]), (None, "key_changed"))
+            self.assertEqual((rows[4]["id"], rows[4]["hostname"], rows[4]["hostname_status"]),
+                             ("WLC-5", "new floor 5", "confirmed"))
+            web.dispatch({"action":"remove", "id":"WLC-5"})
+            web.dispatch(dict(config, hosts=[*hosts[:4], "192.0.2.100", *hosts[5:]]))
+            self.assertIsNone(web.dispatch(READ)["slots"][4]["hostname"])
+            self.assertNotIn("WLC-4", Profiles(self.root).hostnames())
+        finally:
+            web.close()
+
+    def test_hostname_transport_loss_stops_probe_and_monitor_without_polling_closed_channel(self):
+        class FailingSession(FixtureSession):
+            def run(self, command, **kwargs):
+                calls.append(command)
+                if fail_lookup:
+                    raise OSError("fixture disconnected")
+                return super().run(command, **kwargs)
+
+        calls = []
+        fail_lookup = True
+        web = DeviceWeb(self.store, DeviceMonitor(lambda *args, **kwargs: FailingSession(1)))
+        self.addCleanup(web.close)
+        web.dispatch({"action":"configure", "hosts":HOSTS[:1], "username":"common", "password":"fixture", "remember":False})
+        for action in ("test_all", "start_all"):
+            if action == "start_all":
+                fail_lookup = False
+                web.dispatch({"action":"test_all"})
+                until(lambda: not web.dispatch(READ)["testing"])
+                self.assertTrue(web.dispatch(READ)["slots"][0]["can_start"])
+            calls.clear()
+            fail_lookup = True
+            web.dispatch({"action":action})
+            until(lambda: not web.dispatch(READ)["testing"])
+            row = web.dispatch(READ)["slots"][0]
+            self.assertEqual(calls, ["show hostname"])
+            self.assertEqual((row["test_status"], row["hostname_status"]), ("failed", "transport_error"))
+            self.assertIn("CLI 열림", row["cli"])
+            self.assertFalse(row["can_start"] or row["running"])
+
+    def test_key_mismatch_keeps_name_hidden_on_subsequent_retry_when_cache_is_locked(self):
+        host = HOSTS[0]
+        self.store.configure_shared("common", "fixture", False, [host])
+        profile = self.store.list()[0]
+        pin = "SHA256:" + "A" * 43
+        with self.store._database() as db:
+            db.execute("INSERT INTO ssh_host_keys VALUES(?,22,?)", (host, pin))
+        self.assertTrue(self.store.record_hostname(profile, pin, "previous", 100))
+        error = HostKeyMismatch()
+        def connect(*args, **kwargs):
+            raise error
+
+        web = DeviceWeb(self.store, DeviceMonitor(connect))
+        self.addCleanup(web.close)
+        def retry():
+            web.dispatch({"action":"test_all"})
+            until(lambda: not web.dispatch(READ)["testing"])
+            return web.dispatch(READ)["slots"][0]
+
+        with patch.object(self.store, "discard_hostname", side_effect=RuntimeError("locked")):
+            self.assertEqual(retry()["hostname_status"], "key_changed")
+            error = TimeoutError()
+            row = retry()
+            self.assertEqual((row["hostname"], row["hostname_status"]), (None, "key_changed"))
+        self.assertIsNone(retry()["hostname"])
+        self.assertEqual(Profiles(self.root).hostnames(), {})

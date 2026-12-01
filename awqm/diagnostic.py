@@ -98,8 +98,8 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
     A rejected shared login stops new attempts to avoid account lockouts.
     Missing/failed controllers are reported; their APs are never marked Down.
     """
-    if not 1<=len(targets)<=4 or len({name for name,_ in targets})!=len(targets) or len({host for _,host in targets})!=len(targets):
-        raise ValueError("one to four distinct controllers required")
+    if not targets or len({name for name,_ in targets})!=len(targets) or len({host for _,host in targets})!=len(targets):
+        raise ValueError("distinct controllers required")
     sessions=[];connection={};blocked=False
     try:
         for name,host in targets:
@@ -124,7 +124,7 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
             return {"mode":"diagnostic","field_validated":False,"status":"authentication_rejected",
                     "connections":connection,"coherent_controllers":0,"expected_controllers":len(targets),
                     "merged_radios":0,"merged_clients":0,"written":0}
-        with ThreadPoolExecutor(max_workers=max(1,len(sessions))) as pool:
+        with ThreadPoolExecutor(max_workers=max(1,min(4,len(sessions)))) as pool:
             jobs=[pool.submit(collect_controller,n,s,clock,wall) for n,s in sessions]
             results=[f.result() for f in jobs]
         snapshots=[r.snapshot for r in results if r.snapshot is not None]
@@ -148,7 +148,7 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
 
 def main():
     p=argparse.ArgumentParser(description="AWQM local read-only diagnostic trial; no web access")
-    p.add_argument("--host",action="append",required=True,help="approved controller management IP, repeat up to four times")
+    p.add_argument("--host",action="append",required=True,help="approved controller management IP, repeat for each registered controller")
     p.add_argument("--known-hosts",type=Path,required=True,help="existing trusted OpenSSH known_hosts; unknown keys rejected")
     p.add_argument("--data-dir",type=Path,required=True,help="approved protected local directory for diagnostic DB")
     p.add_argument("--authorized",action="store_true",help="confirm operator approval for this limited read-only trial")
@@ -156,7 +156,7 @@ def main():
     if not a.authorized:p.error("operator authorization must be explicit")
     try:hosts=[str(ipaddress.ip_address(x)) for x in a.host]
     except ValueError:p.error("management IP literals only")
-    if not 1<=len(hosts)<=4 or len(set(hosts))!=len(hosts):p.error("one to four unique hosts required")
+    if not hosts or len(set(hosts))!=len(hosts):p.error("unique hosts required")
     if not a.known_hosts.is_file():p.error("trusted known_hosts file required")
     if not sys.stdin.isatty():p.error("interactive console required")
     # No remote shares; the operator must protect the selected local directory.

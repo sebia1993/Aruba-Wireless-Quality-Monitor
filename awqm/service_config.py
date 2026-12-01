@@ -76,7 +76,7 @@ def load_config(root):
     known=safe_path(root,d["known_hosts"])
     if not known.is_file():raise ValueError("trusted known_hosts required")
     controllers=d["controllers"]
-    if not isinstance(controllers,list) or not 1<=len(controllers)<=4:raise ValueError("one to four WLCs required")
+    if not isinstance(controllers,list) or not controllers:raise ValueError("at least one WLC required")
     targets=[]
     for x in controllers:
         if not isinstance(x,dict) or set(x)!={"id","ip","username","credential"}:raise ValueError("invalid controller schema")

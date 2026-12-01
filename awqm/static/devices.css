@@ -7,6 +7,9 @@
   border-radius: 8px;
 }
 .config-group legend { padding: 0 6px; font-weight: 600; }
+.actions label { min-width: 0; max-width: 100%; }
+#test-results td:nth-child(2) { white-space: normal; min-width: 9rem; }
+#observed { overflow-wrap: anywhere; }
 #hosts {
   display: block;
   box-sizing: border-box;

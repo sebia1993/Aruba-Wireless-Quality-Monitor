@@ -20,15 +20,15 @@ from .controller_load_review import ControllerLoadHistory,review_controller_load
 from .cluster_transition_review import ClusterTransitionReview
 from .cluster_transition_archive import ClusterTransitionArchive
 from .common_incidents import CommonIncidents
-from .selected_history import SelectedHistory
+from .selected_history import DEFAULT_PENDING_LIMIT, SelectedHistory
 from .cause_candidates import AttestedCauseInputProvider,normalize_collection_inputs
 import json
 
 class Engine:
     def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,simulation=False,durable_jobs=False,auto=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None):
         self.workers={w.controller:w for w in workers}
-        if not 1<=len(workers)<=4 or len(self.workers)!=len(workers):
-            raise ValueError("one to four unique workers required")
+        if not workers or len(self.workers)!=len(workers):
+            raise ValueError("unique workers required")
         if store.mode!=("demo" if simulation else "diagnostic"):raise ValueError("separate mode storage required")
         if auto and not simulation:raise ValueError("automatic analysis requires validated data; demo only")
         if simulation and auto_common_incidents:raise ValueError("common incidents require diagnostic mode")
@@ -44,7 +44,7 @@ class Engine:
                 w.jobs=DurableJobs(store.root/"jobs.db",w.controller,now=wall())
         self.store=store;self.site=site;self.clock=clock;self.wall=wall
         if simulation and selected_history:raise ValueError("selected history requires diagnostic mode")
-        self.selected_history=SelectedHistory(store) if selected_history else None
+        self.selected_history=SelectedHistory(store, pending_limit=max(DEFAULT_PENDING_LIMIT, len(workers))) if selected_history else None
         self.selected_pending=self.selected_history.pending() if self.selected_history else {}
         # At most one immutable accepted receipt per in-flight controller.
         # Workers publish to this bounded mailbox; only the coordinator writes SQLite.
@@ -58,7 +58,7 @@ class Engine:
         self.detail_pending={}
         self.client_stats_last={}
         self.active_detail_clients=[]
-        self.pool=ThreadPoolExecutor(max_workers=len(workers),thread_name_prefix="awqm-wlc")
+        self.pool=ThreadPoolExecutor(max_workers=min(4,len(workers)),thread_name_prefix="awqm-wlc")
         self.inflight={};self.snapshots={};self.outcomes={};self.next_tick={}
         self.inventory_associations={}
         self.accepted={};self.last_result={};self.error=None
@@ -87,8 +87,9 @@ class Engine:
         self.association_history=association_history;self.association_frames={};self.association_refresh_at=None
         # Scope peer observations to this engine/site; no cross-lock or SSH.
         if not simulation:
+            peers = tuple(workers)
             for w in workers:
-                w.identity_peers=tuple(p for p in workers if p is not w)
+                w.identity_peers = peers
     @staticmethod
     def _step(w,cluster_load=False,receipt_sink=None):
         r=w.tick(cluster_load=cluster_load) if w.enable_cluster else w.tick()

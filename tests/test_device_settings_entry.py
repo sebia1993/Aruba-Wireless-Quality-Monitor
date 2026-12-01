@@ -12,6 +12,31 @@ from awqm.device_profiles import Profiles
 
 
 class DeviceSettingsEntryTests(unittest.TestCase):
+    def test_large_registered_inventory_is_atomic_and_never_connects(self):
+        hosts = [f"198.18.{i // 256}.{i % 256}" for i in range(2500)]
+        header = {"action": "configure", "username": "operator", "password": "fixture", "remember": False}
+        lines = [json.dumps(header), *map(json.dumps, hosts)]
+        body = "\n".join(lines).encode()
+        self.assertGreater(len(body), 32768)
+        opener = build_opener(ProxyHandler({}))
+        with TemporaryDirectory() as root:
+            profiles = Profiles(root)
+            with patch("awqm.device_web.Profiles", return_value=profiles), Dashboard() as desktop:
+                base = desktop.select(None)
+                token = urlsplit(desktop.browser_url(desktop.local_devices())).fragment.removeprefix("settings=")
+                headers = {"Origin": base[:-1], "X-AWQM-Settings": token,
+                           "Content-Type": "application/x-ndjson"}
+                def send(payload):
+                    return opener.open(Request(base + "api/desktop/devices", data=payload, headers=headers), timeout=15)
+                with self.assertRaises(HTTPError) as bad:
+                    send(body + b'\n"invalid-ip"')
+                self.assertEqual(bad.exception.code, 400)
+                bad.exception.close()
+                self.assertEqual(profiles.list(), [])
+                with send(body) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                self.assertEqual([p.host for p in profiles.list()], hosts)
+
     def test_browser_capability_never_exposes_password_or_token(self):
         opener = build_opener(ProxyHandler({}))
         with TemporaryDirectory() as root:
@@ -42,7 +67,7 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                     with request(base[:-1], token, read) as response:
                         body = response.read().decode()
                     self.assertNotIn(token, body)
-                    self.assertEqual(len(json.loads(body)["slots"]), 4)
+                    self.assertEqual(json.loads(body)["slots"], [])
                     self.assertEqual(json.loads(body)["local_ownership"], "idle")
                     self.assertNotIn('"password":', body)
                     handoff = {"action":"prepare_handoff"}

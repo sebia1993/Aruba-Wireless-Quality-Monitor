@@ -84,8 +84,8 @@ class ClusterMonitor:
     """
     def __init__(self,targets):
         self.targets={k:_address(v) for k,v in targets.items()}
-        if not 1<=len(self.targets)<=4 or len(set(self.targets.values()))!=len(self.targets):
-            raise ValueError("one to four unique registered cluster targets required")
+        if not self.targets or len(set(self.targets.values()))!=len(self.targets):
+            raise ValueError("unique registered cluster targets required")
         self.reverse={v:k for k,v in self.targets.items()}
         self.representative=next(iter(self.targets));self.selected_at=None
 

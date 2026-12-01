@@ -27,9 +27,11 @@ class LocalObservationSearchTests(unittest.TestCase):
 
     def observe(self, number, rows, *, stale=False, running=True, table="AP"):
         id = f"WLC-{number}"
+        profile = DeviceProfile(id, f"192.0.2.{number}", "readonly")
+        self.web.profiles.save(profile, "", False)
         columns = ("AP 이름", "관리 IP") if table == "AP" else ("AP 이름", "SSID", "BSSID")
         self.monitor.states[id] = {
-            "profile": DeviceProfile(id, f"192.0.2.{number}", "readonly"),
+            "profile": profile,
             "running": running, "stale": stale,
             "tables": {table: (columns, rows)},
         }
@@ -46,7 +48,7 @@ class LocalObservationSearchTests(unittest.TestCase):
         self.assertEqual(table["total"], 3)
         self.assertEqual([r[0] for r in table["rows"]], ["WLC-1", "WLC-2", "WLC-3"])
         self.assertEqual([r[2] for r in table["rows"]], ["수집 중", "갱신 지연 / 이전 관측", "수집 중 아님"])
-        self.assertEqual(self.monitor.calls, ["WLC-1", "WLC-2", "WLC-3", "WLC-4"])
+        self.assertEqual(self.monitor.calls, ["WLC-1", "WLC-2", "WLC-3"])
         self.assertEqual(self.search("192.0.2.10")["total"], 3)
         self.assertEqual(self.search("WLC-2")["total"], 1)
 

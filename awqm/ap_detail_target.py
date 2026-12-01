@@ -28,7 +28,7 @@ def peer_identity_conflicts(worker, target, ip, mac, now):
     This is not a cluster transaction or a guarantee of complete coverage.
     """
     for peer in getattr(worker, "identity_peers", ()):
-        if peer.maintenance_requested:
+        if peer is worker or peer.maintenance_requested:
             continue
         inventory, active = peer.identity_frame
         if inventory is not None and 0 <= now-inventory[0] <= 660:

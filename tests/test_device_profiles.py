@@ -80,7 +80,7 @@ class ProfileTests(unittest.TestCase):
             self.store.save(self.profile, "", True)
         self.assertEqual(self.store.list(), [])
 
-    def test_concurrent_writers_cannot_exceed_four_or_partially_replace_a_profile(self):
+    def test_concurrent_writers_register_every_unique_host_without_partial_replacement(self):
         profiles = [replace(self.profile, id=f"WLC-{i}", host=f"192.0.2.{i}") for i in range(1, 6)]
 
         def add(profile):
@@ -91,9 +91,9 @@ class ProfileTests(unittest.TestCase):
                 return False
 
         with ThreadPoolExecutor(max_workers=5) as pool:
-            self.assertEqual(sum(pool.map(add, profiles)), 4)
+            self.assertEqual(sum(pool.map(add, profiles)), len(profiles))
         saved = self.store.list()
-        self.assertEqual(len(saved), 4)
+        self.assertEqual(saved, profiles)
         with self.assertRaises(ValueError):
             self.store.save(replace(saved[1], host=saved[0].host), PASSWORD, False)
         self.assertEqual(self.store.list(), saved)

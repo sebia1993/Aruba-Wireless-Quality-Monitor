@@ -42,7 +42,8 @@ def fixtures(index,round_no=0):
     detail=table("Client Table",["MAC","ESSID","BSSID","Assoc_State","Tx_Pkts","Rx_Pkts","Tx_Retries","Tx_Rate","Rx_Rate","Last_ACK_SNR","Last_Rx_SNR","Idle time","Client health (C/R)"],detailrows,
                  "UAPSD:(VO,VI,BK,BE,Max SP,Q Len)\nHT_State shows client's original capabilities (not operational capabilities)")
     bss=table("Aruba AP BSS Table",["bss","ess","ip","band/ht-mode/bandwidth","ch/EIRP/max-EIRP","type","cur-cl","ap name","fm","cluster"],bssrows,"Num APs:4")
-    return name,{"show ap bss-table":bss,"show cpuload":"user 10%, system 10%, idle 80%","show ap radio-summary":rf,
+    return name,{"show hostname":f"hostname is fixture-{index}",
+        "show ap bss-table":bss,"show cpuload":"user 10%, system 10%, idle 80%","show ap radio-summary":rf,
         "show ap active details":act,"show ap database long":inv,"show ap association":assoc,
         "show ap debug client-table":detail,
         "show ap debug client-stats":"Station Stats\nParameter Value\nFrames Transmitted 200\nSuccess With Retry 70"}

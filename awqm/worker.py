@@ -6,12 +6,12 @@ Only commands with a parser are enabled in this increment.
 """
 from dataclasses import dataclass
 from threading import Lock
-import re
 import time
 from uuid import uuid4
 from .aos8 import (radio_summary,inventory,active_details,associations,cpu_load,
                    ControllerSnapshot,ParseError,merge_radios,merge_associations)
 from .scheduler import Scheduler,DEFAULT_POLLS,Poll
+from .collector import DENIED, UNSUPPORTED
 from .jobs import Jobs
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity,fingerprint
@@ -54,8 +54,6 @@ PARSERS={
     MEMORY:memory,DATAPATH:datapath,STANDBY:standby,UAC:uac_database,
 }
 DETAIL_PARSERS={"show ap debug client-table":client_table,"show ap debug client-stats":station_stats,NEIGHBOR:arm_neighbors}
-DENIED=re.compile(r"(?im)^\s*(?:%\s*)?(?:permission denied|access denied|not authorized|authorization failed)")
-UNSUPPORTED=re.compile(r"(?im)^\s*(?:%\s*)?(?:invalid (?:input|command)|unknown command|command not found|unrecognized command|ambiguous command|incomplete command)")
 AUTH_ERRORS={"AuthenticationException","BadAuthenticationType","PasswordRequiredException","BadHostKeyException","HostKeyUnapproved","IncompatiblePeer","SharedCredentialRejected","CredentialUnavailable"}
 BACKOFF=(15,30,60,120,300)
 
@@ -638,8 +636,8 @@ class ControllerWorker:
 class ClusterWorkers:
     def __init__(self,workers):
         self.workers=tuple(workers)
-        if len(self.workers)>4 or len({w.controller for w in self.workers})!=len(self.workers):
-            raise ValueError("maximum four uniquely identified controllers")
+        if len({w.controller for w in self.workers})!=len(self.workers):
+            raise ValueError("unique controller identifiers required")
     def coherent(self,site="default"):
         snapshots=[s for w in self.workers if (s:=w.snapshot()) is not None]
         radios,unresolved=merge_radios(snapshots,site)

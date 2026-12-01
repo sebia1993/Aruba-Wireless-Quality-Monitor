@@ -612,7 +612,7 @@ class SelectedHistoryTests(unittest.TestCase):
         self.assertEqual(self.rows(engine.store), [])
         with engine.store.lock, engine.store._db(engine.store.root / "core.db") as db:
             db.execute("DROP TRIGGER injected_stage_failure")
-        with patch("awqm.selected_history.MAX_PENDING", 2):
+        with patch.object(ledger, "pending_limit", 2):
             with self.assertRaises(SelectedHistoryFull):
                 ledger.stage_many((first, second))
         self.assertEqual(ledger.pending(), {"w3": third})

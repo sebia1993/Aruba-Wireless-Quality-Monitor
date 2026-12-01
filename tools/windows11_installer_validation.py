@@ -25,6 +25,7 @@ else:
 REGISTRATION = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{39E547C5-189F-47E5-AC56-0881E132A87D}_is1"
 SHORTCUT_NAME = "Aruba Wireless Quality Monitor.lnk"
 V0501_SHA256 = "8d8b1af6012fa97b73c946c7a0dd24118283e96a4e1e3589e356dcdc9311515f"
+V0503_SHA256 = "24b38da6bd0edea79d5178f30724d57f246e5dd1f06c6d7cc6c3d06bdd91b396"
 V0502_SHA256 = "049a9f2e97ea14ca448a19e5edf194d247be22e62cdfae74c792ef38180490b9"
 
 
@@ -55,7 +56,7 @@ def run_on_desktop(name, command, directory, timeout):
         process.Close()
 
 
-def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None, upgrade_from_v0502=None):
+def verify(installer, expected_digest, output, device_settings=False, upgrade_from_v0501=None, upgrade_from_v0502=None, upgrade_from_v0503=None):
     system = sys.getwindowsversion()
     if system.product_type != 1 or system.build < 22000 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run on Windows 11 under a non-elevated account")
@@ -64,10 +65,11 @@ def verify(installer, expected_digest, output, device_settings=False, upgrade_fr
     with installer.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != expected_digest.lower():
             raise ValueError("Installer digest mismatch")
-    baseline = upgrade_from_v0501 or upgrade_from_v0502
-    baseline_version = "0.50.1" if upgrade_from_v0501 else "0.50.2"
+    baseline, baseline_version, baseline_hash = next(
+        ((path, version, digest) for path, version, digest in (
+            (upgrade_from_v0501, "0.50.1", V0501_SHA256), (upgrade_from_v0502, "0.50.2", V0502_SHA256),
+            (upgrade_from_v0503, "0.50.3", V0503_SHA256)) if path is not None), (None, None, None))
     if baseline is not None:
-        baseline_hash = V0501_SHA256 if upgrade_from_v0501 else V0502_SHA256
         with baseline.open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != baseline_hash:
                 raise ValueError("Unexpected baseline installer digest")
@@ -169,7 +171,9 @@ if __name__ == "__main__":
                         help="Install the official v0.50.1 EXE first, then test the upgrade")
     versions.add_argument("--upgrade-from-v0502", type=Path,
                         help="Install the verified v0.50.2 EXE first, then test the upgrade")
+    versions.add_argument("--upgrade-from-v0503", type=Path, help="Install the verified v0.50.3 EXE first")
     args = parser.parse_args()
     verify(args.installer.resolve(strict=True), args.sha256, args.output.resolve(), args.device_settings,
            args.upgrade_from_v0501.resolve(strict=True) if args.upgrade_from_v0501 else None,
-           args.upgrade_from_v0502.resolve(strict=True) if args.upgrade_from_v0502 else None)
+           args.upgrade_from_v0502.resolve(strict=True) if args.upgrade_from_v0502 else None,
+           args.upgrade_from_v0503.resolve(strict=True) if args.upgrade_from_v0503 else None)

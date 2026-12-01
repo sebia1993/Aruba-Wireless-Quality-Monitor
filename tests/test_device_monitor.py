@@ -104,7 +104,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 s = Session()
                 s.responses["show cpuload"] = raw
                 state = self.collect_once(s)
-                self.assertEqual(s.calls, ["show cpuload"])
+                self.assertEqual(s.calls, ["show hostname", "show cpuload"])
                 self.assertIn(("CPU 이용률(%)", value), state["tables"]["장비"][1])
                 self.assertIn("보호", state["cli"])
 
@@ -214,10 +214,9 @@ class DeviceMonitorTests(unittest.TestCase):
             monitor.forget("WLC-1")
             with self.assertRaises(ValueError):
                 monitor.start(DeviceProfile("WLC-2", "192.0.2.1", "readonly"), "private")
-            for index in (2, 3, 4):
+            for index in (2, 3, 4, 5, 6):
                 monitor.start(profile(index), "private")
-            with self.assertRaises(ValueError):
-                monitor.start(profile(5), "private")
+            self.assertTrue(monitor.state("WLC-6")["running"])
         finally:
             release.set()
 

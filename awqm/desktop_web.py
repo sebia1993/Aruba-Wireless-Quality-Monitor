@@ -52,6 +52,27 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(503, {"error": "설치된 화면 파일을 읽을 수 없습니다."})
         self._send(200, content_type, body)
 
+    def _read_inventory(self, remaining):
+        # Each line is bounded while the operator's complete inventory is applied atomically.
+        def line():
+            nonlocal remaining
+            raw = self.rfile.readline(min(remaining, 32769))
+            if not raw or len(raw) > 32768 or (len(raw) < remaining and not raw.endswith(b"\n")):
+                raise ValueError
+            remaining -= len(raw)
+            return json.loads(raw)
+
+        header = line()
+        if not isinstance(header, dict) or header.get("action") != "configure" or "hosts" in header:
+            raise ValueError
+        hosts = []
+        while remaining:
+            host = line()
+            if not isinstance(host, (dict, str)):
+                raise ValueError
+            hosts.append(host)
+        return {**header, "hosts": hosts}
+
     def do_POST(self):
         if self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
@@ -63,16 +84,20 @@ class DesktopHandler(BaseHTTPRequestHandler):
         try:
             lengths = self.headers.get_all("Content-Length", [])
             if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()
-                    or self.headers.get_all("Transfer-Encoding") or self.headers.get_content_type() != "application/json"):
+                    or self.headers.get_all("Transfer-Encoding")):
                 raise ValueError
             length = int(lengths[0])
-            if not 1 <= length <= 32768:
-                raise ValueError
             self.connection.settimeout(5)
-            raw = self.rfile.read(length)
-            if len(raw) != length:
+            media = self.headers.get_content_type()
+            if media == "application/x-ndjson" and length > 0:
+                request = self._read_inventory(length)
+            elif media == "application/json" and 1 <= length <= 32768:
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError
+                request = json.loads(raw)
+            else:
                 raise ValueError
-            request = json.loads(raw)
         except (ValueError, OSError, RecursionError):
             return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
         try:

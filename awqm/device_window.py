@@ -24,7 +24,6 @@ class DeviceWindow:
     PREVIOUS, NEXT, PAGE, DETAILS, ADV_TEXT, ADV_URL = range(225, 231)
     TRUST_OPTIONS, DEFAULT_ACCOUNT = 231, 232
     HOST_LABEL, USER_LABEL, PASS_LABEL, KEY_HELP, FP_LABEL, FILE_LABEL, TABLE_LABEL = range(240, 247)
-    SLOTS = tuple(f"WLC-{i}" for i in range(1, 5))
     PAGE_SIZE = 100
 
     def __init__(self, owner_hwnd, profiles, monitor, approved_url=None):
@@ -43,7 +42,8 @@ class DeviceWindow:
         self.default_username = ""
         self.draft_username = ""
         self.trust_expanded = False
-        self.slot = self.SLOTS[0]
+        self.slot = "WLC-1"
+        self.slot_ids = []
         self.view = self.SETTINGS
         self.notice = ""
         self.loading = False
@@ -123,7 +123,7 @@ class DeviceWindow:
         label(self.OBSERVED, "")
         self.saved = {p.id: p for p in self.profiles.list()}
         self.default_username = self.profiles.default_username()
-        self._select(next((id for id in self.SLOTS if id in self.saved), self.SLOTS[0]))
+        self._select(next(iter(self.saved), "WLC-1"))
 
     def _child(self, id, kind, title, style, extended=0):
         hwnd = g.CreateWindowEx(extended, kind, title, c.WS_CHILD | style, 0, 0, 0, 0,
@@ -186,12 +186,12 @@ class DeviceWindow:
     def _slots(self):
         combo = self.controls[self.SLOT]
         g.SendMessage(combo, c.CB_RESETCONTENT)
-        for id in self.SLOTS:
+        self.slot_ids = list(dict.fromkeys((*self.saved, *self.drafts, self.slot)))
+        for id in self.slot_ids:
             p = self.saved.get(id)
             title = p.host if p else "미등록"
             g.SendMessage(combo, c.CB_ADDSTRING, 0, f"{id}   ·   {title}")
-        g.SendMessage(combo, c.CB_SETCURSEL, self.SLOTS.index(self.slot))
-        g.EnableWindow(self.controls[self.NEW], len(self.saved) < len(self.SLOTS))
+        g.SendMessage(combo, c.CB_SETCURSEL, self.slot_ids.index(self.slot))
         g.EnableWindow(self.controls[self.REMOVE], self.slot in self.saved)
 
     def _select(self, id):
@@ -229,12 +229,12 @@ class DeviceWindow:
 
     def _new(self):
         self._store_draft()
-        available = [id for id in self.SLOTS if id not in self.saved and id not in self.drafts]
-        if not available:
-            self.notice = "등록할 장비를 위 목록에서 선택하세요. 장비는 최대 네 대까지 등록할 수 있습니다."
-            return
+        occupied = self.saved.keys() | self.drafts.keys()
+        number = 1
+        while f"WLC-{number}" in occupied:
+            number += 1
         self.view = self.SETTINGS
-        self._select(available[0])
+        self._select(f"WLC-{number}")
         g.SetFocus(self.controls[self.HOST])
 
     def _remove(self):
@@ -248,7 +248,7 @@ class DeviceWindow:
         self.drafts.pop(self.slot, None)
         self.on_profiles_changed()
         self.view = self.SETTINGS
-        self._select(next((id for id in self.SLOTS if id in self.saved), self.slot))
+        self._select(next(iter(self.saved), self.slot))
 
     def _start(self, once):
         profile = DeviceProfile(self.slot, *self._fields())
@@ -445,9 +445,9 @@ class DeviceWindow:
             return
         if id == self.SLOT and notification == c.CBN_SELCHANGE:
             index = g.SendMessage(self.controls[id], c.CB_GETCURSEL)
-            if 0 <= index < len(self.SLOTS):
+            if 0 <= index < len(self.slot_ids):
                 self._store_draft()
-                self._select(self.SLOTS[index])
+                self._select(self.slot_ids[index])
         elif id == self.TABLE and notification == c.CBN_SELCHANGE:
             index = g.SendMessage(self.controls[id], c.CB_GETCURSEL)
             if 0 <= index < len(self.table_names):

@@ -41,7 +41,7 @@ configuration, identifiers or CLI captures to GitHub.
     }
 
 Absent or {"version":1,"enabled":false} disables D07 on startup.
-Maximum five selected APs per controller and four controllers; no
+Maximum five selected APs per controller; no
 duplicate selected physical identity across controllers. The worker
 reuses the shared current AP binding and checks the version/key,
 approval lifetime, fresh local inventory and AAC identity, and

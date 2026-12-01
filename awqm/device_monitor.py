@@ -11,8 +11,9 @@ import paramiko
 
 from .aos8 import merge_association_tables
 from .collector import HostKeyUnapproved
+from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
-from .device_profiles import DeviceShellUnavailable, HostKeyMismatch, open_session
+from .device_profiles import DevicePromptUnavailable, DeviceShellUnavailable, HostKeyMismatch, open_session
 from .diagnostic import COMMANDS, collect_readings
 
 
@@ -143,8 +144,10 @@ def _login_failure(exc):
         return "SSH 키 미확인", "신뢰한 장비 키 확인 필요", "미실행"
     if isinstance(exc, paramiko.AuthenticationException):
         return "인증 실패", "SSH 인증 실패", "미실행"
+    if isinstance(exc, DevicePromptUnavailable):
+        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 프롬프트 확인 실패"
     if isinstance(exc, DeviceShellUnavailable):
-        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 실패"
+        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 실패 · 장비의 셸 사용 권한과 연결 상태를 확인하세요."
     if isinstance(exc, ValueError):
         return "설정 확인 필요", "장비 또는 계정 설정 확인 필요", "미실행"
     return "SSH 연결 실패", "SSH 연결 실패 · 주소 및 통신 상태 확인", "미실행"
@@ -196,9 +199,9 @@ class DeviceMonitor:
             if self._closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
             other = [slot for key, slot in self._slots.items() if key != profile.id]
-            if len(other) >= 4 or any(slot.active_host == profile.host or
+            if any(slot.active_host == profile.host or
                     (slot.pending and slot.pending[0].host == profile.host) for slot in other):
-                raise ValueError("서로 다른 관리 IP의 장비를 최대 네 대까지 조회할 수 있습니다.")
+                raise ValueError("같은 관리 IP의 연결 작업이 진행 중입니다.")
             if self._owner_failed:
                 raise CollectionBusy("previous SSH close was not confirmed", reason="close_unconfirmed")
             slot = self._slots.get(profile.id)
@@ -322,7 +325,15 @@ class DeviceMonitor:
                     slot.session = session
                 if session is not None and not stopped.is_set():
                     result = "success"
-                    if probe:
+                    hostname, name_status = lookup_hostname(session)
+                    self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
+                        hostname_checked_at=time.time() if hostname else None,
+                        host_key_fingerprint=getattr(session, "host_key_fingerprint", None))
+                    if name_status == "transport_error":
+                        result = "failed"
+                        final = dict(status="호스트네임 조회 중 CLI 연결 종료", connection="SSH 인증 성공 · 연결 종료",
+                                     cli="CLI 열림 · 호스트네임 응답 미수신")
+                    elif probe:
                         final = dict(status="연결 성공", connection="SSH 인증 성공 · 연결 종료", cli="수집 대기")
                     else:
                         self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중")

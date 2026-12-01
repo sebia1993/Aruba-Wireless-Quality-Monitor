@@ -78,7 +78,7 @@ def _load_selected_approvals(cfg, radios, now, relative, contract, required_chec
         raise ValueError("invalid AP port approval")
     now = int(time.time()) if now is None else now
     rows = doc["controllers"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= min(4, len(radios)):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= len(radios):
         raise ValueError("invalid AP port controllers")
     out, identities = {}, set()
     for row in rows:
