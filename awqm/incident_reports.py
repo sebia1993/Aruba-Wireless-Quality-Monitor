@@ -27,6 +27,8 @@ WITHHOLD_REASONS={
     "missing_airtime_value":"Airtime 값 누락",
     "insufficient_peer_impact":"동일 Radio 비교 단말 영향 기준 미달",
     "below_occupancy_candidate_floor":"과점유 후보 기준 미달",
+    "unaligned_indirect_comparison_cohort":"간접 비교 구간·집단 불일치",
+    "insufficient_indirect_activity_evidence":"간접 활동·점유 정성 근거 부족",
     "no_sustained_low_rate":"지속 저속 전송 미확인",
     "idle_low_rate_client":"유휴 저속 단말(활성 트래픽 없음)",
     "missing_occupancy_or_indirect_evidence":"점유 또는 간접 근거 부족",
@@ -61,7 +63,20 @@ def metric(value,unit):
     return "미확인" if value is None else line(value)+unit
 
 def names(evidence):
-    return ", ".join(CANDIDATES.get(c["code"],"미확인 후보") for c in evidence.get("candidates",[])) or "원인 미확인"
+    parts=[]
+    for c in evidence.get("candidates",[]):
+        code=c.get("code")
+        label=CANDIDATES.get(code,"미확인 후보")
+        if code in ("RF01","RF02") and c.get("method")=="indirect":
+            label+=" (간접 정성 후보 · 수치 Airtime 아님)"
+        parts.append(label)
+    return ", ".join(parts) or "원인 미확인"
+
+def _format_contrary(token, item):
+    text=line(token)
+    if item.get("method")=="indirect" and text.startswith("airtime_percent="):
+        return "legacy_indirect_ratio_not_airtime"
+    return text
 
 def _withheld_entries(evidence):
     ce=evidence.get("cause_evaluation")
@@ -74,7 +89,7 @@ def _withheld_entries(evidence):
         code=item.get("evaluated_for")
         reason=item.get("withhold_reason")
         if not reason:continue
-        contrary=[line(c) for c in (item.get("contrary_evidence") or ()) if c]
+        contrary=[_format_contrary(c, item) for c in (item.get("contrary_evidence") or ()) if c]
         out.append({"code":line(code) if code else "미지정",
                     "label":CANDIDATES.get(code,"미확인 후보") if code else "원인 미확인",
                     "reason_code":line(reason),

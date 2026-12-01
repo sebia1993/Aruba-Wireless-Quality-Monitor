@@ -296,8 +296,10 @@ class LiveClients:
         """Return bounded, privacy-minimized same-Radio client cohorts for attested cause evaluation.
 
         Reuses ClientApproval, StationApproval, CorrelationApproval, continuous bracket checks,
-        5-15 minute peer baselines, and ClientCorrelation._common_window. No raw MAC/BSSID/SSID
-        leaves this method.
+        5-15 minute peer baselines, and ClientCorrelation._common_window. Only clients sharing
+        one aligned observation window (<=30s end delta, >=80% overlap) and full comparability
+        participate in each target's comparison group and auxiliary frame share. Never produces
+        numeric Airtime and never exposes raw MAC/BSSID/SSID.
         """
         from .client import overlap
         from .client_correlation import _common_window
@@ -311,6 +313,7 @@ class LiveClients:
         for ident,row in self.rows.items():
             if (row["controller"]!=radio.controller or row["radio_id"]!=radio.radio_id
                     or row["radio_epoch"]!=radio.epoch or row["context"]!=snapshot.field_connection
+                    or row.get("health") is None
                     or not self._client_matches(row,now)):
                 continue
             st=self.station.get(ident)
@@ -331,25 +334,26 @@ class LiveClients:
         for net,members in sorted(by_network.items()):
             if len(members)>32:
                 continue
-            active_deltas={
-                ident:st["counters"]["sent"]-st["previous_counters"]["sent"]
-                for ident,_row,st,_u in members
-                if st["activity"]=="successful_tx_observed"
-                and st["counters"]["sent"]>st["previous_counters"]["sent"]
-            }
-            cohort_sent_total=sum(active_deltas.values())
             for ident,row,st,until in members:
                 start,end=st["start"],st["at"]
                 target_win={"start":start,"end":end}
+                sent_prev=st["previous_counters"]["sent"]
+                sent_curr=st["counters"]["sent"]
+                sent_delta=sent_curr-sent_prev
+                active_tx=bool(st["activity"]=="successful_tx_observed" and sent_delta>0)
                 peer_records=[]
                 peer_windows=[]
                 peer_baselines=[]
+                aligned_peer_deltas=[]
+                total_comparable=0
+                misaligned_comparable=0
                 for other,orow,ost,ountil in members:
                     if other==ident or ost["activity"]!="successful_tx_observed":
                         continue
-                    ostart,oend=ost["start"],ost["at"]
-                    if abs(end-oend)>30 or overlap(start,end,ostart,oend)<0.8:
+                    odelta=ost["counters"]["sent"]-ost["previous_counters"]["sent"]
+                    if odelta<=0:
                         continue
+                    ostart,oend=ost["start"],ost["at"]
                     hist_entry=self.correlation.history.get(other)
                     expected_ctx=(ost["sequence"],orow["controller"],orow["radio_id"],
                                   orow["radio_epoch"],orow["network"],sa.tag,ca)
@@ -362,6 +366,10 @@ class LiveClients:
                     base=baseline[-1]
                     if orow["health"] is None or base["health"] is None:
                         continue
+                    total_comparable+=1
+                    if abs(end-oend)>30 or overlap(start,end,ostart,oend)<0.8:
+                        misaligned_comparable+=1
+                        continue
                     retry_inc=None
                     if ost["ratio"] is not None and base["retry"] is not None:
                         retry_inc=ost["ratio"]-base["retry"]
@@ -372,12 +380,41 @@ class LiveClients:
                     })
                     peer_windows.append({"start":ostart,"end":oend})
                     peer_baselines.append(base)
+                    aligned_peer_deltas.append(odelta)
+                cohort_aligned=False
+                cohort_reason="insufficient_comparable_peers"
                 cohort_overlap=None
                 valid_peers=[]
-                if len(peer_records)>=2 and _common_window([target_win]+peer_windows) and _common_window(peer_baselines):
+                indirect_frame_share=None
+                aligned_cohort_size=0
+                indirect_dominant_tx=False
+                rf02_aligned_activity_ok=False
+                if len(peer_records)>=2:
                     all_wins=[target_win]+peer_windows
-                    longest=max(w["end"]-w["start"] for w in all_wins)
-                    cohort_overlap=(min(w["end"] for w in all_wins)-max(w["start"] for w in all_wins))/longest
+                    if _common_window(all_wins) and _common_window(peer_baselines):
+                        longest=max(w["end"]-w["start"] for w in all_wins)
+                        cohort_overlap=(min(w["end"] for w in all_wins)-max(w["start"] for w in all_wins))/longest
+                        valid_peers=peer_records
+                        cohort_aligned=True
+                        cohort_reason="aligned"
+                        aligned_cohort_size=1+len(valid_peers)
+                        if active_tx:
+                            aligned_peer_sum=sum(aligned_peer_deltas)
+                            aligned_sent_total=sent_delta+aligned_peer_sum
+                            indirect_frame_share=100.0*sent_delta/aligned_sent_total
+                            # Qualitative dominance within the aligned comparison cohort only
+                            # (strictly highest transmitter and >=2x aligned peer mean; never numeric Airtime).
+                            indirect_dominant_tx=bool(
+                                sent_delta>max(aligned_peer_deltas)
+                                and sent_delta*len(aligned_peer_deltas)>=2*aligned_peer_sum
+                            )
+                            # Qualitative aligned activity for RF02 (at/above aligned comparison group mean).
+                            rf02_aligned_activity_ok=bool(sent_delta*aligned_cohort_size>=aligned_sent_total)
+                    else:
+                        cohort_reason="unaligned_comparison_window"
+                elif total_comparable>=2 and misaligned_comparable>0:
+                    cohort_reason="unaligned_comparison_window"
+                elif len(peer_records)==1:
                     valid_peers=peer_records
                 row_ctx=(row["controller"],row["context"],row["association"],row["radio_id"],row["radio_epoch"],row["client_approval"])
                 rate_pts=[]
@@ -386,17 +423,18 @@ class LiveClients:
                     recent=[pt for pt in rh[1] if 0<=end-pt[0]<=360]
                     if len(recent)>=2 and 1<=recent[-1][0]-recent[-2][0]<=180:
                         rate_pts=(recent[-2][1],recent[-1][1])
-                sent_prev=st["previous_counters"]["sent"]
-                sent_curr=st["counters"]["sent"]
-                sent_delta=sent_curr-sent_prev
-                share_pct=(100.0*sent_delta/cohort_sent_total) if (cohort_sent_total>0 and sent_delta>0 and st["activity"]=="successful_tx_observed") else 0.0
                 cohorts.append({
                     "client_token":ident,
                     "radio_id":radio.radio_id,
                     "start":start,"end":end,
-                    "active_traffic":st["activity"]=="successful_tx_observed",
+                    "active_traffic":active_tx,
                     "sent_prev":sent_prev,"sent_curr":sent_curr,"sent_delta":sent_delta,
-                    "indirect_sent_share_percent":share_pct,
+                    "cohort_aligned":cohort_aligned,
+                    "cohort_reason":cohort_reason,
+                    "aligned_cohort_size":aligned_cohort_size,
+                    "indirect_frame_share":indirect_frame_share,
+                    "indirect_dominant_tx":indirect_dominant_tx,
+                    "rf02_aligned_activity_ok":rf02_aligned_activity_ok,
                     "recent_phy_rates":rate_pts,
                     "cohort_overlap":cohort_overlap,
                     "peers":valid_peers,

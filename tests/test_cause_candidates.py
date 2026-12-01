@@ -63,9 +63,30 @@ class TestApprovedCauseCandidates(unittest.TestCase):
         res_m = evaluate_rf01(base, _peers(2), risk)
         self.assertEqual((res_m["code"], res_m["confidence"]), ("RF01", "high"))
 
-        # Estimated max confidence is medium; indirect max confidence is low.
+        # Estimated max confidence is medium; indirect max confidence is low (qualitative only, never numeric Airtime).
         self.assertEqual(evaluate_rf01(dict(base, airtime_method="estimated"), _peers(2), risk)["confidence"], "medium")
-        self.assertEqual(evaluate_rf01(dict(base, airtime_method="indirect"), _peers(2), risk)["confidence"], "low")
+        # Numeric airtime_percent alone on indirect MUST NOT qualify!
+        ind_num_only = evaluate_rf01(dict(base, airtime_method="indirect"), _peers(2), risk)
+        self.assertEqual((ind_num_only["code"], ind_num_only["withhold_reason"]), ("UNKNOWN", "unaligned_indirect_comparison_cohort"))
+        ind_base = {
+            k: v for k, v in base.items() if k != "airtime_percent"
+        } | {
+            "airtime_method": "indirect",
+            "indirect_cohort_aligned": True,
+            "indirect_cohort_reason": "aligned",
+            "indirect_evidence_confirmed": True,
+            "indirect_dominant_tx": True,
+            "indirect_frame_share": 80.0,
+        }
+        res_ind = evaluate_rf01(ind_base, _peers(2), risk)
+        self.assertEqual((res_ind["code"], res_ind["confidence"]), ("RF01", "low"))
+        self.assertIn("indirect_qualitative_activity", res_ind["basis"])
+        self.assertNotIn("airtime_indirect", res_ind["basis"])
+        # Low indirect frame share withholds WITHOUT emitting airtime_percent=...
+        ind_low = evaluate_rf01(dict(ind_base, indirect_evidence_confirmed=False, indirect_dominant_tx=False, indirect_frame_share=12.3), _peers(2), risk)
+        self.assertEqual((ind_low["code"], ind_low["withhold_reason"]), ("UNKNOWN", "insufficient_indirect_activity_evidence"))
+        self.assertEqual(ind_low["contrary_evidence"], ["indirect_frame_share=12.3pct_not_airtime"])
+        self.assertFalse(any("airtime_percent" in x for x in ind_low["contrary_evidence"]))
 
         # Inactive traffic or contradiction must be withheld (never high-confidence RF01).
         inactive = evaluate_rf01(dict(base, active_traffic=False), _peers(2), risk)
@@ -930,8 +951,13 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                                         1270, 1330, 10, 200, "frames",
                                         target_id=client_tid, generation_id=conn, config_id=cfg_id, metric_id="station_frames_transmitted",
                                     ),
-                                    "airtime_percent": 45.0,
-                                    "active_traffic": True, "overlap_ratio": 0.90, "peers": _peers(2),
+                                    "active_traffic": True, "overlap_ratio": 0.90,
+                                    "indirect_cohort_aligned": True,
+                                    "indirect_cohort_reason": "aligned",
+                                    "indirect_evidence_confirmed": True,
+                                    "indirect_dominant_tx": True,
+                                    "indirect_frame_share": 78.0,
+                                    "peers": _peers(2),
                                 },
                             }
                         if m == "reset_and_source_change":
@@ -1932,6 +1958,358 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                         w2.close()
                 finally:
                     w.close()
+
+    def test_final03r_indirect01_qualitative_semantics_aligned_cohort_and_non_airtime_reports_e2e(self):
+        """FINAL-03R-INDIRECT-01: qualitative non-Airtime RF01/RF02 indirect path through real service factory + LiveClients across 30/180s windows, incomparable huge delta, overlap<80%, <2 peers, low indirect share, reset/source change, idle low-rate, and legacy report compat."""
+        import json
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from awqm.cause_candidates import CAUSE_INPUT_CONTRACT, CAUSE_INPUT_DOMAIN_CHECKS
+        from awqm.client_correlation import CorrelationApproval
+        from awqm.engine import Engine
+        from awqm.live_clients import ClientApproval, LiveClients
+        from awqm.service_runtime import build_cause_input_provider
+        from awqm.station_validation import AssociationStamp, StationApproval
+        from awqm.worker import ControllerWorker, Reading
+        from test_live_ap_ports import AP, KEY, MAC, Session, radio_approval
+
+        def run_cohort_scenario(case_name, *, client_specs, final_t=1810, drop_second_peer=False,
+                                reset_target=False, change_source=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "config").mkdir()
+                cfg = SimpleNamespace(root=root, site="fixture")
+                rad_app_w1 = replace(radio_approval(), valid_until=2200)
+                rad_app = {"w1": rad_app_w1}
+                (root / "config/cause-input-validation.json").write_text(json.dumps({
+                    "version": 1, "enabled": True, "site": "fixture",
+                    "contract": CAUSE_INPUT_CONTRACT,
+                    "controllers": [{
+                        "controller": "w1", "radio_tag": "tag-w1",
+                        "approved_at": 950, "valid_until": 2100,
+                        "reviewed_by": "field-admin",
+                        "domains": {
+                            "rf01_indirect": {"checks": {k: True for k in CAUSE_INPUT_DOMAIN_CHECKS["rf01_indirect"]}},
+                            "rf02": {"checks": {k: True for k in CAUSE_INPUT_DOMAIN_CHECKS["rf02"]}, "low_rate_mbps": 12.0},
+                        },
+                    }],
+                }), encoding="utf-8")
+
+                store = Store(root / "store", mode="diagnostic")
+                ledger = QualityLedger(store)
+                c_apps = {"w1": ClientApproval("tag-w1", 900, 2100, True, "c-tag-w1")}
+                s_apps = {"w1": StationApproval("c-tag-w1", 900, 2100, "s-tag-w1")}
+                corr_apps = {"w1": CorrelationApproval("s-tag-w1", 900, 2100, False, "corr-tag-w1")}
+                live_clients = LiveClients(c_apps, station_approvals=s_apps, correlation_approvals=corr_apps)
+                # Production service factory (measurement_source=None!)
+                provider = build_cause_input_provider(cfg, rad_app, live_clients=live_clients, now=1000)
+                self.assertIsNotNone(provider)
+
+                now = [1000]
+                session = Session()
+
+                with patch("awqm.worker.fingerprint", return_value=KEY):
+                    w = ControllerWorker(
+                        "w1", lambda: session, lambda: now[0], lambda: now[0],
+                        mode="standard", enable_bss=True, field_approval=rad_app_w1, live_detail=True,
+                    )
+                    try:
+                        for _ in range(len(w.schedule.polls)):
+                            self.assertEqual(w.tick().status, "success")
+                        bss_rows = w.latest["show ap bss-table"].data
+                        bssid_5g = next(b["bssid"] for b in bss_rows if b["band"] == "5GHz")
+                        ssid_5g = next(b["ssid"] for b in bss_rows if b["band"] == "5GHz")
+                        assoc_rows = [
+                            {"client_mac": sp["mac"], "ap_name": AP, "bssid": bssid_5g, "ssid": ssid_5g, "active": True}
+                            for sp in client_specs
+                        ]
+                        ch_5g = next(row["channel"] for row in w.latest["show ap radio-summary"].data if row["band"] == "5GHz")
+                        rs_rows = [
+                            dict(row, utilization=90, interference=10, noise=-90) if row["band"] == "5GHz" else dict(row)
+                            for row in w.latest["show ap radio-summary"].data
+                        ]
+                        w.latest["show ap radio-summary"] = w.outcomes["show ap radio-summary"] = replace(
+                            w.latest["show ap radio-summary"], data=rs_rows
+                        )
+                        w.latest["show ap association"] = w.outcomes["show ap association"] = Reading(
+                            "show ap association", "success", 1000, assoc_rows, generation=w.generation
+                        )
+
+                        engine = Engine(
+                            [w], store, site="fixture",
+                            clock=lambda: now[0], wall=lambda: now[0],
+                            quality_ledger=ledger, live_clients=live_clients,
+                            normalized_cause_inputs=provider,
+                        )
+                        try:
+                            def sync_snap(t):
+                                now[0] = t
+                                for cmd in tuple(w.latest):
+                                    if cmd == "show ap association":
+                                        w.latest[cmd] = w.outcomes[cmd] = Reading(cmd, "success", t, assoc_rows, generation=w.generation)
+                                    else:
+                                        w.latest[cmd] = w.outcomes[cmd] = replace(w.latest[cmd], observed_at=t)
+                                w.schedule.due = {k: t + 2000 for k in w.schedule.polls}
+                                w.schedule.protection.cpu(20, t)
+                                snap_t = w.snapshot()
+                                engine.snapshots["w1"] = snap_t
+                                engine.inventory_associations["w1"] = w.latest["show ap association"]
+                                engine.next_tick["w1"] = t + 2000
+                                return snap_t
+
+                            # Reach PERSISTENT by 1360
+                            for step_t in (1000, 1090, 1180, 1270, 1360):
+                                sync_snap(step_t)
+                                engine.pulse()
+                            r0_id = f"fixture:{MAC}:0"
+                            self.assertEqual(engine.field_quality[r0_id]["status"], "PERSISTENT")
+                            ident = engine.field_quality[r0_id]["incident_id"]
+
+                            # Build 5-15 min peer baselines at 1360 -> 1420 -> ... -> 1630 (every <=90s)
+                            sent = {sp["mac"]: 100 for sp in client_specs}
+                            ret = {sp["mac"]: 5 for sp in client_specs}
+                            # Deliver baseline ticks for clients with has_baseline=True (and keep all visible)
+                            for bt in (1360, 1420, 1510, 1600, 1630):
+                                sb = sync_snap(bt)
+                                bss_b = w.latest["show ap bss-table"]
+                                assoc_b = w.latest["show ap association"]
+                                ct_b = []
+                                for sp in client_specs:
+                                    if sp.get("join_at", 1360) > bt:
+                                        continue
+                                    ct_b.append({
+                                        "client_mac": sp["mac"], "bssid": bssid_5g, "ssid": ssid_5g,
+                                        "health": sp.get("base_health", 90), "ack_snr": 32,
+                                        "tx_rate": sp.get("base_rate", 180.0),
+                                    })
+                                engine.live_details["w1"] = (Reading("show ap debug client-table", "success", bt, ct_b, generation=1, target=AP), sb, bss_b, assoc_b)
+                                engine.pulse()
+                                for sp in client_specs:
+                                    if sp.get("join_at", 1360) > bt:
+                                        continue
+                                    if not sp.get("has_baseline", True) and bt < 1630:
+                                        continue
+                                    # Clients whose final bracket starts at 1630 (180s window) get their start sample at 1630!
+                                    if bt == 1630 and sp["start_at"] > 1630:
+                                        sent[sp["mac"]] += 120
+                                        ret[sp["mac"]] += 6
+                                    elif bt > 1360:
+                                        sent[sp["mac"]] += 120
+                                        ret[sp["mac"]] += 6
+                                    st_b = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, bt - 1170, bt)
+                                    engine.live_details["w1"] = (
+                                        Reading("show ap debug client-stats", "success", bt,
+                                                {"before": st_b, "after": st_b, "counters": {"sent": sent[sp["mac"]], "retried": ret[sp["mac"]]}},
+                                                generation=1, target=sp["mac"]),
+                                        sb, bss_b, assoc_b,
+                                    )
+                                    engine.pulse()
+
+                            # Intermediate tick at 1710 so 1630->1710 stays <=90s for clients whose final start_at > 1710
+                            # and gather all distinct start_at / end_at timestamps cleanly!
+                            event_times = sorted({
+                                1710,
+                                *(sp["start_at"] for sp in client_specs if sp["start_at"] > 1630),
+                                *(sp["end_at"] for sp in client_specs),
+                                final_t,
+                            })
+                            for et in event_times:
+                                se = sync_snap(et)
+                                bss_e = w.latest["show ap bss-table"]
+                                assoc_e = w.latest["show ap association"]
+                                active_specs = [
+                                    sp for sp in client_specs
+                                    if not (drop_second_peer and sp.get("is_second_peer") and et >= 1750)
+                                ]
+                                ct_e = [
+                                    {
+                                        "client_mac": sp["mac"], "bssid": bssid_5g, "ssid": ssid_5g,
+                                        "health": sp["final_health"] if et >= sp["start_at"] else sp.get("base_health", 90),
+                                        "ack_snr": 18 if et >= sp["start_at"] else 32,
+                                        "tx_rate": sp["final_rate"] if et >= sp["start_at"] else sp.get("base_rate", 180.0),
+                                    }
+                                    for sp in active_specs
+                                ]
+                                engine.live_details["w1"] = (Reading("show ap debug client-table", "success", et, ct_e, generation=1, target=AP), se, bss_e, assoc_e)
+                                engine.pulse()
+                                for sp in active_specs:
+                                    # Deliver start sample at start_at (and intermediate keepalive at 1710 if start_at > 1710)
+                                    if et == 1710 and sp["start_at"] > 1710:
+                                        sent[sp["mac"]] += 120
+                                        ret[sp["mac"]] += 6
+                                    elif et == sp["start_at"] and sp["start_at"] > 1630:
+                                        sent[sp["mac"]] += 120
+                                        ret[sp["mac"]] += 6
+                                    elif et == sp["end_at"]:
+                                        if reset_target and sp.get("is_target"):
+                                            # Counter decrease / reset!
+                                            sent[sp["mac"]] = max(0, sent[sp["mac"]] - 50)
+                                            ret[sp["mac"]] = 0
+                                        else:
+                                            sent[sp["mac"]] += sp["final_delta"]
+                                            ret[sp["mac"]] += sp.get("final_ret_delta", 0)
+                                    else:
+                                        continue
+                                    st_e = AssociationStamp(AP, bssid_5g, ssid_5g, 1, 1, et - 1170, et)
+                                    engine.live_details["w1"] = (
+                                        Reading("show ap debug client-stats", "success", et,
+                                                {"before": st_e, "after": st_e, "counters": {"sent": sent[sp["mac"]], "retried": ret[sp["mac"]]}},
+                                                generation=1, target=sp["mac"]),
+                                        se, bss_e, assoc_e,
+                                    )
+                                    engine.pulse()
+
+                            if change_source:
+                                # Connection/source changes with a new observation -> prior incident enters CONTEXT_LOST
+                                # and new connection incident MUST NOT inherit stale RF01/RF02!
+                                now[0] = final_t + 1
+                                engine.snapshots["w1"] = replace(
+                                    engine.snapshots["w1"],
+                                    observed_at=final_t + 1,
+                                    inventory_at=final_t + 1,
+                                    anchor_at=final_t + 1,
+                                    field_connection="new-conn-after-source-change",
+                                )
+                                engine.pulse()
+                                new_inc_id = engine.field_quality[r0_id]["incident_id"]
+                                self.assertNotEqual(new_inc_id, ident)
+                                new_det = Incidents(Store(root / "store", mode="diagnostic")).detail(new_inc_id)
+                                self.assertFalse({"RF01", "RF02"} & {c["code"] for c in new_det["evidence"]["candidates"]})
+
+                            self.assertIsNone(engine.error, msg=f"case={case_name}")
+                            reopened = Incidents(Store(root / "store", mode="diagnostic"))
+                            detail = reopened.detail(ident)
+                            return (
+                                detail,
+                                summary(detail),
+                                incident_html(detail).decode("utf-8"),
+                                incident_csv(detail).decode("utf-8-sig"),
+                                ch_5g,
+                            )
+                        finally:
+                            engine.close()
+                    finally:
+                        w.close()
+
+        # 1) Aligned 30s cohort [1780,1810] + UNALIGNED 180s client (delta=50000!) + INCOMPARABLE client (health=None, delta=50000!)
+        #    -> Aligned target MUST NOT be wrongly withheld by unaligned/incomparable huge deltas, AND produces qualitative non-Airtime RF01 & RF02!
+        d1, s1, h1, c1, _ = run_cohort_scenario("aligned_with_unaligned_and_incomparable_noise", client_specs=[
+            {"mac": "02:aa:bb:cc:dd:01", "start_at": 1780, "end_at": 1810, "final_delta": 1000, "final_ret_delta": 40, "final_health": 30, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:02", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:03", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:04", "start_at": 1630, "end_at": 1810, "final_delta": 50000, "final_ret_delta": 500, "final_health": 50, "final_rate": 180.0},  # 180s unaligned!
+            {"mac": "02:aa:bb:cc:dd:05", "start_at": 1780, "end_at": 1810, "final_delta": 50000, "final_ret_delta": 500, "final_health": None, "base_health": None, "final_rate": 180.0, "has_baseline": False},  # incomparable health=None!
+        ])
+        by1 = {c["code"]: c for c in d1["evidence"]["candidates"]}
+        self.assertEqual((by1["RF01"]["method"], by1["RF01"]["confidence"]), ("indirect", "low"))
+        self.assertEqual((by1["RF02"]["method"], by1["RF02"]["confidence"]), ("indirect", "low"))
+        self.assertIn("indirect_qualitative_activity", by1["RF01"]["basis"])
+        self.assertIn("aligned_cohort_dominant_tx_frames", by1["RF01"]["basis"])
+        self.assertNotIn("airtime_indirect", by1["RF01"]["basis"])
+        self.assertIn("간접 정성 후보 · 수치 Airtime 아님", s1)
+        for blob in (json.dumps(d1), s1, h1, c1):
+            self.assertNotIn("airtime_percent", blob)
+            self.assertNotIn("airtime_indirect", blob)
+
+        # 2) Unaligned 180s client (delta=50000!) alone with two 30s peers -> MUST NOT falsely activate RF01 or RF02!
+        d2, s2, h2, c2, _ = run_cohort_scenario("unaligned_180s_vs_30s_peers", client_specs=[
+            {"mac": "02:aa:bb:cc:dd:11", "start_at": 1630, "end_at": 1810, "final_delta": 50000, "final_ret_delta": 100, "final_health": 30, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:12", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:13", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+        ])
+        codes2 = {c["code"] for c in d2["evidence"]["candidates"]}
+        self.assertNotIn("RF01", codes2)
+        self.assertNotIn("RF02", codes2)
+        wh2 = {x["evaluated_for"]: x["withhold_reason"] for x in d2["evidence"]["cause_evaluation"]["withheld"]}
+        self.assertEqual(wh2.get("RF01"), "unaligned_indirect_comparison_cohort")
+        self.assertEqual(wh2.get("RF02"), "unaligned_indirect_comparison_cohort")
+        self.assertNotIn("airtime_percent", json.dumps(d2))
+
+        # 3) Overlap < 80% (target [1770,1810]=40s vs peers [1745,1805]=60s -> overlap 35/60=58.3% < 80%) -> withheld!
+        d3, _, _, _, _ = run_cohort_scenario("overlap_below_80pct", client_specs=[
+            {"mac": "02:aa:bb:cc:dd:21", "start_at": 1770, "end_at": 1810, "final_delta": 1000, "final_ret_delta": 40, "final_health": 30, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:22", "start_at": 1745, "end_at": 1805, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:23", "start_at": 1745, "end_at": 1805, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+        ])
+        self.assertFalse({"RF01", "RF02"} & {c["code"] for c in d3["evidence"]["candidates"]})
+        wh3 = {x["evaluated_for"]: x["withhold_reason"] for x in d3["evidence"]["cause_evaluation"]["withheld"]}
+        self.assertEqual(wh3.get("RF01"), "unaligned_indirect_comparison_cohort")
+        self.assertEqual(wh3.get("RF02"), "unaligned_indirect_comparison_cohort")
+
+        # 4) Fewer than 2 comparable peers -> withheld as insufficient_peer_impact!
+        d4, _, _, _, _ = run_cohort_scenario("fewer_than_two_peers", client_specs=[
+            {"mac": "02:aa:bb:cc:dd:31", "start_at": 1780, "end_at": 1810, "final_delta": 1000, "final_ret_delta": 40, "final_health": 30, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:32", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+        ])
+        self.assertFalse({"RF01", "RF02"} & {c["code"] for c in d4["evidence"]["candidates"]})
+        wh4 = {x["evaluated_for"]: x["withhold_reason"] for x in d4["evidence"]["cause_evaluation"]["withheld"]}
+        self.assertEqual(wh4.get("RF01"), "insufficient_peer_impact")
+        self.assertEqual(wh4.get("RF02"), "insufficient_peer_impact")
+
+        # 5) Low aligned indirect share (50 vs 300/300 -> 7.7% for low-rate target, and peers tie at 300 so nobody dominates!)
+        #    -> RF01 & RF02 withheld WITHOUT emitting airtime_percent=... anywhere in DB, summary, HTML, or CSV!
+        d5, s5, h5, c5, _ = run_cohort_scenario("low_indirect_share_non_airtime", client_specs=[
+            {"mac": "02:aa:bb:cc:dd:41", "start_at": 1780, "end_at": 1810, "final_delta": 50, "final_ret_delta": 2, "final_health": 40, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:42", "start_at": 1780, "end_at": 1810, "final_delta": 300, "final_ret_delta": 120, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:43", "start_at": 1780, "end_at": 1810, "final_delta": 300, "final_ret_delta": 120, "final_health": 50, "final_rate": 180.0},
+        ])
+        self.assertFalse({"RF01", "RF02"} & {c["code"] for c in d5["evidence"]["candidates"]})
+        wh5 = {x["evaluated_for"]: x for x in d5["evidence"]["cause_evaluation"]["withheld"]}
+        self.assertEqual(wh5["RF01"]["withhold_reason"], "insufficient_indirect_activity_evidence")
+        self.assertEqual(wh5["RF02"]["withhold_reason"], "missing_occupancy_or_indirect_evidence")
+        self.assertTrue(any("indirect_frame_share=" in x and "pct_not_airtime" in x for x in wh5["RF01"]["contrary_evidence"]))
+        self.assertTrue(any("indirect_frame_share=7.7pct_not_airtime" in x for x in wh5["RF02"]["contrary_evidence"]))
+        for blob in (json.dumps(d5), s5, h5, c5):
+            self.assertNotIn("airtime_percent", blob)
+            self.assertNotIn("below_occupancy_candidate_floor", blob)
+            self.assertIn("indirect_frame_share=", blob)
+        self.assertIn("간접 활동·점유 정성 근거 부족", s5)
+
+        # 6) Counter reset on target -> cannot activate RF01/RF02!
+        d6, _, _, _, _ = run_cohort_scenario("counter_reset_target", reset_target=True, client_specs=[
+            {"mac": "02:aa:bb:cc:dd:51", "is_target": True, "start_at": 1780, "end_at": 1810, "final_delta": 1000, "final_ret_delta": 40, "final_health": 30, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:52", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:53", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+        ])
+        self.assertFalse({"RF01", "RF02"} & {c["code"] for c in d6["evidence"]["candidates"]})
+
+        # 7) Source / connection change -> prior incident enters CONTEXT_LOST without retaining live RF01/RF02 on new connection!
+        d7, _, _, _, _ = run_cohort_scenario("source_change", change_source=True, client_specs=[
+            {"mac": "02:aa:bb:cc:dd:61", "start_at": 1780, "end_at": 1810, "final_delta": 1000, "final_ret_delta": 40, "final_health": 30, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:62", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:63", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+        ])
+        self.assertEqual(d7["state"], "CONTEXT_LOST")
+
+        # 8) Idle low-rate client negative case -> withheld as idle_low_rate_client!
+        d8, _, _, _, _ = run_cohort_scenario("idle_low_rate", client_specs=[
+            {"mac": "02:aa:bb:cc:dd:71", "start_at": 1780, "end_at": 1810, "final_delta": 0, "final_ret_delta": 0, "final_health": 45, "final_rate": 6.0, "base_rate": 6.0},
+            {"mac": "02:aa:bb:cc:dd:72", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+            {"mac": "02:aa:bb:cc:dd:73", "start_at": 1780, "end_at": 1810, "final_delta": 120, "final_ret_delta": 48, "final_health": 50, "final_rate": 180.0},
+        ])
+        self.assertFalse({"RF01", "RF02"} & {c["code"] for c in d8["evidence"]["candidates"]})
+        wh8 = {x["evaluated_for"]: x["withhold_reason"] for x in d8["evidence"]["cause_evaluation"]["withheld"]}
+        self.assertEqual(wh8.get("RF02"), "idle_low_rate_client")
+
+        # 9) Measured/estimated Airtime contract preserved & legacy indirect read-only report compat (no DB mutation)!
+        risk = {"status": "PERSISTENT", "observed_at": 1810, "radio_id": "fixture:ap1:0"}
+        meas_low = evaluate_rf01({
+            "radio_id": "fixture:ap1:0", "epoch_valid": True, "source_conflict": False,
+            "observed_at": 1810, "overlap_ratio": 0.9, "active_traffic": True,
+            "airtime_method": "measured", "field_validated": True, "airtime_percent": 20.0,
+        }, _peers(2), risk)
+        self.assertEqual(meas_low["withhold_reason"], "below_occupancy_candidate_floor")
+        self.assertEqual(meas_low["contrary_evidence"], ["airtime_percent=20.0"])
+        legacy_detail = json.loads(json.dumps(d5))
+        legacy_detail["evidence"]["cause_evaluation"]["withheld"] = [
+            {"evaluated_for": "RF01", "method": "indirect", "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": ["airtime_percent=12.0"]},
+        ]
+        legacy_sum = summary(legacy_detail)
+        legacy_csv = incident_csv(legacy_detail).decode("utf-8-sig")
+        self.assertIn("legacy_indirect_ratio_not_airtime", legacy_sum)
+        self.assertNotIn("airtime_percent=12.0", legacy_sum)
+        self.assertIn("legacy_indirect_ratio_not_airtime", legacy_csv)
 
 
 if __name__ == "__main__":

@@ -544,6 +544,202 @@ vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openInciden
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("INCIDENT_UI_RETRACTION_OK", proc.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "requires node runtime for JS DOM harness")
+    def test_open_incident_renders_qualitative_indirect_and_legacy_compat_in_diagnostic_js(self):
+        import json as _json
+        detail_payload = {
+            "incident_id": "c" * 32,
+            "ap_name": "AP1",
+            "controller": "w1",
+            "band": "5GHz",
+            "first_at": 1000,
+            "last_at": 1810,
+            "persistent_at": 1360,
+            "ended_at": None,
+            "state": "PERSISTENT",
+            "display_state": "PERSISTENT",
+            "revision": 3,
+            "timeline_truncated": False,
+            "reviews_truncated": False,
+            "prior_observation_window_days": 30,
+            "prior_resolved_observation": None,
+            "repeat_observation_window_seconds": 1800,
+            "repeat_observation_assessed": True,
+            "repeat_observation": None,
+            "evidence": {
+                "observed_at": 1810, "utilization": 90, "interference": 10, "noise": -90,
+                "candidates": [
+                    {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                ],
+                "cause_evaluation": {
+                    "evaluated_at": 1811,
+                    "service_impact": "unverified",
+                    "withheld": [
+                        {"evaluated_for": "RF01", "withhold_reason": "insufficient_indirect_activity_evidence", "contrary_evidence": ["indirect_frame_share=7.7pct_not_airtime"]},
+                        {"evaluated_for": "RF02", "withhold_reason": "unaligned_indirect_comparison_cohort", "contrary_evidence": []},
+                    ],
+                },
+            },
+            "timeline": [
+                {
+                    "revision": 1, "at": 1700, "state": "PERSISTENT",
+                    "evidence": {
+                        "observed_at": 1700, "utilization": 90, "interference": 10, "noise": -90,
+                        "candidates": [
+                            {"code": "RF01", "label": "단말 과점유/고부하", "confidence": "low", "method": "indirect", "basis": ["airtime_indirect", "active_traffic"], "limit": "legacy indirect"},
+                            {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                        ],
+                        "cause_evaluation": {
+                            "evaluated_at": 1700,
+                            "service_impact": "unverified",
+                            "withheld": [
+                                {"evaluated_for": "RF01", "method": "indirect", "withhold_reason": "below_occupancy_candidate_floor", "contrary_evidence": ["airtime_percent=12.0"]},
+                            ],
+                        },
+                    },
+                },
+                {
+                    "revision": 2, "at": 1810, "state": "PERSISTENT",
+                    "evidence": {
+                        "observed_at": 1810, "utilization": 90, "interference": 10, "noise": -90,
+                        "candidates": [
+                            {"code": "RF01", "label": "단말 과점유/고부하", "confidence": "low", "method": "indirect", "basis": ["indirect_qualitative_activity", "active_traffic", "aligned_cohort_dominant_tx_frames", "aligned_peers_impacted=2/2"], "limit": "Qualitative indirect candidate (no numeric Airtime; aligned cohort only); service impact unverified"},
+                            {"code": "RF02", "label": "저속 단말 영향", "confidence": "low", "method": "indirect", "basis": ["sustained_low_rate", "active_traffic", "indirect_qualitative_activity", "aligned_peers_impacted=2/2"], "limit": "Qualitative indirect low-rate candidate (no numeric Airtime; aligned cohort only); service impact unverified"},
+                            {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                        ],
+                        "cause_evaluation": {"evaluated_at": 1810, "service_impact": "unverified", "withheld": []},
+                    },
+                },
+                {
+                    "revision": 3, "at": 1811, "state": "PERSISTENT",
+                    "evidence": {
+                        "observed_at": 1810, "utilization": 90, "interference": 10, "noise": -90,
+                        "candidates": [
+                            {"code": "RF04", "label": "Radio congestion observed", "confidence": "medium", "basis": ["utilization_at_or_above_75"], "limit": "unverified"},
+                        ],
+                        "cause_evaluation": {
+                            "evaluated_at": 1811,
+                            "service_impact": "unverified",
+                            "withheld": [
+                                {"evaluated_for": "RF01", "withhold_reason": "insufficient_indirect_activity_evidence", "contrary_evidence": ["indirect_frame_share=7.7pct_not_airtime"]},
+                                {"evaluated_for": "RF02", "withhold_reason": "unaligned_indirect_comparison_cohort", "contrary_evidence": []},
+                            ],
+                        },
+                    },
+                },
+            ],
+            "reviews": [],
+        }
+        node_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const detail = JSON.parse(process.argv[2]);
+
+class NodeEl {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.listeners = {};
+    this.attrs = {};
+    this.textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.hidden = false;
+    this.className = "";
+    this.parentNode = null;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n instanceof NodeEl) { n.parentNode = this; this.children.push(n); }
+      else if (n != null) { this.textContent += String(n); }
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.textContent = "";
+    this.append(...nodes);
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  dispatch(ev) { for (const fn of this.listeners[ev] || []) fn(); }
+  findAll(pred, out = []) {
+    if (pred(this)) out.push(this);
+    for (const c of this.children) c.findAll(pred, out);
+    return out;
+  }
+}
+const byId = new Map();
+const make = (id, tag = "div") => { const n = new NodeEl(tag); byId.set(id, n); return n; };
+const doc = {
+  createElement: (tag) => new NodeEl(tag),
+  getElementById: (id) => byId.get(id) || make(id),
+  querySelector: () => ({ value: "csrf" }),
+};
+make("detail"); make("detailBody");
+const start = src.indexOf("const radioPolicyLabels=");
+const end = src.indexOf("let clientPage=1");
+const sandbox = {
+  console, URLSearchParams, document: doc,
+  $: (id) => doc.getElementById(id),
+  el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
+  table: (h, rows) => { const w = doc.createElement("div"); for (const r of rows) { const tr = doc.createElement("tr"); for (const c of r) { const td = doc.createElement("td"); if (c instanceof NodeEl) td.append(c); else td.textContent = c == null ? "" : String(c); tr.append(td); } w.append(tr); } return w; },
+  kst: (t) => "KST(" + t + ")",
+  detailLink: () => doc.createElement("a"),
+  request: async () => detail,
+  expired: false, selected: null, view: "history",
+  submittedFilters: {}, submittedSearch: "",
+  clearDetail: () => {}, render: () => {}, navigate: () => {},
+  fetch: async () => { throw new Error("unexpected fetch"); },
+};
+vm.createContext(sandbox);
+vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openIncident;", sandbox);
+
+(async () => {
+  await sandbox.openIncident(detail.incident_id);
+  const body = doc.getElementById("detailBody");
+  const revSelect = body.findAll(n => n.tagName === "SELECT")[0];
+  const getBasis = () => body.findAll(n => n.tagName === "P").map(n => n.textContent).find(t => t.includes("Radio 혼잡 관측"));
+
+  // Rev 3: low indirect share withheld -> NEVER shows airtime_percent=, shows Korean indirect labels!
+  const b3 = getBasis();
+  assert(b3.includes("간접 활동·점유 정성 근거 부족"), "rev 3 RF01 withhold label: " + b3);
+  assert(b3.includes("간접 비교 구간·집단 불일치"), "rev 3 RF02 withhold label: " + b3);
+  assert(b3.includes("indirect_frame_share=7.7pct_not_airtime"), "rev 3 non-Airtime contrary: " + b3);
+  assert(!b3.includes("airtime_percent"), "rev 3 MUST NOT show airtime_percent: " + b3);
+
+  // Rev 2: positive qualitative indirect RF01/RF02 -> explicitly labeled qualitative non-Airtime!
+  revSelect.value = "2";
+  revSelect.dispatch("change");
+  const b2 = getBasis();
+  assert(b2.includes("[간접 정성 후보 · 수치 Airtime 아님]"), "rev 2 qualitative tag: " + b2);
+  assert(b2.includes("간접 정성 활동 근거(수치 Airtime 아님)"), "rev 2 qualitative basis: " + b2);
+  assert(b2.includes("정렬 비교 집단 내 상위 송신 프레임 활동"), "rev 2 dominant tx label: " + b2);
+  assert(!b2.includes("airtime_indirect"), "rev 2 must not emit airtime_indirect: " + b2);
+  assert(!b2.includes("airtime_percent"), "rev 2 must not emit airtime_percent: " + b2);
+
+  // Rev 1: legacy historical revision read-only compatibility -> rewrites display safely without DB mutation!
+  revSelect.value = "1";
+  revSelect.dispatch("change");
+  const b1 = getBasis();
+  assert(b1.includes("간접 정성 활동 근거(수치 Airtime 아님)"), "rev 1 legacy basis mapped: " + b1);
+  assert(b1.includes("레거시 간접 비교 비중(수치 Airtime 아님)"), "rev 1 legacy contrary mapped: " + b1);
+  assert(!b1.includes("airtime_percent="), "rev 1 legacy display must not show raw airtime_percent=: " + b1);
+  console.log("INDIRECT_UI_QUALITATIVE_OK");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(DIAGNOSTIC_JS), _json.dumps(detail_payload)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("INDIRECT_UI_QUALITATIVE_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

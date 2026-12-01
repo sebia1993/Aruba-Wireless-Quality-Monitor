@@ -104,43 +104,90 @@ def _peer_impact(peers):
 
 
 def evaluate_rf01(target, peers, radio_risk):
-    """RF01 = 단말 과점유/고부하 (Airtime/Counter Epoch normalized input -> candidate)."""
+    """RF01 = 단말 과점유/고부하 (measured/estimated numeric Airtime vs qualitative indirect candidate)."""
     if not isinstance(target, dict) or not isinstance(radio_risk, dict):
         return _withheld("missing_input", target_code="RF01")
     if radio_risk.get("status") not in ("DETECTED", "PERSISTENT"):
         return _withheld("radio_not_in_risk", target_code="RF01")
     if radio_risk.get("radio_id") and target.get("radio_id") and target.get("radio_id") != radio_risk.get("radio_id"):
         return _withheld("radio_identity_mismatch", target_code="RF01")
+    source = str(target.get("source") or "unverified")
     if target.get("approval_valid") is False:
-        return _withheld("approval_expired_or_revoked", target_code="RF01",
-                         source=str(target.get("source") or "unverified"))
+        return _withheld("approval_expired_or_revoked", target_code="RF01", source=source)
     if target.get("epoch_valid") is not True or target.get("source_conflict") is True:
-        return _withheld("epoch_or_source_mismatch", target_code="RF01",
-                         source=str(target.get("source") or "unverified"))
+        return _withheld("epoch_or_source_mismatch", target_code="RF01", source=source)
+    method = target.get("airtime_method")
+    if method == "indirect":
+        # Airtime C (indirect): qualitative candidate only; never produce or emit numeric Airtime.
+        if target.get("active_traffic") is not True:
+            return _withheld("inactive_or_contradictory_traffic", target_code="RF01",
+                             method="indirect", source=source, contrary=["inactive_traffic"])
+        if target.get("field_validated") is not True:
+            return _withheld("unvalidated_airtime_semantics", target_code="RF01",
+                             method="indirect", source=source)
+        cohort_reason = target.get("indirect_cohort_reason")
+        if cohort_reason == "unaligned_comparison_window":
+            return _withheld("unaligned_indirect_comparison_cohort", target_code="RF01",
+                             method="indirect", source=source)
+        impacted_ok, comp_count, imp_count = _peer_impact(peers)
+        if cohort_reason == "insufficient_comparable_peers" or not impacted_ok:
+            return _withheld("insufficient_peer_impact", target_code="RF01",
+                             method="indirect", source=source,
+                             contrary=[f"comparable_peers={comp_count},impacted={imp_count}"])
+        if target.get("indirect_cohort_aligned") is False:
+            return _withheld("unaligned_indirect_comparison_cohort", target_code="RF01",
+                             method="indirect", source=source)
+        win_err = _check_window(target.get("observed_at"), radio_risk.get("observed_at"), target.get("overlap_ratio"))
+        if win_err:
+            return _withheld(win_err, target_code="RF01", method="indirect", source=source)
+        if target.get("indirect_cohort_aligned") is not True:
+            return _withheld("unaligned_indirect_comparison_cohort", target_code="RF01",
+                             method="indirect", source=source)
+        if target.get("indirect_evidence_confirmed") is not True:
+            frame_share = target.get("indirect_frame_share")
+            if frame_share is not None and not isinstance(frame_share, bool) and isinstance(frame_share, (int, float)):
+                contrary = [f"indirect_frame_share={round(float(frame_share), 1)}pct_not_airtime"]
+            else:
+                contrary = ["indirect_activity_not_confirmed"]
+            return _withheld("insufficient_indirect_activity_evidence", target_code="RF01",
+                             method="indirect", source=source, contrary=contrary)
+        basis = ["indirect_qualitative_activity", "active_traffic"]
+        if target.get("indirect_dominant_tx") is True:
+            basis.append("aligned_cohort_dominant_tx_frames")
+        basis.append(f"aligned_peers_impacted={imp_count}/{comp_count}")
+        return {
+            "code": "RF01",
+            "label": CAUSE_LABELS["RF01"],
+            "confidence": _cap_confidence("low", "indirect"),
+            "method": "indirect",
+            "source": str(target.get("source") or "attested-indirect-activity"),
+            "withhold_reason": None,
+            "basis": basis,
+            "contrary_evidence": [],
+            "limit": "Qualitative indirect candidate (no numeric Airtime; aligned cohort only); service impact unverified",
+            "service_impact": "unverified",
+        }
+
+    # Airtime A/B (measured/estimated): preserve strict numeric Airtime/transmission-estimate contracts.
     win_err = _check_window(target.get("observed_at"), radio_risk.get("observed_at"), target.get("overlap_ratio"))
     if win_err:
-        return _withheld(win_err, target_code="RF01", source=str(target.get("source") or "unverified"))
+        return _withheld(win_err, target_code="RF01", source=source)
     if target.get("active_traffic") is not True:
         return _withheld("inactive_or_contradictory_traffic", target_code="RF01",
-                         source=str(target.get("source") or "unverified"),
-                         contrary=["inactive_traffic"])
-    method = target.get("airtime_method")
-    if method not in ("measured", "estimated", "indirect") or target.get("field_validated") is not True:
+                         source=source, contrary=["inactive_traffic"])
+    if method not in ("measured", "estimated") or target.get("field_validated") is not True:
         return _withheld("unvalidated_airtime_semantics", target_code="RF01",
-                         method=str(method or "unknown"), source=str(target.get("source") or "unverified"))
+                         method=str(method or "unknown"), source=source)
     share = target.get("airtime_percent")
     if share is None or isinstance(share, bool) or not isinstance(share, (int, float)):
-        return _withheld("missing_airtime_value", target_code="RF01", method=method,
-                         source=str(target.get("source") or "unverified"))
+        return _withheld("missing_airtime_value", target_code="RF01", method=method, source=source)
     impacted_ok, comp_count, imp_count = _peer_impact(peers)
     if not impacted_ok:
         return _withheld("insufficient_peer_impact", target_code="RF01", method=method,
-                         source=str(target.get("source") or "unverified"),
-                         contrary=[f"comparable_peers={comp_count},impacted={imp_count}"])
+                         source=source, contrary=[f"comparable_peers={comp_count},impacted={imp_count}"])
     if share < 30:
         return _withheld("below_occupancy_candidate_floor", target_code="RF01", method=method,
-                         source=str(target.get("source") or "unverified"),
-                         contrary=[f"airtime_percent={share}"])
+                         source=source, contrary=[f"airtime_percent={share}"])
     conf = _cap_confidence("high" if radio_risk.get("status") == "PERSISTENT" else "medium", method)
     return {
         "code": "RF01",
@@ -164,27 +211,72 @@ def evaluate_rf02(target, peers, radio_risk):
         return _withheld("radio_not_in_risk", target_code="RF02")
     if radio_risk.get("radio_id") and target.get("radio_id") and target.get("radio_id") != radio_risk.get("radio_id"):
         return _withheld("radio_identity_mismatch", target_code="RF02")
+    source = str(target.get("source") or "unverified")
     if target.get("approval_valid") is False:
-        return _withheld("approval_expired_or_revoked", target_code="RF02",
-                         source=str(target.get("source") or "unverified"))
+        return _withheld("approval_expired_or_revoked", target_code="RF02", source=source)
     if target.get("epoch_valid") is not True or target.get("source_conflict") is True:
-        return _withheld("epoch_or_source_mismatch", target_code="RF02")
+        return _withheld("epoch_or_source_mismatch", target_code="RF02", source=source)
+    method = target.get("evidence_method")
+    if method == "indirect":
+        if target.get("sustained_low_rate") is not True:
+            return _withheld("no_sustained_low_rate", target_code="RF02", method="indirect", source=source)
+        # Idle low-rate clients must NEVER be flagged as RF02.
+        if target.get("active_traffic") is not True:
+            return _withheld("idle_low_rate_client", target_code="RF02", method="indirect", source=source,
+                             contrary=["low_rate_without_active_traffic"])
+        cohort_reason = target.get("indirect_cohort_reason")
+        if cohort_reason == "unaligned_comparison_window":
+            return _withheld("unaligned_indirect_comparison_cohort", target_code="RF02",
+                             method="indirect", source=source)
+        impacted_ok, comp_count, imp_count = _peer_impact(peers)
+        if cohort_reason == "insufficient_comparable_peers" or not impacted_ok:
+            return _withheld("insufficient_peer_impact", target_code="RF02",
+                             method="indirect", source=source,
+                             contrary=[f"comparable_peers={comp_count},impacted={imp_count}"])
+        if target.get("indirect_cohort_aligned") is False:
+            return _withheld("unaligned_indirect_comparison_cohort", target_code="RF02",
+                             method="indirect", source=source)
+        win_err = _check_window(target.get("observed_at"), radio_risk.get("observed_at"), target.get("overlap_ratio"))
+        if win_err:
+            return _withheld(win_err, target_code="RF02", method="indirect", source=source)
+        if target.get("occupancy_or_indirect_confirmed") is not True:
+            frame_share = target.get("indirect_frame_share")
+            contrary = (
+                [f"indirect_frame_share={round(float(frame_share), 1)}pct_not_airtime"]
+                if (frame_share is not None and not isinstance(frame_share, bool) and isinstance(frame_share, (int, float)))
+                else []
+            )
+            return _withheld("missing_occupancy_or_indirect_evidence", target_code="RF02",
+                             method="indirect", source=source, contrary=contrary)
+        return {
+            "code": "RF02",
+            "label": CAUSE_LABELS["RF02"],
+            "confidence": _cap_confidence("medium", "indirect"),
+            "method": "indirect",
+            "source": str(target.get("source") or "attested-rf02"),
+            "withhold_reason": None,
+            "basis": ["sustained_low_rate", "active_traffic", "indirect_qualitative_activity",
+                      f"aligned_peers_impacted={imp_count}/{comp_count}"],
+            "contrary_evidence": [],
+            "limit": "Qualitative indirect low-rate candidate (no numeric Airtime; aligned cohort only); service impact unverified",
+            "service_impact": "unverified",
+        }
+
     win_err = _check_window(target.get("observed_at"), radio_risk.get("observed_at"), target.get("overlap_ratio"))
     if win_err:
-        return _withheld(win_err, target_code="RF02")
+        return _withheld(win_err, target_code="RF02", source=source)
     if target.get("sustained_low_rate") is not True:
-        return _withheld("no_sustained_low_rate", target_code="RF02")
+        return _withheld("no_sustained_low_rate", target_code="RF02", source=source)
     # Idle low-rate clients must NEVER be flagged as RF02.
     if target.get("active_traffic") is not True:
-        return _withheld("idle_low_rate_client", target_code="RF02",
+        return _withheld("idle_low_rate_client", target_code="RF02", source=source,
                          contrary=["low_rate_without_active_traffic"])
-    method = target.get("evidence_method")
-    if method not in ("measured", "estimated", "indirect") or target.get("occupancy_or_indirect_confirmed") is not True:
+    if method not in ("measured", "estimated") or target.get("occupancy_or_indirect_confirmed") is not True:
         return _withheld("missing_occupancy_or_indirect_evidence", target_code="RF02",
-                         method=str(method or "unknown"))
+                         method=str(method or "unknown"), source=source)
     impacted_ok, comp_count, imp_count = _peer_impact(peers)
     if not impacted_ok:
-        return _withheld("insufficient_peer_impact", target_code="RF02", method=method,
+        return _withheld("insufficient_peer_impact", target_code="RF02", method=method, source=source,
                          contrary=[f"comparable_peers={comp_count},impacted={imp_count}"])
     conf = _cap_confidence("medium", method)
     return {
@@ -1079,7 +1171,7 @@ class ServiceCauseInputAdapter:
                     "evidence_method": "indirect",
                 }
 
-        # 5. RF01 (indirect) and RF02 from real LiveClients + ClientCorrelation cohorts
+        # 5. RF01 (qualitative indirect) and RF02 from real LiveClients + ClientCorrelation aligned cohorts
         if self.live_clients is not None and hasattr(self.live_clients, "validated_cause_cohorts"):
             cohorts = self.live_clients.validated_cause_cohorts(radio, snapshot, quality, now_int)
             if cohorts:
@@ -1087,15 +1179,18 @@ class ServiceCauseInputAdapter:
                     ranked_rf01 = sorted(
                         cohorts,
                         key=lambda c: (
-                            not (c["active_traffic"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
-                            -c["indirect_sent_share_percent"],
+                            not (c["active_traffic"] and c["cohort_aligned"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
+                            not c["indirect_dominant_tx"],
+                            -(c["indirect_frame_share"] if c["indirect_frame_share"] is not None else -1.0),
+                            c["cohort_reason"] != "unaligned_comparison_window",
+                            -c["sent_delta"],
                             c["client_token"],
                         ),
                     )
                     top = ranked_rf01[0]
                     inc_ov = _interval_overlap_ratio(top["start"], top["end"], risk_first, risk_at)
                     coh_ov = top["cohort_overlap"]
-                    ov = min(inc_ov, coh_ov) if (inc_ov is not None and coh_ov is not None) else inc_ov
+                    ov = min(inc_ov, coh_ov) if (inc_ov is not None and coh_ov is not None) else None
                     pair = _build_epoch_pair(
                         generator_kind="ap", generator_id=ap_binding,
                         target_id=f"{radio.radio_id}:{top['client_token']}",
@@ -1109,9 +1204,15 @@ class ServiceCauseInputAdapter:
                     out["rf01"] = {
                         "kind": "indirect",
                         "counter_pair": pair,
-                        "airtime_percent": top["indirect_sent_share_percent"],
                         "active_traffic": top["active_traffic"],
                         "overlap_ratio": ov,
+                        "indirect_cohort_aligned": top["cohort_aligned"],
+                        "indirect_cohort_reason": top["cohort_reason"],
+                        "indirect_frame_share": top["indirect_frame_share"],
+                        "indirect_dominant_tx": top["indirect_dominant_tx"],
+                        "indirect_evidence_confirmed": bool(
+                            top["active_traffic"] and top["cohort_aligned"] and top["indirect_dominant_tx"]
+                        ),
                         "peers": top["peers"],
                     }
 
@@ -1127,8 +1228,10 @@ class ServiceCauseInputAdapter:
                         ranked_rf02 = sorted(
                             sustained,
                             key=lambda c: (
-                                not (c["active_traffic"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
+                                not (c["active_traffic"] and c["cohort_aligned"] and len(c["peers"]) >= MIN_COMPARABLE_PEERS),
+                                not c["rf02_aligned_activity_ok"],
                                 not c["active_traffic"],
+                                c["cohort_reason"] != "unaligned_comparison_window",
                                 max(c["recent_phy_rates"]),
                                 c["client_token"],
                             ),
@@ -1136,7 +1239,7 @@ class ServiceCauseInputAdapter:
                         cand = ranked_rf02[0]
                         inc_ov = _interval_overlap_ratio(cand["start"], cand["end"], risk_first, risk_at)
                         coh_ov = cand["cohort_overlap"]
-                        ov = min(inc_ov, coh_ov) if (inc_ov is not None and coh_ov is not None) else inc_ov
+                        ov = min(inc_ov, coh_ov) if (inc_ov is not None and coh_ov is not None) else None
                         pair = _build_epoch_pair(
                             generator_kind="ap", generator_id=ap_binding,
                             target_id=f"{radio.radio_id}:{cand['client_token']}",
@@ -1153,9 +1256,11 @@ class ServiceCauseInputAdapter:
                             "sustained_low_rate": True,
                             "active_traffic": cand["active_traffic"],
                             "evidence_method": "indirect",
+                            "indirect_cohort_aligned": cand["cohort_aligned"],
+                            "indirect_cohort_reason": cand["cohort_reason"],
+                            "indirect_frame_share": cand["indirect_frame_share"],
                             "occupancy_or_indirect_confirmed": bool(
-                                cand["active_traffic"] and cand["sent_delta"] > 0
-                                and cand["indirect_sent_share_percent"] >= 10.0
+                                cand["active_traffic"] and cand["cohort_aligned"] and cand["rf02_aligned_activity_ok"]
                             ),
                             "peers": cand["peers"],
                         }
@@ -1441,11 +1546,18 @@ class AttestedCauseInputProvider:
                     )
                     obs_at = pair["interval_end"] if (bound_ok and pair is not None) else radio.observed_at
                     out["rf01"] = {
-                        "target": {"radio_id": radio.radio_id, "epoch_valid": bound_ok, "source_conflict": not bound_ok,
-                                   "observed_at": obs_at, "overlap_ratio": item.get("overlap_ratio"),
-                                   "active_traffic": item.get("active_traffic"), "airtime_method": "indirect",
-                                   "field_validated": bound_ok, "airtime_percent": item.get("airtime_percent"),
-                                   "source": "attested-indirect-occupancy"},
+                        "target": {
+                            "radio_id": radio.radio_id, "epoch_valid": bound_ok, "source_conflict": not bound_ok,
+                            "observed_at": obs_at, "overlap_ratio": item.get("overlap_ratio"),
+                            "active_traffic": item.get("active_traffic"), "airtime_method": "indirect",
+                            "field_validated": bound_ok,
+                            "indirect_cohort_aligned": item.get("indirect_cohort_aligned") is True,
+                            "indirect_cohort_reason": item.get("indirect_cohort_reason"),
+                            "indirect_evidence_confirmed": item.get("indirect_evidence_confirmed") is True,
+                            "indirect_dominant_tx": item.get("indirect_dominant_tx") is True,
+                            "indirect_frame_share": item.get("indirect_frame_share"),
+                            "source": "attested-indirect-activity",
+                        },
                         "peers": peers,
                     }
 
@@ -1474,6 +1586,9 @@ class AttestedCauseInputProvider:
                         "sustained_low_rate": item.get("sustained_low_rate") is True,
                         "active_traffic": item.get("active_traffic") is True,
                         "evidence_method": method,
+                        "indirect_cohort_aligned": item.get("indirect_cohort_aligned") if method == "indirect" else None,
+                        "indirect_cohort_reason": item.get("indirect_cohort_reason") if method == "indirect" else None,
+                        "indirect_frame_share": item.get("indirect_frame_share") if method == "indirect" else None,
                         "occupancy_or_indirect_confirmed": item.get("occupancy_or_indirect_confirmed") is True,
                         "source": "attested-rf02",
                     },
