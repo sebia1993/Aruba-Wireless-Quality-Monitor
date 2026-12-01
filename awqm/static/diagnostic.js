@@ -1526,21 +1526,21 @@ function interestPanel(parent){
   };
   clearSaved.onclick=async()=>{
     if(expired)return;
-    const gen=sessionGeneration;
-    interestSyncSeq++;
+    const gen=sessionGeneration,startSeq=++interestSyncSeq;
     clearSaved.disabled=true;
-    let removed=0,failed=0,hadUncertain=false;
+    let removed=0;
     try{
       const listRes=await fetchServerRows(gen);
       if(!listRes||expired||gen!==sessionGeneration)return;
       if(listRes.error){notice(listRes.error);return;}
       const serverRows=listRes.rows;
       if(!serverRows.length){
-        interestSyncSeq++;
-        reconcileServerRows([]);
-        knownServerUnloaded=0;
+        if(startSeq===interestSyncSeq){
+          reconcileServerRows([]);
+          knownServerUnloaded=0;
+        }
         if(panel.isConnected)draw();
-        notice("계정에 저장된 관심 Radio가 없습니다.");
+        notice(startSeq===interestSyncSeq?"계정에 저장된 관심 Radio가 없습니다.":"진행 중 새 변경이 반영되어 최신 상태를 유지합니다.");
         return;
       }
       const csrf=document.querySelector("input[name=csrf]").value;
@@ -1557,27 +1557,36 @@ function interestPanel(parent){
           if(r.ok&&payload){
             if(payload.removed===true)removed++;
             if(key&&interestTargets.has(key)&&interestTargets.get(key).saved)interestTargets.delete(key);
-          }else{failed++;hadUncertain=true;}
-        }catch(_){failed++;hadUncertain=true;}
-      }
-      interestSyncSeq++;
-      if(hadUncertain){
-        const after=await fetchServerRows(gen);
-        if(after&&!after.error&&!expired&&gen===sessionGeneration){
-          const {serverKeys}=reconcileServerRows(after.rows);
-          for(const [k,v] of [...interestTargets.entries()]){
-            if(v.saved&&!serverKeys.has(k))interestTargets.delete(k);
           }
-          failed=after.rows.length;
-          knownServerUnloaded=after.rows.filter(r=>{const k=interestKey("radios",r.id);return k&&!interestTargets.has(k);}).length;
-        }
-      }else{
-        reconcileServerRows([]);
-        knownServerUnloaded=0;
+        }catch(_){}
       }
-      if(!panel.isConnected||expired||gen!==sessionGeneration)return;
+      const verifySeq=interestSyncSeq;
+      const after=await fetchServerRows(gen);
+      if(expired||gen!==sessionGeneration)return;
+      if(verifySeq!==interestSyncSeq){
+        if(panel.isConnected){clearDetail();draw();}
+        notice("요청 시점의 계정 저장 "+removed+"건을 삭제했습니다. 진행 중 새 변경이 반영되어 최신 상태를 유지합니다.");
+        return;
+      }
+      if(!after||after.error){
+        if(panel.isConnected){clearDetail();draw();}
+        notice("요청 시점의 계정 저장 "+removed+"건 삭제를 요청했으나 최종 서버 상태 재확인에 실패했습니다. 목록을 다시 불러와 확인하세요.");
+        return;
+      }
+      reconcileServerRows(after.rows);
+      for(const row of after.rows){
+        const k=interestKey("radios",row.id);
+        if(k&&interestTargets.has(k)){
+          const existing=interestTargets.get(k);
+          existing.saved=true;
+          existing.currently_published=Boolean(row.currently_published);
+        }
+      }
+      knownServerUnloaded=after.rows.filter(r=>{const k=interestKey("radios",r.id);return k&&!interestTargets.has(k);}).length;
+      if(!panel.isConnected)return;
       clearDetail();draw();
-      notice(failed?"계정 저장 "+removed+"건 삭제, 서버에 "+failed+"건이 남아 있습니다.":"계정 저장 관심 Radio "+removed+"건을 모두 삭제했습니다.");
+      if(after.rows.length===0)notice("계정 저장 관심 Radio "+removed+"건을 모두 삭제했습니다.");
+      else notice("요청 시점의 계정 저장 "+removed+"건을 삭제했습니다. 현재 서버에 "+after.rows.length+"건이 남아 있습니다.");
     }finally{if(clearSaved.isConnected)syncClearSaved();}
   };
   controls.append(loadSaved,clear,clearSaved);
