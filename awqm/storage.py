@@ -385,8 +385,21 @@ class Store:
             elif resolution in ("5m","1h"):
                 # Do not serve half-written or invalidated aggregate days. A late
                 # raw arrival requires rebuild before that day is visible again.
+                # Limit the manifest index scan to the requested KST dates.
+                # Keep the existing direct-call behavior for noninteger or
+                # out-of-calendar bounds; the diagnostic API uses integers.
+                manifest_query = ("SELECT day FROM aggregate_manifest WHERE "
+                                  "completed_revision=revision AND raw_count IS NOT NULL")
+                params = ()
+                if type(start) is int and type(end) is int and start >= 0:
+                    try:
+                        params = (day_for(start), day_for(end - 1))
+                    except (ValueError, OverflowError, OSError):
+                        pass
+                    if params:
+                        manifest_query += " AND day>=? AND day<=?"
                 with self._db(self.root/"core.db") as c:
-                    days=[r[0] for r in c.execute("SELECT day FROM aggregate_manifest WHERE completed_revision=revision AND raw_count IS NOT NULL ORDER BY day")]
+                    days=[r[0] for r in c.execute(manifest_query+" ORDER BY day",params)]
                 # Open a monthly partition only once for a contiguous run of
                 # completed days. Never bridge invalidated/missing days.
                 ranges={}

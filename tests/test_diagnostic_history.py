@@ -1,5 +1,8 @@
 import tempfile,unittest,json,csv,io
 from pathlib import Path
+from contextlib import contextmanager
+from dataclasses import replace
+from unittest.mock import patch
 from awqm.storage import Store,day_start
 from awqm.model import Radio
 from awqm.diagnostic_view import DiagnosticView
@@ -51,3 +54,45 @@ class DiagnosticHistoryTests(unittest.TestCase):
         h=self.view.history(self.token,self.base,self.now,"5m")
         self.assertEqual(h["count"],3)
         self.assertEqual(h["coverage"]["observed_samples"],10)
+
+    def test_indexed_manifest_window_preserves_day_and_revision_boundaries(self):
+        # The window ends exactly at midnight after the second day; the
+        # third day's valid aggregate must not be selected.
+        self.store.save(self.radio(self.base+86400+180,30))
+        trace=[]
+        open_db=self.store._db
+
+        @contextmanager
+        def traced(path):
+            with open_db(path) as connection:
+                if path==self.store.root/"core.db":
+                    connection.set_trace_callback(trace.append)
+                yield connection
+
+        with patch.object(self.store,"_db",traced):
+            report=self.view.history(self.token,self.base,self.base+2*86400,"5m")
+        self.assertEqual([r["bucket"] for r in report["rows"]],[self.base])
+        queries=[q for q in trace if "SELECT day FROM aggregate_manifest WHERE" in q]
+        self.assertEqual(len(queries),1)
+        self.assertIn("day>='20261030'",queries[0])
+        self.assertIn("day<='20261031'",queries[0])
+        with open_db(self.store.root/"core.db") as c:
+            plan=c.execute("EXPLAIN QUERY PLAN "+queries[0]).fetchall()
+        self.assertTrue(any("SEARCH aggregate_manifest" in r[3] and "day>?" in r[3] for r in plan),plan)
+        # Rebuild the invalidated day and cross the month boundary.
+        self.store.aggregate_day("20261031",self.now)
+        report=self.view.history(self.token,self.base+86400,self.base+2*86400+1,"1h")
+        self.assertEqual([r["bucket"] for r in report["rows"]],[self.base+86400,self.base+2*86400])
+
+    def test_history_context_tokens_cached_per_request_not_per_radio_or_session(self):
+        self.store.save(replace(self.radio(self.base+180,30),epoch="changed-epoch"))
+        expected=[self.view.token("history-context:"+e)[:16]
+                  for e in ("w1:5GHz:AP:44","changed-epoch")]
+        for _ in range(2):
+            with patch.object(self.view,"token",wraps=self.view.token) as spy:
+                h=self.view.history(self.token,self.base,self.now,"raw")
+            self.assertEqual(spy.call_count,2)
+            self.assertEqual(h["count"],10)
+            self.assertEqual([r["context_id"] for r in h["rows"]],
+                             [expected[0]]*3+[expected[1]]+[expected[0]]*6)
+            self.assertNotIn("changed-epoch",json.dumps(h))

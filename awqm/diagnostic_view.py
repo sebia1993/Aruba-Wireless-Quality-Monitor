@@ -310,10 +310,16 @@ class DiagnosticView:
             fields=("band","channel","bucket","bucket_kst","observed","valid","risky","utilization_avg","utilization_min","utilization_max","interference_avg","noise_avg","context_id","source")
             time_field="bucket"
         rows=[]
+        # Request-local cache only: long series often have one epoch for
+        # thousands of rows. Preserve the exact existing keyed projection.
+        context_ids={}
         for sample in samples[:limit]:
             row={k:sample.get(k) for k in fields}
             row[time_field+"_kst"]=timestamp(sample[time_field])
-            row["context_id"]=self.token("history-context:"+str(sample.get("epoch","")))[:16]
+            epoch=str(sample.get("epoch",""))
+            if epoch not in context_ids:
+                context_ids[epoch]=self.token("history-context:"+epoch)[:16]
+            row["context_id"]=context_ids[epoch]
             rows.append(row)
         return {"mode":"diagnostic","field_validated":False,"radio_id":token,"start":start,"end":end,"resolution":resolution,
                 "count":len(rows),"limit":limit,"truncated":len(samples)>limit,"fields":list(fields),"rows":rows,
