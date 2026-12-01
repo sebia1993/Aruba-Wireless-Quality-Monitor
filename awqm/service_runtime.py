@@ -119,9 +119,38 @@ def pump(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.t
         _poll(engine,maintenance,stop,status_path,usage,wall,interval,view,operations,clock)
 
 
+class DashboardPublication:
+    """Owned by the coordinator. Workers never publish or mutate its Radio tuple."""
+
+    def __init__(self, view):
+        self.view = view
+        self.previous = None
+        self.last_publish = float("-inf")
+
+    def publish_if_due(self, engine, result, level, now, wall):
+        available = level != "critical" and not result.get("storage_error") and not result.get("paused")
+        current = getattr(engine, "published_radios", ())
+        signature = available, current if available else ()
+        if signature == self.previous and now - self.last_publish < 5:
+            return False
+        self.view.publish(result, current, available=available,
+                          quality=getattr(engine,"field_quality",{}),
+                          client_views=getattr(engine,"live_client_views",()),
+                          client_enabled=bool(getattr(engine,"live_clients",None)),
+                          neighbor_views=getattr(engine,"neighbor_views",{}),
+                          neighbor_enabled=bool(getattr(engine,"live_neighbors",None)),
+                          anchor_views=getattr(engine,"anchor_views",{}),
+                          inventory_claims=inventory_search_claims(getattr(engine,"snapshots",{}),
+                              getattr(engine,"workers",{}),int(wall())) if available else {})
+        self.previous = signature
+        self.last_publish = now
+        return True
+
+
 def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.time,interval=.25,
           view=None,operations=None,clock=time.monotonic):
     last_status = last_disk = last_ops = float("-inf")
+    publication = DashboardPublication(view) if view is not None else None
     level = "unknown"
     while not stop.is_set():
         now=clock()
@@ -140,18 +169,9 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
             if isinstance(engine,Engine):engine._wake.clear()
             result=engine.pulse() or engine.last_result
             if not engine.error:engine.last_maintenance=maintenance.tick()
+        if publication is not None:
+            publication.publish_if_due(engine, result, level, now, wall)
         if now-last_status>=5:
-            if view is not None:
-                view.publish(result,getattr(engine,"published_radios",()),
-                             available=level!="critical" and not bool(result.get("storage_error")) and not result.get("paused"),
-                             quality=getattr(engine,"field_quality",{}),
-                             client_views=getattr(engine,"live_client_views",()),
-                             client_enabled=bool(getattr(engine,"live_clients",None)),
-                             neighbor_views=getattr(engine,"neighbor_views",{}),
-                             neighbor_enabled=bool(getattr(engine,"live_neighbors",None)),
-                             anchor_views=getattr(engine,"anchor_views",{}),
-                             inventory_claims=inventory_search_claims(getattr(engine,"snapshots",{}),
-                                 getattr(engine,"workers",{}),int(wall())) if level!="critical" and not engine.error else {})
             write_json(status_path,{"state":"running","at":int(wall()),"disk_level":level,
                 "result":result,"maintenance":getattr(engine,"last_maintenance",{}),
                 "operations":result.get("operations"),

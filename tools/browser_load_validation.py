@@ -23,6 +23,7 @@ from awqm.engine import Engine
 from awqm.https_validation import certificate
 from awqm.maintenance import write_json
 from awqm.scale_validation import p95, scale_test, win11, workers
+from awqm.service_runtime import DashboardPublication
 from awqm.storage import Store
 from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_validation import PASSWORD, fixture_spki, require
@@ -79,12 +80,29 @@ class Signals:
         socket.on("close", lambda _: self.closed.set())
 
 
+class TimedStore(Store):
+    """Timestamp successful writer returns after raw/latest commit and queue recovery."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.committed_at = {}
+
+    def _save_observations(self, rows, max_items):
+        rows = tuple(rows)
+        advanced = super()._save_observations(rows, max_items)
+        committed = time.perf_counter()
+        if advanced != len(rows):
+            raise RuntimeError("fixture expected a new durable observation for every Radio")
+        self.committed_at.update({r.radio_id: (r.observed_at, committed) for r in rows})
+        return advanced
+
+
 @contextmanager
 def fixture_server(root):
     fixture = root / "capacity"
     capacity = scale_test(fixture)
     require(capacity["result"] == "pass", "full synthetic ingestion failed")
-    store = Store(fixture / "data", mode="diagnostic")
+    store = TimedStore(fixture / "data", mode="diagnostic")
     data = store.snapshot()
     current = [(r["radio_id"], r["observed_at"]) for r in data["radios"]]
     require(len(current) == 4000 and data["pending_writes"] == 0, "unexpected stored inventory")
@@ -165,15 +183,18 @@ async def active_collection(pages, signals, url, view, report):
     require(len(previous) == 4000 and not seed["pending_writes"], "unexpected pre-collection inventory")
     fleet = await asyncio.to_thread(workers, time.monotonic, time.time, anomaly_stride=20)
     engine = Engine(fleet, view.store, site="synthetic-validation")
+    publication = DashboardPublication(view)
     finished = asyncio.Event()
-    samples, notifications, visible = [], [], []
+    operator_actions = asyncio.Lock()
+    samples, notifications, visible, committed_to_visible = [], [], [], []
     started = time.perf_counter()
 
     async def read_continuously():
         while not finished.is_set():
             cycle = metrics["read_rounds"]
             queries = ["" if (n + cycle) % 2 == 0 else f"DEMO-AP-{n*199+11+cycle%4:04d}" for n in range(USERS)]
-            intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
+            async with operator_actions:
+                intervals = await asyncio.gather(*(render_read(page, url, query) for page, query in zip(pages, queries)))
             require(max(a for a, b in intervals) < min(b for a, b in intervals), "operator reads did not overlap")
             samples.extend(b-a for a, b in intervals)
             metrics["read_rounds"] += 1
@@ -194,7 +215,6 @@ async def active_collection(pages, signals, url, view, report):
 
     async def collect():
         nonlocal previous
-        last_publish = time.monotonic()
         rounds_at_previous = 0
         last_receipts = {}
         previous_stamps = {}
@@ -220,17 +240,27 @@ async def active_collection(pages, signals, url, view, report):
                             "stored samples do not match four successful Radio polls at the expected scale")
                     require(metrics["read_rounds"] > rounds_at_previous, "no concurrent browser reads during poll")
                     rounds_at_previous = metrics["read_rounds"]
-                    revision = view.notification()["revision"] + 1
-                    for signal in signals:
-                        signal.arm(revision)
-                    metrics["gate"] = "socket_and_visible_update"
-                    start = time.perf_counter()
-                    await asyncio.to_thread(view.publish, state, tuple(current.items()))
-                    socket_wait = asyncio.wait_for(asyncio.gather(*(s.received.wait() for s in signals)), 8)
-                    _, dom_times = await asyncio.gather(socket_wait,
-                        asyncio.gather(*(observe_dom(page, stamps, start) for page in pages)))
+                    commit_clock = view.store.committed_at
+                    require(all(commit_clock[rid][0] == at for rid, at in current.items()),
+                            "durable writer has no receipt for this sample")
+                    full_commit = max(commit_clock[rid][1] for rid in current)
+                    async with operator_actions:
+                        # No search/click may refresh the DOM during this timer.
+                        # The ordinary WSS listener and HTTPS refresh must do it.
+                        revision = view.notification()["revision"] + 1
+                        for signal in signals:
+                            signal.arm(revision)
+                        metrics["gate"] = "socket_and_visible_update"
+                        start = time.perf_counter()
+                        sent = await asyncio.to_thread(publication.publish_if_due, engine, state, "normal",
+                                                       time.monotonic(), time.time)
+                        require(sent, "service did not publish the newly committed generation")
+                        socket_wait = asyncio.wait_for(asyncio.gather(*(s.received.wait() for s in signals)), 8)
+                        _, dom_times = await asyncio.gather(socket_wait,
+                            asyncio.gather(*(observe_dom(page, stamps, start) for page in pages)))
                     notifications.extend(s.received_at-start for s in signals)
                     visible.extend(dom_times)
+                    committed_to_visible.extend(start-full_commit+duration for duration in dom_times)
                     if previous_stamps:
                         gaps = {wlc: at-previous_stamps[wlc] for wlc, at in stamps.items()}
                         metrics["radio_interval_seconds_by_wlc"] = gaps
@@ -241,11 +271,9 @@ async def active_collection(pages, signals, url, view, report):
                     metrics["fresh_radio_observations"] += len(current)
                     metrics.update(high_utilization_aps=len(anomalous), active_clients=state["active_clients"],
                                    controllers=len(stamps), pending_writes=data["pending_writes"])
-                    last_publish = time.monotonic()
-                elif full and current == previous and time.monotonic()-last_publish >= 7:
-                    # Keep the last completed generation available between real polls.
-                    await asyncio.to_thread(view.publish, state, tuple(current.items()))
-                    last_publish = time.monotonic()
+                elif full:
+                    await asyncio.to_thread(publication.publish_if_due, engine, state, "normal",
+                                            time.monotonic(), time.time)
                 await asyncio.sleep(0.1)
         finally:
             finished.set()
@@ -259,9 +287,11 @@ async def active_collection(pages, signals, url, view, report):
     metrics.update(reads=len(samples), render_p95_seconds=p95(samples), notifications=len(notifications),
                    notification_p95_seconds=p95(notifications), notification_max_seconds=max(notifications),
                    visible_updates=len(visible), publication_to_visible_p95_seconds=p95(visible),
+                   full_commit_to_visible_p95_seconds=p95(committed_to_visible), visible_p95_limit_seconds=2,
                    elapsed_seconds=round(time.perf_counter()-started, 3), gate="latency")
     require(len(visible) == len(notifications) == USERS*2 and metrics["render_p95_seconds"] <= 2
-            and metrics["notification_max_seconds"] <= 2, "active browser load timing gate failed")
+            and metrics["notification_max_seconds"] <= 2 and metrics["publication_to_visible_p95_seconds"] <= 2
+            and metrics["full_commit_to_visible_p95_seconds"] <= 2, "active browser load timing gate failed")
     report["concurrent_ingestion"] = True
     metrics["gate"] = "pass"
 
@@ -324,6 +354,15 @@ async def exercise(root, report, with_collection=False):
                               full_dashboard_reads=len(dashboards), dashboard_p95_seconds=p95(dashboards),
                               overlapping_ten_reader_rounds=ROUNDS)
                 if with_collection:
+                    report["phase"] = "passive_adjacent_publications"
+                    for count in range(2):
+                        # A heartbeat just before a Radio change must not swallow the
+                        # next WSS-triggered read. No operator action or timer advance.
+                        async with pages[0].expect_response(lambda r: r.url.startswith(url + "/api/radios?"),
+                                                           timeout=2000) as pending:
+                            await asyncio.to_thread(publish)
+                        require((await pending.value).status == 200, "passive publication refresh failed")
+                        report["passive_revision_refreshes"] = count+1
                     report["phase"] = "active_collection_with_ten_browsers"
                     await active_collection(pages, signals, url, view, report)
                 report["phase"] = "operator_role_boundary"

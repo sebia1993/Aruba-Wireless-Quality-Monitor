@@ -26,6 +26,27 @@ class PollStop:
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_committed_samples_and_availability_publish_between_status_heartbeats(self):
+        engine = SimpleNamespace(store=SimpleNamespace(root=Path(".")), error=None,
+                                 published_radios=(), snapshots={}, workers={})
+        pulses = iter((((), False), ((("r1", 100),), False), ((("r1", 100),), False),
+                       ((("r1", 101),), False), ((("r1", 101),), True), ((("r1", 101),), False),
+                       ((("r1", 101),), False), ((("r1", 101),), False)))
+        def pulse():
+            engine.published_radios, paused = next(pulses)
+            return {"paused": paused}
+        engine.pulse = pulse
+        view = Mock()
+        times = [0, .25, .5, 1, 1.25, 1.5, 5, 6.5]
+        with patch.object(service_runtime, "write_json") as status:
+            service_runtime._poll(engine, Mock(), PollStop(len(times)), Path("unused"),
+                usage=lambda _: SimpleNamespace(free=80e9, total=100e9),
+                clock=Mock(side_effect=times), wall=lambda: 100, view=view)
+        self.assertEqual([(c.args[1], c.kwargs["available"]) for c in view.publish.call_args_list],
+            [((), True), ((("r1", 100),), True), ((("r1", 101),), True),
+             ((("r1", 101),), False), ((("r1", 101),), True), ((("r1", 101),), True)])
+        self.assertEqual(status.call_count, 2)
+
     def test_runtime_failure_closes_workers_and_records_failure_without_exception_text(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "status.json"

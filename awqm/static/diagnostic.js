@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const names={overview:"종합 현황",radios:"AP 품질 관측",clients:"사용자 분석",history:"장애 및 이력",admin:"운영 관리",results:"통합 검색 결과",interest:"관심 대상"};
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
+let publicationTimer=null,publicationPending=false;
 const detailRoute=/^#(radio|incident|client)\/([0-9a-f]{32})$/.exec(location.hash);
 const kst=t=>t==null?"미확인":new Date(t*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
 function el(tag,value,cls){const n=document.createElement(tag);if(value!=null)n.textContent=String(value);if(cls)n.className=cls;return n;}
@@ -1806,7 +1807,7 @@ function render(){
   prev.addEventListener("click",()=>{page--;refresh(true);});next.addEventListener("click",()=>{page++;refresh(true);});
   pager.append(prev,el("span",page+" / "+Math.max(1,Math.ceil(snapshot.total/snapshot.size))+" · "+snapshot.total+"건"),next);c.append(pager);
 }
-async function refresh(force=false){if(expired||busy&&!force)return;const serial=++revision;busy=true;try{const q=new URLSearchParams({q:$("search").value,page:String(page)});const r=await request("/api/radios?"+q);if(serial!==revision||expired)return;snapshot=r;notice(r.available?"진단 관측 · 현장 승인된 Radio 지표만 정책 점수 제공 · 원인/서비스 장애 확정 금지":"수집 또는 저장 상태 확인 불가 · 마지막 관측을 현재 상태로 해석하지 마십시오.");if(view==="overview"||view==="radios"){const offsets=force?[]:[...$("content").querySelectorAll(".table-wrap")].map(n=>[n.scrollLeft,n.scrollTop]);render();if(offsets.length)[...$("content").querySelectorAll(".table-wrap")].forEach((n,i)=>{if(offsets[i]){n.scrollLeft=offsets[i][0];n.scrollTop=offsets[i][1];}});}}catch(e){if(!expired&&serial===revision){notice("갱신 실패 · 현재 상태 확인 불가");snapshot=null;if(view==="overview"||view==="radios")render();}}finally{if(serial===revision)busy=false;}}
+async function refresh(force=false){if(expired||busy&&!force)return;const serial=++revision;busy=true;try{const q=new URLSearchParams({q:$("search").value,page:String(page)});const r=await request("/api/radios?"+q);if(serial!==revision||expired)return;snapshot=r;notice(r.available?"진단 관측 · 현장 승인된 Radio 지표만 정책 점수 제공 · 원인/서비스 장애 확정 금지":"수집 또는 저장 상태 확인 불가 · 마지막 관측을 현재 상태로 해석하지 마십시오.");if(view==="overview"||view==="radios"){const offsets=force?[]:[...$("content").querySelectorAll(".table-wrap")].map(n=>[n.scrollLeft,n.scrollTop]);render();if(offsets.length)[...$("content").querySelectorAll(".table-wrap")].forEach((n,i)=>{if(offsets[i]){n.scrollLeft=offsets[i][0];n.scrollTop=offsets[i][1];}});}}catch(e){if(!expired&&serial===revision){notice("갱신 실패 · 현재 상태 확인 불가");snapshot=null;if(view==="overview"||view==="radios")render();}}finally{if(serial===revision){busy=false;if(publicationPending)schedulePublicationRefresh();}}}
 function clearDetail(){
   selected=null;incidentPanel=null;$("detail").hidden=true;$("detailBody").replaceChildren();
 }
@@ -1881,11 +1882,23 @@ if(detailRoute)showDetailPage(detailRoute[1],detailRoute[2]);
 else{render();refresh();}
 window.addEventListener("hashchange",()=>location.reload());
 function closeUpdates(){
+  if(publicationTimer!==null){clearTimeout(publicationTimer);publicationTimer=null;}
+  publicationPending=false;
   if(updateTimer!==null){clearTimeout(updateTimer);updateTimer=null;}
   if(updateSocket){const s=updateSocket;updateSocket=null;try{s.close();}catch(e){}}
 }
-function automaticRefresh(){
-  if(expired||document.hidden||Date.now()-lastAutomatic<4000)return;
+function schedulePublicationRefresh(){
+  publicationPending=true;
+  if(expired||document.hidden||busy||publicationTimer!==null)return;
+  publicationTimer=setTimeout(()=>{
+    publicationTimer=null;
+    if(busy)return;
+    publicationPending=false;
+    automaticRefresh(true);
+  },120);
+}
+function automaticRefresh(committedPublication=false){
+  if(expired||document.hidden||(!committedPublication&&Date.now()-lastAutomatic<4000))return;
   lastAutomatic=Date.now();
   if(selected?.kind==="client")openClient(selected.id);
   if(detailRoute){
@@ -1922,7 +1935,11 @@ function connectUpdates(){
       const d=JSON.parse(e.data);
       if(d.type!=="publication"||!Number.isSafeInteger(d.revision)||d.revision<0||typeof d.available!=="boolean")return;
       lastSignal=Date.now();const key=d.revision+":"+d.available;
-      if(key!==lastPublication){lastPublication=key;automaticRefresh();}
+      if(key!==lastPublication){
+        lastPublication=key;
+        if(view==="overview"||view==="radios")schedulePublicationRefresh();
+        else automaticRefresh();
+      }
     }catch(e){}
   });
   s.addEventListener("close",()=>{
