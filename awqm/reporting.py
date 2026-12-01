@@ -43,13 +43,40 @@ def cell(value):
 def timestamp(t):
     return datetime.fromtimestamp(t,KST).isoformat(timespec="seconds")
 
+def _diagnostic_history_metadata(report):
+    """Metadata for returned observations only, not expected RF coverage."""
+    coverage=report["coverage"]
+    return {
+        "query_radio_token":report["radio_id"],
+        "returned_rows":report["count"],
+        "row_limit":report["limit"],
+        "returned_observed_samples":coverage["observed_samples"],
+        "returned_valid_samples":coverage["valid_samples"],
+        "first_returned_at_kst":timestamp(coverage["first_at"]) if coverage["first_at"] is not None else None,
+        "last_returned_at_kst":timestamp(coverage["last_at"]) if coverage["last_at"] is not None else None,
+        "complete_days_only":coverage["complete_days_only"],
+        "coverage_scope":"returned_rows_only",
+        "service_impact":"unverified",
+    }
+
+
 def csv_report(report):
     out=io.StringIO(newline="")
     writer=csv.writer(out)
-    # Each row retains explicit source, filter metadata, and truncated flag.
-    writer.writerow(["mode","field_validated","range_start_kst","range_end_kst","resolution","truncated"]+report["fields"])
+    # Preserve existing observation columns and numeric cell semantics.
+    header=["mode","field_validated","range_start_kst","range_end_kst","resolution","truncated"]+report["fields"]
+    prefix=[report["mode"],False,timestamp(report["start"]),timestamp(report["end"]),report["resolution"],report["truncated"]]
+    diagnostic=report["mode"]=="diagnostic"
+    meta=_diagnostic_history_metadata(report) if diagnostic else {}
+    values=[cell(v) for v in meta.values()]
+    writer.writerow(header+(["record_type",*meta] if diagnostic else []))
     for r in report["rows"]:
-        writer.writerow([report["mode"],False,timestamp(report["start"]),timestamp(report["end"]),report["resolution"],report["truncated"]]+[cell(r[k]) for k in report["fields"]])
+        writer.writerow(prefix+[cell(r[k]) for k in report["fields"]]+
+                        (["observation",*values] if diagnostic else []))
+    # An empty successful diagnostic query must still identify its bounds,
+    # coverage and limitations. This row is not an observation.
+    if diagnostic and not report["rows"]:
+        writer.writerow(prefix+[""]*len(report["fields"])+["query_metadata",*values])
     return ("\ufeff"+out.getvalue()).encode("utf-8")
 
 def html_report(report):
@@ -58,13 +85,26 @@ def html_report(report):
     headers="".join("<th>"+esc(k)+"</th>" for k in report["fields"])
     heading="AWQM 모의 이력 보고서" if report["mode"]=="demo" else "AWQM 현장 검증 전 진단 이력 보고서"
     notice="모의 데이터" if report["mode"]=="demo" else "실제 진단 관측 · 필드 의미 및 호환성 미검증"
+    coverage_html=""
+    if report["mode"]=="diagnostic":
+        metadata=_diagnostic_history_metadata(report)
+        labels={
+            "query_radio_token":"조회 Radio 토큰", "returned_rows":"반환된 행 수",
+            "row_limit":"최대 반환 행 수", "returned_observed_samples":"반환된 관측 표본 수",
+            "returned_valid_samples":"반환된 유효 표본 수",
+            "first_returned_at_kst":"최초 반환 시각(KST)", "last_returned_at_kst":"최종 반환 시각(KST)",
+            "complete_days_only":"완료된 집계 날짜만 조회", "coverage_scope":"집계 범위",
+            "service_impact":"서비스 영향",
+        }
+        coverage_html="<h2>조회 결과의 관측 범위</h2><p>반환된 행만 집계합니다. 전체 기간의 수집 성공률이 아닙니다. 빈 결과 및 미관측 구간은 정상화 또는 장애의 증거가 아닙니다.</p><table border='1'>"
+        coverage_html+="".join("<tr><th>"+esc(labels[k])+"</th><td>"+esc(v if v is not None else "미확인")+"</td></tr>" for k,v in metadata.items())+"</table>"
     return ("<!doctype html><html lang='ko'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>"+esc(heading)+"</title><h1>"+esc(heading)+"</h1>"
         "<p>"+esc(notice)+" · 현장 검증 전 · 실제 서비스 영향 및 원인 미확인</p>"
         "<p>Radio: "+esc(report["radio_id"])+"</p><p>조회 범위(KST): "+esc(timestamp(report["start"]))+
         " ~ "+esc(timestamp(report["end"]))+" (종료 시각 제외)</p><p>해상도: "+esc(report["resolution"])+
         " · 관측 행: "+esc(report["count"])+" · 제한 초과: "+esc(report["truncated"])+"</p>"
-        "<p>"+esc(report["note"])+"</p><table border='1'><thead><tr>"+headers+"</tr></thead><tbody>"+rows+"</tbody></table></html>").encode("utf-8")
+        "<p>"+esc(report["note"])+"</p>"+coverage_html+"<table border='1'><thead><tr>"+headers+"</tr></thead><tbody>"+rows+"</tbody></table></html>").encode("utf-8")
 
 
 def cl02_page_report(result, start, end, fmt):

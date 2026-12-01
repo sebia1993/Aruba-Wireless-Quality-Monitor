@@ -96,3 +96,55 @@ class DiagnosticHistoryTests(unittest.TestCase):
             self.assertEqual([r["context_id"] for r in h["rows"]],
                              [expected[0]]*3+[expected[1]]+[expected[0]]*6)
             self.assertNotIn("changed-epoch",json.dumps(h))
+
+    def test_diagnostic_export_preserves_returned_coverage_and_empty_range(self):
+        for resolution in ("raw","5m","1h"):
+            with self.subTest(resolution=resolution):
+                h=self.view.history(self.token,self.base,self.now,resolution)
+                exported=list(csv.DictReader(io.StringIO(csv_report(h).decode("utf-8-sig"))))
+                self.assertEqual(len(exported),h["count"])
+                for row in exported:
+                    self.assertEqual(row["record_type"],"observation")
+                    self.assertEqual(row["query_radio_token"],self.token)
+                    self.assertEqual(row["returned_rows"],str(h["count"]))
+                    self.assertEqual(row["row_limit"],str(h["limit"]))
+                    self.assertEqual(row["returned_observed_samples"],"9")
+                    self.assertEqual(row["returned_valid_samples"],"" if resolution=="raw" else "9")
+                    self.assertEqual(row["complete_days_only"],str(resolution!="raw"))
+                    self.assertEqual(row["coverage_scope"],"returned_rows_only")
+                    self.assertEqual(row["service_impact"],"unverified")
+                    self.assertIn("+09:00",row["first_returned_at_kst"])
+                    self.assertIn("+09:00",row["last_returned_at_kst"])
+                rendered=html_report(h).decode("utf-8")
+                self.assertIn("조회 결과의 관측 범위",rendered)
+                self.assertIn("전체 기간의 수집 성공률이 아닙니다",rendered)
+                self.assertNotIn(self.rid,rendered)
+                empty=self.view.history(self.token,self.base-86400,self.base,resolution)
+                self.assertEqual(empty["count"],0)
+                rows=list(csv.DictReader(io.StringIO(csv_report(empty).decode("utf-8-sig"))))
+                self.assertEqual(len(rows),1)
+                row=rows[0]
+                self.assertEqual(row["record_type"],"query_metadata")
+                self.assertEqual(row["query_radio_token"],self.token)
+                self.assertEqual(row["returned_rows"],"0")
+                self.assertEqual(row["returned_observed_samples"],"0")
+                self.assertEqual(row["returned_valid_samples"],"" if resolution=="raw" else "0")
+                self.assertEqual(row["first_returned_at_kst"],"")
+                self.assertEqual(row["last_returned_at_kst"],"")
+                self.assertTrue(all(row[key]=="" for key in empty["fields"]))
+                self.assertEqual(row["service_impact"],"unverified")
+                self.assertIn("빈 결과 및 미관측 구간",html_report(empty).decode("utf-8"))
+
+    def test_export_truncation_describes_returned_rows_not_complete_coverage(self):
+        sample=self.store.history(self.rid,self.base,self.now,"raw",1)[0]
+        with patch.object(self.store,"history",return_value=[dict(sample,observed_at=self.base+i) for i in range(2001)]):
+            report=self.view.history(self.token,self.base,self.now,"raw")
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["count"],2000)
+        exported=list(csv.DictReader(io.StringIO(csv_report(report).decode("utf-8-sig"))))
+        self.assertEqual(len(exported),2000)
+        self.assertTrue(all(row["truncated"]=="True" and row["returned_rows"]=="2000"
+                            and row["returned_observed_samples"]=="2000"
+                            and row["coverage_scope"]=="returned_rows_only"
+                            for row in exported))
+        self.assertNotIn(self.rid,csv_report(report).decode("utf-8-sig"))

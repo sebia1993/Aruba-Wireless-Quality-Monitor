@@ -80,6 +80,10 @@ def validate_csv(data):
     require(len(rows)==1 and rows[0]["mode"]=="diagnostic" and
             rows[0]["ap_name"]=="DEMO-BROWSER-0001" and rows[0]["source"]=="aos8-cli-unvalidated",
             "downloaded CSV row or provenance mismatch")
+    require(rows[0]["record_type"]=="observation" and rows[0]["returned_rows"]=="1"
+            and rows[0]["returned_observed_samples"]=="1" and rows[0]["returned_valid_samples"]==""
+            and rows[0]["coverage_scope"]=="returned_rows_only" and rows[0]["service_impact"]=="unverified",
+            "downloaded CSV coverage mismatch")
 
 
 def fixture(root):
