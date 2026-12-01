@@ -187,7 +187,7 @@ def run_service(root,stop,on_ready=None):
         engine=Engine(workers,store,site=cfg.site,simulation=False,durable_jobs=False,auto=False,
                       quality_ledger=quality,live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None,
                       cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
-                      live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None,association_history=history,selected_history=selected_history)
+                      live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled)
         resources.callback(engine.close)
         backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
         maintenance=BackgroundMaintenance(Maintenance(store,backup_root,

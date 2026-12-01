@@ -1373,3 +1373,198 @@ class ControllerLoadReviewTests(unittest.TestCase):
                 if mode=="gap":t=1151
                 self.assertIsNone(h.after_recovery(following,{},public,t,3000,90))
                 self.assertIsNone(h.recovery)
+
+    def test_common_parent_atomic_retirement_holds_and_rollback(self):
+        from awqm.quality_ledger import QualityLedger
+        from awqm.live_neighbors import LiveNeighbors,NeighborApproval,COMMAND
+        from awqm.rf_neighbors import ChannelBlock
+        from awqm.common_incidents import CommonIncidents,validate_links
+        from awqm.maintenance import verified_backup,restore_new
+        from awqm.retention import Retention,readonly
+        from awqm.storage import day_for,day_start
+        from datetime import datetime,timezone
+        from pathlib import Path
+        from unittest.mock import patch
+        base=day_start("20261101")
+        a,b=self.radios[0],self.radios[-1]
+        a=replace(a,ap_name="AP1",epoch="w1:5GHz:AP:44+")
+        b=replace(b,ap_name="AP2",channel=48,epoch="w1:5GHz:AP:48-")
+        blocks={("5GHz","44+"):ChannelBlock("5GHz",44,(44,48),True),
+                ("5GHz","48-"):ChannelBlock("5GHz",48,(44,48),True)}
+        with tempfile.TemporaryDirectory() as root,tempfile.TemporaryDirectory() as bdir:
+            store=Store(root,mode="diagnostic")
+            ledger=QualityLedger(store)
+            for dt in (1000,1180,1360):
+                t=base+dt
+                radios=[replace(r,observed_at=t) for r in (a,b)]
+                snap=ControllerSnapshot("w1",t,[],[
+                    {"name":"AP1","ip":"192.0.2.1","roles":["A"]},
+                    {"name":"AP2","ip":"192.0.2.2","roles":["A"]}],[],
+                    field_tag=self.tag,field_until=base+2000,field_connection="fixture:3")
+                store.save_batch(radios)
+                quality=ledger.evaluate(radios,[snap],t,{r.radio_id:t for r in radios})
+            bss=("02:ff:00:01:00:01","02:ff:00:02:00:01")
+            frames={"w1":(snap,Reading("show ap bss-table","success",base+1360,[
+                {"bssid":mac,"ap_name":r.ap_name,"ip":f"192.0.2.{i+1}",
+                 "band":r.band,"channel":r.channel,"width":"40MHz","service":True}
+                for i,(r,mac) in enumerate(zip(radios,bss))],generation=3))}
+            neighbors=LiveNeighbors({"w1":NeighborApproval(self.tag,base+900,base+1900,True,0,blocks)},
+                                    ledger.incidents,key=b"fixture")
+            index=neighbors.index(radios,[snap],frames,base+1360)
+            stamp=datetime.fromtimestamp(base+1360,timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            for i in (0,1):
+                j=1-i;target=radios[j]
+                data=[{"bssid":bss[j],"band":target.band,"primary_channel":target.channel,
+                       "width_candidate":40,"channel_raw":target.epoch.rsplit(":",1)[-1],
+                       "snr":35,"discovery":"active","last_update_raw":stamp}]
+                neighbors.ingest(Reading(COMMAND,"success",base+1365,data,generation=3,target=bss[i]),
+                                 "w1",snap,index,quality,base+1365)
+            views=neighbors.publish(radios,[snap],quality,base+1365)
+            self.frame["resource_validation"].update(approved_at=base+100,until=base+1900)
+            history=ControllerLoadHistory()
+            self.frame["readings"][CPU]=replace(self.frame["readings"][CPU],observed_at=base+1335,data=70)
+            self.frame["readings"][DATAPATH]=replace(self.frame["readings"][DATAPATH],observed_at=base+1360)
+            result=review_controller_load("w1",self.frame,snap,radios,quality,base+1365,history,neighbor_views=views)
+            ids=sorted(q["incident_id"] for q in quality.values())
+            created=CommonIncidents(store).capture("w1",result,base+1365)
+            self.assertEqual(len(created),1)
+            # Resolve both members cleanly.
+            for dt in (1420,1480,1540):
+                t=base+dt
+                current=[replace(r,observed_at=t,utilization=20,interference=2,noise=-95) for r in (a,b)]
+                store.save_batch(current)
+                ledger.evaluate(current,[replace(snap,observed_at=t)],t,{r.radio_id:t for r in current})
+            p=Path(bdir)
+            # Build aggregates and take an aggregate backup so raw day can retire cleanly.
+            store.aggregate_day(day_for(base+1540),base+86400+100)
+            agg=verified_backup(store,p/"aggregate-saved",include_aggregates=True)
+            ret=Retention(store,p)
+            # Retire raw day first (after 7 days); incidents must remain held (<365d).
+            first_pass=ret.run(base+10*86400,aggregate_backup_name=agg.name)
+            self.assertEqual(len(first_pass["raw_deleted"]),1)
+            self.assertEqual(first_pass["incidents_deleted"],0)
+            self.assertEqual(first_pass["common_parent_retirement"]["retired"],0)
+            # Take core backup after raw retirement; before boundary, still held.
+            core_bak=verified_backup(store,p/"core-saved",include_aggregates=False)
+            boundary=base+1540+365*86400+1
+            early=ret.run(boundary-1,common_backup_name=core_bak.name)
+            self.assertEqual(early["common_parent_retirement"]["retired"],0)
+            self.assertEqual(early["incidents_deleted"],0)
+            # Without verified backup at boundary, still held.
+            no_bak=ret.run(boundary)
+            self.assertEqual(no_bak["common_parent_retirement"]["retired"],0)
+            self.assertEqual(no_bak["incidents_deleted"],0)
+            # External reference from a third incident holds the entire cohort (no partial delete).
+            ext_id="e"*32
+            with store.lock,store._db(store.root/"core.db") as db:
+                db.execute("""INSERT INTO rf_incidents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (ext_id,"ext:radio","ext:ctx","AP-EXT","w1","5GHz",base+2000,base+2000,None,None,
+                            "DETECTED",1,json.dumps({"previous_incident_id":ids[0]})))
+            held_ext=ret.run(boundary,common_backup_name=core_bak.name)
+            self.assertEqual(held_ext["common_parent_retirement"],
+                             {"retired":0,"incidents_deleted":0,"held":{"external_reference":1}})
+            self.assertEqual(held_ext["incidents_deleted"],0)
+            with store.lock,store._db(store.root/"core.db") as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incidents").fetchone(),(1,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incident_children").fetchone(),(2,))
+                db.execute("DELETE FROM rf_incidents WHERE incident_id=?",(ext_id,))
+            # Failed post-check rolls back the savepoint completely; nothing deleted.
+            with patch("awqm.common_incidents.validate_links",side_effect=ValueError("injected")):
+                rolled=ret.run(boundary,common_backup_name=core_bak.name)
+            self.assertEqual(rolled["common_parent_retirement"],
+                             {"retired":0,"incidents_deleted":0,"held":{"retirement_rolled_back":1}})
+            with store.lock,store._db(store.root/"core.db") as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incidents").fetchone(),(1,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incident_children").fetchone(),(2,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_incidents").fetchone(),(2,))
+            # Clean atomic whole-cohort retirement (internal reciprocal neighbor refs do not deadlock).
+            done=ret.run(boundary,common_backup_name=core_bak.name)
+            self.assertEqual(done["common_parent_retirement"],{"retired":1,"incidents_deleted":2,"held":{}})
+            self.assertEqual(done["incidents_deleted"],2)
+            with store.lock,store._db(store.root/"core.db") as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incidents").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_common_incident_children").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_incidents").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_incident_events").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rf_incident_reviews").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM radio_quality_events").fetchone(),(0,))
+                validate_links(db)
+            # Backup remains completely restorable with full ledger integrity.
+            restored=restore_new(core_bak,p/"restored")
+            with readonly(restored/"core.db") as copy:
+                validate_links(copy,complete_ledgers=True)
+
+    def test_engine_auto_common_incidents_bounded_and_opt_in(self):
+        from awqm.quality_ledger import QualityLedger
+        from awqm.live_neighbors import LiveNeighbors,NeighborApproval,COMMAND
+        from awqm.rf_neighbors import ChannelBlock
+        from awqm.common_incidents import CommonIncidents
+        from awqm.engine import Engine
+        from datetime import datetime,timezone
+        from unittest.mock import Mock,patch
+        a,b=self.radios[0],self.radios[-1]
+        a=replace(a,ap_name="AP1",epoch="w1:5GHz:AP:44+")
+        b=replace(b,ap_name="AP2",channel=48,epoch="w1:5GHz:AP:48-")
+        blocks={("5GHz","44+"):ChannelBlock("5GHz",44,(44,48),True),
+                ("5GHz","48-"):ChannelBlock("5GHz",48,(44,48),True)}
+        with tempfile.TemporaryDirectory() as root:
+            demo_store=Store(root+"/demo",mode="demo")
+            with self.assertRaises(ValueError):
+                Engine([Mock(controller="w1")],demo_store,simulation=True,auto_common_incidents=True)
+            store=Store(root+"/diag",mode="diagnostic")
+            ledger=QualityLedger(store)
+            for t in (1000,1180,1360):
+                radios=[replace(r,observed_at=t) for r in (a,b)]
+                snap=ControllerSnapshot("w1",t,[],[
+                    {"name":"AP1","ip":"192.0.2.1","roles":["A"]},
+                    {"name":"AP2","ip":"192.0.2.2","roles":["A"]}],[],
+                    field_tag=self.tag,field_until=2000,field_connection="fixture:3")
+                store.save_batch(radios)
+                quality=ledger.evaluate(radios,[snap],t,{r.radio_id:t for r in radios})
+            bss=("02:ff:00:01:00:01","02:ff:00:02:00:01")
+            frames={"w1":(snap,Reading("show ap bss-table","success",1360,[
+                {"bssid":mac,"ap_name":r.ap_name,"ip":f"192.0.2.{i+1}",
+                 "band":r.band,"channel":r.channel,"width":"40MHz","service":True}
+                for i,(r,mac) in enumerate(zip(radios,bss))],generation=3))}
+            neighbors=LiveNeighbors({"w1":NeighborApproval(self.tag,900,1900,True,0,blocks)},
+                                    ledger.incidents,key=b"fixture")
+            index=neighbors.index(radios,[snap],frames,1360)
+            stamp=datetime.fromtimestamp(1360,timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            for i in (0,1):
+                j=1-i;target=radios[j]
+                data=[{"bssid":bss[j],"band":target.band,"primary_channel":target.channel,
+                       "width_candidate":40,"channel_raw":target.epoch.rsplit(":",1)[-1],
+                       "snr":35,"discovery":"active","last_update_raw":stamp}]
+                neighbors.ingest(Reading(COMMAND,"success",1365,data,generation=3,target=bss[i]),
+                                 "w1",snap,index,quality,1365)
+            views=neighbors.publish(radios,[snap],quality,1365)
+            self.frame["resource_validation"].update(approved_at=100,until=1900)
+            history=ControllerLoadHistory()
+            self.frame["readings"][CPU]=replace(self.frame["readings"][CPU],observed_at=1335,data=70)
+            self.frame["readings"][DATAPATH]=replace(self.frame["readings"][DATAPATH],observed_at=1360)
+            result=review_controller_load("w1",self.frame,snap,radios,quality,1365,history,neighbor_views=views)
+            # Default off: no parent created.
+            off_engine=Engine([Mock(controller="w1")],store,quality_ledger=ledger)
+            try:
+                self.assertEqual(off_engine._capture_common_initial("w1",result,1365),[])
+            finally:off_engine.close()
+            # Opt-in on: bounded by MAX_PARENTS, deduplicated per review, fail-closed on storage error.
+            on_engine=Engine([Mock(controller="w1")],store,quality_ledger=ledger,auto_common_incidents=True)
+            try:
+                with patch("awqm.common_incidents.MAX_PARENTS",0):
+                    self.assertEqual(CommonIncidents(store,initialize=False).preview_initial("w1",result,1365)["eligible_new_groups"],0)
+                    self.assertEqual(on_engine._capture_common_initial("w1",result,1365),[])
+                on_engine.common_initial_captures.clear()
+                on_engine.paused=True
+                self.assertEqual(on_engine._capture_common_initial("w1",result,1365),[])
+                on_engine.paused=False
+                with patch.object(CommonIncidents,"capture",side_effect=OSError("disk")):
+                    self.assertEqual(on_engine._capture_common_initial("w1",result,1365),[])
+                self.assertEqual(on_engine.error,"OSError")
+                on_engine.recover_storage()
+                created=on_engine._capture_common_initial("w1",result,1365)
+                self.assertEqual(len(created),1)
+                with patch.object(CommonIncidents,"capture",side_effect=AssertionError("duplicate write")):
+                    self.assertEqual(on_engine._capture_common_initial("w1",result,1365),created)
+            finally:on_engine.close()
+

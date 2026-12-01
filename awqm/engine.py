@@ -24,13 +24,15 @@ from .selected_history import SelectedHistory
 import json
 
 class Engine:
-    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,simulation=False,durable_jobs=False,auto=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False):
+    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,simulation=False,durable_jobs=False,auto=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False):
         self.workers={w.controller:w for w in workers}
         if not 1<=len(workers)<=4 or len(self.workers)!=len(workers):
             raise ValueError("one to four unique workers required")
         if store.mode!=("demo" if simulation else "diagnostic"):raise ValueError("separate mode storage required")
         if auto and not simulation:raise ValueError("automatic analysis requires validated data; demo only")
+        if simulation and auto_common_incidents:raise ValueError("common incidents require diagnostic mode")
         self.simulation=simulation;self.selector=Selector() if auto else None
+        self.auto_common_incidents=bool(auto_common_incidents)
         if durable_jobs:
             for w in workers:
                 w.jobs=DurableJobs(store.root/"jobs.db",w.controller,now=wall())
@@ -65,8 +67,9 @@ class Engine:
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
         # One attempted frame per controller. No per-incident unbounded map.
         self.common_recovery_attempts={}
-        # One exact candidate preflight per controller, not per Incident.
+        # One exact candidate preflight/capture per controller, not per Incident.
         self.common_initial_previews={}
+        self.common_initial_captures={}
         transition_archive=(ClusterTransitionArchive(store)
                             if cluster_monitor and quality_ledger and not simulation else None)
         self.cluster_transition_review=ClusterTransitionReview(self.workers,archive=transition_archive)
@@ -207,6 +210,32 @@ class Engine:
             return None
         self.common_initial_previews[name]=(key,result)
         return dict(result) if result is not None else None
+
+    def _capture_common_initial(self,name,review,now):
+        """Persist bounded immutable common parents only when retention lifecycle is enabled."""
+        common=review.get("common_incident_review",{})
+        if (not self.auto_common_incidents or self.simulation or self.paused
+                or self.error or not self.quality_ledger
+                or review.get("status")!="review_candidate"
+                or common.get("status")!="review_pairs"
+                or not common.get("group_review",{}).get("groups")
+                or not now<min(review.get("valid_until",0),common.get("valid_until",0))):
+            self.common_initial_captures.pop(name,None)
+            return []
+        try:
+            key=json.dumps(review,sort_keys=True,allow_nan=False)
+            previous=self.common_initial_captures.get(name)
+            if previous is not None and previous[0]==key:
+                return list(previous[1])
+            created=CommonIncidents(self.store).capture(name,review,now)
+        except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
+            self.common_initial_captures.pop(name,None)
+            self.error=type(exc).__name__
+            return []
+        self.common_initial_captures[name]=(key,tuple(created))
+        if created:
+            self.common_initial_previews.pop(name,None)
+        return list(created)
 
     def _capture_common_recovery(self,name,review,now):
         """Persist only accepted recovery evidence for an already stored group.
@@ -473,14 +502,18 @@ class Engine:
                             snapshots_by_controller.get(name),radios,self.field_quality,review_now,
                             history=self.controller_load_history[name],neighbor_views=self.neighbor_views)
                         if name not in maintenance_blocked:
+                            if self.auto_common_incidents:
+                                self._capture_common_initial(name,node['load_review'],review_now)
                             preview=self._preview_common_initial(name,node['load_review'],review_now)
                             if preview is not None:
                                 node['load_review']['common_incident_review']['capture_preview']=preview
                             self._capture_common_recovery(name,node['load_review'],review_now)
                         else:
                             self.common_initial_previews.pop(name,None)
+                            self.common_initial_captures.pop(name,None)
                     else:
                         self.common_initial_previews.pop(name,None)
+                        self.common_initial_captures.pop(name,None)
                         self.controller_load_history[name].clear()
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
             self.last_result={"mode":"demo" if self.simulation else "diagnostic","field_validated":False,

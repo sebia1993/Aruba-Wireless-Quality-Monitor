@@ -140,6 +140,18 @@ def _incident_reference_holds(c,candidate_ids):
     from .common_incidents import held_children
     try:held=held_children(c,candidate_ids)
     except (ValueError,sqlite3.Error):return set(candidate_ids)
+    return held|_evidence_references(c,candidate_ids,initial=held)
+
+def _evidence_references(c,candidate_ids,exempt=frozenset(),initial=frozenset()):
+    """Candidates referenced from stored incident evidence.
+
+    References whose source is in ``exempt`` do not count; this is used only
+    for a cohort that is removed as a whole in one transaction, so a link
+    between two removed members cannot dangle. Every payload, including
+    exempt ones, must still parse: unknown evidence holds all candidates.
+    """
+    held=set(initial)
+    candidate_ids=set(candidate_ids)
     for source,payload in c.execute("""SELECT incident_id,evidence FROM rf_incidents
         UNION ALL SELECT incident_id,evidence FROM rf_incident_events"""):
         try:
@@ -147,6 +159,7 @@ def _incident_reference_holds(c,candidate_ids):
         except (ValueError,TypeError,RecursionError):
             return set(candidate_ids)
         if not isinstance(evidence,dict):return set(candidate_ids)
+        if source in exempt:continue
         pending=[evidence]
         while pending:
             item=pending.pop()
@@ -155,14 +168,81 @@ def _incident_reference_holds(c,candidate_ids):
             elif isinstance(item,str) and item!=source and item in candidate_ids:
                 held.add(item)
         if held==candidate_ids:break
-    return held
+    return held-set(initial)
 
-def _common_retirement_reviews(c,backup,candidate_ids,retained_days,now,limit):
+def _retire_common_parents(c,matched,cutoff,retained_days):
+    """Atomically retire whole, already reviewed common incident cohorts.
+
+    Caller holds the writer lock inside the protected, explicitly authorized
+    retention pass, and ``matched`` contains only parents whose complete
+    cohort ledger matched a verified backup after the minimum age. Each
+    cohort is rechecked here, then the parent, its member links and every
+    member's reviews/events/quality transitions are removed under one
+    savepoint. A parent is never partially retired and a member referenced
+    from evidence outside the cohort stays held. Any failed post-check rolls
+    back that cohort only; other holds and deletion conditions are unchanged.
+    """
+    from .common_incidents import validate_links
+    outcome={"retired":0,"incidents_deleted":0,"held":{}}
+    def hold(reason):
+        outcome["held"][reason]=outcome["held"].get(reason,0)+1
+    for parent,members in matched:
+        members=sorted(members)
+        cohort=set(members)
+        if not members or len(cohort)!=len(members):
+            hold("evidence_unavailable");continue
+        marks=",".join("?"*len(members))
+        try:
+            linked=[r[0] for r in c.execute("""SELECT child_id FROM rf_common_incident_children
+                WHERE parent_id=? ORDER BY child_id""",(parent,))]
+            if linked!=members:
+                hold("membership_changed");continue
+            rows=[c.execute("""SELECT radio_id,context,first_at,last_at,ended_at
+                FROM rf_incidents WHERE incident_id=?""",(m,)).fetchone() for m in members]
+            if any(r is None or any(type(t) is not int for t in r[2:])
+                   or not 0<=r[2]<=r[3]<=r[4] or r[3]>=cutoff or r[4]>=cutoff for r in rows):
+                hold("member_not_aged");continue
+            if c.execute(f"""SELECT 1 FROM rf_incident_reviews WHERE at>=?
+                AND incident_id IN ({marks}) LIMIT 1""",(cutoff,*members)).fetchone():
+                hold("member_not_aged");continue
+            if any(d<max(r[3],r[4])+1 and d+86400>r[2] for r in rows for d in retained_days):
+                hold("raw_evidence_present");continue
+            if _evidence_references(c,cohort,exempt=cohort):
+                hold("external_reference");continue
+        except (ValueError,sqlite3.Error):
+            hold("evidence_unavailable");continue
+        c.execute("SAVEPOINT awqm_common_retire")
+        try:
+            c.execute("DELETE FROM rf_common_incident_children WHERE parent_id=?",(parent,))
+            c.execute("DELETE FROM rf_common_incidents WHERE parent_id=?",(parent,))
+            for ident,(rid,ctx,first,last,_) in zip(members,rows):
+                c.execute("DELETE FROM rf_incident_reviews WHERE incident_id=?",(ident,))
+                c.execute("DELETE FROM rf_incident_events WHERE incident_id=?",(ident,))
+                c.execute("""DELETE FROM radio_quality_events WHERE radio_id=? AND context=?
+                    AND observed_at BETWEEN ? AND ?""",(rid,ctx,first,last))
+                c.execute("DELETE FROM rf_incidents WHERE incident_id=?",(ident,))
+            # Post-check on the same transaction: no orphan link and every
+            # remaining parent still satisfies its capture contract.
+            if c.execute(f"""SELECT 1 FROM rf_common_incident_children
+                WHERE child_id IN ({marks}) LIMIT 1""",members).fetchone():
+                raise ValueError("common incident member still linked")
+            validate_links(c)
+        except (ValueError,sqlite3.Error):
+            c.execute("ROLLBACK TO awqm_common_retire")
+            c.execute("RELEASE awqm_common_retire")
+            hold("retirement_rolled_back");continue
+        c.execute("RELEASE awqm_common_retire")
+        outcome["retired"]+=1
+        outcome["incidents_deleted"]+=len(members)
+    return outcome
+
+def _common_retirement_reviews(c,backup,candidate_ids,retained_days,now,limit,matched=None):
     """Bounded, read-only age/raw/backup review of distinct held parents.
 
     Caller holds the writer lock and supplies an already verified backup
-    connection (or None). A matching cohort is not deletion authorization:
-    external references, policy and actual atomic retirement remain separate.
+    connection (or None). A matching cohort is not deletion authorization by
+    itself: ``matched`` only collects candidates for the separate atomic
+    retirement step, which rechecks age, external references and links.
     """
     from .common_incidents import schema,lifecycle_for_child,backup_matches
     summary={"status":"checked","checked":0,"outcomes":{},"truncated":False,
@@ -205,6 +285,8 @@ def _common_retirement_reviews(c,backup,candidate_ids,retained_days,now,limit):
                         reason="cohort_backup_mismatch"
                     else:
                         reason="age_and_backup_matched"
+                        if matched is not None:
+                            matched.append((parent,[m["incident_id"] for m in group["members"]]))
         except (ValueError,sqlite3.Error):
             reason="evidence_unavailable"
         summary["checked"]+=1
@@ -328,13 +410,15 @@ class Retention:
                     eligible=[row for row in candidates
                               if not any(d<max(row[4],row[5])+1 and d+86400>row[3] for d in retained_days)]
                     # Review old parent cohorts once per pass, even when
-                    # one of the member raw days is still held. No existing
-                    # hold or deletion condition is changed by this result.
+                    # one of the member raw days is still held. The review
+                    # itself never deletes; only the separate atomic step below.
+                    matched=[]
                     try:
                         with (readonly(common_backup/"core.db") if common_backup else nullcontext(None)) as b:
                             result["common_parent_review"]=_common_retirement_reviews(
-                                c,b,[row[0] for row in candidates],retained_days,now,max_days)
+                                c,b,[row[0] for row in candidates],retained_days,now,max_days,matched)
                     except (ValueError,sqlite3.Error,OSError):
+                        matched=[]
                         result["common_parent_review"]={"status":"unavailable","checked":0,
                             "outcomes":{},"truncated":False,"retirement_authorized":False}
                     referenced=_incident_reference_holds(c,{row[0] for row in eligible})
@@ -345,6 +429,11 @@ class Retention:
                         c.execute("DELETE FROM radio_quality_events WHERE radio_id=? AND context=? AND observed_at BETWEEN ? AND ?",(rid,ctx,first,last))
                         c.execute("DELETE FROM rf_incidents WHERE incident_id=?",(ident,))
                         result["incidents_deleted"]+=1
+                    # Whole-cohort retirement: only parents whose complete
+                    # ledger matched a verified backup after the minimum age.
+                    retirement=_retire_common_parents(c,matched,cutoff,retained_days)
+                    result["common_parent_retirement"]=retirement
+                    result["incidents_deleted"]+=retirement["incidents_deleted"]
         history=self.store.root/"association.db"
         if history.is_file():
             with self.store.lock,self.store._db(history) as c:

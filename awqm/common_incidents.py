@@ -13,6 +13,7 @@ from .controller_load_review import ControllerLoadHistory,review_common_groups
 
 TABLES={"rf_common_incidents","rf_common_incident_children"}
 MAX_PAIRS=100
+MAX_PARENTS=5000
 MAX_INT=2**63-1
 RETENTION_SECONDS=365*86400
 
@@ -246,6 +247,10 @@ class CommonIncidents:
                     for ident in ids:
                         _validate_restored_member_ledger(c,ident)
                 except ValueError:
+                    continue
+                stored_parents=(c.execute("SELECT COUNT(*) FROM rf_common_incidents").fetchone()[0]
+                                if has_schema else 0)
+                if stored_parents+(eligible if preview else 0)>=MAX_PARENTS:
                     continue
                 if preview:
                     eligible+=1
