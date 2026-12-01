@@ -246,7 +246,7 @@ function openHistory(r){
         output.append(raw?table(["시각 KST","사용률 %","간섭률 %","NF dBm","채널"],show.map(x=>[kst(x.observed_at),fmt(x.utilization),fmt(x.interference),fmt(x.noise),x.channel])):
           table(["구간 시작 KST","평균 사용률 %","최소 / 최대 %","평균 간섭률 %","평균 NF dBm","관측 / 유효","위험 기준 관측","채널"],show.map(x=>[kst(x.bucket),fmt(x.utilization_avg),fmt(x.utilization_min)+" / "+fmt(x.utilization_max),fmt(x.interference_avg),fmt(x.noise_avg),x.observed+" / "+x.valid,x.risky,x.channel])));
         const links=el("div",null,"pager");
-        for(const ext of ["csv","html"]){const a=el("a",ext.toUpperCase()+" 다운로드");a.href="/api/history."+ext+"?"+q;a.download="awqm-diagnostic-history."+ext;links.append(a);}
+        for(const ext of ["csv","html"]){const a=el("a",ext.toUpperCase()+" 다운로드");a.href="/api/history."+ext+"?"+q;a.download="awqm-diagnostic-history."+ext;queueReportDownload(a);links.append(a);}
         output.append(links);
       }
     }catch(e){if(!expired&&selected===wanted)output.textContent="조회 불가 · 데이터 유지보수 중이거나 조회 조건을 확인하세요.";}
@@ -259,7 +259,9 @@ const radioPolicyLabels={NORMAL:"정책 정상 범위",WATCH:"주의 관측",DET
 const incidentLabels={DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",RESOLVED:"RF 정책 정상화",TRANSIENT:"일시 위험",UNCONFIRMED:"현재 확인 불가",CONTEXT_LOST:"관측 조건 변경 · 정상화 아님"};
 const candidateLabels={RF01:"단말 과점유/고부하",RF02:"저속 단말 영향",RF03:"재시도·동시 저하 후보(과거 근거)",RF04:"Radio 혼잡 관측",RF05:"동일 채널 경합 후보",RF06:"중첩 채널 경합 후보",RF07:"외부 RF 간섭 의심",RF08:"관리 프레임 과다",AP01:"AP Radio 이상",AP02:"AP 업링크 이상",CL01:"컨트롤러 부하",CL02:"클러스터 전환 영향",UNKNOWN:"원인 미확인"};
 const verdictLabels={supported:"근거 지지",not_supported:"근거 불충분/반대",inconclusive:"판단 보류"};
+const reviewReasonLabels={insufficient_evidence:"자료 부족",radio_evidence:"Radio 관측 근거",other_evidence:"별도 운영자 확인",conflicting_evidence:"상충 자료"};
 let incidentPage=1,incidentFilter="all",incidentVersion=0,incidentPanel=null;
+let incidentCutoff=null;
 const reviewAttempts=new Map();
 function selectOptions(values,labels,initial){
   const s=el("select");for(const value of values){const o=el("option",labels[value]||value);o.value=value;s.append(o);}s.value=initial;return s;
@@ -270,15 +272,42 @@ async function loadIncidents(){
   const filters=el("div",null,"pager"),status=selectOptions(["all","open","closed"],{all:"전체",open:"관측 진행/확인 불가",closed:"종료 이력(정상화 아님 포함)"},incidentFilter),reload=el("button","이력 갱신");
   status.addEventListener("change",()=>{incidentFilter=status.value;incidentPage=1;loadIncidents();});
   reload.addEventListener("click",loadIncidents);
-  filters.append(status,reload);
+  const cutoffInput=el("input");cutoffInput.type="datetime-local";cutoffInput.step="1";
+  cutoffInput.value=new Date(((incidentCutoff??(end-1))+32400)*1000).toISOString().slice(0,19);
+  const cutoffLabel=el("label","조회 기준 시각 KST");cutoffLabel.append(cutoffInput);
+  const past=el("button","과거 시점 조회"),current=el("button","현재 이력 조회");
+  past.onclick=()=>{
+    const at=Date.parse(cutoffInput.value+"+09:00")/1000,now=Math.floor(Date.now()/1000);
+    if(!Number.isSafeInteger(at)||at<Math.max(0,now-365*86400)||at>now){notice("최근 365일 이내의 조회 기준 시각을 선택하세요.");return;}
+    incidentCutoff=at;incidentPage=1;clearDetail();loadIncidents();
+  };
+  current.onclick=()=>{incidentCutoff=null;incidentPage=1;clearDetail();loadIncidents();};
+  filters.append(status,reload,cutoffLabel,past);
+  if(incidentCutoff!==null)filters.append(current);
   out.replaceChildren(el("p","현장 승인된 Radio의 정책 이상 관측입니다. 실제 서비스 장애나 특정 단말 원인을 확정하지 않습니다."),filters,el("p","최근 365일 이력 조회 중"));
   try{
-    const q=new URLSearchParams({page:String(incidentPage),status:incidentFilter,start:String(start),end:String(end)});
-    const data=await request("/api/incidents?"+q);
+    const historical=incidentCutoff!==null;
+    const q=new URLSearchParams({page:String(incidentPage),status:incidentFilter});
+    if(historical)q.set("at",String(incidentCutoff));
+    else{q.set("start",String(start));q.set("end",String(end));}
+    const data=await request((historical?"/api/incidents/as-of?":"/api/incidents?")+q);
     if(rev!==incidentVersion||view!=="history"||expired)return;
-    out.replaceChildren(el("p","관측 이력 · 원인 후보 및 운영자 검증"),filters);
+    out.replaceChildren(el("p",historical?"기준 시각 "+kst(data.as_of)+"까지 기록된 장애 상태·근거·운영자 검토":"관측 이력 · 원인 후보 및 운영자 검증"),filters);
+    if(data.scope==="ledger_unavailable"){out.append(el("p","장애 이력 저장소를 조회할 수 없습니다."));return;}
     if(!data.rows.length)out.append(el("p","저장된 정책 위험 이력 없음. 실제 무선 서비스가 정상이라는 뜻은 아닙니다."));
-    out.append(table(["AP","WLC","대역","최초 관측","마지막 관측","관측 상태","후보","검증"],data.rows.map(r=>{
+    if(historical){
+      out.append(table(["AP","WLC","대역","최초 관측","근거 시각","기록 상태","근거 버전","사용률 %","간섭률 %","NF dBm","원인 후보","기준 시각까지의 검토"],
+        data.rows.map(r=>{
+          const evidence=r.evidence||{},review=r.review;
+          const candidates=Array.isArray(evidence.candidates)?evidence.candidates.filter(c=>c&&typeof c==="object"):[];
+          const reviewText=review?[kst(review.at),verdictLabels[review.verdict]||review.verdict,
+            candidateLabels[review.candidate]||review.candidate,reviewReasonLabels[review.reason]||review.reason,
+            "근거 #"+review.revision].join(" · "):"검토 기록 없음";
+          return [r.ap_name,r.controller,r.band,kst(r.first_at),kst(evidence.observed_at),incidentLabels[r.state]||r.state,
+            r.revision,evidence.utilization,evidence.interference,evidence.noise,
+            candidates.map(c=>candidateLabels[c.code]||c.code).join(" / ")||"미확인",reviewText];
+        })));
+    }else out.append(table(["AP","WLC","대역","최초 관측","마지막 관측","관측 상태","후보","검증"],data.rows.map(r=>{
       const b=el("button",r.ap_name);b.addEventListener("click",()=>openIncident(r.incident_id));
       return [b,r.controller,r.band,kst(r.first_at),kst(r.last_at),incidentLabels[r.display_state]||r.display_state,
         r.evidence.candidates.map(x=>candidateLabels[x.code]||x.code).join(" / "),
@@ -289,6 +318,36 @@ async function loadIncidents(){
     prev.addEventListener("click",()=>{incidentPage--;loadIncidents();});next.addEventListener("click",()=>{incidentPage++;loadIncidents();});
     pager.append(prev,el("span",incidentPage+" / "+Math.max(1,Math.ceil(data.total/data.size))+" · "+data.total+"건"),next);out.append(pager);
   }catch(e){if(!expired&&rev===incidentVersion&&view==="history")out.append(el("p","이력을 불러오지 못했습니다."));}
+}
+function queueReportDownload(link){
+  link.addEventListener("click",async event=>{
+    if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+    event.preventDefault();
+    if(expired||link.getAttribute("aria-disabled")==="true")return;
+    const label=link.textContent,source=new URL(link.href),generation=sessionGeneration;
+    link.setAttribute("aria-disabled","true");link.textContent="보고서 준비 중…";
+    try{
+      const response=await fetch("/api/report-jobs",{method:"POST",cache:"no-store",
+        body:new URLSearchParams({csrf:document.querySelector("input[name=csrf]").value,source:source.pathname+source.search})});
+      if(response.status===401){invalidate();return;}
+      if(response.status===429){notice("준비 중인 보고서가 많습니다. 잠시 후 다시 시도하세요.");return;}
+      if(response.status!==202)throw Error("unavailable");
+      const job=await response.json(),query=new URLSearchParams({id:job.id});
+      const deadline=Date.now()+120000;
+      while(!expired&&generation===sessionGeneration&&Date.now()<deadline){
+        const status=await request("/api/report-jobs/status?"+query);
+        if(expired||generation!==sessionGeneration)return;
+        if(status.state==="ready"){
+          const file=el("a");file.href="/api/report-jobs/download?"+query;file.download=link.download;
+          document.body.append(file);file.click();file.remove();return;
+        }
+        if(status.state!=="running"&&status.state!=="queued")break;
+        await new Promise(resolve=>setTimeout(resolve,500));
+      }
+      if(!expired)throw Error("report unavailable");
+    }catch(e){if(!expired)notice("보고서를 생성하지 못했습니다. 조회 범위를 확인한 뒤 다시 시도하세요.");}
+    finally{link.removeAttribute("aria-disabled");link.textContent=label;}
+  });
 }
 async function openIncident(id){
   const ticket={id};incidentPanel=ticket;selected=null;$("detail").hidden=false;
@@ -507,7 +566,7 @@ async function openIncident(id){
     exports.append(detailLink("incident",id),copy);
     for(const fmt of ["csv","html"]){
       const a=el("a",fmt.toUpperCase()+" 보고서");a.href="/api/incident/report."+fmt+"?"+new URLSearchParams({id});
-      a.download="awqm-incident-report."+fmt;exports.append(a);
+      a.download="awqm-incident-report."+fmt;queueReportDownload(a);exports.append(a);
     }
     out.append(exports,copyText);
     if(d.timeline_truncated||d.reviews_truncated)out.append(el("p","최근 이력만 표시합니다. 일부 과거 근거/검증 이력은 조회 상한으로 생략됩니다.","warn"));
@@ -851,7 +910,7 @@ function cl02HistoryPanel(){
       for(const fmt of ["csv","html"]){
         const a=el("a","CL02 "+fmt.toUpperCase()+" 페이지 다운로드");
         a.href="/api/admin/cl02-history."+fmt+"?"+new URLSearchParams({...scope,page:p,size:20});
-        a.download="awqm-cl02-history-page."+fmt;exports.append(a);
+        a.download="awqm-cl02-history-page."+fmt;queueReportDownload(a);exports.append(a);
       }
       out.append(el("p","다운로드는 같은 조회 조건과 페이지를 서버에서 다시 읽습니다. 신규 기록에 따라 화면과 다를 수 있으며 전체 이력 내보내기가 아닙니다."),exports);
       current=p;following=d.next_page;
@@ -1788,7 +1847,8 @@ function render(){
       try{
         const a=await request("/api/admin/status");
         if(expired||!out.isConnected)return;
-        out.replaceChildren(el("p","인증서 잔여 "+a.certificate_days+"일"+(a.certificate_warning?" · 갱신 확인 필요":"")),
+        const certAlert={normal:"",warning:" · 30일 갱신 안내",urgent:" · 7일 이내 만료 임박",expired:" · 유효기간 만료"};
+        out.replaceChildren(el("p","인증서 잔여 "+a.certificate_days+"일"+(certAlert[a.certificate_warning_level]??(a.certificate_warning?" · 갱신 확인 필요":""))),
           el("p","감사 기록 "+a.audit.events+"건 · 최근 "+kst(a.audit.last_event_at)),
           el("p","등록 계정 · 관리자 "+(a.configured_role_counts?.admin??"미확인")+"명 · 운영자 "+(a.configured_role_counts?.operator??"미확인")+"명"),
           el("p","단말 접속 이력 구성 "+(a.pseudonymous_association_history?"사용":"미구성")+" · 조회 시점에 WLC별 승인 유효기간을 확인합니다."),

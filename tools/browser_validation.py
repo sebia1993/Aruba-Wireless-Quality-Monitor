@@ -13,6 +13,7 @@ import ssl
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection
 from ipaddress import IPv4Network
 from pathlib import Path
@@ -497,8 +498,9 @@ def browser_test(output):
                                     and int(headers.get("Content-Length","-1"))==len(expected_csv),
                                     "invalid CSV response headers")
                             validate_csv(expected_csv)
-                            with page.expect_download() as pending:
+                            with page.expect_response(lambda response: response.url.endswith("/api/report-jobs")) as queued, page.expect_download() as pending:
                                 link.click()
+                            require(queued.value.status==202,"Radio export was not accepted by the report queue")
                             download=pending.value
                             require(download.suggested_filename=="awqm-diagnostic-history.csv",
                                     "wrong export filename")
@@ -519,6 +521,18 @@ def browser_test(output):
                             expect(page.get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             page.locator('[data-view="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
+                            # At this cutoff only the previous fixture episode existed.
+                            cutoff=int(view.clock())-650
+                            when=datetime.fromtimestamp(cutoff,timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M:%S")
+                            page.get_by_label("조회 기준 시각 KST").fill(when)
+                            with page.expect_response(lambda r: "/api/incidents/as-of?" in r.url) as cutoff_read:
+                                page.get_by_role("button",name="과거 시점 조회",exact=True).click()
+                            require(cutoff_read.value.status==200,"historical incident lookup failed")
+                            expect(page.locator("#content")).to_contain_text("FIXTURE-PRIOR-RF")
+                            expect(page.locator("#content")).not_to_contain_text("DEMO-BROWSER-0102")
+                            expect(page.locator("#content").get_by_role("button",name="FIXTURE-PRIOR-RF")).to_have_count(0)
+                            expect(page.get_by_role("link",name="CSV 보고서")).to_have_count(0)
+                            page.get_by_role("button",name="현재 이력 조회",exact=True).click()
                             page.locator("#content").get_by_role("button",name="DEMO-BROWSER-0102").click()
                             with page.expect_popup() as popup:
                                 page.get_by_role("link",name="전체 페이지에서 열기").click()
@@ -625,6 +639,7 @@ def browser_test(output):
                         page.locator('[data-view="admin"]').click()
                         page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
+                        expect(page.get_by_text("7일 이내 만료 임박",exact=False)).to_be_visible()
                         expect(page.get_by_text("등록 계정 · 관리자 1명 · 운영자 1명",exact=True)).to_be_visible()
                         association=page.get_by_role("region",name="보호된 단말 접속 이력")
                         association.get_by_role("textbox",name="정확한 SSID").fill("fixture-network")
@@ -773,8 +788,9 @@ def browser_test(output):
                                 exported[1]["page"]=="2" and exported[1]["comparable_radio_count"]=="4" and
                                 exported[1]["service_impact"]=="unverified" and b"PRIVATE-CL02-FIXTURE" not in expected,
                                 "CL02 exported receipt or privacy mismatch")
-                        with page.expect_download() as pending:
+                        with page.expect_response(lambda response: response.url.endswith("/api/report-jobs")) as queued, page.expect_download() as pending:
                             export_link.click()
+                        require(queued.value.status==202,"CL02 export was not accepted by the report queue")
                         download=pending.value
                         require(download.suggested_filename=="awqm-cl02-history-page.csv" and download.failure() is None,
                                 "CL02 native download failed")

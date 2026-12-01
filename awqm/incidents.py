@@ -4,10 +4,10 @@ The same core write transaction stores the quality transition and evidence.
 No live client cause is inferred. Reviews are append-only, bounded, idempotent
 and tied to the exact evidence revision reviewed.
 """
-import json,re,uuid,time
+import json,re,sqlite3,uuid,time
 from dataclasses import asdict
 from types import SimpleNamespace
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from .search_filters import validate_filters
 
 POLICY="balanced-radio-v1"
@@ -19,6 +19,7 @@ IDENT=re.compile(r"^[0-9a-f]{32}$")
 REQUEST=re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
 USER=re.compile(r"^[A-Za-z0-9_.@\\-]{1,128}$")
 NORMALIZED_CANDIDATE_CODES=frozenset(("RF01","RF02","RF07","RF08","AP01","AP02"))
+SNAPSHOT_QUERY_SECONDS = 2.0
 
 def evidence_for(r,state,score):
     candidates=[]
@@ -601,6 +602,101 @@ class Incidents:
                 item["review_current"]=bool(review and review[4]==item["revision"])
                 result.append(item)
         return {"rows":result,"total":total,"page":page,"size":size,"scope":"locally_attested_radio","service_impact":"unverified"}
+
+    def list_as_of(self, at, page=1, status="all", size=50):
+        """Return retained incident revisions recorded through the inclusive cutoff.
+
+        last_at is the selected event time. An unchanged sample has no event.
+        Open/closed and persistence reflect the retained revision sequence, and
+        reviews reference evidence available by the cutoff. No row attests
+        present freshness. The supported cutoff is within the past 365 days.
+        """
+        now = int(self.clock())
+        if type(at) is not int or not max(0, now - 365 * 86400) <= at <= now:
+            raise ValueError("invalid incident snapshot time")
+        if (type(page) is not int or not 1 <= page <= 10000
+                or type(size) is not int or not 1 <= size <= 100
+                or status not in ("all", "open", "closed")):
+            raise ValueError("invalid incident filter")
+
+        # Evidence can carry forward from earlier revisions. A gap or a
+        # future-dated predecessor makes subsequent revisions unavailable.
+        query = """
+            WITH history AS (
+                SELECT e.incident_id, e.revision, e.at, e.state,
+                       MAX(e.at) OVER timeline AS available_at,
+                       COUNT(*) OVER timeline AS recorded_count,
+                       MIN(CASE WHEN e.state='PERSISTENT' THEN e.at END)
+                           OVER timeline AS persistent_at
+                FROM rf_incident_events e
+                JOIN rf_incidents i ON i.incident_id=e.incident_id
+                WHERE i.first_at<=:at
+                WINDOW timeline AS (
+                    PARTITION BY e.incident_id ORDER BY e.revision
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                )
+            ), latest AS (
+                SELECT incident_id, MAX(revision) AS revision FROM history
+                WHERE available_at<=:at AND recorded_count=revision GROUP BY incident_id
+            ), snapshots AS (
+                SELECT h.*, h.state IN ('RESOLVED','TRANSIENT','CONTEXT_LOST') AS closed
+                FROM history h JOIN latest USING (incident_id, revision)
+            ), filtered AS (
+                SELECT * FROM snapshots
+                WHERE :status='all' OR closed=(:status='closed')
+            ), paged AS (
+                SELECT * FROM filtered ORDER BY at DESC, incident_id LIMIT :size OFFSET :offset
+            )
+            SELECT total.n, p.incident_id, i.ap_name, i.controller, i.band, i.first_at,
+                   p.at, p.persistent_at, CASE WHEN p.closed THEN p.at END,
+                   p.state, p.revision, e.evidence,
+                   r.verdict, r.reason, r.candidate, r.at, r.evidence_rev
+            FROM (SELECT COUNT(*) AS n FROM filtered) total
+            LEFT JOIN paged p ON 1=1
+            LEFT JOIN rf_incidents i ON i.incident_id=p.incident_id
+            LEFT JOIN rf_incident_events e ON e.incident_id=p.incident_id AND e.revision=p.revision
+            LEFT JOIN rf_incident_reviews r ON r.rowid=(
+                SELECT rv.rowid FROM rf_incident_reviews rv
+                JOIN history h ON h.incident_id=rv.incident_id AND h.revision=rv.evidence_rev
+                WHERE rv.incident_id=p.incident_id AND rv.evidence_rev<=p.revision
+                      AND h.available_at<=rv.at AND rv.at<=:at
+                ORDER BY rv.at DESC, rv.rowid DESC LIMIT 1
+            )
+            ORDER BY p.at DESC, p.incident_id
+        """
+        fields = ("incident_id", "ap_name", "controller", "band", "first_at", "last_at",
+                  "persistent_at", "ended_at", "state", "revision", "evidence")
+        params = {"at": at, "status": status, "size": size, "offset": (page - 1) * size}
+        result = []
+        # A single WAL-aware read sees one committed snapshot throughout the
+        # statement. Historical work must not occupy the telemetry writer lock.
+        uri = (self.store.root / "core.db").resolve().as_uri() + "?mode=ro"
+        deadline = time.monotonic() + SNAPSHOT_QUERY_SECONDS
+        with closing(sqlite3.connect(uri, uri=True, timeout=.5)) as c:
+            c.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            try:
+                rows = c.execute(query, params).fetchall()
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+                    raise RuntimeError("incident snapshot query budget exceeded") from None
+                raise
+        total = rows[0][0]
+        for row in rows:
+            if row[1] is None:  # The count is returned even for an empty page.
+                continue
+            item = dict(zip(fields, row[1:]))
+            item["evidence"] = json.loads(item["evidence"])
+            item["display_state"] = item["state"]
+            item["current_observation"] = False
+            review = row[-5:]
+            item["review"] = None
+            if review[0] is not None:
+                item["review"] = dict(zip(("verdict", "reason", "candidate", "at", "revision"), review))
+            item["review_current"] = review[4] == item["revision"]
+            result.append(item)
+        return {"rows": result, "total": total, "page": page, "size": size, "as_of": at,
+                "scope": "locally_attested_radio", "service_impact": "unverified"}
+
     @staticmethod
     def _prior_resolved_observation(c,ident,first_at):
         """Bounded historical relation, never a claim of common cause/outage.

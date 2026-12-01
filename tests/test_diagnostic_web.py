@@ -5,6 +5,7 @@ from ipaddress import IPv4Address,IPv4Network
 from http.client import HTTPSConnection
 from urllib.parse import urlencode
 from types import SimpleNamespace
+from unittest.mock import patch
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization,hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -152,6 +153,8 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(req("GET","/api/ap-radios?id="+"a"*32+"&page=1")[0],401)
                 self.assertEqual(api_headers["Referrer-Policy"],"no-referrer")
                 iq=urlencode({"page":1,"status":"all","start":t-86400,"end":t+1})
+                cutoff_path="/api/incidents/as-of?"+urlencode({"at":t-1000,"status":"open","page":1})
+                self.assertEqual(req("GET",cutoff_path)[0],401)
                 self.assertEqual(req("GET","/api/incidents?"+iq)[0],401)
                 self.assertEqual(req("GET","/",headers={"Host":"invalid.example"})[0],403)
                 body=urlencode({"username":"op","password":"fixture"})
@@ -165,6 +168,19 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 cookie=headers["Set-Cookie"].split(";",1)[0]
                 self.assertIn("Secure",headers["Set-Cookie"])
                 h={"Cookie":cookie}
+                code,_,as_of=req("GET",cutoff_path,headers=h)
+                self.assertEqual(code,200)
+                past=json.loads(as_of)
+                self.assertEqual(past["as_of"],t-1000)
+                self.assertEqual(len(past["rows"]),1)
+                self.assertEqual(past["rows"][0]["state"],"PERSISTENT")
+                self.assertIsNone(past["rows"][0]["ended_at"])
+                self.assertLessEqual(past["rows"][0]["last_at"],t-1000)
+                self.assertNotIn(r.radio_id,as_of.decode())
+                for when in (t+1000,t-366*86400):
+                    self.assertEqual(req("GET","/api/incidents/as-of?"+urlencode({"at":when,"page":1,"status":"all"}),headers=h)[0],400)
+                with patch.object(audit,"record",side_effect=OSError):
+                    self.assertEqual(req("GET",cutoff_path,headers=h)[0],503)
                 page_status,page_headers,page_body=req("GET","/",headers=h)
                 self.assertEqual(page_status,200)
                 self.assertEqual(page_headers["Referrer-Policy"],"same-origin")
@@ -234,6 +250,29 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 status,_,data=req("GET","/api/history.csv?"+q,headers=h)
                 self.assertEqual(status,200)
                 self.assertIn("diagnostic",data.decode("utf-8-sig"))
+                report_url="/api/history.csv?"+q
+                csrf=auth.session(cookie.split("=",1)[1],touch=False).csrf
+                def queue_export(source,proof=csrf):
+                    return req("POST","/api/report-jobs",urlencode({"source":source,"csrf":proof}),{**h,**form})
+                self.assertEqual(queue_export(report_url,"invalid")[0],403)
+                self.assertEqual(queue_export("https://outside.invalid"+report_url)[0],400)
+                self.assertEqual(queue_export("/api/admin/cl02-history.csv?start=1&end=2")[0],403)
+                job_status,_,job_body=queue_export(report_url)
+                self.assertEqual(job_status,202)
+                receipt=json.loads(job_body)["id"]
+                poll_path="/api/report-jobs/status?id="+receipt
+                file_path="/api/report-jobs/download?id="+receipt
+                self.assertEqual(req("GET",poll_path)[0],401)
+                for _ in range(50):
+                    if json.loads(req("GET",poll_path,headers=h)[2])["state"]=="ready":break
+                    time.sleep(.03)
+                self.assertEqual(json.loads(req("GET",poll_path,headers=h)[2])["state"],"ready")
+                with patch.object(audit,"record",side_effect=OSError):
+                    self.assertEqual(req("GET",file_path,headers=h)[0],503)
+                file_status,file_headers,file_body=req("GET",file_path,headers=h)
+                self.assertEqual((file_status,file_body),(200,data))
+                self.assertIn('filename="awqm-diagnostic-history.csv"',file_headers["Content-Disposition"])
+                self.assertEqual(req("GET",file_path,headers=h)[0],404)
                 self.assertNotIn("02:00:00:00:00:01",data.decode("utf-8-sig"))
                 exported=list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
                 self.assertTrue(exported)
@@ -295,7 +334,6 @@ class DiagnosticHTTPTests(unittest.TestCase):
                     self.assertEqual(req("GET",export_path,headers=h)[0],403)
                     self.assertEqual(req("GET",export_path,headers=admin_h)[0],503)
                 from awqm.cluster_transition_archive import ClusterTransitionArchive
-                from unittest.mock import patch
                 cl02=ClusterTransitionArchive(s)
                 empty={"normal_to_normal":0,"normal_to_risk":0,"risk_to_normal":0,"risk_to_risk":0}
                 comparison={"code":"CL02","status":"comparison_observation",
@@ -353,6 +391,20 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(status,200)
                 self.assertEqual(json.loads(raw)["selected_history_capacity"],{"enabled":False,"available":False})
                 self.assertEqual(json.loads(raw)["configured_role_counts"],{"admin":1,"operator":1})
+                for days,level in ((31,"normal"),(30,"warning"),(8,"warning"),(7,"urgent"),(1,"urgent"),(0,"expired")):
+                    with self.subTest(expiry_days=days), patch("awqm.diagnostic_web.time.time",return_value=t):
+                        proxy.expires_at=t+days*86400
+                        if days==0:
+                            from awqm.diagnostic_web import certificate_status
+                            self.assertEqual(certificate_status(proxy.expires_at,t)["certificate_warning_level"],"expired")
+                            self.assertFalse(server.verify_request(None,("127.0.0.1",1234)))
+                            continue
+                        code,_,response=req("GET","/api/admin/status",headers=admin_h)
+                        self.assertEqual(code,200)
+                        status_info=json.loads(response)
+                        self.assertEqual(status_info["certificate_warning"],days<=30)
+                        self.assertEqual(status_info["certificate_warning_level"],level)
+                proxy.expires_at=cfg.expires_at
                 from awqm.selected_history import SelectedHistory, Receipt, PORT, ARM
                 archive=SelectedHistory(s)
                 view.selected_history=archive
@@ -461,7 +513,6 @@ class DiagnosticHTTPTests(unittest.TestCase):
                      "reported_event_rows":1,"events":[{"reason_code":"P-","old_channel":"36+",
                          "new_channel":"36+","old_power":"18","new_power":"0","reported_age_seconds":0}]}])
                 self.assertNotIn("PRIVATE-",raw.decode())
-                from unittest.mock import patch
                 with patch.object(audit,"record",side_effect=OSError):
                     status,_,raw=req("GET",history_path,headers=admin_h)
                     self.assertEqual(status,503)

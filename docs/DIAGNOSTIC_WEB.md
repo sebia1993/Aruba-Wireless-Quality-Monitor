@@ -100,7 +100,14 @@ the live ID rotates and the separate 30-day history requires admin grants.
 
 ## Administrative status
 
-In **운영 관리**, admins can inspect aggregate role counts, certificate lifetime,
+**장애 및 이력** opens the current incident list. Set **조회 기준 시각 KST**
+and choose **과거 시점 조회** to read the last recorded evidence revision and
+operator review up to a time in the last 365 days. Its state describes the
+recorded RF condition at that cutoff. Choose **현재 이력 조회** to return to
+the live detail and report actions.
+
+In **운영 관리**, admins can inspect aggregate role counts, certificate lifetime
+with 30-day renewal and 7-day urgent notices,
 audit totals, SQLite file sizes and free capacity at the last maintenance pass.
 SQLite size includes WAL and shared-memory files in the data directory. Expiry
 remains driven by the existing protected retention settings. Account mapping,
@@ -111,3 +118,15 @@ service ACL, WLC account/CPU and 72-hour field operation are not verified
 by hosted CI. Source HTTPS integration tests use generated certificates
 and invented data, not real WLCs. The original synthetic demo and local
 authentication preview remain separate.
+
+### Downloading reports
+
+Radio history, incident and administrator-only CL02 export links submit a
+background rendering job. The session that requested the export can read
+its status and download the result once. A listener admits up to 24 jobs,
+with two workers and two pending or retained jobs per session. Each result
+is limited to 4 MiB, all retained results together to 16 MiB, and each
+completed result expires after 120 seconds. Closing the service clears
+in-memory jobs. The bounded direct CSV and HTML endpoints still support
+existing clients. Both paths apply the export's original permissions,
+escaping, audit and query limits.

@@ -4,17 +4,18 @@ The listener accepts only configured source networks and a fixed Host header.
 Its bounded request pool never starts collection commands. The sole SSH
 operation is coordinated, temporary personal-credential verification.
 """
-import html,hmac,ipaddress,json,ssl,sqlite3,threading,time,re
+import hashlib,html,hmac,ipaddress,json,ssl,sqlite3,threading,time,re
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier
 from .web_config import tls_context
-from .reporting import csv_report,html_report,cl02_page_report
+from .diagnostic_exports import ExportDenied, prepare_export
+from .report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
 from .audit import AuditLog
 from .incidents import ReviewConflict
-from .incident_reports import summary,incident_csv,incident_html
+from .incident_reports import summary
 from .manual_jobs import ManualReservations,ReservationRejected
 from .operations import OperationConflict,OperationRejected
 from .notifications import Notifications,Busy as NotificationBusy
@@ -24,6 +25,15 @@ from .user_interests import UserInterests,InterestRejected
 
 STATIC = Path(__file__).with_name("static")
 COOKIE="__Host-awqm_session"
+
+def certificate_status(expires_at, now):
+    seconds_left=expires_at-now
+    days=max(0,seconds_left//86400)
+    if seconds_left<=0: level="expired"
+    elif days<=7: level="urgent"
+    elif days<=30: level="warning"
+    else: level="normal"
+    return {"certificate_days":days,"certificate_warning":days<=30,"certificate_warning_level":level}
 
 class CoordinatedVerifier:
     def __init__(self,worker,gate,verify,stop,operations=None):
@@ -62,7 +72,11 @@ class RestrictedTLS(ThreadingHTTPServer):
     request_queue_size=32
     def __init__(self,cfg,handler,context,max_connections=24):
         self.cfg=cfg;self.context=context;self.capacity=threading.BoundedSemaphore(max_connections)
+        self.report_jobs=ReportJobs()
         super().__init__((cfg.bind,cfg.port),handler)
+    def server_close(self):
+        self.report_jobs.close()
+        super().server_close()
     def verify_request(self,request,address):
         try:addr=ipaddress.IPv4Address(address[0])
         except ValueError:return False
@@ -142,6 +156,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if body:self.wfile.write(body)
         def _json(self,status,value):
             self._send(status,json.dumps(value,ensure_ascii=False,allow_nan=False).encode("utf-8"),"application/json; charset=utf-8")
+        def _attachment(self,report):
+            mime,filename,body=report
+            self._send(200,body,mime,(("Content-Disposition",'attachment; filename="'+filename+'"'),))
+        @staticmethod
+        def _report_owner(session):
+            return hashlib.sha256((session.role+"|"+session.csrf).encode("ascii")).hexdigest()
         def _login(self,status=200,message=""):
             page=("<!doctype html><html lang='ko'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 "<title>AWQM 진단 로그인</title><link rel='stylesheet' href='/diagnostic.css'>"
@@ -200,7 +220,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
+                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
@@ -232,17 +252,29 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                           ap_fingerprint=interests.ap_fingerprint if interests else None)
                     audit.record(s.username,"ap_radio_view",q["id"])
                     self._json(200,result)
-                elif path.path in ("/api/history","/api/history.csv","/api/history.html"):
+                elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
+                    job_id=self._query(path,{"id"})["id"]
+                    owner=self._report_owner(s)
+                    try:
+                        state=self.server.report_jobs.status(owner,job_id)
+                        if path.path.endswith("/status"):
+                            self._json(200,{"state":state})
+                        elif state=="ready":
+                            audit.record(s.username,"report_download")
+                            self._attachment(self.server.report_jobs.take(owner,job_id))
+                        else:self._json(409,{"error":"report_not_ready"})
+                    except KeyError:self._json(404,{"error":"unknown_report"})
+                    except ReportNotReady:self._json(409,{"error":"report_not_ready"})
+                elif path.path in ("/api/history.csv","/api/history.html","/api/incident/report.csv",
+                                    "/api/incident/report.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
+                    event,target,render=prepare_export(self.path,s.role,view,self._query)
+                    audit.record(s.username,event,target)
+                    self._attachment(render())
+                elif path.path=="/api/history":
                     q=self._query(path,{"id","start","end"},optional=("resolution",))
                     report=view.history(q["id"],int(q["start"]),int(q["end"]),q.get("resolution","raw"))
-                    event={"/api/history":"history","/api/history.csv":"export_csv","/api/history.html":"export_html"}[path.path]
-                    audit.record(s.username,event,q["id"])
-                    if event=="history":self._json(200,report)
-                    else:
-                        fmt="csv" if event=="export_csv" else "html"
-                        body=csv_report(report) if fmt=="csv" else html_report(report)
-                        self._send(200,body,"text/csv; charset=utf-8" if fmt=="csv" else "text/html; charset=utf-8",
-                            (("Content-Disposition",'attachment; filename="awqm-diagnostic-history.'+fmt+'"'),))
+                    audit.record(s.username,"history",q["id"])
+                    self._json(200,report)
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
                 elif self.path=="/api/interests":
@@ -279,39 +311,29 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,view.incident_list(int(q["page"]),q["status"],int(q["start"]),int(q["end"]),
                                                      query=q.get("q",""),size=int(q.get("size",50)),
                                                      controller=q.get("controller",""),band=q.get("band","")))
-                elif path.path in ("/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html"):
+                elif path.path=="/api/incidents/as-of":
+                    q=self._query(path,{"at","page","status"},optional=("size",))
+                    audit.record(s.username,"incident_as_of")
+                    self._json(200,view.incidents_as_of(int(q["at"]),int(q["page"]),q["status"],int(q.get("size",50))))
+                elif path.path in ("/api/incident","/api/incident/summary"):
                     q=self._query(path,{"id"})
                     detail=view.incident_detail(q["id"])
-                    event={"/api/incident":"incident_detail","/api/incident/summary":"incident_summary",
-                           "/api/incident/report.csv":"incident_csv","/api/incident/report.html":"incident_html"}[path.path]
+                    event="incident_detail" if path.path=="/api/incident" else "incident_summary"
                     audit.record(s.username,event,q["id"])
                     if event=="incident_detail":self._json(200,detail)
-                    elif event=="incident_summary":self._json(200,{"text":summary(detail),"service_impact":"unverified"})
-                    else:
-                        fmt="csv" if event=="incident_csv" else "html"
-                        body=incident_csv(detail) if fmt=="csv" else incident_html(detail)
-                        self._send(200,body,"text/csv; charset=utf-8" if fmt=="csv" else "text/html; charset=utf-8",
-                            (("Content-Disposition",'attachment; filename="awqm-incident-report.'+fmt+'"'),))
+                    else:self._json(200,{"text":summary(detail),"service_impact":"unverified"})
                 elif self.path=="/api/admin/collection":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     if operations is None:self._json(200,{"enabled":False});return
                     self._json(200,{"enabled":True,"desired":operations.snapshot(),"applied":view.operation_status(),
                                     "recent":operations.recent()})
-                elif path.path in ("/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
+                elif path.path=="/api/admin/cl02-history":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     q=self._query(path,{"start","end"},optional=("page","size"))
                     start,end=int(q["start"]),int(q["end"])
-                    event={"/api/admin/cl02-history":"cl02_history",
-                           "/api/admin/cl02-history.csv":"cl02_csv",
-                           "/api/admin/cl02-history.html":"cl02_html"}[path.path]
-                    audit.record(s.username,event)
+                    audit.record(s.username,"cl02_history")
                     result=view.cluster_transition_history(start,end,int(q.get("page",1)),int(q.get("size",20)))
-                    if event=="cl02_history":self._json(200,result)
-                    else:
-                        fmt="csv" if event=="cl02_csv" else "html"
-                        body=cl02_page_report(result,start,end,fmt)
-                        self._send(200,body,"text/csv; charset=utf-8" if fmt=="csv" else "text/html; charset=utf-8",
-                            (("Content-Disposition",'attachment; filename="awqm-cl02-history-page.'+fmt+'"'),))
+                    self._json(200,result)
                 elif path.path=="/api/admin/selected-history":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     q=self._query(path,{"controller","command","start","end"},
@@ -327,15 +349,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path=="/api/admin/status":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     audit.record(s.username,"admin_status")
-                    remaining=max(0,(cfg.expires_at-int(time.time()))//86400)
-                    self._json(200,{"audit":audit.summary(),"certificate_days":remaining,
-                        "certificate_warning":remaining<=30,"field_validated":False,
+                    self._json(200,{"audit":audit.summary(),**certificate_status(cfg.expires_at,int(time.time())),
+                        "field_validated":False,
                         "configured_role_counts":auth.role_counts(),
                         "automatic_detail":view.client_enabled,"raw_client_identity_storage":False,
                         "pseudonymous_association_history":view.association_history is not None,
                         "selected_history_capacity":view.selected_history_capacity(),
                         "maintenance":maintenance_status() if maintenance_status else {"available":False}})
                 else:self._send(404)
+            except ExportDenied:self._json(403,{"error":"access_denied"})
             except (ValueError,TypeError,OverflowError):self._json(400,{"error":"invalid_request"})
             except (RuntimeError,sqlite3.Error,OSError):self._json(503,{"error":"data_or_audit_unavailable"})
         def do_POST(self):
@@ -351,6 +373,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     d=self._form({"csrf"})
                     auth.logout(self._token(),d["csrf"])
                     self._redirect(COOKIE+"=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+                elif self.path=="/api/report-jobs":
+                    s=auth.session(self._token())
+                    d=self._form({"csrf","source"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):
+                        self._json(403,{"error":"invalid_request"});return
+                    event,target,render=prepare_export(d["source"],s.role,view,self._query)
+                    audit.record(s.username,event,target)
+                    job_id=self.server.report_jobs.submit(self._report_owner(s),render)
+                    self._json(202,{"id":job_id})
                 elif self.path=="/api/admin/collection":
                     s=auth.session(self._token())
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
@@ -415,6 +446,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         audit.record(s.username,"interest_remove",d["id"])
                     self._json(200,res)
                 else:self._send(404)
+            except ReportQueueFull:self._json(429,{"error":"report_queue_full"})
+            except ExportDenied:self._json(403,{"error":"access_denied"})
             except InterestRejected as exc:self._json(exc.status,{"error":exc.reason})
             except (OperationConflict,OperationRejected) as exc:self._json(409,{"error":str(exc)})
             except ReservationRejected as exc:self._json(409,{"error":str(exc)})

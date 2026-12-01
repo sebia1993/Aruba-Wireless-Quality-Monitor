@@ -397,6 +397,16 @@ class DiagnosticView:
         return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query,
                                    controller=controller,band=band)
 
+    def incidents_as_of(self,at,page,status,size=50):
+        now=int(self.clock())
+        if (type(at) is not int or not max(0,now-365*86400)<=at<=now
+                or not 1<=page<=10000 or not 1<=size<=100 or status not in ("all","open","closed")):
+            raise ValueError("invalid incident cutoff or page")
+        if self.incidents is None:
+            return {"as_of":at,"rows":[],"total":0,"page":page,"size":size,
+                    "scope":"ledger_unavailable","service_impact":"unverified"}
+        return self.incidents.list_as_of(at,page=page,status=status,size=size)
+
     def incident_detail(self,ident):
         if self.incidents is None:raise ValueError("incident ledger unavailable")
         detail=self.incidents.detail(ident)
