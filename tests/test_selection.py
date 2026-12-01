@@ -3,16 +3,13 @@ from awqm.selection import COMMAND, Selector
 from awqm.jobs import Jobs
 from awqm.ap_detail_target import binding_from_physical_id
 
-class Worker:
+class LiveWorker:
     def __init__(self):self.jobs=Jobs();self.now=120
-    def submit_detail(self,req,name,target,ttl):return self.jobs.submit(req,name,target,self.now,ttl)
-
-class LiveWorker(Worker):
     def submit_detail(self, req, name, target, ttl, **identity):
         return self.jobs.submit(req, name, target, self.now, ttl, **identity)
 def row(i,**kw):
-    r=dict(source="synthetic",status="PERSISTENT",open_incident=True,complete=True,
-        observed_at=120,controller="w",score=40,clients=i,ap_id=f"a{i}",ap_name=f"AP{i}")
+    r=dict(source="attested-radio",status="PERSISTENT",open_incident=True,complete=True,
+        observed_at=120,controller="w",score=40,clients=i,ap_id=f"site:02:00:00:00:00:{i:02x}",ap_name=f"AP{i}")
     r.update(kw);return r
 class SelectionTests(unittest.TestCase):
     def test_replaced_or_reanchored_job_does_not_represent_current_group(self):
@@ -27,7 +24,7 @@ class SelectionTests(unittest.TestCase):
                 w = LiveWorker()
                 w.jobs.submit("manual-member", COMMAND, "AP1", 110, binding=binding_from_physical_id(physical),
                               context=context)
-                result = Selector(allow_attested=True).plan(rows, 120, {"w": w})
+                result = Selector().plan(rows, 120, {"w": w})
                 self.assertEqual([w.jobs.get(j).target for _, j in result], expected)
 
     def test_manual_member_admitted_during_automatic_check_wins_group(self):
@@ -43,7 +40,7 @@ class SelectionTests(unittest.TestCase):
                 return True
 
         w = ManualArrival()
-        self.assertEqual(Selector(allow_attested=True).plan(rows, 120, {"w": w}), [])
+        self.assertEqual(Selector().plan(rows, 120, {"w": w}), [])
         self.assertEqual([j.target for j in w.jobs.pending(120)], ["AP2"])
 
     def test_manual_group_member_on_second_radio_still_represents_its_group(self):
@@ -56,11 +53,11 @@ class SelectionTests(unittest.TestCase):
         w = LiveWorker()
         w.jobs.submit("manual-radio", COMMAND, "AP1", 110, binding=binding_from_physical_id(ap["ap_id"]),
                       context=ap["context"])
-        self.assertEqual(Selector(allow_attested=True).plan([independent, ap, peer], 120, {"w": w}), [])
+        self.assertEqual(Selector().plan([independent, ap, peer], 120, {"w": w}), [])
 
     def test_attested_fairness_across_wlcs_and_common_group_representative(self):
         workers={k:LiveWorker() for k in ("w1","w2")}
-        selector=Selector(allow_attested=True,cooldown=180)
+        selector=Selector(cooldown=180)
         rows=[row(i,controller=w,source="attested-radio",ap_id=f"site:02:00:00:00:00:{i:02x}",
                   common_group="group" if i in (0,1) else None,score=30+i)
               for w in workers for i in range(8)]
@@ -78,9 +75,9 @@ class SelectionTests(unittest.TestCase):
         for group in seen.values():self.assertEqual(group,{f"AP{i}" for i in range(8)})
 
     def test_cap_fresh_and_dedupe(self):
-        w=Worker();s=Selector()
+        w=LiveWorker();s=Selector()
         rows=[row(i) for i in range(10)]+[row(9,score=20),row(11,source="aos8-cli-unvalidated"),
-            row(12,status="UNKNOWN"),row(13,observed_at=10)]
+            row(12,status="UNKNOWN"),row(13,observed_at=10),row(14,source="synthetic",score=0)]
         self.assertEqual(len(s.plan(rows,120,{"w":w})),2)
         self.assertEqual({j.target for j in w.jobs.pending(120)},{"AP9","AP8"})
         self.assertEqual(len(s.plan(rows,120,{"w":w})),2)

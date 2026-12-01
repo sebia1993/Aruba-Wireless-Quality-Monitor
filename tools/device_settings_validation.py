@@ -23,8 +23,8 @@ import win32process
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from awqm.diagnostic import COMMANDS
-from awqm.fixture_session import fixtures
-from awqm.ssh_validation import FixtureInterface, PASSWORD, USER
+from tools.fixtures.fixture_session import fixtures
+from tools.ssh_validation import FixtureInterface, PASSWORD, USER
 from tools.installed_app_validation import wait_for
 
 

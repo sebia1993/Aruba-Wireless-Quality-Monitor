@@ -1086,9 +1086,10 @@ class TestApprovedCauseCandidates(unittest.TestCase):
                     provider = build_cause_input_provider(cfg, rad_app, measurement_source=measurement_source, now=1000)
                     self.assertIsNotNone(provider)
                     # Demo/simulation mode MUST reject AttestedCauseInputProvider.
-                    demo_store = Store(root / "demo-store", mode="demo")
+                    from types import SimpleNamespace
+                    demo_store = SimpleNamespace(mode="demo")
                     with self.assertRaises(ValueError):
-                        Engine([w], demo_store, site="fixture", simulation=True, normalized_cause_inputs=provider)
+                        Engine([w], demo_store, site="fixture", normalized_cause_inputs=provider)
 
                     for _ in range(len(w.schedule.polls)):
                         self.assertEqual(w.tick().status, "success")

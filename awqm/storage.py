@@ -14,7 +14,7 @@ from threading import Lock, RLock
 from uuid import uuid4
 import re
 from .model import Radio
-from .analysis import State, advance, radio_score
+from .analysis import State
 
 KST=timezone(timedelta(hours=9))
 DAY=re.compile(r"radio_(\d{8})\.db")
@@ -65,8 +65,8 @@ def _check_cancelled(cancel):
 
 
 class Store:
-    def __init__(self,root,mode="demo",pending_limit=20000,recover=True):
-        if mode not in ("demo","diagnostic"):
+    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True):
+        if mode!="diagnostic":
             raise ValueError("unsupported storage mode")
         self.root=Path(root)
         self.root.mkdir(parents=True,exist_ok=True)
@@ -83,18 +83,15 @@ class Store:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS latest(radio_id TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS transitions(radio_id TEXT,observed_at INTEGER,status TEXT,PRIMARY KEY(radio_id,observed_at,status));
             CREATE TABLE IF NOT EXISTS pending(radio_id TEXT,observed_at INTEGER,payload TEXT NOT NULL,
                 day TEXT NOT NULL,PRIMARY KEY(radio_id,observed_at));
             CREATE TABLE IF NOT EXISTS aggregate_manifest(day TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,
                 completed_revision INTEGER,raw_count INTEGER,retired INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS transition_evidence(radio_id TEXT,observed_at INTEGER,status TEXT,
-                payload TEXT NOT NULL,PRIMARY KEY(radio_id,observed_at,status));
             """)
             existing=c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()
             if existing and existing[0]!=mode:
-                raise ValueError("demo/diagnostic database separation required")
-            if not existing and mode!="demo" and c.execute("SELECT 1 FROM latest LIMIT 1").fetchone():
+                raise ValueError("diagnostic database required")
+            if not existing and c.execute("SELECT 1 FROM latest UNION ALL SELECT 1 FROM pending LIMIT 1").fetchone():
                 raise ValueError("unclassified existing database; use a new directory")
             c.execute("INSERT OR IGNORE INTO metadata VALUES('mode',?)",(mode,))
         if recover:
@@ -114,10 +111,8 @@ class Store:
     def _encode(self,row):
         if not isinstance(row,Radio) or not row.radio_id or not row.ap_id:
             raise ValueError("invalid observation")
-        if self.mode=="demo" and row.source!="synthetic":
-            raise ValueError("non-synthetic observation in demo store")
-        if self.mode=="diagnostic" and row.source=="synthetic":
-            raise ValueError("synthetic observation in diagnostic store")
+        if row.source!="aos8-cli-unvalidated":
+            raise ValueError("diagnostic Radio provenance required")
         day=day_for(row.observed_at)
         return (row.radio_id,row.observed_at,json.dumps(asdict(row),ensure_ascii=False,allow_nan=False,sort_keys=True),day)
 
@@ -213,7 +208,12 @@ class Store:
                     items=c.execute("SELECT radio_id,observed_at,payload,day FROM pending ORDER BY observed_at,radio_id LIMIT 1000").fetchall()
                 if not items:return advanced
                 by_day={}
+                samples=[]
                 for rid,t,p,day in items:
+                    row=Radio(**json.loads(p))
+                    if row.source!="aos8-cli-unvalidated":
+                        raise ValueError("invalid staged Radio provenance")
+                    samples.append(row)
                     by_day.setdefault(day,[]).append((rid,t,p))
                 for day,rows in by_day.items():
                     with self._db(self._raw_path(day)) as c:
@@ -225,24 +225,16 @@ class Store:
                                 # Fail closed; staged work is retained for explicit recovery.
                                 raise ValueError("conflicting staged sample")
                 with self._db(self.root/"core.db") as c:
-                    for rid,t,p,day in items:
-                        row=Radio(**json.loads(p))
-                        old=c.execute("SELECT observed_at,state FROM latest WHERE radio_id=?",(rid,)).fetchone()
+                    for (rid,t,p,day),row in zip(items,samples):
+                        old=c.execute("SELECT observed_at FROM latest WHERE radio_id=?",(rid,)).fetchone()
                         if not old or old[0]<t:
-                            previous=State(**json.loads(old[1])) if old else State()
                             # A successful diagnostic parse is not a field-validated
                             # production measurement. Preserve observations but do not
                             # create operational incident conclusions.
-                            state=(advance(previous,row) if self.mode=="demo" else
-                                   State(status="UNKNOWN",last_at=t,epoch=row.epoch))
+                            state=State(status="UNKNOWN",last_at=t,epoch=row.epoch)
                             c.execute("""INSERT INTO latest VALUES(?,?,?,?) ON CONFLICT(radio_id) DO UPDATE SET
                               observed_at=excluded.observed_at,payload=excluded.payload,state=excluded.state""",
                               (rid,t,p,json.dumps(asdict(state))))
-                            if self.mode=="demo" and previous.status!=state.status:
-                                c.execute("INSERT OR IGNORE INTO transitions VALUES(?,?,?)",(rid,t,state.status))
-                                # Minimal observation at state transitions. Full incident
-                                # evidence/PII lifecycle is not yet implemented.
-                                c.execute("INSERT OR IGNORE INTO transition_evidence VALUES(?,?,?,?)",(rid,t,state.status,p))
                             advanced+=1
                         c.execute("DELETE FROM pending WHERE radio_id=? AND observed_at=?",(rid,t))
         return advanced
@@ -254,14 +246,15 @@ class Store:
     def snapshot(self):
         with self.lock,self._db(self.root/"core.db") as c:
             data=c.execute("SELECT payload,state FROM latest ORDER BY radio_id").fetchall()
-            events=c.execute("SELECT radio_id,observed_at,status FROM transitions ORDER BY observed_at DESC LIMIT 100").fetchall()
             pending=c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
         rows=[]
         for p,s in data:
             row=Radio(**json.loads(p))
-            rows.append({**asdict(row),"score":radio_score(row) if self.mode=="demo" else None,**json.loads(s)})
-        return {"mode":self.mode,"radios":rows,"events":[dict(zip(("radio_id","observed_at","status"),v)) for v in events],
-                "pending_writes":pending}
+            if row.source=="aos8-cli-unvalidated":
+                rows.append({**asdict(row),"score":None,**json.loads(s)})
+        # Diagnostic incident events are recorded by QualityLedger. Legacy
+        # fixture transition tables have no diagnostic provenance.
+        return {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}
 
     @contextmanager
     def _aggregate_slot(self, cancel):
@@ -427,6 +420,8 @@ class Store:
                             if len(rows)>=limit:break
                     if len(rows)>=limit:break
             else:raise ValueError("unsupported resolution")
+        if any(row.get("source")!="aos8-cli-unvalidated" for row in rows):
+            raise ValueError("invalid diagnostic history provenance")
         return rows
 
     def prune_raw(self,now,evidence_ready_days=(),days=7):

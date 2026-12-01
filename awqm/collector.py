@@ -1,4 +1,4 @@
-"""Read-only SSH foundation. Not wired to the demo or approved for live use."""
+"""Read-only controller commands and SSH connection handling."""
 from collections import deque
 from dataclasses import dataclass
 from threading import Lock

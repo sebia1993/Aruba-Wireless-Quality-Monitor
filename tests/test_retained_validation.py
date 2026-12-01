@@ -1,6 +1,6 @@
 import tempfile,unittest,json
 from pathlib import Path
-from awqm.retained_validation import retained_test,expected,FULL
+from tools.retained_validation import retained_test,expected,FULL
 
 class RetainedTests(unittest.TestCase):
     def test_cardinality_and_full_year_query(self):

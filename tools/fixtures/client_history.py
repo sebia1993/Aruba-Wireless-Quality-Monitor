@@ -11,8 +11,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 import sqlite3,json
-from .client import Sample,analyze,match_bss
-from .model import delta
+from awqm.client import Sample,analyze,match_bss
+from awqm.model import delta
 
 def map_samples(detail,controller,target,session_id,at,associations,bsses,radios):
     # Use current globally deduplicated Association; no identity from a guessed
@@ -96,7 +96,7 @@ class ClientHistory:
 
     def station(self,mac,at,context,counters):
         """Independent Station Stats interval; never inject into a different table window."""
-        from .analysis import retry_ratio
+        from awqm.analysis import retry_ratio
         sent,retried=counters["sent"],counters["retried"]
         if not 0<=retried<=sent<=2**63-1:raise ValueError("invalid station counters")
         with self.lock,self._db() as c:

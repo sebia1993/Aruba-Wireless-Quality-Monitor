@@ -4,7 +4,7 @@ import unittest
 from awqm.device_monitor import DeviceMonitor
 from awqm.device_profiles import DeviceProfile
 from awqm.diagnostic import COMMANDS
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from test_device_monitor import until
 
 

@@ -1,5 +1,5 @@
 import unittest
-from awqm.ssh_validation import validate
+from tools.ssh_validation import validate
 
 class SSHValidationTests(unittest.TestCase):
     def test_actual_loopback_ssh_and_host_pinning(self):

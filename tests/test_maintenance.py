@@ -6,7 +6,7 @@ from awqm.storage import Store,day_start
 from awqm.model import Radio
 
 def sample(t):
-    return Radio("r","a","DEMO","w","5GHz",44,t,85,5,-94)
+    return Radio("r","a","DEMO","w","5GHz",44,t,85,5,-94,source="aos8-cli-unvalidated")
 
 class MaintenanceTests(unittest.TestCase):
     def test_schedule_and_restore(self):
@@ -39,6 +39,17 @@ class MaintenanceTests(unittest.TestCase):
             b=verified_backup(s,p/"backup")
             with (b/"core.db").open("ab") as f:f.write(b"damage")
             with self.assertRaises(ValueError):restore_new(b,p/"restored")
+            self.assertFalse((p/"restored").exists())
+    def test_legacy_demo_backup_rejected_before_restore(self):
+        with tempfile.TemporaryDirectory() as root:
+            p=Path(root)
+            backup=verified_backup(Store(p/"data"),p/"backup")
+            manifest=backup/"manifest.json"
+            data=json.loads(manifest.read_text(encoding="utf-8"))
+            data["mode"]="demo"
+            manifest.write_text(json.dumps(data),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"unsupported backup manifest"):
+                restore_new(backup,p/"restored")
             self.assertFalse((p/"restored").exists())
     def test_low_disk_defers(self):
         with tempfile.TemporaryDirectory() as root:

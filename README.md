@@ -34,7 +34,7 @@ Windows 11 x64에서 Aruba 무선 네트워크의 상태를 확인하는 프로�
 
 ## 실행 (개발 환경)
 
-v1.0.0을 목표로 하는 개발 빌드의 검증 환경과 결과는 [합성 시험 절차](docs/VALIDATION.md) 및 [FR별 개발 결과](docs/REMAINING_DEVELOPMENT_REPORT_KO.md)에서 확인할 수 있습니다.
+소스 저장소에서 [개발용 회귀 시험 절차](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/VALIDATION.md)와 [FR별 개발 결과](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/REMAINING_DEVELOPMENT_REPORT_KO.md)를 확인할 수 있습니다. 설치 파일을 처음 실행하면 실제 장비 등록 화면 또는 관리자가 지정한 운영 대시보드가 열립니다.
 ```sh
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
@@ -98,7 +98,7 @@ WLC별 CPU·Peer 상태 및 Active/Standby AP·단말 수를 종합 현황에서
 
 ## 규모 검증 및 업데이트 준비
 
-[검증 안내](docs/VALIDATION.md)와 [오프라인 업데이트 준비](docs/PACKAGE_STAGE.md). 전체 합성 규모의 단회 수집 검증은 개발 측에서 수행합니다. 72시간 연속 구동 시험은 사용자 직접 검증 항목(2026-11-25 확정)으로 분리하며, 실제 시험 결과 확인 전에는 통과로 기록하지 않습니다. 패키지 스테이징은 설치나 서비스 변경을 수행하지 않습니다.
+[검증 안내](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/VALIDATION.md)와 [오프라인 업데이트 준비](docs/PACKAGE_STAGE.md). 전체 합성 규모의 단회 수집 검증은 개발 측에서 수행합니다. 72시간 연속 구동 시험은 사용자 직접 검증 항목(2026-11-25 확정)으로 분리하며, 실제 시험 결과 확인 전에는 통과로 기록하지 않습니다. 패키지 스테이징은 설치나 서비스 변경을 수행하지 않습니다.
 
 ## 선택적 수동 정밀 조사 예약
 
@@ -138,11 +138,11 @@ AP 상세에서 원본 7일, 5분 집계 30일, 1시간 집계 365일 조회 및
 
 ## 빌드 의존성 보안 검증
 
-Windows 실행 파일에 포함된 의존성 버전을 별도 CI에서 취약점 조회하고 누락·검사 실패·알려진 취약점은 보안 검증 미통과로 처리합니다. [보안 검증 범위](docs/DEPENDENCY_AUDIT.md).
+Windows 실행 파일에 포함된 의존성 버전을 별도 CI에서 취약점 조회하고 누락·검사 실패·알려진 취약점은 보안 검증 미통과로 처리합니다. [보안 검증 범위](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/DEPENDENCY_AUDIT.md).
 
 ## SSH 호환성
 
-조회 연결에는 Paramiko 5.1.0과 cryptography 50.0.2를 사용합니다. 장비별 SSH 알고리즘 지원 여부는 현장에서 확인하세요. [의존성 검증 안내](docs/DEPENDENCY_AUDIT.md)
+조회 연결에는 Paramiko 5.1.0과 cryptography 50.0.2를 사용합니다. 장비별 SSH 알고리즘 지원 여부는 현장에서 확인하세요. [의존성 검증 안내](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/DEPENDENCY_AUDIT.md)
 
 ## AP Standby / UAC DB 관측
 
@@ -162,7 +162,7 @@ Windows 실행 파일에 포함된 의존성 버전을 별도 CI에서 취약점
 
 ## 진단 웹 화면 검증
 
-별도 Chromium CI에서 실제 로그인, AP 검색/페이지 이동, 상세 및 이력 내보내기, 메뉴 전환, 권한과 세션 만료, WSS 및 두 화면 크기를 합성 데이터로 검사합니다. 브라우저 테스트 도구는 EXE에 포함하지 않습니다. [검증 안내](docs/VALIDATION.md).
+별도 Chromium CI에서 실제 로그인, AP 검색/페이지 이동, 상세 및 이력 내보내기, 메뉴 전환, 권한과 세션 만료, WSS 및 두 화면 크기를 합성 데이터로 검사합니다. 브라우저 테스트 도구는 EXE에 포함하지 않습니다. [검증 안내](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/VALIDATION.md).
 
 ## Windows 설치 프로그램 빌드
 
@@ -170,7 +170,7 @@ Windows 실행 파일에 포함된 의존성 버전을 별도 CI에서 취약점
 
 ## 개발/배포 CI 구분
 
-일반 커밋은 변경 기반 빠른 검증, 핵심 브랜치의 웹 관련 수정은 독립 브라우저 검증을 수행합니다. 전체 빌드와 보안 검증은 명시적인 `[awqm-full]` 요청으로 실행합니다. [CI/CD 운영 기준](docs/CI_WORKFLOW.md).
+일반 커밋은 변경 기반 빠른 검증, 핵심 브랜치의 웹 관련 수정은 독립 브라우저 검증을 수행합니다. 전체 빌드와 보안 검증은 명시적인 `[awqm-full]` 요청으로 실행합니다. [CI/CD 운영 기준](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/v1.0.0/docs/CI_WORKFLOW.md).
 
 ### 수집 오류 알림 및 운영 DB 상태
 

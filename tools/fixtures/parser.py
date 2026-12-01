@@ -1,6 +1,6 @@
 """Strict test-contract parser. This is not a confirmed ArubaOS output format."""
 import json
-from .model import Radio, number
+from awqm.model import Radio, number
 
 def normalized_snapshot(text):
     data=json.loads(text)

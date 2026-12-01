@@ -1,2 +1,2 @@
-"""AWQM development foundation."""
-__version__ = "0.51.2"
+"""Aruba Wireless Quality Monitor."""
+__version__ = "1.0.0"

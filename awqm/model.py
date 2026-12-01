@@ -19,7 +19,7 @@ class Radio:
     interference: float | None
     noise: float | None
     clients: int | None = None
-    source: str = "synthetic"
+    source: str = "unknown"
     epoch: str = "1"
     complete: bool = True
 

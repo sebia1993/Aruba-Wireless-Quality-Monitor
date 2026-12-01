@@ -33,7 +33,7 @@ class DailyAggregationTests(unittest.TestCase):
     def test_raw_grouping_never_sorts_the_entire_partition(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
-            sample = Radio("alpha", "ap", "Demo", "ctrl", "5GHz", 44, START, 75, 5, -94, 2)
+            sample = Radio("alpha", "ap", "Demo", "ctrl", "5GHz", 44, START, 75, 5, -94, 2, source="aos8-cli-unvalidated")
             store.save_batch(
                 replace(sample, radio_id=radio, observed_at=START + offset)
                 for radio in ("alpha", "beta", "gamma")
@@ -67,7 +67,7 @@ class DailyAggregationTests(unittest.TestCase):
     def test_rebuild_preserves_nulls_and_configuration_groups(self):
         with tempfile.TemporaryDirectory() as root:
             store = Store(root)
-            sample = Radio("alpha", "ap", "Demo", "ctrl", "5GHz", 44, START, 20.5, 5, -94, 2)
+            sample = Radio("alpha", "ap", "Demo", "ctrl", "5GHz", 44, START, 20.5, 5, -94, 2, source="aos8-cli-unvalidated")
             store.save_batch([
                 sample,
                 replace(sample, observed_at=START + 1, utilization=True),

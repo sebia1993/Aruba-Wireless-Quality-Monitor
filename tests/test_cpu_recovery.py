@@ -1,6 +1,6 @@
 import unittest
 
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.scheduler import Poll, Protection
 from awqm.worker import ControllerWorker
 from test_worker import setup

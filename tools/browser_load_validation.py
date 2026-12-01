@@ -20,9 +20,9 @@ from awqm.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS, handler_for
 from awqm.engine import Engine
-from awqm.https_validation import certificate
+from tools.https_validation import certificate
 from awqm.maintenance import write_json
-from awqm.scale_validation import p95, scale_test, win11, workers
+from tools.scale_validation import p95, scale_test, win11, workers
 from awqm.service_runtime import DashboardPublication
 from awqm.storage import Store
 from awqm.web_config import WebConfig, cert_expiry, tls_context

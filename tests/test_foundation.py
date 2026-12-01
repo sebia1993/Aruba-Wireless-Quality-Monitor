@@ -4,8 +4,8 @@ from awqm.model import Radio, delta, select_active
 from t04_evidence import labels
 from awqm.analysis import State, advance, radio_score, retry_ratio, client_quality, client_impact
 from awqm.collector import command, TaskQueue, Task
-from awqm.parser import normalized_snapshot
-from awqm.demo import seed
+from tools.fixtures.parser import normalized_snapshot
+from tools.fixtures.demo import radio_snapshot
 from awqm.storage import Store
 
 def radio(t=60, u=90, i=5, n=-94, **kw):
@@ -82,7 +82,7 @@ class CollectorTests(unittest.TestCase):
 
 class DataTests(unittest.TestCase):
     def test_parser(self):
-        f={"schema":"awqm.synthetic.radio.v1","count":1,"complete":True,"rows":[asdict(radio())]}
+        f={"schema":"awqm.synthetic.radio.v1","count":1,"complete":True,"rows":[asdict(radio(source="synthetic"))]}
         self.assertEqual(len(normalized_snapshot(json.dumps(f))),1)
         f["complete"]=False
         with self.assertRaises(ValueError): normalized_snapshot(json.dumps(f))
@@ -90,19 +90,17 @@ class DataTests(unittest.TestCase):
     def test_storage(self):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root)
-            self.assertTrue(s.save(radio()))
-            self.assertFalse(s.save(radio()))
-            with self.assertRaises(ValueError):s.save(radio(u=20))
-            self.assertTrue(s.save(radio(120)))
-            self.assertFalse(s.save(radio(1)))
+            sample=radio(source="aos8-cli-unvalidated")
+            self.assertTrue(s.save(sample))
+            self.assertFalse(s.save(sample))
+            with self.assertRaises(ValueError):s.save(replace(sample,utilization=20))
+            self.assertTrue(s.save(replace(sample,observed_at=120)))
+            self.assertFalse(s.save(replace(sample,observed_at=1)))
             self.assertEqual(s.snapshot()["radios"][0]["observed_at"],120)
     def test_demo(self):
-        with tempfile.TemporaryDirectory() as root:
-            s=Store(root)
-            seed(s,180)
-            snap=s.snapshot()
-            self.assertEqual(len(snap["radios"]),12)
-            self.assertEqual(sum(r["open_incident"] for r in snap["radios"]),3)
-            self.assertTrue(all(r["source"]=="synthetic" for r in snap["radios"]))
+        rows=radio_snapshot(180)
+        self.assertEqual(len(rows),12)
+        self.assertEqual(sum(r["open_incident"] for r in rows),3)
+        self.assertTrue(all(r["source"]=="synthetic" for r in rows))
 if __name__=="__main__":
     unittest.main()

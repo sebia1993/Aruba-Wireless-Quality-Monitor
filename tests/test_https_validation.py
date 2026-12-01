@@ -1,6 +1,6 @@
 import tempfile,unittest
 from pathlib import Path
-from awqm.https_validation import https_test
+from tools.https_validation import https_test
 
 class HTTPSValidationTests(unittest.TestCase):
     def test_real_loopback_transport_small_fixture(self):

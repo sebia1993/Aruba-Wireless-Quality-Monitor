@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from awqm.cli_capabilities import CATALOG
 from awqm.worker import ControllerWorker, Reading
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.jobs import DETAIL_COMMANDS
 from awqm.engine import Engine
 from awqm.storage import Store

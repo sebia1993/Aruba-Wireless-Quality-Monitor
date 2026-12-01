@@ -15,7 +15,7 @@ import paramiko
 
 from awqm import device_profiles as devices
 from awqm.collector import HostKeyUnapproved
-from awqm.ssh_validation import CPU, PASSWORD, USER, known_file, server
+from tools.ssh_validation import CPU, PASSWORD, USER, known_file, server
 
 
 class ProfileTests(unittest.TestCase):
@@ -388,7 +388,7 @@ class DeviceSSHTests(unittest.TestCase):
             self.assertEqual(peer.shell_requests, 0)
 
     def test_authenticated_but_no_pty_has_distinct_failure(self):
-        with patch("awqm.ssh_validation.FixtureInterface.check_channel_pty_request", return_value=False):
+        with patch("tools.ssh_validation.FixtureInterface.check_channel_pty_request", return_value=False):
             with server(self.trusted) as (port, peer, state):
                 with self.assertRaises(devices.DeviceShellUnavailable):
                     devices.open_session(replace(self.profile, fingerprint=self.trusted.fingerprint),
@@ -397,7 +397,7 @@ class DeviceSSHTests(unittest.TestCase):
                 self.assertEqual(peer.shell_requests, 0)
 
     def test_stop_while_waiting_for_handshake_or_pty_closes_socket_before_peer_resumes(self):
-        from awqm.ssh_validation import FixtureInterface
+        from tools.ssh_validation import FixtureInterface
         for target, method, expected_logins in ((paramiko.Transport, "get_server_key", []),
                                                  (FixtureInterface, "check_channel_pty_request", [USER])):
             with self.subTest(stage=method):

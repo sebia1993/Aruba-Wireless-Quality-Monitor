@@ -1,6 +1,12 @@
 # AWQM v1.0.0 후속 개발 결과
 
-2026-12-02 · `feature/unified-launcher` · Windows 설치 후보 **0.51.2**
+2026-12-02 · Windows x64 · **1.0.0**
+
+## 1.0.0 배포 범위
+
+설치 후 실제 WLC를 등록하거나 관리자가 지정한 운영 대시보드를 연다. 운영 수집 엔진·저장소·보고서에서 모의 실행과 데이터 생성 경로를 제거했다. 이전 설정과 실제 관측 데이터는 유지하며 기본 Radio 수집 주기는 60초다. 회귀 시험에 쓰는 가상 장비와 출력 예시는 개발 환경에서만 사용한다.
+
+배포 전 Windows CI가 소스 회귀, 설치 파일 구성, 브라우저 화면, 일반 사용자 설치·업데이트, 서비스 복구 및 의존성을 검사한다. 이 빌드의 전체 소스 SHA와 설치 파일 SHA-256은 후보 아티팩트의 마지막 절에 기록된다. 실제 사내 장비·AAA, 현장 Windows 11 및 72시간 연속 동작은 사용자 인수 범위다. [정식 릴리즈와 검증 결과](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.0)
 
 ## 0.51.2 변경 및 검증
 
@@ -16,6 +22,8 @@
 구현 커밋은 [WLC 버전 인식](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/e727dcf), [RF08 리셋 구간](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/94d3aad), [AP-535 업링크](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/4890c2e), [UAC·RF 상세](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/720dd1e) 순서다. 통합 후보의 전체 커밋 SHA, Windows CI 주소 및 설치 EXE의 SHA-256은 CI 아티팩트 `AWQM-candidate-evidence`의 `candidate.json`과 보고서 마지막 절에서 확인할 수 있다. 실제 사내 장비, 대상 PC 및 72시간 인수는 기존 현장 검증 범위다.
 
 ## 이전 후보 0.51.1의 FUP-01~05 결과
+
+이전 소스에서 쓰던 `python -m awqm.scale_validation`은 1.0.0부터 개발 환경에서 `python -m tools.scale_validation`으로 실행한다.
 
 아래의 FUP 표와 시험 수치는 0.51.1의 기록이다. [0.51.1 소스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/54544134d8e79c9f88c9f9275432e972d9507003) · [0.51.1 Windows CI](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46737476586)
 

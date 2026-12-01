@@ -73,7 +73,7 @@ fresh install. The manager preserves an existing registration on a name
 collision.
 
 The desktop, manager and service use the same installed AWQM.exe. The full Windows
-workflow includes a separate [hosted SCM trial](CI_WORKFLOW.md#windows-service-lifecycle)
+workflow includes a separate [hosted SCM trial](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/main/docs/CI_WORKFLOW.md#windows-service-lifecycle)
 with a dedicated local user, fixture credentials and paused collection.
 The actual target system and reboot require Windows 11 qualification.
 Recovery policy is configured for 30s, 60s,

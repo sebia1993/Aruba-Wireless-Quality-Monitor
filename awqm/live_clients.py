@@ -76,7 +76,7 @@ def load_client_approvals(cfg,radio_approvals,now=None):
 class LiveClients:
     def __init__(self,approvals,key=None,max_rows=5000,station_approvals=None,correlation_approvals=None):
         self.approvals=dict(approvals);self.key=key or secrets.token_bytes(32)
-        self.selector=Selector(cooldown=180,allow_attested=True)
+        self.selector=Selector(cooldown=180)
         self.max_rows=max_rows;self.rows={};self.views=[];self.last_plan={}
         self.station_approvals=dict(station_approvals or {});self.station={};self.station_plan={}
         self.correlation=ClientCorrelation(correlation_approvals or {},max_rows)

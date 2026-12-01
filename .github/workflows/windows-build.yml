@@ -41,15 +41,15 @@ jobs:
       - name: Source launcher help
         run: python launcher.py --help
       - name: Full synthetic capacity cycle (no SSH)
-        run: python -m awqm.scale_validation capacity --output capacity-validation
+        run: python -m tools.scale_validation capacity --output capacity-validation
       - name: Measure three real 60-second Radio slots per fixture Radio
-        run: python -m awqm.scale_validation cadence --output cadence-validation
+        run: python -m tools.scale_validation cadence --output cadence-validation
       - name: Full synthetic concurrent HTTPS and WSS (loopback only)
-        run: python -m awqm.scale_validation https --output https-validation
+        run: python -m tools.scale_validation https --output https-validation
       - name: Retained history representative read benchmark (32 Radios, 365 days)
-        run: python -m awqm.scale_validation retained --output retained-validation
+        run: python -m tools.scale_validation retained --output retained-validation
       - name: Representative actual SQLite lifecycle validation
-        run: python -m awqm.scale_validation lifecycle --output lifecycle-validation
+        run: python -m tools.scale_validation lifecycle --output lifecycle-validation
       - name: Build Windows folder EXE
         run: python -m PyInstaller --noconfirm --clean --hidden-import win32timezone --onedir --name AWQM --add-data "awqm/static;awqm/static" launcher.py
       - name: Verify actual frozen native component versions
@@ -70,11 +70,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\dist\AWQM\AWQM.exe --manager rollback-data --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Frozen application help
+      - name: Frozen application help and retired demo commands
         shell: pwsh
         run: |
           & .\dist\AWQM\AWQM.exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($retired in @('--demo', '--engine-demo')) {
+            & .\dist\AWQM\AWQM.exe $retired
+            if ($LASTEXITCODE -ne 2) { throw "Retired mode accepted or returned an unexpected error: $retired" }
+          }
+          exit 0
       - name: Frozen offline parser smoke test
         shell: pwsh
         run: |
@@ -94,7 +100,7 @@ jobs:
       - name: SSH regression on a development-only loopback fixture
         shell: pwsh
         run: |
-          python -m awqm.ssh_validation | Tee-Object -FilePath ssh-validation-result.json
+          python -m tools.ssh_validation | Tee-Object -FilePath ssh-validation-result.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Frozen Windows DPAPI round trip (synthetic only)
         shell: pwsh
@@ -110,8 +116,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $exeVersion -ne $version) { throw 'Version mismatch' }
           $zip = "AWQM_${version}_Win11_x64.zip"
           Copy-Item README.md,VERSION.txt,native-runtime.json -Destination dist\AWQM
-          Copy-Item docs -Destination dist\AWQM\docs -Recurse
           python -m pip freeze | Set-Content -Encoding utf8 dist\AWQM\BUILD-DEPENDENCIES.txt
+          python tools/windows_runtime.py stage-docs dist/AWQM
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item dist\AWQM\BUILD-DEPENDENCIES.txt -Destination BUILD-DEPENDENCIES.txt
           Compress-Archive -Path dist\AWQM -DestinationPath $zip
           $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()

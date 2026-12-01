@@ -78,7 +78,7 @@ class ManualTests(unittest.TestCase):
 
     def test_manual_binding_and_worker_permission(self):
         from awqm.worker import ControllerWorker
-        from awqm.fixture_session import FixtureSession
+        from tools.fixtures.fixture_session import FixtureSession
         from awqm.aos8 import inventory
         from awqm.manual_jobs import bind_ap
         from unittest.mock import patch
@@ -163,7 +163,7 @@ class ManualTests(unittest.TestCase):
 
     def test_pause_requested_rejects_new_reservation(self):
         from awqm.operations import Operations
-        ops=Operations(Path(self.temp.name)/"ops.db",("w1",),clock=self.clock)
+        ops=Operations(Path(self.temp.name)/"ops.db",("w1",),"fixture",clock=self.clock)
         self.broker.operations=ops
         ops.set("local:admin","all",True,0)
         with self.assertRaises(ReservationRejected):self.reserve()

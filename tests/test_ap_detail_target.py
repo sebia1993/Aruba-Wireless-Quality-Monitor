@@ -4,7 +4,7 @@ from dataclasses import replace
 from unittest.mock import patch
 from awqm.ap_detail_target import current_ap_binding, binding_from_physical_id
 from awqm.field_validation import Approval
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.live_clients import ClientApproval
 from awqm.jobs import Jobs
 from awqm.worker import ControllerWorker

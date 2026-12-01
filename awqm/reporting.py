@@ -1,4 +1,4 @@
-"""Bounded synthetic Radio history and safe, offline exports.
+"""Bounded diagnostic Radio history and safe, offline exports.
 
 No operational client identity or raw CLI output is exported. Never infer
 service impact from radio samples. Numeric cells retain numeric semantics;
@@ -8,28 +8,7 @@ import csv,io,html
 from datetime import datetime,timezone,timedelta
 
 KST=timezone(timedelta(hours=9))
-LIMIT=2000
 WINDOWS={"raw":7*86400,"5m":30*86400,"1h":365*86400}
-FIELDS=("radio_id","ap_name","band","channel","observed_at","utilization","interference","noise","source")
-AGG_FIELDS=("radio_id","band","channel","bucket","observed","valid","risky","utilization_avg","utilization_min","utilization_max","interference_avg","noise_avg","source")
-
-def history_report(store,radio_id,start,end,resolution="raw"):
-    if store.mode!="demo":raise ValueError("demo export only")
-    if not isinstance(radio_id,str) or not 1<=len(radio_id)<=160:
-        raise ValueError("invalid radio id")
-    if resolution not in WINDOWS or not isinstance(start,int) or not isinstance(end,int) or not 0<=start<end or end-start>WINDOWS[resolution]:
-        raise ValueError("invalid history range")
-    if not any(r["radio_id"]==radio_id for r in store.snapshot()["radios"]):
-        raise ValueError("unobserved Radio")
-    rows=store.history(radio_id,start,end,resolution,LIMIT+1)
-    truncated=len(rows)>LIMIT
-    rows=rows[:LIMIT]
-    if any(r.get("source")!="synthetic" for r in rows):raise ValueError("synthetic observations required")
-    fields=FIELDS if resolution=="raw" else AGG_FIELDS
-    return {"mode":"demo","field_validated":False,"radio_id":radio_id,"start":start,"end":end,
-            "resolution":resolution,"count":len(rows),"limit":LIMIT,"truncated":truncated,
-            "fields":list(fields),"rows":[{k:r.get(k) for k in fields} for r in rows],
-            "note":"Synthetic observations only. Missing intervals do not indicate recovery or downtime. Service impact and cause not verified."}
 
 def cell(value):
     if value is None:return ""
@@ -45,6 +24,8 @@ def timestamp(t):
 
 def _diagnostic_history_metadata(report):
     """Metadata for returned observations only, not expected RF coverage."""
+    if report.get("mode")!="diagnostic":
+        raise ValueError("diagnostic history required")
     coverage=report["coverage"]
     return {
         "query_radio_token":report["radio_id"],
@@ -61,43 +42,39 @@ def _diagnostic_history_metadata(report):
 
 
 def csv_report(report):
+    meta=_diagnostic_history_metadata(report)
     out=io.StringIO(newline="")
     writer=csv.writer(out)
     # Preserve existing observation columns and numeric cell semantics.
     header=["mode","field_validated","range_start_kst","range_end_kst","resolution","truncated"]+report["fields"]
     prefix=[report["mode"],False,timestamp(report["start"]),timestamp(report["end"]),report["resolution"],report["truncated"]]
-    diagnostic=report["mode"]=="diagnostic"
-    meta=_diagnostic_history_metadata(report) if diagnostic else {}
     values=[cell(v) for v in meta.values()]
-    writer.writerow(header+(["record_type",*meta] if diagnostic else []))
+    writer.writerow(header+["record_type",*meta])
     for r in report["rows"]:
-        writer.writerow(prefix+[cell(r[k]) for k in report["fields"]]+
-                        (["observation",*values] if diagnostic else []))
+        writer.writerow(prefix+[cell(r[k]) for k in report["fields"]]+["observation",*values])
     # An empty successful diagnostic query must still identify its bounds,
     # coverage and limitations. This row is not an observation.
-    if diagnostic and not report["rows"]:
+    if not report["rows"]:
         writer.writerow(prefix+[""]*len(report["fields"])+["query_metadata",*values])
     return ("\ufeff"+out.getvalue()).encode("utf-8")
 
 def html_report(report):
+    metadata=_diagnostic_history_metadata(report)
     esc=lambda x:html.escape("" if x is None else str(x),quote=True)
     rows="".join("<tr>"+"".join("<td>"+esc(r[k])+"</td>" for k in report["fields"])+"</tr>" for r in report["rows"])
     headers="".join("<th>"+esc(k)+"</th>" for k in report["fields"])
-    heading="AWQM 모의 이력 보고서" if report["mode"]=="demo" else "AWQM 현장 검증 전 진단 이력 보고서"
-    notice="모의 데이터" if report["mode"]=="demo" else "실제 진단 관측 · 필드 의미 및 호환성 미검증"
-    coverage_html=""
-    if report["mode"]=="diagnostic":
-        metadata=_diagnostic_history_metadata(report)
-        labels={
-            "query_radio_token":"조회 Radio 토큰", "returned_rows":"반환된 행 수",
-            "row_limit":"최대 반환 행 수", "returned_observed_samples":"반환된 관측 표본 수",
-            "returned_valid_samples":"반환된 유효 표본 수",
-            "first_returned_at_kst":"최초 반환 시각(KST)", "last_returned_at_kst":"최종 반환 시각(KST)",
-            "complete_days_only":"완료된 집계 날짜만 조회", "coverage_scope":"집계 범위",
-            "service_impact":"서비스 영향",
-        }
-        coverage_html="<h2>조회 결과의 관측 범위</h2><p>반환된 행만 집계합니다. 전체 기간의 수집 성공률이 아닙니다. 빈 결과 및 미관측 구간은 정상화 또는 장애의 증거가 아닙니다.</p><table border='1'>"
-        coverage_html+="".join("<tr><th>"+esc(labels[k])+"</th><td>"+esc(v if v is not None else "미확인")+"</td></tr>" for k,v in metadata.items())+"</table>"
+    heading="AWQM 현장 검증 전 진단 이력 보고서"
+    notice="실제 진단 관측 · 필드 의미 및 호환성 미검증"
+    labels={
+        "query_radio_token":"조회 Radio 토큰", "returned_rows":"반환된 행 수",
+        "row_limit":"최대 반환 행 수", "returned_observed_samples":"반환된 관측 표본 수",
+        "returned_valid_samples":"반환된 유효 표본 수",
+        "first_returned_at_kst":"최초 반환 시각(KST)", "last_returned_at_kst":"최종 반환 시각(KST)",
+        "complete_days_only":"완료된 집계 날짜만 조회", "coverage_scope":"집계 범위",
+        "service_impact":"서비스 영향",
+    }
+    coverage_html="<h2>조회 결과의 관측 범위</h2><p>반환된 행만 집계합니다. 전체 기간의 수집 성공률이 아닙니다. 빈 결과 및 미관측 구간은 정상화 또는 장애의 증거가 아닙니다.</p><table border='1'>"
+    coverage_html+="".join("<tr><th>"+esc(labels[k])+"</th><td>"+esc(v if v is not None else "미확인")+"</td></tr>" for k,v in metadata.items())+"</table>"
     return ("<!doctype html><html lang='ko'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>"+esc(heading)+"</title><h1>"+esc(heading)+"</h1>"
         "<p>"+esc(notice)+" · 현장 검증 전 · 실제 서비스 영향 및 원인 미확인</p>"

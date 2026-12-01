@@ -57,7 +57,7 @@ class ConfigTests(unittest.TestCase):
         from awqm.cluster import ClusterMonitor
         from awqm.diagnostic import run_trial
         from awqm.engine import Engine
-        from awqm.fixture_session import FixtureSession
+        from tools.fixtures.fixture_session import FixtureSession
         from awqm.operations import configured_ops
         from awqm.storage import Store
         from awqm.worker import ClusterWorkers, ControllerWorker

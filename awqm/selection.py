@@ -6,9 +6,9 @@ from .ap_detail_target import binding_from_physical_id
 COMMAND="show ap debug client-table"
 
 class Selector:
-    def __init__(self,per_wlc=5,per_round=2,cooldown=60,allow_attested=False):
+    def __init__(self,per_wlc=5,per_round=2,cooldown=60):
         self.per_wlc=per_wlc;self.per_round=per_round;self.cooldown=cooldown
-        self.last={};self.allow_attested=allow_attested
+        self.last={}
         self.controller_last={}
     def plan(self,rows,now,workers):
         """Only fresh persistent service Radio observations; group by physical AP."""
@@ -17,7 +17,7 @@ class Selector:
         ranked=defaultdict(dict)
         groups_by_controller = defaultdict(dict)
         for r in rows:
-            if (r.get("source")!=("attested-radio" if self.allow_attested else "synthetic") or r.get("status")!="PERSISTENT" or
+            if (r.get("source")!="attested-radio" or r.get("status")!="PERSISTENT" or
                 not r.get("open_incident") or not r.get("complete") or
                 not 0<=now-r["observed_at"]<=90 or r["controller"] not in workers):
                 continue
@@ -25,7 +25,7 @@ class Selector:
             if score is None:continue
             if r.get("common_group"):
                 try:
-                    binding = binding_from_physical_id(r["ap_id"]) if self.allow_attested else None
+                    binding = binding_from_physical_id(r["ap_id"])
                 except ValueError:
                     continue
                 # A manual reservation can target another Radio on the same AP.
@@ -45,15 +45,14 @@ class Selector:
             active_ap={j.target for j in jobs if j.status in ("queued","running","deferred")}
             bindings={j.binding:j for j in jobs if j.binding}
             group_by_target = groups_by_controller[controller]
-            if self.allow_attested:
-                # Last admission survives restart in the protected AP ledger.
-                for ap_id in group:
-                    try:binding=binding_from_physical_id(ap_id)
-                    except ValueError:continue
-                    previous=bindings.get(binding)
-                    if previous:
-                        ident=(controller,ap_id)
-                        self.last[ident]=max(self.last.get(ident,float("-inf")),previous.created)
+            # Last admission survives restart in the protected AP ledger.
+            for ap_id in group:
+                try:binding=binding_from_physical_id(ap_id)
+                except ValueError:continue
+                previous=bindings.get(binding)
+                if previous:
+                    ident=(controller,ap_id)
+                    self.last[ident]=max(self.last.get(ident,float("-inf")),previous.created)
             choices=sorted(group.values(),key=lambda x:(
                 self.last.get((controller,x[1]["ap_id"]),float("-inf")),x[0]))
             used_groups=set()
@@ -67,10 +66,10 @@ class Selector:
                 rid=hashlib.sha256(f'{controller}|{r["ap_id"]}|{r["observed_at"]//60}'.encode()).hexdigest()[:32]
                 try:
                     # Live selection must carry the physical identity captured
-                    # by the merged Radio observation. Demo jobs stay separate.
-                    kwargs={"binding":binding_from_physical_id(r["ap_id"])} if self.allow_attested else {}
-                    if self.allow_attested and r.get("context"):kwargs["context"]=r["context"]
-                    if self.allow_attested and hasattr(w,"admits_automatic_detail"):
+                    # by the merged Radio observation.
+                    kwargs={"binding":binding_from_physical_id(r["ap_id"])}
+                    if r.get("context"):kwargs["context"]=r["context"]
+                    if hasattr(w,"admits_automatic_detail"):
                         if not w.admits_automatic_detail(r["ap_name"],kwargs["binding"]):continue
                     # Manual submissions hold the same per-WLC queue lock.
                     with w.jobs.lock:

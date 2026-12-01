@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from awqm.operations import Operations,OperationConflict,OperationRejected,configured_ops
 from awqm.worker import ControllerWorker
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.engine import Engine
 from awqm.storage import Store
 from awqm.scheduler import Scheduler,Poll
@@ -13,7 +13,7 @@ from awqm.auth import Auth,AuthBusy,AuthDenied
 class OperationTests(unittest.TestCase):
     def test_concurrent_change_after_confirmation_preserves_revision_and_consumes_proof(self):
         with tempfile.TemporaryDirectory() as root:
-            ops=Operations(Path(root)/"ops.db",("w1","w2"))
+            ops=Operations(Path(root)/"ops.db",("w1","w2"),"fixture")
             auth=Auth({"admin":"admin"},lambda u,p:True)
             token=auth.login("admin","fixture");csrf=auth.session(token).csrf
             scope=("w1","pause",0);proof=auth.reauthenticate_collection(token,csrf,scope,"fixture")
@@ -74,7 +74,7 @@ class OperationTests(unittest.TestCase):
                     return super().run(name,*a,**kw)
             w=ControllerWorker("w1",lambda:Slow(1),clock,clock,mode="standard")
             store=Store(p/"data",mode="diagnostic")
-            ops=Operations(p/"ops.db",("w1",),clock=clock)
+            ops=Operations(p/"ops.db",("w1",),"fixture",clock=clock)
             e=Engine([w],store,clock=clock,wall=clock)
             try:
                 e.apply_operations(ops.snapshot())
@@ -109,7 +109,7 @@ class OperationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);t=[1000];clock=lambda:t[0]
             w=[ControllerWorker(f"w{i}",lambda i=i:FixtureSession(i),clock,clock,mode="standard") for i in (1,2)]
-            ops=Operations(p/"ops.db",("w1","w2"),clock=clock)
+            ops=Operations(p/"ops.db",("w1","w2"),"fixture",clock=clock)
             e=Engine(w,Store(p/"data",mode="diagnostic"),clock=clock,wall=clock)
             try:
                 e.apply_operations(ops.set("local:admin","w1",True,0))
@@ -127,7 +127,7 @@ class OperationTests(unittest.TestCase):
             finally:e.close()
     def test_personal_auth_respects_desired_pause(self):
         with tempfile.TemporaryDirectory() as root:
-            p=Path(root);ops=Operations(p/"ops.db",("w1",),clock=lambda:1000)
+            p=Path(root);ops=Operations(p/"ops.db",("w1",),"fixture",clock=lambda:1000)
             w=ControllerWorker("w1",lambda:FixtureSession(1),lambda:1000,lambda:1000)
             self.assertEqual(w.tick().status,"success")
             called=[];verifier=CoordinatedVerifier(w,SimpleNamespace(lock=threading.Lock()),lambda *a:called.append(a) or True,threading.Event(),ops)

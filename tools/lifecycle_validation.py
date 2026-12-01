@@ -5,11 +5,11 @@ Measure real durations without claiming full-cardinality qualification.
 """
 import time
 from pathlib import Path
-from .model import Radio
-from .storage import Store,day_for,day_start
-from .maintenance import verified_backup,verify,restore_new,write_json
+from awqm.model import Radio
+from awqm.storage import Store,day_for,day_start
+from awqm.maintenance import verified_backup,verify,restore_new,write_json
 from .scale_validation import p95
-from . import __version__
+from awqm import __version__
 
 
 class _Interrupted(RuntimeError):

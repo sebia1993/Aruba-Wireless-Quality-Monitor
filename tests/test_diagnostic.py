@@ -109,7 +109,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(s.calls,[])
         self.assertTrue(all(x["status"]=="budget_deferred" for x in r.commands))
     def test_no_synthetic_data_in_diagnostic(self):
-        from awqm.demo import synthetic_rows
+        from tools.fixtures.demo import synthetic_rows
         with tempfile.TemporaryDirectory() as root:
             s=Store(root,mode="diagnostic")
             with self.assertRaises(ValueError):s.save(next(synthetic_rows(120)))

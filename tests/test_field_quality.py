@@ -8,7 +8,7 @@ from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
 from awqm.model import Radio
 from awqm.worker import ControllerWorker
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.diagnostic_view import DiagnosticView
 
 FIRMWARE="8.10.0.24"

@@ -8,7 +8,7 @@ from awqm.controller_resources import (memory,datapath,ResourceApproval,load_res
 from awqm.aos8 import ParseError
 from awqm.field_validation import Approval
 from awqm.worker import Reading,ControllerWorker
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.cluster import ClusterMonitor
 from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView

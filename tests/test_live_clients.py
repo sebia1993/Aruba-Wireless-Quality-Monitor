@@ -212,7 +212,7 @@ class LiveClientTests(unittest.TestCase):
 
     def test_worker_rechecks_before_live_cli(self):
         from awqm.worker import ControllerWorker
-        from awqm.fixture_session import FixtureSession
+        from tools.fixtures.fixture_session import FixtureSession
         from unittest.mock import patch
         s=FixtureSession(1)
         now=[1000]

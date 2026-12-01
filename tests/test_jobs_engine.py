@@ -51,6 +51,14 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(w.jobs.get(j.job_id).reason,"target_anchor_unverified")
 
 class EngineTests(unittest.TestCase):
+    def test_legacy_simulation_cannot_start(self):
+        _, _, worker = setup()
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root, mode="diagnostic")
+            with self.assertRaises(TypeError):
+                Engine([worker], store, simulation=True)
+            self.assertEqual(store.snapshot()["radios"], [])
+
     def test_independent_worker_and_single_writer(self):
         c,s,w=setup()
         # Real-time execution uses a monotonic clock; advance the injected

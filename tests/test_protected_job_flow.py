@@ -14,7 +14,7 @@ from unittest.mock import patch
 from awqm import field_validation, live_clients
 from awqm.aos8 import merge_radios
 from awqm.durable_jobs import ProtectedJobs
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.quality_ledger import QualityLedger
 from awqm.service_runtime import configure_detail_jobs
 from awqm.storage import Store
@@ -145,7 +145,7 @@ class ProtectedJobFlowTests(unittest.TestCase):
             # Substitute only the local CPU/target gate. Use the production
             # worker admission, physical IDs, shared SQLite journal and restart.
             with patch.object(w, "admits_automatic_detail", return_value=True):
-                planned = Selector(allow_attested=True, cooldown=180).plan(rows, now, {"w1": w})
+                planned = Selector(cooldown=180).plan(rows, now, {"w1": w})
                 self.assertEqual([w.jobs.get(j).target for _, j in planned], ["AP1"])
                 auto = planned[0][1]
                 manual = w.jobs.submit("manual-individual", COMMAND, "AP2", now, 180,
@@ -157,7 +157,7 @@ class ProtectedJobFlowTests(unittest.TestCase):
                 self.assertEqual(w.jobs.get(manual.job_id).reason, "interrupted_outcome_unknown")
                 self.assertEqual(w.jobs.get(auto).reason, "restart_context_lost")
                 updated = [dict(r, observed_at=now) for r in rows]
-                planned = Selector(allow_attested=True, cooldown=180).plan(updated, now, {"w1": w})
+                planned = Selector(cooldown=180).plan(updated, now, {"w1": w})
                 self.assertEqual([w.jobs.get(j).target for _, j in planned], ["AP3"])
 
     def test_abrupt_process_exit_never_replays_inflight_request(self):

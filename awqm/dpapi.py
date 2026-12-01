@@ -60,4 +60,4 @@ def smoke():
     data=secrets.token_bytes(32)
     encrypted=protect(data)
     if encrypted==data or unprotect(encrypted)!=data:raise DPAPIError("round trip failed")
-    print("DPAPI user-scope round trip passed (synthetic value; current process identity only)")
+    print("DPAPI user-scope round trip passed for the current process identity")

@@ -1,5 +1,5 @@
 """Invented CLI fixtures only. Never opens a socket or reads credentials."""
-from .worker import ControllerWorker
+from awqm.worker import ControllerWorker
 
 def table(title,fields,rows,footer):
     widths=[max(len(k),*(len(str(r[i])) for r in rows),1)+3 for i,k in enumerate(fields)]

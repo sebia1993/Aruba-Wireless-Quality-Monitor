@@ -74,7 +74,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
 def verify(source):
     root=Path(source).resolve()
     m=json.loads((root/"manifest.json").read_text(encoding="utf-8"))
-    if m.get("format")!=1 or m.get("scope") not in ("radio-core-only","radio-core-audit") or m.get("mode") not in ("demo","diagnostic"):
+    if m.get("format")!=1 or m.get("scope") not in ("radio-core-only","radio-core-audit") or m.get("mode")!="diagnostic":
         raise ValueError("unsupported backup manifest")
     names=m.get("files")
     hashes=m.get("sha256")
@@ -178,8 +178,7 @@ def restore_new(source,destination):
         for name in m["files"]:
             shutil.copyfile(src/name,stage/name)
             if digest(stage/name)!=m["sha256"][name]:raise ValueError("backup changed during restore")
-        if m["mode"] == "diagnostic":
-            _validate_restored_incident_links(stage/"core.db")
+        _validate_restored_incident_links(stage/"core.db")
         # A backup without raw data cannot recreate historical partitions
         # from isolated late-arriving records. Mark those days retired.
         restored=Store(stage,mode=m["mode"])

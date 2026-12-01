@@ -8,12 +8,12 @@ import argparse,concurrent.futures,json,math,platform,shutil,sys,tempfile,time
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
-from .fixture_session import table
-from .worker import ControllerWorker
-from .engine import Engine
-from .storage import Store
-from .diagnostic_view import DiagnosticView
-from .maintenance import BackgroundMaintenance,Maintenance,write_json
+from tools.fixtures.fixture_session import table
+from awqm.worker import ControllerWorker
+from awqm.engine import Engine
+from awqm.storage import Store
+from awqm.diagnostic_view import DiagnosticView
+from awqm.maintenance import BackgroundMaintenance,Maintenance,write_json
 
 def mac(prefix,n):
     return ":".join([f"{prefix:02x}",*map(lambda x:f"{x:02x}",n.to_bytes(5,"big"))])

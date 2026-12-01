@@ -1516,9 +1516,9 @@ class ControllerLoadReviewTests(unittest.TestCase):
         blocks={("5GHz","44+"):ChannelBlock("5GHz",44,(44,48),True),
                 ("5GHz","48-"):ChannelBlock("5GHz",48,(44,48),True)}
         with tempfile.TemporaryDirectory() as root:
-            demo_store=Store(root+"/demo",mode="demo")
+            demo_store=Mock(mode="demo")
             with self.assertRaises(ValueError):
-                Engine([Mock(controller="w1")],demo_store,simulation=True,auto_common_incidents=True)
+                Engine([Mock(controller="w1")],demo_store,auto_common_incidents=True)
             store=Store(root+"/diag",mode="diagnostic")
             ledger=QualityLedger(store)
             for t in (1000,1180,1360):

@@ -30,7 +30,7 @@ from awqm.aos8 import ControllerSnapshot
 from awqm.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS, handler_for
-from awqm.https_validation import certificate
+from tools.https_validation import certificate
 from awqm.maintenance import write_json
 from awqm.model import Radio
 from awqm.quality_ledger import QualityLedger
@@ -478,7 +478,7 @@ def browser_test(output, display_channels=()):
         stop=threading.Event()
         interests_store=UserInterests(root/"interests.db")
         from awqm.operations import Operations
-        operations=Operations(root/"operations.db",("WLC-1","WLC-2"))
+        operations=Operations(root/"operations.db",("WLC-1","WLC-2"),"fixture")
         server=RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,operations=operations,stop=stop,interests=interests_store),tls_context(cert,key))
         cfg.authority=f"127.0.0.1:{server.server_port}"
         url="https://"+cfg.authority

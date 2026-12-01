@@ -11,7 +11,7 @@ from uuid import uuid4
 from awqm.collection_owner import CollectionBusy, _windows_lease, collection_lease, local_collection_lease
 from awqm.device_monitor import DeviceMonitor
 from awqm.device_profiles import DeviceProfile
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.ssh_shell import ShellSession
 from types import SimpleNamespace
 

@@ -7,12 +7,12 @@ backup/SCM/soak qualification.
 """
 import json,shutil,time
 from pathlib import Path
-from .storage import Store,RAW_SCHEMA,AGG_SCHEMA,AGG_COLUMNS,day_for,day_start,disk_level
-from .model import Radio
-from .diagnostic_view import DiagnosticView
-from .maintenance import write_json
+from awqm.storage import Store,RAW_SCHEMA,AGG_SCHEMA,AGG_COLUMNS,day_for,day_start,disk_level
+from awqm.model import Radio
+from awqm.diagnostic_view import DiagnosticView
+from awqm.maintenance import write_json
 from .scale_validation import p95
-from . import __version__
+from awqm import __version__
 
 FULL=4000
 SOURCE="aos8-cli-unvalidated"

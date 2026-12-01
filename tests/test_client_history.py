@@ -1,9 +1,9 @@
 import tempfile,unittest,json
 from pathlib import Path
-from awqm.client_history import ClientHistory,map_samples
+from tools.fixtures.client_history import ClientHistory,map_samples
 from awqm.client import client_table,bss_table
 from awqm.aos8 import associations,radio_summary,inventory,active_details,ControllerSnapshot,merge_radios
-from awqm.fixture_session import fixtures
+from tools.fixtures.fixture_session import fixtures
 from dataclasses import replace
 
 def data(n,at):

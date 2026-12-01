@@ -133,7 +133,7 @@ class DiagnosticHTTPTests(unittest.TestCase):
             worker.client_approval=ClientApproval("tag",t-1000,t+3600,False)
             manual=ManualReservations(view,{"w1":worker},audit,threading.Event(),lambda:t)
             from awqm.operations import Operations
-            operations=Operations(p/"ops.db",("w1",))
+            operations=Operations(p/"ops.db",("w1",),"fixture")
             server=RestrictedTLS(proxy,handler_for(view,auth,audit,proxy,manual,operations,
                 maintenance_status=lambda:{"available":True,"retention_enabled":False,"policy_editable":False}),tls_context(c,k))
             proxy.authority=f"127.0.0.1:{server.server_port}"

@@ -3,11 +3,11 @@ from dataclasses import fields
 from pathlib import Path
 import time
 
-from .engine import Engine
-from .maintenance import write_json
-from .model import Radio
+from awqm.engine import Engine
+from awqm.maintenance import write_json
+from awqm.model import Radio
 from .scale_validation import mac, p95, workers
-from .storage import Store
+from awqm.storage import Store
 
 
 def cadence_slot(observed, committed, offset, cycles):

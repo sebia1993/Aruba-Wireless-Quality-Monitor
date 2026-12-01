@@ -181,7 +181,7 @@ class LiveNeighborTests(unittest.TestCase):
             self.assertIn("RF05",[x["code"] for x in d["evidence"]["candidates"]])
 
     def test_worker_query_gate(self):
-        from awqm.fixture_session import FixtureSession
+        from tools.fixtures.fixture_session import FixtureSession
         from awqm.client import bss_table
         from test_rf_neighbors import fixture
         from unittest.mock import patch

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from awqm.field_validation import Approval
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.jobs import DETAIL_COMMANDS
 from awqm.live_ap_ports import PortApproval, load_port_approvals, CHECKS, CONTRACT
 from awqm.manual_jobs import bind_ap

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from awqm.engine import Engine
-from awqm.scale_validation import workers
+from tools.scale_validation import workers
 from awqm.storage import Store
 
 

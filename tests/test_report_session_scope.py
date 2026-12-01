@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from awqm.audit import AuditLog
 from awqm.auth import Auth
 from awqm.diagnostic_web import COOKIE, RestrictedTLS, handler_for
-from awqm.https_validation import certificate
+from tools.https_validation import certificate
 from awqm.report_jobs import ReportJobs
 from awqm.web_config import tls_context
 

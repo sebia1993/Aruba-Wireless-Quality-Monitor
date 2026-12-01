@@ -1,7 +1,8 @@
 """Deterministic, synthetic-only data. No network credentials or site identifiers."""
 from dataclasses import asdict
 import json, time
-from .model import Radio
+from awqm.analysis import State, advance
+from awqm.model import Radio
 from .parser import normalized_snapshot
 
 def synthetic_rows(now=None, count=12):
@@ -12,13 +13,20 @@ def synthetic_rows(now=None, count=12):
         busy=i in (0,2,5)
         yield Radio(f"{ap}:{i%2}",ap,ap,f"WLC-{(i//2)%4+1}",band,44 if i%2==0 else 6,
                     now,90 if busy else 20+i,42 if i==5 else 5,-78 if i==5 else -94,
-                    20+i,epoch="demo-1")
-def seed(store, now=None):
-    now=int(time.time()) if now is None else now
-    for offset in (120,60,0):
-        rows=[asdict(r) for r in synthetic_rows(now-offset)]
-        fixture=json.dumps({"schema":"awqm.synthetic.radio.v1","complete":True,"count":len(rows),"rows":rows})
-        store.save_batch(normalized_snapshot(fixture))
+                    20+i,source="synthetic",epoch="demo-1")
+def radio_snapshot(now):
+    """Evaluate three fixture cycles in memory without creating a data store."""
+    states = {}
+    latest = {}
+    for offset in (120, 60, 0):
+        rows = [asdict(r) for r in synthetic_rows(now - offset)]
+        response = {"schema": "awqm.synthetic.radio.v1", "complete": True,
+                    "count": len(rows), "rows": rows}
+        for radio in normalized_snapshot(json.dumps(response)):
+            state = advance(states.get(radio.radio_id, State()), radio)
+            states[radio.radio_id] = state
+            latest[radio.radio_id] = {**asdict(radio), **asdict(state)}
+    return list(latest.values())
 
 
 def synthetic_clients(radios):
@@ -26,8 +34,8 @@ def synthetic_clients(radios):
 
     Only current synthetic radios are used; never feed real device data here.
     """
-    from .client import Sample,Airtime,analyze
-    from .model import Radio
+    from awqm.client import Sample,Airtime,analyze
+    from awqm.model import Radio
     out=[]
     for row in radios:
         if row.get("source")!="synthetic":

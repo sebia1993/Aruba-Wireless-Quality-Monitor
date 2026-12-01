@@ -8,7 +8,7 @@ import paramiko
 from awqm.device_monitor import DeviceMonitor
 from awqm.device_profiles import DeviceProfile, DeviceShellUnavailable, HostKeyMismatch
 from awqm.collector import HostKeyUnapproved
-from awqm.fixture_session import FixtureSession, table
+from tools.fixtures.fixture_session import FixtureSession, table
 from awqm.ssh_shell import ShellSession
 
 

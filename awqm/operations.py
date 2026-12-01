@@ -32,7 +32,7 @@ def configured_ops(cfg):
     return ops
 
 class Operations:
-    def __init__(self,path,controllers,binding="fixture",clock=time.time):
+    def __init__(self,path,controllers,binding,clock=time.time):
         self.path=Path(path);self.controllers=tuple(controllers);self.binding=binding;self.clock=clock
         if not self.controllers or len(set(self.controllers))!=len(self.controllers) or any(not ID.fullmatch(k) or k=="all" for k in self.controllers):
             raise ValueError("invalid controller configuration")

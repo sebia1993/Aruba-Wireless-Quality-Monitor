@@ -1,5 +1,7 @@
 import hashlib
 import io
+from pathlib import Path
+import tempfile
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -8,6 +10,41 @@ from tools import windows_runtime as runtime
 
 
 class WindowsRuntimeTests(unittest.TestCase):
+    def test_frozen_inventory_rejects_fixtures_and_seed_data(self):
+        assets = {"awqm/static/" + name for name in runtime.WEB_ASSETS}
+        modules = {"awqm.desktop_web", "awqm.engine", "awqm.live_clients"}
+        runtime.verify_live_inventory(modules, assets)
+        for unexpected in ("awqm.client_history", "awqm.parser", "awqm.fixture_session",
+                           "tools.fixtures.demo", "tests.test_demo"):
+            with self.subTest(module=unexpected), self.assertRaisesRegex(ValueError, "module inventory"):
+                runtime.verify_live_inventory(modules | {unexpected}, assets)
+        for unexpected in ("awqm/static/index.html", "awqm/static/fixtures/seed.json",
+                           "awqm/fixtures/devices.csv", "seed/data.sqlite3", "old.db-wal"):
+            with self.subTest(asset=unexpected), self.assertRaises(ValueError):
+                runtime.verify_live_inventory(modules, assets | {unexpected})
+        with self.assertRaisesRegex(ValueError, "resources"):
+            runtime.verify_live_inventory(modules, assets - {"awqm/static/devices.html"})
+
+    def test_release_folder_contains_only_operator_documents_and_build_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload = Path(directory)
+            for name in ("AWQM.exe", "VERSION.txt", "README.md", "native-runtime.json",
+                         "BUILD-DEPENDENCIES.txt"):
+                (payload / name).touch()
+            (payload / "_internal").mkdir()
+            seed = payload / "samples.json"
+            seed.touch()
+            with self.assertRaisesRegex(ValueError, "samples.json"):
+                runtime.stage_operator_documents(payload)
+            seed.unlink()
+            runtime.stage_operator_documents(payload)
+            docs = payload / "docs"
+            self.assertTrue((docs / "WINDOWS_SERVICE.md").is_file())
+            self.assertTrue((docs / "AP_PORT_OBSERVATION.md").is_file())
+            self.assertFalse((docs / "HISTORY.md").exists())
+            self.assertFalse((docs / "superpowers").exists())
+            self.assertEqual({p.name for p in docs.iterdir()}, runtime.OPERATOR_DOCUMENTS)
+
     def test_sqlite_vendor_digest_checked_before_reading_archive(self):
         with self.assertRaisesRegex(ValueError, "digest"):
             runtime.sqlite_dll(b"corrupt archive")

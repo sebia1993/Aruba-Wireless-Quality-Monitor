@@ -177,7 +177,7 @@ class StationTests(unittest.TestCase):
 
     def test_worker_live_station_job(self):
         from awqm.worker import ControllerWorker
-        from awqm.fixture_session import FixtureSession
+        from tools.fixtures.fixture_session import FixtureSession
         from awqm.field_validation import Approval
         from unittest.mock import patch
         from awqm.aos8 import associations

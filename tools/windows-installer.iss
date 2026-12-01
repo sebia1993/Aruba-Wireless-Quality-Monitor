@@ -40,7 +40,7 @@ Source: "{#ServiceArchive}"; DestDir: "{commonpf}\AWQM Setup\Packages\{#ProductV
 Source: "{#ServiceManifest}"; DestDir: "{commonpf}\AWQM Setup\Packages\{#ProductVersion}"; Check: IsAdminInstallMode; Flags: ignoreversion
 
 [InstallDelete]
-; Remove only retired dashboard assets left by an older in-place installation.
+; Remove known retired files shipped by earlier in-place installations.
 Type: files; Name: "{app}\_internal\awqm\static\index.html"; Check: not StageUpgrade
 Type: files; Name: "{app}\_internal\awqm\static\app.js"; Check: not StageUpgrade
 Type: files; Name: "{app}\capacity-result.json"; Check: not StageUpgrade
@@ -50,6 +50,20 @@ Type: files; Name: "{app}\lifecycle-result.json"; Check: not StageUpgrade
 Type: files; Name: "{app}\ssh-validation-result.json"; Check: not StageUpgrade
 Type: files; Name: "{app}\docs\ENGINE_DEMO.md"; Check: not StageUpgrade
 Type: files; Name: "{app}\docs\SECURITY_PREVIEW.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\CI_WORKFLOW.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\DEPENDENCY_AUDIT.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\DESIGN.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\ENGINE.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\FOLLOWUP_ACCEPTANCE.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\FOLLOWUP_DEVELOPMENT_REPORT_KO.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\HISTORY.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\PROGRESS.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\REMAINING_DEVELOPMENT_REPORT_KO.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\STATUS.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\V1_REQUIREMENTS_TRACKER.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\VALIDATION.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\superpowers\plans\2026-11-25-device-settings.md"; Check: not StageUpgrade
+Type: files; Name: "{app}\docs\superpowers\specs\2026-11-25-device-settings-design.md"; Check: not StageUpgrade
 
 [Icons]
 Name: "{autoprograms}\Aruba Wireless Quality Monitor"; Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; Check: not StageUpgrade

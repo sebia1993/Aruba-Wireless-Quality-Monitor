@@ -698,7 +698,7 @@ Statuses are evidence-based; partial means primitives or conditional integration
 
 ### 역사 기록 — 2026-12-01의 4단계 상태 구분표
 
-이 표에 등장하는 `v0.47.0`과 `AWQM.exe --validate-scale`은 당시 배포 및 검증 경로다. 현재 전체 보존 시험은 [검증 환경 준비](VALIDATION.md)에 따라 후보 SHA를 체크아웃하고 `python -m awqm.scale_validation retained-full --output <새 경로>`로 실행한다. 단일 설치 EXE와 소스 기반 규모 검증 도구는 각각 별도로 제공한다.
+이 표에 등장하는 `v0.47.0`과 `AWQM.exe --validate-scale`은 당시 배포 및 검증 경로다. 현재 전체 보존 시험은 [검증 환경 준비](VALIDATION.md)에 따라 후보 SHA를 체크아웃하고 `python -m tools.scale_validation retained-full --output <새 경로>`로 실행한다. 단일 설치 EXE와 소스 기반 규모 검증 도구는 각각 별도로 제공한다.
 
 | 상태 구분 | 해당 항목 | 현재 확보 범위 및 비고 |
 |---|---|---|

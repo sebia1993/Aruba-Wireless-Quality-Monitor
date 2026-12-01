@@ -7,7 +7,7 @@ from awqm.ap_anchors import STANDBY,UAC,CONTRACT,CHECKS,standby,uac_database,loa
 from awqm.aos8 import ParseError,inventory,merge_radios,ControllerSnapshot,active_details,radio_summary
 from awqm.collector import command
 from awqm.worker import ControllerWorker,Reading
-from awqm.fixture_session import FixtureSession,table
+from tools.fixtures.fixture_session import FixtureSession,table
 from awqm.field_validation import Approval
 from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView

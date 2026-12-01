@@ -7,14 +7,14 @@ from awqm.model import Radio
 
 T=day_start("20261101")+3600
 def row(t=T,u=90,epoch="1",**kw):
-    return replace(Radio("r:0","r","DEMO","w1","5GHz",44,t,u,5,-94,2,epoch=epoch),**kw)
+    return replace(Radio("r:0","r","DEMO","w1","5GHz",44,t,u,5,-94,2,source="aos8-cli-unvalidated",epoch=epoch),**kw)
 
 class StorageLifecycle(unittest.TestCase):
     def test_batch_and_recovery(self):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root)
             self.assertEqual(s.save_batch([row(T),row(T+60),row(T+120)]),3)
-            self.assertTrue(s.snapshot()["radios"][0]["open_incident"])
+            self.assertFalse(s.snapshot()["radios"][0]["open_incident"])
             self.assertEqual(s.save_batch([row(T),row(T+120)]),0)
             # Simulate a stop after core staging, before any raw commit.
             payload=s._encode(row(T+180,u=25))
@@ -23,7 +23,7 @@ class StorageLifecycle(unittest.TestCase):
             s2=Store(root)
             self.assertEqual(s2.pending_count(),0)
             self.assertEqual(s2.snapshot()["radios"][0]["observed_at"],T+180)
-            self.assertEqual(s2.snapshot()["radios"][0]["status"],"RECOVERING")
+            self.assertEqual(s2.snapshot()["radios"][0]["status"],"UNKNOWN")
             self.assertFalse(s2.save(row(T+180,u=25)))
     def test_replay_after_raw_commit(self):
         with tempfile.TemporaryDirectory() as root:
@@ -44,9 +44,53 @@ class StorageLifecycle(unittest.TestCase):
             s=Store(root)
             s.save(row())
             with self.assertRaises(ValueError):s.save(row(u=22))
-            with self.assertRaises(ValueError):s.save(row(source="aos8-cli-unvalidated"))
-            with self.assertRaises(ValueError):Store(root,mode="diagnostic")
+            for source in ("synthetic","unknown"):
+                with self.assertRaises(ValueError):s.save(row(T+60,source=source))
+            with self.assertRaises(ValueError):Store(root,mode="demo")
             self.assertEqual(s.pending_count(),0)
+
+    def test_existing_demo_database_and_untrusted_pending_receipt_are_isolated(self):
+        with tempfile.TemporaryDirectory() as root:
+            s=Store(root)
+            with s._db(s.root/"core.db") as c:
+                c.execute("UPDATE metadata SET value='demo' WHERE key='mode'")
+            with self.assertRaisesRegex(ValueError,"diagnostic database required"):
+                Store(root)
+            with s._db(s.root/"core.db") as c:
+                self.assertEqual(c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone(),("demo",))
+        with tempfile.TemporaryDirectory() as root:
+            s=Store(root)
+            ident,at,payload,day=s._encode(row())
+            data=json.loads(payload)
+            data["source"]="synthetic"
+            with s._db(s.root/"core.db") as c:
+                c.execute("INSERT INTO pending VALUES(?,?,?,?)",(ident,at,json.dumps(data),day))
+            with self.assertRaisesRegex(ValueError,"staged Radio provenance"):
+                Store(root)
+            self.assertEqual(s.pending_count(),1)
+            self.assertFalse(s._raw_path(day).exists())
+
+    def test_diagnostic_snapshot_and_history_withhold_legacy_fixture_rows(self):
+        with tempfile.TemporaryDirectory() as root:
+            s=Store(root)
+            s.save(row())
+            ident,at,payload,day=s._encode(row(T+60))
+            mixed=json.loads(payload)
+            mixed.update(source="synthetic",radio_id="legacy")
+            with s._db(s.root/"core.db") as c:
+                c.execute("CREATE TABLE transitions(radio_id TEXT,observed_at INTEGER,status TEXT)")
+                c.execute("INSERT INTO transitions VALUES('legacy',?,'PERSISTENT')",(at,))
+                c.execute("INSERT INTO latest VALUES('legacy',?,?,'{}')",(at,json.dumps(mixed)))
+            with s._db(s._raw_path(day)) as raw:
+                raw.execute("INSERT INTO radio_raw VALUES('legacy',?,?)",(at,json.dumps(mixed)))
+            view=s.snapshot()
+            self.assertEqual([r["radio_id"] for r in view["radios"]],[ident])
+            self.assertEqual(view["events"],[])
+            with self.assertRaisesRegex(ValueError,"invalid diagnostic history provenance"):
+                s.history("legacy",T,T+120)
+            self.assertEqual(len(s.history(ident,T,T+120)),1)
+            with s._db(s.root/"core.db") as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM transitions").fetchone(),(1,))
     def test_aggregate_and_late_arrival(self):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root)

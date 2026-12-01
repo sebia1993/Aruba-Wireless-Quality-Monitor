@@ -13,13 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from wsproto import WSConnection,ConnectionType
 from wsproto.events import Request,AcceptConnection,RejectConnection,TextMessage,Ping,CloseConnection
-from .auth import Auth
-from .audit import AuditLog
-from .diagnostic_view import DiagnosticView
-from .diagnostic_web import RestrictedTLS,handler_for
-from .maintenance import write_json
-from .storage import Store
-from .web_config import WebConfig,cert_expiry, tls_context
+from awqm.auth import Auth
+from awqm.audit import AuditLog
+from awqm.diagnostic_view import DiagnosticView
+from awqm.diagnostic_web import RestrictedTLS,handler_for
+from awqm.maintenance import write_json
+from awqm.storage import Store
+from awqm.web_config import WebConfig,cert_expiry, tls_context
 
 def certificate(root):
     from cryptography import x509

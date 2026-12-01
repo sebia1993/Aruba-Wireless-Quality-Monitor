@@ -280,7 +280,7 @@ def run_service(root,stop,on_ready=None):
         live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
         live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
         cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors)
-        engine=Engine(workers,store,site=cfg.site,simulation=False,durable_jobs=False,auto=False,
+        engine=Engine(workers,store,site=cfg.site,
                       quality_ledger=quality,live_clients=live_clients,
                       cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
                       live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,

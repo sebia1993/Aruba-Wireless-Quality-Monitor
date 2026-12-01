@@ -19,7 +19,7 @@ on:
       - 'awqm/storage.py'
       - 'awqm/model.py'
       - 'awqm/maintenance.py'
-      - 'awqm/https_validation.py'
+      - 'tools/https_validation.py'
       - 'tools/browser_validation.py'
       - 'requirements*.txt'
       - '.github/workflows/browser-check.yml'

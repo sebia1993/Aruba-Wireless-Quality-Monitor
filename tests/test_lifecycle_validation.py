@@ -1,6 +1,6 @@
 import json,tempfile,unittest
 from pathlib import Path
-from awqm.lifecycle_validation import lifecycle_test
+from tools.lifecycle_validation import lifecycle_test
 
 
 class LifecycleValidationTests(unittest.TestCase):

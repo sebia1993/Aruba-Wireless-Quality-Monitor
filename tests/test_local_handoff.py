@@ -9,7 +9,7 @@ from awqm.collection_owner import CollectionBusy
 from awqm.device_monitor import DeviceMonitor
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 
 
 def until(check):

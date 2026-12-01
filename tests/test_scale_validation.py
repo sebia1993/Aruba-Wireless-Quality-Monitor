@@ -3,14 +3,14 @@ from pathlib import Path
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
-from awqm.scale_validation import scale_fixtures,scale_test,soak
+from tools.scale_validation import scale_fixtures,scale_test,soak
 from awqm.aos8 import radio_summary,associations,inventory,active_details
 from awqm.client import bss_table
 
 class ScaleValidationTests(unittest.TestCase):
     def test_cadence_credits_only_exact_valid_committed_radios(self):
         from dataclasses import replace
-        from awqm.cadence_validation import valid_publications
+        from tools.cadence_validation import valid_publications
         from awqm.model import Radio
         from awqm.storage import Store
         with tempfile.TemporaryDirectory() as root:
@@ -27,7 +27,7 @@ class ScaleValidationTests(unittest.TestCase):
             self.assertFalse(valid_publications(dict(data,pending_writes=1),published))
 
     def test_cadence_never_credits_stale_or_late_publications(self):
-        from awqm.cadence_validation import cadence_slot
+        from tools.cadence_validation import cadence_slot
         self.assertEqual(cadence_slot(15, 74.9, 15, 3), 0)
         self.assertEqual(cadence_slot(75, 76, 15, 3), 1)
         for observed, committed in ((14, 15), (74, 75), (75, 74), (195, 196)):
@@ -60,7 +60,7 @@ class ScaleValidationTests(unittest.TestCase):
                 self.fail("Soak continued after coverage was lost")
         with tempfile.TemporaryDirectory() as root, ExitStack() as mocks:
             def stub(target, **kwargs):
-                return mocks.enter_context(patch("awqm.scale_validation." + target, **kwargs))
+                return mocks.enter_context(patch("tools.scale_validation." + target, **kwargs))
             stub("win11", return_value=True)
             stub("shutil.disk_usage", return_value=SimpleNamespace(free=110_000_000_000))
             stub("Store")
@@ -100,7 +100,7 @@ class ScaleValidationTests(unittest.TestCase):
             return {"status":maintenance_status}
         with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             def stub(name, **options):
-                return stack.enter_context(patch("awqm.scale_validation." + name, **options))
+                return stack.enter_context(patch("tools.scale_validation." + name, **options))
             stub("win11", return_value=True)
             stub("shutil.disk_usage", return_value=SimpleNamespace(free=110_000_000_000))
             stub("Store")

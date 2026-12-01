@@ -10,7 +10,7 @@ from awqm.storage import Store
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS,handler_for
 from awqm.web_config import WebConfig,cert_expiry, tls_context
-from awqm.https_validation import FixtureSocket,certificate
+from tools.https_validation import FixtureSocket,certificate
 from wsproto.events import AcceptConnection
 
 class HTTPBoundsTests(unittest.TestCase):

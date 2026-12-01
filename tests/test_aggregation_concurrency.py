@@ -21,7 +21,7 @@ class AggregationConcurrencyTests(TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.store = storage.Store(temp.name)
-        self.row = Radio("r:0", "r", "AP", "controller", "5GHz", 44, START, 35, 4, -94, 2)
+        self.row = Radio("r:0", "r", "AP", "controller", "5GHz", 44, START, 35, 4, -94, 2, source="aos8-cli-unvalidated")
         self.store.save(self.row)
 
     @contextmanager

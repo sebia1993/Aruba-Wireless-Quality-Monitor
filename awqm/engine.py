@@ -12,8 +12,6 @@ import shutil
 from .storage import disk_level
 from .aos8 import merge_radios,merge_association_tables
 from .durable_jobs import DurableJobs
-from .selection import Selector
-from .client_history import ClientHistory,map_samples
 from .live_neighbors import COMMAND as NEIGHBOR
 from .ap_anchors import reconcile as reconcile_anchors
 from .controller_load_review import ControllerLoadHistory,review_controller_load
@@ -25,25 +23,19 @@ from .cause_candidates import AttestedCauseInputProvider,normalize_collection_in
 import json
 
 class Engine:
-    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,simulation=False,durable_jobs=False,auto=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None):
+    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None):
         self.workers={w.controller:w for w in workers}
         if not workers or len(self.workers)!=len(workers):
             raise ValueError("unique workers required")
-        if store.mode!=("demo" if simulation else "diagnostic"):raise ValueError("separate mode storage required")
-        if auto and not simulation:raise ValueError("automatic analysis requires validated data; demo only")
-        if simulation and auto_common_incidents:raise ValueError("common incidents require diagnostic mode")
+        if store.mode!="diagnostic":raise ValueError("diagnostic storage required")
         if normalized_cause_inputs is not None:
-            if simulation:
-                raise ValueError("attested cause inputs require diagnostic mode")
             if not isinstance(normalized_cause_inputs,AttestedCauseInputProvider):
                 raise TypeError("normalized_cause_inputs requires AttestedCauseInputProvider")
-        self.simulation=simulation;self.selector=Selector() if auto else None
         self.auto_common_incidents=bool(auto_common_incidents)
         if durable_jobs:
             for w in workers:
                 w.jobs=DurableJobs(store.root/"jobs.db",w.controller,now=wall())
         self.store=store;self.site=site;self.clock=clock;self.wall=wall
-        if simulation and selected_history:raise ValueError("selected history requires diagnostic mode")
         self.selected_history=SelectedHistory(store, pending_limit=max(DEFAULT_PENDING_LIMIT, len(workers))) if selected_history else None
         self.selected_pending=self.selected_history.pending() if self.selected_history else {}
         # At most one immutable accepted receipt per in-flight controller.
@@ -54,10 +46,6 @@ class Engine:
             if not set(self.selected_pending).issubset(self.workers):
                 raise ValueError("pending selected receipt controller unavailable")
             for w in workers:w.retain_selected_history=True
-        self.client_history=ClientHistory(store.root/"client_history.db",simulation=True) if simulation else None
-        self.detail_pending={}
-        self.client_stats_last={}
-        self.active_detail_clients=[]
         self.pool=ThreadPoolExecutor(max_workers=min(4,len(workers)),thread_name_prefix="awqm-wlc")
         self.inflight={};self.snapshots={};self.outcomes={};self.next_tick={}
         self.inventory_associations={}
@@ -69,7 +57,6 @@ class Engine:
         self.normalized_cause_inputs=normalized_cause_inputs
         self._normalized_cause_cache={}
         self.live_clients=live_clients
-        if simulation and live_clients:raise ValueError("live client path is separate from demo")
         self.live_details={};self.live_client_views=[]
         self.cluster_monitor=cluster_monitor;self.cluster_frames={};self.cluster_view=None;self.anchor_views={}
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
@@ -79,17 +66,14 @@ class Engine:
         self.common_initial_previews={}
         self.common_initial_captures={}
         transition_archive=(ClusterTransitionArchive(store)
-                            if cluster_monitor and quality_ledger and not simulation else None)
+                            if cluster_monitor and quality_ledger else None)
         self.cluster_transition_review=ClusterTransitionReview(self.workers,archive=transition_archive)
-        if simulation and live_neighbors:raise ValueError("live neighbor path is separate from demo")
         self.live_neighbors=live_neighbors;self.neighbor_frames={};self.neighbor_pending={};self.neighbor_views={};self.neighbor_refresh_at=None
-        if simulation and association_history:raise ValueError("live history requires diagnostic mode")
         self.association_history=association_history;self.association_frames={};self.association_refresh_at=None
         # Scope peer observations to this engine/site; no cross-lock or SSH.
-        if not simulation:
-            peers = tuple(workers)
-            for w in workers:
-                w.identity_peers = peers
+        peers = tuple(workers)
+        for w in workers:
+            w.identity_peers = peers
     @staticmethod
     def _step(w,cluster_load=False,receipt_sink=None):
         r=w.tick(cluster_load=cluster_load) if w.enable_cluster else w.tick()
@@ -164,7 +148,7 @@ class Engine:
                 # In-flight results from a previous PM context cannot
                 # reappear as current observations.
                 for cache in (self.snapshots,self.inventory_associations,self.cluster_frames,self.neighbor_frames,self.association_frames,
-                              self.detail_pending,self.live_details,self.neighbor_pending):
+                              self.live_details,self.neighbor_pending):
                     cache.pop(name,None)
                 if self.live_clients:self.live_clients.clear()
                 if self.live_neighbors:self.live_neighbors.clear()
@@ -205,7 +189,7 @@ class Engine:
     def _preview_common_initial(self,name,review,now):
         """Check the same committed initial-capture contract without writes."""
         common=review.get("common_incident_review",{})
-        if (self.simulation or self.paused or self.error or not self.quality_ledger
+        if (self.paused or self.error or not self.quality_ledger
                 or review.get("status")!="review_candidate"
                 or common.get("status")!="review_pairs"
                 or not common.get("group_review",{}).get("groups")
@@ -228,7 +212,7 @@ class Engine:
     def _capture_common_initial(self,name,review,now):
         """Persist bounded immutable common parents only when retention lifecycle is enabled."""
         common=review.get("common_incident_review",{})
-        if (not self.auto_common_incidents or self.simulation or self.paused
+        if (not self.auto_common_incidents or self.paused
                 or self.error or not self.quality_ledger
                 or review.get("status")!="review_candidate"
                 or common.get("status")!="review_pairs"
@@ -257,7 +241,7 @@ class Engine:
         Called under the coordinator lock after quality/neighbor commits.
         No web request, extra SSH, new parent, or retention change.
         """
-        if (self.simulation or self.paused or self.error or not self.quality_ledger
+        if (self.paused or self.error or not self.quality_ledger
                 or review.get("status")!="recovery_observation"):return False
         history=self.controller_load_history[name]
         if review!=history.recovery_observation or history.last_now!=now:return False
@@ -377,8 +361,6 @@ class Engine:
                         self.inventory_associations[name]=assoc
                     else:
                         self.inventory_associations.pop(name,None)
-                    if self.client_history and reading and reading.status=="success" and reading.target:
-                        self.detail_pending[name]=(reading,snapshot,bss,assoc)
                     if self.live_clients and reading and reading.target and reading.command!=NEIGHBOR and (reading.status=="success" or reading.command in ("show ap debug client-stats","show ap debug client-table")):
                         self.live_details[name]=(reading,snapshot,bss,assoc)
                     if reading:self.outcomes[name]={"command":reading.command,"status":reading.status,"observed_at":reading.observed_at}
@@ -444,7 +426,6 @@ class Engine:
                 clients,_=merge_association_tables(aligned_tables)
                 for client in conflicts:
                     clients.pop(client,None)
-            if self.simulation:radios=[replace(r,source="synthetic") for r in radios]
             fresh=[r for r in radios if r.observed_at>self.accepted.get(r.radio_id,-1)]
             if not self.error:
                 try:
@@ -459,69 +440,8 @@ class Engine:
                         self.accepted.update({r.radio_id:r.observed_at for r in fresh})
                 except Exception as exc:
                     self.error=type(exc).__name__
-            if self.selector and not self.error and not self.paused and fresh:
-                # Only current merged samples, not old persisted or conflicted APs.
-                current={(r.radio_id,r.observed_at) for r in fresh}
-                try:
-                    self.selector.plan([r for r in self.store.snapshot()["radios"]
-                        if (r["radio_id"],r["observed_at"]) in current],self.wall(),self.workers)
-                except (sqlite3.Error,OSError) as exc:
-                    self.error=type(exc).__name__
-            if self.client_history and not self.error:
-                try:
-                    current_states={r["radio_id"]:r for r in self.store.snapshot()["radios"]}
-                    persistent={k for k,r in current_states.items() if r["status"]=="PERSISTENT" and r["open_incident"]}
-                    for name,(reading,snap,bss,assoc) in list(self.detail_pending.items()):
-                        if not 0<=self.wall()-reading.observed_at<=90:
-                            del self.detail_pending[name];continue
-                        if not snap or not bss or not assoc:
-                            del self.detail_pending[name];continue
-                        # Association mapping is checked against all current coherent
-                        # controller snapshots; conflicts are not silently resolved.
-                        claims={r["client_mac"]:r for r in assoc.data if r["active"] and r["client_mac"] in clients
-                            and all(r[k]==clients[r["client_mac"]][k] for k in ("ap_name","bssid","ssid"))}
-                        sid=self.workers[name].instance_id+":"+str(reading.generation)
-                        if reading.command=="show ap debug client-table":
-                            mapped=map_samples(reading.data,name,reading.target,sid,reading.observed_at,claims,bss.data,radios)
-                            self.client_history.ingest(mapped,persistent)
-                            # At most three active low-quality clients per AP table
-                            # round, separate Station Stats jobs; do not infer cause.
-                            recent={c["client_mac"]:c for c in self.client_history.latest(self.wall())}
-                            eligible=[s for s,r,_ in mapped if s.radio_id in persistent and recent.get(s.client_mac,{}).get("activity")=="active"
-                                and recent.get(s.client_mac,{}).get("quality") is not None and recent[s.client_mac]["quality"]<50]
-                            w=self.workers[name]
-                            for s in sorted(eligible,key=lambda s:recent[s.client_mac]["quality"])[:3]:
-                                key=(name,s.client_mac)
-                                if self.wall()-self.client_stats_last.get(key,-1e20)<60:continue
-                                try:w.submit_detail("auto-stats-"+str(s.at)+"-"+s.client_mac,"show ap debug client-stats",s.client_mac,ttl=120)
-                                except (RuntimeError,ValueError):continue
-                                self.client_stats_last[key]=self.wall()
-                        elif reading.command=="show ap debug client-stats":
-                            a=claims.get(reading.target)
-                            if a:
-                                from .client import match_bss
-                                rr=[r for r in radios if r.controller==name and r.ap_name==a["ap_name"]]
-                                rid=match_bss(a["bssid"],a["ssid"],bss.data,rr)
-                                r=next((x for x in rr if x.radio_id==rid),None)
-                                if r:
-                                    ctx=json.dumps([sid+"|"+r.epoch,rid,a["bssid"],a["ssid"]],separators=(",",":"))
-                                    self.client_history.station(reading.target,reading.observed_at,ctx,reading.data)
-                        del self.detail_pending[name]
-                    radio_map={r.radio_id:r for r in radios}
-                    self.client_stats_last={k:v for k,v in self.client_stats_last.items() if self.wall()-v<=3600}
-                    def current_client(c):
-                        a=clients.get(c["client_mac"]);r=radio_map.get(c["radio_id"])
-                        w=self.workers.get(c["controller"])
-                        return bool(a and r and w and r.controller==c["controller"]
-                            and a["ap_name"]==c["ap_name"] and a["ssid"]==c["ssid"]
-                            and a["bssid"]==c.get("bssid")
-                            and c.get("epoch")==w.instance_id+":"+str(w.generation)+"|"+r.epoch)
-                    self.active_detail_clients=[c for c in self.client_history.latest(self.wall()) if current_client(c)]
-                except (sqlite3.Error,OSError,ValueError,TypeError) as exc:
-                    self.error=type(exc).__name__
-                    self.active_detail_clients=[]
             self.field_quality={}
-            if self.quality_ledger and not self.error and not self.simulation:
+            if self.quality_ledger and not self.error:
                 try:self.field_quality=self.quality_ledger.evaluate(radios,active,int(self.wall()),self.accepted)
                 except (sqlite3.Error,OSError,ValueError,TypeError) as exc:self.error=type(exc).__name__
             if self.live_clients:
@@ -558,7 +478,7 @@ class Engine:
                 except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
                     self.live_neighbors.clear();self.neighbor_pending.clear();self.neighbor_views={}
                     self.error=type(exc).__name__
-            if self.quality_ledger and not self.error and not self.paused and not self.simulation:
+            if self.quality_ledger and not self.error and not self.paused:
                 self._evaluate_normalized_causes(radios,active,int(self.wall()))
             if self.association_history and not self.error and not self.paused:
                 now_wall=int(self.wall())
@@ -570,7 +490,7 @@ class Engine:
                 self.cluster_monitor.choose(self.cluster_frames,int(self.wall()),self.inflight)
                 self.cluster_view=self.cluster_monitor.report(self.cluster_frames,int(self.wall()))
                 self.anchor_views,summaries=reconcile_anchors(radios,self.cluster_frames,int(self.wall())) if not self.error and not self.paused else ({},{})
-                if not self.error and not self.paused and not self.simulation:
+                if not self.error and not self.paused:
                     try:
                         self.cluster_view['transition_review']=self.cluster_transition_review.observe(
                             active,self.cluster_frames,radios,self.field_quality,int(self.wall()),
@@ -585,7 +505,7 @@ class Engine:
                 snapshots_by_controller={s.controller:s for s in active}
                 for node in self.cluster_view['nodes']:
                     name=node['controller'];node['ap_anchors']=summaries.get(name,{})
-                    if not self.error and not self.paused and not self.simulation:
+                    if not self.error and not self.paused:
                         review_now=int(self.wall())
                         node['load_review']=review_controller_load(name,self.cluster_frames.get(name),
                             snapshots_by_controller.get(name),radios,self.field_quality,review_now,
@@ -609,7 +529,7 @@ class Engine:
                 except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
                     self.error=type(exc).__name__
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
-            self.last_result={"mode":"demo" if self.simulation else "diagnostic","field_validated":False,
+            self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
                 "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts),
@@ -635,9 +555,6 @@ class Engine:
             for w in self.workers.values():
                 if hasattr(w.jobs,"acknowledge_outcomes"):w.jobs.acknowledge_outcomes()
             self.error=None
-    def client_views(self):
-        if self.error:return []
-        return list(self.active_detail_clients)
     def job_status(self,controller):
         w=self.workers[controller]
         return [asdict(j) for j in w.jobs.list(w.wall())]

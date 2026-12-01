@@ -23,6 +23,23 @@ EXPECTED = {
     "cryptography_openssl": "OpenSSL 4.0.3 29 Sep 2026",
 }
 
+# Only these operator resources belong in the desktop/service payload.
+WEB_ASSETS = {
+    "devices.html", "devices.css", "devices.js", "style.css",
+    "diagnostic.html", "diagnostic.css", "diagnostic.js", "login-detail.js",
+}
+OPERATOR_DOCUMENTS = {
+    "AIRTIME_VALIDATION.md", "AP_ANCHORS.md", "AP_PORT_OBSERVATION.md",
+    "ARM_HISTORY_OBSERVATION.md", "ASSOCIATION_HISTORY.md", "CLI_VALIDATION.md",
+    "CLIENT_CORRELATION.md", "CLIENT_VALIDATION.md", "CLUSTER.md",
+    "CONTROLLER_RESOURCES.md", "DATA_ROLLBACK.md", "DIAGNOSTIC.md",
+    "DIAGNOSTIC_HISTORY.md", "DIAGNOSTIC_WEB.md", "FIELD_VALIDATION.md",
+    "HTTP_BOUNDS.md", "INCIDENTS.md", "MAINTENANCE.md", "MANUAL_JOBS.md",
+    "OPERATIONS.md", "PACKAGE_STAGE.md", "PROGRAM_SWITCH.md", "RADIO_STATS_OBSERVATION.md",
+    "REALTIME.md", "RF_NEIGHBORS.md", "RF_SUMMARY_OBSERVATION.md", "SELECTED_DETAIL_HISTORY.md",
+    "STATION_VALIDATION.md", "STORAGE.md", "UPDATE_SNAPSHOT.md", "WINDOWS_SERVICE.md",
+}
+
 
 def sqlite_dll(data):
     if hashlib.sha3_256(data).hexdigest() != SQLITE_ARCHIVE_DIGEST:
@@ -59,28 +76,48 @@ def verify_report(report):
             raise ValueError(f"Unexpected {name}: {report.get(name)!r}, expected {expected!r}")
 
 
+def verify_live_inventory(modules, resources):
+    forbidden = {
+        "awqm.demo", "awqm.web", "awqm.engine_demo", "awqm.secure_preview", "awqm.parser",
+        "awqm.client_history",
+        "awqm.fixture_session", "awqm.scale_validation", "awqm.ssh_validation",
+        "awqm.https_validation", "awqm.retained_validation", "awqm.lifecycle_validation", "awqm.cadence_validation",
+    }
+    unexpected = {name for name in modules if name in forbidden or name.partition(".")[0] in {"tools", "tests"}}
+    if unexpected or "awqm.desktop_web" not in modules:
+        raise ValueError(f"Unexpected frozen module inventory: {sorted(unexpected)}")
+    expected = {"awqm/static/" + name for name in WEB_ASSETS}
+    packaged = {name for name in resources if name.startswith("awqm/")}
+    if packaged != expected:
+        raise ValueError(f"Unexpected frozen application resources: {sorted(packaged ^ expected)}")
+    for name in resources:
+        if name.lower().endswith((".db", ".sqlite", ".sqlite3", "-wal", "-shm")):
+            raise ValueError(f"Database in release payload: {name}")
+
+
 def verify_live_payload(executable, onefile):
     from PyInstaller.archive.readers import CArchiveReader
 
     archive = CArchiveReader(str(executable))
     modules = archive.open_embedded_archive("PYZ.pyz").toc
-    forbidden = {
-        "awqm.demo", "awqm.web", "awqm.engine_demo", "awqm.secure_preview",
-        "awqm.fixture_session", "awqm.scale_validation", "awqm.ssh_validation",
-        "awqm.https_validation", "awqm.retained_validation", "awqm.lifecycle_validation", "awqm.cadence_validation",
-    }
-    unexpected = forbidden.intersection(modules)
-    if unexpected or "awqm.desktop_web" not in modules:
-        raise ValueError(f"Unexpected frozen module inventory: {sorted(unexpected)}")
     if onefile:
-        assets = {name.replace("\\", "/") for name in archive.toc}
+        resources = {name.replace("\\", "/") for name in archive.toc}
     else:
-        static = executable.parent / "_internal" / "awqm" / "static"
-        assets = {"awqm/static/" + path.name for path in static.iterdir()}
-    if "awqm/static/devices.html" not in assets or assets.intersection(
-        {"awqm/static/index.html", "awqm/static/app.js"}
-    ):
-        raise ValueError("Unexpected frozen dashboard files")
+        runtime = executable.parent / "_internal"
+        resources = {p.relative_to(runtime).as_posix() for p in runtime.rglob("*") if p.is_file()}
+    verify_live_inventory(modules, resources)
+
+
+def stage_operator_documents(payload):
+    expected = {"AWQM.exe", "VERSION.txt", "README.md", "native-runtime.json", "BUILD-DEPENDENCIES.txt", "_internal"}
+    actual = {path.name for path in payload.iterdir()}
+    if actual != expected:
+        raise ValueError(f"Unexpected release folder contents: {sorted(actual ^ expected)}")
+    docs = payload / "docs"
+    docs.mkdir()
+    source = Path(__file__).resolve().parents[1] / "docs"
+    for name in sorted(OPERATOR_DOCUMENTS):
+        shutil.copyfile(source / name, docs / name)
 
 def embedded_sqlite_digest(executable):
     from PyInstaller.archive.readers import CArchiveReader
@@ -99,6 +136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("prepare").add_argument("destination", type=Path)
+    actions.add_parser("stage-docs").add_argument("payload", type=Path)
     verify = actions.add_parser("verify")
     verify.add_argument("executable", type=Path)
     verify.add_argument("report", type=Path)
@@ -106,6 +144,9 @@ def main():
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(args.destination)
+        return
+    if args.action == "stage-docs":
+        stage_operator_documents(args.payload)
         return
     payload = subprocess.check_output([args.executable.resolve(), "--runtime-info"], text=True, timeout=90)
     report = json.loads(payload)

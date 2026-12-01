@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from awqm.engine import Engine
-from awqm.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
 
