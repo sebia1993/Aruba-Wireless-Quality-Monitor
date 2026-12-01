@@ -1,12 +1,42 @@
 # Synthetic full-capacity / real elapsed-time validation
 
+## Prepare the candidate source on a developer PC
+
+Use the candidate run's `AWQM-candidate-evidence` and `AWQM-Windows-dev-x64` artifacts. Place `candidate.json`, `build-sbom.cdx.json`, `BUILD-DEPENDENCIES.txt` and `native-runtime.json` together in a new evidence directory. Use the separately downloaded `AWQM-unified-installer/AWQM.exe` for Windows installation checks. Synthetic modules are available in the Git checkout. The offline installer and the installed app both exclude the fixture generators.
+
+The following PowerShell example assumes the evidence is in `D:\AWQM-Validation\evidence` and uses two **new** directories for this checkout and private interpreter. Start it on the developer PC with Windows x64 CPython 3.14.10. The preparation step verifies the vendor SQLite download. A restricted PC can use the prepared environment and source locally.
+
+```powershell
+$evidence = 'D:\AWQM-Validation\evidence'
+$candidate = Get-Content -Raw (Join-Path $evidence 'candidate.json') | ConvertFrom-Json
+$pins = Join-Path $evidence 'BUILD-DEPENDENCIES.txt'
+if ($candidate.source_sha -cnotmatch '^[0-9a-f]{40}$' -or
+    (Get-FileHash $pins -Algorithm SHA256).Hash -ine $candidate.build_dependencies_sha256) { throw 'Candidate evidence mismatch' }
+git clone --no-checkout --branch feature/unified-launcher https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor.git D:\AWQM-Validation\src
+if ($LASTEXITCODE) { throw 'Fresh checkout required' }
+Set-Location D:\AWQM-Validation\src
+git checkout --detach $candidate.source_sha
+if ($LASTEXITCODE -or (git rev-parse HEAD) -cne $candidate.source_sha) { throw 'Candidate source mismatch' }
+py -3.14 tools/windows_runtime.py prepare D:\AWQM-Validation\private-python
+if ($LASTEXITCODE) { throw 'Pinned x64 Python and SQLite required' }
+$env:PYTHONNOUSERSITE = '1'
+$env:PATH = "D:\AWQM-Validation\private-python;$env:PATH"
+python -m pip install -r $pins
+if ($LASTEXITCODE) { throw 'Candidate dependency installation failed' }
+python -m pip check
+if ($LASTEXITCODE) { throw 'Inconsistent dependencies' }
+python -m awqm.scale_validation --help
+```
+
+Keep the receipt beside the result JSON and verify `installer_sha256` against `Get-FileHash -Algorithm SHA256` of the downloaded EXE. Record the SHA from `git rev-parse HEAD`. Each trial requires a fresh output path. Observe the 100 GB minimum for soak and 150 GB minimum for retained-full. Full retained generation also requires more than 20% of the disk and 20 GB free throughout generation. Last measured dataset size was about 43 GB.
+
 The approved capacity is 4 WLCs, 2,000 APs, 4,000 Radios and 20,000 clients. The capacity harness synthesizes documentation-shaped CLI responses and drives real ControllerWorker, Engine, merge, Store and read-model paths without SSH or live data. It uses a controlled poll clock to complete the first collection cycle; elapsed performance durations are real. Ten concurrent in-process read clients issue 50 requests. It does not measure browser rendering, authenticated HTTPS load, real WLC latency, or Windows Service lifecycle.
 
 Run a full capacity cycle in a NEW output directory:
 ```powershell
 python -m awqm.scale_validation capacity --output C:\AWQM-Validation\capacity-01
 ```
-The CI development build runs the equivalent source command and stores only its result JSON (not synthetic database partitions) in the ZIP artifact. Fixture shape and small real-engine execution are also unit-tested.
+The Windows development artifact contains `capacity-result.json`. The distinct real-time cadence trial runs three 60-second slots per Radio on four workers offset by 0/15/30/45 seconds, with 2,000 APs, 4,000 Radios, 20,000 clients and 100 high-utilization APs. Run `python -m awqm.scale_validation cadence --output D:\AWQM-Validation\cadence-01`. `cadence-result.json` records on-time durable observations over all 12,000 planned slots, missing/late counts and the P95 delay per WLC collection batch. The observation clock has one-second precision, so the delay is a conservative upper bound. The browser load trial below measures ten authenticated users separately.
 
 ## User-owned 72-hour continuous-operation validation
 
@@ -16,7 +46,7 @@ Keep the validation utility and acceptance criteria available; never record the
 trial as passed without actual results. This does not transfer other developer
 integration, security, performance or Windows service lifecycle tests.
 
-Use a dedicated Windows 11 x64 client PC with at least 100 GB free. From the extracted package directory, run the following in PowerShell. Choose a new output directory for each attempt. The four synthetic workers exercise SQLite persistence, maintenance and 60-second target scheduling without device credentials. Keep the machine awake and the process running for 72 real hours. Schedule the Windows restart trial at a different time.
+Use a dedicated Windows 11 x64 client PC with at least 100 GB free. From the prepared source checkout, run the following in PowerShell with the private interpreter. Choose a new output directory for each attempt. The four synthetic workers exercise SQLite persistence, maintenance and 60-second target scheduling without device credentials. Keep the machine awake and the process running for 72 real hours. Schedule the Windows restart trial at a different time.
 ```powershell
 python -m awqm.scale_validation soak --output D:\AWQM-Validation\soak-01
 ```
@@ -24,7 +54,7 @@ The harness updates `D:\AWQM-Validation\soak-01\soak-result.json` during the run
 
 Starting with v0.44, a coverage miss or a read over two seconds produces an immediate failed result. The report includes the counts from the latest measurement. Every restart begins a new 72-hour trial.
 
-Return the result JSON, the tested package filename and its verified ZIP SHA-256. Retain the working database and backups locally. Preserve a `failed` or `incomplete` result with its `failure` value. A `running` record left by a terminated process, or a missing result, leaves the trial unqualified. A retry starts in a new directory.
+Keep the result JSON, tested source SHA, candidate receipt and verified EXE SHA-256 with the owner's local acceptance record. Retain the working database and backups locally. Preserve a `failed` or `incomplete` result with its `failure` value. A `running` record left by a terminated process, or a missing result, leaves the trial unqualified. A retry starts in a new directory.
 
 The target-PC service restart has a separate [Windows 11 reboot procedure](WINDOWS_SERVICE.md#windows-11-reboot-qualification). The owner separately verifies corporate WLC CLI permissions, AAA and Airtime.
 

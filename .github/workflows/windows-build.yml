@@ -42,6 +42,8 @@ jobs:
         run: python launcher.py --help
       - name: Full synthetic capacity cycle (no SSH)
         run: python -m awqm.scale_validation capacity --output capacity-validation
+      - name: Measure three real 60-second Radio slots per fixture Radio
+        run: python -m awqm.scale_validation cadence --output cadence-validation
       - name: Full synthetic concurrent HTTPS and WSS (loopback only)
         run: python -m awqm.scale_validation https --output https-validation
       - name: Retained history representative read benchmark (32 Radios, 365 days)
@@ -145,6 +147,14 @@ jobs:
           ./tools/build-installer.ps1 -Payload dist/AWQM -OutputDirectory installer-output
           $files = @(Get-ChildItem installer-output -Force)
           if ($files.Count -ne 1 -or $files[0].Name -cne 'AWQM.exe' -or $files[0].PSIsContainer) { throw 'Unexpected delivery layout' }
+      - name: Record exact source, installer hash and build SBOM
+        run: python -m tools.candidate_evidence installer-output/AWQM.exe BUILD-DEPENDENCIES.txt native-runtime.json candidate-evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AWQM-candidate-evidence
+          path: candidate-evidence/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: AWQM-unified-installer
@@ -160,6 +170,7 @@ jobs:
             BUILD-DEPENDENCIES.txt
             native-runtime.json
             capacity-validation/capacity-result.json
+            cadence-validation/cadence-result.json
             https-validation/https-result.json
             retained-validation/retained-result.json
             lifecycle-validation/lifecycle-result.json

@@ -18,7 +18,7 @@ from .maintenance import BackgroundMaintenance,Maintenance,write_json
 def mac(prefix,n):
     return ":".join([f"{prefix:02x}",*map(lambda x:f"{x:02x}",n.to_bytes(5,"big"))])
 
-def scale_fixtures(index,aps=500,clients_per_ap=10):
+def scale_fixtures(index,aps=500,clients_per_ap=10,*,anomaly_stride=10):
     if not 1<=index<=4 or not 1<=aps<=500 or not 2<=clients_per_ap<=10 or clients_per_ap%2:
         raise ValueError("unsupported capacity fixture size")
     inventory=[];active=[];radios=[];association=[];bss=[]
@@ -30,7 +30,7 @@ def scale_fixtures(index,aps=500,clients_per_ap=10):
         active.append([name,ip,"A",f"AP:5GHz-HE:44+/18/24/{half}",f"AP:2.4GHz-HE:6/12/20/{half}"])
         for radio,band,mode,width in ((0,"5","AP:44+","5GHz/HE/40MHz"),(1,"2.4","AP:6","2.4GHz/HE/20MHz")):
             channel="44+" if radio==0 else "6";bs=mac(6,n*2+radio)
-            radios.append([name,"DEMO","535",ip,band,mode,"18/24","-94/ 80/ 5" if n%10==0 else "-95/ 25/ 5","1/2/3/4/5/6","0/0/0/0/0/0","0/0/0/0/0/0"])
+            radios.append([name,"DEMO","535",ip,band,mode,"18/24","-94/ 80/ 5" if n%anomaly_stride==0 else "-95/ 25/ 5","1/2/3/4/5/6","0/0/0/0/0/0","0/0/0/0/0/0"])
             bss.append([bs,"DEMO-STAFF",ip,width,channel+"/18/24","ap",half,name,"T","A"])
             for client in range(half):
                 association.append([name,bs,mac(10,n*16+radio*8+client),"y","y","DEMO-STAFF","WAB"])
@@ -51,10 +51,10 @@ class ScaleSession:
         return self.responses[name]
     def close(self):self.closed=True
 
-def workers(clock,wall,aps=500,clients=10,offsets=False):
+def workers(clock,wall,aps=500,clients=10,offsets=False,*,anomaly_stride=10):
     out=[]
     for i in range(1,5):
-        fixture=scale_fixtures(i,aps,clients)
+        fixture=scale_fixtures(i,aps,clients,anomaly_stride=anomaly_stride)
         out.append(ControllerWorker(f"WLC-{i}",lambda f=fixture:ScaleSession(f),clock,wall,
             mode="standard",offset=(i-1)*15 if offsets else 0,enable_bss=True))
     return out
@@ -203,10 +203,13 @@ def soak(root,hours=72,aps=500,clients=10):
 
 def main():
     p=argparse.ArgumentParser(description="Isolated synthetic validation; never contacts real WLCs")
-    p.add_argument("kind",choices=("capacity","https","retained","retained-full","lifecycle","soak"))
+    p.add_argument("kind",choices=("capacity","cadence","https","retained","retained-full","lifecycle","soak"))
     p.add_argument("--output",type=Path,required=True,help="new empty destination path")
     a=p.parse_args()
-    if a.kind=="https":
+    if a.kind=="cadence":
+        from .cadence_validation import cadence_test
+        result=cadence_test(a.output)
+    elif a.kind=="https":
         from .https_validation import https_test
         result=https_test(a.output)
     elif a.kind in ("retained","retained-full"):

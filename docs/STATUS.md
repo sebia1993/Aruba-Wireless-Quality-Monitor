@@ -1,5 +1,9 @@
 # Development and qualification status
 
+The current feature branch targets v1.0.0. Its single Windows installer opens the approved HTTPS dashboard or local WLC registration. See the [current RD and FR results](REMAINING_DEVELOPMENT_REPORT_KO.md) for the development build, candidate evidence and open acceptance items.
+
+## Historical v0.45.0 description
+
 The v0.45.0 candidate distributes one offline Windows installer, `AWQM-Setup.exe`. The installed desktop app opens the authorized HTTPS dashboard or a local synthetic dashboard and exposes service management from the same window. The all-users setup stages an update beside an existing service, and its external manager switches the program and SCM command while preserving the dedicated account. Candidate-specific installer, lifecycle, Windows 11 reboot, field and 72-hour evidence must be recorded against the tested package.
 
 ## Earlier candidates

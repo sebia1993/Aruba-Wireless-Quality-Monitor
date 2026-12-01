@@ -8,6 +8,12 @@ from awqm.aos8 import radio_summary,associations,inventory,active_details
 from awqm.client import bss_table
 
 class ScaleValidationTests(unittest.TestCase):
+    def test_cadence_never_credits_stale_or_late_publications(self):
+        from awqm.cadence_validation import cadence_slot
+        self.assertEqual(cadence_slot(15, 74.9, 15, 3), 0)
+        self.assertEqual(cadence_slot(75, 76, 15, 3), 1)
+        for observed, committed in ((14, 15), (74, 75), (75, 74), (195, 196)):
+            self.assertIsNone(cadence_slot(observed, committed, 15, 3))
     def test_full_fixture_shape(self):
         f=scale_fixtures(4)
         self.assertEqual(len(inventory(f["show ap database long"])),500)

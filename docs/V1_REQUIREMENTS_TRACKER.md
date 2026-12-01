@@ -1,5 +1,7 @@
 # AWQM v1.0.0 requirements completion tracker
 
+2026-12-02 재대조 결과와 현재 인수 조건은 [FR별 개발 결과 보고서](REMAINING_DEVELOPMENT_REPORT_KO.md)에 기록한다. 아래 날짜별 기록과 과거 진행률은 해당 커밋 당시의 근거다.
+
 ## Authority and scope
 - User-approved final design, 2026-11-24, HTML document `AWQM_Final_Development_Specification_v1.0-draft.html` (Drive file ID `1ZvYbaTZ95eQ6gHrzfL5Qebjs79Wf_aB1`; original Markdown SHA-256 as recorded in HTML footer: `a8e49476e3d706c3a6abcc496ab7f468217c73db3c3313a16272fa5797527f69`).
 - Baseline `16da39440ffe2195b205f22547ef79d5dc3004b0`, [full CI run 45604879302](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/45604879302) passed six hosted jobs. That is NOT 100% of FR-01–12.
@@ -703,7 +705,9 @@ Statuses are evidence-based; partial means primitives or conditional integration
 | **3. 입력 자료·필드 의미 확정 대기** | `C10` (`show lc-cluster global-events`), `D10 mac <MAC>`, `D12 verbose` 채널 상세 이력, `V02` 실제 standby layout, `D11`/Airtime 단위·구간·Counter Epoch 의미, `D03` 관리 프레임/오류 Counter Epoch·필드 의미, `D07` 물리 업링크 현장 승인 | 아래 "자료 확보 후 진행할 항목" 표에 필요한 구체적 입력 자료 명시 |
 | **4. 사용자 현장 검증 대기** | 실제 Windows 11 x64 단일 `AWQM.exe` 설치·재실행·트레이·서비스·DPAPI·ACL·업그레이드/롤백(Codex/사용자), 사내 WLC/AAA 실제 연동 및 권한 검증, 전용 `>=150GB` 호스트 `--validate-scale retained-full`(109,920,000행) 현재 후보 재검증, 실제 72시간 연속 운전, 정식 v1.0.0 배포 승인 | 개발자 측 Linux/Hosted CI 범위 밖 별도 인수 계획으로 관리 (`v0.47.0` 최신 정식 릴리스 유지) |
 
-### 자료 확보 후 진행할 항목 (현재 완료 범위 vs 필요 입력 자료)
+### 12월 1일 내부 검토 당시 확인 대상
+
+아래 표는 현장 담당자가 사내에서 확인할 수 있는 항목의 과거 목록이다. 사내 출력, 계정, 캡처, DB를 개발자에게 제출할 필요가 없다. 개발자 판정은 [공개 CLI 계약 매트릭스](CLI_VALIDATION.md)와 합성 회귀로 추적한다.
 
 | 항목 | 현재 확보된 코드·fixture 완료 범위 | 미구현 / pending 범위 | 진행에 필요한 구체적 입력 자료 |
 |---|---|---|---|

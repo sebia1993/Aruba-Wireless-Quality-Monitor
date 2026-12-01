@@ -67,7 +67,7 @@ def verify_live_payload(executable, onefile):
     forbidden = {
         "awqm.demo", "awqm.web", "awqm.engine_demo", "awqm.secure_preview",
         "awqm.fixture_session", "awqm.scale_validation", "awqm.ssh_validation",
-        "awqm.https_validation", "awqm.retained_validation", "awqm.lifecycle_validation",
+        "awqm.https_validation", "awqm.retained_validation", "awqm.lifecycle_validation", "awqm.cadence_validation",
     }
     unexpected = forbidden.intersection(modules)
     if unexpected or "awqm.desktop_web" not in modules:
