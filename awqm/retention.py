@@ -300,7 +300,7 @@ class Retention:
         self.store=store;self.backup_root=Path(backup_root).resolve()
         self.audit_path=Path(audit_path) if audit_path else None
 
-    def run(self,now,aggregate_backup_name=None,max_days=7,*,common_backup_name=None):
+    def run(self,now,aggregate_backup_name=None,max_days=7,*,common_backup_name=None,retire_cl02=False):
         from .maintenance import verify
         if type(now) is not int or not 1<=max_days<=31:raise ValueError("invalid retention request")
         today=day_start(day_for(now))
@@ -391,16 +391,22 @@ class Retention:
             cutoff=now-365*86400
             retained_days=[day_start(d) for d in _days(self.store)]
             with self.store._db(self.store.root/"core.db") as c:
-                # CL02 review is observational: never change any existing
-                # retention hold, delete a receipt or republish live evidence.
-                from .cluster_transition_archive import retention_review
+                # CL02 review is observational by default; retirement runs only
+                # when explicitly authorized via retire_cl02=True.
+                from .cluster_transition_archive import retention_review,retire_matched_receipts
+                cl02_matched=[]
                 try:
                     with (readonly(common_backup/"core.db") if common_backup else nullcontext(None)) as b:
-                        result["cl02_receipt_review"]=retention_review(c,b,now,max_days)
+                        result["cl02_receipt_review"]=retention_review(
+                            c,b,now,max_days,cl02_matched if retire_cl02 else None)
                 except (ValueError,sqlite3.Error,OSError):
+                    cl02_matched=[]
                     result["cl02_receipt_review"]={"status":"unavailable","stored":None,
                         "capacity":None,"aged":None,"checked":0,"outcomes":{},
                         "truncated":False,"retirement_authorized":False}
+                if retire_cl02:
+                    c.execute("PRAGMA secure_delete=ON")
+                    result["cl02_receipt_retirement"]=retire_matched_receipts(c,cl02_matched,now)
                 c.execute("PRAGMA secure_delete=ON")
                 if _has_tables(c,EVIDENCE_TABLES):
                     candidates=c.execute("""SELECT i.incident_id,i.radio_id,i.context,i.first_at,i.last_at,i.ended_at

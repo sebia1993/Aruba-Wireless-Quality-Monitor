@@ -772,3 +772,47 @@ class ClusterTransitionReviewTests(unittest.TestCase):
             self.assertEqual(review(cutoff+1,"core-current")["outcomes"],
                              {"age_and_backup_matched":1,"invalid_receipt":1})
             self.assertEqual(rows(),corrupted)
+
+    def test_explicit_cl02_atomic_retirement_and_rollback(self):
+        from awqm.maintenance import verified_backup,restore_new
+        from awqm.retention import Retention
+        from awqm.cluster_transition_archive import HISTORY_DAYS,validate_restore_receipts
+        self.observe(self.sample(1000,"w1"),1000)
+        comparison=self.observe(self.sample(1060,"w2",risk=True),1060)
+        with tempfile.TemporaryDirectory() as backup_dir:
+            p=Path(backup_dir)
+            archive=ClusterTransitionArchive(self.store)
+            retention=Retention(self.store,p)
+            with patch("awqm.cluster_transition_archive.shutil.disk_usage",
+                       return_value=type("Space",(),{"free":100*10**9,"total":200*10**9})()):
+                self.assertEqual(archive.record(comparison,1060),"recorded")
+                verified_backup(self.store,p/"core-first")
+                self.assertEqual(archive.record(dict(comparison,valid_until=comparison["valid_until"]-1),1061),"recorded")
+                bak=verified_backup(self.store,p/"core-both")
+            def count():
+                with self.store.lock,self.store._db(self.store.root/"core.db") as db:
+                    return db.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0]
+            cutoff=HISTORY_DAYS*86400+1062
+            # Without verified backup: nothing retired.
+            no_bak=retention.run(cutoff,retire_cl02=True)
+            self.assertEqual(no_bak["cl02_receipt_retirement"],{"retired":0,"held":{}})
+            self.assertEqual(count(),2)
+            # Injected post-check failure rolls back savepoint completely.
+            with patch("awqm.cluster_transition_archive.validate_restore_receipts",side_effect=ValueError("injected")):
+                rolled=retention.run(cutoff,common_backup_name=bak.name,retire_cl02=True)
+            self.assertEqual(rolled["cl02_receipt_retirement"],{"retired":0,"held":{"retirement_rolled_back":2}})
+            self.assertEqual(count(),2)
+            # Partial backup retires only the matched receipt, holding the unmatched one.
+            partial=retention.run(cutoff,common_backup_name="core-first",retire_cl02=True)
+            self.assertEqual(partial["cl02_receipt_retirement"],{"retired":1,"held":{}})
+            self.assertEqual(count(),1)
+            # Full verified backup retires the remaining receipt cleanly.
+            done=retention.run(cutoff,common_backup_name=bak.name,retire_cl02=True)
+            self.assertEqual(done["cl02_receipt_retirement"],{"retired":1,"held":{}})
+            self.assertEqual(count(),0)
+            # Backup remains completely restorable with both receipts intact.
+            restored=restore_new(bak,p/"restored")
+            with self.store._db(restored/"core.db") as copy:
+                validate_restore_receipts(copy)
+                self.assertEqual(copy.execute("SELECT COUNT(*) FROM cl02_comparison_receipts").fetchone()[0],2)
+

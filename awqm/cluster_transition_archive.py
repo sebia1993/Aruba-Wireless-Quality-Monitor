@@ -165,7 +165,7 @@ def validate_restore_receipts(db):
         raise ValueError("restore CL02 archive schema invalid") from None
 
 
-def retention_review(db, backup, now, limit):
+def retention_review(db, backup, now, limit, matched=None):
     """Bounded age/backup review only; never grant permission to retire rows.
 
     Both capture and observation times must be outside the 365-day window.
@@ -222,13 +222,50 @@ def retention_review(db, backup, now, limit):
                         CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END
                         FROM cl02_comparison_receipts WHERE digest=? LIMIT 2""",
                         (ClusterTransitionArchive.MAX_PAYLOAD, row[0])).fetchall()
-                    reason = "age_and_backup_matched" if saved == [row] else "backup_receipt_mismatch"
+                    if saved == [row]:
+                        reason = "age_and_backup_matched"
+                        if matched is not None:
+                            matched.append((row[0], row[1], row[2]))
+                    else:
+                        reason = "backup_receipt_mismatch"
             result["checked"] += 1
             result["outcomes"][reason] = result["outcomes"].get(reason, 0) + 1
     except (ValueError, sqlite3.Error, TypeError):
         # A partial scan cannot be mistaken for an aggregate match.
         result.update(status="unavailable", checked=0, outcomes={}, truncated=False)
     return result
+
+
+def retire_matched_receipts(db, matched, now):
+    """Atomically retire explicitly authorized, backup-matched aged CL02 receipts."""
+    outcome = {"retired": 0, "held": {}}
+    def hold(reason):
+        outcome["held"][reason] = outcome["held"].get(reason, 0) + 1
+    if not matched:
+        return outcome
+    cutoff = now - HISTORY_DAYS * 86400
+    for digest_hex, current_end, captured_at in matched:
+        if (not isinstance(digest_hex, str) or type(current_end) is not int
+                or type(captured_at) is not int or current_end >= cutoff or captured_at >= cutoff):
+            hold("not_aged")
+            continue
+        db.execute("SAVEPOINT awqm_cl02_retire")
+        try:
+            n = db.execute("""DELETE FROM cl02_comparison_receipts
+                WHERE digest=? AND current_end=? AND captured_at=?
+                AND current_end<? AND captured_at<?""",
+                (digest_hex, current_end, captured_at, cutoff, cutoff)).rowcount
+            if n != 1:
+                raise ValueError("receipt changed before retirement")
+            validate_restore_receipts(db)
+        except (ValueError, RuntimeError, sqlite3.Error):
+            db.execute("ROLLBACK TO awqm_cl02_retire")
+            db.execute("RELEASE awqm_cl02_retire")
+            hold("retirement_rolled_back")
+            continue
+        db.execute("RELEASE awqm_cl02_retire")
+        outcome["retired"] += 1
+    return outcome
 
 
 def history_page(store, now, start, end, page=1, size=20):
