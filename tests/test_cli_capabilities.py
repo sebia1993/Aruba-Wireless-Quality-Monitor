@@ -31,11 +31,11 @@ class CapabilityTests(unittest.TestCase):
         rows = self.rows()
         self.assertEqual(len(rows), 33)
         self.assertEqual(len({name for _,name,_ in CATALOG}),33)
-        for cid in ("D03","D04","D07","D08","D09","D11","C08","C09","C11"):
+        for cid in ("D03","D04","D06","D07","D08","D09","D11","C08","C09","C11"):
             self.assertEqual(rows[cid]["implementation"], "offline")
             self.assertFalse(rows[cid]["configured"])
             self.assertNotIn(rows[cid]["command"], DETAIL_COMMANDS)
-        for cid in ("D06","D10","D12","C10","V02"):
+        for cid in ("D10","D12","C10","V02"):
             self.assertEqual(rows[cid]["implementation"], "pending")
         self.assertEqual(rows["D05"]["implementation"], "detail_variant")
         self.assertTrue(all(not r["field_support_verified"] for r in rows.values()))

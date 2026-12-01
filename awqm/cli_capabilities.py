@@ -27,7 +27,7 @@ CATALOG = (
     ("D03", "show ap debug radio-stats", "offline"),
     ("D04", "show ap arm rf-summary", "offline"),
     ("D05", "show ap arm neighbors bssid", "detail_variant"),
-    ("D06", "show ap monitor ap-list", "pending"),
+    ("D06", "show ap monitor ap-list", "offline"),
     ("D07", "show ap port status", "offline"),
     ("D08", "show ap arm history", "offline"),
     ("D09", "show ap client trail-info", "offline"),
