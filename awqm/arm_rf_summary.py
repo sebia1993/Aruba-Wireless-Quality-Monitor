@@ -154,24 +154,40 @@ def rf_summary_verbose(text, expected_ap):
     # Reuse the strict D04 channel summary parser on the body after the verbose echo.
     base=rf_summary("\n".join(lines[1:]),expected_ap)
     interfaces=[]
+    seen_interfaces=set()
     current=None
     for line in lines[1:]:
         if line.startswith("Interface Name"):
             parts=line.split(":",1)
-            if len(parts)==2 and parts[1].strip():
-                current={"interface":parts[1].strip(),"phy_type":None,
-                         "current_assignment":None,"arm_edge_state":None,"assignment_mode":None}
-                interfaces.append(current)
+            if len(parts)!=2 or not parts[1].strip():
+                raise ParseError("invalid RF summary interface header")
+            iface=parts[1].strip()
+            if iface in seen_interfaces:
+                raise ParseError("duplicate RF summary interface")
+            seen_interfaces.add(iface)
+            current={"interface":iface,"phy_type":None,
+                     "current_assignment":None,"arm_edge_state":None,"assignment_mode":None}
+            interfaces.append(current)
         elif current is not None and ":" in line:
             k,v=[x.strip() for x in line.split(":",1)]
             nk=norm(k)
-            if nk=="phy-type" and v in BANDS:
+            if nk=="phy-type":
+                if v not in BANDS:
+                    raise ParseError("unsupported RF interface phy-type")
+                if current["phy_type"] is not None:
+                    raise ParseError("duplicate or conflicting RF interface phy-type")
                 current["phy_type"]=v
             elif nk=="current arm assignment" and v:
+                if current["current_assignment"] is not None:
+                    raise ParseError("duplicate or conflicting RF interface assignment")
                 current["current_assignment"]=v
             elif nk=="arm edge state" and v:
+                if current["arm_edge_state"] is not None:
+                    raise ParseError("duplicate or conflicting RF interface edge state")
                 current["arm_edge_state"]=v
             elif nk=="assignment mode" and v:
+                if current["assignment_mode"] is not None:
+                    raise ParseError("duplicate or conflicting RF interface assignment mode")
                 current["assignment_mode"]=v
     return dict(base,command_id="D12",parser_contract=VERBOSE_CONTRACT,
                 interfaces=interfaces,interface_count=len(interfaces),

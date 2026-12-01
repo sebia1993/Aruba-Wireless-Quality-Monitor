@@ -138,6 +138,15 @@ class TestOfficialCliParsers(unittest.TestCase):
             rf_summary_verbose(RF_SUMMARY_VERBOSE, "AP-OTHER")
         with self.assertRaises(ParseError):
             rf_summary_verbose(RF_SUMMARY_VERBOSE.replace(" verbose", ""), "AP-FL1-01")
+        # Duplicate/conflicting interface fields must fail closed instead of silently overwriting.
+        with self.assertRaises(ParseError):
+            rf_summary_verbose(RF_SUMMARY_VERBOSE + "\nphy-type : 5GHz\n", "AP-FL1-01")
+        with self.assertRaises(ParseError):
+            rf_summary_verbose(RF_SUMMARY_VERBOSE + "\nCurrent ARM Assignment : 149/18\n", "AP-FL1-01")
+        with self.assertRaises(ParseError):
+            rf_summary_verbose(RF_SUMMARY_VERBOSE + "\nInterface Name : wifi0\n", "AP-FL1-01")
+        with self.assertRaises(ParseError):
+            rf_summary_verbose(RF_SUMMARY_VERBOSE.replace("phy-type                    : 5GHz", "phy-type                    : 9GHz"), "AP-FL1-01")
 
         with tempfile.TemporaryDirectory() as tmp:
             sample = Path(tmp) / "rf_verbose.txt"

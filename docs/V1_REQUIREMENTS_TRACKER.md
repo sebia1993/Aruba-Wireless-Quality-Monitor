@@ -578,19 +578,23 @@ Statuses are evidence-based; partial means primitives or conditional integration
 | **ATG-09** | FR-08, FR-09, FR-11 / WP06, WP07 / T06, T07 | 계정 관심 목록 E2E 흐름 추가 (`tools/browser_validation.py`) | 새 SHA CI `browser-ui` 검증 예정 | Windows 11 실브라우저 확인 대기 | `tools/browser_validation.py`, `awqm/static/diagnostic.js` |
 | **ATG-10** | 전체 추적·인수 문서 | 최신화 완료 (구 checkpoint 정정 및 원인 코드 매트릭스 반영) | 문서 정합성 검토 완료 | — | `docs/V1_REQUIREMENTS_TRACKER.md`, `docs/CLI_VALIDATION.md` |
 
-### ATG-06 원인 후보별 구현·연결 상태표
+### ATG-06 / FOLLOW-03 승인 원인 코드별 구현·연결 상태표 (승인 원본 §6.2·§6.3 기준 정정)
 
-| 원인 코드 | 증거 수집 | 정규화 / Counter Epoch | 시간·구간 정합 | 후보 계산 | 반대 근거 | 신뢰도 / UNKNOWN | 이력 저장 | UI / 보고서 | 현장 승인 필요 |
+| 원인 코드 (승인 명칭) | 증거 수집 | 정규화 / Counter Epoch | 시간·구간 정합 | 후보 계산 | 반대 근거 | 신뢰도 / UNKNOWN | 이력 저장 | UI / 보고서 | 현장 승인 필요 |
 |---|---|---|---|---|---|---|---|---|---|
-| **RF01** (Airtime/단말 점유) | D01/D02 보호 수집 + D11 offline | offline v2 계약 (`airtime_contract.py`) | live Airtime 입력 미연결 (현장 승인 대기) | 분석 함수 존재 (`client.py`, `client_correlation.py`) | 단말-라디오 상관 확인 | UNKNOWN/상한 유지 | 선택 이력 | 보고서 문구 | **필수** (Airtime 필드 의미) |
-| **RF02** (고밀도/단말 수) | 기본 association/radio 수집 | 기본 카운터 | 스냅샷 정합 | Radio 품질 점수 반영 | — | 정책 상태 | core/incident | 대시보드 | 권장 |
-| **RF03~RF06** (간섭/채널/이웃) | 기본 RF + D04/D05/D06 보호 수집 | raw 유지 (단위 미변환) | 시간/세대 정합 | 후보·이웃 관계 계산 (`live_neighbors.py`, `incidents.py`) | 이웃/채널 비중첩 구분 | 정책 상태 | incident/selected | 상세·보고서 | 권장 (D04/D06 출력) |
-| **RF07** (외부 RF 의심) | 기본 RF + D04/D06 | raw 유지 | 시간 정합 | 제한적 의심 표기 (비-WiFi 확정 금지) | 이웃 AP 유무 | 보류/제한 | incident | 상세·보고서 | 필수 (간섭원 현장 확인) |
-| **RF08** (ARM 변경) | D08 보호 수집 | 상대 시각 raw 유지 | 세대/승인 정합 | ARM 이력 관측 | — | 미검증 표기 | selected_history | 관리자 상세 | 권장 |
-| **AP01** (AP 상태/앵커) | 기본 database/active/standby/uac | AP 물리 앵커 바인딩 | 스냅샷 정합 | AP 앵커·상태 관측 (`ap_anchors.py`) | 미관측≠Down | 보류/UNKNOWN | core | 상세 | 권장 |
-| **AP02** (AP 유선 포트) | D07 보호 수집 | 포트 카운터 경계 힌트 (`reported_decrease`) | 120s/문맥 정합 | AP 포트 관측 (스위치 측 미추정) | 링크/속도 정상 | 미검증 표기 | selected_history | 관리자 상세 | 권장 (스위치 측 별도) |
-| **CL01** (WLC 부하) | C04/C05/C06/C07 | WLC 자원 스냅샷 | 창 정합 | `controller_load_review.py` + 공통 Incident | 정상 대조군 비교 | 보류/후보 | `common_incidents` | 운영/보고서 | 권장 |
-| **CL02** (클러스터 전환) | C01/C02/C03 + C08/C09/C11 보호 수집 | AAC 전환 문맥 | 위상/창 정합 | `cluster_transition_review.py` | 정상 대조군·사전 위험 분리 | `withheld_epoch_change` | `cl02_comparison_receipts` + opt-in 퇴역 | 운영/CSV/HTML | 권장 |
+| **RF01** (단말 과점유/고부하) | D01/D02 보호 수집 + D11 offline | offline v2 계약 (`airtime_contract.py`, `counter_epoch.py`) | `<=30s`, `>=80%` (`cause_candidates.evaluate_rf01`) | 정규화 입력→후보 계산 구현 (`cause_candidates.py`, `client.py`); live 입력은 현장 승인 대기 | 비교 활성 단말 >=2대 미달/저점유 시 보류 | measured<=high, estimated<=medium, indirect<=low; 미승인 UNKNOWN | 선택 이력 | `CANDIDATES` + 보고서 | **필수** (Airtime 필드 의미) |
+| **RF02** (저속 단말 영향) | D01/D02 보호 수집 | 정규화 계약 (`cause_candidates.evaluate_rf02`) | `<=30s`, `>=80%` | 지속 저속 + 활성 트래픽 + 점유/간접 + 주변 영향 >=2대 평가 (idle 저속 단말 음성 사례 보류) | `low_rate_without_active_traffic` 보존 | estimated<=medium, indirect<=low; 단말 수/PHY Rate 단독 금지 | 선택 이력 | `CANDIDATES` + 보고서 | **필수** (트래픽/점유 현장 의미) |
+| **RF03** (과도한 재전송) | D01/D02 보호 수집 | Station Stats 문맥/연속성 게이트 | 공통 시간창 (`client_correlation.py`) | 후보 계산 연결 (`client_correlation.py`, `incidents.py`) | 비교군 미달 보류 | low 상한 | incident/selected | 상세·보고서 | 권장 |
+| **RF04** (Radio 혼잡) | 기본 Radio 수집 | Radio 정책 정규화 | 스냅샷 정합 | `incidents.evidence_for` 연결 | — | 정책 상태 | core/incident | 대시보드·보고서 | 권장 |
+| **RF05** (동일 채널 경합) | 기본 RF + D05 보호 수집 | raw 유지 | 시간/세대 정합 | `live_neighbors.py` + `incidents.py` | 비중첩 구분 | 정책 상태 | incident | 상세·보고서 | 권장 |
+| **RF06** (중첩 채널 간섭) | 기본 RF + D05 보호 수집 | raw 유지 | 시간/세대 정합 | `live_neighbors.py` + `incidents.py` | 비중첩 구분 | 정책 상태 | incident | 상세·보고서 | 권장 |
+| **RF07** (외부 RF 간섭 의심) | 기본 RF + D04/D06 보호 수집 | raw 유지 | 시간 정합 | 제한적 의심 표기 (비-WiFi 확정 금지) | 이웃 AP 유무 | 보류/제한 | incident | `CANDIDATES` + 상세 | 필수 (간섭원 현장 확인) |
+| **RF08** (관리 프레임 과다) | D03 보호 수집 (관리 프레임 필드 미검증) | 검증된 관리 프레임 증가량 + Epoch (`cause_candidates.evaluate_rf08`) | `<=30s`, 비감소 검증 | 일반 누적값 임의 해석 금지; 검증된 증가량만 평가, 단말 귀속 없음(`client_attribution="none"`) | 감소/reset/미검증 보류 | estimated<=medium, indirect<=low | selected_history | `CANDIDATES` + 보고서 | **필수** (관리 프레임 필드 의미) |
+| **AP01** (AP Radio 이상) | D03 보호 수집 (`Reset`/`Tx Timeout`/`Rx CRC`) | `counter_boundary_hint` (`reported_reset_increase`/`reported_decrease`) | 동일 `radio_id` + `<=30s` (`cause_candidates.evaluate_ap01`) | 동일 Radio 오류 증거와 품질 이상 시점 정합 평가 (AP 식별/앵커 단독 제외) | 오류 미관측 시 UNKNOWN | estimated<=medium, indirect<=low | selected_history | `CANDIDATES` + 보고서 | 권장 (D03 현장 출력) |
+| **AP02** (AP 업링크 이상) | D07 보호 수집 | 포트 카운터 경계 힌트 (`reported_decrease`) | 120s/문맥 정합 | AP 유선 포트 관측 (스위치 측 CRC 미추정) | 링크/속도 정상 | 미검증 표기 | selected_history | `CANDIDATES` + 관리자 상세 | 권장 (스위치 측 별도) |
+| **CL01** (컨트롤러 부하) | C04/C05/C06/C07 | WLC 자원 스냅샷 | 창 정합 | `controller_load_review.py` + 공통 Incident | 정상 대조군 비교 | 보류/후보 | `common_incidents` | `CANDIDATES` + 운영/보고서 | 권장 |
+| **CL02** (클러스터 전환 영향) | C01/C02/C03 + C08/C09/C11 보호 수집 | AAC 전환 문맥 | 위상/창 정합 | `cluster_transition_review.py` | 정상 대조군·사전 위험 분리 | `withheld_epoch_change` | `cl02_comparison_receipts` + opt-in 퇴역 | `CANDIDATES` + 운영/CSV/HTML | 권장 |
+| **UNKNOWN** (미확인) | 전체 | 불충분/불일치 시 기본값 | 구간 부적합·Epoch/출처 충돌 | 보류 사유(`withhold_reason`) 명시 | — | `UNKNOWN` 유지 | 전체 | 전체 | — |
 
 ### 개발과 별도로 관리하는 검증 항목 (릴리스 게이트 유지)
 - **실제 Windows 11 x64 사용자 환경 검증**: 단일 `AWQM.exe` 최초 설치, 첫 대시보드, 재실행, 중복 실행 방지, 시작 메뉴, 트레이, Windows Service, DPAPI, ACL, 업그레이드·롤백 (Windows Server 2025 CI와 구분).
@@ -600,7 +604,14 @@ Statuses are evidence-based; partial means primitives or conditional integration
 - **정식 v1.0.0 릴리스 상태**: **미충족 (보류)** — 최신 정식 릴리스 `v0.47.0` 유지.
 
 ### 후속 검증 기록
-- `5982057e40646600f7d8d8239cd6556283cad489` (ATG-01/02/03/04/07/08/10 묶음): [full CI 46590196736](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46590196736) **completed / success** (6/6: `browser-ui`, `windows`, `service-lifecycle`, `dependency-audit`, `installed-app`, `standard-user-launch`; Windows 639 tests: 638 passed, 1 non-Windows skip; qualified release `46590196752` skipped).
-- 후속 ATG-06/ATG-09 보강: `awqm/incident_reports.py`의 반대 증거 판별식을 실제 허용 verdict(`not_supported` / `conflicting_evidence`)로 정정하고 실제 `QualityLedger` DB → `review()` → `summary`/`incident_html`/`incident_csv` E2E 회귀를 추가(`tests/test_incident_reports.py`). `tools/browser_validation.py`에 `탭에서 제외`(서버 보존)·`계정 저장 전체 삭제` 및 WSS 종료 후 HTTP fallback 검증을 추가. 새 SHA 전체 CI 요청(`[awqm-full]`).
+- `5982057e40646600f7d8d8239cd6556283cad489` (ATG-01/02/03/04/07/08/10 묶음): [full CI 46590196736](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46590196736) **completed / success** (6/6; Windows 639 tests: 638 passed, 1 non-Windows skip).
+- `bd548222b06d0781d25d9e4437e2605da5eee577` (ATG-06/ATG-09 보강): [full CI 46593438811](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46593438811) **completed / success** (6/6; Windows 640 tests: 639 passed, 1 non-Windows skip).
+- **FOLLOW-01~05 묶음**:
+  - `FOLLOW-01`: `awqm/incident_reports.py`에서 `not_supported + insufficient_evidence`를 `자료 부족 검토 기록 존재`로, `conflicting_evidence`를 `상충 증거 기록 존재`로 명확히 분리 (`tests/test_incident_reports.py` 실제 review API/DB→보고서 4조합 E2E 검증).
+  - `FOLLOW-02`: `awqm/static/diagnostic.js`에 서버 삭제 항목 `saved` 해제 대조(`reconcileServerRows`), 세션 내 요청 순서 가드(`interestSyncSeq`), 미로딩 서버 항목까지 포함하는 전체 계정 삭제(`clearSaved`), 불확실 오류 후 서버 재확인 동기화 반영.
+  - `FOLLOW-03`: 승인 원본 13개 원인 코드(`RF02=저속 단말 영향`, `RF08=관리 프레임 과다`, `AP01=AP Radio 이상` 등) 복원 및 `awqm/cause_candidates.py` (`evaluate_rf01/rf02/rf08/ap01`, `combine_candidates`, `tests/test_cause_candidates.py`) 구현·보고서 연계.
+  - `FOLLOW-04`: 실제 별도 subprocess `os._exit(137)` 강제 종료 복구 시험 A/B/C (`tests/test_selected_history.py`) 및 실제 `worker.tick()` + 유효 CLI fixture 혼합 수집 성공·고CPU 보호 시험 (`tests/test_selected_fairness.py`) 추가.
+  - `FOLLOW-05`: `awqm/arm_rf_summary.py::rf_summary_verbose` 중복/상충 인터페이스 필드 fail-closed 검증 추가(`tests/test_official_cli_parsers.py`); `D10 mac` 개별 UAC, `D12 verbose` 채널 이력, `C10`은 공식 출력 미게시로 pending/미검증 유지 및 `docs/CLI_VALIDATION.md`에 정확히 기록. 새 SHA 전체 CI 요청(`[awqm-full]`).
+
 
 
