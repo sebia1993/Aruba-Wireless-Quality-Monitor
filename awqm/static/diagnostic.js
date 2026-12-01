@@ -1194,6 +1194,41 @@ function operationsPanel(){
         }
       }
       out.append(stats);
+      const mon=el("details");
+      mon.append(el("summary","승인 AP 주변 관측 요약 (D06)"),
+        el("p","승인된 AP의 주변 AP 집계 요약입니다. 원문 BSSID·ESSID는 저장·표시하지 않으며 실제 간섭 원인이나 RF 커버리지로 해석하지 않습니다."));
+      for(const id of Object.keys(state.controllers)){
+        const evidence=rows.get(id)?.monitor_ap_list_evidence;
+        if(!evidence?.configured)continue;
+        mon.append(el("h4",id),el("p","선택 AP "+evidence.selected_count+"대 · 현재 관측 "+evidence.rows.length+"건"));
+        if(!evidence.rows.length)mon.append(el("p","현재 관측 없음 또는 수집 조건 미충족"));
+        else mon.append(table(["AP","수신 시각 KST","행 수","대역별","유형별","비전송 BSSID","최대 Curr SNR","최대 Avg SNR"],evidence.rows.map(item=>[
+          item.ap_name,kst(item.received_at),item.row_count,
+          Object.entries(item.by_band||{}).map(([k,v])=>k+":"+v).join(", ")||"-",
+          Object.entries(item.by_ap_type||{}).map(([k,v])=>k+":"+v).join(", ")||"-",
+          item.non_transmitted_count,item.max_curr_snr_raw??"-",item.max_avg_snr_raw??"-"
+        ])));
+      }
+      out.append(mon);
+      const cpeer=el("details");
+      cpeer.append(el("summary","승인 클러스터 Peer 관측 요약 (C08/C09/C11)"),
+        el("p","승인된 컨트롤러의 클러스터 이력·하트비트·VLAN Probe 집계 요약입니다. 원문 Peer IP와 타임스탬프는 노출하지 않으며 현재 상태·장애 확정으로 해석하지 않습니다."));
+      for(const id of Object.keys(state.controllers)){
+        const evidence=rows.get(id)?.cluster_peer_evidence;
+        if(!evidence?.configured)continue;
+        const obs=evidence.observations||{};
+        const entries=Object.entries(obs);
+        cpeer.append(el("h4",id),el("p","승인 명령어: "+(evidence.approved_commands||[]).join(", ")+" · 현재 관측 "+entries.length+"건"));
+        if(!entries.length)cpeer.append(el("p","현재 관측 없음 또는 수집 조건 미충족"));
+        else cpeer.append(table(["명령어","수신 시각 KST","행 수","요약 (현장 미검증)"],entries.map(([cid,item])=>{
+          let desc="-";
+          if(cid==="C08")desc=Object.entries(item.status_counts||{}).map(([k,v])=>k+":"+v).join(", ")||"-";
+          else if(cid==="C09")desc="PeerDead>0: "+item.nonzero_peer_dead_rows+" · Missed>0: "+item.nonzero_missed_rows;
+          else if(cid==="C11")desc=Object.entries(item.connection_label_counts||{}).map(([k,v])=>k+":"+v).join(", ")+" · Fail>0: "+item.nonzero_fail_rows;
+          return [cid,kst(item.received_at),item.row_count,desc];
+        })));
+      }
+      out.append(cpeer);
       if(applied?.error)out.append(el("p","운영 상태 저장소 오류 · 신규 수집 차단","warn"));
       if(d.recent.length)out.append(el("h3","최근 요청 이력"),table(["시각","대상","요청"],d.recent.slice(0,20).map(x=>[kst(x.at),x.target,x.requested_paused?"일시정지":"재개"])));
     }catch(e){state=null;if(!expired)out.textContent="관리자 권한 필요 또는 상태 조회 실패";}
