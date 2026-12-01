@@ -101,8 +101,12 @@ def matrix(worker):
                 outcome = "detail_unavailable"
             if outcome != "unobserved":
                 observed_at = reading[1]
-        rows.append(dict(id=command_id, command=name, implementation=implementation,
+        row = dict(id=command_id, command=name, implementation=implementation,
                          configured=configured, disabled_latched=latched,
                          observation=outcome, observed_at=observed_at,
-                         field_support_verified=False))
+                         field_support_verified=False)
+        if command_id == "C01":
+            # version_identity returns only the parsed model and numeric firmware.
+            row["firmware"] = r.data[1] if outcome == "parsed_response" else None
+        rows.append(row)
     return rows

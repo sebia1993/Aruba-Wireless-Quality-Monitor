@@ -85,3 +85,21 @@ class CapabilityTests(unittest.TestCase):
                 self.assertEqual(self.calls,[])
             finally:
                 e.close()
+
+    def test_version_display_requires_a_current_successful_reading(self):
+        w = self.worker
+        w.tick()
+        w.outcomes["show version"] = Reading("show version", "success", self.now,
+            ("Aruba7240XM", "8.10.0.24"), generation=w.generation)
+        version = self.rows()["C01"]
+        self.assertEqual(version["firmware"], "8.10.0.24")
+        self.assertEqual(version["observed_at"], self.now)
+        self.now += 661
+        self.assertIsNone(self.rows()["C01"]["firmware"])
+        self.now -= 661
+        w.generation += 1
+        self.assertIsNone(self.rows()["C01"]["firmware"])
+        w.outcomes["show version"] = Reading("show version", "parse_error", self.now,
+            "private output", generation=w.generation)
+        self.assertIsNone(self.rows()["C01"]["firmware"])
+        self.assertEqual(self.calls, ["show cpuload"])

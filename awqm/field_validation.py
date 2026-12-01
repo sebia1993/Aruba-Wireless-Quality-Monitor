@@ -20,9 +20,17 @@ def version_identity(text):
     # stays unvalidated rather than matching another version elsewhere.
     from .aos8 import cleaned,ParseError
     lines=cleaned(text)
-    found=re.findall(r"(?m)^\s*ArubaOS \(MODEL:\s*([^\r\n()]{1,100})\),[ \t]*(?:\n[ \t]*)?Version[ \t]+(8\.\d+\.\d+\.\d+)[ \t]*$",lines)
-    if len(found)!=1:raise ParseError("unique AOS 8 model/version required")
-    return tuple(x.strip() for x in found[0])
+    headers = list(re.finditer(r"(?m)^[ \t]*ArubaOS \(MODEL:", lines))
+    if len(headers) != 1:
+        raise ParseError("unique AOS 8 model/version required")
+    identity = re.match(
+        r"[ \t]*([^\r\n()]{1,100})\),[ \t]*(?:\n[ \t]*)?Version[ \t]+"
+        r"(8\.\d+\.\d+\.\d+)(?:[ \t]+LSR)?[ \t]*$",
+        lines[headers[0].end():], re.MULTILINE,
+    )
+    if not identity or not identity[1].strip():
+        raise ParseError("invalid AOS 8 model/version")
+    return identity[1].strip(), identity[2]
 
 def fingerprint(session):
     try:

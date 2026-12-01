@@ -17,6 +17,18 @@ KEY="SHA256:"+base64.b64encode(hashlib.sha256(b"fictional-key").digest()).decode
 VERSION_TEXT=f"Aruba Operating System Software.\nArubaOS (MODEL: {MODEL}), Version {FIRMWARE}\n"
 
 class ApprovalTests(unittest.TestCase):
+    def test_lsr_version_preserves_exact_approval_identity(self):
+        tagged = VERSION_TEXT.replace(FIRMWARE, FIRMWARE + " LSR")
+        self.assertEqual(version_identity(tagged), (MODEL, FIRMWARE))
+        self.assertEqual(version_identity(tagged.replace(", Version", ",\nVersion")), (MODEL, FIRMWARE))
+        approval = Approval("w1", "192.0.2.1", MODEL, FIRMWARE, KEY, 900, 2000, "tag")
+        for header in (tagged.replace(MODEL, "Aruba7210"), tagged.replace(FIRMWARE, "8.10.0.23")):
+            self.assertFalse(approval.permits(version_identity(header), KEY, 1001, 1002, 1000))
+        for header in (tagged + VERSION_TEXT, tagged + tagged.replace("LSR", "unknown"),
+                       tagged.replace(" LSR", "-LSR"), tagged.replace("LSR", "LSR build 123")):
+            with self.subTest(header=header), self.assertRaises(ParseError):
+                version_identity(header)
+
     def test_version_and_key(self):
         self.assertEqual(version_identity(VERSION_TEXT),(MODEL,FIRMWARE))
         self.assertEqual(version_identity(VERSION_TEXT.replace(", Version",",\nVersion")),(MODEL,FIRMWARE))
