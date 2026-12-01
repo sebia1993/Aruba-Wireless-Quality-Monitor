@@ -1,6 +1,23 @@
 # AWQM v1.0.0 후속 개발 결과
 
-2026-12-02 · `feature/unified-launcher` · Windows 설치 후보 **0.51.1**
+2026-12-02 · `feature/unified-launcher` · Windows 설치 후보 **0.51.2**
+
+## 0.51.2 변경 및 검증
+
+사내 7240XM 4대와 AP-535, ArubaOS 8.10.0.24를 대상으로 0.51.1에서 이어서 수정했다. Radio 기본 수집 주기는 60초다. 운영 상태와 원인 판정은 이미 수집한 자료를 사용한다.
+
+| 대상 | 변경 사항 |
+|---|---|
+| WLC 버전 | `show version`에서 숫자 버전 뒤의 선택적 `LSR` 표기를 인식한다. 관리자 CLI 매트릭스에서 기준 버전과 현재 연결에서 최근 확인한 버전·수신 시각을 대조할 수 있다. |
+| RF08 관리 프레임 | 같은 두 D03 표본 사이에서 Radio 리셋 횟수가 증가하면 그 구간의 관리 프레임 증가율 판정을 보류한다. AP01 리셋 근거를 보존하며 다음 연속 표본에서 RF08을 다시 평가한다. |
+| AP02 유선 업링크 | 승인한 포트마다 기대 속도를 지정할 수 있다. 같은 물리 포트의 활성 링크끼리 속도를 비교한다. AP-535의 하드웨어 지원 속도와 D07에서 받은 실제 링크 상태를 구별한다. [설정과 판정 예시](AP_PORT_OBSERVATION.md) |
+| 관리자 UAC·RF 화면 | 단말 접속 이력에는 사용자 앵커 역할의 관측·충돌·미확인 상태를 표시한다. D04 상세 화면에서는 조사를 유발한 Radio와 보고 대역·채널이 일치하는 행을 표시한다. |
+
+구현 커밋은 [WLC 버전 인식](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/e727dcf), [RF08 리셋 구간](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/94d3aad), [AP-535 업링크](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/4890c2e), [UAC·RF 상세](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/720dd1e) 순서다. 통합 후보의 전체 커밋 SHA, Windows CI 주소 및 설치 EXE의 SHA-256은 CI 아티팩트 `AWQM-candidate-evidence`의 `candidate.json`과 보고서 마지막 절에서 확인할 수 있다. 실제 사내 장비, 대상 PC 및 72시간 인수는 기존 현장 검증 범위다.
+
+## 이전 후보 0.51.1의 FUP-01~05 결과
+
+아래의 FUP 표와 시험 수치는 0.51.1의 기록이다. [0.51.1 소스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/54544134d8e79c9f88c9f9275432e972d9507003) · [0.51.1 Windows CI](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46737476586)
 
 ## 기준선과 후보 식별
 
