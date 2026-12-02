@@ -1,14 +1,13 @@
-"""State-based ArubaOS 8 CLI table structure parser and command policies (T3).
-
-Parses fixed-width CLI tables sequentially (title -> header -> data -> legend/footer)
-and permits repeated continuation headers ONLY when backed by transport pager
-boundary evidence and an identical column layout.
-"""
+"""Identify, split and count fixed-width blocks within an ArubaOS command reply."""
+from bisect import bisect_left
+from array import array
 from dataclasses import dataclass
 import re
 
 from .cli_response import ParseContext, ParseDiagnostics
-from .cli_sanitize import sanitize_cli_output
+from .cli_display import TerminalOutputLimit, cell_width, expand_terminal_tabs
+from .cli_sanitize import parse_echo_line, sanitize_cli_output
+from .cli_structure import record_first_row, record_layout
 
 FAIL = re.compile(
     r"(?im)^\s*(?:%\s*(?:invalid|incomplete|ambiguous|error|permission)|"
@@ -35,6 +34,29 @@ def _norm(value):
     return re.sub(r"\s+", " ", value.strip()).lower()
 
 
+def _cell_positions(line, last_start):
+    positions = array("I", [0])
+    for char in line:
+        positions.append(positions[-1] + cell_width(char))
+        if positions[-1] > last_start + 3:
+            break
+    return positions
+
+
+def _char_starts(line, starts):
+    if line.isascii():
+        return starts, None
+    positions = _cell_positions(line, starts[-1])
+    # Keep zero-width combining marks with the preceding character.
+    indices = []
+    for start in starts:
+        index = bisect_left(positions, start)
+        while 0 < index < len(line) and positions[index + 1] == positions[index]:
+            index += 1
+        indices.append(min(index, len(line)))
+    return indices, positions
+
+
 @dataclass(frozen=True)
 class ArubaTableParser:
     """One CLI table's dash starts and normalized header names."""
@@ -48,16 +70,22 @@ class ArubaTableParser:
 
     @classmethod
     def from_header(cls, header, separator, aliases=None):
+        if "\t" in separator:
+            separator = expand_terminal_tabs(separator)
         if not cls.is_separator(separator):
             raise ValueError("no column separator")
         starts = tuple(match.start() for match in re.finditer(r"-+", separator))
         lines = (header,) if isinstance(header, str) else header
         aliases = aliases or {}
-        columns = []
-        for left, right in zip(starts, (*starts[1:], None)):
-            label = _norm(" ".join(line[left:right] for line in lines))
-            columns.append(aliases.get(label, label))
-        return cls(starts, tuple(columns))
+        fragments = [[] for _ in starts]
+        for line in lines:
+            if "\t" in line:
+                line = expand_terminal_tabs(line)
+            indices, _ = _char_starts(line, starts)
+            for parts, left, right in zip(fragments, indices, (*indices[1:], None)):
+                parts.append(line[left:right])
+        labels = (_norm(" ".join(parts)) for parts in fragments)
+        return cls(starts, tuple(aliases.get(label, label) for label in labels))
 
     @classmethod
     def after_title(cls, lines, title_index, aliases=None):
@@ -79,28 +107,45 @@ class ArubaTableParser:
         raise ValueError("no column header following title")
 
     @staticmethod
-    def _boundary(line, start, previous, following):
+    def _boundary(line, start, previous, following, positions, nominal):
         if start >= len(line) or line[start - 1].isspace() or line[start].isspace():
             return start
         # A left-aligned value can overrun to the right or start slightly early.
         # Keep one monotonic boundary for both neighbors, never split on inner spaces.
+        candidates = []
         for delta in (1, 2):
             right = start + delta
             if right < min(len(line), following) and line[right].isspace():
-                return right
+                candidates.append((abs(positions[right] - nominal) if positions else delta, 0, right))
             left = start - delta
             if left > previous and line[left - 1].isspace():
-                return left
-        if 0 < len(line) - start <= 2 and following >= len(line):
+                candidates.append((abs(positions[left] - nominal) if positions else delta, 1, left))
+        if candidates:
+            distance, _, best = min(candidates)
+            if distance <= 2:
+                return best
+        tail = positions[-1] - nominal if positions else len(line) - start
+        if 0 < tail <= 2 and following >= len(line):
             return len(line)
         return start
 
+    def cells_with_collisions(self, line):
+        if "\t" in line:
+            line = expand_terminal_tabs(line)
+        indices, positions = _char_starts(line, self.starts)
+        bounds = [indices[0]]
+        collisions = 0
+        for index, start in enumerate(indices[1:], 1):
+            following = indices[index + 1] if index + 1 < len(indices) else len(line)
+            fixed = self._boundary(line, start, bounds[-1], following, positions, self.starts[index])
+            collisions += fixed != start or (positions is not None and start < len(line)
+                                             and positions[start] != self.starts[index])
+            bounds.append(fixed)
+        cells = tuple(line[a:b].strip() for a, b in zip(bounds, (*bounds[1:], None)))
+        return cells, collisions
+
     def cells(self, line):
-        bounds = [self.starts[0]]
-        for index, start in enumerate(self.starts[1:], 1):
-            following = self.starts[index + 1] if index + 1 < len(self.starts) else len(line)
-            bounds.append(self._boundary(line, start, bounds[-1], following))
-        return tuple(line[a:b].strip() for a, b in zip(bounds, (*bounds[1:], None)))
+        return self.cells_with_collisions(line)[0]
 
     def row(self, line):
         return dict(zip(self.columns, self.cells(line)))
@@ -130,6 +175,8 @@ class TablePolicy:
     post_footer_legend_starts: tuple[tuple[re.Pattern, bool], ...] = ()
     post_footer_legend_continuations: tuple[re.Pattern, ...] = ()
     base_command: str | None = None
+    optional_footer: bool = False
+    client_legend: bool = False
 
 
 @dataclass(frozen=True)
@@ -240,11 +287,6 @@ def _match_any(line, patterns):
     return any(pattern.match(line) for pattern in patterns)
 
 
-def _parse_header_pair(hdr_line, sep_line, alias_map):
-    layout = ArubaTableParser.from_header(hdr_line, sep_line, alias_map)
-    return layout.starts, layout.columns
-
-
 def _valid_header(cols, required, one_of):
     if "" in cols or len(cols) != len(set(cols)):
         return False
@@ -254,15 +296,6 @@ def _valid_header(cols, required, one_of):
     if one_of and len(col_set.intersection(one_of)) != 1:
         return False
     return True
-
-
-def _locate_header_after_title(entries, title_idx, alias_map):
-    lines = [entry[3] for entry in entries[title_idx:title_idx + 10]]
-    try:
-        idx, layout = ArubaTableParser.after_title(lines, 0, alias_map)
-        return title_idx + idx, layout.starts, layout.columns
-    except ValueError:
-        return None, None, None
 
 
 def _match_primary_footer(stripped, primary_re, alias_res, fail):
@@ -286,12 +319,11 @@ def _match_secondary_total(stripped, secondary_specs):
     return None, None
 
 
-def _looks_like_following_table_block(entries, start_idx, alias_map):
-    """Check whether lines at start_idx open another table block (title+sep or hdr+sep)."""
-    if start_idx + 1 < len(entries) and ArubaTableParser.is_separator(entries[start_idx + 1][3]):
-        return True
-    sep_idx, _, _ = _locate_header_after_title(entries, start_idx, alias_map)
-    return sep_idx is not None
+_SECTION = re.compile(r"(?:AP Group|Group|Band|Radio|Controller|Section)(?::\s*[\w ./()-]+| +[\w.-]+)", re.I)
+_AUX_TOTAL = re.compile(r"(?:Total|Num)\b[\w ()/-]*:\s*[0-9]+", re.I)
+_AUX_SECTION = re.compile(r"(?:Summary|Totals|Statistics)(?: by (?:band|group|radio|AP type))?:?", re.I)
+_DATA_TITLES = frozenset(("aps radios information", "active ap table", "ap database", "aruba ap bss table",
+                          "association table", "client table", "arm neighbors"))
 
 
 def parse_cli_table(
@@ -303,6 +335,7 @@ def parse_cli_table(
     one_of: tuple[str, ...] = (),
     policy: TablePolicy,
     context: ParseContext | None = None,
+    validate_layout=None,
 ) -> TableParseResult:
     """Parse an aligned ArubaOS 8 table sequentially with explicit boundary evidence."""
     diag = (
@@ -329,8 +362,11 @@ def parse_cli_table(
     accepted_commands = (policy.command_key,)
     if policy.base_command and (context is None or context.evidence.command_key == policy.base_command):
         accepted_commands += (policy.base_command,)
-    clean = (text if context is not None and context.evidence.source == "ssh"
-             else sanitize_cli_output(text, command=accepted_commands))
+    try:
+        clean = (text if context is not None and context.evidence.source == "ssh"
+                 else sanitize_cli_output(text, command=accepted_commands))
+    except TerminalOutputLimit:
+        fail("invalid expanded output size", "RESPONSE_INVALID")
     if not clean.strip():
         fail("empty response", "RESPONSE_EMPTY")
     if FAIL.search(clean):
@@ -338,269 +374,233 @@ def parse_cli_table(
     if PAGER_LEFTOVER.search(clean) or "\x08" in clean:
         fail("incomplete paging", "PAGING_INCOMPLETE")
 
-    if context is not None and context.evidence.source == "ssh" and context.evidence.prompt_status != "matched":
+    live_reply = context is not None and context.evidence.source in ("ssh", "synthetic")
+    if live_reply and context.evidence.prompt_status != "matched":
         fail("SSH prompt boundary unconfirmed", "CLI_BOUNDARY_UNCONFIRMED")
+    if live_reply and context.evidence.echo_status == "mismatch":
+        fail("mismatched command echo", "CLI_RESPONSE_MIXED")
 
-    # Pager break offsets are only valid when transport recorded them on identical normalized text.
-    pager_offsets = ()
-    if (
-        context is not None
-        and context.evidence.source in ("ssh", "synthetic")
-        and context.evidence.pager_break_offsets
-        and clean == text
-    ):
-        pager_offsets = context.evidence.pager_break_offsets
-    consumed_breaks = set()
+    lines = clean.split("\n")
+    pager_offsets = set()
+    if context is not None and context.evidence.source in ("ssh", "synthetic") and clean == text:
+        pager_offsets = set(context.evidence.pager_break_offsets)
+    page_starts = set()
+    if pager_offsets:
+        # Map each observed transport boundary to its first nonblank line.
+        offset = 0
+        for index, line in enumerate(lines):
+            if offset in pager_offsets:
+                pos = index
+                while pos < len(lines) and not lines[pos].strip():
+                    pos += 1
+                page_starts.add(pos)
+            offset += len(line) + 1
 
-    def available_pager_break(line_start):
-        for break_idx, pos in enumerate(pager_offsets):
-            if break_idx in consumed_breaks:
-                continue
-            if pos <= line_start and clean[pos:line_start].strip(" \t\n") == "":
-                return break_idx
-        return None
-
-    # Build 1-based line table with exact character start/end offsets.
-    entries = []
-    char_pos = 0
-    for line_no, raw_line in enumerate(clean.split("\n"), start=1):
-        end_pos = char_pos + len(raw_line)
-        entries.append((line_no, char_pos, end_pos, raw_line))
-        char_pos = end_pos + 1
-
-    title_norm = _norm(title)
-    title_lines = tuple(ln for ln, _, _, raw in entries if _norm(raw) == title_norm)
+    title_key = _norm(title)
+    title_lines = tuple(i + 1 for i, raw in enumerate(lines) if _norm(raw) == title_key)
     diag.title_count = len(title_lines)
     diag.title_line_numbers = title_lines
-    diag.header_count = 0
-    diag.repeated_headers_accepted = 0
-    diag.primary_footer_count = 0
-    diag.received_row_count = 0
+    diag.dash_block_count = sum(ArubaTableParser.is_separator(line) for line in lines)
+    diag.raw_row_count = diag.received_row_count = 0
+    diag.declared_row_count = None
+    diag.boundary_collision_count = 0
+    diag.missing_columns = ()
+    diag.header_count = diag.repeated_headers_accepted = diag.primary_footer_count = 0
     diag.secondary_totals_present = False
     diag.secondary_consistency = "not_present"
-
-    if diag.title_count == 0:
+    if not title_lines:
         fail("table missing", "TABLE_TITLE_MISSING")
 
-    alias_map = dict(policy.column_aliases)
-    primary_re = re.compile(footer, re.I)
-
-    # State 0: WAIT_TITLE
-    idx = 0
-    pre_legend_cont = False
-    first_spans = None
-    first_cols = None
-    while idx < len(entries):
-        _, _, _, raw = entries[idx]
-        if not raw.strip():
-            idx += 1
-            continue
-        if _norm(raw) == title_norm:
-            sep_idx, spans, cols = _locate_header_after_title(entries, idx, alias_map)
-            if spans is not None:
-                diag.header_column_count = len(spans)
-            if sep_idx is None or not _valid_header(cols, required, one_of):
-                fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED")
-            first_spans = spans
-            first_cols = cols
-            diag.header_count = 1
-            diag.header_column_count = len(cols)
-            idx = sep_idx + 1
-            break
-        matched_pre, allows_cont = _match_legend_start(raw, policy.pre_title_legends)
-        if matched_pre:
-            pre_legend_cont = allows_cont
-            idx += 1
-            continue
-        if pre_legend_cont and _match_any(raw, policy.pre_title_continuations):
-            idx += 1
-            continue
-        if _looks_like_following_table_block(entries, idx, alias_map):
-            fail("multiple table blocks detected before target table", "MULTIPLE_TABLE_BLOCKS")
-        fail("unexpected preamble before table title", "UNEXPECTED_TRAILING_DATA")
-
-    if first_cols is None:
-        fail("table missing", "TABLE_TITLE_MISSING")
-    layout = ArubaTableParser(first_spans, first_cols)
-
-    # State 1: IN_DATA -> State 2: IN_PRE_FOOTER_LEGEND -> State 3: AFTER_PRIMARY_FOOTER
-    state = "IN_DATA"
+    aliases = dict(policy.column_aliases)
+    primary = re.compile(footer, re.I)
     rows = []
-    declared_total = None
-    footer_alias_used = False
+    layouts = []
+    columns = {}
     secondary_totals = {}
-    legend_allows_cont = False
-    post_legend_allows_cont = False
-    data_ended = False
+    secondary_groups = {}
+    section_secondary = set()
+    footer_alias_used = False
+    layout = None
+    count_start = 0
+    group_start = 0
+    footer_seen = False
+    legend = False
+    allow_cont = False
+    client_uapsd = client_complete = False
+    ended = False
+    auxiliary = False
 
-    while idx < len(entries):
-        _, start_char, _, raw = entries[idx]
+    def header_at(index):
+        """Return an actual target header, without mistaking the previous data row for its top half."""
+        line = lines[index]
+        if _norm(line) == title_key or _SECTION.fullmatch(line.strip()):
+            try:
+                return ArubaTableParser.after_title(lines, index, aliases)
+            except ValueError:
+                if _norm(line) == title_key:
+                    fail("table title without header", "TABLE_TITLE_AMBIGUOUS" if layouts else "TABLE_HEADER_UNRECOGNIZED")
+        for height in (1, 2):
+            sep = index + height
+            if sep >= len(lines):
+                break
+            if ArubaTableParser.is_separator(lines[sep]):
+                candidate = ArubaTableParser.from_header(lines[index:sep], lines[sep], aliases)
+                if height == 1 or _valid_header(candidate.columns, required, one_of):
+                    return sep, candidate
+        return None
+
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
+        location = index
+        index += 1
         stripped = raw.strip()
         if not stripped:
-            if state == "IN_DATA" and rows:
-                data_ended = True
-            idx += 1
+            if layout is not None and len(rows) > group_start:
+                ended = True
             continue
+        key = _norm(raw)
+        if key in _DATA_TITLES and key != title_key:
+            fail("different command table in reply", "MULTIPLE_TABLE_BLOCKS")
+        if "show " in key or stripped.endswith(("#", ">")):
+            prompt, echo = parse_echo_line(raw)
+            if echo is not None or prompt is not None or key in ("show ap active", "show ap database"):
+                fail("interior command or prompt", "CLI_RESPONSE_MIXED")
 
-        if state == "IN_DATA":
-            total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases, fail)
-            if total_val is not None:
-                declared_total = total_val
-                footer_alias_used = alias_hit
+        # Before the first title, and between complete same-command groups, Aruba
+        # may print the same command-specific legend again.
+        if layout is None or footer_seen:
+            is_pre, can_continue = _match_legend_start(raw, policy.pre_title_legends)
+            if is_pre:
+                allow_cont = can_continue
+                continue
+            if allow_cont and _match_any(raw, policy.pre_title_continuations):
+                continue
+
+        if layout is not None and not auxiliary:
+            count, alias = _match_primary_footer(stripped, primary, policy.primary_footer_aliases, fail)
+            if count is not None:
                 diag.primary_footer_count += 1
-                diag.declared_row_count = declared_total
-                state = "AFTER_PRIMARY_FOOTER"
-                idx += 1
+                if footer_seen:
+                    fail("duplicate primary footer", "TABLE_FOOTER_AMBIGUOUS")
+                diag.declared_row_count = (diag.declared_row_count or 0) + count
+                if count != len(rows) - count_start:
+                    fail("row-count mismatch", "TABLE_ROW_COUNT_MISMATCH")
+                footer_seen = True
+                footer_alias_used |= alias
+                allow_cont = False
                 continue
 
-            matched_legend, allows_cont = _match_legend_start(raw, policy.legend_starts)
-            if matched_legend:
-                legend_allows_cont = allows_cont
-                state = "IN_PRE_FOOTER_LEGEND"
-                idx += 1
+        if _AUX_SECTION.fullmatch(stripped) and (layout is None or footer_seen or policy.optional_footer and ended):
+            try:
+                sep, _ = ArubaTableParser.after_title(lines, location)
+            except ValueError:
+                pass
+            else:
+                auxiliary = True
+                index = sep + 1
                 continue
-
-            if _norm(raw) == title_norm:
-                break_idx = available_pager_break(start_char) if policy.allow_paged_headers else None
-                if break_idx is None:
-                    fail("repeated table title without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS")
-                sep_idx, rep_spans, rep_cols = _locate_header_after_title(entries, idx, alias_map)
-                if sep_idx is None or not _valid_header(rep_cols, required, one_of):
-                    fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED")
-                if rep_cols != first_cols or rep_spans != first_spans:
-                    fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH")
-                consumed_breaks.add(break_idx)
-                diag.header_count += 1
-                diag.repeated_headers_accepted += 1
-                data_ended = False
-                idx = sep_idx + 1
+        candidate = header_at(location)
+        if auxiliary:
+            if key != title_key and (candidate is None or not _valid_header(candidate[1].columns, required, one_of)):
                 continue
-
-            header_size = 0
-            if idx + 1 < len(entries) and ArubaTableParser.is_separator(entries[idx + 1][3]):
-                header_size = 1
-                rep_spans, rep_cols = _parse_header_pair(raw, entries[idx + 1][3], alias_map)
-            elif idx + 2 < len(entries) and ArubaTableParser.is_separator(entries[idx + 2][3]):
-                # The current line may instead be the last data row before a normal header.
-                rep_spans, rep_cols = _parse_header_pair((raw, entries[idx + 1][3]), entries[idx + 2][3], alias_map)
-                if _valid_header(rep_cols, required, one_of):
-                    header_size = 2
-            if header_size:
-                break_idx = available_pager_break(start_char) if policy.allow_paged_headers else None
-                if break_idx is not None:
-                    if not _valid_header(rep_cols, required, one_of):
-                        fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED")
-                    if rep_cols != first_cols or rep_spans != first_spans:
-                        fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH")
-                    consumed_breaks.add(break_idx)
-                    diag.header_count += 1
+            auxiliary = False
+        if layout is None and key != title_key:
+            if candidate is not None:
+                fail("another table before the requested title", "MULTIPLE_TABLE_BLOCKS")
+            fail("unexpected preamble before table title", "UNEXPECTED_TRAILING_DATA")
+        if candidate is not None:
+            separator, new_layout = candidate
+            record_layout(diag, new_layout)
+            if not _valid_header(new_layout.columns, required, one_of) or (
+                    validate_layout is not None and not validate_layout(new_layout.columns, set(required))):
+                diag.header_column_count = len(new_layout.columns)
+                missing = set(required).difference(new_layout.columns)
+                if one_of and not set(one_of).intersection(new_layout.columns):
+                    missing.update(one_of)
+                diag.missing_columns = tuple(sorted(missing))
+                fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED")
+            if layout is not None:
+                independent = footer_seen or client_complete
+                if not policy.allow_paged_headers:
+                    fail("repeated header not supported", "TABLE_TITLE_AMBIGUOUS")
+                if not independent and location in page_starts and new_layout != layout:
+                    fail("continuation layout changed at pager", "TABLE_HEADER_MISMATCH")
+                if independent:
+                    if policy.client_legend and not client_complete:
+                        fail("client table completion unverified", "TABLE_FOOTER_MISSING")
+                    count_start = len(rows)
+                    section_secondary.clear()
+                else:
                     diag.repeated_headers_accepted += 1
-                    data_ended = False
-                    idx += header_size + 1
-                    continue
-                if rep_cols == first_cols:
-                    fail("repeated header without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS")
-                fail("unexpected separator", "TABLE_ROW_LAYOUT")
-
-            if ANY_SEP.fullmatch(raw):
-                fail("unexpected separator", "TABLE_ROW_LAYOUT")
-
-            if data_ended:
-                break_idx = available_pager_break(start_char)
-                if break_idx is None:
-                    fail("data followed a table-ending blank line", "TABLE_ROW_LAYOUT")
-                consumed_breaks.add(break_idx)
-                data_ended = False
-            row = layout.row(raw)
-            if not row[required[0] if required else first_cols[0]]:
-                fail("invalid or wrapped data row", "TABLE_ROW_LAYOUT")
-            rows.append(row)
-            diag.received_row_count = len(rows)
-            idx += 1
+            layouts.append(new_layout)
+            layout = new_layout
+            columns.update(dict.fromkeys(layout.columns))
+            diag.header_count += 1
+            diag.header_column_count = len(layout.columns)
+            group_start = len(rows)
+            footer_seen = legend = allow_cont = ended = False
+            client_uapsd = client_complete = False
+            index = separator + 1
             continue
 
-        if state == "IN_PRE_FOOTER_LEGEND":
-            total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases, fail)
-            if total_val is not None:
-                declared_total = total_val
-                footer_alias_used = alias_hit
-                diag.primary_footer_count += 1
-                diag.declared_row_count = declared_total
-                state = "AFTER_PRIMARY_FOOTER"
-                idx += 1
+        if policy.client_legend:
+            if re.match(r"^UAPSD:\s*\(", stripped, re.I):
+                if client_uapsd:
+                    fail("duplicate client table legend", "TABLE_FOOTER_AMBIGUOUS")
+                client_uapsd = legend = True
+                continue
+            if client_uapsd:
+                if "ht_state" in key and "original capabilities" in key:
+                    client_complete = True
                 continue
 
-            matched_legend, allows_cont = _match_legend_start(raw, policy.legend_starts)
-            if matched_legend:
-                legend_allows_cont = allows_cont
-                idx += 1
+        if footer_seen:
+            sec_key, sec_raw = _match_secondary_total(stripped, policy.secondary_totals)
+            if sec_key is not None:
+                if sec_key in section_secondary:
+                    fail("duplicate secondary count", "TABLE_FOOTER_AMBIGUOUS")
+                if not re.fullmatch(r"[0-9]{1,9}", sec_raw):
+                    fail("malformed secondary count", "UNEXPECTED_TRAILING_DATA")
+                section_secondary.add(sec_key)
+                secondary_totals[sec_key] = secondary_totals.get(sec_key, 0) + int(sec_raw)
+                secondary_groups[sec_key] = secondary_groups.get(sec_key, 0) + 1
+                diag.secondary_totals_present = True
+                diag.secondary_consistency = "not_comparable"
+                allow_cont = False
                 continue
-
-            if legend_allows_cont and _match_any(raw, policy.legend_continuations):
-                idx += 1
-                continue
-
-            if _norm(raw) == title_norm:
-                if _looks_like_following_table_block(entries, idx, alias_map):
-                    fail("table block restarted after legend", "MULTIPLE_TABLE_BLOCKS")
-                fail("repeated table title after legend", "TABLE_TITLE_AMBIGUOUS")
-
-            if UNKNOWN_LEGEND_SHAPE.match(raw):
-                fail("unsupported legend line before footer", "TABLE_LEGEND_UNSUPPORTED")
-
-            fail("unexpected data row after legend", "TABLE_ROW_LAYOUT")
-
-        # State 3: AFTER_PRIMARY_FOOTER
-        total_val, _ = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases, fail)
-        if total_val is not None:
-            diag.primary_footer_count += 1
-            fail("ambiguous footer", "TABLE_FOOTER_AMBIGUOUS")
-
-        if _norm(raw) == title_norm:
-            if _looks_like_following_table_block(entries, idx, alias_map):
-                fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS")
-            fail("table ambiguous", "TABLE_TITLE_AMBIGUOUS")
-
-        if _looks_like_following_table_block(entries, idx, alias_map):
-            fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS")
-
-        sec_key, sec_raw = _match_secondary_total(stripped, policy.secondary_totals)
-        if sec_key is not None:
-            if sec_key in secondary_totals:
-                fail("duplicate secondary total", "TABLE_FOOTER_AMBIGUOUS")
-            if not re.fullmatch(r"[0-9]{1,9}", sec_raw):
-                fail("malformed secondary total", "UNEXPECTED_TRAILING_DATA")
-            secondary_totals[sec_key] = int(sec_raw)
-            diag.secondary_totals_present = True
-            diag.secondary_consistency = "not_comparable"
-            post_legend_allows_cont = False
-            idx += 1
+        legend_patterns = policy.post_footer_legend_starts if footer_seen else policy.legend_starts
+        is_legend, can_continue = _match_legend_start(raw, legend_patterns)
+        if is_legend:
+            legend = True
+            allow_cont = can_continue
             continue
-
-        matched_post, allows_cont = _match_legend_start(raw, policy.post_footer_legend_starts)
-        if matched_post:
-            post_legend_allows_cont = allows_cont
-            idx += 1
+        continuations = policy.post_footer_legend_continuations if footer_seen else policy.legend_continuations
+        if allow_cont and _match_any(raw, continuations):
             continue
-
-        if post_legend_allows_cont and _match_any(raw, policy.post_footer_legend_continuations):
-            idx += 1
+        # A secondary count is a documented boundary for footerless detail output.
+        if policy.optional_footer and _AUX_TOTAL.fullmatch(stripped):
+            ended = True
             continue
+        if footer_seen:
+            fail("unexpected trailing data after footer", "UNEXPECTED_TRAILING_DATA")
+        if legend and UNKNOWN_LEGEND_SHAPE.match(raw):
+            fail("unsupported legend before footer", "TABLE_LEGEND_UNSUPPORTED")
+        if legend or ANY_SEP.fullmatch(raw) or (ended and location not in page_starts):
+            fail("data outside the table body", "TABLE_ROW_LAYOUT")
+        cells, collisions = layout.cells_with_collisions(raw)
+        if any(cells):
+            if not rows:
+                record_first_row(diag, layout, cells)
+            rows.append(dict(zip(layout.columns, cells)))
+            diag.raw_row_count = diag.received_row_count = len(rows)
+            diag.boundary_collision_count += collisions
+        ended = False
 
-        fail("unexpected trailing data after footer", "UNEXPECTED_TRAILING_DATA")
-
-    if declared_total is None:
-        fail("missing footer", "TABLE_FOOTER_MISSING")
-
-    if declared_total != len(rows):
-        fail("row-count mismatch", "TABLE_ROW_COUNT_MISMATCH")
-
+    if layout is None or (policy.client_legend and not client_complete) or (
+            not policy.optional_footer and not footer_seen):
+        fail("missing footer or completion legend", "TABLE_FOOTER_MISSING")
     diag.reason_code = None
-    return TableParseResult(
-        rows=rows,
-        columns=first_cols,
-        spans=first_spans,
-        secondary_totals=secondary_totals,
-        diagnostics=diag,
-        footer_alias_used=footer_alias_used,
-    )
+    secondary_totals = {key: value for key, value in secondary_totals.items()
+                        if secondary_groups[key] == diag.primary_footer_count}
+    return TableParseResult(rows, tuple(columns), layouts[0].starts, secondary_totals, diag, footer_alias_used)

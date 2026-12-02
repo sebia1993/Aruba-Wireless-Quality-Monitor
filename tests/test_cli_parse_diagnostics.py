@@ -332,15 +332,13 @@ class CliParseDiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(d["title_line_numbers"]), MAX_POSITION_ITEMS)
         self.assertLessEqual(len(json.dumps(d).encode("utf-8")), MAX_DIAGNOSTICS_BYTES)
 
-        # Same 25-header text without pager offsets must fail closed and cap positions at 20
+        # Offline transcripts do not carry transport offsets. Identical valid layouts still count all rows.
         ctx_unconfirmed = offline_context("show ap radio-summary")
-        with self.assertRaises(aos8.ParseError) as cm:
-            aos8.radio_summary(text, context=ctx_unconfirmed)
-        self.assertEqual(cm.exception.code, "TABLE_TITLE_AMBIGUOUS")
-        d_fail = cm.exception.diagnostics.to_dict()
-        self.assertEqual(d_fail["title_count"], 25)
-        self.assertEqual(len(d_fail["title_line_numbers"]), MAX_POSITION_ITEMS)
-        self.assertLessEqual(len(json.dumps(d_fail).encode("utf-8")), MAX_DIAGNOSTICS_BYTES)
+        self.assertEqual(len(aos8.radio_summary(text, context=ctx_unconfirmed)), 25)
+        offline = ctx_unconfirmed.diagnostics.to_dict()
+        self.assertEqual(offline["title_count"], 25)
+        self.assertEqual(len(offline["title_line_numbers"]), MAX_POSITION_ITEMS)
+        self.assertLessEqual(len(json.dumps(offline).encode("utf-8")), MAX_DIAGNOSTICS_BYTES)
 
     def test_probe_preserves_exit_codes_and_verification_flags(self):
         manifest = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))

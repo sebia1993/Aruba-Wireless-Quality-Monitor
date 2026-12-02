@@ -120,8 +120,8 @@ class DiagnosticTests(unittest.TestCase):
         from test_scheduler import Clock as ShellClock, Transport
 
         root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
-        bad_radio = (root / "radio_two_tables_01.txt").read_text(encoding="utf-8")
         good_active = (root / "active_6ghz_sparse_01.txt").read_text(encoding="utf-8")
+        bad_radio = (root / "radio_two_tables_01.txt").read_text(encoding="utf-8") + "\n" + good_active
         good_db = (root / "db_long_normal_01.txt").read_text(encoding="utf-8")
         good_assoc = (root / "assoc_normal_01.txt").read_text(encoding="utf-8")
         good_bss = (root / "bss_pre89_phy_01.txt").read_text(encoding="utf-8")

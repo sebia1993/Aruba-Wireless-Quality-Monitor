@@ -94,45 +94,37 @@ class CliTablesTests(unittest.TestCase):
             )
         self.assertEqual(err.exception.code, "CLI_BOUNDARY_UNCONFIRMED")
 
-    def test_repeat_without_evidence_is_ambiguous(self):
+    def test_offline_repeat_and_transport_evidence(self):
         _, hdr, sep, rows = _radio_parts()
         required = ("name", "group", "ap type", "ip address", "band", "mode", "eirp/maxeirp", "nf/u/i", "td", "tm", "tc")
         page1 = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[0]]) + "\n"
         page2 = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[1], "Total Radios:2"])
         full = page1 + page2
 
-        # Offline / legacy / synthetic with no offsets / synthetic with wrong offset all fail closed.
-        for label, ctx in (
-            ("none", None),
-            ("offline", offline_context("show ap radio-summary")),
-            ("synthetic_no_breaks", synthetic_context("show ap radio-summary", pager_break_offsets=())),
-            ("synthetic_wrong_offset", synthetic_context("show ap radio-summary", pager_break_offsets=(0,))),
-        ):
-            with self.subTest(case=label), self.assertRaises(TableScanError) as err:
-                parse_cli_table(
-                    full,
-                    title="APs Radios information",
-                    required=required,
-                    footer=r"Total Radios:\s*(\d+)",
-                    policy=RADIO_SUMMARY_POLICY,
-                    context=ctx,
-                )
-            self.assertEqual(err.exception.code, "TABLE_TITLE_AMBIGUOUS")
-            self.assertEqual(err.exception.diagnostics.title_count, 2)
-            self.assertEqual(err.exception.diagnostics.repeated_headers_accepted, 0)
+        for ctx in (None, offline_context("show ap radio-summary")):
+            result = parse_cli_table(full, title="APs Radios information", required=required,
+                                     footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
+            self.assertEqual(len(result.rows), 2)
+            self.assertEqual(result.diagnostics.repeated_headers_accepted, 1)
 
-        # Title-less repeated header without pager evidence is also rejected.
+        # A fully framed live response may contain independent blocks without invoking the pager.
+        ctx = synthetic_context("show ap radio-summary")
+        live = parse_cli_table(full, title="APs Radios information", required=required,
+                               footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
+        self.assertEqual(len(live.rows), 2)
+        for ctx, reason in ((synthetic_context("show ap radio-summary", prompt_status="lost"), "CLI_BOUNDARY_UNCONFIRMED"),
+                            (synthetic_context("show ap radio-summary", echo_status="mismatch"), "CLI_RESPONSE_MIXED")):
+            with self.subTest(reason=reason), self.assertRaises(TableScanError) as err:
+                parse_cli_table(full, title="APs Radios information", required=required,
+                                footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
+            self.assertEqual(err.exception.code, reason)
+
+        # A matching title-less continuation in a copied transcript has one final total.
         headless = page1 + "\n".join([hdr, sep, rows[1], "Total Radios:2"])
-        with self.assertRaises(TableScanError) as err:
-            parse_cli_table(
-                headless,
-                title="APs Radios information",
-                required=required,
-                footer=r"Total Radios:\s*(\d+)",
-                policy=RADIO_SUMMARY_POLICY,
-                context=offline_context("show ap radio-summary"),
-            )
-        self.assertEqual(err.exception.code, "TABLE_TITLE_AMBIGUOUS")
+        result = parse_cli_table(headless, title="APs Radios information", required=required,
+                                 footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY,
+                                 context=offline_context("show ap radio-summary"))
+        self.assertEqual(len(result.rows), 2)
 
         # Policy with allow_paged_headers=False rejects repeated header even with pager offsets.
         no_paged_policy = TablePolicy(
@@ -152,29 +144,21 @@ class CliTablesTests(unittest.TestCase):
             )
         self.assertEqual(err.exception.code, "TABLE_TITLE_AMBIGUOUS")
 
-    def test_second_complete_table_is_rejected(self):
+    def test_complete_same_command_groups_and_mixed_reply(self):
         _, hdr, sep, rows = _radio_parts()
         required = ("name", "group", "ap type", "ip address", "band", "mode", "eirp/maxeirp", "nf/u/i", "td", "tm", "tc")
         first = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[0], "Total Radios:1"]) + "\n"
         second = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[1], "Total Radios:1"])
         combined = first + second
 
-        # Even if a pager break occurred between two complete tables, primary footer was already seen -> MULTIPLE_TABLE_BLOCKS.
+        # Each recognized group has its own footer. A transport page break is optional here.
         for ctx in (
             offline_context("show ap radio-summary"),
             synthetic_context("show ap radio-summary", pager_break_offsets=(len(first),)),
         ):
-            with self.assertRaises(TableScanError) as err:
-                parse_cli_table(
-                    combined,
-                    title="APs Radios information",
-                    required=required,
-                    footer=r"Total Radios:\s*(\d+)",
-                    policy=RADIO_SUMMARY_POLICY,
-                    context=ctx,
-                )
-            self.assertEqual(err.exception.code, "MULTIPLE_TABLE_BLOCKS")
-            self.assertEqual(err.exception.diagnostics.title_count, 2)
+            parsed = parse_cli_table(combined, title="APs Radios information", required=required,
+                                     footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
+            self.assertEqual((len(parsed.rows), parsed.diagnostics.primary_footer_count), (2, 2))
 
         # A completely different table appended after the primary footer -> MULTIPLE_TABLE_BLOCKS.
         other = "\n".join(["Active AP Table", "---------------", "Name   IP Address", "----   ----------", "Num APs:0"])
