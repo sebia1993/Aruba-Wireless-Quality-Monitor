@@ -332,7 +332,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     if prior_digest != "17b776fb1009ee511b20640e7ab6e85f789abb267e16565ca4747964046de3e9":
         raise RuntimeError("Previous field RC installer digest differs")
-    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 10):
+    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 11):
         raise RuntimeError("Candidate must be newer than the field RC")
 
     def check_settings(opener, base, token, expected, *, seed=False):
