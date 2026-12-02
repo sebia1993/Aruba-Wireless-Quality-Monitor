@@ -292,7 +292,12 @@ def verify(entry, report, wait_for_refresh=False):
             for id, mode, session in zip(ids, modes, monitors, strict=True):
                 wait_for("A registered WLC did not provide observations", lambda: read(call, id)["table"]["total"] == 1)
                 results = read(call, id, "명령 결과")["table"]["rows"]
-                if [(r[0], r[1]) for r in results] != [(name, "조회 성공") for name in READ_ONLY_COMMANDS]:
+                paged = mode != "allowed"
+                expected_results = [
+                    (name, "조회 성공 · 반복 머리글 처리 1회" if paged and name == RADIO_COMMAND else "조회 성공")
+                    for name in READ_ONLY_COMMANDS
+                ]
+                if [(r[0], r[1]) for r in results] != expected_results:
                     raise RuntimeError("Expected every command after the pager to succeed on the same session")
                 radios = read(call, id, "Radio")["table"]["rows"]
                 if {r[6] for r in radios} != {"-94", "-96"} or len(radios) != 2:
@@ -300,7 +305,7 @@ def verify(entry, report, wait_for_refresh=False):
                 if session.paging_disabled != (mode == "allowed") or bool(session.page_advances) != (mode != "allowed"):
                     raise RuntimeError("Unexpected paging setup or continuation on the SSH session")
                 radio = next(s for s in slot(call, id)["sources"] if s["command"] == RADIO_COMMAND)
-                expected = int(mode != "allowed")
+                expected = int(paged)
                 diag = radio["diagnostics"]
                 if (diag["page_transition_count"], diag["repeated_headers_accepted"]) != (expected, expected):
                     raise RuntimeError("Packaged collector lost Radio page or repeated-header evidence")

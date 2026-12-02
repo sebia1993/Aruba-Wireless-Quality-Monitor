@@ -27,6 +27,8 @@ python -m unittest discover -s tests -v
 
 표적 검증과 로컬 전체 회귀 시험을 통과했다. Windows에서는 비Windows DPAPI 시험 1개를 건너뛴다. 배포용 런타임과 설치 파일은 최종 커밋으로 실행한 Windows CI에서 따로 검증한다. CI가 생성하는 `candidate.json`은 설치 파일의 버전과 SHA-256을 소스 커밋에 연결한다. 현장 WLC 접속과 실제 관측값 대조는 사내 인수 항목이다.
 
+첫 후보 `5a1a030`의 설치본 시험에서는 페이지가 있는 Radio 행에 표시되는 `조회 성공 · 반복 머리글 처리 1회`를 일반 성공 문구와 비교해 중단됐다. 시험의 기대값을 바로잡고 같은 빌드의 패키징된 프로그램으로 `python -m tools.device_settings_validation <AWQM.exe> <결과.json>`을 실행했다. 루프백 장비 여섯 대에서 전체 메뉴·짧은 표시와 반복 머리글, Radio 두 행, 후속 명령과 설정 보존을 확인했다. [첫 후보 CI](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/46831888695)
+
 The parsers support documented layouts for Radio summary, AP database, active APs, association, BSS and CPU load. All fixtures are invented using TEST-NET addresses and locally administered MACs. Device-specific output support is not established.
 
 Official documentation:
