@@ -27,6 +27,25 @@ from test_scheduler import Clock, Transport
 RADIO = "show ap radio-summary"
 CPU = "show cpuload"
 INVENTORY = "show ap database long"
+ACTIVE = "show ap active details"
+ASSOCIATION = "show ap association"
+BSS = "show ap bss-table"
+SPECTRUM_LEGEND = (
+    'AP followed by "^" indicates that spctrum monitoring is enable on the radio in AP mode',
+    'AP followed by "?" indicates that spctrum monitoring is enable on a radio that does not support it',
+)
+
+
+# Fixed CLI wording; the rows themselves are invented, and no live device is contacted.
+HEADER_NOTES = {
+    RADIO: SPECTRUM_LEGEND,
+    ACTIVE: ("Flags: 1 = 802.1x authenticated AP; 2 = Using IKE version 2;",
+             "       A = Enet1 in active/standby mode; B = Battery Boost On; C = Cellular;"),
+    INVENTORY: ("Flags: 1 = 802.1x authenticated AP use EAP-PEAP; 1+ = 802.1x use EST; 1- = 802.1x use factory cert; 2 = Using IKE version 2",
+                "       4 = WiFi Uplink"),
+    ASSOCIATION: ("The phy column shows client's operational capabilities for current association",),
+    BSS: ('Channel followed by "*" indicates channel selected due to unsupported configured channel.',),
+}
 
 
 @contextmanager
@@ -38,19 +57,22 @@ def replay(root):
         ["Name", "Group", "AP Type", "IP Address", "Status", "Switch IP", "Standby IP", "Wired MAC Address", "Serial #"],
         [[ap if i == 11 else f"PAGED-{i}", "GROUP", "535", f"192.0.2.{i}", "Up 1d", "198.51.100.1", "198.51.100.9",
           f"02:00:00:00:01:{i:02x}", f"TEST-{i}"] for i in range(1, 102)], "Total APs:101")
-    responses["show ap active details"] = table("Active AP Table",
+    responses[ACTIVE] = table("Active AP Table",
         ["Name", "IP Address", "Cluster Role", "Radio 0 Band Ch/EIRP/MaxEIRP/Clients", "Radio 1 Band Ch/EIRP/MaxEIRP/Clients"],
         [[ap, "192.0.2.11", "A", "AP:5GHz-HE:44+/18/24/4", "AP:2.4GHz-HE:6/12/20/4"],
          ["LAB #2", "192.0.2.150", "A", "AP:5GHz-HE:149/18/24/4", "AP:2.4GHz-HE:1/12/20/4"],
          ["PAGED-12", "192.0.2.12", "A", "AP:5GHz-HE:36/18/24/4", "AP:2.4GHz-HE:11/12/20/4"]], "Num APs:3")
-    radio_lines = table("APs Radios information",
+    responses[RADIO] = table("APs Radios information",
         ["Name", "Group", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "Clients"],
-        [[ap, "GROUP", "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"],
-         ["PAGED-12", "GROUP", "192.0.2.12", "2.4GHz", "AP:11", "12/20", "-96/ 36/ 2", "7"]],
-        "Total Radios:2").splitlines()
-    # The WLC prints its columns again inside one response without a terminal pager.
-    radio_lines[5:5] = radio_lines[2:4]
-    responses[RADIO] = "\n".join(radio_lines)
+        [[ap, "GROUP", "192.0.2.11", "5GHz", "AP^:44+", "18/24", "-94/ 73/ 7", "13"],
+         ["PAGED-12", "GROUP", "192.0.2.12", "2.4GHz", "AP?:11", "12/20", "-96/ 36/ 2", "7"]],
+        "Total Radios:2")
+    for cmd, notes in HEADER_NOTES.items():
+        lines = responses[cmd].splitlines()
+        # Each synthetic response has one title, its underline, the headers and rule,
+        # then one genuine row before the controller reprints its notes and headers.
+        lines[5:5] = [*notes, *lines[2:4]]
+        responses[cmd] = "\n".join(lines)
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
                for cmd, value in responses.items()}
@@ -110,9 +132,11 @@ def verify(browser):
             source = next(source for slot in api["slots"] for source in slot["sources"] if source["command"] == RADIO)
             trace = source["diagnostics"]["structure"]["trace"]
             assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (2, 2, 2)
+            assert (trace["expected_rows"], trace["separated_rows"], trace["converted_rows"]) == (2, 2, 2)
             assert source["diagnostics"]["page_transition_count"] == 0
             assert source["diagnostics"]["repeated_headers_accepted"] == 1
-            assert "-96/ 36/ 2" not in json.dumps(api)  # Raw cell is private to the opt-in capture.
+            normal_response = json.dumps(api)
+            assert "-96/ 36/ 2" not in normal_response and "spctrum monitoring" not in normal_response
             page.locator("#observation-query").fill("LAB #1")
             page.locator("#observation-search button[type=submit]").click()
             expect(page.locator("#search-source-header")).to_be_visible()
@@ -143,7 +167,12 @@ def verify(browser):
             expect(page.locator("#capture-data td").filter(has_text="LAB #1")).to_have_count(1)
             expect(page.locator("#capture-data pre").first).to_contain_text("-94/ 73/ 7")
             expect(page.locator("#capture-data pre").last).to_contain_text("-94/ 73/ 7")
+            for pane in (page.locator("#capture-data pre").first, page.locator("#capture-data pre").last):
+                for line in SPECTRUM_LEGEND:
+                    expect(pane).to_contain_text(line)
             expect(page.locator("#capture-notice")).to_contain_text("페이지 전환 0회")
+            expect(page.locator("#capture-data table")).to_have_count(2)
+            expect(page.locator("#capture-data td").filter(has_text="AP followed by")).to_have_count(0)
             for index, (caption, name, rf) in enumerate((
                     ("선택 표", "LAB #1", "-94/ 73/ 7"), ("반복 머리글", "PAGED-12", "-96/ 36/ 2"))):
                 block = page.locator("#capture-data table").nth(index)
@@ -167,6 +196,29 @@ def verify(browser):
             for radio, values in zip(radios, (expected, second_expected)):
                 saved, = store.history(radio.radio_id, snapshot.observed_at, snapshot.observed_at + 1)
                 assert tuple(saved[k] for k in fields) == values
+            for cmd, total, first_cell_after_repeat in (
+                    (ACTIVE, 3, "LAB #2"),
+                    (INVENTORY, 101, "PAGED-2"),
+                    (ASSOCIATION, 8, "02:00:00:01:00:02"),
+                    (BSS, 4, "02:ff:00:01:00:02")):
+                command_source = next(item for item in api["slots"][0]["sources"] if item["command"] == cmd)
+                diag = command_source["diagnostics"]
+                assert command_source["rows"] == diag["declared_row_count"] == total
+                assert diag["structure"]["trace"]["converted_rows"] == total
+                assert (diag["page_transition_count"], diag["repeated_headers_accepted"]) == (0, 1)
+                page.locator("#capture-command").select_option(cmd)
+                expect(page.locator("#capture-notice")).to_contain_text(cmd)
+                expect(page.locator("#capture-notice")).to_contain_text("페이지 전환 0회")
+                for note in HEADER_NOTES[cmd]:
+                    expect(page.locator("#capture-data pre").first).to_contain_text(note.strip())
+                    expect(page.locator("#capture-data pre").last).to_contain_text(note.strip())
+                    expect(page.locator("#capture-data td").filter(has_text=note.strip())).to_have_count(0)
+                blocks = page.locator("#capture-data table")
+                expect(blocks).to_have_count(2)
+                expect(blocks.first.locator("tr")).to_have_count(2)
+                expect(blocks.last.locator("caption")).to_have_text("반복 머리글")
+                expect(blocks.last.locator("tr")).to_have_count(total)
+                expect(blocks.last.locator("tr").nth(1).get_by_role("cell", name=first_cell_after_repeat, exact=True)).to_be_visible()
             page.locator("#capture-close").click()
             expect(page.locator("#observation-query")).to_have_value("LAB #1")
             expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
@@ -202,14 +254,15 @@ def verify(browser):
             assert filtered["diagnostics"]["structure"]["trace"]["displayed_rows"] == 0
             expect(inventory.locator(".diag-list")).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 0")
             expect(page.locator("#readings tbody tr")).to_have_count(1)
-            assert wire.sent.count(RADIO + "\n") == 1 and " " not in wire.sent
+            assert all(wire.sent.count(command + "\n") == 1 for command in HEADER_NOTES) and " " not in wire.sent
             print(json.dumps({"fixture": "synthetic AOS 8.10", "run_id": events["run_id"],
                               "expected_rows": trace["expected_rows"], "received_rows": trace["received_rows"],
                               "receive": "matched", "normalized": "matched", "separated": trace["separated_rows"],
                               "converted": trace["converted_rows"], "sqlite": len(radios),
                               "projected": trace["projected_rows"], "displayed": trace["displayed_rows"],
                               "api": "matched", "browser": "matched", "inventory_pagination": "matched",
-                              "search_source_counts": "matched", "unpaged_radio_repeat": "matched", "cpu": "matched",
+                              "search_source_counts": "matched", "unpaged_radio_repeat": "matched",
+                              "spectrum_legend_repeat": "matched", "command_legend_repeats": "matched", "cpu": "matched",
                               "first_mismatch": None, "field_verified": False}))
         finally:
             page.close()
