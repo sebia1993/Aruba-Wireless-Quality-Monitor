@@ -202,21 +202,21 @@ class CliTablesTests(unittest.TestCase):
         )
         self.assertEqual(len(res.rows), 1)
 
-        # 2. Repeated continuation header with shifted widths is rejected with TABLE_HEADER_MISMATCH.
+        # 2. Repeated continuation header with shifted widths uses the new ruler when one closing total covers both pages.
         _, narrow_hdr, narrow_sep, narrow_rows = _radio_parts()
         p1 = "\n".join(["APs Radios information", "----------------------", narrow_hdr, narrow_sep, narrow_rows[0]]) + "\n"
         p2 = "\n".join(["APs Radios information", "----------------------", wide_hdr, wide_sep, wide_rows[1], "Total Radios:2"])
         ctx = synthetic_context("show ap radio-summary", pager_break_offsets=(len(p1),))
-        with self.assertRaises(TableScanError) as err:
-            parse_cli_table(
-                p1 + p2,
-                title="APs Radios information",
-                required=required,
-                footer=r"Total Radios:\s*(\d+)",
-                policy=RADIO_SUMMARY_POLICY,
-                context=ctx,
-            )
-        self.assertEqual(err.exception.code, "TABLE_HEADER_MISMATCH")
+        result = parse_cli_table(
+            p1 + p2,
+            title="APs Radios information",
+            required=required,
+            footer=r"Total Radios:\s*(\d+)",
+            policy=RADIO_SUMMARY_POLICY,
+            context=ctx,
+        )
+        self.assertEqual(len(result.rows), 2)
+        self.assertEqual(result.diagnostics.repeated_headers_accepted, 1)
 
         # 3. Repeated continuation header with reordered columns is rejected with TABLE_HEADER_MISMATCH.
         reordered_cols = ["Group", "Name", "AP Type", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "TD", "TM", "TC"]

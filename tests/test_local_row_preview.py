@@ -98,11 +98,13 @@ class LocalRowPreviewTests(unittest.TestCase):
                     with self.subTest(command=command, change=change, prose=prose[0]):
                         text = "\n".join([title, rule, *first_group, *prose, *second_group, footer])
                         values, public, view = self.read(command, text)
-                        self.assertNotIn(command, values)
-                        self.assertEqual(public["status"], "parse_error")
+                        verified = command == "show ap radio-summary" and prose == known_notes
+                        self.assertEqual(command in values, verified)
+                        self.assertEqual(public["status"], "parsed" if verified else "parse_error")
                         self.assertFalse(view["truncated"])
                         blocks = view["table"]["blocks"]
-                        self.assertEqual([b["kind"] for b in blocks], ["preview", "preview"])
+                        kinds = ["selected", "repeated"] if verified else ["preview", "preview"]
+                        self.assertEqual([b["kind"] for b in blocks], kinds)
                         self.assertEqual([b["rows"] for b in blocks], [[expected[0]], [expected[1]]])
 
     def test_preview_stops_when_required_columns_are_reordered(self):

@@ -157,6 +157,64 @@ class SingleTableSelection(unittest.TestCase):
                 self.assertEqual([(b["kind"], len(b["rows"])) for b in blocks], [("selected", 1), ("repeated", 1)])
                 self.assertEqual([b["rows"][0][b["columns"].index("mode")] for b in blocks], ["AP:44+", "AP:6"])
 
+    def test_resized_radio_blocks_require_one_matching_total_from_an_attributed_response(self):
+        title, rule, header, separator, first, second, total = sample()[2].splitlines()
+        command = "show ap radio-summary"
+        first_page = [title, rule, header, separator, first, *SPECTRUM_NOTES]
+        second_page = ["   " + line for line in (header, separator, second)]
+        for declared, code in ((1, "TABLE_ROW_COUNT_MISMATCH"), (3, "TABLE_ROW_COUNT_MISMATCH"),
+                               (None, "AMBIGUOUS_TABLE_BLOCKS")):
+            footer = [] if declared is None else [f"Total Radios:{declared}"]
+            ctx = synthetic_context(command)
+            with self.subTest(declared=declared), self.assertRaises(ParseError) as issue:
+                radio_summary("\n".join(first_page + second_page + footer), context=ctx)
+            self.assertEqual(issue.exception.code, code)
+            self.assertFalse(ctx.diagnostics.batch_complete)
+            self.assertEqual((ctx.diagnostics.received_row_count, ctx.diagnostics.declared_row_count), (2, declared))
+            self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+        for ctx in (offline_context(command), synthetic_context(command, prompt_status="lost"),
+                    synthetic_context(command, echo_status="mismatch")):
+            with self.subTest(source=ctx.evidence), self.assertRaises(ParseError):
+                radio_summary("\n".join([*first_page, *second_page, total]), context=ctx)
+
+    def test_combined_total_does_not_override_invalid_fields_or_duplicate_physical_radios(self):
+        inv, active, text, _ = sample()
+        title, rule, header, separator, first, second, total = text.splitlines()
+        first_block = [title, rule, header, separator, first, *SPECTRUM_NOTES]
+        def collect(second_row, ctx):
+            second_block = ["  " + line for line in (header, separator, second_row)]
+            return radio_summary("\n".join([*first_block, *second_block, total]), context=ctx)
+
+        ctx = synthetic_context("show ap radio-summary")
+        rows = collect(second.replace("AP:6", "XX:6"), ctx)
+        self.assertEqual(ctx.diagnostics.declared_row_count, 2)
+        self.assertEqual([r["channel"] for r in rows], [44])
+        self.assertEqual(ctx.diagnostics.dropped_row_count, 1)
+        self.assertFalse(ctx.diagnostics.batch_complete)
+
+        rows = collect(first, synthetic_context("show ap radio-summary"))
+        snapshot = ControllerSnapshot("WLC-1", 120, inventory(inv), active_details(active), rows)
+        observations, conflicts = merge_radios([snapshot])
+        self.assertEqual(observations, [])
+        self.assertEqual([issue["reason"] for issue in conflicts], ["duplicate physical radio"])
+
+    def test_resized_radio_count_uses_every_received_row_beyond_local_display_limits(self):
+        title, rule, header, separator, first, second, _ = sample()[2].splitlines()
+        # Two reports per AP; the backend must include rows beyond the UI preview cap.
+        def radios(template):
+            return [template.replace("DEMO-AP", f"AP-{index:04d}") for index in range(300)]
+
+        ctx = synthetic_context("show ap radio-summary")
+        ctx.local_table = LocalTable(Mock(spec=["on_discard"]))
+        first_group = [title, rule, header, separator, *radios(first)]
+        second_group = [" " + line for line in (header, separator, *radios(second))]
+        records = radio_summary("\n".join([*first_group, *SPECTRUM_NOTES, *second_group, "Total Radios:600"]), context=ctx)
+        self.assertEqual([(r["name"], r["channel"]) for r in records],
+                         [(f"AP-{index:04d}", channel) for channel in (44, 6) for index in range(300)])
+        self.assertEqual((ctx.diagnostics.raw_row_count, ctx.diagnostics.parsed_record_count,
+                          ctx.diagnostics.declared_row_count, ctx.diagnostics.repeated_headers_accepted), (600, 600, 600, 1))
+        self.assertTrue(ctx.diagnostics.batch_complete)
+
     def test_spectrum_mode_explanations_decorate_only_the_following_header(self):
         title, rule, header, separator, first, second, total = sample()[2].splitlines()
         notes = SPECTRUM_NOTES

@@ -202,6 +202,8 @@ class ArubaTableParser:
         if "\t" in line:
             line = expand_terminal_tabs(line)
         indices, positions = _char_starts(line, self.starts)
+        if line[:indices[0]].strip():
+            raise AmbiguousColumnBoundary("data begins before the first column")
         bounds = [indices[0]]
         collisions = 0
         for index, start in enumerate(indices[1:], 1):
@@ -616,7 +618,7 @@ def parse_cli_table(
     skipped = None
     left_section = False
     block_row_start = 0
-    unpaged_repeats = 0
+    repeats_awaiting_total = 0
     scanned_note_end = 0
 
     def header_at(index):
@@ -753,18 +755,25 @@ def parse_cli_table(
                 if client_uapsd and not client_complete:
                     fail("interrupted client completion legend", "TABLE_FOOTER_MISSING")
                 paged = location in page_starts
-                counted = allow_counted_repeat and new_layout == layout and len(rows) > block_row_start
+                same_layout = new_layout == layout
+                # A radio controller can recalculate widths for each group. Its own
+                # ruler decodes the rows; only the closing total can confirm the join.
+                resized_radio = (policy is RADIO_SUMMARY_POLICY and not same_layout
+                                 and new_layout.columns == layout.columns
+                                 and context is not None and context.evidence.command_key == policy.command_key)
+                counted = (len(rows) > block_row_start and (same_layout or resized_radio)
+                           and (allow_counted_repeat or (paged and resized_radio)))
                 if left_section or footer_seen or legend or not policy.allow_paged_headers or not (paged or counted):
                     if local is not None:
                         local.start_block(new_layout.columns, kind="rejected")
                     fail("no evidence that both blocks form one table", "AMBIGUOUS_TABLE_BLOCKS")
-                if new_layout != layout:
+                if not same_layout and not counted:
                     fail("continuation layout changed at pager", "TABLE_HEADER_MISMATCH")
-                if paged:
+                if paged and same_layout:
                     diag.repeated_headers_accepted += 1
                 else:
                     # The proof is provisional until the one closing total covers all groups.
-                    unpaged_repeats += 1
+                    repeats_awaiting_total += 1
             block_row_start = len(rows)
             if local is not None:
                 local.start_block(new_layout.columns, kind="repeated" if layouts else "selected")
@@ -843,8 +852,8 @@ def parse_cli_table(
 
     if skipped is not None and not skipped.complete():
         fail("separate section incomplete", "AMBIGUOUS_TABLE_BLOCKS")
-    if unpaged_repeats and (not footer_seen or len(rows) == block_row_start):
-        fail("unpaged radio continuation without rows or one matching total", "AMBIGUOUS_TABLE_BLOCKS")
+    if repeats_awaiting_total and (not footer_seen or len(rows) == block_row_start):
+        fail("table continuation without rows or one matching total", "AMBIGUOUS_TABLE_BLOCKS")
     if layout is None or (policy.client_legend and not client_complete) or (
             not policy.optional_footer and not footer_seen):
         fail("missing footer or completion legend", "TABLE_FOOTER_MISSING")
@@ -854,7 +863,7 @@ def parse_cli_table(
         if not rows:
             fail("no row with a unique column boundary", diag.reason_code)
     diag.batch_complete = not diag.drop_reasons
-    diag.repeated_headers_accepted += unpaged_repeats
+    diag.repeated_headers_accepted += repeats_awaiting_total
     secondary_totals = {key: value for key, value in secondary_totals.items()
                         if secondary_groups[key] == diag.primary_footer_count}
     return TableParseResult(rows, tuple(columns), layouts[0].starts, secondary_totals, diag, footer_alias_used)
