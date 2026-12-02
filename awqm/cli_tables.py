@@ -17,7 +17,7 @@ FAIL = re.compile(
     r"invalid command|error:))"
 )
 PAGER_LEFTOVER = re.compile(r"(?im)^[ \t]*--[ \t]*more[ \t]*--[ \t]*$")
-COLUMN_SEP = re.compile(r"\s*-+(?:\s+-+)+\s*")
+COLUMN_SEP = re.compile(r"[ \t]*-+(?:[ \t]+-+)+[ \t]*")
 ANY_SEP = re.compile(r"\s*-+(?:\s+-+)*\s*")
 TITLE_UNDERLINE = re.compile(r"\s*-{3,}\s*")
 UNKNOWN_LEGEND_SHAPE = re.compile(r"^\s*[A-Za-z][A-Za-z0-9 /_-]{0,30}:\s*\S")
@@ -33,6 +33,75 @@ _PHY_CONT = re.compile(r"^\s*(?:(?:HT|VHT|HE|EHT)\s*:|<n>ss\s*:)", re.I)
 
 def _norm(value):
     return re.sub(r"\s+", " ", value.strip()).lower()
+
+
+@dataclass(frozen=True)
+class ArubaTableParser:
+    """One CLI table's dash starts and normalized header names."""
+
+    starts: tuple[int, ...]
+    columns: tuple[str, ...]
+
+    @staticmethod
+    def is_separator(line):
+        return bool(COLUMN_SEP.fullmatch(line) and len(re.findall(r"-{2,}", line)) >= 2)
+
+    @classmethod
+    def from_header(cls, header, separator, aliases=None):
+        if not cls.is_separator(separator):
+            raise ValueError("no column separator")
+        starts = tuple(match.start() for match in re.finditer(r"-+", separator))
+        lines = (header,) if isinstance(header, str) else header
+        aliases = aliases or {}
+        columns = []
+        for left, right in zip(starts, (*starts[1:], None)):
+            label = _norm(" ".join(line[left:right] for line in lines))
+            columns.append(aliases.get(label, label))
+        return cls(starts, tuple(columns))
+
+    @classmethod
+    def after_title(cls, lines, title_index, aliases=None):
+        """Find the first header, optionally stacked on two lines, after a title."""
+        pos = title_index + 1
+        limit = min(title_index + 8, len(lines))
+        while pos < limit and not lines[pos].strip():
+            pos += 1
+        if pos < limit and TITLE_UNDERLINE.fullmatch(lines[pos]):
+            pos += 1
+        while pos < limit and not lines[pos].strip():
+            pos += 1
+        for count in (1, 2):
+            separator = pos + count
+            if separator >= len(lines) or not lines[separator - 1].strip():
+                break
+            if cls.is_separator(lines[separator]):
+                return separator, cls.from_header(lines[pos:separator], lines[separator], aliases)
+        raise ValueError("no column header following title")
+
+    @staticmethod
+    def _boundary(line, start, previous, following):
+        if start >= len(line) or line[start - 1].isspace() or line[start].isspace():
+            return start
+        # A left-aligned value can overrun to the right or start slightly early.
+        # Keep one monotonic boundary for both neighbors, never split on inner spaces.
+        for delta in (1, 2):
+            right = start + delta
+            if right < min(len(line), following) and line[right].isspace():
+                return right
+            left = start - delta
+            if left > previous and line[left - 1].isspace():
+                return left
+        return start
+
+    def cells(self, line):
+        bounds = [self.starts[0]]
+        for index, start in enumerate(self.starts[1:], 1):
+            following = self.starts[index + 1] if index + 1 < len(self.starts) else len(line)
+            bounds.append(self._boundary(line, start, bounds[-1], following))
+        return tuple(line[a:b].strip() for a, b in zip(bounds, (*bounds[1:], None)))
+
+    def row(self, line):
+        return dict(zip(self.columns, self.cells(line)))
 
 
 class TableScanError(ValueError):
@@ -164,10 +233,8 @@ def _match_any(line, patterns):
 
 
 def _parse_header_pair(hdr_line, sep_line, alias_map):
-    spans = tuple(m.start() for m in re.finditer(r"-+", sep_line))
-    raw_cols = tuple(_norm(hdr_line[a:b]) for a, b in zip(spans, list(spans[1:]) + [None]))
-    cols = tuple(alias_map.get(c, c) for c in raw_cols)
-    return spans, cols
+    layout = ArubaTableParser.from_header(hdr_line, sep_line, alias_map)
+    return layout.starts, layout.columns
 
 
 def _valid_header(cols, required, one_of):
@@ -182,30 +249,12 @@ def _valid_header(cols, required, one_of):
 
 
 def _locate_header_after_title(entries, title_idx, alias_map):
-    """Locate (sep_idx, spans, cols) immediately following a title line.
-
-    Only blank lines and at most one title underline are allowed between the
-    title and the single-line column header + separator pair.
-    """
-    saw_underline = False
-    limit = min(title_idx + 8, len(entries) - 1)
-    idx = title_idx + 1
-    while idx < limit:
-        raw = entries[idx][3]
-        if not raw.strip():
-            idx += 1
-            continue
-        if not saw_underline and TITLE_UNDERLINE.fullmatch(raw) and not COLUMN_SEP.fullmatch(raw):
-            saw_underline = True
-            idx += 1
-            continue
-        # The first substantive line after title/underline must be the header line,
-        # followed immediately by a multi-column separator line.
-        if idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[idx + 1][3]):
-            spans, cols = _parse_header_pair(raw, entries[idx + 1][3], alias_map)
-            return idx + 1, spans, cols
+    lines = [entry[3] for entry in entries[title_idx:title_idx + 10]]
+    try:
+        idx, layout = ArubaTableParser.after_title(lines, 0, alias_map)
+        return title_idx + idx, layout.starts, layout.columns
+    except ValueError:
         return None, None, None
-    return None, None, None
 
 
 def _match_primary_footer(stripped, primary_re, alias_res):
@@ -229,7 +278,7 @@ def _match_secondary_total(stripped, secondary_specs):
 
 def _looks_like_following_table_block(entries, start_idx, alias_map):
     """Check whether lines at start_idx open another table block (title+sep or hdr+sep)."""
-    if start_idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[start_idx + 1][3]):
+    if start_idx + 1 < len(entries) and ArubaTableParser.is_separator(entries[start_idx + 1][3]):
         return True
     sep_idx, _, _ = _locate_header_after_title(entries, start_idx, alias_map)
     return sep_idx is not None
@@ -358,6 +407,7 @@ def parse_cli_table(
 
     if first_cols is None:
         fail("table missing", "TABLE_TITLE_MISSING")
+    layout = ArubaTableParser(first_spans, first_cols)
 
     # State 1: IN_DATA -> State 2: IN_PRE_FOOTER_LEGEND -> State 3: AFTER_PRIMARY_FOOTER
     state = "IN_DATA"
@@ -408,7 +458,7 @@ def parse_cli_table(
                 idx = sep_idx + 1
                 continue
 
-            if idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[idx + 1][3]):
+            if idx + 1 < len(entries) and ArubaTableParser.is_separator(entries[idx + 1][3]):
                 rep_spans, rep_cols = _parse_header_pair(raw, entries[idx + 1][3], alias_map)
                 break_idx = available_pager_break(start_char) if policy.allow_paged_headers else None
                 if break_idx is not None:
@@ -428,8 +478,7 @@ def parse_cli_table(
             if ANY_SEP.fullmatch(raw):
                 fail("unexpected separator", "TABLE_ROW_LAYOUT")
 
-            vals = [raw[a:b].strip() for a, b in zip(first_spans, list(first_spans[1:]) + [None])]
-            row = dict(zip(first_cols, vals))
+            row = layout.row(raw)
             if not row[first_cols[0]]:
                 fail("invalid or wrapped data row", "TABLE_ROW_LAYOUT")
             rows.append(row)
