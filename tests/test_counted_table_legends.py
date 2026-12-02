@@ -1,10 +1,12 @@
 """Field-style note blocks inside one counted response, using the documented fixtures."""
+from dataclasses import replace
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from awqm.aos8 import ParseError, active_details, inventory, associations
 from awqm.client import bss_table
+from awqm.cli_tables import BSS_TABLE_POLICY
 from awqm.cli_observation import LocalTable
 from awqm.cli_response import synthetic_context, offline_context
 
@@ -83,6 +85,32 @@ class CountedTableLegendTests(unittest.TestCase):
             more = pre + header + rows[1:] + legends + [total + "1"]
             with self.subTest(command=command), self.assertRaises(ParseError):
                 parser("\n".join(completed + more), context=synthetic_context(command))
+
+    def test_bss_legend_lookahead_visits_each_note_once_on_fallback(self):
+        command, parser, _, _, _, count = CASES[-1]
+        pre, header, rows, legends, footer = fixture_parts(CASES[-1])
+        for prefix, body, expected in (
+                (pre * 4 + ["Unsupported preamble"], rows + legends, "UNEXPECTED_TRAILING_DATA"),
+                (pre, rows + legends * 4, None)):
+            with self.subTest(expected=expected):
+                visited = []
+
+                def measure(lines, index):
+                    end = BSS_TABLE_POLICY.header_note_end(lines, index)
+                    visited.extend(range(index, end))
+                    return end
+
+                policy = replace(BSS_TABLE_POLICY, header_note_end=measure)
+                response = "\n".join(prefix + header + body + footer)
+                with patch("awqm.client.BSS_TABLE_POLICY", policy):
+                    if expected:
+                        with self.assertRaises(ParseError) as error:
+                            parser(response, context=synthetic_context(command))
+                        self.assertEqual(error.exception.code, expected)
+                    else:
+                        self.assertEqual(len(parser(response, context=synthetic_context(command))), count)
+                self.assertTrue(visited)
+                self.assertEqual(len(visited), len(set(visited)))
 
     def test_flags_requires_definitions_from_the_heading_or_following_line(self):
         for case in CASES[:2]:

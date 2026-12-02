@@ -610,6 +610,7 @@ def parse_cli_table(
     left_section = False
     block_row_start = 0
     unpaged_repeats = 0
+    scanned_note_end = 0
 
     def header_at(index):
         """Return an actual target header, without mistaking the previous data row for its top half."""
@@ -682,8 +683,12 @@ def parse_cli_table(
         # A documented note can decorate the next header or conclude the table.
         # Only step over it for the former; the header still must pass the
         # normal command, layout, continuation and closing-total checks.
-        if policy.header_note_end is not None and not (footer_seen or legend or left_section):
+        if (policy.header_note_end is not None and location >= scanned_note_end
+                and not (footer_seen or legend or left_section)):
             following = policy.header_note_end(lines, location)
+            # Legacy handling still sees every line if the next header is missing
+            # or invalid. The same run of notes needs only one lookahead.
+            scanned_note_end = following
             if location < following < len(lines):
                 candidate = header_at(following)
                 if candidate is not None and matches(candidate[1]):
