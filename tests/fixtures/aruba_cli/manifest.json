@@ -1,6 +1,24 @@
 {
   "schema_version": 1,
   "field_validated": false,
+  "derived_regressions": [
+    {
+      "inputs": ["active_empty_doc_01", "assoc_normal_01", "bss_89_810_01"],
+      "transformation": "Repeat the entire response including its command-specific preamble, legends and primary footer, with or without a synthetic page break between copies",
+      "expected_reason": "MULTIPLE_TABLE_BLOCKS",
+      "expected_repeated_headers_accepted": 0
+    },
+    {
+      "inputs": ["active_empty_doc_01", "db_long_normal_01", "assoc_normal_01"],
+      "transformation": "Replace the pre-footer or pre-title flag list with an unstructured Flags line",
+      "expected_status": "parse_error"
+    },
+    {
+      "inputs": ["radio_doc_01"],
+      "transformation": "Indent the complete table consistently; then insert non-whitespace in the margin before the header or before one data row",
+      "expected": ["3 unchanged radios", "TABLE_HEADER_UNRECOGNIZED", "TABLE_ROW_LAYOUT"]
+    }
+  ],
   "fixtures": [
     {
       "id": "cpu_normal_01",

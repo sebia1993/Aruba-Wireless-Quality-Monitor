@@ -53,6 +53,10 @@ class CliTablesTests(unittest.TestCase):
         for rule in ("---------", "----     ----"):
             text = body + "Total Radios:" + total.strip() + "\nNF:" + legends + rule
             self.assertEqual(radio_summary(text), expected)
+            for trailing in (body.splitlines()[4], "Unknown: legend"):
+                with self.assertRaises(ParseError) as caught:
+                    radio_summary(text + "\n" + trailing)
+                self.assertEqual(caught.exception.code, "UNEXPECTED_TRAILING_DATA")
         cases = [
             ("arbitrary unexplained sentence.\n---    ---", "UNEXPECTED_TRAILING_DATA", "other"),
             ("TD: arbitrary unexplained sentence.", "UNEXPECTED_TRAILING_DATA", "other"),
@@ -202,6 +206,13 @@ class CliTablesTests(unittest.TestCase):
         self.assertEqual(res.diagnostics.declared_row_count, 3)
         self.assertEqual(res.diagnostics.primary_footer_count, 1)
         self.assertIsNone(res.diagnostics.reason_code)
+
+        # The first boundary (even if duplicated) cannot authorize page 3.
+        ctx = synthetic_context("show ap radio-summary", pager_break_offsets=(offsets[0], offsets[0]))
+        with self.assertRaises(ParseError) as caught:
+            radio_summary(full, context=ctx)
+        self.assertEqual(caught.exception.code, "TABLE_TITLE_AMBIGUOUS")
+        self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 1)
 
         # SSH input without confirmed ending prompt must be rejected even with pager offsets.
         ssh_lost = ParseContext(
@@ -380,6 +391,55 @@ class CliTablesTests(unittest.TestCase):
             )
         self.assertEqual(err.exception.code, "MULTIPLE_TABLE_BLOCKS")
 
+    def test_restarted_documented_tables_and_empty_table_with_its_own_footer(self):
+        for filename, command, parser in (
+            ("active_empty_doc_01.txt", "show ap active details", active_details),
+            ("assoc_normal_01.txt", "show ap association", associations),
+            ("bss_89_810_01.txt", "show ap bss-table", bss_table),
+        ):
+            first = self.fixture(filename).rstrip() + "\n"
+            for offsets in ((), (len(first),)):
+                with self.subTest(fixture=filename, offsets=offsets):
+                    ctx = synthetic_context(command, pager_break_offsets=offsets)
+                    with self.assertRaises(ParseError) as caught:
+                        parser(first + first, context=ctx)
+                    self.assertEqual(caught.exception.code, "MULTIPLE_TABLE_BLOCKS")
+                    self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+                    self.assertEqual(ctx.diagnostics.failure_line, len(first.splitlines()) + 1)
+                    expected = "same_header_at_page" if offsets else "same_header_without_page"
+                    self.assertEqual(ctx.diagnostics.table_block_evidence, expected)
+
+    def test_flags_prefix_alone_does_not_validate_a_legend(self):
+        for filename, parser in (
+            ("active_empty_doc_01.txt", active_details),
+            ("db_long_normal_01.txt", inventory),
+            ("assoc_normal_01.txt", associations),
+        ):
+            original = self.fixture(filename)
+            with self.subTest(fixture=filename, layout="split_flags"):
+                self.assertEqual(parser(original.replace("Flags: ", "Flags:\n    ", 1)), parser(original))
+            lines = original.splitlines()
+            index = next(i for i, line in enumerate(lines) if line.startswith("Flags:"))
+            lines[index] = "Flags: unexplained layout"
+            with self.subTest(fixture=filename), self.assertRaises(ParseError):
+                parser("\n".join(lines))
+
+    def test_verified_zero_requires_one_integer_primary_footer_for_each_command(self):
+        for filename, parser, title, total in (
+            ("radio_doc_01.txt", radio_summary, "APs Radios information", "Total Radios"),
+            ("active_empty_doc_01.txt", active_details, "Active AP Table", "Num APs"),
+            ("db_long_normal_01.txt", inventory, "AP Database", "Total APs"),
+            ("assoc_empty_01.txt", associations, "Association Table", "Num Clients"),
+            ("bss_89_810_01.txt", bss_table, "Aruba AP BSS Table", "Num APs"),
+        ):
+            lines = self.fixture(filename).splitlines()
+            header = "\n".join(lines[:lines.index(title) + 4]) + "\n"
+            with self.subTest(fixture=filename):
+                self.assertEqual(parser(header + total + ":0"), [])
+                for end in ("", total + ":invalid", total + ":1", total + ":0\n" + total + ":0"):
+                    with self.subTest(end=end), self.assertRaises(ParseError):
+                        parser(header + end)
+
     def test_block_diagnostics_compare_the_failing_header_and_its_own_page_boundary(self):
         first = self.fixture("radio_doc_01.txt").strip() + "\n"
         title, rule, header, separator = first.splitlines()[:4]
@@ -485,6 +545,19 @@ class CliTablesTests(unittest.TestCase):
                 policy=RADIO_SUMMARY_POLICY,
             )
         self.assertEqual(err.exception.code, "TABLE_HEADER_UNRECOGNIZED")
+
+    def test_indented_columns_reject_unaccounted_header_and_row_text(self):
+        original = self.fixture("radio_doc_01.txt")
+        lines = ["    " + line for line in original.splitlines()]
+        self.assertEqual(radio_summary("\n".join(lines)), radio_summary(original))
+        for index, code in ((2, "TABLE_HEADER_UNRECOGNIZED"), (4, "TABLE_ROW_LAYOUT")):
+            changed = lines.copy()
+            changed[index] = "JUNK" + lines[index][4:]
+            with self.subTest(line=index + 1):
+                with self.assertRaises(ParseError) as caught:
+                    radio_summary("\n".join(changed))
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(caught.exception.diagnostics.failure_line, index + 1)
 
     def test_legend_footer_and_trailing_records(self):
         # Empty / title-only / missing footer / duplicate footer / mismatch are all distinct failures.

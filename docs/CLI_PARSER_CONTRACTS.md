@@ -40,6 +40,20 @@
   - `Num Associations`가 없으면 실패시키지 않고 `secondary_totals_present=false`, `secondary_consistency="not_present"`로 기록한다.
   - `Num Associations`가 중복되거나 정수가 아니면 구획 오류(`TABLE_FOOTER_AMBIGUOUS` 또는 `UNEXPECTED_TRAILING_DATA`)로 실패한다.
 
+### 2.2 이번 후보에서 확인한 표 구획
+
+HPE AOS 8 CLI Bank의 다섯 명령을 다시 대조했다. 문서가 기재한 실행 위치는 Mobility Conductor이며 Radio·Database·Association은 Enable 모드, Active details는 Config 또는 Enable 모드, BSS는 Configuration 모드다. 이 위치는 문서 예시의 출처다. 실제 WLC의 모드와 출력은 현장 검증 대상이다.
+
+| 관측 | 기존에 허용하는 구획 | 이번 수정 또는 재검증 | 계속 거절하는 입력 |
+|---|---|---|---|
+| Radio [O1] | 긴 표 하나, NF·TD/TM/TC 범례, 마지막 구분선 | RC의 합계 뒤 범례 시험에서 원본 3행의 모든 필드가 일치한다. 들여쓴 표에서도 첫 열 앞에 문자가 섞이면 실패한다. | 표를 가로로 나눈 편집 예시, 일부만 수신한 행 |
+| 활성 AP [O2] | 빈 Radio·Cluster Role 셀, Flags·Channel·Cluster Role 범례, AP 합계 | Flags의 기호와 설명을 확인한다. 페이지 경계에서 범례와 합계까지 갖춘 빈 표가 다시 시작하면 별도 표로 판정한다. | 범례 뒤 데이터, 잘린 머리글 |
+| AP 목록 [O3] | Wired MAC을 포함한 긴 표, 선택 열, Flags 범례 | Flags 기호와 설명을 확인하고 Down AP의 주소 누락과 행 수를 기존 시험으로 검증했다. | Wired MAC 누락, 수신 행 수와 다른 합계 |
+| 접속 단말 [O4] | 표 앞 PHY·Flags 설명과 주 합계 뒤 대역 통계 | 콜론 형식 Flags를 확인한다. PHY 안내부터 완성된 표가 반복되면 해당 구획의 시작 줄을 기록한다. | 형식 오류·중복 부가 통계, 미확인 후행 데이터 |
+| BSS [O5] | 버전별 머리글, 앞쪽 fm·cluster 설명, 한 행에서 이어지는 fm 열, 별도 단말 합계 | fm·cluster 안내부터 완성된 표가 반복되면 별도 표로 판정한다. 8.9 이전 및 이후의 열과 단말 합계 경고를 재검증했다. | 행 대응을 증명할 수 없는 가로 분할, 잘린 fm 행 |
+
+다섯 명령에서 독립된 보조 표를 합칠 근거는 확인되지 않았다. Live Tracker의 `show switches`는 식별 표와 상태 표 각각에 열과 행 수 계약이 있다. AWQM에서는 열 시작 위치, 빈 셀, 주 합계 검증을 적용하고 기존 명령별 범례와 보조 통계만 해석한다. [Live Tracker의 표 판독 코드](https://github.com/sebia1993/aruba-client-live-tracker-/blob/ddaa1fcca791e74a0676a2ef2e7b7fa61f696068/src/aruba_client_live_tracker/discovery_parsers.py)
+
 ## 3. 수신 경계와 반복 머리글 허용 조건
 
 ### 3.1 수신 증거 (`awqm/cli_response.py`, `awqm/ssh_shell.py`)
@@ -47,6 +61,7 @@
 - `ShellSession.run_response(...) -> CliReply`는 본문(`text`)과 해당 명령에 귀속된 불변 `ReceiveEvidence`를 함께 반환한다. 기존 `ShellSession.run(...) -> str`은 같은 내부 경로를 한 번 호출해 `reply.text`만 반환한다.
 - `no paging`은 기존 enable 모드(`#`)에서만 전송하며, 결과는 `completed_no_error` / `denied` / `unsupported` / `not_attempted` / `unknown`으로 구분한다. `completed_no_error`는 명령이 오류 없이 끝났음을 뜻하며 장비 설정의 별도 검증을 의미하지 않는다.
 - `pager_break_offsets`는 ANSI·에코·프롬프트 제거 및 줄바꿈 정규화가 끝난 최종 `reply.text` 기준의 **문자(character) 위치**로 환산한다. `recv()` 청크 분할 횟수는 페이지 전환 횟수가 아니다.
+- 수신기는 독립된 짧은 페이지 표시와 HPE의 전체 메뉴를 인식한다. 페이지마다 Space를 한 번 보내고 늦게 도착한 메뉴 뒷부분과 바로 뒤의 화면 지우기 문자만 제거한다. 다음 줄의 고정폭 들여쓰기를 보존한다. [HPE paging](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/paging.htm) · [HPE 전체 메뉴 예시](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-arm-status.htm) · [Live Tracker 수신 구현](https://github.com/sebia1993/aruba-client-live-tracker-/blob/ddaa1fcca791e74a0676a2ef2e7b7fa61f696068/src/aruba_client_live_tracker/ssh.py)
 - 명령 전송 전 예상치 못한 잔여 바이트가 확인되면(실제 SSH 채널 또는 활성 검증 채널) 명령을 보내기 전에 `CLI_BOUNDARY_UNCONFIRMED`로 종료한다.
 - 응답 중간에 독립된 줄로 다른 허용 명령 에코나 장비 프롬프트가 나타나면 `CLI_RESPONSE_MIXED`로 종료한다. 데이터 셀 내부의 SSID/AP명에 같은 문자열이 포함된 경우는 혼입으로 오판하지 않는다.
 
