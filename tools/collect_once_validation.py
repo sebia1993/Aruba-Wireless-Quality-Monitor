@@ -122,10 +122,14 @@ def verify(executable):
         inventory_conflict = table("AP Database", ["Name", "IP Address", "Status", "Wired MAC Address"],
             [["DEMO-AP-002", "192.0.2.12", "Up", "02:00:00:00:00:02"],
              ["DEMO-AP-002", "192.0.2.22", "Down", "-"]], "Total APs:2")
+        # The controller prints another column header between its two actual rows
+        # even though 'no paging' succeeded and there was no terminal page break.
+        title, underline, header, rule, first, second, total = replies[RADIO_COMMAND].splitlines()
+        repeated_radio = "\n".join((title, underline, header, rule, first, header, rule, second, total))
         partial_radio = replies[RADIO_COMMAND].replace("-96/ 24/ 2", "bad/ 24/ 2")
         baseline = None
         for index, (override, radio_status, radio_scope, writes, unresolved) in enumerate((
-                ({}, "parsed", "complete", 2, 0),
+                ({RADIO_COMMAND: repeated_radio}, "parsed", "complete", 2, 0),
                 ({RADIO_COMMAND: partial_radio}, "partial", "unavailable", 0, 0),
                 ({RADIO_COMMAND: "% Permission denied"}, "permission_denied", "unavailable", 0, 0),
                 ({"show ap database long": inventory_conflict}, "parsed", "partial", 0, 2)), 1):
@@ -143,6 +147,10 @@ def verify(executable):
                 raise RuntimeError(f"Packaged collection returned the wrong observations in fixture round {index}")
             retained = verify_stored_observations(root / "data")
             if baseline is None:
+                report = next(entry["diagnostics"] for entry in source["commands"] if entry["command"] == RADIO_COMMAND)
+                if (sessions[-1].page_advances, report["page_transition_count"], report["repeated_headers_accepted"],
+                        report["declared_row_count"]) != (0, 0, 1, 2):
+                    raise RuntimeError("Packaged collection misreported an unpaged repeated radio header")
                 baseline = retained
             elif retained != baseline:
                 raise RuntimeError(f"Packaged collection changed previous SQLite rows in fixture round {index}")
@@ -161,6 +169,7 @@ def verify(executable):
                     or result["merged_radios"] != 0 or result["written"] != 0 or result["merged_clients"] != 8
                     or verify_stored_observations(root / "data") != baseline):
                 raise RuntimeError("Incomplete peer's observed identity conflict did not protect existing SQLite rows")
+    print("Unpaged repeated radio header accepted; zero page advances and two stored radio observations.")
     print("Frozen --collect-once verified two radios in SQLite latest and history, including RF units.")
     print("Partial, denied and ambiguous radio rounds preserved both rows and independently reported 8 clients and 4 BSS rows.")
     print("A second loopback controller with a denied radio command vetoed conflicting writes from the first.")
