@@ -454,8 +454,10 @@ class ControllerSnapshot:
     field_connection: str = ""
     field_profile: str = "safe"
 
-def merge_radios(snapshots, site="default", max_skew=45):
+def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
     """Only map physical radios with unique AP MAC, AAC and matching physical Radio ID.
+    Callers may supply independently freshness-checked peer inventory/AAC
+    tables for conflict detection. Only complete snapshots can produce radios.
     Return observations and unresolved evidence. Absence is never treated as Down.
     """
     if not snapshots:
@@ -463,6 +465,8 @@ def merge_radios(snapshots, site="default", max_skew=45):
     newest=max(s.observed_at for s in snapshots)
     # Coordinator supplies individually freshness-checked snapshots.
     fresh=[s for s in snapshots if max_skew is None or newest-s.observed_at<=max_skew]
+    complete_names = {s.controller for s in fresh}
+    identity_sources = fresh + [s for s in identity_only if s.controller not in complete_names]
     # Cross-WLC replication of the same inventory identity is permitted.
     # Conflicting positive identity claims are not. Index once per snapshot
     # rather than scanning all APs for every Radio (large campus tables).
@@ -472,7 +476,7 @@ def merge_radios(snapshots, site="default", max_skew=45):
     ips_by_name=defaultdict(set)
     names_by_ip=defaultdict(set)
     local={}
-    for s in fresh:
+    for s in identity_sources:
         by_key=defaultdict(list)
         names=Counter()
         ips=Counter()
@@ -503,10 +507,14 @@ def merge_radios(snapshots, site="default", max_skew=45):
                              Counter(a["name"] for a in s.active),
                              Counter(a["ip"] for a in s.active))
     owners={}
-    for s in fresh:
+    for s in identity_sources:
         for a in s.active:
             if "A" in a["roles"]:
-                owners.setdefault((a["name"],a["ip"]),[]).append((s,a))
+                name,address=a["name"],a["ip"]
+                owners.setdefault((name,address),[]).append((s,a))
+                if name and address:
+                    ips_by_name[name].add(address)
+                    names_by_ip[address].add(name)
     # Reject competing AAC claims for the same physical MAC across name/IP changes.
     physical_owners={}
     for key,claims in owners.items():

@@ -146,8 +146,24 @@ def verify(executable):
                 baseline = retained
             elif retained != baseline:
                 raise RuntimeError(f"Packaged collection changed previous SQLite rows in fixture round {index}")
+        # A peer can contradict an owner even when its own radio command is denied.
+        peer_host = "127.0.0.28"
+        replies.update(baseline_responses)
+        with controller(peer_host, "allowed", key=key) as (peer_sessions, _, peer_state):
+            with known.open("a", encoding="ascii") as keys:
+                keys.write(f"{peer_host} {key.get_name()} {key.get_base64()}\n")
+            peer_state["replies"].update({RADIO_COMMAND: "% Permission denied",
+                                          "show ap active details": "% Permission denied",
+                                          "show ap database long": inventory_conflict})
+            result = run_console([*argv, "--host", peer_host], expected_exit=2)
+            if (len(peer_sessions) != 1 or peer_sessions[0].commands != ["no paging", *READ_ONLY_COMMANDS]
+                    or result["coherent_controllers"] != 1 or result["unresolved_radios"] != 2
+                    or result["merged_radios"] != 0 or result["written"] != 0 or result["merged_clients"] != 8
+                    or verify_stored_observations(root / "data") != baseline):
+                raise RuntimeError("Incomplete peer's observed identity conflict did not protect existing SQLite rows")
     print("Frozen --collect-once verified two radios in SQLite latest and history, including RF units.")
     print("Partial, denied and ambiguous radio rounds preserved both rows and independently reported 8 clients and 4 BSS rows.")
+    print("A second loopback controller with a denied radio command vetoed conflicting writes from the first.")
 
 
 if __name__ == "__main__":

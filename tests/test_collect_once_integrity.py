@@ -154,6 +154,51 @@ class TrialIntegrityTests(unittest.TestCase):
                     self.assertTrue(all(row["controller"] == "WLC-2" or row["observed_at"] < self.now
                                         for row in self.store.snapshot()["radios"]))
 
+    def test_incomplete_radio_peer_can_veto_only_from_its_complete_current_identity_tables(self):
+        self.assertEqual(self.trial(FixtureSession(2))["written"], 2)
+        original = self.persisted()
+        for denied in (True, False):
+            for claim in ("inventory", "aac", "aac_other_ip"):
+                with self.subTest(denied=denied, claim=claim):
+                    self.now += 10
+                    owner, peer = FixtureSession(2), FixtureSession(3)
+                    peer.responses[RADIO] = ("% Permission denied" if denied else
+                                             peer.responses[RADIO].replace("-96/ 24/ 2", "bad/ 24/ 2"))
+                    if claim == "inventory":
+                        peer.responses[INVENTORY] = table("AP Database",
+                            ["Name", "IP Address", "Status", "Wired MAC Address"],
+                            [["DEMO-AP-002", "192.0.2.22", "Down", "-"]], "Total APs:1")
+                        peer.responses["show ap active details"] = "% Permission denied"
+                    else:
+                        address = "192.0.2.12" if claim == "aac" else "192.0.2.22"
+                        peer.responses["show ap active details"] = table("Active AP Table",
+                            ["Name", "IP Address", "Cluster Role"], [["DEMO-AP-002", address, "A"]], "Num APs:1")
+                        peer.responses[INVENTORY] = "% Permission denied"
+                    result = self.trial(owner, peer)
+                    self.assertEqual(result["coherent_controllers"], 1)
+                    self.assertEqual((result["merged_radios"], result["written"], result["unresolved_radios"]),
+                                     (0, 0, 2))
+                    self.assertEqual(self.persisted(), original)
+                    self.assertEqual(result["merged_clients"], 16)
+
+    def test_veto_uses_each_identity_tables_own_time_and_allows_standby_replicas(self):
+        times = local()
+        now = self.now
+
+        class OlderInventory(FixtureSession):
+            def run(self, name, **kwargs):
+                times.now = now - 46 if name == INVENTORY else now
+                return super().run(name, **kwargs)
+
+        owner, peer = FixtureSession(2), OlderInventory(3)
+        peer.responses[RADIO] = "% Permission denied"
+        peer.responses[INVENTORY] = table("AP Database", ["Name", "IP Address", "Status", "Wired MAC Address"],
+            [["DEMO-AP-002", "192.0.2.22", "Down", "-"]], "Total APs:1")
+        peer.responses["show ap active details"] = table("Active AP Table", ["Name", "IP Address", "Cluster Role"],
+            [["DEMO-AP-002", "192.0.2.12", "SA"]], "Num APs:1")
+        result = self.trial(owner, peer, wall=lambda: getattr(times, "now", now))
+        self.assertEqual((result["coherent_controllers"], result["written"], result["unresolved_radios"]), (1, 2, 0))
+
     def test_conflicting_claims_for_the_only_client_do_not_report_zero_clients(self):
         first, second = FixtureSession(2), FixtureSession(3)
         for source, name in ((first, "DEMO-AP-002"), (second, "DEMO-AP-003")):

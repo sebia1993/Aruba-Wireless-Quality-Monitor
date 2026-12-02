@@ -6,7 +6,7 @@ No credentials or raw CLI responses are stored or printed.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from getpass import getpass,GetPassWarning
 import ipaddress
 import json
@@ -65,6 +65,7 @@ class Result:
     associations:list | None=None
     association_at:int | None=None
     bss_at:int | None=None
+    identity_tables:dict=field(default_factory=dict)
 
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                      commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None, capture=None, detail=None):
@@ -192,6 +193,7 @@ def _controller_result(controller, results, at, out):
     result = Result(controller, out, None, bsses=bsses, associations=assoc,
                     association_at=at.get("show ap association"), bss_at=at.get("show ap bss-table"))
     required = ("show ap database long", "show ap active details", "show ap radio-summary")
+    result.identity_tables = {cmd: (at[cmd], complete[cmd]) for cmd in required[:2] if cmd in complete}
     if all(k in complete for k in required) and max(at[k] for k in required) - min(at[k] for k in required) <= 45:
         inv, active, radio = required
         result.snapshot = ControllerSnapshot(controller, at[radio], complete[inv], complete[active],
@@ -211,6 +213,20 @@ def _coverage(observed, expected, *, unresolved=False, **counts):
         return {"status": "unavailable", "observed_controllers": 0, **dict.fromkeys(counts)}
     status = "partial" if observed < expected or unresolved else "complete"
     return {"status": status, "observed_controllers": observed, **counts}
+
+
+def _identity_peers(results, snapshots):
+    if not snapshots:
+        return
+    complete = {s.controller for s in snapshots}
+    newest = max(s.observed_at for s in snapshots)
+    for result in results:
+        if result.controller in complete:
+            continue
+        tables = {cmd: rows for cmd, (ts, rows) in result.identity_tables.items() if abs(newest - ts) <= 45}
+        if tables:
+            yield ControllerSnapshot(result.controller, newest, tables.get("show ap database long", []),
+                                     tables.get("show ap active details", []), [])
 
 def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time):
     """Sequential initial logins, parallel independent bounded command rounds.
@@ -248,7 +264,8 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
         snapshots = _aligned((r.snapshot.observed_at, r.snapshot) for r in results if r.snapshot is not None)
         assoc_tables = _aligned((r.association_at, r.associations) for r in results)
         bss_tables = _aligned((r.bss_at, r.bsses) for r in results)
-        radios,unresolved=merge_radios(snapshots,site="local-trial",max_skew=None)
+        radios,unresolved=merge_radios(snapshots,site="local-trial",max_skew=None,
+                                       identity_only=_identity_peers(results, snapshots))
         clients,conflicts=merge_association_tables(assoc_tables)
         expected = len(targets)
         scopes = {
