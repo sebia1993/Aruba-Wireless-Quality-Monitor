@@ -31,7 +31,9 @@ INVENTORY = "show ap database long"
 
 @contextmanager
 def replay(root):
-    ap, responses = fixtures(1)
+    fixture_ap, responses = fixtures(1)
+    ap = "LAB #1"
+    responses = {key: value.replace(fixture_ap, ap.ljust(len(fixture_ap))) for key, value in responses.items()}
     responses[INVENTORY] = table("AP Database",
         ["Name", "Group", "AP Type", "IP Address", "Status", "Switch IP", "Standby IP", "Wired MAC Address", "Serial #"],
         [[ap if i == 11 else f"PAGED-{i}", "GROUP", "535", f"192.0.2.{i}", "Up 1d", "198.51.100.1", "198.51.100.9",
@@ -39,10 +41,10 @@ def replay(root):
     responses["show ap active details"] = table("Active AP Table",
         ["Name", "IP Address", "Cluster Role", "Radio 0 Band Ch/EIRP/MaxEIRP/Clients", "Radio 1 Band Ch/EIRP/MaxEIRP/Clients"],
         [[ap, "192.0.2.11", "A", "AP:5GHz-HE:44+/18/24/4", "AP:2.4GHz-HE:6/12/20/4"],
-         ["LAB #1", "192.0.2.150", "A", "AP:5GHz-HE:149/18/24/4", "AP:2.4GHz-HE:1/12/20/4"]], "Num APs:2")
+         ["LAB #2", "192.0.2.150", "A", "AP:5GHz-HE:149/18/24/4", "AP:2.4GHz-HE:1/12/20/4"]], "Num APs:2")
     responses[RADIO] = table("APs Radios information",
         ["Name", "Group", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "Clients"],
-        [[ap, "LAB #1", "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"]],
+        [[ap, "GROUP", "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"]],
         "Total Radios:1")
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
@@ -141,7 +143,7 @@ def verify(browser):
             page.locator("#next").click()
             expect(inventory).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 1")
             expect(page.locator("#readings tbody tr")).to_have_count(2)
-            page.locator("#observation-query").fill("LAB #1")
+            page.locator("#observation-query").fill("LAB #2")
             with page.expect_response(lambda response: response.url.endswith("/api/desktop/devices")
                                       and response.request.post_data_json["action"] == "search") as searched:
                 page.locator("#observation-search button[type=submit]").click()

@@ -756,7 +756,7 @@ def parse_cli_table(
             continue
         if any(cells):
             if name_row_observer is not None and layout.columns[0] in ("name", "ap name"):
-                name_row_observer(raw, cells[0])
+                name_row_observer(location, cells[0])
             if local is not None:
                 local.row(cells)
             rows.append(dict(zip(layout.columns, cells)))

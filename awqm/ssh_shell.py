@@ -1,5 +1,4 @@
 """Persistent interactive Aruba CLI with bounded reads and read-only commands."""
-from collections import Counter
 import codecs
 import re
 import threading
@@ -108,7 +107,7 @@ class _CommandCapture:
                 self.clipped |= len(text) > _LOCAL_CAPTURE_LIMIT
                 self.partial = text[:_LOCAL_CAPTURE_LIMIT]
 
-    def _confirmed_name_rows(self, lines, normalized, evidence):
+    def _confirmed_name_rows(self, positions, normalized, evidence):
         """Account for every prompt-shaped physical line in the selected command table."""
         from .diagnostic import COMMANDS, LOCAL_DETAIL
 
@@ -118,11 +117,11 @@ class _CommandCapture:
         if parser is None or self.key == "show cpuload":
             return False
 
-        def observe(row, name):
+        def observe(index, name):
             # A marker inside an identifier (e.g. "LAB #1") must be followed by
             # name characters inside that same cell. An actual prompt stands alone.
-            if row in lines and re.fullmatch(r"[\w.-]+[ ]*[#>][\w.-]+(?: [\w.-]+)*", name):
-                lines[row] -= 1
+            if index in positions and re.fullmatch(r"[\w.-]+[ ]*[#>][\w.-]+(?: [\w.-]+)*", name):
+                positions.remove(index)
 
         ctx = ParseContext(evidence)
         ctx.observe_name_row = observe
@@ -130,7 +129,7 @@ class _CommandCapture:
             parser(normalized, context=ctx)
         except (ValueError, TypeError):
             return False
-        return ctx.diagnostics.batch_complete is True and all(n == 0 for n in lines.values())
+        return ctx.diagnostics.batch_complete is True and not positions
 
     def _attributable(self, raw_text, normalized, complete, evidence):
         # Inspect the unmodified transcript too: CR/erase may hide a foreign
@@ -152,7 +151,8 @@ class _CommandCapture:
         # Inspect original physical lines independently of rendered contents.
         # Only the original command echo and the final expected prompt may be framed.
         lines = plain.replace("\r\n", "\n").replace("\r", "\n").strip("\n").split("\n")
-        possible_name_rows = Counter()
+        possible_name_rows = set()
+        body_start = 1 if echo == self.cmd else 0
         for i, line in enumerate(lines):
             at_prompt = PROMPT.match(line)
             if at_prompt:
@@ -163,14 +163,20 @@ class _CommandCapture:
                             or at_prompt["label"].startswith("(") or _COMMAND_VERB.match(rest)
                             or _SENSITIVE_LINE.match(rest)):
                         return False
-                    possible_name_rows[line] += 1
+                    possible_name_rows.add(i - body_start)
             if not at_prompt and _COMMAND_VERB.match(line):
                 if i or line.strip() != self.cmd:
                     return False
             _, other = parse_echo_line(line)
             if other and (i or other != self.cmd):
                 return False
-        return not possible_name_rows or self._confirmed_name_rows(possible_name_rows, normalized, evidence)
+        if not possible_name_rows:
+            return True
+        # For the AP-name exception the selected row must occupy this exact
+        # physical line. Erased/redrawn rows and pager joins lose that mapping.
+        if lines[body_start:-1] != normalized.split("\n"):
+            return False
+        return self._confirmed_name_rows(possible_name_rows, normalized, evidence)
 
     def emit(self, normalized, status, pages, prompt_seen, evidence=None):
         with self.lock:
