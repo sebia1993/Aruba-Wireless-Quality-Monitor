@@ -49,7 +49,7 @@ HEADER_NOTES = {
 
 
 @contextmanager
-def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND):
+def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=False):
     fixture_ap, responses = fixtures(1)
     responses = {key: value.replace(fixture_ap, ap.ljust(len(fixture_ap))) for key, value in responses.items()}
     responses[INVENTORY] = table("AP Database",
@@ -70,7 +70,13 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND):
         lines = responses[cmd].splitlines()
         # Each synthetic response has one title, its underline, the headers and rule,
         # then one genuine row before the controller reprints its notes and headers.
-        lines[5:5] = [*(radio_notes if cmd == RADIO else notes), *lines[2:4]]
+        repeat = lines[2:4]
+        if cmd == RADIO and resized_radio:
+            # Only the second Name column width changes; its cells follow its own ruler.
+            group = lines[2].index("Group")
+            repeat = [line[:group] + " " * 6 + line[group:] for line in repeat]
+            lines[5] = lines[5][:group] + " " * 6 + lines[5][group:]
+        lines[5:5] = [*(radio_notes if cmd == RADIO else notes), *repeat]
         responses[cmd] = "\n".join(lines)
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
@@ -266,12 +272,14 @@ def verify(browser):
         finally:
             page.close()
     verify_private_preview(browser)
+    verify_private_preview(browser, resized_radio=True)
 
 
-def verify_private_preview(browser):
-    notes = ("Unrecognized vendor explanation: rows continue on the following page.",
+def verify_private_preview(browser, *, resized_radio=False):
+    notes = SPECTRUM_LEGEND if resized_radio else ("Unrecognized vendor explanation: rows continue on the following page.",
              "Example only: AP-UNRELATED at 192.0.2.250")
-    with tempfile.TemporaryDirectory() as temp, replay(Path(temp), ap="LAB-01", radio_notes=notes) as (url, events, wire):
+    with tempfile.TemporaryDirectory() as temp, replay(
+            Path(temp), ap="LAB-01", radio_notes=notes, resized_radio=resized_radio) as (url, events, wire):
         page = browser.new_page()
         try:
             page.goto(url)
@@ -286,26 +294,38 @@ def verify_private_preview(browser):
             public = read.value.json()
             result = next(entry for entry in public["slots"][0]["sources"] if entry["command"] == RADIO)
             assert result["status"] == "parse_error" and result["last_success_at"] is None
+            if resized_radio:
+                assert result["reason_code"] == "AMBIGUOUS_TABLE_BLOCKS"
             assert events["result"].snapshot is None
             utilization = public["table"]["headers"].index("이용률(%)")
             assert all(row[utilization] == "미측정" for row in public["table"]["rows"])
-            assert all(note not in json.dumps(public) for note in notes)
-            source.locator(".raw-open").click()
+            private_markers = ("spctrum monitoring",) if resized_radio else notes
+            assert all(marker not in json.dumps(public) for marker in private_markers)
+            with page.expect_response(lambda r: r.url.endswith("/api/desktop/local-capture") and
+                                      r.request.post_data_json["action"] == "view") as opened:
+                source.locator(".raw-open").click()
+            private = opened.value.json()["capture"]
+            assert private["prompt_seen"] and not private["truncated"] and private["page_transitions"] == 0
             for pane in (page.locator("#capture-data pre").first, page.locator("#capture-data pre").last):
                 for line in notes:
                     expect(pane).to_contain_text(line)
             blocks = page.locator("#capture-data table")
             expect(blocks).to_have_count(2)
-            for index, (ap_name, rf) in enumerate((("LAB-01", "-94/ 73/ 7"), ("PAGED-12", "-96/ 36/ 2"))):
+            for index, (ap_name, band, mode, rf) in enumerate((
+                    ("LAB-01", "5GHz", "AP^:44+", "-94/ 73/ 7"),
+                    ("PAGED-12", "2.4GHz", "AP?:11", "-96/ 36/ 2"))):
                 block = blocks.nth(index)
                 expect(block.locator("caption")).to_have_text("진단용 미확정 표")
                 expect(block.locator("tr")).to_have_count(2)
-                expect(block.locator("td").first).to_have_text(ap_name)
-                expect(block.get_by_role("cell", name=rf, exact=True)).to_be_visible()
-            expect(page.locator("#capture-data table").filter(has_text="AP-UNRELATED")).to_have_count(0)
+                rendered_columns = block.locator("th").all_text_contents()
+                for column, value in (("name", ap_name), ("band", band), ("mode", mode), ("nf/u/i", rf)):
+                    expect(block.locator("td").nth(rendered_columns.index(column))).to_have_text(value)
+            for note in notes:
+                expect(page.locator("#capture-data table").filter(has_text=note)).to_have_count(0)
             expect(page.locator("#capture-data")).to_contain_text("미리보기는 관측값으로 저장하지 않습니다.")
             assert wire.sent.count(RADIO + "\n") == 1
-            print(json.dumps({"diagnostic_table_preview": "matched", "published_rf_rows": 0}))
+            marker = "resized_radio_preview" if resized_radio else "diagnostic_table_preview"
+            print(json.dumps({marker: "matched", "published_rf_rows": 0}))
         finally:
             page.close()
 

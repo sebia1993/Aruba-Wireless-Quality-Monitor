@@ -254,23 +254,33 @@ def configure(call, password, *, remember=False, start=False):
                  "hosts": HOSTS})
 
 
-def check_packaged_table_preview(call, capture, device_id, controller_state):
+def check_packaged_table_preview(call, capture, device_id, controller_state, *, resized_radio):
     private = browser_api(capture, endpoint="local-capture")
     key = secrets.token_hex(32)
-    title, underline, header, rule, first, second, total = controller_state["replies"][RADIO_COMMAND].splitlines()
-    explanation = "Local fixture annotation for a future firmware format."
+    original = controller_state["replies"][RADIO_COMMAND]
+    title, underline, header, rule, first, second, total = original.splitlines()
+    repeat_header, repeat_rule = header, rule
+    notes = ("Local fixture annotation for a future firmware format.",)
+    if resized_radio:
+        notes = ('AP followed by "^" indicates that spctrum monitoring is enable on the radio in AP mode',
+                 'AP followed by "?" indicates that spctrum monitoring is enable on a radio that does not support it')
+        group = header.index("Group")
+        repeat_header, repeat_rule, second = [line[:group] + " " * 6 + line[group:]
+                                              for line in (header, rule, second)]
     controller_state["replies"][RADIO_COMMAND] = "\n".join(
-        (title, underline, header, rule, first, explanation, header, rule, second, total))
+        (title, underline, header, rule, first, *notes, repeat_header, repeat_rule, second, total))
     started = private({"action": "start", "id": device_id, "view": key, "detail": None, "target": None})
     try:
         request = {"action": "view", "id": device_id, "view": key, "run_id": started["run_id"], "command": RADIO_COMMAND}
         data = wait_for("Packaged field view did not receive the radio observation",
                         lambda: private(request)["capture"])
         blocks = data["table"]["blocks"]
-        if (data["status"] != "parse_error" or explanation not in data["normalized"]
+        if (data["status"] != "parse_error" or data["truncated"] or not data["prompt_seen"] or data["page_transitions"]
+                or any(note not in data["normalized"] or note not in data["raw"] for note in notes)
                 or len(blocks) != 2 or any(len(block["rows"]) != 1 or block["kind"] != "preview" for block in blocks)):
             raise RuntimeError("Packaged field view did not isolate two unconfirmed device rows")
-        modes = [block["rows"][0][block["columns"].index("mode")] for block in blocks]
+        radio_fields = ("band", "mode", "nf/u/i")
+        rows = [tuple(block["rows"][0][block["columns"].index(field)] for field in radio_fields) for block in blocks]
 
         def completed_state():
             public = read(call, device_id, "Radio")
@@ -280,9 +290,12 @@ def check_packaged_table_preview(call, capture, device_id, controller_state):
                 return public
 
         public = wait_for("Packaged public dashboard did not report the incomplete run", completed_state)
-        if modes != ["AP:44+", "AP:6"] or explanation in json.dumps(blocks) or explanation in json.dumps(public):
+        marker = "spctrum monitoring" if resized_radio else notes[0]
+        if (rows != [("5", "AP:44+", "-94/ 24/ 5"), ("2.4", "AP:6", "-96/ 24/ 2")]
+                or marker in json.dumps(blocks) or marker in json.dumps(public)):
             raise RuntimeError("Packaged private rows differed from the fixture or reached a public result")
     finally:
+        controller_state["replies"][RADIO_COMMAND] = original
         private({"action": "close", "view": key})
 
 
@@ -435,9 +448,11 @@ def verify(entry, report, wait_for_refresh=False):
                 probed(attempts, len(attempts) - 1)
             if [len(attempts) for attempts, _, _ in devices] != [4, 2, 2 + int(wait_for_refresh), 2, 3, 3]:
                 raise RuntimeError("Unexpected SSH connection")
-            check_packaged_table_preview(call, capture, ids[3], devices[3][2])
-            if not collected(devices[3][0], 2, "Private view did not complete one collection").disconnected.wait(5):
-                raise RuntimeError("Private field view retained its fixture SSH connection")
+            for session_index, resized_radio in ((2, False), (3, True)):
+                check_packaged_table_preview(call, capture, ids[3], devices[3][2], resized_radio=resized_radio)
+                session = collected(devices[3][0], session_index, "Private view did not complete one collection")
+                if not session.disconnected.wait(5):
+                    raise RuntimeError("Private field view retained its fixture SSH connection")
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             credentials = db.execute("SELECT id, credential IS NOT NULL FROM profiles ORDER BY id").fetchall()
@@ -457,7 +472,8 @@ def verify(entry, report, wait_for_refresh=False):
                   "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,
                   "unchanged_devices_queried_after_key_change":len(devices) - 1,
                   "changed_key_status":mismatch["status"], "changed_key_authentication_attempts":len(rejected.attempts),
-                  "changed_key_device_commands":len(rejected.commands), "private_table_preview_verified":True, "stop_closed_connection":True, "local_owner_drain_verified":True,
+                  "changed_key_device_commands":len(rejected.commands), "private_table_preview_verified":True,
+                  "resized_radio_preview_verified":True, "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
                   "stored_common_password_blobs":common_count}
         if entry.suffix.lower() == ".exe":
