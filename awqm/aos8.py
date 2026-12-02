@@ -156,6 +156,23 @@ def nullable_measurement(value, lo, hi):
     return None if missing(value) else field_num(value, lo, hi)
 
 
+def compound_fields(value, count):
+    """Separate slash-delimited measurements while keeping the N/A token intact."""
+    normal = re.sub(r"(?<![^\s/])N/A(?![^\s/])", "NA", value, flags=re.I)
+    parts = tuple(part.strip() for part in normal.split("/"))
+    if len(parts) != count:
+        raise ParseError("invalid compound measurement", drop_reason="INVALID_NUMERIC_CAST")
+    return parts
+
+
+def radio_power(value):
+    if missing(value):
+        return None
+    if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", value):
+        raise ParseError("invalid radio power", drop_reason="INVALID_NUMERIC_CAST")
+    return value
+
+
 def channel_info(s):
     # 80+80 blocks retain their entire raw string for later overlap analysis.
     m=re.fullmatch(r"(\d{1,3})([+\-ES]?)(?:\+\d{1,3}E)?\*?",s)
@@ -210,10 +227,14 @@ def _radio_record(row):
             None if missing(value) else field_num(value, *bounds)
             for value, bounds in zip(match.groups(), ((-130, 0), (0, 100), (0, 100)))
         )
+    power = row["eirp/maxeirp"]
+    if not missing(power):
+        for item in compound_fields(power, 2):
+            radio_power(item)
     return dict(name=required(row["name"]), group=row.get("group"), model=row.get("ap type"),
                 ip=ip(required(row["ip address"])), band=band(required(row["band"])), mode=mode,
                 channel=channel, width=width, service=active, noise=nf, utilization=utilization,
-                interference=interference, eirp_raw=row["eirp/maxeirp"], td=row.get("td"),
+                interference=interference, eirp_raw=None if missing(power) else power, td=row.get("td"),
                 tm=row.get("tm"), tc=row.get("tc"), clients=optional_count(row.get("clients")))
 
 
@@ -250,22 +271,18 @@ def _legacy_active_bands(row):
         value = row.get(prefix + " ch/eirp/maxeirp", "")
         if missing(value):
             continue
-        match = re.fullmatch(r"(?:AP[\^?]?:(?:[\w-]+:)?)?([^/:]+)/(.+)", value)
-        if not match:
+        if re.match(r"^(?:AM|Spectrum|Disabled|Off|Monitor)(?:$|[:^?])", value, re.I):
             continue
-        channel, width = channel_info(match[1])
-        eirp, max_eirp = _radio_power_fields(match[2])
+        value = re.sub(r"^AP[\^?]?:(?:[\w.-]+:)?", "", value, flags=re.I)
+        raw_channel, current, maximum = compound_fields(value, 3)
+        eirp, max_eirp = radio_power(current), radio_power(maximum)
+        count = optional_count(row.get(prefix + " clients"))
+        if missing(raw_channel):
+            continue
+        channel, width = channel_info(raw_channel)
         bands.append(dict(band=radio_band, channel=channel, width=width,
-                          clients=optional_count(row.get(prefix + " clients")), eirp=eirp, max_eirp=max_eirp))
+                          clients=count, eirp=eirp, max_eirp=max_eirp))
     return bands
-
-
-def _radio_power_fields(value):
-    token = r"(N/A|[^/]*)"
-    pair = re.fullmatch(token + "/" + token, value, re.I)
-    if not pair:
-        raise ParseError("invalid radio power fields", drop_reason="INVALID_NUMERIC_CAST")
-    return pair.groups()
 
 
 def _active_layout(columns, _required):
@@ -307,17 +324,18 @@ def _active_record(row):
         # AM/mesh/disabled slots are not AP service evidence.
         if not re.match(r"^AP[\^?]?:", value):
             continue
-        match = re.fullmatch(r"AP[\^?]?:(2\.4|5|6)GHz(?:-[^:]+)?:([^/]+)/(.+)", value, re.I)
+        match = re.fullmatch(r"AP[\^?]?:(2\.4|5|6)GHz(?:-[^:]+)?:(.+)", value, re.I)
         if not match:
             raise ParseError("invalid service radio field")
-        power_and_count = re.fullmatch(r"(N/A|[^/]*)/(N/A|[^/]*)/(N/A|[^/]*)", match[3], re.I)
-        if not power_and_count:
-            raise ParseError("invalid service radio measurements", drop_reason="INVALID_NUMERIC_CAST")
-        if missing(match[2]):
+        raw_channel, current, maximum, raw_clients = compound_fields(match[2], 4)
+        radio_power(current)
+        radio_power(maximum)
+        clients = optional_count(raw_clients)
+        if missing(raw_channel):
             continue
-        channel, width = channel_info(match[2])
+        channel, width = channel_info(raw_channel)
         radios.append(dict(radio_id=int(slot[1]), band=band(match[1]), channel=channel, width=width,
-                           clients=optional_count(power_and_count[3])))
+                           clients=clients))
     return dict(name=required(row["name"]), ip=ip(required(row["ip address"])),
                 roles=sorted(roles), radios=radios, group=row.get("group"), flags=row.get("flags"),
                 outer_ip=row.get("outer ip"), band_radios=_legacy_active_bands(row))
@@ -369,15 +387,15 @@ def cpu_load(text, *, context: ParseContext | None = None):
             clean=cleaned(sanitize_cli_output(text,command="show cpuload"))
         except TerminalOutputLimit:
             raise ParseError("terminal output size limit", code="RESPONSE_INVALID") from None
-        samples = re.findall(r"(?im)^[ \t]*user\b[^\n]*\bsystem\b[^\n]*\bidle\b[^\n]*$", clean)
+        samples = re.findall(r"(?im)^[ \t]*user\b[^\n]*$", clean)
         diag.received_row_count = len(samples)
-        diag.parsed_record_count = 0
+        diag.parsed_record_count = 0 if samples else None
         diag.dropped_row_count = len(samples)
         diag.drop_reasons = {"INVALID_NUMERIC_CAST": len(samples)} if samples else {}
         percent=r"([0-9]{1,3}(?:\.[0-9]+)?|\.[0-9]+)[ \t]*%"
         matches=list(re.finditer(r"(?im)^[ \t]*user\s+"+percent+r",\s*system\s+"+percent+
                                  r",\s*idle\s+"+percent+r"[ \t]*$",clean))
-        if len(matches)!=1:
+        if len(samples)!=1 or len(matches)!=1:
             raise ParseError("CPU sample missing or ambiguous")
         user,system,idle=(field_num(v,0,100) for v in matches[0].groups())
         if abs(user+system+idle-100)>1.1:

@@ -13,6 +13,8 @@ from .aos8 import (
     ip,
     band,
     nullable_measurement,
+    compound_fields,
+    radio_power,
     channel_info,
     ParseError,
 )
@@ -123,11 +125,11 @@ def _bss_record(row):
     raw_channel = row["ch/eirp/max-eirp"]
     channel = None
     if not missing(raw_channel):
-        match = re.fullmatch(r"(N/A|[^/]*)/(N/A|[^/]*)/(N/A|[^/]*)", raw_channel, re.I)
-        if not match:
-            raise ParseError("invalid BSS channel field", drop_reason="INVALID_NUMERIC_CAST")
-        if not missing(match[1]):
-            channel, _ = channel_info(match[1])
+        ch, current, maximum = compound_fields(raw_channel, 3)
+        radio_power(current)
+        radio_power(maximum)
+        if not missing(ch):
+            channel, _ = channel_info(ch)
     role_type = required(row["type"]).lower()
     if role_type not in ("ap", "am"):
         raise ParseError("unknown BSS radio type")

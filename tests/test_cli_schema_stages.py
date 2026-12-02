@@ -138,3 +138,41 @@ class ConversionStages(unittest.TestCase):
         with self.assertRaises(ParseError):
             cpu_load("user N/A%, system 10%, idle 85%", context=ctx)
         self.assertEqual((ctx.diagnostics.parsed_record_count, ctx.diagnostics.dropped_row_count), (0, 1))
+
+    def test_cpu_malformed_and_ambiguous_output_never_reports_healthy(self):
+        for lines, drops in ((["CPU Load"], 0), (["user 1%, system 2%"], 1),
+                             (["user 1%, system 2%, idle 97%", "user Down%, system 89%, idle 11%"], 2)):
+            with self.subTest(lines=lines):
+                ctx = offline_context("show cpuload")
+                with self.assertRaises(ParseError) as err:
+                    cpu_load("\n".join(lines), context=ctx)
+                self.assertEqual(err.exception.code, "FIELD_INVALID")
+                self.assertEqual(ctx.diagnostics.dropped_row_count, drops)
+                self.assertNotEqual(ctx.diagnostics.to_dict()["structure"]["stage2"]["status"], "ok")
+
+    def test_banded_active_and_bss_numeric_slash_fields_handle_na_atomically(self):
+        for modern, command, column in ((False, "show ap active", "11a Ch/EIRP/MaxEIRP"),
+                                        (True, "show ap active", "Radio 2 Band Ch/EIRP/MaxEIRP/Clients"),
+                                        (True, "show ap bss-table", "ch/EIRP/max-EIRP"),
+                                        (True, "show ap radio-summary", "EIRP/MaxEIRP")):
+            _, parser, title, sample, _, _, _, footer = next(case for case in cases(modern) if case[0] == command)
+            for invalid in (False, True):
+                with self.subTest(command=command, modern=modern, invalid=invalid):
+                    power = "unknown-number" if invalid else "N/A"
+                    value = "N/A/" + power
+                    if command != "show ap radio-summary":
+                        value = "N/A/" + value
+                    if column.startswith("Radio"):
+                        value = "AP:6GHz-HE:" + value + "/2"
+                    data = {**sample, column: value}
+                    ctx = offline_context(command)
+                    text = fixed_table(title, list(data), [data]) + "\n" + footer.format(1)
+                    if invalid:
+                        with self.assertRaises(ParseError):
+                            parser(text, context=ctx)
+                        self.assertEqual(ctx.diagnostics.drop_reasons, {"INVALID_NUMERIC_CAST": 1})
+                    else:
+                        result, = parser(text, context=ctx)
+                        self.assertEqual(ctx.diagnostics.dropped_row_count, 0)
+                        if command == "show ap bss-table":
+                            self.assertIsNone(result["channel"])
