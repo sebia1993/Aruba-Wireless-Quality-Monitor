@@ -1,41 +1,76 @@
-# Local read-only diagnostic trial (v0.4.0-dev)
+# ArubaOS 8 현장 진단
 
-## 저장한 ArubaOS 8 출력 확인
+## 같은 실행의 출력 비교
 
-설치 폴더에서 다음 명령을 실행하면 SSH 연결 없이 저장한 UTF-8 텍스트를 검사합니다.
+1. 현장 PC에서 AWQM 로컬 화면의 **실제 관측 결과**를 열고 장비를 선택합니다. 진행 중인 점검이 있으면 화면 안내에 따라 중지한 뒤 **선택 장비 1회 관측**에서 **정밀 진단**을 켭니다. 처음에는 기본 명령으로 `radio`와 정상 대조군 `cpu`를 확인합니다. `client` 또는 `neighbors` 상세 진단은 해당 항목과 이미 관측한 AP를 선택합니다.
+2. **선택 장비 1회 실행**을 누릅니다. 기본 결과 목록에는 명령별 관측 상태가 표시됩니다. **명령 결과 → 수집 원문 보기**를 눌렀을 때 해당 실행 ID와 명령 키의 캡처를 불러옵니다. 열람 버튼은 장비 명령을 실행하지 않습니다.
+3. **① SSH 수신 원문**에서 명령 에코와 종료 프롬프트, 마지막 페이지를 확인합니다. 제어문자는 실행되지 않는 문자 표기로 보입니다. **② 정규화 후 텍스트**에서 같은 행이 남았는지, 한글·탭·커서 이동 뒤 열 위치가 맞는지 살핍니다. **③ 파싱된 표**에서 선택·반복·별개 블록, 필수 열, 탈락 행과 대표 값을 대조합니다. CPU 결과는 단일 측정값입니다.
+4. 수집 상태와 파싱 상태를 각각 확인합니다. 페이지 전환 0회만으로 완결성을 판정할 수 없습니다. 프롬프트 미확인, 타임아웃, 연결 종료, 취소 또는 수신 한도 도달 시 가능한 범위의 캡처가 표시됩니다. 원문을 해당 명령에 귀속할 수 없으면 표시하지 않습니다.
+5. **닫기**로 이번 캡처를 해제합니다. 일반 실행, 다른 실행 ID, 화면 종료, 세션 만료 또는 보관 시간 경과 시 **이 실행의 원문 없음**이 표시됩니다. 비교가 필요하면 정밀 진단을 켜고 새로 실행합니다. 새 실행으로 얻은 값에는 새 실행 ID가 붙습니다.
+
+캡처는 실행 시작 후 최대 5분 동안 해당 로컬 세션 메모리에 보관합니다. 명령당 원문은 128 KiB, 정규화 텍스트는 131,072자, 표는 셀과 머리글을 포함해 최대 65,536자 단위로 제한합니다. 접속·인증 단계와 명령 전 잔여 출력은 보관 대상에서 제외합니다. 공유 대시보드, 데이터베이스, 로그 및 복사 기능에는 원문·정규화 텍스트·실제 셀 값이 들어가지 않습니다.
+
+## 처음 달라진 단계 찾기
+
+동일 실행 ID와 명령 범위에서 ① SSH 수신 → ② 정규화 → ③ 표 선택·행 분리 → ④ 필드·단위 변환 → ⑤ 저장 → ⑥ API·화면 순서로 비교합니다. 예를 들어 `radio`는 행 수가 일치해도 각 행의 대역, 채널, 단말 수가 올바른 열에서 왔는지 확인합니다. 수동 조회 시에는 같은 장비·MM/MD 경로·계정·옵션을 쓰고 시점 차이를 기록합니다. 변동 지표는 같은 로컬 캡처에서 우선 비교합니다.
+
+`trace`에는 수집기 버전, 실행 ID, 확인한 단계의 건수와 최초 불일치 후보가 포함됩니다. 기대 행 수는 장비가 보고한 합계입니다. 수신 바이트·줄 수에는 에코와 머리글도 포함될 수 있습니다. 수신 데이터 행을 별도로 측정하지 않은 경우, 저장·화면 경로가 실행되지 않은 경우 등은 **미확인**입니다. 다른 단계의 건수로 채우지 않습니다. 저장 위치는 해당 실행에서 실제 사용한 메모리 또는 SQLite 경로로 구분합니다. 합성 시험과 장비 자체 검증은 별도로 기록하며, ArubaOS 8.10.0.24 실장비 결과는 **현장 미검증**입니다.
+
+### 변경 전 합성 재현
+
+버전 1.0.7의 기준 소스 `1810e7fbbc5beb3d7f597e8ef26e13d0d2b8db30`에서 두 가지 차이를 재현했다. 아래 입력은 저장소 합성 자료로 만든 것으로, 8.10.0.24 현장 장애의 원인 판정은 별도의 대조가 필요하다.
+
+| 기준 소스에서 재생한 입력 | 변경 전 결과 | 처음 다른 단계 |
+| --- | --- | --- |
+| `tests/fixtures/aruba_cli/radio_doc_01.txt` 한 부와, 주 합계까지 완료된 같은 파일 두 부를 줄바꿈 하나로 이은 문자열을 각각 `radio_summary`에 전달 | 단일 파일 3행. 페이지 전환 증거 없이 두 표를 합쳐 6행으로 채택 | ③ 표 선택 |
+| `sanitize_cli_output("ABCD\rXY")`에 실제 CR을 포함한 문자열 전달 | `ABCDXY`로 이어짐. 터미널에서 처음 두 열을 덮어쓰면 기대값은 `XYCD` | ② 정규화 |
+
+개발 환경에서 `python -m tools.aos810_replay_validation`을 실행하면 한 번의 합성 SSH 응답에 대해 파서, SQLite, 로컬 API, 브라우저 화면의 대표 값을 비교한다. Windows CI는 검증한 소스 SHA에 연결되며 배포본의 SHA-256과 실행 파일 검증 결과는 게시된 릴리스 기록에서 확인한다.
+
+## 저장한 UTF-8 파일의 구조 확인
+
+현장 PC에서 보관 중인 텍스트 파일을 검사할 때는 다음 명령을 사용합니다. 이 작업에는 SSH 접속이 필요하지 않습니다.
 
 ```powershell
 .\AWQM.exe --validate-cli radio .\radio.txt --structure-only
 ```
 
-`radio`, `inventory`, `active`, `bss`, `association`, `client`, `neighbors`는 표를 검사하고 `cpu`는 CPU 응답을 검사합니다. 기본 출력과 `--structure-only`에는 표의 열 이름, 시작 위치, 전처리 전후의 줄 수와 최대 길이, 페이지 표시와 ANSI 제어문자 수가 나옵니다. 첫 행은 셀의 길이와 유형으로 표시합니다. 미등록 열 이름은 `UNKNOWN`으로 표시합니다. 운영 대시보드에서는 **명령 결과 확인 → 진단 상세 → 진단 정보 복사**로 같은 정보를 가져올 수 있습니다.
+지원 키는 `radio`, `inventory`, `active`, `bss`, `association`, `client`, `neighbors`, `cpu`입니다. 기본 출력과 **진단 상세 → 진단 정보 복사**에도 허용된 구조 정보만 담깁니다. 파일에는 실제 SSH에서 관측한 프롬프트 복귀와 페이지 전환 증거가 없습니다.
+
+- **수집·전처리**에서 원문 바이트, 전처리 전후 줄 수·최대 길이, 페이지 표시, ANSI·커서 제어, 비ASCII·탭 포함 행 수를 확인합니다.
+- **1단계 표 분리**에서 대시 구간, 등록된 표준 헤더 ID, 미등록 헤더 표시 `UNKNOWN_HEADER`와 개수, 누락된 필수 열, 추출 행 수 및 경계 충돌 수를 확인합니다. CPU에서 이 단계는 적용 대상이 아닙니다.
+- **2단계 변환**에서 유효 레코드 수, 탈락 행 수·사유, 선택 필드 미측정 사유와 배치 완결성을 확인합니다. 선택 측정값의 결측과 실제 0은 서로 다른 관측입니다. 불완전한 배치는 마지막 정상 관측을 대체하지 않습니다.
 
 | 구조 진단 코드 | 현장에서 확인할 항목 |
 | --- | --- |
-| `NO_DASH_LINE_FOUND` | 머리글 바로 밑의 대시 구분선이 캡처에 포함됐는지 확인합니다. |
-| `HEADER_MISMATCH` | 표시된 열 이름과 순서를 해당 명령의 헤더와 대조합니다. |
-| `LINE_WRAP_SUSPECTED` | 터미널 폭과 중간에서 끊긴 행을 확인합니다. |
-| `ZERO_DATA_ROWS` | 양수 합계를 보고한 표에서 데이터 행이 빠졌는지 확인합니다. 정상적인 합계 0은 파싱 성공입니다. |
-| `PROMPT_TRUNCATION_SUSPECTED` | 예상 합계 전에 프롬프트가 돌아왔거나 수신 도중 연결이 끝났습니다. 같은 명령의 수동 캡처와 수신 바이트 수를 비교합니다. |
-| `SCHEMA_VALIDATION_FAILED` | 표 분리 후 모든 행이 필드 검증에서 탈락했습니다. 2단계의 탈락 사유와 건수를 확인합니다. |
+| `CAPTURE_INCOMPLETE`, `PROMPT_TRUNCATION_SUSPECTED` | 종료 프롬프트, 타임아웃, 수신 한도, 확인할 수 없는 화면 제어, 예상 합계 전 조기 종료 |
+| `NO_DASH_LINE_FOUND`, `HEADER_MISMATCH` | 기대한 표 제목과 머리글 아래 구분선, 필수 열 |
+| `AMBIGUOUS_TABLE_BLOCKS` | 반복 머리글의 실제 페이지 경계와 같은 섹션인지 여부 |
+| `AMBIGUOUS_COLUMN_BOUNDARY`, `LINE_WRAP_SUSPECTED` | 긴 이름, 인접 값 침범, 전각 문자, 터미널 폭과 실제 줄바꿈 |
+| `ZERO_DATA_ROWS` | 데이터 행과 선언된 합계. 유효한 표가 명시한 정상 0건은 별도로 처리 |
+| `SCHEMA_VALIDATION_FAILED` | 모든 행이 탈락한 이유. 숫자 형식, 필수값, 단위, 중복 식별자 |
 
-**1단계 표 분리**의 `dash_block_count`는 발견한 열 구분선 수, `raw_row_count`는 변환 전 추출 행 수입니다. 필수 열이 빠지면 `missing_columns`를 확인합니다. 한글이나 탭이 포함된 행의 열 위치가 의심되면 `boundary_collision_count`, `non_ascii_line_count`, `tab_line_count`, `cursor_ansi_count`를 함께 봅니다.
+## 원문 없이 현장 결과 공유
 
-**2단계 필드 변환**의 `parsed_record_count`는 유효한 레코드 수, `dropped_row_count`는 제외한 행 수입니다. 예를 들어 10행을 추출하고 숫자 변환에 실패한 행이 2개라면 유효 8건과 `INVALID_NUMERIC_CAST` 2행으로 표시합니다. 필수 값이 비어 있으면 `REQUIRED_FIELD_EMPTY`로 집계합니다. 측정값을 보고하지 않은 선택 필드는 미측정으로 남습니다.
+`radio`와 `cpu`부터 확인한 후 나머지 항목을 같은 절차로 비교합니다. **현장 결과 공유용 체크표**에서 첫 불일치 패턴을 고르고 **체크표 복사**를 누릅니다. 원문·화면 캡처·IP·MAC·SSID·AP명·계정·정확한 운영 수치는 현장 PC에서만 확인합니다.
 
-헤더를 찾지 못한 경우에는 장비에서 같은 계정과 MM·MD 경로를 사용했는지 확인합니다. 업데이트 뒤에도 예전 화면이 보이면 실행 중인 프로그램과 Windows 서비스의 설치 경로 및 버전을 대조합니다. 현장 외부에 전달할 때는 **진단 정보 복사** 결과를 사용합니다.
+| 패턴 | 같은 실행에서 처음 확인된 차이 |
+| --- | --- |
+| A | SSH 원문부터 마지막 페이지나 응답의 끝이 없음 |
+| B | SSH 원문에 있던 행이 정규화 후 사라지거나 밀림 |
+| C | 정규화 텍스트는 맞지만 반복 머리글·별개 표를 잘못 합치거나 행이 빠짐 |
+| D | 행 수는 같지만 옆 열 값이 들어가거나 필드·단위 변환이 다름 |
+| E | 파싱된 값까지 맞고 저장·조회 또는 최종 화면에서 달라짐 |
+| U | 동일 실행 자료가 부족하거나 재조회 간격 때문에 판단 보류 |
 
-This is an explicitly enabled, one-shot field-validation aid, not the production web dashboard or service. Do not execute it on any controller without local authorization and an approved read-only account. AWQM's developers have not connected to actual enterprise equipment.
+공유 예시 — `수집기 버전 __ / 명령 radio / 종료 프롬프트 확인 / 페이지 전환 있음 / 제한·타임아웃 없음 / 첫 불일치 표 분리 / 패턴 C`.
 
-Use a local protected directory (not a share or cloud-synced folder) and a trusted OpenSSH known_hosts file obtained and verified under the organization's procedure. Unknown/changed keys fail closed. No automatic key enrollment.
+## 승인된 CLI 일회 수집
 
-Example with documentation-only TEST-NET addresses:
+`--collect-once`는 현장에서 승인한 읽기 전용 계정과 검증된 OpenSSH `known_hosts`를 사용합니다. 아래는 문서용 주소입니다.
+
 ```powershell
 .\AWQM.exe --collect-once --authorized --host 192.0.2.1 --host 192.0.2.2 --known-hosts C:\Approved\known_hosts --data-dir C:\Approved\AWQM-trial
 ```
 
-The username and password are prompted in the local console and the password is not persisted. Do not supply secrets via command line arguments or redirect the input. One initial connection per controller, sequential login; shared credential rejection stops further attempts. On a new privileged SSH shell AWQM sends the session-only `no paging` command before collecting. For a user-mode shell or a device that still pages, AWQM advances the Aruba pager with a space. One bounded read-only round, one command per controller at a time. CPU unknown, denied or >=70% prevents further heavy queries. No debug, configuration change, device reboot, reconnect loop or continuous polling. A command budget of 30 seconds per controller may defer commands. A parse success does not establish actual device compatibility.
-
-Report shows command/parse outcomes, coherent controller coverage, mapped radios and client counts. Real observation records (not raw CLI) may be written only to the selected diagnostic DB; they remain unvalidated. No web listener is launched. Demo data is isolated in a separate database mode. Do not upload the DB or any real output to public GitHub.
-
-The production system (HTTPS, existing Aruba personal account authorization, DPAPI, continuous service, full adaptive diagnostics) is not complete.
+사용자명과 비밀번호는 현장 콘솔에서 입력합니다. 장비별로 순차 접속하며 공통 계정 인증이 거부되면 이후 로그인을 멈춥니다. CPU가 미확인·권한 거부·70% 이상이면 후속 고부하 조회를 보류합니다. 장비별 명령 시간 예산은 30초입니다. 진단 DB에는 해당 실행의 구조화된 관측이 저장될 수 있으므로 현장 전용 디렉터리를 사용합니다. 명령별 출력 근거는 [CLI 파서 계약](CLI_PARSER_CONTRACTS.md)에서 확인할 수 있습니다.
