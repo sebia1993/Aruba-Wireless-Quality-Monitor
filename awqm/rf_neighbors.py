@@ -29,7 +29,10 @@ def _last_update(value, optional):
 
 def arm_neighbors(text, *, context: ParseContext | None = None):
     fields = {"bssid", "essid", "channel", "snr", "tx-power", "pl (db)", "ap flags", "last update"}
-    with detail_table(text, "ARM Neighbors", fields, command="show ap arm neighbors",
+    command = "show ap arm neighbors"
+    if context is not None and context.evidence.command_key == "show ap arm neighbors bssid":
+        command = "show ap arm neighbors bssid"
+    with detail_table(text, "ARM Neighbors", fields, command=command,
                       contract="aos8_arm_neighbors_v2", context=context,
                       aliases={"last update (total updates)": "last update"},
                       validate_layout=_neighbor_layout) as (rows, diag):

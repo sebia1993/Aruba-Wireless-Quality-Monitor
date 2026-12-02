@@ -68,6 +68,14 @@ class DetailWorkerDiagnosticsTests(unittest.TestCase):
         stale, = (r for r in self.worker.protection_frame()["cli_capabilities"] if r["command"] == NEIGHBORS)
         self.assertIsNone(stale["diagnostics"])
 
+    def test_targeted_neighbor_reply_preserves_its_command_scope_and_records(self):
+        observed, row = self.collect(NEIGHBORS, "02:00:00:00:07:99", neighbor_fixture())
+        self.assertEqual(observed.status, "success")
+        self.assertEqual(len(observed.data), 2)
+        self.assertEqual(observed.data[0]["band"], "5GHz")
+        self.assertEqual(row["observation"], "parsed_response")
+        self.assertEqual(row["diagnostics"]["command_key"], NEIGHBORS)
+
     def test_legacy_adapter_cannot_drop_the_detail_target_and_run_a_broader_query(self):
         command = "show ap debug client-table"
         self.worker.submit_detail("legacy-scope", command, "DEMO-AP")
