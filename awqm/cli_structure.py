@@ -42,7 +42,7 @@ for radio in ("11a", "11g", "Radio 0", "Radio 1", "Radio 2"):
         _NAMES[label.lower()] = label
 _PATTERNS = frozenset(("EMPTY", "INTEGER", "DECIMAL", "MAC", "IPV4", "TIMESTAMP",
                        "ALPHA_NUM_DASH", "TEXT_WITH_SPACES", "MIXED"))
-_END_ROW = re.compile(r"^(?:total\b|num(?:ber)?\s+\w+.*:|flags\s*:|uapsd\s*:|"
+_END_ROW = re.compile(r"^(?:(?:total|num(?:ber)?)\b[^:]{0,80}:\s*\d+\s*$|flags\s*:|uapsd\s*:|"
                       r"phy details\s*:|nf\s*:|channel followed by|ap followed by|[- ]+$)", re.I)
 
 
