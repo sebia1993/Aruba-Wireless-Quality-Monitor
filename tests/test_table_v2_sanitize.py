@@ -1,7 +1,8 @@
 """Synthetic transcriptions and channel scripts for CLI terminal cleanup."""
 import unittest
+from unittest.mock import patch
 
-from awqm.cli_sanitize import sanitize_cli_output, sanitization_metrics
+from awqm.cli_sanitize import pending_pager_prefix, sanitize_cli_output, sanitization_metrics
 from awqm.ssh_shell import ShellSession
 from test_cli_response import InteractiveChannel
 from test_scheduler import Clock, Transport
@@ -62,6 +63,28 @@ class SanitizerTests(unittest.TestCase):
         self.assertEqual(clean, "sample")
         self.assertEqual(sanitization_metrics(raw, clean), (4, 18, 1, 6, 1, 2))
         self.assertEqual(sanitization_metrics("", ""), (0, 0, 0, 0, 0, 0))
+
+    def test_newly_arrived_data_invalidates_a_pending_pager(self):
+        command = "show ap radio-summary"
+        channel = InteractiveChannel([b"(lab)>"], {
+            command + "\n": [b"show ap radio-summary\r\n  -- More --"],
+        })
+        clock = Clock()
+        session = ShellSession(Transport(channel), clock.now, clock.sleep)
+        self.addCleanup(session.close)
+        session.open()
+
+        def data_arrives_while_normalizing(raw, clean):
+            prefix = pending_pager_prefix(raw, clean)
+            if prefix is not None:
+                channel.chunks.append(b" literal cell\r\n(lab)>")
+            return prefix
+
+        with patch("awqm.ssh_shell.pending_pager_prefix", side_effect=data_arrives_while_normalizing):
+            reply = session.run_response(command)
+        self.assertEqual(channel.sent, [command + "\n"])
+        self.assertEqual(reply.text, "  -- More -- literal cell")
+        self.assertEqual(reply.evidence.pager_break_offsets, ())
 
     def test_live_inline_pager_and_metrics_survive_split_packets(self):
         command = "show ap radio-summary"

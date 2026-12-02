@@ -136,6 +136,8 @@ class ShellSession:
                 clean = normalize_terminal_body(page)
                 prefix = pending_pager_prefix(page, clean) if allow_pager else None
                 if prefix is not None:
+                    if self.channel.recv_ready():
+                        continue
                     if len(completed_pages) >= 1000:
                         elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
                         diag = self._failure_diag(
