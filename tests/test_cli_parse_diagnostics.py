@@ -15,6 +15,7 @@ from awqm.cli_response import (
     MAX_DIAGNOSTICS_BYTES,
     MAX_POSITION_ITEMS,
     PARSE_REASON_LABELS,
+    TABLE_BLOCK_EVIDENCE,
     WARNING_REASON_LABELS,
     CliReply,
     ParseContext,
@@ -79,6 +80,21 @@ class _DummySession:
 
 
 class CliParseDiagnosticsTests(unittest.TestCase):
+    def test_table_block_evidence_is_optional_and_limited_to_multiple_tables(self):
+        kinds = ("before_target", "same_header_at_page", "same_header_without_page",
+                 "different_header_at_page", "different_header_without_page")
+        for kind in kinds:
+            source = {"reason_code": "MULTIPLE_TABLE_BLOCKS", "table_block_evidence": kind}
+            self.assertEqual(sanitize_diagnostics(source).get("table_block_evidence"), kind)
+            self.assertEqual(ParseDiagnostics(**source).to_dict()["table_block_evidence"], kind)
+        for reason, value in ((None, kinds[0]), ("TABLE_ROW_LAYOUT", kinds[1]),
+                              ("MULTIPLE_TABLE_BLOCKS", SECRETS[0]), ("MULTIPLE_TABLE_BLOCKS", [kinds[0]]),
+                              ("MULTIPLE_TABLE_BLOCKS", "__proto__")):
+            diag = sanitize_diagnostics({"reason_code": reason, "table_block_evidence": value})
+            _assert_clean_diagnostics(self, diag)
+            self.assertIsNone(diag["table_block_evidence"])
+        self.assertIsNone(sanitize_diagnostics({"reason_code": "MULTIPLE_TABLE_BLOCKS"})["table_block_evidence"])
+
     def test_failure_location_is_structural_and_optional_for_older_results(self):
         fields = ("failure_line", "failure_stage", "failure_shape")
         failure = {"reason_code": "TABLE_ROW_LAYOUT", "failure_line": 9,
@@ -466,7 +482,8 @@ class CliParseDiagnosticsTests(unittest.TestCase):
     def test_reason_codes_registered_across_backend_and_ui(self):
         devices_js = (REPO_ROOT / "awqm" / "static" / "devices.js").read_text(encoding="utf-8")
         diagnostic_js = (REPO_ROOT / "awqm" / "static" / "diagnostic.js").read_text(encoding="utf-8")
-        for name, allowed in (("failureStages", FAILURE_STAGES), ("failureShapes", FAILURE_SHAPES)):
+        for name, allowed in (("failureStages", FAILURE_STAGES), ("failureShapes", FAILURE_SHAPES),
+                              ("tableBlockLabels", TABLE_BLOCK_EVIDENCE)):
             maps = []
             for js in (devices_js, diagnostic_js):
                 match = re.search(r"const " + name + r"\s*=\s*\{([^}]+)\}", js)

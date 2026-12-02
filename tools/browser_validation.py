@@ -314,10 +314,13 @@ def check_anchor_and_rf_evidence(page, view):
                                 "failure_line":11, "failure_shape":"empty_first_column"}}
     malformed = {**bss_error, "id":"R01", "command":"show ap radio-summary",
                  "diagnostics":{"reason_code":"TABLE_ROW_LAYOUT", "failure_stage":"fixture-WLC",
-                                "failure_line":"8", "failure_shape":["data_row"]}}
+                                "failure_line":"8", "failure_shape":["data_row"], "table_block_evidence":"__proto__"}}
+    split_table = {**bss_error, "id":"D01", "command":"show ap database long",
+                   "reason_code":"MULTIPLE_TABLE_BLOCKS", "diagnostics":{"reason_code":"MULTIPLE_TABLE_BLOCKS",
+                   "failure_stage":"after_footer", "table_block_evidence":"different_header_at_page"}}
     with view.lock:
         view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence,
-                                                "cli_capabilities":[version,bss_error,malformed]}]}
+                                                "cli_capabilities":[version,bss_error,malformed,split_table]}]}
     page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
     matrix=page.locator("details").filter(has=page.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True))
     matrix.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True).click()
@@ -335,8 +338,15 @@ def check_anchor_and_rf_evidence(page, view):
     expect(invalid).not_to_contain_text("실패 위치")
     invalid.get_by_role("button",name="진단 정보 복사").click()
     cleaned=json.loads(page.evaluate("window.__awqmLastCopiedDiagnostics"))
-    require(all(cleaned[k] is None for k in ("failure_stage","failure_line","failure_shape")),
+    require(all(cleaned[k] is None for k in ("failure_stage","failure_line","failure_shape","table_block_evidence")),
             "Invalid failure location reached the admin copy")
+    blocks=matrix.get_by_role("row").filter(has_text="show ap database long")
+    blocks.get_by_text("진단 상세",exact=True).click()
+    expect(blocks).to_contain_text("열 이름 또는 위치가 다르며")
+    expect(blocks).to_contain_text("이 구획 시작에서 페이지 전환이 확인됐습니다")
+    blocks.get_by_role("button",name="진단 정보 복사").click()
+    require(json.loads(page.evaluate("window.__awqmLastCopiedDiagnostics")).get("table_block_evidence")==
+            "different_header_at_page","Table block evidence missing from admin diagnostic copy")
     rf=page.locator("details").filter(has=page.get_by_text("승인 AP 주변 채널 RF 관측 (D04)",exact=True))
     rf.locator("summary").click()
     marked=rf.get_by_role("row").filter(has_text="조회 조건과 일치")

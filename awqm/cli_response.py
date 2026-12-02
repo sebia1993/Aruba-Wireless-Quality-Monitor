@@ -21,6 +21,8 @@ VALID_SECONDARY_CONSISTENCY = frozenset(
 FAILURE_STAGES = frozenset(("preamble", "header", "data", "legend", "after_footer"))
 FAILURE_SHAPES = frozenset(("title", "header", "separator", "empty_first_column", "legend_continuation",
                             "data_row", "footer", "table_block", "other"))
+TABLE_BLOCK_EVIDENCE = frozenset(("before_target", "same_header_at_page", "same_header_without_page",
+                                  "different_header_at_page", "different_header_without_page"))
 
 MAX_DIAGNOSTICS_BYTES = 16 * 1024
 MAX_POSITION_ITEMS = 20
@@ -60,6 +62,7 @@ ALLOWED_DIAGNOSTIC_KEYS = frozenset((
     "failure_stage",
     "failure_line",
     "failure_shape",
+    "table_block_evidence",
     "warning_codes",
     "title_count",
     "title_line_numbers",
@@ -222,6 +225,7 @@ class ParseDiagnostics:
     failure_stage: str | None = None
     failure_line: int | None = None
     failure_shape: str | None = None
+    table_block_evidence: str | None = None
 
     def add_warning(self, code):
         if code in WARNING_REASON_LABELS and code not in self.warning_codes:
@@ -231,6 +235,7 @@ class ParseDiagnostics:
         reason = _safe_reason(self.reason_code)
         stage = self.failure_stage
         shape = self.failure_shape
+        evidence = self.table_block_evidence
         line = self.failure_line
         payload = {
             "parser_contract": _safe_contract(self.parser_contract),
@@ -239,6 +244,8 @@ class ParseDiagnostics:
             "failure_stage": stage if reason and isinstance(stage, str) and stage in FAILURE_STAGES else None,
             "failure_line": line if reason and type(line) is int and 1 <= line <= 16_000_001 else None,
             "failure_shape": shape if reason and isinstance(shape, str) and shape in FAILURE_SHAPES else None,
+            "table_block_evidence": (evidence if reason == "MULTIPLE_TABLE_BLOCKS"
+                                     and isinstance(evidence, str) and evidence in TABLE_BLOCK_EVIDENCE else None),
             "warning_codes": _safe_warnings(self.warning_codes),
             "title_count": _non_negative_int(self.title_count),
             "title_line_numbers": _safe_positions(self.title_line_numbers),
@@ -298,6 +305,7 @@ def sanitize_diagnostics(value):
         failure_stage=value.get("failure_stage"),
         failure_line=value.get("failure_line"),
         failure_shape=value.get("failure_shape"),
+        table_block_evidence=value.get("table_block_evidence"),
         warning_codes=tuple(_safe_warnings(value.get("warning_codes", ()))),
         title_count=_non_negative_int(value.get("title_count")),
         title_line_numbers=tuple(_safe_positions(value.get("title_line_numbers", ()))),

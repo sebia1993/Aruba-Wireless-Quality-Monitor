@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import unittest
 
+from awqm.aos8 import ParseError, radio_summary
 from awqm.cli_response import (
     CliReply,
     ParseContext,
@@ -179,6 +180,44 @@ class CliResponseTests(unittest.TestCase):
         self.assertTrue(reply.text[off2:].startswith("  row3"))
         # Offsets are character positions, not UTF-8 byte positions.
         self.assertEqual(off1, len("APs Radios information\n한글-AP  row1\n"))
+
+    def test_radio_pager_repeated_header_during_legend_and_after_total(self):
+        fixture = Path(__file__).parent / "fixtures" / "aruba_cli" / "radio_doc_01.txt"
+        lines = fixture.read_text(encoding="utf-8").splitlines()
+        header = lines[:4]
+        rows = lines[4:-3]
+        nf, td, total = lines[-3:]
+        expected = radio_summary("\n".join(lines))
+        cases = (
+            ("during legend", header + rows + [nf], header + [td, total], True),
+            ("after total", header + rows + [nf, total], header + [td], True),
+            ("independent complete table", lines, lines, False),
+        )
+        for label, first_page, next_page, accepted in cases:
+            with self.subTest(label=label):
+                first = "\r\n".join(["show ap radio-summary", *first_page, "-- More --"])
+                second = "\r\n".join(["", *next_page, "(LAB-WLC) # "])
+                channel = InteractiveChannel([b"(LAB-WLC) # "], {
+                    "no paging\n": [b"no paging\r\n% Permission denied\r\n(LAB-WLC) # "],
+                    "show ap radio-summary\n": [first.encode("utf-8")],
+                    " ": [second.encode("utf-8")],
+                })
+                clock = Clock()
+                session = ShellSession(Transport(channel), clock.now, clock.sleep)
+                self.addCleanup(session.close)
+                session.open()
+                reply = session.run_response("show ap radio-summary")
+                self.assertEqual(channel.sent, ["no paging\n", "show ap radio-summary\n", " "])
+                self.assertEqual(reply.evidence.pager_break_offsets, (len("\n".join(first_page)) + 1,))
+                ctx = ParseContext(reply.evidence)
+                if accepted:
+                    self.assertEqual(radio_summary(reply.text, context=ctx), expected)
+                    self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 1)
+                    self.assertEqual(ctx.diagnostics.primary_footer_count, 1)
+                else:
+                    with self.assertRaises(ParseError) as error:
+                        radio_summary(reply.text, context=ctx)
+                    self.assertEqual(error.exception.code, "MULTIPLE_TABLE_BLOCKS")
 
     def test_no_paging_outcomes(self):
         cases = [

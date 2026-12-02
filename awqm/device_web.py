@@ -5,6 +5,7 @@ import re
 from threading import RLock, Thread
 import time
 
+from . import __version__
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor
@@ -186,7 +187,7 @@ class DeviceWeb:
         else:
             headers, rows = _search_rows(states, names, table, query)
         start = page * PAGE_SIZE
-        return {"local_ownership": self._ownership(),
+        return {"collector_version": __version__, "local_ownership": self._ownership(),
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,

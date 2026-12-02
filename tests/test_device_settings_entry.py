@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from awqm import __version__
 from awqm.desktop_app import Dashboard
 from awqm.desktop_web import DesktopHandler
 from awqm.device_web import DeviceWeb
@@ -92,6 +93,7 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                     self.assertNotIn(token, body)
                     self.assertEqual(json.loads(body)["slots"], [])
                     self.assertEqual(json.loads(body)["local_ownership"], "idle")
+                    self.assertEqual(json.loads(body).get("collector_version"), __version__)
                     self.assertNotIn('"password":', body)
                     handoff = {"action":"prepare_handoff"}
                     for origin, key in ((base[:-1], "wrong"), ("http://outside.invalid", token)):

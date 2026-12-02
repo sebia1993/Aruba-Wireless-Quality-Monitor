@@ -7,6 +7,7 @@ import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright, expect
+from awqm import __version__
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.desktop_web import desktop_server
@@ -149,7 +150,7 @@ def verify(output):
                              prompt_status="matched", echo_status="matched", no_paging_status="completed_no_error",
                              received_bytes=420, elapsed_ms=15, attempt_at=1700000010, last_success_at=1700000000,
                              source_kind="ssh", field_validated=False),
-                         last_success_at=1700000000, next_due_at=1700000060),
+                         last_attempt_at=1700000012, last_success_at=1700000000, next_due_at=1700000060),
                     dict(command="show ap active details", label="활성 AP", status="parsed", rows=2,
                          diagnostics=dict(
                              parser_contract="aos8_active_details_v2", command_key="show ap active details",
@@ -174,6 +175,9 @@ def verify(output):
             expect(diag_row.locator(".diag-list")).to_contain_text("TABLE_ROW_COUNT_MISMATCH")
             expect(diag_row.locator(".diag-list")).to_contain_text("수신 1행 / 합계 3행")
             expect(diag_row.locator(".diag-list")).to_contain_text("실패 위치 · 합계 뒤 · 8번째 줄 · 합계 줄")
+            expect(diag_row.locator(".diag-list")).to_contain_text(f"로컬 수집기 · AWQM {__version__}")
+            attempted = page.evaluate("new Date(1700000012000).toLocaleString('ko-KR')")
+            expect(diag_row.locator(".diag-list")).to_contain_text("마지막 시도 · " + attempted)
             diag_row.locator("button.copy-diag").click()
             copied_raw = page.evaluate("window.__awqmLastCopiedDiagnostics")
             copied = json.loads(copied_raw)
@@ -197,6 +201,32 @@ def verify(output):
                 raise RuntimeError("Expanding or copying diagnostics triggered collector requests")
             page.locator("#refresh").click()
             expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
+            radio_source = devices.monitor.states["WLC-1"]["sources"][0]
+            radio_source["reason_code"] = "MULTIPLE_TABLE_BLOCKS"
+            for stage, pages, stage_text, page_text in (
+                    ("preamble", 0, "기대하는 표 제목에 도달하기 전", "페이지 전환 기록이 없습니다"),
+                    ("legend", 2, "주 합계 전에 표가 다시 시작", "오류 줄과 페이지 경계의 일치 여부"),
+                    ("after_footer", None, "주 합계 처리 후 추가 머리글", None)):
+                radio_source["diagnostics"].update(reason_code="MULTIPLE_TABLE_BLOCKS",
+                    failure_stage=stage, failure_shape="table_block", page_transition_count=pages)
+                page.locator("#refresh").click()
+                hint = diag_row.locator(".table-block-hint")
+                expect(hint).to_contain_text(stage_text)
+                if page_text:
+                    expect(hint).to_contain_text(page_text)
+                else:
+                    expect(hint).not_to_contain_text("페이지")
+            old_details = page.evaluate("""() => diagnosticsCell('WLC-1',
+                {command:'show ap radio-summary', diagnostics:{}}).textContent""")
+            if "로컬 수집기 · 미확인" not in old_details or "마지막 시도 · 미확인" not in old_details:
+                raise RuntimeError("Missing runtime version or attempt time was displayed as known")
+            radio_source["diagnostics"].update(page_transition_count=2, table_block_evidence="same_header_without_page")
+            page.locator("#refresh").click()
+            expect(diag_row.locator(".table-block-hint")).to_contain_text("열 이름·위치가 일치")
+            expect(diag_row.locator(".table-block-hint")).to_contain_text("이 구획 시작에서는 페이지 전환이 확인되지 않았습니다")
+            diag_row.locator("button.copy-diag").click()
+            if json.loads(page.evaluate("window.__awqmLastCopiedDiagnostics")).get("table_block_evidence") != "same_header_without_page":
+                raise RuntimeError("Table block evidence missing from desktop diagnostic copy")
             page.locator("#table").select_option("SSID / BSSID")
             expect(page.locator("#readings tbody")).to_contain_text("미측정")
             devices.monitor.states["WLC-1"]["sources"] = [
@@ -346,7 +376,8 @@ def verify(output):
                       "registered_controllers":len(ids),"hostname_search_and_selection":True,
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
-                      "approved_service_navigation":True,"parse_diagnostics_and_copy":True}
+                      "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
+                      "collector_version":__version__,"multiple_table_diagnostics":True}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

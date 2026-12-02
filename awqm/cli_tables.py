@@ -252,15 +252,19 @@ def _match_secondary_total(stripped, secondary_specs):
     return None, None
 
 
-def _looks_like_following_table_block(entries, start_idx, alias_map):
-    """Require recognizable aligned column labels in addition to a dashed line."""
+def _following_header(entries, start_idx, alias_map):
     if start_idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[start_idx + 1][3]):
         sep_idx = start_idx + 1
         spans, cols = _parse_header_pair(entries[start_idx][3], entries[sep_idx][3], alias_map)
-    else:
-        sep_idx, spans, cols = _locate_header_after_title(entries, start_idx, alias_map)
-        if sep_idx is None:
-            return False
+        return sep_idx, spans, cols
+    return _locate_header_after_title(entries, start_idx, alias_map)
+
+
+def _looks_like_following_table_block(entries, start_idx, alias_map):
+    """Require recognizable aligned column labels in addition to a dashed line."""
+    sep_idx, spans, cols = _following_header(entries, start_idx, alias_map)
+    if sep_idx is None:
+        return False
     header = entries[sep_idx - 1][3]
     return (len(set(cols)) == len(cols) and
             all(_HEADER_LABEL.fullmatch(col) and start < len(header)
@@ -285,6 +289,27 @@ def _bss_legend_end(entries, start):
             remaining = remaining.lstrip(" ")
         furthest = max(furthest, end)
     return furthest, False
+
+
+def _trailer_continues(entries, idx, stage, policy, primary_re, allows_cont):
+    """A page header in a trailer must lead to an actual record for that same stage."""
+    while idx < len(entries) and not entries[idx][3].strip():
+        idx += 1
+    if idx == len(entries):
+        return False
+    raw = entries[idx][3]
+    if policy is BSS_TABLE_POLICY and raw.lstrip().lower().startswith(("channel", '"spectrum"')):
+        return _bss_legend_end(entries, idx)[1]
+    if stage == "legend":
+        if _match_primary_footer(raw.strip(), primary_re, policy.primary_footer_aliases)[0] is not None:
+            return True
+        starts, continuations = policy.legend_starts, policy.legend_continuations
+    else:
+        key, value = _match_secondary_total(raw.strip(), policy.secondary_totals)
+        if key is not None:
+            return re.fullmatch(r"\d+", value) is not None
+        starts, continuations = policy.post_footer_legend_starts, policy.post_footer_legend_continuations
+    return _match_legend_start(raw, starts)[0] or (allows_cont and _match_any(raw, continuations))
 
 
 def _aligned_bss_tail(entries, idx, raw, row, columns, spans, required, one_of, page_offsets):
@@ -334,6 +359,7 @@ def parse_cli_table(
         diag.command_key = policy.command_key
     diag.field_validated = False
     diag.failure_stage = diag.failure_line = diag.failure_shape = None
+    diag.table_block_evidence = None
 
     stage = None
     line_no = None
@@ -382,6 +408,11 @@ def parse_cli_table(
                 return break_idx
         return None
 
+    def accept_header(break_idx):
+        consumed_breaks.add(break_idx)
+        diag.header_count += 1
+        diag.repeated_headers_accepted += 1
+
     # Build 1-based line table with exact character start/end offsets.
     entries = []
     char_pos = 0
@@ -414,6 +445,20 @@ def parse_cli_table(
     pre_legend_cont = False
     first_spans = None
     first_cols = None
+
+    def fail_block(message):
+        if first_cols is None:
+            diag.table_block_evidence = "before_target"
+        else:
+            _, spans, cols = _following_header(entries, idx, alias_map)
+            same_header = cols == first_cols and spans == first_spans
+            page = available_pager_break(entries[idx][1]) is not None
+            if same_header:
+                diag.table_block_evidence = "same_header_at_page" if page else "same_header_without_page"
+            else:
+                diag.table_block_evidence = "different_header_at_page" if page else "different_header_without_page"
+        fail(message, "MULTIPLE_TABLE_BLOCKS", "table_block")
+
     while idx < len(entries):
         line_no, _, _, raw = entries[idx]
         if not raw.strip():
@@ -442,7 +487,7 @@ def parse_cli_table(
             idx += 1
             continue
         if _looks_like_following_table_block(entries, idx, alias_map):
-            fail("multiple table blocks detected before target table", "MULTIPLE_TABLE_BLOCKS", "table_block")
+            fail_block("multiple table blocks detected before target table")
         fail("unexpected preamble before table title", "UNEXPECTED_TRAILING_DATA")
 
     if first_cols is None:
@@ -468,6 +513,21 @@ def parse_cli_table(
         if not stripped:
             idx += 1
             continue
+
+        # Keep the current trailer state when a verified page repeats its header.
+        in_trailer = stage == "legend" or (stage == "after_footer" and declared_total == len(rows))
+        if in_trailer and policy.allow_paged_headers and pager_offsets:
+            is_header_pair = idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[idx + 1][3])
+            if _norm(raw) == title_norm or is_header_pair:
+                break_idx = available_pager_break(start_char)
+                if break_idx is not None:
+                    sep_idx, spans, cols = _following_header(entries, idx, alias_map)
+                    allows_cont = legend_allows_cont if stage == "legend" else post_legend_allows_cont
+                    if (cols == first_cols and spans == first_spans and
+                            _trailer_continues(entries, sep_idx + 1, stage, policy, primary_re, allows_cont)):
+                        accept_header(break_idx)
+                        idx = sep_idx + 1
+                        continue
 
         if policy is BSS_TABLE_POLICY and stripped.lower().startswith(("channel", '"spectrum"')):
             end, complete = _bss_legend_end(entries, idx)
@@ -510,9 +570,7 @@ def parse_cli_table(
                     fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED", "header")
                 if rep_cols != first_cols or rep_spans != first_spans:
                     fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH", "header")
-                consumed_breaks.add(break_idx)
-                diag.header_count += 1
-                diag.repeated_headers_accepted += 1
+                accept_header(break_idx)
                 idx = sep_idx + 1
                 continue
 
@@ -532,9 +590,7 @@ def parse_cli_table(
                         fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED", "header")
                     if rep_cols != first_cols or rep_spans != first_spans:
                         fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH", "header")
-                    consumed_breaks.add(break_idx)
-                    diag.header_count += 1
-                    diag.repeated_headers_accepted += 1
+                    accept_header(break_idx)
                     idx += 2
                     continue
                 if rep_cols == first_cols:
@@ -586,7 +642,7 @@ def parse_cli_table(
 
             if _norm(raw) == title_norm:
                 if _looks_like_following_table_block(entries, idx, alias_map):
-                    fail("table block restarted after legend", "MULTIPLE_TABLE_BLOCKS", "table_block")
+                    fail_block("table block restarted after legend")
                 fail("repeated table title after legend", "TABLE_TITLE_AMBIGUOUS", "title")
 
             if UNKNOWN_LEGEND_SHAPE.match(raw):
@@ -602,11 +658,8 @@ def parse_cli_table(
 
         if _norm(raw) == title_norm:
             if _looks_like_following_table_block(entries, idx, alias_map):
-                fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS", "table_block")
+                fail_block("multiple table blocks detected")
             fail("table ambiguous", "TABLE_TITLE_AMBIGUOUS", "title")
-
-        if _looks_like_following_table_block(entries, idx, alias_map):
-            fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS", "table_block")
 
         sec_key, sec_raw = _match_secondary_total(stripped, policy.secondary_totals)
         if sec_key is not None:
@@ -630,6 +683,10 @@ def parse_cli_table(
         if post_legend_allows_cont and _match_any(raw, policy.post_footer_legend_continuations):
             idx += 1
             continue
+
+        # A known legend above a page boundary is not a title for the next page's header.
+        if _looks_like_following_table_block(entries, idx, alias_map):
+            fail_block("multiple table blocks detected")
 
         if (TITLE_UNDERLINE.fullmatch(raw) or COLUMN_SEP.fullmatch(raw)) and not clean[entries[idx][2]:].strip():
             break

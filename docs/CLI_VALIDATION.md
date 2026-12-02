@@ -1,10 +1,12 @@
 # CLI validation
 
-## 1.0.2 사내 점검
+## 1.0.3 사내 점검
 
-1. **장비 설정 → 명령 결과**에서 같은 WLC의 CPU, Radio, 활성 AP, AP 인벤토리, 접속 단말 및 BSS의 마지막 성공 시각을 확인한다. **SSID / BSSID**에서 이번 회차의 행 수와 식별자를 장비 값과 대조한다.
+1. 이 PC의 AWQM을 트레이에서 종료한 뒤 새 설치 파일을 실행한다. **실시간 관측**에서 수집기 버전이 **1.0.3**인지 확인한다. 같은 WLC를 선택해 CPU, Radio, 활성 AP, AP 목록, 접속 단말 및 BSS의 마지막 성공 시각을 확인한다. **SSID / BSSID**에서 이번 회차의 행 수와 식별자를 장비 값과 대조한다.
 2. 오류가 있는 행에서 **진단 상세**를 펼친다. 표 구조 오류에는 가능한 경우 정규화된 응답의 줄 번호, 처리 단계 및 줄의 유형이 표시된다. 합계 전후 어디에서 멈췄는지, 빈 첫 열이나 추가 구분선이 있었는지 사내 화면에서 확인할 수 있다. 합계를 확인하지 못하면 관측을 갱신하지 않으며 직전 값에는 이전 시각을 표시한다.
 3. **점검 중지** 후 같은 장비 점검을 다시 시작한다. 정상 종료 시의 소켓 오류와 수집 도중 연결이 끊겨 재접속하는 경우를 구별하고, 재시작 후 성공 시각이 갱신되는지 확인한다. 장비 출력과 진단 정보는 사내에 보관한다.
+
+**실시간 관측 → 구조 진단 → 진단 상세**에서 로컬 수집기 버전과 마지막 시도가 업데이트 이후인지 확인한다. `MULTIPLE_TABLE_BLOCKS`가 남으면 그 구획의 머리글이 첫 표와 일치하는지, 그 위치에 SSH가 확인한 페이지 경계가 있는지 살펴본다. **표 시작 전**이면 아직 비교할 첫 머리글이 없다. **페이지 경계 처리 0회**는 해당 응답에서 SSH가 페이지 전환을 기록하지 않았다는 뜻이다. **1회 이상**은 응답 전체 횟수다. 실패한 위치의 경계 여부는 해당 구획의 진단에서 별도로 확인한다.
 
 The parsers support documented layouts for Radio summary, AP database, active APs, association, BSS and CPU load. All fixtures are invented using TEST-NET addresses and locally administered MACs. Device-specific output support is not established.
 

@@ -178,6 +178,13 @@ const failureShapes = {
   title:"표 제목", header:"열 머리글", separator:"구분선", empty_first_column:"빈 첫 열",
   legend_continuation:"범례 이어지는 줄", data_row:"데이터 행", footer:"합계 줄", table_block:"표 구획", other:"기타 줄"
 };
+const tableBlockLabels = {
+  before_target: "기대하는 표 제목 전에 다른 표 머리글을 감지했습니다.",
+  same_header_at_page: "첫 표와 열 이름·위치가 일치하며, 이 구획 시작에서 페이지 전환이 확인됐습니다.",
+  same_header_without_page: "첫 표와 열 이름·위치가 일치하며, 이 구획 시작에서는 페이지 전환이 확인되지 않았습니다.",
+  different_header_at_page: "첫 표와 열 이름 또는 위치가 다르며, 이 구획 시작에서 페이지 전환이 확인됐습니다.",
+  different_header_without_page: "첫 표와 열 이름 또는 위치가 다르며, 이 구획 시작에서는 페이지 전환이 확인되지 않았습니다."
+};
 const secondaryLabels = {
   matched:"일치", mismatched:"불일치", not_comparable:"비교 불가", not_present:"부가 합계 미확인"
 };
@@ -197,6 +204,8 @@ function safeDiagnosticsCopy(diag) {
   out.failure_stage = failed && typeof diag.failure_stage === "string" && Object.hasOwn(failureStages, diag.failure_stage) ? diag.failure_stage : null;
   out.failure_line = failed && Number.isSafeInteger(diag.failure_line) && diag.failure_line >= 1 && diag.failure_line <= 16000001 ? diag.failure_line : null;
   out.failure_shape = failed && typeof diag.failure_shape === "string" && Object.hasOwn(failureShapes, diag.failure_shape) ? diag.failure_shape : null;
+  out.table_block_evidence = out.reason_code === "MULTIPLE_TABLE_BLOCKS" && typeof diag.table_block_evidence === "string"
+    && Object.hasOwn(tableBlockLabels, diag.table_block_evidence) ? diag.table_block_evidence : null;
   out.warning_codes = Array.isArray(diag.warning_codes) ? diag.warning_codes.filter(w => w in warningLabels) : [];
   out.title_line_numbers = Array.isArray(diag.title_line_numbers) ? diag.title_line_numbers.slice(0, 20) : [];
   out.field_validated = false;
@@ -263,7 +272,12 @@ function sourceStateText(slot, source) {
   }
   return state;
 }
-function diagnosticsCell(slotId, source) {
+const multipleTableHints = {
+  preamble: "기대하는 표 제목에 도달하기 전에 다른 머리글과 구분선을 감지했습니다.",
+  legend: "범례를 읽던 중 주 합계 전에 표가 다시 시작되는 형태를 감지했습니다.",
+  after_footer: "주 합계 처리 후 추가 머리글과 구분선을 감지했습니다."
+};
+function diagnosticsCell(slotId, source, collectorVersion) {
   const cell = el("td");
   const diag = source.diagnostics;
   if (!diag || typeof diag !== "object") {
@@ -290,8 +304,11 @@ function diagnosticsCell(slotId, source) {
     : "없음";
   const linesText = safe.title_line_numbers.length ? " (줄: " + safe.title_line_numbers.join(", ") + ")" : "";
   const location = [failureStages[safe.failure_stage], safe.failure_line && safe.failure_line + "번째 줄", failureShapes[safe.failure_shape]].filter(Boolean);
+  const attempt = source.last_attempt_at ?? safe.attempt_at;
   const items = [
     "오류 코드: " + codeText,
+    "로컬 수집기 · " + (collectorVersion ? "AWQM " + collectorVersion : "미확인"),
+    "마지막 시도 · " + (attempt ? timestamp(attempt) : "미확인"),
     "경고: " + warnText,
     "페이지 경계 처리: " + metric(safe.page_transition_count, "회") + " · 반복 머리글: " + metric(safe.repeated_headers_accepted, "회"),
     "제목/머리글: 제목 " + metric(safe.title_count, "회") + linesText + " · 머리글 " + metric(safe.header_count, "회") + " · 열 " + metric(safe.header_column_count, "개"),
@@ -302,6 +319,18 @@ function diagnosticsCell(slotId, source) {
   if (location.length) items.push(["실패 위치", ...location].join(" · "));
   for (const text of items) list.append(el("li", text));
   details.append(list);
+  let guidance = tableBlockLabels[safe.table_block_evidence];
+  if (!guidance && safe.reason_code === "MULTIPLE_TABLE_BLOCKS" && multipleTableHints[safe.failure_stage]) {
+    guidance = multipleTableHints[safe.failure_stage];
+    if (safe.page_transition_count === 0) guidance += " 이 응답에는 페이지 전환 기록이 없습니다.";
+    else if (safe.page_transition_count > 0)
+      guidance += " 응답 전체의 전환 횟수로는 오류 줄과 페이지 경계의 일치 여부를 알 수 없습니다.";
+  }
+  if (guidance) {
+    const hint = el("p", guidance);
+    hint.className = "table-block-hint";
+    details.append(hint);
+  }
   const copyBtn = el("button", "진단 정보 복사");
   copyBtn.type = "button";
   copyBtn.className = "copy-diag";
@@ -343,7 +372,7 @@ function renderSources(slot, searching) {
     const next = slot.running && !slot.retry_at ? source.next_due_at : null;
     for (const value of [source.label, state, timestamp(source.last_success_at), timestamp(next)])
       row.append(el("td", value));
-    row.append(diagnosticsCell(slot.id, source));
+    row.append(diagnosticsCell(slot.id, source, snapshot.collector_version));
     body.append(row);
   }
 }

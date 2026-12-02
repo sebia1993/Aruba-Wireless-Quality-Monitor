@@ -225,6 +225,67 @@ class CliTablesTests(unittest.TestCase):
             )
         self.assertEqual(err.exception.code, "CLI_BOUNDARY_UNCONFIRMED")
 
+    def test_page_headers_preserve_legend_and_footer_state_for_five_commands(self):
+        fixtures = (
+            ("radio_doc_01.txt", RADIO_SUMMARY_POLICY, radio_summary, "APs Radios information", "Total Radios:", "NF:"),
+            ("active_6ghz_sparse_01.txt", ACTIVE_DETAILS_POLICY, active_details, "Active AP Table", "Num APs:", "Cluster Role:"),
+            ("db_long_normal_01.txt", DATABASE_LONG_POLICY, inventory, "AP Database", "Total APs:", "Flags:"),
+            ("assoc_normal_01.txt", ASSOCIATION_POLICY, associations, "Association Table", "Num Clients:", "Flags:"),
+            ("bss_89_810_01.txt", BSS_TABLE_POLICY, bss_table, "Aruba AP BSS Table", "Num APs:", "Channel followed"),
+        )
+        for file, policy, parser, title, total, prefix in fixtures:
+            original = self.fixture(file)
+            expected = parser(original)
+            lines = original.splitlines()
+            title_idx = lines.index(title)
+            footer_idx = next(i for i, line in enumerate(lines) if line.startswith(total))
+            legend = next(line for line in lines if line.startswith(prefix))
+            for state in ("legend", "after_footer"):
+                if state == "legend":
+                    first_page = [*lines[:footer_idx], legend]
+                    continuation = lines[footer_idx:]
+                else:
+                    first_page = [*lines[:footer_idx + 1], legend]
+                    continuation = [legend, *lines[footer_idx + 1:]]
+                first = "\n".join(first_page) + "\n"
+                for header in (lines[title_idx:title_idx + 4], lines[title_idx + 2:title_idx + 4]):
+                    with self.subTest(command=policy.command_key, stage=state, titled=len(header) == 4):
+                        ctx = synthetic_context(policy.command_key, pager_break_offsets=(len(first),))
+                        result = parser(first + "\n".join([*header, "", *continuation]), context=ctx)
+                        self.assertEqual(result, expected)
+                        self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 1)
+                        self.assertEqual(ctx.diagnostics.primary_footer_count, 1)
+
+    def test_footer_page_header_needs_evidence_identical_layout_and_a_real_continuation(self):
+        text = self.fixture("radio_doc_01.txt").rstrip()
+        title, underline, header, separator, row, *_ = text.splitlines()
+        legend = next(line for line in text.splitlines() if line.startswith("NF:"))
+        repeated = "\n".join((title, underline, header, separator))
+        first = text + "\n"
+        for suffix in ("", "\n", "-----", "----   ---", row, "Total Radios:0", "Total APs:0",
+                       "Other table\nName   Group\n----   -----", repeated + "\n" + legend):
+            with self.subTest(suffix=suffix), self.assertRaises(ParseError) as caught:
+                ctx = synthetic_context(RADIO_SUMMARY_POLICY.command_key, pager_break_offsets=(len(first),))
+                radio_summary(first + repeated + "\n" + suffix, context=ctx)
+            self.assertEqual(caught.exception.code, "MULTIPLE_TABLE_BLOCKS")
+            self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+        mismatch = first.replace("Total Radios:3", "Total Radios:4")
+        ctx = synthetic_context(RADIO_SUMMARY_POLICY.command_key, pager_break_offsets=(len(mismatch),))
+        with self.assertRaises(ParseError):
+            radio_summary(mismatch + repeated + "\n" + legend, context=ctx)
+        self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+        for candidate, offsets in (
+            (first + repeated + "\n" + legend, ()),
+            (first + repeated + "\n" + legend, (0,)),
+            (first + repeated.replace("IP Address", "IP address changed") + "\n" + legend, (len(first),)),
+            (first + title + "\n" + header + "\n" + legend, (len(first),)),
+            ((first + repeated + "\n" + legend).replace("\n", "\r\n"), (len(first),)),
+        ):
+            with self.subTest(offsets=offsets), self.assertRaises(ParseError):
+                ctx = synthetic_context(RADIO_SUMMARY_POLICY.command_key, pager_break_offsets=offsets)
+                radio_summary(candidate, context=ctx)
+            self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+
     def test_repeat_without_evidence_is_ambiguous(self):
         _, hdr, sep, rows = _radio_parts()
         required = ("name", "group", "ap type", "ip address", "band", "mode", "eirp/maxeirp", "nf/u/i", "td", "tm", "tc")
@@ -318,6 +379,30 @@ class CliTablesTests(unittest.TestCase):
                 policy=RADIO_SUMMARY_POLICY,
             )
         self.assertEqual(err.exception.code, "MULTIPLE_TABLE_BLOCKS")
+
+    def test_block_diagnostics_compare_the_failing_header_and_its_own_page_boundary(self):
+        first = self.fixture("radio_doc_01.txt").strip() + "\n"
+        title, rule, header, separator = first.splitlines()[:4]
+        shifted = "\n".join((title, rule, " " + header, " " + separator))
+        other = "Other section\nName   IP Address\n----   ----------\n"
+        headless = header + "\n" + separator
+        for text, offsets, evidence in (
+            (other + first, (0,), "before_target"),
+            (first + first, (len(first),), "same_header_at_page"),
+            (first + first, (), "same_header_without_page"),
+            (first + headless, (1,), "same_header_without_page"),
+            (first + shifted, (len(first),), "different_header_at_page"),
+            (first + other, (len(first),), "different_header_at_page"),
+            (first + other, (), "different_header_without_page"),
+        ):
+            with self.subTest(evidence=evidence, offsets=offsets):
+                ctx = synthetic_context(RADIO_SUMMARY_POLICY.command_key, pager_break_offsets=offsets)
+                with self.assertRaises(ParseError) as caught:
+                    radio_summary(text, context=ctx)
+                self.assertEqual(caught.exception.code, "MULTIPLE_TABLE_BLOCKS")
+                self.assertEqual(getattr(ctx.diagnostics, "table_block_evidence", None), evidence)
+                radio_summary(first, context=ctx)
+                self.assertIsNone(ctx.diagnostics.table_block_evidence)
 
     def test_title_in_data_is_not_table_start(self):
         cols = ["Name", "Group", "AP Type", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "TD", "TM", "TC"]
