@@ -6,10 +6,13 @@ from threading import RLock, Thread
 import time
 
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
+from . import __version__
 from .collection_owner import CollectionBusy
+from .collector import AP
 from .device_monitor import DeviceMonitor
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
+from .local_capture import CaptureStore, VIEW_KEY
 from .service_config import ID
 
 PAGE_SIZE = 100
@@ -60,6 +63,9 @@ class _LoginBatch:
     remaining: deque
     probe: bool
     current: str = ""
+    once: bool = False
+    capture: object = None
+    detail: tuple | None = None
 
 
 class DeviceWeb:
@@ -69,6 +75,7 @@ class DeviceWeb:
         self.monitor = monitor if monitor is not None else DeviceMonitor()
         self.lock = RLock()
         self.closed = False
+        self.captures = CaptureStore()
         self.handoff_pending = False
         self.service_endpoint = service_endpoint
         self.service_status = service_status
@@ -88,6 +95,7 @@ class DeviceWeb:
     def close(self):
         with self.lock:
             self.closed = True
+            self.captures.close()
             self._cancel_batch()
             self.monitor.close()
             self.profiles.forget_session()
@@ -157,7 +165,11 @@ class DeviceWeb:
             for src in raw_sources:
                 if not isinstance(src, dict):
                     continue
-                item = dict(src)
+                item = {k: src[k] for k in ("command", "label", "status", "rows", "reason_code",
+                        "diagnostics", "stale", "last_success_at", "last_attempt_at", "next_due_at") if k in src}
+                run_id = src.get("run_id")
+                if isinstance(run_id, str) and re.fullmatch(r"[a-f0-9]{32}", run_id):
+                    item["run_id"] = run_id
                 if "diagnostics" in item:
                     item["diagnostics"] = sanitize_diagnostics(item["diagnostics"])
                 if "reason_code" in item and item["reason_code"] not in PARSE_REASON_LABELS:
@@ -186,7 +198,7 @@ class DeviceWeb:
         else:
             headers, rows = _search_rows(states, names, table, query)
         start = page * PAGE_SIZE
-        return {"local_ownership": self._ownership(),
+        return {"local_ownership": self._ownership(), "collector_version": __version__,
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
@@ -220,11 +232,18 @@ class DeviceWeb:
         username, password, _ = self.profiles.shared_credentials()
         if not password or username != profile.username:
             raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
-        login = self.monitor.start(profile, password, probe=batch.probe)
+        options = {}
+        if batch.once:
+            options["once"] = True
+            if batch.capture is not None:
+                options["capture"] = batch.capture
+            if batch.detail is not None:
+                options["detail"] = batch.detail
+        login = self.monitor.start(profile, password, probe=batch.probe, **options)
         self.checks[profile.id] = "testing"
         self.unsaved_names.discard(profile.id)
         self.alert_conditions.pop(profile.id, None)
-        if batch.probe:
+        if batch.probe or batch.once:
             self.monitored.discard(profile.id)
         else:
             self.monitored.add(profile.id)
@@ -273,23 +292,24 @@ class DeviceWeb:
         except (ValueError, RuntimeError, OSError):
             self.unsaved_names.add(id)
 
-    def _begin_sequence(self, action, id):
+    def _begin_sequence(self, action, id, *, capture=None, detail=None):
         if self.batch is not None:
             if action == "start_all" and not self.batch.probe:
                 return {"ok": True}
             raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
         saved = self._saved()
-        if action == "test_one" and id not in saved:
+        single = action in ("test_one", "observe_once")
+        if single and id not in saved:
             raise ValueError("등록된 WLC를 선택하세요.")
-        targets = [saved[id]] if action == "test_one" else list(saved.values())
-        probe = action != "start_all"
+        targets = [saved[id]] if single else list(saved.values())
+        probe = action in ("test_all", "test_one")
         targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
         if not targets:
-            if saved and not probe:
+            if saved and action == "start_all":
                 return {"ok": True}
             raise ValueError("연결할 장비를 등록하거나 진행 중인 점검을 중지하세요.")
         self.monitor.reset_login_block()
-        batch = _LoginBatch(deque(targets), probe)
+        batch = _LoginBatch(deque(targets), probe, once=action == "observe_once", capture=capture, detail=detail)
         login = self._next_login(batch)
         for p in batch.remaining:
             self.checks[p.id] = "pending"
@@ -311,6 +331,7 @@ class DeviceWeb:
         after = self._saved()
         if account_changed or before != after:
             self._cancel_batch()
+            self.captures.clear()
         for id, old in before.items():
             current = after.get(id)
             if current != old or account_changed:
@@ -323,6 +344,49 @@ class DeviceWeb:
                 else:
                     self.monitor.forget(id)
         return {"ok": True}
+
+    def capture_request(self, data):
+        """Dedicated authenticated desktop POST; the snapshot never reads capture data."""
+        if not isinstance(data, dict):
+            raise ValueError("로컬 진단 요청을 확인하세요.")
+        action, key, owner = data.get("action"), data.get("view"), data.get("id")
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("로컬 세션이 종료되었습니다.")
+            valid_key = isinstance(key, str) and VIEW_KEY.fullmatch(key)
+            if action == "close" and set(data) == {"action", "view"} and valid_key:
+                self.captures.discard(key)
+                return {"ok": True}
+            if self.handoff_pending:
+                raise CollectionBusy("local handoff", reason="handoff_pending")
+            if not isinstance(owner, str) or owner not in self._saved():
+                raise ValueError("등록된 WLC를 선택하세요.")
+            if action == "view" and set(data) == {"action", "view", "id", "command", "run_id"} and valid_key:
+                if not isinstance(data["run_id"], str) or not isinstance(data["command"], str):
+                    raise ValueError("실행과 명령을 확인하세요.")
+                return {"capture": self.captures.read(owner, key, data["run_id"], data["command"])}
+            rows = self.monitor.state(owner).get("tables", {}).get("AP", ((), ()))[1]
+            if action == "targets" and set(data) == {"action", "id"}:
+                return {"targets": sorted({row[0] for row in rows if row and isinstance(row[0], str)
+                                          and AP.fullmatch(row[0])})}
+            if action != "start" or set(data) != {"action", "id", "view", "detail", "target"}:
+                raise ValueError("로컬 진단 요청을 확인하세요.")
+            detail = None
+            if data["detail"] is not None or data["target"] is not None:
+                target = data["target"]
+                if (not valid_key or data["detail"] not in ("show ap debug client-table", "show ap arm neighbors")
+                        or not isinstance(target, str) or not AP.fullmatch(target)
+                        or not any(row and row[0] == target for row in rows)):
+                    raise ValueError("선택 장비에서 관측한 AP를 선택하세요.")
+                detail = (data["detail"], target)
+            run = self.captures.start(owner, key) if key is not None else None
+            try:
+                self._begin_sequence("observe_once", owner, capture=run, detail=detail)
+            except Exception:
+                if run is not None:
+                    self.captures.discard(key)
+                raise
+            return {"ok": True, "run_id": run.run_id if run else None, "expires_in_ms": int(self.captures.ttl * 1000)}
 
     def dispatch(self, data):
         if type(data) is not dict or not isinstance(data.get("action"), str):
@@ -380,6 +444,7 @@ class DeviceWeb:
                     # Serialize with every web start/save request. Set the latch
                     # before cancellation so an error cannot reopen collection.
                     self.handoff_pending = True
+                    self.captures.clear()
                     self._cancel_batch()
                     self.checks.clear()
                     self.monitored.clear()
@@ -421,6 +486,7 @@ class DeviceWeb:
                         self.checks.pop(id, None)
                 self.monitored.discard(id)
                 self.alert_conditions.pop(id, None)
+                self.captures.discard_device(id)
                 if action == "stop":
                     self.monitor.stop(id)
                 else:

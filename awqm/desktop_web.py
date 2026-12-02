@@ -16,6 +16,7 @@ _ROUTES = {
     "/devices": ("devices.html", "text/html"),
     "/devices.css": ("devices.css", "text/css"),
     "/devices.js": ("devices.js", "text/javascript"),
+    "/local-capture.js": ("local-capture.js", "text/javascript"),
     "/cli-structure.js": ("cli-structure.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
@@ -100,7 +101,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return {**header, "hosts": hosts}
 
     def do_POST(self):
-        if self.path != "/api/desktop/devices":
+        capture_route = self.path == "/api/desktop/local-capture"
+        if not capture_route and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
@@ -115,7 +117,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             length = int(lengths[0])
             self.connection.settimeout(5)
             media = self.headers.get_content_type()
-            if media == "application/x-ndjson" and length > 0:
+            if not capture_route and media == "application/x-ndjson" and length > 0:
                 request = self._read_inventory(length)
             elif media == "application/json" and 1 <= length <= 32768:
                 raw = self.rfile.read(length)
@@ -127,13 +129,16 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError):
             return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
         try:
-            value = self.server.devices.dispatch(request)
+            value = (self.server.devices.capture_request(request) if capture_route
+                     else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
             message = ("운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
                        if exc.reason == "handoff_pending" else
                        "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요.")
             return self._json(409, {"reason": exc.reason, "error": message})
         except ValueError as error:
+            if capture_route:
+                return self._json(400, {"error": "로컬 진단 요청을 처리할 수 없습니다. 선택 장비와 실행 상태를 확인하세요."})
             return self._json(400, {"error": str(error)[:160] if type(error) is ValueError else "장비 설정 요청을 확인하세요."})
         except (TypeError, KeyError):
             return self._json(400, {"error": "장비 설정 요청을 확인하세요."})

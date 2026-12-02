@@ -66,6 +66,7 @@ async function api(data) {
 }
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
 function show(name) {
+  if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
   $("heading").textContent=headings[name];
@@ -90,6 +91,7 @@ function fill() {
 }
 function resetSearch() {searchQuery="";$("observation-query").value="";page=0;}
 function select(id) {
+  if(id !== selected) window.localCapture?.clear();
   resetSearch();selected=id;render();refresh();
 }
 function collectConfiguration() {
@@ -104,6 +106,7 @@ function noteEdit() {
   renderControls();
 }
 function renderControls() {
+  window.localCapture?.update();
   const blocked = !snapshot || busy || snapshot.handoff_pending;
   for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
   $("save").disabled = blocked || !edited;
@@ -169,6 +172,9 @@ const parseReasonLabels = {
   CLI_RESPONSE_MIXED:"다른 명령 응답 혼입 감지",
   CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",
   FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음",
+  CAPTURE_INCOMPLETE:"수집 완결성 미확인",
+  AMBIGUOUS_TABLE_BLOCKS:"반복 표의 연결 근거 부족",
+  AMBIGUOUS_COLUMN_BOUNDARY:"열 경계 불명확",
   SCHEMA_VALIDATION_FAILED:"유효한 레코드로 변환한 행 없음",
   PROMPT_TRUNCATION_SUSPECTED:"프롬프트 경계에서 응답이 끊긴 것으로 추정"
 };
@@ -341,7 +347,13 @@ function renderSources(slot, searching) {
     const next = slot.running && !slot.retry_at ? source.next_due_at : null;
     for (const value of [source.label, state, timestamp(source.last_success_at), timestamp(next)])
       row.append(el("td", value));
-    row.append(diagnosticsCell(slot.id, source));
+    const diagnostic = diagnosticsCell(slot.id, source);
+    const openCapture = el("button", "수집 원문 보기");
+    openCapture.type = "button";
+    openCapture.className = "raw-open";
+    openCapture.addEventListener("click", () => window.localCapture?.open(slot, source));
+    diagnostic.append(openCapture);
+    row.append(diagnostic);
     body.append(row);
   }
 }
@@ -441,7 +453,13 @@ async function refresh() {
       else status("점검 시작을 누르면 등록된 WLC에 연결합니다.");
     }
     loading=false;
-  } catch(error) {if(order===sequence){loading=true;status(error.message);}}
+  } catch(error) {
+    if(order===sequence) {
+      loading=true;
+      window.localCapture?.clear();
+      status(error.message);
+    }
+  }
   finally {
     if (order === sequence) {
       clearTimeout(pollTimer);

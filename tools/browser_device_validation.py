@@ -31,7 +31,7 @@ class Monitor:
     def state(self, id):
         return self.states.get(id, {})
 
-    def start(self, profile, password, *, once=False, probe=False):
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
         self.requests.append((profile.id, probe))
         authenticated = profile.username == "fixture" and password == "fixture-only-password"
         fingerprint = "SHA256:" + "A" * 43
@@ -56,6 +56,25 @@ class Monitor:
             sources=[dict(command="show ap radio-summary", label="Radio", status="parsed",
                           rows=2, last_success_at=1700000000, next_due_at=1700000060)] if collecting else [],
             tables={"Radio": (("채널",), [("36",), ("40",)])} if collecting else {})
+        if success and once:
+            sources = []
+            entries = [
+                    ("show ap radio-summary", "Radio", "parse_error", "timeout"),
+                    ("show cpuload", "CPU", "parsed", "complete")]
+            if detail:
+                entries.append((detail[0], "AP 상세", "parsed", "complete"))
+            for name, label, parsed, reception in entries:
+                source = {"command": name, "label": label, "status": parsed}
+                if capture is not None:
+                    marker = "LOCAL-CAPTURE-FIXTURE"
+                    capture.receive(name, raw=(marker+"\x1b[2C<script>fixture()</script>").encode(),
+                                    normalized=marker, status=reception,
+                                    page_transitions=0, prompt_seen=reception=="complete")
+                    capture.finish(name, marker, {"blocks":[{"columns":["Name"],"rows":[[marker]]}]},
+                                   {}, status=parsed)
+                    source["run_id"] = capture.run_id
+                sources.append(source)
+            self.states[profile.id].update(sources=sources, tables={"AP": (("AP 이름",), [("AP-1",)])})
         future = Future()
         future.set_result("success" if success else "failed" if authenticated else "auth_failed")
         return future
@@ -94,10 +113,81 @@ def server(root):
             devices.close()
 
 
+def verify_capture(browser):
+    with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
+        ctx = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width":1150,"height":800})
+        try:
+            page = ctx.new_page()
+            events = []
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("request", lambda req: events.append(req.post_data_json["action"])
+                    if req.url.endswith("/api/desktop/local-capture") else None)
+            page.goto(base+"devices#settings="+token)
+            page.locator("#device-nav [data-view=observations]").click()
+            expect(page.locator("#capture-enable")).not_to_be_checked()
+            page.locator("#capture-start").click()
+            opener = page.locator('#source-results tr[data-command="show ap radio-summary"] .raw-open')
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            page.locator("#capture-close").click()
+            page.locator("#capture-enable").check()
+            page.locator("#capture-detail").select_option("show ap arm neighbors")
+            expect(page.locator("#capture-target")).to_have_value("AP-1")
+            page.locator("#capture-start").click()
+            expect(page.locator("#capture-enable")).not_to_be_checked()
+            if events != ["start","targets","start"] or len(devices.monitor.requests) != 2:
+                raise RuntimeError("Unexpected capture prefetch or collector run")
+            marker = "LOCAL-CAPTURE-FIXTURE"
+            expect(page.locator("body")).not_to_contain_text(marker)
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("부분 수집")
+            expect(page.locator("#capture-data pre").first).to_contain_text(marker+"\\x1b")
+            expect(page.locator("#capture-data pre").last).to_have_text(marker)
+            expect(page.locator("#capture-data td")).to_have_text(marker)
+            expect(page.locator("#capture-data script")).to_have_count(0)
+            page.locator("#capture-pattern").select_option("C")
+            page.locator("#capture-copy").click()
+            expect(page.locator("#capture-copy-status")).to_have_text("체크표를 복사했습니다.")
+            copied = page.evaluate("navigator.clipboard.readText()")
+            if "패턴 C" not in copied or "명령 키 radio" not in copied or marker in copied or "WLC" in copied:
+                raise RuntimeError("Unexpected field checklist values")
+            page.locator("#capture-command").select_option("show cpuload")
+            expect(page.locator("#capture-notice")).to_contain_text("수신 완료")
+            page.locator("#capture-command").select_option("show ap arm neighbors")
+            expect(page.locator("#capture-notice")).to_contain_text("show ap arm neighbors")
+            expect(page.locator("#capture-data td")).to_have_text(marker)
+            second = ctx.new_page()
+            second.goto(base+"devices#settings="+token)
+            second.locator("#device-nav [data-view=observations]").click()
+            second.locator(".raw-open").first.click()
+            expect(second.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            second.close()
+            page.locator("#capture-close").click()
+            expect(page.locator("#capture-data")).to_be_empty()
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            page.locator("#capture-close").click()
+            page.locator("#capture-enable").check()
+            page.locator("#capture-start").click()
+            expect(page.locator("#capture-enable")).not_to_be_checked()
+            page.goto("about:blank")
+            import time
+            deadline = time.monotonic() + 5
+            while devices.captures._views and time.monotonic() < deadline:
+                time.sleep(.02)
+            if devices.captures._views or len(devices.monitor.requests) != 3 or errors:
+                raise RuntimeError("Capture lifecycle or view-only operation failed")
+        finally:
+            ctx.close()
+
+
 def verify(output):
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
+            verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -203,13 +293,14 @@ def verify(output):
             devices.monitor.states["WLC-1"]["sources"] = [malformed]
             page.locator("#refresh").click()
             expect(diag_row).to_contain_text("HEADER_MISMATCH")
-            expect(diag_row.locator(".diag-list")).to_contain_text("0, 16")
+            expect(diag_row.locator(".diag-list")).to_contain_text("미등록 열 1개")
             expect(diag_row.locator(".diag-list")).to_contain_text("1단계 · 표 분리")
             expect(diag_row.locator(".diag-list")).to_contain_text("누락된 필수 열")
             expect(diag_row.locator(".diag-list")).to_contain_text("2단계 · 필드 변환 미실행")
             diag_row.locator("button.copy-diag").click()
             safe = page.evaluate("window.__awqmLastCopiedDiagnostics")
-            if "Private-Fixture" in safe or "Hidden-" in safe or "UNKNOWN" not in safe:
+            if (any(key in safe for key in ("Private-Fixture", "Hidden-", "dash_starts", "first_row", "header_line", "block_layouts"))
+                    or "UNKNOWN_HEADER" not in safe):
                 raise RuntimeError("Unexpected contents of copied header diagnostics")
             fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/aruba_cli/radio_doc_01.txt"
             mixed = fixture.read_text(encoding="utf-8").replace("-96/ 67/ 5", "-xx/ 67/ 5")
@@ -370,7 +461,8 @@ def verify(output):
                       "registered_controllers":len(ids),"hostname_search_and_selection":True,
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
-                      "approved_service_navigation":True,"parse_diagnostics_and_copy":True}
+                      "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
+                      "local_capture_opt_in_lifecycle":True}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

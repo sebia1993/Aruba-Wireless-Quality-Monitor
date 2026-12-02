@@ -170,6 +170,11 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 cookie=headers["Set-Cookie"].split(";",1)[0]
                 self.assertIn("Secure",headers["Set-Cookie"])
                 h={"Cookie":cookie}
+                # Authenticated shared-service sessions never resolve local desktop capture routes.
+                self.assertEqual(req("GET","/local-capture.js",headers=h)[0],404)
+                self.assertEqual(req("GET","/api/desktop/local-capture",headers=h)[0],404)
+                self.assertEqual(req("POST","/api/desktop/local-capture","{}",{**h,"Origin":origin,
+                    "Content-Type":"application/json","X-AWQM-Settings":"fixture"})[0],404)
                 code,_,as_of=req("GET",cutoff_path,headers=h)
                 self.assertEqual(code,200)
                 past=json.loads(as_of)
