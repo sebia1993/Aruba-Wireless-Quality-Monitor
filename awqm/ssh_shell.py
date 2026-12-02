@@ -76,6 +76,7 @@ class _CommandCapture:
         self.partial = ""
         self.lock = threading.Lock()
         self.discarded = False
+        self.emitted = False
         self.callback = self.discard
         subscribe = getattr(receiver, "on_discard", None)
         if callable(subscribe):
@@ -103,6 +104,7 @@ class _CommandCapture:
     def set_partial(self, text):
         with self.lock:
             if not self.discarded:
+                self.clipped |= len(text) > _LOCAL_CAPTURE_LIMIT
                 self.partial = text[:_LOCAL_CAPTURE_LIMIT]
 
     def _attributable(self, raw_text, normalized, complete):
@@ -142,8 +144,9 @@ class _CommandCapture:
 
     def emit(self, normalized, status, pages, prompt_seen):
         with self.lock:
-            if self.discarded:
+            if self.discarded or self.emitted:
                 return
+            self.emitted = True
             raw = bytes(self.raw)
         clean = normalized[:_LOCAL_CAPTURE_LIMIT]
         if status == "unavailable" or raw and not self._attributable(raw.decode("utf-8", "replace"), clean,
@@ -151,8 +154,10 @@ class _CommandCapture:
             raw, clean, status = b"", "", "unavailable"
         elif status == "complete" and (self.clipped or len(normalized) > _LOCAL_CAPTURE_LIMIT):
             status = "capture_limit"
+        clipped_failure = self.clipped and status not in ("complete", "capture_limit", "unavailable")
+        overflow = {"truncated": True} if clipped_failure else {}
         self.receiver.receive(self.key, raw=raw, normalized=clean, status=status,
-                              page_transitions=pages, prompt_seen=prompt_seen)
+                              page_transitions=pages, prompt_seen=prompt_seen, **overflow)
 
 
 class ShellSession:
@@ -538,9 +543,9 @@ class ShellSession:
         if not self.lock.acquire(blocking=False):
             raise ShellError("another CLI command is running")
         tap = None
-        if capture is not None and name in _LOCAL_CAPTURE_COMMANDS:
-            tap = _CommandCapture(capture, name, cmd, self.prompt, self.max_bytes)
         try:
+            if capture is not None and name in _LOCAL_CAPTURE_COMMANDS:
+                tap = _CommandCapture(capture, name, cmd, self.prompt, self.max_bytes)
             if self._cancel.is_set():
                 diag = self._failure_diag(
                     name,
@@ -606,9 +611,11 @@ class ShellSession:
             self.close()
             raise
         finally:
-            if tap is not None:
-                tap.close()
-            self.lock.release()
+            try:
+                if tap is not None:
+                    tap.close()
+            finally:
+                self.lock.release()
 
     def run(self, name, target=None, timeout=30, idle_timeout=10) -> str:
         return self.run_response(name, target=target, timeout=timeout, idle_timeout=idle_timeout).text

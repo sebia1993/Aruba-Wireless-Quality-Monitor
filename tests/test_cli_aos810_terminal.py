@@ -125,6 +125,18 @@ class LocalCaptureTests(unittest.TestCase):
         self.assertEqual(fields["normalized"], "x" * _LOCAL_CAPTURE_LIMIT)
         self.assertEqual((fields["status"], fields["prompt_seen"]), ("capture_limit", True))
 
+    def test_partial_capture_preserves_both_timeout_and_clipping(self):
+        from awqm.ssh_shell import _LOCAL_CAPTURE_LIMIT
+        raw = b"show cpuload\r\n" + b"x" * _LOCAL_CAPTURE_LIMIT
+        session = self.session([raw])
+        capture = Mock()
+        with self.assertRaises(ShellDisconnected):
+            session.run_response(self.name, capture=capture, timeout=.2)
+        fields = capture.receive.call_args.kwargs
+        self.assertTrue(fields["truncated"])
+        self.assertEqual(fields["status"], "timeout")
+        self.assertEqual(fields["raw"], raw[:_LOCAL_CAPTURE_LIMIT])
+
     def test_short_inline_erase_or_unexplained_repaint_cannot_join_page_values(self):
         page = b"show cpuload\r\nleft\x1b[7m-- More --\x1b[0m"
         for redraw in (b"\b\b", b"\r\x1b[2K", b""):
