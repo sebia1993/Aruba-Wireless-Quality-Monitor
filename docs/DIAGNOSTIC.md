@@ -86,4 +86,4 @@
 
 `scopes.radio`, `scopes.association`, `scopes.bss`는 각각 `complete`, `partial`, `unavailable`과 관측된 컨트롤러 수를 제공합니다. `controllers[].association_rows`와 `bss_rows`는 해당 장비에서 완전하게 읽은 표의 행 수입니다. 정상 빈 표는 `0`, 읽지 못한 표는 `null`입니다.
 
-라디오 표가 부분 수집이어도 같은 실행에서 성공한 단말·BSS 결과는 집계합니다. 전체 단말 수를 확정할 수 없으면 `merged_clients`는 `null`이며, 확인된 범위의 수치는 `scopes.association.observed_clients`로 확인합니다. 인벤토리에서 이름·IP가 중복되어 물리 AP를 식별할 수 없는 라디오는 저장을 보류합니다. 수집 종료 코드 0은 채택한 라디오 관측이 있음을 뜻하며, 각 표의 상태는 `scopes`에서 확인합니다.
+라디오 표가 부분 수집이어도 같은 실행에서 성공한 단말·BSS 결과는 집계합니다. 전체 단말 수를 확정할 수 없으면 `merged_clients`는 `null`이며, 확인된 범위의 수치는 `scopes.association.observed_clients`로 확인합니다. 인벤토리에서 이름·IP가 중복되어 물리 AP를 식별할 수 없는 라디오는 저장을 보류합니다. 예를 들어 WLC 1에서 라디오 표를 읽었더라도 WLC 2의 최신 AP 목록에 같은 이름과 다른 IP가 있으면 해당 라디오의 최신값과 이력은 그대로 유지됩니다. WLC 2에서 라디오 조회 권한이 거부된 경우에도 이 확인을 적용합니다. 수집 종료 코드 0은 채택한 라디오 관측이 있음을 뜻하며, 각 표의 상태는 `scopes`에서 확인합니다.
