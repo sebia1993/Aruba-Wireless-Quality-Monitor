@@ -10,6 +10,8 @@ from playwright.sync_api import sync_playwright, expect
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.desktop_web import desktop_server
+from awqm.cli_response import ParseContext, legacy_reply
+from awqm.aos8 import ParseError, radio_summary
 
 
 class Monitor:
@@ -188,6 +190,24 @@ def verify(output):
             page.locator("#refresh").click()
             expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
             page.locator("#table").select_option("SSID / BSSID")
+            raw = ("APs Radios information\nName            Private-Fixture\n"
+                   "----            ---------------\nHidden-Fixture  Hidden-Value\nTotal Radios:1")
+            ctx = ParseContext.from_reply(legacy_reply("show ap radio-summary", raw))
+            try:
+                radio_summary(raw, context=ctx)
+            except ParseError as exc:
+                malformed = dict(command="show ap radio-summary", label="Radio", status="parse_error",
+                                 reason_code=exc.code, diagnostics=ctx.diagnostics.to_dict())
+            else:
+                raise RuntimeError("Malformed synthetic header unexpectedly parsed")
+            devices.monitor.states["WLC-1"]["sources"] = [malformed]
+            page.locator("#refresh").click()
+            expect(diag_row).to_contain_text("HEADER_MISMATCH")
+            expect(diag_row.locator(".diag-list")).to_contain_text("0, 16")
+            diag_row.locator("button.copy-diag").click()
+            safe = page.evaluate("window.__awqmLastCopiedDiagnostics")
+            if "Private-Fixture" in safe or "Hidden-" in safe or "UNKNOWN" not in safe:
+                raise RuntimeError("Unexpected contents of copied header diagnostics")
             expect(page.locator("#readings tbody")).to_contain_text("미측정")
             devices.monitor.states["WLC-1"]["sources"] = [
                 dict(command=cmd, label=label, status="parsed", rows=0, last_success_at=1700000000,

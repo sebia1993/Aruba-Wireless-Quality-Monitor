@@ -233,6 +233,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200,page.encode("utf-8"),"text/html; charset=utf-8")
                 elif self.path=="/diagnostic.js":
                     self._send(200,(STATIC/"diagnostic.js").read_bytes(),"text/javascript; charset=utf-8")
+                elif self.path=="/cli-structure.js":
+                    self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/api/publication":
                     self._json(200,view.notification())
                 elif path.path=="/api/radios":

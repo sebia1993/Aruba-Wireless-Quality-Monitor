@@ -9,6 +9,8 @@ import inspect
 import json
 import re
 
+from .cli_structure import inspect_structure, public_structure
+
 VALID_SOURCES = frozenset(("ssh", "offline", "synthetic", "legacy"))
 VALID_PROMPT_STATUS = frozenset(("matched", "absent", "lost"))
 VALID_ECHO_STATUS = frozenset(("matched", "absent", "mismatch"))
@@ -75,6 +77,7 @@ ALLOWED_DIAGNOSTIC_KEYS = frozenset((
     "last_success_at",
     "source_kind",
     "field_validated",
+    "structure",
 ))
 
 
@@ -142,6 +145,7 @@ class ReceiveEvidence:
     prompt_status: str = "absent"
     echo_status: str = "absent"
     no_paging_status: str = "unknown"
+    sanitize_metrics: tuple[int, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.command_key, str):
@@ -213,6 +217,7 @@ class ParseDiagnostics:
     last_success_at: int | None = None
     source_kind: str = "legacy"
     field_validated: bool = False
+    structure: dict | None = None
 
     def add_warning(self, code):
         if code in WARNING_REASON_LABELS and code not in self.warning_codes:
@@ -260,9 +265,13 @@ class ParseDiagnostics:
                 self.source_kind if self.source_kind in VALID_SOURCES else "legacy"
             ),
             "field_validated": False,
+            "structure": public_structure(self.structure, self.reason_code,
+                                          self.received_row_count, self.declared_row_count),
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_DIAGNOSTICS_BYTES:
+            if payload["structure"]:
+                payload["structure"]["first_row"] = []
             payload["title_line_numbers"] = []
         return payload
 
@@ -324,6 +333,7 @@ def sanitize_diagnostics(value):
             else "legacy"
         ),
         field_validated=False,
+        structure=value.get("structure"),
     )
     return diag.to_dict()
 
@@ -364,7 +374,10 @@ class ParseContext:
     def from_reply(cls, reply: CliReply, *, attempt_at=None, last_success_at=None):
         if not isinstance(reply, CliReply):
             raise TypeError("reply must be CliReply")
-        return cls(reply.evidence, attempt_at=attempt_at, last_success_at=last_success_at)
+        context = cls(reply.evidence, attempt_at=attempt_at, last_success_at=last_success_at)
+        context.diagnostics.structure = inspect_structure(reply.evidence.command_key, reply.text,
+                                                          reply.evidence.sanitize_metrics)
+        return context
 
 
 def legacy_reply(command_key: str, text: str) -> CliReply:

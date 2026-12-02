@@ -1,5 +1,22 @@
 # Local read-only diagnostic trial (v0.4.0-dev)
 
+## 저장한 ArubaOS 8 출력 확인
+
+설치 폴더에서 다음 명령을 실행하면 SSH 연결 없이 저장한 UTF-8 텍스트를 검사합니다.
+
+```powershell
+.\AWQM.exe --validate-cli radio .\radio.txt --structure-only
+```
+
+`radio`, `inventory`, `active`, `bss`, `association`, `client`, `neighbors`는 표를 검사하고 `cpu`는 CPU 응답을 검사합니다. 기본 출력과 `--structure-only`에는 표의 열 이름, 시작 위치, 전처리 전후의 줄 수와 최대 길이, 페이지 표시와 ANSI 제어문자 수가 나옵니다. 첫 행은 셀의 길이와 유형으로 표시합니다. 미등록 열 이름은 `UNKNOWN`으로 표시합니다. 운영 대시보드에서는 **명령 결과 확인 → 진단 상세 → 진단 정보 복사**로 같은 정보를 가져올 수 있습니다.
+
+| 구조 진단 코드 | 현장에서 확인할 항목 |
+| --- | --- |
+| `NO_DASH_LINE_FOUND` | 머리글 바로 밑의 대시 구분선이 캡처에 포함됐는지 확인합니다. |
+| `HEADER_MISMATCH` | 표시된 열 이름과 순서를 해당 명령의 헤더와 대조합니다. |
+| `LINE_WRAP_SUSPECTED` | 터미널 폭과 중간에서 끊긴 행을 확인합니다. |
+| `ZERO_DATA_ROWS` | 양수 합계를 보고한 표에서 데이터 행이 빠졌는지 확인합니다. 정상적인 합계 0은 파싱 성공입니다. |
+
 This is an explicitly enabled, one-shot field-validation aid, not the production web dashboard or service. Do not execute it on any controller without local authorization and an approved read-only account. AWQM's developers have not connected to actual enterprise equipment.
 
 Use a local protected directory (not a share or cloud-synced folder) and a trusted OpenSSH known_hosts file obtained and verified under the organization's procedure. Unknown/changed keys fail closed. No automatic key enrollment.

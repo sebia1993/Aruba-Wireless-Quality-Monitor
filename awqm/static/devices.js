@@ -181,7 +181,7 @@ const diagAllowlist = [
   "header_count","header_column_count","page_transition_count","repeated_headers_accepted",
   "received_row_count","primary_footer_count","declared_row_count","secondary_totals_present",
   "secondary_consistency","prompt_status","echo_status","no_paging_status","received_bytes",
-  "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated"
+  "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated","structure"
 ];
 const expandedDiagnostics = new Set();
 function safeDiagnosticsCopy(diag) {
@@ -238,7 +238,10 @@ function sourceStateText(slot, source) {
       if (warningLabels[w]) state += " · " + warningLabels[w];
     }
   } else if (source.status === "parse_error") {
-    if (code === "TABLE_ROW_COUNT_MISMATCH" && diag?.received_row_count != null && diag?.declared_row_count != null) {
+    const cause = diag?.structure?.reason_code;
+    if (structureReasons[cause]) {
+      state = "응답 해석 실패 · " + cause + " · " + structureReasons[cause];
+    } else if (code === "TABLE_ROW_COUNT_MISMATCH" && diag?.received_row_count != null && diag?.declared_row_count != null) {
       state = "응답 해석 실패 · 수신 " + diag.received_row_count + "행 / 합계 " + diag.declared_row_count + "행";
     } else if (code && parseReasonLabels[code]) {
       state = "응답 해석 실패 · " + parseReasonLabels[code];
@@ -288,7 +291,7 @@ function diagnosticsCell(slotId, source) {
     "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
     "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
   ];
-  for (const text of items) list.append(el("li", text));
+  for (const text of items.concat(cliStructureLines(safe.structure))) list.append(el("li", text));
   details.append(list);
   const copyBtn = el("button", "진단 정보 복사");
   copyBtn.type = "button";

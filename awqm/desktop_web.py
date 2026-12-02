@@ -16,6 +16,7 @@ _ROUTES = {
     "/devices": ("devices.html", "text/html"),
     "/devices.css": ("devices.css", "text/css"),
     "/devices.js": ("devices.js", "text/javascript"),
+    "/cli-structure.js": ("cli-structure.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 

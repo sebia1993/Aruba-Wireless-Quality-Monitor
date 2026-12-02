@@ -1236,7 +1236,7 @@ function operationsPanel(){
         "header_count","header_column_count","page_transition_count","repeated_headers_accepted",
         "received_row_count","primary_footer_count","declared_row_count","secondary_totals_present",
         "secondary_consistency","prompt_status","echo_status","no_paging_status","received_bytes",
-        "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated"
+        "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated","structure"
       ];
       function safeDiag(d){
         const copy={};
@@ -1260,7 +1260,7 @@ function operationsPanel(){
           "행수/합계: "+m(safe.received_row_count)+" / "+m(safe.declared_row_count)+" · 부가: "+(safe.secondary_consistency||"미확인")
         ];
         if(safe.warning_codes.length)parts.push("경고: "+safe.warning_codes.map(w=>warningLabels[w]||w).join(", "));
-        for(const line of parts)box.append(el("div",line));
+        for(const line of parts.concat(cliStructureLines(safe.structure)))box.append(el("div",line));
         const btn=el("button","진단 정보 복사");
         btn.type="button";
         btn.addEventListener("click",()=>{
