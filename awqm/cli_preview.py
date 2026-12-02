@@ -46,7 +46,7 @@ def _positive(command, cells, columns):
 
 
 def preview_rows(text, *, title, policy, matches):
-    """Recover independent rows only within the first matching target layout."""
+    """Recover independent rows with the same ordered columns as the first target header."""
     if policy.command_key not in _CONVERTERS:
         return None
     lines = text.split("\n")
@@ -88,8 +88,9 @@ def preview_rows(text, *, title, policy, matches):
                     if matches(heading):
                         candidate = heading
                         break
-            if candidate is None or (layout is not None and candidate != layout):
+            if candidate is None or (layout is not None and candidate.columns != layout.columns):
                 break
+            # Each printed ruler gives the offsets for the rows below it.
             layout = candidate
             block = {"kind": "preview", "columns": layout.columns, "rows": []}
             continue

@@ -1,5 +1,6 @@
 """Private display candidates never authorize storage of an observation."""
 import json
+import re
 import unittest
 
 from awqm.cli_observation import LocalTable
@@ -65,6 +66,58 @@ class LocalRowPreviewTests(unittest.TestCase):
                            preview_rows=ctx.local_table.preview_rows)
                 view = store.read("local", key, run.run_id, command)
                 self.assertEqual([(b["kind"], len(b["rows"])) for b in view["table"]["blocks"]], [("preview", 1)] * 2)
+
+    def test_reprinted_columns_use_each_groups_ruler_for_all_five_commands(self):
+        from test_cli_table_selection import SPECTRUM_NOTES
+        from test_counted_table_legends import CASES, fixture_parts
+
+        notes = {"show ap radio-summary": SPECTRUM_NOTES}
+        for case in CASES:
+            pre, _, _, legends, _ = fixture_parts(case)
+            notes[case[0]] = legends or pre
+        for command, known_notes in notes.items():
+            title, rule, header, sep, first, *rest = fixtures(1)[1][command].splitlines()
+            second = fixtures(2)[1][command].splitlines()[4]
+            footer = rest[-1].split(":")[0] + ":2"
+            _, parsed, baseline = self.read(command, "\n".join([title, rule, header, sep, first, second, footer]))
+            self.assertEqual(parsed["status"], "parsed", command)
+            expected = baseline["table"]["blocks"][0]["rows"]
+            self.assertEqual(len(expected), 2)
+            self.assertNotEqual(expected[0], expected[1])
+            second_start = list(re.finditer(r"-+", sep))[1].start()
+
+            def group(row, extra_spaces=0, indent=0):
+                return [" " * indent + s[:second_start] + " " * extra_spaces + s[second_start:]
+                        for s in (header, sep, row)]
+
+            for change, first_group, second_group in (
+                    ("wider", group(first), group(second, extra_spaces=5)),
+                    ("narrower", group(first, extra_spaces=5), group(second)),
+                    ("indented", group(first), group(second, indent=4))):
+                for prose in (known_notes, ("Unrecognized vendor message.",)):
+                    with self.subTest(command=command, change=change, prose=prose[0]):
+                        text = "\n".join([title, rule, *first_group, *prose, *second_group, footer])
+                        values, public, view = self.read(command, text)
+                        self.assertNotIn(command, values)
+                        self.assertEqual(public["status"], "parse_error")
+                        self.assertFalse(view["truncated"])
+                        blocks = view["table"]["blocks"]
+                        self.assertEqual([b["kind"] for b in blocks], ["preview", "preview"])
+                        self.assertEqual([b["rows"] for b in blocks], [[expected[0]], [expected[1]]])
+
+    def test_preview_stops_when_required_columns_are_reordered(self):
+        from test_table_v2_client_neighbors import fixed_table
+
+        command = "show ap database long"
+        first = {"Name": "FIRST", "IP Address": "192.0.2.1", "Status": "Up", "Wired MAC Address": "02:00:00:00:00:01"}
+        second = {"Name": "SECOND", "IP Address": "192.0.2.2", "Status": "Up", "Wired MAC Address": "02:00:00:00:00:02"}
+        opening = fixed_table("AP Database", list(first), [first])
+        reordered = ["Name", "Status", "IP Address", "Wired MAC Address"]
+        later = fixed_table("AP Database", reordered, [second]).splitlines()[2:]
+        _, _, view = self.read(command, "\n".join([opening, "Unrecognized vendor message.", *later, "Total APs:2"]))
+        block, = view["table"]["blocks"]
+        self.assertEqual(block["kind"], "preview")
+        self.assertEqual(block["rows"], [list(first.values())])
 
     def test_active_ap_with_no_serving_radio_or_cluster_role_keeps_its_row(self):
         from pathlib import Path
