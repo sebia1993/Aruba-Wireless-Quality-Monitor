@@ -117,7 +117,7 @@ try {
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
     if ($FieldRC) {
         $proof = $result.previous_rc_upgrade
-        $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq '1.0.11' -and
+        $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq '1.0.12' -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and
