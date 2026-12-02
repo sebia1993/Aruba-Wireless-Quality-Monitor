@@ -1,0 +1,490 @@
+{
+  "schema_version": 1,
+  "field_validated": false,
+  "fixtures": [
+    {
+      "id": "cpu_normal_01",
+      "file": "cpu_normal_01.txt",
+      "command": "show cpuload",
+      "format_family": "aos8_cpuload",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-cpuload.htm"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Single-line CPU percentages modeled directly on official AOS 8 show cpuload example"
+      ],
+      "expected_status": "parsed",
+      "expected_count": null,
+      "expected_cpu_percent": 14.6,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "cpu_sum_invalid_neg_01",
+      "file": "cpu_sum_invalid_neg_01.txt",
+      "command": "show cpuload",
+      "format_family": "aos8_cpuload",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-cpuload.htm"
+      ],
+      "fixture_kind": "document_inconsistency_negative",
+      "transformations": [
+        "Synthetic inconsistent percentage sum (185%) to verify fail-closed CPU validation"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "FIELD_INVALID",
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_doc_01",
+      "file": "radio_doc_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Reconstructed single wide CLI table as noted by HPE doc ('In the actual CLI, it will appear in a single, long table')",
+        "Replaced doc AP names/IPs with synthetic LAB-AP-01..02 and TEST-NET 192.0.2.0/24",
+        "Preserved exact NF:/TD: legend text including HPE doc spelling 'mgnt'"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 3,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_eirp_space_01",
+      "file": "radio_eirp_space_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Used parameter-table header variant 'EIRP/Max EIRP' and '5 GHz'/'2.4 GHz' band labels",
+        "Included explicit 0 and N/A NF/U/I tokens and AP mode without channel"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_doc_horizontal_split_neg_01",
+      "file": "radio_doc_horizontal_split_neg_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "document_inconsistency_negative",
+      "transformations": [
+        "Preserved web documentation horizontal column split to verify runtime never guesses reassembly"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_HEADER_UNRECOGNIZED",
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_paged_repeat_01",
+      "file": "radio_paged_repeat_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic two-page response where pager continuation repeats exact title, header, and separator spans",
+        "Exact pager_break_offsets recorded against normalized text"
+      ],
+      "pager_break_offsets": [
+        409
+      ],
+      "prompt_status": "matched",
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_repeat_no_evidence_01",
+      "file": "radio_repeat_no_evidence_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Identical repeated header text as radio_paged_repeat_01, but evaluated with no pager boundary evidence"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_TITLE_AMBIGUOUS",
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_two_tables_01",
+      "file": "radio_two_tables_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Two complete APs Radios information tables concatenated back to back"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "MULTIPLE_TABLE_BLOCKS",
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_title_in_data_01",
+      "file": "radio_title_in_data_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic AP Group cell containing literal title string inside a single valid row"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 1,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "active_empty_doc_01",
+      "file": "active_empty_doc_01.txt",
+      "command": "show ap active details",
+      "format_family": "aos8_active_details",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-active-details.htm"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Reconstructed single wide header from [O2] wrapped web layout with full multi-line Flags/Channel/Cluster Role legends and Num APs:0"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 0,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "active_6ghz_sparse_01",
+      "file": "active_6ghz_sparse_01.txt",
+      "command": "show ap active details",
+      "format_family": "aos8_active_6ghz_related_filter",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-active-details.htm",
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-active-6ghz.html"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Structure modeled on related filter command [O8] (show ap active 6GHz details) showing blank Cluster Role and blank Radio 0/1 columns",
+        "Added second synthetic AP row with AAC role and populated Radio 0/1; all identifiers use TEST-NET and LAB-AP names"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "active_paged_headless_01",
+      "file": "active_paged_headless_01.txt",
+      "command": "show ap active details",
+      "format_family": "aos8_active_details",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-active-details.htm",
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-active-6ghz.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic two-page output where page 2 repeats column header and separator without repeating title"
+      ],
+      "pager_break_offsets": [
+        736
+      ],
+      "prompt_status": "matched",
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "db_long_normal_01",
+      "file": "db_long_normal_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_long",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm",
+        "https://arubanetworking.hpe.com/techdocs/VSG/docs/035-campus-migrate/esp-campus-migrate-072-aos8to10-discovery/"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Combined [O3] long column list with [O9] VSG long layout including optional Outer IP/User columns",
+        "Preserved blank Flags/Port/User fields and Down AP with '-' IP; all IPs/MACs/serials are synthetic"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 3,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "db_vsg_count_mismatch_neg_01",
+      "file": "db_vsg_count_mismatch_neg_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_long",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm",
+        "https://arubanetworking.hpe.com/techdocs/VSG/docs/035-campus-migrate/esp-campus-migrate-072-aos8to10-discovery/"
+      ],
+      "fixture_kind": "document_inconsistency_negative",
+      "transformations": [
+        "Models [O9] VSG screenshot inconsistency where displayed rows (2) do not match Total APs (4)"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_ROW_COUNT_MISMATCH",
+      "expected_warnings": []
+    },
+    {
+      "id": "db_short_missing_mac_neg_01",
+      "file": "db_short_missing_mac_neg_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_short",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm"
+      ],
+      "fixture_kind": "document_inconsistency_negative",
+      "transformations": [
+        "Non-long 'show ap database' output lacking Wired MAC Address must be rejected by inventory parser"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_HEADER_UNRECOGNIZED",
+      "expected_warnings": []
+    },
+    {
+      "id": "assoc_normal_01",
+      "file": "assoc_normal_01.txt",
+      "command": "show ap association",
+      "format_family": "aos8_association",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-association.html"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Modeled on [O4] with pre-title legends, 16-column header, space-containing ESSID, case-sensitive Flags (WAB vs wB), and post-footer band stats",
+        "All AP names, BSSIDs, MACs, and ESSIDs are synthetic"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "assoc_empty_01",
+      "file": "assoc_empty_01.txt",
+      "command": "show ap association",
+      "format_family": "aos8_association",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-association.html"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Modeled on [O4] AOS 8.9+ empty Association Table with Num Clients:0 and 6G band summary line"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 0,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "assoc_trailing_junk_neg_01",
+      "file": "assoc_trailing_junk_neg_01.txt",
+      "command": "show ap association",
+      "format_family": "aos8_association",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-association.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Added unexpected trailing data row after Num Clients and band summary lines"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "UNEXPECTED_TRAILING_DATA",
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_pre89_phy_01",
+      "file": "bss_pre89_phy_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_pre_8_9",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Modeled on [O5] pre-8.9 BSS example: 4 BSS rows on 1 AP (LAB-AP-204), Num APs:4, Num Associations:2, post-footer Flags legend",
+        "Replaced BSSIDs, ESSIDs, IP, and AP name with locally administered MACs and TEST-NET values"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 4,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_89_810_01",
+      "file": "bss_89_810_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_9_8_10",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Reconstructed single wide CLI table from [O5] AOS 8.9/8.10 example with blank cluster column and multi-line post-footer Flags legend",
+        "Replaced BSSIDs, ESSIDs, IPs, and AP names with synthetic values"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_811_812_01",
+      "file": "bss_811_812_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_11_8_12",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "documentation_derived",
+      "transformations": [
+        "Modeled on [O5] AOS 8.11/8.12 BSS example with 'U (AAC=...)' cluster role and z/Z flags",
+        "Replaced BSSIDs, ESSIDs, IPs, and AP names with synthetic values"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_secondary_mismatch_warn_01",
+      "file": "bss_secondary_mismatch_warn_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_11_8_12",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Primary Num APs:2 matches 2 BSS rows, but Num Associations:9 disagrees with cur-cl sum (1+2=3)"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": [
+        "BSS_SECONDARY_TOTAL_MISMATCH"
+      ]
+    },
+    {
+      "id": "bss_secondary_dup_neg_01",
+      "file": "bss_secondary_dup_neg_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_11_8_12",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Duplicate Num Associations secondary footer must fail closed"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_FOOTER_AMBIGUOUS",
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_doc_horizontal_split_neg_01",
+      "file": "bss_doc_horizontal_split_neg_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_9_8_10",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "document_inconsistency_negative",
+      "transformations": [
+        "Preserved [O5] web documentation horizontal split to ensure runtime rejects without guessing"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_HEADER_UNRECOGNIZED",
+      "expected_warnings": []
+    },
+    {
+      "id": "active_data_after_legend_neg_01",
+      "file": "active_data_after_legend_neg_01.txt",
+      "command": "show ap active details",
+      "format_family": "aos8_active_details",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-active-details.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic data row reappearing after Flags: legend before Num APs footer"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_ROW_LAYOUT",
+      "expected_warnings": []
+    },
+    {
+      "id": "db_unknown_legend_neg_01",
+      "file": "db_unknown_legend_neg_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_long",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic unknown legend line after Flags: must fail closed with TABLE_LEGEND_UNSUPPORTED"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_LEGEND_UNSUPPORTED",
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_secondary_malformed_neg_01",
+      "file": "bss_secondary_malformed_neg_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_11_8_12",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Malformed non-numeric Num Associations value must fail closed"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "UNEXPECTED_TRAILING_DATA",
+      "expected_warnings": []
+    }
+  ]
+}

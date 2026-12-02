@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 from .aos8 import radio_summary,inventory,active_details,associations,cpu_load,ParseError
+from .cli_response import PARSE_REASON_LABELS, ParseDiagnostics, offline_context
 
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity
@@ -26,12 +27,15 @@ from .standby_bss import standby_bss_table
 from .aaa_cluster_essid import aaa_cluster_essid
 PARSERS={"radio":radio_summary,"inventory":inventory,"active":active_details,"association":associations,"cpu":cpu_load,
          "client":client_table,"stats":station_stats,"bss":bss_table,"bss-standby":standby_bss_table,"version":version_identity,"neighbors":arm_neighbors,"cluster":group_membership,"ap-load":ap_load,"client-load":client_load,"users":user_table,"memory":memory,"datapath":datapath,"standby":standby,"uac-ap":uac_database,"client-info-airtime":client_info,"airtime-estimate":estimated_transmission,"airtime-counter":inspect_counter_pair,"counter-epoch":inspect_epoch_pair,"ap-port":port_status,"radio-stats":radio_stats,"arm-history":arm_history,"rf-summary":rf_summary,"rf-summary-verbose":rf_summary_verbose,"cluster-heartbeat":heartbeat_counters,"cluster-vlan-probe":vlan_probe_status,"cluster-history":cluster_history,"client-trail":client_trail,"monitor-ap-list":monitor_ap_list,"aaa-cluster-essid":aaa_cluster_essid}
+DIAGNOSTIC_KINDS={"cpu":"show cpuload","radio":"show ap radio-summary","active":"show ap active details",
+                  "inventory":"show ap database long","association":"show ap association","bss":"show ap bss-table"}
 
 def main():
     p=argparse.ArgumentParser(description="Local AOS 8 CLI parser validation (no SSH connection)")
     p.add_argument("kind",choices=PARSERS)
     p.add_argument("file",type=Path)
     p.add_argument("--detail",action="store_true",help="show parsed fields locally; may include sensitive data")
+    p.add_argument("--diagnostics",action="store_true",help="include raw-free structural parse diagnostics (no identifiers)")
     p.add_argument("--compare-file",type=Path,help="second local client-info-airtime output; no ratio calculation")
     p.add_argument("--ap-name",help="expected AP name for offline ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list validation")
     p.add_argument("--radio-id",type=int,choices=(0,1,2),help="expected Radio ID for offline radio-stats validation")
@@ -45,10 +49,14 @@ def main():
     if (a.kind in ("ap-port","radio-stats","arm-history","rf-summary","rf-summary-verbose","monitor-ap-list")) != (a.ap_name is not None):p.error("--ap-name is required only for ap-port/radio-stats/arm-history/rf-summary/rf-summary-verbose/monitor-ap-list")
     if (a.kind=="radio-stats") != (a.radio_id is not None):p.error("--radio-id is required only for radio-stats")
     if a.compare_file and a.kind!="client-info-airtime":p.error("--compare-file is only for client-info-airtime")
+    ctx=None
     try:
-        if a.file.stat().st_size>16_000_000:
-            raise ParseError("input too large")
+        file_size=a.file.stat().st_size
+        if file_size>16_000_000:
+            raise ParseError("input too large", code="RESPONSE_INVALID")
         raw=a.file.read_text(encoding="utf-8-sig")
+        if a.kind in DIAGNOSTIC_KINDS:
+            ctx=offline_context(DIAGNOSTIC_KINDS[a.kind], received_bytes=file_size)
         if a.kind in ("airtime-estimate","airtime-counter","counter-epoch"):
             # Offline numerical summaries never disclose supplied epochs,
             # raw counter values, distributions or identifiers, even with --detail.
@@ -133,8 +141,24 @@ def main():
             if a.detail:report["observation"]=result
             print(json.dumps(report,ensure_ascii=False,indent=2))
             return
-        result=PARSERS[a.kind](raw)
+        if ctx is not None:
+            result=PARSERS[a.kind](raw,context=ctx)
+        else:
+            result=PARSERS[a.kind](raw)
     except (OSError,UnicodeError,ParseError) as exc:
+        if a.diagnostics and a.kind in DIAGNOSTIC_KINDS:
+            code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "RESPONSE_INVALID"
+            diag=(exc.diagnostics if isinstance(exc,ParseError) and isinstance(exc.diagnostics,ParseDiagnostics)
+                  else (ctx.diagnostics if ctx is not None else offline_context(DIAGNOSTIC_KINDS[a.kind]).diagnostics))
+            diag.reason_code=code
+            print(json.dumps({
+                "status":"parse_error",
+                "kind":a.kind,
+                "reason_code":code,
+                "field_validated":False,
+                "diagnostics":diag.to_dict(),
+            },ensure_ascii=False,indent=2),flush=True)
+            p.exit(2,f"Parser validation failed: {code}\n")
         if a.kind=="bss-standby":
             p.exit(2,"Parser validation failed: invalid or unreadable standby BSS table\n")
         if a.kind=="aaa-cluster-essid":
@@ -160,6 +184,8 @@ def main():
         if a.detail:report["counters"]=result
     else:
         report={"status":"parsed","kind":a.kind,"cpu_percent":result,"field_validated":False}
+    if a.diagnostics and ctx is not None:
+        report["diagnostics"]=ctx.diagnostics.to_dict()
     print(json.dumps(report,ensure_ascii=False,indent=2))
 if __name__=="__main__":
     main()

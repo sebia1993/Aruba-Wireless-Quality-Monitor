@@ -17,8 +17,14 @@ import time
 import warnings
 
 from .collector import PinnedSSH
+from .cli_response import (
+    PARSE_REASON_LABELS,
+    ParseContext,
+    ParseDiagnostics,
+    receive_reply,
+)
 from .ssh_shell import ShellSession,is_ssh_disconnect
-from .aos8 import PARSE_REASON_LABELS,ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_associations
+from .aos8 import ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_associations
 from .client import bss_table
 from .worker import DENIED,UNSUPPORTED
 from .storage import Store,disk_level
@@ -58,31 +64,59 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             continue
         if on_command_start is not None:
             on_command_start(name)
+        attempt_at=int(wall())
         try:
-            raw=session.run(name,timeout=min(maximum,remaining),idle_timeout=min(10,remaining))
+            reply=receive_reply(session,name,timeout=min(maximum,remaining),idle_timeout=min(10,remaining))
         except Exception as exc:
             # session.run performs I/O only on the already-open channel. Size,
             # decoder, pager and local validation errors should not prompt a new login.
             retryable = (is_ssh_disconnect(exc)
                          and (stopped is None or not stopped.is_set()))
-            out.append({"command":name,"status":"transport_error","error":type(exc).__name__,
-                        "retryable_disconnect":retryable})
+            reason_code = getattr(exc, "reason_code", None)
+            if reason_code not in PARSE_REASON_LABELS:
+                reason_code = None
+            raw_diag = getattr(exc, "diagnostics", None)
+            if isinstance(raw_diag, ParseDiagnostics):
+                raw_diag.attempt_at = attempt_at
+                diag_dict = raw_diag.to_dict()
+            else:
+                diag_dict = ParseDiagnostics(
+                    command_key=name,
+                    reason_code=reason_code,
+                    prompt_status="lost" if is_ssh_disconnect(exc) else "absent",
+                    attempt_at=attempt_at,
+                    source_kind="ssh" if isinstance(session, ShellSession) else "legacy",
+                ).to_dict()
+            entry={"command":name,"status":"transport_error","error":type(exc).__name__,
+                   "retryable_disconnect":retryable,"diagnostics":diag_dict}
+            if reason_code is not None:
+                entry["reason_code"]=reason_code
+            out.append(entry)
             break
+        raw=reply.text
+        ctx=ParseContext.from_reply(reply,attempt_at=attempt_at)
         try:
             if DENIED.search(raw):
-                out.append({"command":name,"status":"permission_denied"})
+                out.append({"command":name,"status":"permission_denied","diagnostics":ctx.diagnostics.to_dict()})
                 if name=="show cpuload" or not continue_on_denied:break
                 continue
             if UNSUPPORTED.search(raw):
-                out.append({"command":name,"status":"unsupported"})
+                out.append({"command":name,"status":"unsupported","diagnostics":ctx.diagnostics.to_dict()})
                 if name=="show cpuload":break
                 continue
-            value=parse(raw)
-            results[name]=value;at[name]=int(wall())
-            out.append({"command":name,"status":"parsed","rows":len(value) if isinstance(value,list) else None})
+            value=parse(raw,context=ctx)
+            done_at=int(wall())
+            results[name]=value;at[name]=done_at
+            ctx.diagnostics.last_success_at=done_at
+            out.append({"command":name,"status":"parsed",
+                        "rows":len(value) if isinstance(value,list) else None,
+                        "diagnostics":ctx.diagnostics.to_dict()})
         except (ValueError,TypeError) as exc:
             code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
-            result={"command":name,"status":"parse_error","reason_code":code}
+            diag=exc.diagnostics if isinstance(exc,ParseError) and isinstance(exc.diagnostics,ParseDiagnostics) else ctx.diagnostics
+            diag.reason_code=code
+            diag.attempt_at=attempt_at
+            result={"command":name,"status":"parse_error","reason_code":code,"diagnostics":diag.to_dict()}
             if isinstance(exc, ParseError):
                 for key,count in (("received_rows",exc.rows),("header_columns",exc.columns)):
                     if type(count) is int and count>=0:

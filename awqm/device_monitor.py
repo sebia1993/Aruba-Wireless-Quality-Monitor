@@ -9,7 +9,8 @@ import time
 
 import paramiko
 
-from .aos8 import PARSE_REASON_LABELS, merge_association_tables
+from .aos8 import merge_association_tables
+from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_diagnostics
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
@@ -113,21 +114,59 @@ def _bss_rows(values, dates):
     return bss_rows
 
 
-def _tables(profile, values, times, outcomes, attempts):
+def _command_status_text(outcome, diag):
+    kind = outcome.get("status", "not_run")
+    code = outcome.get("reason_code")
+    if code not in PARSE_REASON_LABELS:
+        code = diag.get("reason_code") if isinstance(diag, dict) else None
+    if kind == "parsed":
+        repeated = diag.get("repeated_headers_accepted") if isinstance(diag, dict) else None
+        rows = outcome.get("rows")
+        if type(repeated) is int and repeated > 0:
+            status = f"조회 성공 · 반복 머리글 처리 {repeated}회"
+        elif rows == 0:
+            status = "조회 성공 · 0건"
+        elif rows is not None:
+            status = f"조회 성공 · 데이터 {rows}건"
+        else:
+            status = "조회 성공"
+        warnings = diag.get("warning_codes") if isinstance(diag, dict) else ()
+        for warning in warnings or ():
+            if warning in WARNING_REASON_LABELS:
+                status += " · " + WARNING_REASON_LABELS[warning]
+        return status
+    if kind == "parse_error":
+        if (
+            code == "TABLE_ROW_COUNT_MISMATCH"
+            and isinstance(diag, dict)
+            and diag.get("received_row_count") is not None
+            and diag.get("declared_row_count") is not None
+        ):
+            return f"응답 해석 실패 · 수신 {diag['received_row_count']}행 / 합계 {diag['declared_row_count']}행"
+        reason = PARSE_REASON_LABELS.get(code)
+        status = "응답 해석 실패" + (f" · {reason}" if reason else "")
+        dimensions = [f"{outcome[key]}{unit}" for key, unit in (("received_rows", "행"), ("header_columns", "열"))
+                      if key in outcome]
+        if dimensions:
+            status += " (" + " · ".join(dimensions) + ")"
+        return status
+    if kind == "transport_error":
+        if code in ("CLI_BOUNDARY_UNCONFIRMED", "CLI_RESPONSE_MIXED"):
+            return f"CLI 수신 실패 · {PARSE_REASON_LABELS[code]}"
+        return OUTCOMES[kind]
+    return OUTCOMES.get(kind, OUTCOMES["not_run"])
+
+
+def _tables(profile, values, times, outcomes, attempts, diagnostics=None):
+    diagnostics = diagnostics or {}
     previous = {cmd for cmd in times if outcomes.get(cmd, {}).get("status") != "parsed"}
     dates = {cmd: _time_string(times.get(cmd)) + (" · 이전 값" if cmd in previous else "") for cmd in SOURCE_LABELS}
     associations, _ = values.get(ASSOCIATION, (None, {}))
     command_rows = []
     for cmd in SOURCE_LABELS:
         outcome = outcomes.get(cmd, {})
-        status = OUTCOMES[outcome.get("status", "not_run")]
-        reason = PARSE_REASON_LABELS.get(outcome.get("reason_code"))
-        if reason:
-            status += " · " + reason
-            dimensions = [f"{outcome[key]}{unit}" for key, unit in (("received_rows", "행"), ("header_columns", "열"))
-                          if key in outcome]
-            if dimensions:
-                status += " (" + " · ".join(dimensions) + ")"
+        diag = outcome.get("diagnostics") or diagnostics.get(cmd)
+        status = _command_status_text(outcome, diag)
         command_rows.append((cmd, status,
                              _display(outcome["rows"]) if outcome.get("rows") is not None else "—",
                              dates[cmd], _time_string(attempts.get(cmd))))
@@ -157,6 +196,7 @@ class _ObservationHistory:
     times: dict = field(default_factory=dict)
     attempts: dict = field(default_factory=dict)
     outcomes: dict = field(default_factory=dict)
+    diagnostics: dict = field(default_factory=dict)
 
 
 def _observation_status(outcomes, cpu, transport_failed):
@@ -549,6 +589,18 @@ class DeviceMonitor:
                 outcomes[name] = result
             values.update(readings)
             times.update(at)
+            for result in attempted:
+                name = result["command"]
+                if name == "remaining":
+                    continue
+                raw_diag = result.get("diagnostics")
+                if isinstance(raw_diag, dict):
+                    merged = dict(raw_diag)
+                    if name in times:
+                        merged["last_success_at"] = int(times[name])
+                    if name in history.attempts:
+                        merged["attempt_at"] = int(history.attempts[name])
+                    history.diagnostics[name] = sanitize_diagnostics(merged)
             cpu = readings.get(CPU)
             gated = cpu is None or cpu >= 70
             failed_transport = any(r["status"] == "transport_error" for r in attempted)
@@ -581,17 +633,24 @@ class DeviceMonitor:
             for cmd, label in SOURCE_LABELS.items():
                 outcome = visible_outcomes.get(cmd, {})
                 status = outcome.get("status", "not_run")
+                reason_code = outcome.get("reason_code")
+                if reason_code not in PARSE_REASON_LABELS:
+                    reason_code = None
+                diag = None
+                if status not in ("not_run", "cpu_protection", "budget_deferred"):
+                    diag = sanitize_diagnostics(history.diagnostics.get(cmd) or outcome.get("diagnostics"))
                 next_due = None
                 if next_poll is not None and outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
                     next_due = max(next_poll, wall + due.get(cmd, finished) - finished)
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
+                                    reason_code=reason_code, diagnostics=diag,
                                     last_success_at=times.get(cmd), last_attempt_at=history.attempts.get(cmd),
                                     next_due_at=next_due))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),
                           current_command=None, next_poll_at=next_poll, sources=sources,
-                          tables=_tables(profile, values, times, visible_outcomes, history.attempts))
+                          tables=_tables(profile, values, times, visible_outcomes, history.attempts, history.diagnostics))
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
                 fields["retryable_disconnect"] = any(r.get("retryable_disconnect", False) for r in attempted)

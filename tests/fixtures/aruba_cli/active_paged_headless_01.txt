@@ -1,0 +1,19 @@
+Active AP Table
+---------------
+Name        Group      IP Address  AP Type  Flags  Uptime           Outer IP  Cluster Role  Active Clients  Standby Clients  Radio 0 Band Ch/EIRP/MaxEIRP/Clients  Radio 1 Band Ch/EIRP/MaxEIRP/Clients  Radio 2 Band Ch/EIRP/MaxEIRP/Clients
+----        -----      ----------  -------  -----  ------           --------  ------------  --------------  ---------------  ------------------------------------  ------------------------------------  ------------------------------------
+LAB-AP-635  LAB-GROUP  192.0.2.21  635      A2a    20d:13h:52m:55s  N/A                     0               0                                                                                            AP:6GHz-HE:37S/15.0/21.8/0
+Name        Group      IP Address  AP Type  Flags  Uptime           Outer IP  Cluster Role  Active Clients  Standby Clients  Radio 0 Band Ch/EIRP/MaxEIRP/Clients  Radio 1 Band Ch/EIRP/MaxEIRP/Clients  Radio 2 Band Ch/EIRP/MaxEIRP/Clients
+----        -----      ----------  -------  -----  ------           --------  ------------  --------------  ---------------  ------------------------------------  ------------------------------------  ------------------------------------
+LAB-AP-535  LAB-GROUP  192.0.2.22  535      2a     5d:02h:10m:00s   N/A       A             6               0                AP:5GHz-HE:44+/18.0/24.0/4            AP:2.4GHz-HE:6/12.0/20.0/2
+Flags: 1 = 802.1x authenticated AP; 2 = Using IKE version 2;
+       A = Enet1 in active/standby mode; B = Battery Boost On; C = Cellular;
+       D = Disconn. Extra Calls On; E = Wired AP enabled; F = AP failed 802.1x authentication;
+       H = Hotspot Enabled; K = 802.11K Enabled; L = Client Balancing Enabled; M = Mesh;
+       p = Restriction mode in POE-AF/AT;r = 802.11r Enabled; f = No Spectrum FFT support;
+       U = Flex Radio Mode is 5GHz; V = Flex Radio Mode is 2.4GHz; e = custom EST cert; W = Dual 5GHz Mode Enabled; 4 = Using WiFi Uplink
+Channel followed by "*" indicates channel selected due to unsupported configured channel.
+"Spectrum" followed by "^" indicates Local Spectrum Override in effect.
+Channel flags: +/- = 40 MHz, E = 80 MHz, S = 160 MHz, E+E = 80 + 80 MHz (i.e. 36E+149E)
+Cluster Role: U = UAC, A = AAC, SU = Standby UAC , SA = Standby AAC
+Num APs:2

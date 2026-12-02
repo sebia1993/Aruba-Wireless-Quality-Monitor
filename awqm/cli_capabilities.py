@@ -42,6 +42,8 @@ CATALOG = (
     ("V02", "show ap bss-table standby", "offline"),
 )
 
+from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
+
 # A successful command is a parsed response, not acceptance of metrics.
 OUTCOMES = {"success": "parsed_response", "permission_denied": "permission_denied",
             "unsupported": "unsupported", "parse_error": "parse_error",
@@ -61,11 +63,13 @@ def matrix(worker):
         configured = False
         latched = False
         reading = None
+        base_reading = None
         if implementation == "base":
             configured = name in worker.schedule.polls
             latched = name in worker.disabled
             r = worker.outcomes.get(name)
             if r is not None:
+                base_reading = r
                 reading = (r.status, r.observed_at, r.generation)
         elif ((command_id == "D07" and getattr(worker,"ap_ports",None) is not None)
               or (command_id == "D04" and getattr(worker,"rf_summary",None) is not None)
@@ -92,6 +96,8 @@ def matrix(worker):
             reading = worker.detail_outcomes.get(name)
         outcome = "unobserved"
         observed_at = None
+        reason_code = None
+        diagnostics = None
         if (connected and reading is not None and reading[2] == worker.generation
                 and 0 <= now - reading[1] <= 660):
             outcome = OUTCOMES.get(reading[0], "unobserved")
@@ -101,12 +107,17 @@ def matrix(worker):
                 outcome = "detail_unavailable"
             if outcome != "unobserved":
                 observed_at = reading[1]
+                if base_reading is not None:
+                    if base_reading.reason in PARSE_REASON_LABELS:
+                        reason_code = base_reading.reason
+                    diagnostics = sanitize_diagnostics(getattr(base_reading, "diagnostics", None))
         row = dict(id=command_id, command=name, implementation=implementation,
                          configured=configured, disabled_latched=latched,
                          observation=outcome, observed_at=observed_at,
+                         reason_code=reason_code, diagnostics=diagnostics,
                          field_support_verified=False)
         if command_id == "C01":
             # version_identity returns only the parsed model and numeric firmware.
-            row["firmware"] = r.data[1] if outcome == "parsed_response" else None
+            row["firmware"] = base_reading.data[1] if outcome == "parsed_response" and base_reading is not None else None
         rows.append(row)
     return rows

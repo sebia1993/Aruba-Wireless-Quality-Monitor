@@ -103,3 +103,45 @@ class CapabilityTests(unittest.TestCase):
             "private output", generation=w.generation)
         self.assertIsNone(self.rows()["C01"]["firmware"])
         self.assertEqual(self.calls, ["show cpuload"])
+
+    def test_base_command_diagnostics_projected_safely_and_cleared_when_stale(self):
+        w = self.worker
+        w.tick()  # cpuload
+        c02 = self.rows()["C02"]
+        self.assertEqual(c02["observation"], "parsed_response")
+        self.assertIsNone(c02["reason_code"])
+        self.assertEqual(c02["diagnostics"]["command_key"], "show cpuload")
+        self.assertIs(c02["diagnostics"]["field_validated"], False)
+
+        # Inject a parse_error reading with an attempted extra sensitive key in diagnostics.
+        w.outcomes["show ap radio-summary"] = Reading(
+            "show ap radio-summary",
+            "parse_error",
+            self.now,
+            None,
+            "MULTIPLE_TABLE_BLOCKS",
+            w.generation,
+            diagnostics={
+                "command_key": "show ap radio-summary",
+                "reason_code": "MULTIPLE_TABLE_BLOCKS",
+                "title_count": 2,
+                "raw": "SECRET-RAW-CLI",
+                "ap_name": "SECRET-AP",
+                "field_validated": True,
+            },
+        )
+        r01 = self.rows()["R01"]
+        self.assertEqual(r01["observation"], "parse_error")
+        self.assertEqual(r01["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(r01["diagnostics"]["title_count"], 2)
+        self.assertIs(r01["diagnostics"]["field_validated"], False)
+        dumped = json.dumps(r01)
+        self.assertNotIn("SECRET-RAW-CLI", dumped)
+        self.assertNotIn("SECRET-AP", dumped)
+
+        # Unobserved/stale clears diagnostics as well.
+        self.now += 661
+        stale_r01 = self.rows()["R01"]
+        self.assertEqual(stale_r01["observation"], "unobserved")
+        self.assertIsNone(stale_r01["reason_code"])
+        self.assertIsNone(stale_r01["diagnostics"])

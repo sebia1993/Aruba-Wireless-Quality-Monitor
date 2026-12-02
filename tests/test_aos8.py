@@ -161,3 +161,107 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(len(merge_radios([s,replace(peer,observed_at=30)])[0]),2)
         incomplete=ControllerSnapshot("WLC-2",120,[dict(row,ip=None)],[],[])
         self.assertEqual(len(merge_radios([s,incomplete])[0]),2)
+
+    def test_aruba_cli_manifest_and_aos8_command_fixtures(self):
+        import json
+        from pathlib import Path
+        from awqm.cli_response import offline_context, synthetic_context
+
+        root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest["field_validated"], False)
+        allowed_kinds = {"documentation_derived", "synthetic_transport", "document_inconsistency_negative"}
+        required_keys = {
+            "id", "file", "command", "format_family", "source_urls", "fixture_kind",
+            "transformations", "expected_status", "expected_count", "expected_reason",
+        }
+        parsers = {
+            "show cpuload": cpu_load,
+            "show ap radio-summary": radio_summary,
+            "show ap active details": active_details,
+            "show ap database long": inventory,
+            "show ap association": associations,
+        }
+        seen_ids = set()
+        for entry in manifest["fixtures"]:
+            self.assertTrue(required_keys <= set(entry))
+            self.assertIn(entry["fixture_kind"], allowed_kinds)
+            self.assertNotIn(entry["id"], seen_ids)
+            seen_ids.add(entry["id"])
+            self.assertTrue(entry["source_urls"])
+            text = (root / entry["file"]).read_text(encoding="utf-8")
+            if entry["command"] not in parsers:
+                continue
+            if "pager_break_offsets" in entry:
+                ctx = synthetic_context(
+                    entry["command"],
+                    pager_break_offsets=tuple(entry["pager_break_offsets"]),
+                    prompt_status=entry.get("prompt_status", "matched"),
+                )
+            else:
+                ctx = offline_context(entry["command"])
+            with self.subTest(fixture=entry["id"]):
+                if entry["expected_status"] == "parsed":
+                    result = parsers[entry["command"]](text, context=ctx)
+                    if entry["command"] == "show cpuload":
+                        self.assertEqual(result, entry["expected_cpu_percent"])
+                    else:
+                        self.assertEqual(len(result), entry["expected_count"])
+                    self.assertEqual(list(ctx.diagnostics.warning_codes), entry.get("expected_warnings", []))
+                    self.assertIs(ctx.diagnostics.field_validated, False)
+                else:
+                    with self.assertRaises(ParseError) as err:
+                        parsers[entry["command"]](text, context=ctx)
+                    self.assertEqual(err.exception.code, entry["expected_reason"])
+                    self.assertIsNotNone(err.exception.diagnostics)
+                    self.assertEqual(err.exception.diagnostics.reason_code, entry["expected_reason"])
+
+    def test_command_specific_blank_columns_case_and_footer_semantics(self):
+        from pathlib import Path
+        from awqm.cli_response import offline_context
+
+        root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
+
+        # Radio: EIRP/Max EIRP alias, 0 vs N/A distinction, band labels.
+        radio_rows = radio_summary((root / "radio_eirp_space_01.txt").read_text(encoding="utf-8"))
+        self.assertEqual(radio_rows[0]["eirp_raw"], "18/24")
+        self.assertEqual((radio_rows[0]["utilization"], radio_rows[0]["interference"]), (0.0, 0.0))
+        self.assertEqual((radio_rows[1]["utilization"], radio_rows[1]["interference"]), (None, 4.0))
+        self.assertEqual((radio_rows[0]["band"], radio_rows[1]["band"]), ("5GHz", "2.4GHz"))
+
+        # Active: blank Cluster Role stays unresolved (empty roles), blank Radio 0/1 does not shift Radio 2.
+        act_ctx = offline_context("show ap active details")
+        act_rows = active_details((root / "active_6ghz_sparse_01.txt").read_text(encoding="utf-8"), context=act_ctx)
+        self.assertEqual(act_rows[0]["name"], "LAB-AP-635")
+        self.assertEqual(act_rows[0]["roles"], [])
+        self.assertEqual(len(act_rows[0]["radios"]), 1)
+        self.assertEqual(act_rows[0]["radios"][0]["radio_id"], 2)
+        self.assertEqual((act_rows[0]["radios"][0]["band"], act_rows[0]["radios"][0]["channel"], act_rows[0]["radios"][0]["width"]), ("6GHz", 37, 160))
+        self.assertEqual(act_rows[1]["roles"], ["A"])
+        self.assertEqual(act_ctx.diagnostics.parser_contract, "aos8_active_details_v2")
+
+        # Active: legacy Total APs alias keeps compatibility while tagging contract source.
+        legacy_ctx = offline_context("show ap active details")
+        legacy_active = table("Active AP Table", ["Name", "IP Address", "Cluster Role"], [["LAB-AP-1", "192.0.2.1", "A"]], "Total APs:1")
+        self.assertEqual(len(active_details(legacy_active, context=legacy_ctx)), 1)
+        self.assertEqual(legacy_ctx.diagnostics.parser_contract, "aos8_active_details_total_alias_v2")
+
+        # Inventory: blank Flags/Port/User and Down '-' IP preserved; extra optional cols do not shift values.
+        inv_rows = inventory((root / "db_long_normal_01.txt").read_text(encoding="utf-8"))
+        self.assertEqual([r["name"] for r in inv_rows], ["LAB-AP-01", "LAB-AP-02", "LAB-AP-DOWN"])
+        self.assertEqual(inv_rows[0]["serial"], "LABSN0001")
+        self.assertEqual(inv_rows[1]["mac"], "02:00:00:00:00:12")
+        self.assertIsNone(inv_rows[2]["ip"])
+        self.assertEqual(inv_rows[2]["status"], "Down")
+
+        # Association: case-sensitive Flags, space in ESSID, post-footer band stats excluded from rows.
+        assoc_ctx = offline_context("show ap association")
+        assoc_rows = associations((root / "assoc_normal_01.txt").read_text(encoding="utf-8"), context=assoc_ctx)
+        self.assertEqual(len(assoc_rows), 2)
+        self.assertEqual(assoc_rows[0]["ssid"], "LAB SSID CORP")
+        self.assertEqual(assoc_rows[0]["flags"], "WAB")
+        self.assertTrue(assoc_rows[0]["active"])
+        self.assertEqual(assoc_rows[1]["flags"], "wB")
+        self.assertFalse(assoc_rows[1]["active"])
+        self.assertTrue(assoc_ctx.diagnostics.secondary_totals_present)
+        self.assertEqual(assoc_ctx.diagnostics.primary_footer_count, 1)

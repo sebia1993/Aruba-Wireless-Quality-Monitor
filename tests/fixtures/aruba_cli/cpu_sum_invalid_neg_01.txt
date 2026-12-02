@@ -1,0 +1,1 @@
+user 50%, system 50%, idle 85%

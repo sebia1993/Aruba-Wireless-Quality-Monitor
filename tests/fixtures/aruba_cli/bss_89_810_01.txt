@@ -1,0 +1,16 @@
+fm (forward mode): T-Tunnel, S-Split, D-Decrypt Tunnel, B-Bridge (s-standard, p-persistent, b-backup, a-always), n-anyspot
+cluster (cluster role): U-UAC, A-AAC, sU-Standby UAC, sA-Standby AAC
+Aruba AP BSS Table
+------------------
+bss                ess          port  ip          band/ht-mode/bandwidth  ch/EIRP/max-EIRP  type  cur-cl  ap name     in-t(s)  tot-t           mtu   acl-state  acl  fm  flags  cluster  datazone
+---                ---          ----  --          ----------------------  ----------------  ----  ------  -------     -------  -----           ---   ---------  ---  --  -----  -------  --------
+02:d4:7e:e6:17:50  LAB-SSID-5G  N/A   192.0.2.40  5GHz/VHT/80MHz          52E/18.0/23.0     ap    0       LAB-AP-225  0        8d:13h:30m:28s  1300  -          95   T   D               no
+02:88:c7:41:64:60  LAB-SSID-6G  N/A   192.0.2.41  6GHz/HE/160MHz          37S/15.0/21.8     ap    0       LAB-AP-635  0        8d:12h:44m:31s  1500  -          92   T   DTWx3           no
+Channel followed by "*" indicates channel selected due to unsupported configured channel.
+"Spectrum" followed by "^" indicates Local Spectrum Override in effect.
+Num APs:2
+Num Associations:0
+Flags: a = Airslice policy; A = Airslice app monitoring; c = MBO Cellular Data Capable BSS; d = Deferred Delete Pending; D = VLAN Discovered;
+       E = Enhanced-open BSS without transition mode; I = Imminent VAP Down; K = 802.11K Enabled; m = Agile Multiband (MBO) BSS; M = WPA3-SAE mixed mode BSS;
+       o = Enhanced-open transition mode open BSS; O = Enhanced-open BSS with transition mode; r = 802.11r Enabled; t = Broadcast TWT Enabled;
+       T = Individual TWT Enabled; W = 802.11W Enabled; x = MBSSID Tx BSS; 3 = WPA3 BSS;

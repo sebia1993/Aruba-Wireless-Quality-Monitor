@@ -135,11 +135,58 @@ def verify(output):
                 raise RuntimeError("Single-click collection did not start for each reachable controller")
             expect(page.locator("#observed")).to_contain_text("정상 관측")
             devices.monitor.states["WLC-1"].update(observation="부분 관측 · CPU만 갱신 · 무선 명령 5개 해석 실패",
-                sources=[dict(command="show ap radio-summary", label="Radio", status="parse_error", rows=None,
-                              last_success_at=1700000000, next_due_at=1700000060)])
+                sources=[
+                    dict(command="show ap radio-summary", label="Radio", status="parse_error", rows=None,
+                         reason_code="TABLE_ROW_COUNT_MISMATCH",
+                         diagnostics=dict(
+                             parser_contract="aos8_radio_summary_v2", command_key="show ap radio-summary",
+                             reason_code="TABLE_ROW_COUNT_MISMATCH", warning_codes=[],
+                             title_count=1, title_line_numbers=[1], header_count=1, header_column_count=11,
+                             page_transition_count=0, repeated_headers_accepted=0,
+                             received_row_count=1, primary_footer_count=1, declared_row_count=3,
+                             secondary_totals_present=False, secondary_consistency="not_present",
+                             prompt_status="matched", echo_status="matched", no_paging_status="completed_no_error",
+                             received_bytes=420, elapsed_ms=15, attempt_at=1700000010, last_success_at=1700000000,
+                             source_kind="ssh", field_validated=False),
+                         last_success_at=1700000000, next_due_at=1700000060),
+                    dict(command="show ap active details", label="활성 AP", status="parsed", rows=2,
+                         diagnostics=dict(
+                             parser_contract="aos8_active_details_v2", command_key="show ap active details",
+                             reason_code=None, warning_codes=[],
+                             title_count=2, title_line_numbers=[1, 14], header_count=2, header_column_count=10,
+                             page_transition_count=1, repeated_headers_accepted=1,
+                             received_row_count=2, primary_footer_count=1, declared_row_count=2,
+                             secondary_totals_present=False, secondary_consistency="not_present",
+                             prompt_status="matched", echo_status="matched", no_paging_status="denied",
+                             received_bytes=810, elapsed_ms=22, attempt_at=1700000010, last_success_at=1700000010,
+                             source_kind="ssh", field_validated=False),
+                         last_success_at=1700000010, next_due_at=1700000070),
+                ])
             page.locator("#refresh").click()
             expect(page.locator("#observed")).to_contain_text("무선 명령 5개 해석 실패")
-            expect(page.locator("#source-results")).to_contain_text("응답 해석 실패 · 이전 값")
+            expect(page.locator("#source-results")).to_contain_text("응답 해석 실패 · 수신 1행 / 합계 3행 · 이전 값")
+            expect(page.locator("#source-results")).to_contain_text("조회 성공 · 2건 확인 · 반복 머리글 처리 1회")
+            requests_before_diag = list(devices.monitor.requests)
+            diag_row = page.locator("#source-results tr[data-command='show ap radio-summary']")
+            diag_row.locator("details.diag-details summary").click()
+            expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
+            expect(diag_row.locator(".diag-list")).to_contain_text("TABLE_ROW_COUNT_MISMATCH")
+            expect(diag_row.locator(".diag-list")).to_contain_text("수신 1행 / 합계 3행")
+            diag_row.locator("button.copy-diag").click()
+            copied_raw = page.evaluate("window.__awqmLastCopiedDiagnostics")
+            copied = json.loads(copied_raw)
+            if (copied.get("reason_code") != "TABLE_ROW_COUNT_MISMATCH"
+                    or copied.get("received_row_count") != 1
+                    or copied.get("declared_row_count") != 3
+                    or copied.get("field_validated") is not False):
+                raise RuntimeError("Copied diagnostics JSON did not match expected structure")
+            for forbidden in ("192.0.2.", "fixture-WLC", "fixture-only-password"):
+                if forbidden in copied_raw:
+                    raise RuntimeError("Copied diagnostics leaked sensitive identifier")
+            if devices.monitor.requests != requests_before_diag:
+                raise RuntimeError("Expanding or copying diagnostics triggered collector requests")
+            page.locator("#refresh").click()
+            expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
             page.locator("#table").select_option("SSID / BSSID")
             expect(page.locator("#readings tbody")).to_contain_text("미측정")
             devices.monitor.states["WLC-1"]["sources"] = [
@@ -289,7 +336,7 @@ def verify(output):
                       "registered_controllers":len(ids),"hostname_search_and_selection":True,
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
-                      "approved_service_navigation":True}
+                      "approved_service_navigation":True,"parse_diagnostics_and_copy":True}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

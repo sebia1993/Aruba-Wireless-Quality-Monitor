@@ -1,0 +1,9 @@
+APs Radios information
+----------------------
+Name       Group      AP Type  IP Address  Band     Mode  EIRP/Max EIRP  NF/U/I       TD  TM  TC
+----       -----      -------  ----------  ----     ----  -------------  ------       --  --  --
+LAB-AP-03  LAB-GROUP  535      192.0.2.13  5 GHz    AP    18/24          -95/ 0/ 0    0   0   0
+LAB-AP-04  LAB-GROUP  535      192.0.2.14  2.4 GHz  AM    N/A            -96/ N/A/ 4  0   0   0
+NF: Noise Floor(dBm); U: Utilization(%); I: Interference(%)
+TD: Time used by data frames (%); TM: time used by mgnt frames(%); time used by ctrl frames (%)
+Total Radios:2

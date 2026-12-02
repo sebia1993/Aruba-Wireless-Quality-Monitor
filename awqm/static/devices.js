@@ -150,6 +150,155 @@ const sourceLabels = {
   transport_error:"CLI 통신 실패", budget_deferred:"시간 한도로 보류", cpu_protection:"CPU 보호로 보류",
   not_run:"미실행"
 };
+const parseReasonLabels = {
+  RESPONSE_EMPTY:"장비 응답이 비어 있음",
+  RESPONSE_INVALID:"응답 크기 또는 자료형 오류",
+  CLI_ERROR_RESPONSE:"CLI 오류 응답",
+  PAGING_INCOMPLETE:"페이지 표시 또는 제어문자가 남음",
+  TABLE_TITLE_MISSING:"예상 표 제목 없음",
+  TABLE_TITLE_AMBIGUOUS:"반복 표의 연속성 미확인",
+  TABLE_HEADER_UNRECOGNIZED:"필수 열 누락 또는 표 머리글 줄바꿈",
+  TABLE_HEADER_MISMATCH:"반복 머리글의 열 구조 불일치",
+  TABLE_ROW_LAYOUT:"데이터 행 줄바꿈 또는 예상 밖의 구분선",
+  TABLE_FOOTER_MISSING:"표 끝의 합계 없음",
+  TABLE_FOOTER_AMBIGUOUS:"표 끝의 합계가 여러 번 나타남",
+  TABLE_ROW_COUNT_MISMATCH:"합계와 수신한 행 수가 다름",
+  MULTIPLE_TABLE_BLOCKS:"여러 표 구획 감지",
+  UNEXPECTED_TRAILING_DATA:"알려진 범례·부가 통계 외의 데이터 감지",
+  TABLE_LEGEND_UNSUPPORTED:"미지원 범례 구조 감지",
+  CLI_RESPONSE_MIXED:"다른 명령 응답 혼입 감지",
+  CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",
+  FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음"
+};
+const warningLabels = {
+  BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"
+};
+const secondaryLabels = {
+  matched:"일치", mismatched:"불일치", not_comparable:"비교 불가", not_present:"부가 합계 미확인"
+};
+const diagAllowlist = [
+  "parser_contract","command_key","reason_code","warning_codes","title_count","title_line_numbers",
+  "header_count","header_column_count","page_transition_count","repeated_headers_accepted",
+  "received_row_count","primary_footer_count","declared_row_count","secondary_totals_present",
+  "secondary_consistency","prompt_status","echo_status","no_paging_status","received_bytes",
+  "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated"
+];
+const expandedDiagnostics = new Set();
+function safeDiagnosticsCopy(diag) {
+  const out = {};
+  for (const key of diagAllowlist) out[key] = diag[key] ?? null;
+  out.warning_codes = Array.isArray(diag.warning_codes) ? diag.warning_codes.filter(w => w in warningLabels) : [];
+  out.title_line_numbers = Array.isArray(diag.title_line_numbers) ? diag.title_line_numbers.slice(0, 20) : [];
+  out.field_validated = false;
+  return out;
+}
+async function copyDiagnostics(diag) {
+  const payload = JSON.stringify(safeDiagnosticsCopy(diag), null, 2);
+  window.__awqmLastCopiedDiagnostics = payload;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(payload);
+    } else {
+      const box = document.createElement("textarea");
+      box.value = payload;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.opacity = "0";
+      document.body.append(box);
+      box.select();
+      document.execCommand("copy");
+      box.remove();
+    }
+    status("구조 진단 정보를 복사했습니다. 원문과 식별정보는 포함되지 않습니다.");
+  } catch (_) {
+    status("클립보드 복사를 완료하지 못했습니다. 상세 항목을 확인하세요.");
+  }
+}
+function metric(value, unit = "") {
+  return value == null ? "미확인" : String(value) + unit;
+}
+function sourceStateText(slot, source) {
+  const diag = source.diagnostics || null;
+  if (slot.current_command === source.command) return "조회 중";
+  const code = source.reason_code || diag?.reason_code || null;
+  let state = sourceLabels[source.status] || "미측정";
+  if (source.status === "parsed") {
+    const repeated = diag?.repeated_headers_accepted;
+    if (typeof repeated === "number" && repeated > 0) {
+      state = source.rows != null
+        ? "조회 성공 · " + source.rows + "건 확인 · 반복 머리글 처리 " + repeated + "회"
+        : "조회 성공 · 반복 머리글 처리 " + repeated + "회";
+    } else if (source.rows === 0) {
+      state = "조회 성공 · 0건 확인";
+    } else if (source.rows != null) {
+      state = "조회 성공 · " + source.rows + "건 확인";
+    }
+    const warnings = Array.isArray(diag?.warning_codes) ? diag.warning_codes : [];
+    for (const w of warnings) {
+      if (warningLabels[w]) state += " · " + warningLabels[w];
+    }
+  } else if (source.status === "parse_error") {
+    if (code === "TABLE_ROW_COUNT_MISMATCH" && diag?.received_row_count != null && diag?.declared_row_count != null) {
+      state = "응답 해석 실패 · 수신 " + diag.received_row_count + "행 / 합계 " + diag.declared_row_count + "행";
+    } else if (code && parseReasonLabels[code]) {
+      state = "응답 해석 실패 · " + parseReasonLabels[code];
+    }
+  } else if (source.status === "transport_error") {
+    if ((code === "CLI_BOUNDARY_UNCONFIRMED" || code === "CLI_RESPONSE_MIXED") && parseReasonLabels[code]) {
+      state = "CLI 수신 실패 · " + parseReasonLabels[code];
+    }
+  }
+  if (source.last_success_at && (source.stale || slot.stale || !slot.running || source.status !== "parsed")) {
+    state += " · 이전 값";
+  }
+  return state;
+}
+function diagnosticsCell(slotId, source) {
+  const cell = el("td");
+  const diag = source.diagnostics;
+  if (!diag || typeof diag !== "object") {
+    cell.textContent = "—";
+    return cell;
+  }
+  const key = slotId + ":" + source.command;
+  const details = el("details");
+  details.className = "diag-details";
+  details.open = expandedDiagnostics.has(key);
+  details.addEventListener("toggle", () => {
+    if (details.open) expandedDiagnostics.add(key);
+    else expandedDiagnostics.delete(key);
+  });
+  details.append(el("summary", "진단 상세"));
+  const list = el("ul");
+  list.className = "diag-list";
+  const safe = safeDiagnosticsCopy(diag);
+  const codeText = safe.reason_code
+    ? safe.reason_code + (parseReasonLabels[safe.reason_code] ? " · " + parseReasonLabels[safe.reason_code] : "")
+    : "없음";
+  const warnText = safe.warning_codes.length
+    ? safe.warning_codes.map(w => w + " (" + warningLabels[w] + ")").join(", ")
+    : "없음";
+  const linesText = safe.title_line_numbers.length ? " (줄: " + safe.title_line_numbers.join(", ") + ")" : "";
+  const items = [
+    "오류 코드: " + codeText,
+    "경고: " + warnText,
+    "페이지 경계 처리: " + metric(safe.page_transition_count, "회") + " · 반복 머리글: " + metric(safe.repeated_headers_accepted, "회"),
+    "제목/머리글: 제목 " + metric(safe.title_count, "회") + linesText + " · 머리글 " + metric(safe.header_count, "회") + " · 열 " + metric(safe.header_column_count, "개"),
+    "행수/합계: 수신 " + metric(safe.received_row_count, "행") + " / 합계 " + metric(safe.declared_row_count, "행") + " · 부가 합계: " + (secondaryLabels[safe.secondary_consistency] || "미확인"),
+    "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
+    "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
+  ];
+  for (const text of items) list.append(el("li", text));
+  details.append(list);
+  const copyBtn = el("button", "진단 정보 복사");
+  copyBtn.type = "button";
+  copyBtn.className = "copy-diag";
+  copyBtn.dataset.command = source.command;
+  copyBtn.addEventListener("click", () => copyDiagnostics(diag));
+  details.append(copyBtn);
+  cell.append(details);
+  return cell;
+}
 function timestamp(value) {
   return value ? new Date(value * 1000).toLocaleString("ko-KR") : "—";
 }
@@ -177,13 +326,12 @@ function renderSources(slot, searching) {
   if (searching) return;
   for (const source of sources) {
     const row = el("tr");
-    let state = sourceLabels[source.status] || "미측정";
-    if (slot.current_command === source.command) state = "조회 중";
-    else if (source.status === "parsed" && source.rows != null) state = source.rows + "건 확인";
-    if (source.last_success_at && (source.stale || slot.stale || !slot.running || source.status !== "parsed")) state += " · 이전 값";
+    row.dataset.command = source.command || "";
+    const state = sourceStateText(slot, source);
     const next = slot.running && !slot.retry_at ? source.next_due_at : null;
     for (const value of [source.label, state, timestamp(source.last_success_at), timestamp(next)])
-      row.append(el("td",value));
+      row.append(el("td", value));
+    row.append(diagnosticsCell(slot.id, source));
     body.append(row);
   }
 }

@@ -313,3 +313,31 @@ class DeviceMonitorTests(unittest.TestCase):
         monitor.stop("WLC-1")
         self.assertTrue(closed.wait(1))
         self.assertFalse(monitor.state("WLC-1")["running"])
+
+    def test_failed_update_preserves_last_success_and_exposes_safe_diagnostics(self):
+        class FlakyRadio(Session):
+            def run(self, name, **kwargs):
+                if name == "show ap radio-summary" and self.calls.count(name) >= 1:
+                    self.calls.append(name)
+                    orig = self.responses[name]
+                    return orig + "\n" + orig
+                return super().run(name, **kwargs)
+
+        monitor = self.monitor(lambda p, pw, *, stopped: FlakyRadio(), interval=.02)
+        monitor.start(profile(), "private")
+        until(lambda: any(
+            s["command"] == "show ap radio-summary" and s["status"] == "parse_error"
+            for s in monitor.state("WLC-1").get("sources", [])
+        ))
+        state = monitor.state("WLC-1")
+        radio_source = next(s for s in state["sources"] if s["command"] == "show ap radio-summary")
+        self.assertEqual(radio_source["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertIsNotNone(radio_source["last_success_at"])
+        self.assertEqual(radio_source["diagnostics"]["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(radio_source["diagnostics"]["last_success_at"], int(radio_source["last_success_at"]))
+        self.assertIs(radio_source["diagnostics"]["field_validated"], False)
+        # Previous Radio rows remain visible with '이전 값', never overwritten with 0 rows.
+        self.assertTrue(state["tables"]["Radio"][1])
+        self.assertIn("이전 값", str(state["tables"]["Radio"][1]))
+        self.assertIn("여러 표 구획 감지", str(state["tables"]["명령 결과"]))
+        self.assertNotIn("private", str(state))

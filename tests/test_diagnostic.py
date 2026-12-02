@@ -113,3 +113,67 @@ class DiagnosticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root,mode="diagnostic")
             with self.assertRaises(ValueError):s.save(next(synthetic_rows(120)))
+
+    def test_parse_failure_does_not_poison_following_command(self):
+        from pathlib import Path
+        from test_cli_response import InteractiveChannel
+        from test_scheduler import Clock as ShellClock, Transport
+
+        root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
+        bad_radio = (root / "radio_two_tables_01.txt").read_text(encoding="utf-8")
+        good_active = (root / "active_6ghz_sparse_01.txt").read_text(encoding="utf-8")
+        good_db = (root / "db_long_normal_01.txt").read_text(encoding="utf-8")
+        good_assoc = (root / "assoc_normal_01.txt").read_text(encoding="utf-8")
+        good_bss = (root / "bss_pre89_phy_01.txt").read_text(encoding="utf-8")
+
+        prompt = b"(LAB-WLC) # "
+        script = {
+            "no paging\n": [b"no paging\r\n" + prompt],
+            "show cpuload\n": [b"show cpuload\r\nuser 10%, system 5%, idle 85%\r\n" + prompt],
+            "show ap radio-summary\n": [b"show ap radio-summary\r\n" + bad_radio.replace("\n", "\r\n").encode() + b"\r\n" + prompt],
+            "show ap active details\n": [b"show ap active details\r\n" + good_active.replace("\n", "\r\n").encode() + b"\r\n" + prompt],
+            "show ap database long\n": [b"show ap database long\r\n" + good_db.replace("\n", "\r\n").encode() + b"\r\n" + prompt],
+            "show ap association\n": [b"show ap association\r\n" + good_assoc.replace("\n", "\r\n").encode() + b"\r\n" + prompt],
+            "show ap bss-table\n": [b"show ap bss-table\r\n" + good_bss.replace("\n", "\r\n").encode() + b"\r\n" + prompt],
+        }
+        channel = InteractiveChannel([prompt], script)
+        clock = ShellClock()
+        session = ShellSession(Transport(channel), clock.now, clock.sleep)
+        self.addCleanup(session.close)
+        session.open()
+
+        results, _, rows = collect_readings(session, clock=clock.now, wall=lambda: 1700000000)
+        by_cmd = {r["command"]: r for r in rows}
+        self.assertEqual(by_cmd["show ap radio-summary"]["status"], "parse_error")
+        self.assertEqual(by_cmd["show ap radio-summary"]["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(by_cmd["show ap active details"]["status"], "parsed")
+        self.assertEqual(len(results["show ap active details"]), 2)
+        self.assertIsNone(by_cmd["show ap active details"]["diagnostics"]["reason_code"])
+        self.assertEqual(by_cmd["show ap bss-table"]["status"], "parsed")
+        self.assertEqual(len(results["show ap bss-table"]), 4)
+        self.assertFalse(channel.closed)
+
+    def test_boundary_loss_stops_round(self):
+        from test_cli_response import InteractiveChannel
+        from test_scheduler import Clock as ShellClock, Transport
+
+        prompt = b"(LAB-WLC) # "
+        # Mixed response during radio-summary must close the session and stop before active details.
+        script = {
+            "no paging\n": [b"no paging\r\n" + prompt],
+            "show cpuload\n": [b"show cpuload\r\nuser 10%, system 5%, idle 85%\r\n" + prompt],
+            "show ap radio-summary\n": [b"show ap database long\r\nAP Database\r\n" + prompt],
+        }
+        channel = InteractiveChannel([prompt], script)
+        clock = ShellClock()
+        session = ShellSession(Transport(channel), clock.now, clock.sleep)
+        session.open()
+
+        results, _, rows = collect_readings(session, clock=clock.now, wall=lambda: 1700000000)
+        self.assertEqual([r["command"] for r in rows], ["show cpuload", "show ap radio-summary"])
+        self.assertEqual(rows[1]["status"], "transport_error")
+        self.assertEqual(rows[1]["reason_code"], "CLI_RESPONSE_MIXED")
+        self.assertTrue(rows[1]["retryable_disconnect"])
+        self.assertNotIn("show ap active details", results)
+        self.assertEqual(channel.sent, ["no paging\n", "show cpuload\n", "show ap radio-summary\n"])
+        self.assertTrue(channel.closed)

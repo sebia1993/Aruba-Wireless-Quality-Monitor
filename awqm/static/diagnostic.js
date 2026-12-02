@@ -1219,6 +1219,58 @@ function operationsPanel(){
         el("p","구현·설정 상태와 현재 연결의 최근 파싱 결과를 구분합니다. 성공한 파싱도 실제 장비 지원·권한·지표 의미 검증을 보장하지 않습니다. 조회 시 SSH 명령을 추가 실행하지 않습니다."));
       const implementations={base:"기본 수집",detail:"정밀 수집",detail_variant:"정밀 수집 (BSSID 변형)",protected_detail:"승인 대상 정밀 수집",offline:"오프라인 파서",pending:"미구현"};
       const observations={parsed_response:"응답 파싱 성공",permission_denied:"권한 거부",unsupported:"명령 미지원 응답",parse_error:"파싱 실패",transport_error:"전송 오류",withheld:"수집 보류",detail_unavailable:"정밀 조회 불가",unobserved:"미관측"};
+      const parseReasons={
+        RESPONSE_EMPTY:"장비 응답이 비어 있음",RESPONSE_INVALID:"응답 크기 또는 자료형 오류",
+        CLI_ERROR_RESPONSE:"CLI 오류 응답",PAGING_INCOMPLETE:"페이지 표시 또는 제어문자가 남음",
+        TABLE_TITLE_MISSING:"예상 표 제목 없음",TABLE_TITLE_AMBIGUOUS:"반복 표의 연속성 미확인",
+        TABLE_HEADER_UNRECOGNIZED:"필수 열 누락 또는 표 머리글 줄바꿈",TABLE_HEADER_MISMATCH:"반복 머리글의 열 구조 불일치",
+        TABLE_ROW_LAYOUT:"데이터 행 줄바꿈 또는 예상 밖의 구분선",TABLE_FOOTER_MISSING:"표 끝의 합계 없음",
+        TABLE_FOOTER_AMBIGUOUS:"표 끝의 합계가 여러 번 나타남",TABLE_ROW_COUNT_MISMATCH:"합계와 수신한 행 수가 다름",
+        MULTIPLE_TABLE_BLOCKS:"여러 표 구획 감지",UNEXPECTED_TRAILING_DATA:"알려진 범례·부가 통계 외의 데이터 감지",
+        TABLE_LEGEND_UNSUPPORTED:"미지원 범례 구조 감지",CLI_RESPONSE_MIXED:"다른 명령 응답 혼입 감지",
+        CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음"
+      };
+      const warningLabels={BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"};
+      const diagAllowlist=[
+        "parser_contract","command_key","reason_code","warning_codes","title_count","title_line_numbers",
+        "header_count","header_column_count","page_transition_count","repeated_headers_accepted",
+        "received_row_count","primary_footer_count","declared_row_count","secondary_totals_present",
+        "secondary_consistency","prompt_status","echo_status","no_paging_status","received_bytes",
+        "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated"
+      ];
+      function safeDiag(d){
+        const copy={};
+        for(const k of diagAllowlist)copy[k]=d[k]??null;
+        copy.warning_codes=Array.isArray(d.warning_codes)?d.warning_codes.filter(w=>w in warningLabels):[];
+        copy.title_line_numbers=Array.isArray(d.title_line_numbers)?d.title_line_numbers.slice(0,20):[];
+        copy.field_validated=false;
+        return copy;
+      }
+      function diagSummaryNode(entry){
+        const d=entry.diagnostics;
+        if(!d||typeof d!=="object")return "—";
+        const safe=safeDiag(d);
+        const box=el("details");
+        box.append(el("summary","진단 상세"));
+        const m=v=>v==null?"미확인":String(v);
+        const parts=[
+          "오류 코드: "+(safe.reason_code||"없음"),
+          "페이지 경계: "+m(safe.page_transition_count)+"회 · 반복 머리글: "+m(safe.repeated_headers_accepted)+"회",
+          "제목/머리글: "+m(safe.title_count)+"회 / "+m(safe.header_count)+"회 · 열 "+m(safe.header_column_count)+"개",
+          "행수/합계: "+m(safe.received_row_count)+" / "+m(safe.declared_row_count)+" · 부가: "+(safe.secondary_consistency||"미확인")
+        ];
+        if(safe.warning_codes.length)parts.push("경고: "+safe.warning_codes.map(w=>warningLabels[w]||w).join(", "));
+        for(const line of parts)box.append(el("div",line));
+        const btn=el("button","진단 정보 복사");
+        btn.type="button";
+        btn.addEventListener("click",()=>{
+          const text=JSON.stringify(safe,null,2);
+          window.__awqmLastCopiedDiagnostics=text;
+          if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).catch(()=>{});
+        });
+        box.append(btn);
+        return box;
+      }
       for(const id of Object.keys(state.controllers)){
         capability.append(el("h4",id));
         const entries=rows.get(id)?.cli_capabilities;
@@ -1227,10 +1279,15 @@ function operationsPanel(){
         capability.append(el("p","기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 "+
           (observed?observed+" · 수신 "+kst(version.observed_at):"미확인")));
         if(!Array.isArray(entries)){capability.append(el("p","현재 CLI 상태 미확인"));continue;}
-        capability.append(table(["ID","CLI (템플릿)","구현","설정","차단 유지","최근 관측","관측 시각 KST"],
-          entries.map(x=>[x.id,x.command,implementations[x.implementation]||"미확인",
-            x.configured?"설정됨":"미설정",x.disabled_latched?"차단":"—",
-            observations[x.observation]||"미관측",x.observed_at==null?"—":kst(x.observed_at)])));
+        capability.append(table(["ID","CLI (템플릿)","구현","설정","차단 유지","최근 관측","관측 시각 KST","구조 진단"],
+          entries.map(x=>{
+            let obs=observations[x.observation]||"미관측";
+            if(x.reason_code&&parseReasons[x.reason_code])obs+=" · "+parseReasons[x.reason_code];
+            else if(x.observation==="parsed_response"&&x.diagnostics?.repeated_headers_accepted>0)obs+=" · 반복 머리글 처리 "+x.diagnostics.repeated_headers_accepted+"회";
+            return [x.id,x.command,implementations[x.implementation]||"미확인",
+              x.configured?"설정됨":"미설정",x.disabled_latched?"차단":"—",
+              obs,x.observed_at==null?"—":kst(x.observed_at),diagSummaryNode(x)];
+          })));
       }
       out.append(capability);
       const ports=el("details");

@@ -1,0 +1,8 @@
+Active AP Table
+---------------
+Name        Group      IP Address  AP Type  Flags  Uptime           Outer IP  Cluster Role  Active Clients  Standby Clients  Radio 0 Band Ch/EIRP/MaxEIRP/Clients  Radio 1 Band Ch/EIRP/MaxEIRP/Clients  Radio 2 Band Ch/EIRP/MaxEIRP/Clients
+----        -----      ----------  -------  -----  ------           --------  ------------  --------------  ---------------  ------------------------------------  ------------------------------------  ------------------------------------
+LAB-AP-635  LAB-GROUP  192.0.2.21  635      A2a    20d:13h:52m:55s  N/A                     0               0                                                                                            AP:6GHz-HE:37S/15.0/21.8/0
+Flags: 1 = 802.1x authenticated AP; 2 = Using IKE version 2;
+LAB-AP-535  LAB-GROUP  192.0.2.22  535      2a     5d:02h:10m:00s   N/A       A             6               0                AP:5GHz-HE:44+/18.0/24.0/4            AP:2.4GHz-HE:6/12.0/20.0/2
+Num APs:1

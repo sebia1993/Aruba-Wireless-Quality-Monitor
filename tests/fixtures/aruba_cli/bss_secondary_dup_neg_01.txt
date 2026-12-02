@@ -1,0 +1,13 @@
+fm (forward mode): T-Tunnel, S-Split, D-Decrypt Tunnel, B-Bridge (s-standard, p-persistent, b-backup, a-always), n-anyspot
+cluster (cluster role): U-UAC, A-AAC, sU-Standby UAC, sA-Standby AAC
+Aruba AP BSS Table
+------------------
+bss                ess           port  ip          band/ht-mode/bandwidth  ch/EIRP/max-EIRP  type  cur-cl  ap name     in-t(s)  tot-t   mtu   acl-state  acl  fm  flags  cluster            datazone
+---                ---           ----  --          ----------------------  ----------------  ----  ------  -------     -------  -----   ---   ---------  ---  --  -----  -------            --------
+02:a3:1e:ff:db:d2  LAB-WPA3-AES  N/A   192.0.2.93  5GHz/VHT/20MHz          40/16.0/26.2      ap    1       LAB-AP-535  0        27s     1500  -          2    T   TWz3   U (AAC=192.0.2.9)  no
+02:a3:1e:ff:db:c0  LAB-LOC-TEST  N/A   192.0.2.93  2.4GHz/HT/20MHz         11/4.5/22.5       ap    0       LAB-AP-535  0        9m:27s  1500  -          89   Bs  dKT    U (AAC=192.0.2.9)  no
+Channel followed by "*" indicates channel selected due to unsupported configured channel.
+"Spectrum" followed by "^" indicates Local Spectrum Override in effect.
+Num APs:2
+Num Associations:1
+Num Associations:1

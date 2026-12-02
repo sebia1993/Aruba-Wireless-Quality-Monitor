@@ -5,7 +5,21 @@ successful parse never enables real Airtime automatically.
 """
 from dataclasses import dataclass, asdict
 import re
-from .aos8 import cleaned,norm,table,mac,ip,band,field_num,channel_info,ParseError
+from .aos8 import (
+    _attach_field_diagnostics,
+    _parse_policy_table,
+    cleaned,
+    norm,
+    table,
+    mac,
+    ip,
+    band,
+    field_num,
+    channel_info,
+    ParseError,
+)
+from .cli_response import ParseContext
+from .cli_tables import BSS_TABLE_POLICY
 from .model import delta, number
 from .analysis import retry_ratio,client_quality
 
@@ -78,32 +92,60 @@ def station_stats(text):
     if out["retried"]>out["sent"]:raise ParseError("retry counter inconsistent")
     return out
 
-def bss_table(text):
+def bss_table(text, *, context: ParseContext | None = None):
     required=("bss","ess","ip","ch/eirp/max-eirp","type","cur-cl","ap name","fm")
-    rows=table(text,"Aruba AP BSS Table",required,r"Num APs:\s*(\d+)",
-               one_of=("phy","band/ht-mode/bandwidth"))
+    parsed=_parse_policy_table(
+        text,
+        "Aruba AP BSS Table",
+        required,
+        r"Num APs:\s*(\d+)",
+        one_of=("phy","band/ht-mode/bandwidth"),
+        policy=BSS_TABLE_POLICY,
+        context=context,
+    )
+    diag = parsed.diagnostics
+    if "phy" in parsed.columns:
+        diag.parser_contract = "aos8_bss_pre_8_9_v2"
+    else:
+        diag.parser_contract = "aos8_bss_8_9_plus_v2"
     result=[]
-    for r in rows:
-        if "phy" in r:
-            # Pre-8.9 PHY values identify the band but do not report channel width.
-            phy=r["phy"].lower()
-            if phy not in ("a","a-ht","a-vht","g","g-ht"):
-                raise ParseError("unsupported BSS PHY")
-            radio_band="5GHz" if phy.startswith("a") else "2.4GHz"
-            width=None
+    try:
+        for r in parsed.rows:
+            if "phy" in r:
+                # Pre-8.9 PHY values identify the band but do not report channel width.
+                phy=r["phy"].lower()
+                if phy not in ("a","a-ht","a-vht","g","g-ht"):
+                    raise ParseError("unsupported BSS PHY")
+                radio_band="5GHz" if phy.startswith("a") else "2.4GHz"
+                width=None
+            else:
+                info=r["band/ht-mode/bandwidth"].split("/")
+                if len(info)!=3 or info[2] not in ("20MHz","40MHz","80MHz","160MHz","80+80MHz"):
+                    raise ParseError("unsupported BSS band/width")
+                radio_band=band(info[0])
+                width=info[2]
+            chan=r["ch/eirp/max-eirp"].split("/")
+            if len(chan)!=3:raise ParseError("invalid BSS channel field")
+            channel,_=channel_info(chan[0])
+            role=r.get("cluster","")
+            result.append(dict(bssid=mac(r["bss"]),ssid=r["ess"],ap_name=r["ap name"],ip=ip(r["ip"]),
+                band=radio_band,width=width,channel=channel,forward_mode=r["fm"],role=role,
+                service=r["type"].lower()=="ap",clients=count(r["cur-cl"])))
+    except ParseError as exc:
+        _attach_field_diagnostics(exc, diag)
+    if "num_associations" in parsed.secondary_totals:
+        diag.secondary_totals_present = True
+        if all(item["clients"] is not None for item in result):
+            if sum(item["clients"] for item in result) == parsed.secondary_totals["num_associations"]:
+                diag.secondary_consistency = "matched"
+            else:
+                diag.secondary_consistency = "mismatched"
+                diag.add_warning("BSS_SECONDARY_TOTAL_MISMATCH")
         else:
-            info=r["band/ht-mode/bandwidth"].split("/")
-            if len(info)!=3 or info[2] not in ("20MHz","40MHz","80MHz","160MHz","80+80MHz"):
-                raise ParseError("unsupported BSS band/width")
-            radio_band=band(info[0])
-            width=info[2]
-        chan=r["ch/eirp/max-eirp"].split("/")
-        if len(chan)!=3:raise ParseError("invalid BSS channel field")
-        channel,_=channel_info(chan[0])
-        role=r.get("cluster","")
-        result.append(dict(bssid=mac(r["bss"]),ssid=r["ess"],ap_name=r["ap name"],ip=ip(r["ip"]),
-            band=radio_band,width=width,channel=channel,forward_mode=r["fm"],role=role,
-            service=r["type"].lower()=="ap",clients=count(r["cur-cl"])))
+            diag.secondary_consistency = "not_comparable"
+    else:
+        diag.secondary_totals_present = False
+        diag.secondary_consistency = "not_present"
     return result
 
 def match_bss(bssid,ssid,bsses,radios):

@@ -81,3 +81,72 @@ class ClientTests(unittest.TestCase):
         self.assertIsNone(analyze(p,c,rad(),False,peers())["candidate"])
         self.assertIsNone(estimate_payload([(1000,24)],60))
         self.assertAlmostEqual(estimate_payload([(3_000_000,24)],60,True),100/60)
+
+    def test_bss_manifest_profiles_and_secondary_total_diagnostics(self):
+        import json
+        from pathlib import Path
+        from awqm.cli_response import offline_context
+
+        root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        for entry in manifest["fixtures"]:
+            if entry["command"] != "show ap bss-table":
+                continue
+            text = (root / entry["file"]).read_text(encoding="utf-8")
+            ctx = offline_context("show ap bss-table")
+            with self.subTest(fixture=entry["id"]):
+                if entry["expected_status"] == "parsed":
+                    rows = bss_table(text, context=ctx)
+                    self.assertEqual(len(rows), entry["expected_count"])
+                    self.assertEqual(list(ctx.diagnostics.warning_codes), entry.get("expected_warnings", []))
+                else:
+                    with self.assertRaises(ParseError) as err:
+                        bss_table(text, context=ctx)
+                    self.assertEqual(err.exception.code, entry["expected_reason"])
+
+        # V13: 4 BSS rows for 1 physical AP name -> Num APs:4 checked against BSS row count 4, cur-cl sum 2 matches Num Associations:2.
+        pre_ctx = offline_context("show ap bss-table")
+        pre_rows = bss_table((root / "bss_pre89_phy_01.txt").read_text(encoding="utf-8"), context=pre_ctx)
+        self.assertEqual(len(pre_rows), 4)
+        self.assertEqual({r["ap_name"] for r in pre_rows}, {"LAB-AP-204"})
+        self.assertEqual(sum(r["clients"] for r in pre_rows), 2)
+        self.assertEqual(pre_ctx.diagnostics.parser_contract, "aos8_bss_pre_8_9_v2")
+        self.assertTrue(pre_ctx.diagnostics.secondary_totals_present)
+        self.assertEqual(pre_ctx.diagnostics.secondary_consistency, "matched")
+        self.assertEqual(pre_ctx.diagnostics.warning_codes, ())
+
+        # V16: 8.9/8.10 and 8.11/8.12 modern profiles preserve blank cluster and U (AAC=...) role.
+        mod_ctx = offline_context("show ap bss-table")
+        mod_rows = bss_table((root / "bss_811_812_01.txt").read_text(encoding="utf-8"), context=mod_ctx)
+        self.assertEqual(mod_ctx.diagnostics.parser_contract, "aos8_bss_8_9_plus_v2")
+        self.assertEqual(mod_rows[0]["role"], "U (AAC=192.0.2.9)")
+        self.assertEqual(mod_ctx.diagnostics.secondary_consistency, "matched")
+
+        # V14: primary valid, secondary mismatched -> warning only, raw cur-cl preserved untouched.
+        warn_ctx = offline_context("show ap bss-table")
+        warn_rows = bss_table((root / "bss_secondary_mismatch_warn_01.txt").read_text(encoding="utf-8"), context=warn_ctx)
+        self.assertEqual([r["clients"] for r in warn_rows], [1, 2])
+        self.assertEqual(warn_ctx.diagnostics.secondary_consistency, "mismatched")
+        self.assertEqual(warn_ctx.diagnostics.warning_codes, ("BSS_SECONDARY_TOTAL_MISMATCH",))
+
+        # Absent secondary total does not fail and reports not_present.
+        no_sec_ctx = offline_context("show ap bss-table")
+        fields = ["bss", "ess", "ip", "band/ht-mode/bandwidth", "ch/EIRP/max-EIRP", "type", "cur-cl", "ap name", "fm"]
+        no_sec = table("Aruba AP BSS Table", fields,
+                       [["02:00:00:00:00:11", "LAB", "192.0.2.10", "5GHz/HE/20MHz", "44/18/24", "ap", 3, "LAB-AP", "T"]],
+                       "Num APs:1")
+        self.assertEqual(len(bss_table(no_sec, context=no_sec_ctx)), 1)
+        self.assertFalse(no_sec_ctx.diagnostics.secondary_totals_present)
+        self.assertEqual(no_sec_ctx.diagnostics.secondary_consistency, "not_present")
+        self.assertEqual(no_sec_ctx.diagnostics.warning_codes, ())
+
+        # Non-numeric cur-cl with Num Associations present -> not_comparable (no false mismatch warning).
+        na_ctx = offline_context("show ap bss-table")
+        na_bss = table("Aruba AP BSS Table", fields,
+                       [["02:00:00:00:00:11", "LAB", "192.0.2.10", "5GHz/HE/20MHz", "44/18/24", "ap", "-", "LAB-AP", "T"]],
+                       "Num APs:1\nNum Associations:0")
+        rows_na = bss_table(na_bss, context=na_ctx)
+        self.assertIsNone(rows_na[0]["clients"])
+        self.assertTrue(na_ctx.diagnostics.secondary_totals_present)
+        self.assertEqual(na_ctx.diagnostics.secondary_consistency, "not_comparable")
+        self.assertEqual(na_ctx.diagnostics.warning_codes, ())

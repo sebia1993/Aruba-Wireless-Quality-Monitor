@@ -5,6 +5,7 @@ import re
 from threading import RLock, Thread
 import time
 
+from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor
 from .desktop_endpoint import dashboard_url
@@ -151,6 +152,17 @@ class DeviceWeb:
                     or state.get("status") == "중지됨" or state.get("status") in FAILURES):
                 name_status = None
             names[slot] = hostname
+            raw_sources = state.get("sources", [])
+            safe_sources = []
+            for src in raw_sources:
+                if not isinstance(src, dict):
+                    continue
+                item = dict(src)
+                if "diagnostics" in item:
+                    item["diagnostics"] = sanitize_diagnostics(item["diagnostics"])
+                if "reason_code" in item and item["reason_code"] not in PARSE_REASON_LABELS:
+                    item["reason_code"] = None
+                safe_sources.append(item)
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
                 "hostname": hostname, "hostname_checked_at": checked_at,
@@ -163,7 +175,7 @@ class DeviceWeb:
                 "connection": state.get("connection", "미연결"), "cli": state.get("cli", "미실행"),
                 "observation": state.get("observation") or "미측정",
                 "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),
-                "next_poll_at": state.get("next_poll_at"), "sources": state.get("sources", []),
+                "next_poll_at": state.get("next_poll_at"), "sources": safe_sources,
             })
         if query is None:
             if id not in saved:

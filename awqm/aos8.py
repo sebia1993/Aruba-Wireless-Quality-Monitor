@@ -7,29 +7,25 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import ipaddress
 import re
+from .cli_response import PARSE_REASON_LABELS, ParseContext, ParseDiagnostics
+from .cli_tables import (
+    ACTIVE_DETAILS_POLICY,
+    ASSOCIATION_POLICY,
+    DATABASE_LONG_POLICY,
+    RADIO_SUMMARY_POLICY,
+    TableScanError,
+    parse_cli_table,
+)
 from .model import Radio, number
 
-PARSE_REASON_LABELS = {
-    "RESPONSE_EMPTY": "장비 응답이 비어 있음",
-    "RESPONSE_INVALID": "응답 크기 또는 자료형 오류",
-    "CLI_ERROR_RESPONSE": "CLI 오류 응답",
-    "PAGING_INCOMPLETE": "페이지 표시 또는 제어문자가 남음",
-    "TABLE_TITLE_MISSING": "예상 표 제목 없음",
-    "TABLE_TITLE_AMBIGUOUS": "같은 표 제목이 여러 번 나타남",
-    "TABLE_HEADER_UNRECOGNIZED": "필수 열 누락 또는 표 머리글 줄바꿈",
-    "TABLE_ROW_LAYOUT": "데이터 행 줄바꿈 또는 예상 밖의 구분선",
-    "TABLE_FOOTER_MISSING": "표 끝의 합계 없음",
-    "TABLE_FOOTER_AMBIGUOUS": "표 끝의 합계가 여러 번 나타남",
-    "TABLE_ROW_COUNT_MISMATCH": "합계와 수신한 행 수가 다름",
-    "FIELD_INVALID": "필드 값 또는 단위를 해석할 수 없음",
-}
 
 class ParseError(ValueError):
-    def __init__(self, message, *, code="FIELD_INVALID", rows=None, columns=None):
+    def __init__(self, message, *, code="FIELD_INVALID", rows=None, columns=None, diagnostics=None):
         super().__init__(message)
         self.code = code
         self.rows = rows
         self.columns = columns
+        self.diagnostics = diagnostics
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
@@ -53,8 +49,32 @@ def cleaned(text):
 def norm(s):
     return re.sub(r"\s+"," ",s.strip()).lower()
 
-def table(text, title, required, footer, *, one_of=()):
+def _parse_policy_table(text, title, required, footer, *, one_of=(), policy, context=None):
+    try:
+        return parse_cli_table(
+            text,
+            title=title,
+            required=required,
+            footer=footer,
+            one_of=one_of,
+            policy=policy,
+            context=context,
+        )
+    except TableScanError as exc:
+        raise ParseError(
+            str(exc),
+            code=exc.code,
+            rows=exc.diagnostics.received_row_count,
+            columns=exc.diagnostics.header_column_count,
+            diagnostics=exc.diagnostics,
+        ) from None
+
+def table(text, title, required, footer, *, one_of=(), policy=None, context=None):
     """Parse aligned CLI columns by separator offsets, including blank fields."""
+    if policy is not None:
+        return _parse_policy_table(
+            text, title, required, footer, one_of=one_of, policy=policy, context=context
+        ).rows
     lines=cleaned(text).splitlines()
     titles=[i for i,line in enumerate(lines) if norm(line)==norm(title)]
     if not titles:
@@ -143,78 +163,146 @@ def channel_info(s):
         raise ParseError("unsupported channel")
     return int(m[1]), {"+":40,"-":40,"E":80,"S":160,"":20}[m[2]] if "E+" not in s else None
 
-def radio_summary(text):
-    required=("name","group","ap type","ip address","band","mode","nf/u/i","td","tm","tc")
-    eirp_headers=("eirp/maxeirp","eirp/max eirp")
-    rows=table(text,"APs Radios information",required,r"Total Radios:\s*(\d+)",one_of=eirp_headers)
+def _attach_field_diagnostics(exc, diag):
+    diag.reason_code = exc.code if exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
+    exc.diagnostics = diag
+    if exc.rows is None:
+        exc.rows = diag.received_row_count
+    if exc.columns is None:
+        exc.columns = diag.header_column_count
+    raise exc
+
+def radio_summary(text, *, context: ParseContext | None = None):
+    required=("name","group","ap type","ip address","band","mode","eirp/maxeirp","nf/u/i","td","tm","tc")
+    parsed=_parse_policy_table(
+        text,
+        "APs Radios information",
+        required,
+        r"Total Radios:\s*(\d+)",
+        policy=RADIO_SUMMARY_POLICY,
+        context=context,
+    )
     out=[]
-    for r in rows:
-        mode=r["mode"]
-        active=bool(re.match(r"^AP[\^?]?(?:$|:)",mode))
-        if not active and not re.match(r"^(?:AM|Spectrum|Disabled|Down|Off|Monitor)(?:$|[:^?])",mode,re.I):
-            raise ParseError("unsupported radio mode")
-        ch=None; width=None
-        if active and ":" in mode:
-            ch,width=channel_info(mode.rsplit(":",1)[1])
-        # N/A contains a slash itself. Parse complete tokens, not slash fragments.
-        token=r"(N/A|NA|[+-]?(?:\d+(?:\.\d*)?|\.\d+)|-)"
-        match=re.fullmatch(r"\s*"+token+r"\s*/\s*"+token+r"\s*/\s*"+token+r"\s*",r["nf/u/i"],re.I)
-        if not match:
-            raise ParseError("NF/U/I triplet missing or malformed")
-        nf,u,i=(field_num(v,*limits) for v,limits in zip(match.groups(),((-130,0),(0,100),(0,100))))
-        out.append(dict(name=r["name"],group=r["group"],model=r["ap type"],ip=ip(r["ip address"]),
-                        band=band(r["band"]),mode=mode,channel=ch,width=width,service=active,
-                        noise=nf,utilization=u,interference=i,eirp_raw=r.get("eirp/maxeirp",r.get("eirp/max eirp")),
-                        td=r["td"],tm=r["tm"],tc=r["tc"]))
+    try:
+        for r in parsed.rows:
+            mode=r["mode"]
+            active=bool(re.match(r"^AP[\^?]?(?:$|:)",mode))
+            if not active and not re.match(r"^(?:AM|Spectrum|Disabled|Down|Off|Monitor)(?:$|[:^?])",mode,re.I):
+                raise ParseError("unsupported radio mode")
+            ch=None; width=None
+            if active and ":" in mode:
+                ch,width=channel_info(mode.rsplit(":",1)[1])
+            # N/A contains a slash itself. Parse complete tokens, not slash fragments.
+            token=r"(N/A|NA|[+-]?(?:\d+(?:\.\d*)?|\.\d+)|-)"
+            match=re.fullmatch(r"\s*"+token+r"\s*/\s*"+token+r"\s*/\s*"+token+r"\s*",r["nf/u/i"],re.I)
+            if not match:
+                raise ParseError("NF/U/I triplet missing or malformed")
+            nf,u,i=(field_num(v,*limits) for v,limits in zip(match.groups(),((-130,0),(0,100),(0,100))))
+            out.append(dict(name=r["name"],group=r["group"],model=r["ap type"],ip=ip(r["ip address"]),
+                            band=band(r["band"]),mode=mode,channel=ch,width=width,service=active,
+                            noise=nf,utilization=u,interference=i,eirp_raw=r["eirp/maxeirp"],
+                            td=r["td"],tm=r["tm"],tc=r["tc"]))
+    except ParseError as exc:
+        _attach_field_diagnostics(exc, parsed.diagnostics)
     return out
 
-def inventory(text):
-    rows=table(text,"AP Database",("name","group","ap type","ip address","status","switch ip","standby ip","wired mac address"),r"Total APs:\s*(\d+)")
+def inventory(text, *, context: ParseContext | None = None):
+    parsed=_parse_policy_table(
+        text,
+        "AP Database",
+        ("name","group","ap type","ip address","status","switch ip","standby ip","wired mac address"),
+        r"Total APs:\s*(\d+)",
+        policy=DATABASE_LONG_POLICY,
+        context=context,
+    )
     out=[]
-    for r in rows:
-        out.append(dict(name=r["name"],group=r["group"],model=r["ap type"],
-                        ip=ip(r["ip address"]) if r["ip address"] not in ("N/A","-","") else None,
-                        mac=mac(r["wired mac address"]),status=r["status"],
-                        switch_ip=r["switch ip"],standby_ip=r["standby ip"],serial=r.get("serial #")))
+    try:
+        for r in parsed.rows:
+            out.append(dict(name=r["name"],group=r["group"],model=r["ap type"],
+                            ip=ip(r["ip address"]) if r["ip address"] not in ("N/A","-","") else None,
+                            mac=mac(r["wired mac address"]),status=r["status"],
+                            switch_ip=r["switch ip"],standby_ip=r["standby ip"],serial=r.get("serial #")))
+    except ParseError as exc:
+        _attach_field_diagnostics(exc, parsed.diagnostics)
     return out
 
-def active_details(text):
-    rows=table(text,"Active AP Table",("name","ip address","cluster role"),r"(?:Num|Total) APs:\s*(\d+)")
+def active_details(text, *, context: ParseContext | None = None):
+    parsed=_parse_policy_table(
+        text,
+        "Active AP Table",
+        ("name","ip address","cluster role"),
+        r"Num APs:\s*(\d+)",
+        policy=ACTIVE_DETAILS_POLICY,
+        context=context,
+    )
+    if parsed.footer_alias_used:
+        parsed.diagnostics.parser_contract = "aos8_active_details_total_alias_v2"
     out=[]
-    for r in rows:
-        roles=set(filter(None,re.split(r"[,/\s]+",r["cluster role"])))
-        if not roles or not roles<={"A","SA","U","SU"}:
-            # No role evidence is not AAC.
-            roles=set()
-        radios=[]
-        for key,val in r.items():
-            match=re.match(r"radio (\d+) band ",key)
-            if not match or not val:
-                continue
-            rm=re.fullmatch(r"AP[\^?]?:(2\.4|5|6)GHz(?:-[^:]+)?:([^/]+)/([^/]+)/([^/]+)/(\d+)",val)
-            if not rm:
-                continue
-            ch,width=channel_info(rm[2])
-            radios.append(dict(radio_id=int(match[1]),band=band(rm[1]),channel=ch,width=width,clients=int(rm[5])))
-        out.append(dict(name=r["name"],ip=ip(r["ip address"]),roles=sorted(roles),radios=radios))
+    try:
+        for r in parsed.rows:
+            roles=set(filter(None,re.split(r"[,/\s]+",r["cluster role"])))
+            if not roles or not roles<={"A","SA","U","SU"}:
+                # No role evidence is not AAC.
+                roles=set()
+            radios=[]
+            for key,val in r.items():
+                match=re.match(r"radio (\d+) band ",key)
+                if not match or not val:
+                    continue
+                rm=re.fullmatch(r"AP[\^?]?:(2\.4|5|6)GHz(?:-[^:]+)?:([^/]+)/([^/]+)/([^/]+)/(\d+)",val)
+                if not rm:
+                    continue
+                ch,width=channel_info(rm[2])
+                radios.append(dict(radio_id=int(match[1]),band=band(rm[1]),channel=ch,width=width,clients=int(rm[5])))
+            out.append(dict(name=r["name"],ip=ip(r["ip address"]),roles=sorted(roles),radios=radios))
+    except ParseError as exc:
+        _attach_field_diagnostics(exc, parsed.diagnostics)
     return out
 
-def associations(text):
-    rows=table(text,"Association Table",("name","bssid","mac","auth","assoc","essid","flags"),r"Num Clients:\s*(\d+)")
-    return [dict(ap_name=r["name"],bssid=mac(r["bssid"]),client_mac=mac(r["mac"]),ssid=r["essid"],
-                 active="A" in r["flags"] and r["assoc"].lower()=="y",
-                 authenticated=r["auth"].lower()=="y",flags=r["flags"],
-                 association_time=r.get("assoc. time"),
-                 aid=int(r["aid"]) if re.fullmatch(r"\d+",r.get("aid","")) else None,
-                 num_assoc=int(r["num assoc"]) if re.fullmatch(r"\d+",r.get("num assoc","")) else None) for r in rows]
+def associations(text, *, context: ParseContext | None = None):
+    parsed=_parse_policy_table(
+        text,
+        "Association Table",
+        ("name","bssid","mac","auth","assoc","essid","flags"),
+        r"Num Clients:\s*(\d+)",
+        policy=ASSOCIATION_POLICY,
+        context=context,
+    )
+    try:
+        return [dict(ap_name=r["name"],bssid=mac(r["bssid"]),client_mac=mac(r["mac"]),ssid=r["essid"],
+                     active="A" in r["flags"] and r["assoc"].lower()=="y",
+                     authenticated=r["auth"].lower()=="y",flags=r["flags"],
+                     association_time=r.get("assoc. time"),
+                     aid=int(r["aid"]) if re.fullmatch(r"\d+",r.get("aid","")) else None,
+                     num_assoc=int(r["num assoc"]) if re.fullmatch(r"\d+",r.get("num assoc","")) else None) for r in parsed.rows]
+    except ParseError as exc:
+        _attach_field_diagnostics(exc, parsed.diagnostics)
 
-def cpu_load(text):
-    matches=list(re.finditer(r"(?im)^\s*user\s+([\d.]+)%,\s*system\s+([\d.]+)%,\s*idle\s+([\d.]+)%\s*$",cleaned(text)))
-    if len(matches)!=1:
-        raise ParseError("CPU sample missing or ambiguous")
-    user,system,idle=(field_num(v,0,100) for v in matches[0].groups())
-    if abs(user+system+idle-100)>1.1:
-        raise ParseError("CPU percentages inconsistent")
+def cpu_load(text, *, context: ParseContext | None = None):
+    diag = (
+        context.diagnostics
+        if context is not None
+        else ParseDiagnostics(command_key="show cpuload", source_kind="legacy", field_validated=False)
+    )
+    diag.parser_contract = "aos8_cpuload_v1"
+    if not diag.command_key:
+        diag.command_key = "show cpuload"
+    diag.field_validated = False
+    try:
+        if context is not None and context.evidence.source == "ssh" and context.evidence.prompt_status != "matched":
+            raise ParseError("SSH prompt boundary unconfirmed", code="CLI_BOUNDARY_UNCONFIRMED")
+        matches=list(re.finditer(r"(?im)^\s*user\s+([\d.]+)%,\s*system\s+([\d.]+)%,\s*idle\s+([\d.]+)%\s*$",cleaned(text)))
+        if len(matches)!=1:
+            raise ParseError("CPU sample missing or ambiguous")
+        user,system,idle=(field_num(v,0,100) for v in matches[0].groups())
+        if abs(user+system+idle-100)>1.1:
+            raise ParseError("CPU percentages inconsistent")
+    except ParseError as exc:
+        diag.reason_code = exc.code if exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
+        exc.diagnostics = diag
+        raise
+    diag.received_row_count = 1
+    diag.reason_code = None
     return round(100-idle,2)
 
 @dataclass(frozen=True)

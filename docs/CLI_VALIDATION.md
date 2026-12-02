@@ -15,9 +15,15 @@ python -m awqm.probe radio path/to/local-radio-output.txt
 python -m awqm.probe active path/to/local-active-output.txt
 python -m awqm.probe inventory path/to/local-inventory-output.txt
 python -m awqm.probe association path/to/local-association-output.txt
+python -m awqm.probe bss path/to/local-bss-output.txt
 python -m awqm.probe cpu path/to/local-cpu-output.txt
 ```
-Default output is counts or CPU only. --detail prints parsed data locally; do not upload it to GitHub. A successful parse is not field validation. Wrapped tables, missing count footers, permission errors and unsupported formats fail closed. No assumptions about TD/TM/TC time windows or Airtime. For physical Radio matching, require unique wired MAC, AAC and band/channel correspondence to an actual Radio ID. Conflicts remain unresolved; missing data does not indicate Down.
+For the six base read-only commands (`cpu`, `radio`, `active`, `inventory`, `association`, `bss`), add `--diagnostics` to print raw-free structural parse diagnostics alongside the result (exit code `0` on parse success, `2` on parse or file read failure):
+```
+python -m awqm.probe radio path/to/local-radio-output.txt --diagnostics
+.\AWQM.exe --validate-cli radio path\to\local-radio-output.txt --diagnostics
+```
+Default output is counts or CPU only. `--detail` prints parsed data locally; do not upload it to GitHub. By contrast, `--diagnostics` (and the local web UI `진단 정보 복사` button) emits only allowlisted structural metadata (`parser_contract`, `command_key`, `reason_code`, `warning_codes`, title/header/row/footer counts, capped title line positions up to 20, secondary total consistency, prompt/echo/`no paging` states, byte count, elapsed time, source kind, and `field_validated: false`) with zero raw CLI lines, AP names, SSIDs, IPs, MACs, usernames, or local file paths. Operators may review or share only those structural diagnostics without exporting raw WLC outputs, keeping raw captures inside the organization; note that structural diagnostics help narrow parser/paging causes but do not by themselves prove field validation (`field_validated=false`) or guarantee every unknown WLC quirk can be diagnosed without further local verification. A successful parse is not field validation. Wrapped tables, missing count footers, permission errors and unsupported formats fail closed. No assumptions about TD/TM/TC time windows or Airtime. For physical Radio matching, require unique wired MAC, AAC and band/channel correspondence to an actual Radio ID. Conflicts remain unresolved; missing data does not indicate Down.
 
 The desktop collector and protected service use separate credentials and collection ownership. Offline probe commands read local files. In Windows PowerShell, run installed-program examples from the installed application directory using `.\AWQM.exe`. The public installer opens or installs the application.
 

@@ -1,0 +1,8 @@
+AP Database
+-----------
+Name         Group      AP Type  IP Address  Status             Flags  Switch IP     Standby IP    Wired MAC Address  Serial #   Port  FQLN       Outer IP  User
+----         -----      -------  ----------  ------             -----  ---------     ----------    -----------------  --------   ----  ----       --------  ----
+LAB-AP-01    LAB-GROUP  535      192.0.2.11  Up 10d:8h:8m:6s    2p     198.51.100.1  198.51.100.2  02:00:00:00:00:11  LABSN0001  N/A   N/A        N/A
+Flags: 1 = 802.1x authenticated AP use EAP-PEAP; 1+ = 802.1x use EST; 1- = 802.1x use factory cert; 2 = Using IKE version 2
+CustomNote: unsupported legend line
+Total APs:1

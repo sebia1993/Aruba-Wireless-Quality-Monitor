@@ -1,0 +1,11 @@
+AP Database
+-----------
+Name       Group      AP Type  IP Address  Status           Flags  Switch IP     Standby IP
+----       -----      -------  ----------  ------           -----  ---------     ----------
+LAB-AP-01  LAB-GROUP  535      192.0.2.11  Up 10d:8h:8m:6s  2p     198.51.100.1  0.0.0.0
+Flags: 1 = 802.1x authenticated AP use EAP-PEAP; 1+ = 802.1x use EST; 1- = 802.1x use factory cert; 2 = Using IKE version 2
+       4 = WiFi Uplink
+       B = Built-in AP; C = Cellular RAP; D = Dirty or no config
+       S = Standby-mode AP; T = Thermal ShutDown; U = Unprovisioned; X = Maintenance Mode
+       r = Power Restricted; t = Temperature Restricted
+Total APs:1

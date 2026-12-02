@@ -1,0 +1,469 @@
+"""Shared CLI response metadata, receive evidence, and raw-free parse diagnostics.
+
+This module intentionally holds only data structures, allowlisted reason codes,
+diagnostics serialization, and the legacy session adapter. It must not import
+SSH libraries or command-specific CLI parsers.
+"""
+from dataclasses import dataclass
+import inspect
+import json
+import re
+
+VALID_SOURCES = frozenset(("ssh", "offline", "synthetic", "legacy"))
+VALID_PROMPT_STATUS = frozenset(("matched", "absent", "lost"))
+VALID_ECHO_STATUS = frozenset(("matched", "absent", "mismatch"))
+VALID_NO_PAGING_STATUS = frozenset(
+    ("completed_no_error", "denied", "unsupported", "not_attempted", "unknown")
+)
+VALID_SECONDARY_CONSISTENCY = frozenset(
+    ("matched", "mismatched", "not_comparable", "not_present")
+)
+
+MAX_DIAGNOSTICS_BYTES = 16 * 1024
+MAX_POSITION_ITEMS = 20
+
+_SAFE_CONTRACT = re.compile(r"^[A-Za-z0-9_.-]{0,64}$", re.ASCII)
+_SAFE_COMMAND_KEY = re.compile(r"^[a-z0-9 -]{0,64}$", re.ASCII)
+
+PARSE_REASON_LABELS = {
+    "RESPONSE_EMPTY": "장비 응답이 비어 있음",
+    "RESPONSE_INVALID": "응답 크기 또는 자료형 오류",
+    "CLI_ERROR_RESPONSE": "CLI 오류 응답",
+    "PAGING_INCOMPLETE": "페이지 표시 또는 제어문자가 남음",
+    "TABLE_TITLE_MISSING": "예상 표 제목 없음",
+    "TABLE_TITLE_AMBIGUOUS": "반복 표의 연속성 미확인",
+    "TABLE_HEADER_UNRECOGNIZED": "필수 열 누락 또는 표 머리글 줄바꿈",
+    "TABLE_HEADER_MISMATCH": "반복 머리글의 열 구조 불일치",
+    "TABLE_ROW_LAYOUT": "데이터 행 줄바꿈 또는 예상 밖의 구분선",
+    "TABLE_FOOTER_MISSING": "표 끝의 합계 없음",
+    "TABLE_FOOTER_AMBIGUOUS": "표 끝의 합계가 여러 번 나타남",
+    "TABLE_ROW_COUNT_MISMATCH": "합계와 수신한 행 수가 다름",
+    "MULTIPLE_TABLE_BLOCKS": "여러 표 구획 감지",
+    "UNEXPECTED_TRAILING_DATA": "알려진 범례·부가 통계 외의 데이터 감지",
+    "TABLE_LEGEND_UNSUPPORTED": "미지원 범례 구조 감지",
+    "CLI_RESPONSE_MIXED": "다른 명령 응답 혼입 감지",
+    "CLI_BOUNDARY_UNCONFIRMED": "명령 응답 경계 미확인",
+    "FIELD_INVALID": "필드 값 또는 단위를 해석할 수 없음",
+}
+
+WARNING_REASON_LABELS = {
+    "BSS_SECONDARY_TOTAL_MISMATCH": "부가 단말 합계 불일치",
+}
+
+ALLOWED_DIAGNOSTIC_KEYS = frozenset((
+    "parser_contract",
+    "command_key",
+    "reason_code",
+    "warning_codes",
+    "title_count",
+    "title_line_numbers",
+    "header_count",
+    "header_column_count",
+    "page_transition_count",
+    "repeated_headers_accepted",
+    "received_row_count",
+    "primary_footer_count",
+    "declared_row_count",
+    "secondary_totals_present",
+    "secondary_consistency",
+    "prompt_status",
+    "echo_status",
+    "no_paging_status",
+    "received_bytes",
+    "elapsed_ms",
+    "attempt_at",
+    "last_success_at",
+    "source_kind",
+    "field_validated",
+))
+
+
+def _non_negative_int(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _positive_int(value):
+    return value if type(value) is int and value >= 1 else None
+
+
+def _safe_command(value):
+    if isinstance(value, str) and _SAFE_COMMAND_KEY.fullmatch(value):
+        return value
+    return ""
+
+
+def _safe_contract(value):
+    if isinstance(value, str) and _SAFE_CONTRACT.fullmatch(value):
+        return value
+    return ""
+
+
+def _safe_reason(value):
+    if isinstance(value, str) and value in PARSE_REASON_LABELS:
+        return value
+    return None
+
+
+def _safe_warnings(values):
+    if not isinstance(values, (list, tuple)):
+        return []
+    seen = set()
+    out = []
+    for item in values:
+        if isinstance(item, str) and item in WARNING_REASON_LABELS and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _safe_positions(values):
+    if not isinstance(values, (list, tuple)):
+        return []
+    out = []
+    for item in values:
+        pos = _positive_int(item)
+        if pos is not None:
+            out.append(pos)
+            if len(out) >= MAX_POSITION_ITEMS:
+                break
+    return out
+
+
+@dataclass(frozen=True)
+class ReceiveEvidence:
+    """Immutable transport-level provenance bound to a single CLI reply."""
+
+    command_key: str
+    source: str = "legacy"
+    sequence: int | None = None
+    received_bytes: int | None = None
+    elapsed_ms: int | None = None
+    pager_break_offsets: tuple[int, ...] = ()
+    prompt_status: str = "absent"
+    echo_status: str = "absent"
+    no_paging_status: str = "unknown"
+
+    def __post_init__(self):
+        if not isinstance(self.command_key, str):
+            raise TypeError("command_key must be str")
+        if self.source not in VALID_SOURCES:
+            raise ValueError(f"unsupported evidence source: {self.source!r}")
+        if self.prompt_status not in VALID_PROMPT_STATUS:
+            raise ValueError(f"unsupported prompt_status: {self.prompt_status!r}")
+        if self.echo_status not in VALID_ECHO_STATUS:
+            raise ValueError(f"unsupported echo_status: {self.echo_status!r}")
+        if self.no_paging_status not in VALID_NO_PAGING_STATUS:
+            raise ValueError(f"unsupported no_paging_status: {self.no_paging_status!r}")
+        for attr in ("sequence", "received_bytes", "elapsed_ms"):
+            val = getattr(self, attr)
+            if val is not None and (type(val) is not int or val < 0):
+                raise ValueError(f"{attr} must be None or a non-negative int")
+        offsets = tuple(self.pager_break_offsets)
+        prev = 0
+        for pos in offsets:
+            if type(pos) is not int or pos < 0 or pos < prev:
+                raise ValueError("pager_break_offsets must be non-decreasing non-negative ints")
+            prev = pos
+        object.__setattr__(self, "pager_break_offsets", offsets)
+
+
+@dataclass(frozen=True)
+class CliReply:
+    """Immutable command body paired with its transport receive evidence."""
+
+    text: str
+    evidence: ReceiveEvidence
+
+    def __post_init__(self):
+        if not isinstance(self.text, str):
+            raise TypeError("CliReply.text must be str")
+        if not isinstance(self.evidence, ReceiveEvidence):
+            raise TypeError("CliReply.evidence must be ReceiveEvidence")
+        limit = len(self.text)
+        for pos in self.evidence.pager_break_offsets:
+            if pos > limit:
+                raise ValueError("pager_break_offsets out of range for text")
+
+
+@dataclass
+class ParseDiagnostics:
+    """Raw-free, identifier-free structural parse diagnostics for one command attempt."""
+
+    parser_contract: str = ""
+    command_key: str = ""
+    reason_code: str | None = None
+    warning_codes: tuple[str, ...] = ()
+    title_count: int | None = None
+    title_line_numbers: tuple[int, ...] = ()
+    header_count: int | None = None
+    header_column_count: int | None = None
+    page_transition_count: int | None = None
+    repeated_headers_accepted: int | None = None
+    received_row_count: int | None = None
+    primary_footer_count: int | None = None
+    declared_row_count: int | None = None
+    secondary_totals_present: bool | None = None
+    secondary_consistency: str = "not_present"
+    prompt_status: str = "absent"
+    echo_status: str = "absent"
+    no_paging_status: str = "unknown"
+    received_bytes: int | None = None
+    elapsed_ms: int | None = None
+    attempt_at: int | None = None
+    last_success_at: int | None = None
+    source_kind: str = "legacy"
+    field_validated: bool = False
+
+    def add_warning(self, code):
+        if code in WARNING_REASON_LABELS and code not in self.warning_codes:
+            self.warning_codes = (*self.warning_codes, code)
+
+    def to_dict(self):
+        payload = {
+            "parser_contract": _safe_contract(self.parser_contract),
+            "command_key": _safe_command(self.command_key),
+            "reason_code": _safe_reason(self.reason_code),
+            "warning_codes": _safe_warnings(self.warning_codes),
+            "title_count": _non_negative_int(self.title_count),
+            "title_line_numbers": _safe_positions(self.title_line_numbers),
+            "header_count": _non_negative_int(self.header_count),
+            "header_column_count": _non_negative_int(self.header_column_count),
+            "page_transition_count": _non_negative_int(self.page_transition_count),
+            "repeated_headers_accepted": _non_negative_int(self.repeated_headers_accepted),
+            "received_row_count": _non_negative_int(self.received_row_count),
+            "primary_footer_count": _non_negative_int(self.primary_footer_count),
+            "declared_row_count": _non_negative_int(self.declared_row_count),
+            "secondary_totals_present": (
+                self.secondary_totals_present if type(self.secondary_totals_present) is bool else None
+            ),
+            "secondary_consistency": (
+                self.secondary_consistency
+                if self.secondary_consistency in VALID_SECONDARY_CONSISTENCY
+                else "not_present"
+            ),
+            "prompt_status": (
+                self.prompt_status if self.prompt_status in VALID_PROMPT_STATUS else "absent"
+            ),
+            "echo_status": (
+                self.echo_status if self.echo_status in VALID_ECHO_STATUS else "absent"
+            ),
+            "no_paging_status": (
+                self.no_paging_status
+                if self.no_paging_status in VALID_NO_PAGING_STATUS
+                else "unknown"
+            ),
+            "received_bytes": _non_negative_int(self.received_bytes),
+            "elapsed_ms": _non_negative_int(self.elapsed_ms),
+            "attempt_at": _non_negative_int(self.attempt_at),
+            "last_success_at": _non_negative_int(self.last_success_at),
+            "source_kind": (
+                self.source_kind if self.source_kind in VALID_SOURCES else "legacy"
+            ),
+            "field_validated": False,
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_DIAGNOSTICS_BYTES:
+            payload["title_line_numbers"] = []
+        return payload
+
+
+def sanitize_diagnostics(value):
+    """Return a strictly allowlisted, raw-free diagnostics dict or None."""
+    if value is None:
+        return None
+    if isinstance(value, ParseDiagnostics):
+        return value.to_dict()
+    if not isinstance(value, dict):
+        return None
+    diag = ParseDiagnostics(
+        parser_contract=_safe_contract(value.get("parser_contract", "")),
+        command_key=_safe_command(value.get("command_key", "")),
+        reason_code=_safe_reason(value.get("reason_code")),
+        warning_codes=tuple(_safe_warnings(value.get("warning_codes", ()))),
+        title_count=_non_negative_int(value.get("title_count")),
+        title_line_numbers=tuple(_safe_positions(value.get("title_line_numbers", ()))),
+        header_count=_non_negative_int(value.get("header_count")),
+        header_column_count=_non_negative_int(value.get("header_column_count")),
+        page_transition_count=_non_negative_int(value.get("page_transition_count")),
+        repeated_headers_accepted=_non_negative_int(value.get("repeated_headers_accepted")),
+        received_row_count=_non_negative_int(value.get("received_row_count")),
+        primary_footer_count=_non_negative_int(value.get("primary_footer_count")),
+        declared_row_count=_non_negative_int(value.get("declared_row_count")),
+        secondary_totals_present=(
+            value.get("secondary_totals_present")
+            if type(value.get("secondary_totals_present")) is bool
+            else None
+        ),
+        secondary_consistency=(
+            value.get("secondary_consistency")
+            if value.get("secondary_consistency") in VALID_SECONDARY_CONSISTENCY
+            else "not_present"
+        ),
+        prompt_status=(
+            value.get("prompt_status")
+            if value.get("prompt_status") in VALID_PROMPT_STATUS
+            else "absent"
+        ),
+        echo_status=(
+            value.get("echo_status")
+            if value.get("echo_status") in VALID_ECHO_STATUS
+            else "absent"
+        ),
+        no_paging_status=(
+            value.get("no_paging_status")
+            if value.get("no_paging_status") in VALID_NO_PAGING_STATUS
+            else "unknown"
+        ),
+        received_bytes=_non_negative_int(value.get("received_bytes")),
+        elapsed_ms=_non_negative_int(value.get("elapsed_ms")),
+        attempt_at=_non_negative_int(value.get("attempt_at")),
+        last_success_at=_non_negative_int(value.get("last_success_at")),
+        source_kind=(
+            value.get("source_kind")
+            if value.get("source_kind") in VALID_SOURCES
+            else "legacy"
+        ),
+        field_validated=False,
+    )
+    return diag.to_dict()
+
+
+class ParseContext:
+    """Per-call parse context pairing receive evidence with a fresh diagnostics object."""
+
+    def __init__(
+        self,
+        evidence: ReceiveEvidence,
+        *,
+        attempt_at: int | None = None,
+        last_success_at: int | None = None,
+    ):
+        if not isinstance(evidence, ReceiveEvidence):
+            raise TypeError("evidence must be ReceiveEvidence")
+        self.evidence = evidence
+        page_transitions = (
+            len(evidence.pager_break_offsets)
+            if evidence.source in ("ssh", "synthetic")
+            else None
+        )
+        self.diagnostics = ParseDiagnostics(
+            command_key=_safe_command(evidence.command_key),
+            page_transition_count=page_transitions,
+            prompt_status=evidence.prompt_status,
+            echo_status=evidence.echo_status,
+            no_paging_status=evidence.no_paging_status,
+            received_bytes=evidence.received_bytes,
+            elapsed_ms=evidence.elapsed_ms,
+            attempt_at=_non_negative_int(attempt_at),
+            last_success_at=_non_negative_int(last_success_at),
+            source_kind=evidence.source,
+            field_validated=False,
+        )
+
+    @classmethod
+    def from_reply(cls, reply: CliReply, *, attempt_at=None, last_success_at=None):
+        if not isinstance(reply, CliReply):
+            raise TypeError("reply must be CliReply")
+        return cls(reply.evidence, attempt_at=attempt_at, last_success_at=last_success_at)
+
+
+def legacy_reply(command_key: str, text: str) -> CliReply:
+    """Wrap a plain string from a legacy session without fabricating pager evidence."""
+    return CliReply(
+        text=text,
+        evidence=ReceiveEvidence(
+            command_key=command_key,
+            source="legacy",
+            sequence=None,
+            received_bytes=None,
+            elapsed_ms=None,
+            pager_break_offsets=(),
+            prompt_status="absent",
+            echo_status="absent",
+            no_paging_status="unknown",
+        ),
+    )
+
+
+def offline_context(command_key: str, *, received_bytes=None, attempt_at=None) -> ParseContext:
+    """Build a fresh ParseContext for offline local file inspection."""
+    return ParseContext(
+        ReceiveEvidence(
+            command_key=command_key,
+            source="offline",
+            sequence=None,
+            received_bytes=_non_negative_int(received_bytes),
+            elapsed_ms=None,
+            pager_break_offsets=(),
+            prompt_status="absent",
+            echo_status="absent",
+            no_paging_status="unknown",
+        ),
+        attempt_at=attempt_at,
+    )
+
+
+def synthetic_context(
+    command_key: str,
+    *,
+    pager_break_offsets=(),
+    prompt_status="matched",
+    echo_status="matched",
+    no_paging_status="unknown",
+    received_bytes=None,
+    elapsed_ms=None,
+    sequence=None,
+    attempt_at=None,
+) -> ParseContext:
+    """Build a fresh ParseContext for deterministic synthetic transport tests."""
+    return ParseContext(
+        ReceiveEvidence(
+            command_key=command_key,
+            source="synthetic",
+            sequence=sequence,
+            received_bytes=received_bytes,
+            elapsed_ms=elapsed_ms,
+            pager_break_offsets=tuple(pager_break_offsets),
+            prompt_status=prompt_status,
+            echo_status=echo_status,
+            no_paging_status=no_paging_status,
+        ),
+        attempt_at=attempt_at,
+    )
+
+
+def receive_reply(session, name, *, target=None, timeout=30, idle_timeout=10) -> CliReply:
+    """Execute one CLI command and always return a CliReply with accurate provenance.
+
+    Prefers session.run_response when present; otherwise calls legacy session.run
+    exactly once and attaches source='legacy' with unconfirmed evidence.
+    """
+    run_response = getattr(session, "run_response", None)
+    if callable(run_response):
+        reply = run_response(name, target=target, timeout=timeout, idle_timeout=idle_timeout)
+        if not isinstance(reply, CliReply):
+            raise TypeError("session.run_response must return CliReply")
+        return reply
+    run_fn = session.run
+    kwargs = {}
+    try:
+        params = inspect.signature(run_fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if target is not None and (has_var_kw or "target" in params):
+            kwargs["target"] = target
+        if has_var_kw or "timeout" in params:
+            kwargs["timeout"] = timeout
+        if idle_timeout is not None and (has_var_kw or "idle_timeout" in params):
+            kwargs["idle_timeout"] = idle_timeout
+    except (TypeError, ValueError):
+        if target is not None:
+            kwargs["target"] = target
+        kwargs["timeout"] = timeout
+        if idle_timeout is not None:
+            kwargs["idle_timeout"] = idle_timeout
+    raw = run_fn(name, **kwargs)
+    if isinstance(raw, CliReply):
+        return raw
+    if not isinstance(raw, str):
+        raise TypeError("session.run must return str or CliReply")
+    return legacy_reply(name, raw)

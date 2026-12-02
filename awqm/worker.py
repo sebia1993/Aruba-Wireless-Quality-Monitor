@@ -40,7 +40,24 @@ from .cluster_peer_observations import HEARTBEAT as CLUSTER_HEARTBEAT, VLAN_PROB
 from .live_cluster_peer import ClusterPeerObservations, TARGET_TOKEN as CLUSTER_TARGET_TOKEN
 from .client_trail import COMMAND as CLIENT_TRAIL, client_trail
 from .live_client_trail import ClientTrailObservations
+from .cli_response import (
+    PARSE_REASON_LABELS,
+    ParseContext,
+    ParseDiagnostics,
+    receive_reply,
+    sanitize_diagnostics,
+)
+from .ssh_shell import ShellSession
 from .selected_history import capture as capture_selected_history, Receipt
+
+DIAGNOSTIC_COMMANDS = frozenset((
+    "show cpuload",
+    "show ap radio-summary",
+    "show ap active details",
+    "show ap database long",
+    "show ap association",
+    "show ap bss-table",
+))
 
 PARSERS={
     "show cpuload":cpu_load,
@@ -68,6 +85,7 @@ class Reading:
     generation: int=0
     target: str|None=None
     selected_receipt: Receipt|None=None
+    diagnostics: dict|None=None
 
 class ControllerWorker:
     def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None):
@@ -130,8 +148,9 @@ class ControllerWorker:
         """Explicit administrator action only."""
         with self.lock:
             self.blocked=None;self.failures=0;self.next_connect=self.clock()
-    def _record(self,name,status,data=None,reason=""):
-        r=Reading(name,status,int(self.wall()),data,reason,self.generation)
+    def _record(self,name,status,data=None,reason="",diagnostics=None):
+        r=Reading(name,status,int(self.wall()),data,reason,self.generation,
+                  diagnostics=sanitize_diagnostics(diagnostics))
         self.outcomes[name]=r
         if status=="success":
             self.latest[name]=r
@@ -192,31 +211,75 @@ class ControllerWorker:
                     and r.permits(v.data,fingerprint(self.session),at,at,v.observed_at) and a.permits(r.tag,at,at)):
                     self.schedule.finish(self.clock());self.latest.pop(p.name,None)
                     return self._record(p.name,"withheld",reason="history_authorization_unavailable")
+            attempt_at=int(self.wall())
+            prev_success=self.latest.get(p.name)
+            prev_success_at=prev_success.observed_at if prev_success is not None else None
+            was_ssh=isinstance(self.session, ShellSession)
             try:
-                raw=self.session.run(p.name,timeout=p.timeout)
+                reply=receive_reply(self.session,p.name,timeout=p.timeout)
             except Exception as exc:
                 self.schedule.finish(self.clock())
                 self._failed(type(exc).__name__)
-                return self._record(p.name,"transport_error",reason=type(exc).__name__)
+                reason_code=getattr(exc,"reason_code",None)
+                if reason_code not in PARSE_REASON_LABELS:
+                    reason_code=None
+                raw_diag=getattr(exc,"diagnostics",None)
+                if isinstance(raw_diag,ParseDiagnostics):
+                    raw_diag.attempt_at=attempt_at
+                    raw_diag.last_success_at=prev_success_at
+                    diag_dict=raw_diag.to_dict()
+                elif p.name in DIAGNOSTIC_COMMANDS:
+                    diag_dict=ParseDiagnostics(
+                        command_key=p.name,
+                        reason_code=reason_code,
+                        prompt_status="lost",
+                        attempt_at=attempt_at,
+                        last_success_at=prev_success_at,
+                        source_kind="ssh" if was_ssh else "legacy",
+                    ).to_dict()
+                else:
+                    diag_dict=None
+                return self._record(p.name,"transport_error",reason=reason_code or type(exc).__name__,diagnostics=diag_dict)
+            raw=reply.text
             try:
                 if DENIED.search(raw) or UNSUPPORTED.search(raw):
                     status="permission_denied" if DENIED.search(raw) else "unsupported"
                     self.disabled.add(p.name)
                     if p.name=="show cpuload":
                         self.schedule.protection.cpu(None,self.clock())
-                    r=self._record(p.name,status)
+                    diag_dict=(
+                        ParseContext.from_reply(reply,attempt_at=attempt_at,last_success_at=prev_success_at).diagnostics.to_dict()
+                        if p.name in DIAGNOSTIC_COMMANDS else None
+                    )
+                    r=self._record(p.name,status,diagnostics=diag_dict)
+                elif p.name in DIAGNOSTIC_COMMANDS:
+                    ctx=ParseContext.from_reply(reply,attempt_at=attempt_at,last_success_at=prev_success_at)
+                    try:
+                        result=PARSERS[p.name](raw,context=ctx)
+                        if p.name=="show cpuload":
+                            self.schedule.protection.cpu(result,self.clock())
+                        ctx.diagnostics.last_success_at=int(self.wall())
+                        r=self._record(p.name,"success",result,diagnostics=ctx.diagnostics.to_dict())
+                        # Only successful CLI execution resets the retry streak.
+                        self.failures=0
+                    except (ParseError,ValueError,TypeError) as exc:
+                        if p.name=="show cpuload":
+                            self.schedule.protection.cpu(None,self.clock())
+                        code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
+                        diag=exc.diagnostics if isinstance(exc,ParseError) and isinstance(exc.diagnostics,ParseDiagnostics) else ctx.diagnostics
+                        diag.reason_code=code
+                        diag.attempt_at=attempt_at
+                        diag.last_success_at=prev_success_at
+                        r=self._record(p.name,"parse_error",reason=code,diagnostics=diag.to_dict())
                 else:
                     try:
                         result=PARSERS[p.name](raw)
-                        if p.name=="show cpuload":
-                            self.schedule.protection.cpu(result,self.clock())
                         r=self._record(p.name,"success",result)
                         # Only successful CLI execution resets the retry streak.
                         self.failures=0
-                    except (ParseError,ValueError,TypeError):
-                        if p.name=="show cpuload":
-                            self.schedule.protection.cpu(None,self.clock())
-                        r=self._record(p.name,"parse_error",reason="unvalidated_or_incomplete_layout")
+                    except (ParseError,ValueError,TypeError) as exc:
+                        code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
+                        r=self._record(p.name,"parse_error",reason=code)
             finally:
                 self.schedule.finish(self.clock())
                 if p.name in self.disabled:
