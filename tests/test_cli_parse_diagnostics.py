@@ -332,9 +332,11 @@ class CliParseDiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(d["title_line_numbers"]), MAX_POSITION_ITEMS)
         self.assertLessEqual(len(json.dumps(d).encode("utf-8")), MAX_DIAGNOSTICS_BYTES)
 
-        # Offline transcripts do not carry transport offsets. Identical valid layouts still count all rows.
+        # A matching offline layout does not establish a pager transition.
         ctx_unconfirmed = offline_context("show ap radio-summary")
-        self.assertEqual(len(aos8.radio_summary(text, context=ctx_unconfirmed)), 25)
+        with self.assertRaises(aos8.ParseError) as error:
+            aos8.radio_summary(text, context=ctx_unconfirmed)
+        self.assertEqual(error.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
         offline = ctx_unconfirmed.diagnostics.to_dict()
         self.assertEqual(offline["title_count"], 25)
         self.assertEqual(len(offline["title_line_numbers"]), MAX_POSITION_ITEMS)

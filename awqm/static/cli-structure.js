@@ -1,6 +1,9 @@
 "use strict";
 
 const structureReasons = {
+  CAPTURE_INCOMPLETE: "응답 완결성 미확인",
+  AMBIGUOUS_TABLE_BLOCKS: "표 블록 연결 근거 부족",
+  AMBIGUOUS_COLUMN_BOUNDARY: "열 경계 불명확",
   NO_DASH_LINE_FOUND: "열 구분선을 찾을 수 없음",
   HEADER_MISMATCH: "필수 열 누락 또는 열 이름 불일치",
   LINE_WRAP_SUSPECTED: "머리글 또는 데이터 행 줄바꿈 의심",
@@ -37,11 +40,7 @@ function cliStructureLines(info) {
   }
   if (info.columns.length) {
     lines.push("머리글 (" + info.segment_count + "열) · " + info.columns.join(" | "));
-    lines.push("열 시작 위치 · " + info.dash_starts.join(", "));
-    if (info.first_row.length) {
-      lines.push("첫 행 · " + info.first_row.map((cell, i) =>
-        info.columns[i] + " " + (cell.empty ? "빈 셀" : cell.length + "자 " + cell.pattern)).join(" | "));
-    }
+    if (info.unknown_header_count) lines.push("미등록 열 " + info.unknown_header_count + "개");
   }
   if (info.stage2) {
     const second = info.stage2;
@@ -52,11 +51,16 @@ function cliStructureLines(info) {
       lines.push(reason + " · " + value + "행");
     }
   }
-  if (info.block_layouts?.length > 1) {
-    info.block_layouts.forEach((layout, i) => {
-      lines.push("열 배치 " + (i + 1) + " · " +
-        layout.columns.map((name, col) => name + " (" + layout.dash_starts[col] + ")").join(" | "));
-    });
+  for (const [reason, value] of Object.entries(info.stage2?.optional_null_reasons || {})) {
+    lines.push(reason + " · " + value + "개");
+  }
+  if (info.trace) {
+    const t = info.trace;
+    const stages = {unconfirmed:"미확정", receive:"수신", normalization:"정규화", table:"표 분리", conversion:"필드 변환"};
+    lines.push("첫 불일치 단계 · " + (stages[t.first_mismatch] || "미확정"));
+    lines.push("기대 " + count(t.expected_rows) + " · 분리 " + count(t.separated_rows) +
+               " · 변환 " + count(t.converted_rows) + " · 저장 " + count(t.stored_rows) +
+               " · 화면 행 " + count(t.displayed_rows));
   }
   return lines;
 }

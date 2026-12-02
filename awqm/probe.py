@@ -5,6 +5,7 @@ from pathlib import Path
 from .aos8 import radio_summary,inventory,active_details,associations,cpu_load,ParseError
 from .cli_response import PARSE_REASON_LABELS, ParseDiagnostics, offline_context
 from .cli_structure import inspect_structure
+from .cli_observation import new_run_id
 
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity
@@ -46,6 +47,8 @@ def main():
     p.add_argument("--client-mac",help="expected MAC for client-trail (required) or client-info-airtime (optional)")
     p.add_argument("--essid",help="expected ESSID for offline aaa-cluster-essid validation")
     a=p.parse_args()
+    if a.detail and a.kind in DIAGNOSTIC_KINDS:
+        p.error("Use the authenticated local capture viewer for field values.")
     if a.structure_only and a.kind not in DIAGNOSTIC_KINDS:
         p.error("--structure-only requires a supported table or cpu")
     if a.kind=="client-trail" and a.client_mac is None:p.error("--client-mac is required for client-trail")
@@ -65,6 +68,7 @@ def main():
         if a.kind in DIAGNOSTIC_KINDS:
             ctx=offline_context(DIAGNOSTIC_KINDS[a.kind], received_bytes=file_size)
             ctx.diagnostics.structure=inspect_structure(DIAGNOSTIC_KINDS[a.kind], raw)
+            ctx.diagnostics.structure["trace"]={"run_id": new_run_id()}
         if a.kind in ("airtime-estimate","airtime-counter","counter-epoch"):
             # Offline numerical summaries never disclose supplied epochs,
             # raw counter values, distributions or identifiers, even with --detail.
@@ -207,6 +211,13 @@ def main():
             report.pop("cpu_percent",None)
         if a.diagnostics:
             report["diagnostics"]=safe
+    partial = ctx is not None and (ctx.diagnostics.dropped_row_count or ctx.diagnostics.batch_complete is False)
+    if partial:
+        report["status"] = "partial"
+        if safe["structure"]["reason_code"]:
+            report["reason_code"] = safe["structure"]["reason_code"]
     print(json.dumps(report,ensure_ascii=False,indent=2))
+    if partial:
+        p.exit(2)
 if __name__=="__main__":
     main()

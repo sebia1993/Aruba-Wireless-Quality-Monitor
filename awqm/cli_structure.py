@@ -15,6 +15,9 @@ TABLE_TITLES = {
 }
 MAX_COLUMNS = 96
 STRUCTURE_REASONS = {
+    "CAPTURE_INCOMPLETE": "응답 완결성 또는 터미널 복원 미확인",
+    "AMBIGUOUS_TABLE_BLOCKS": "표 블록의 연속성 미확인",
+    "AMBIGUOUS_COLUMN_BOUNDARY": "열 경계를 하나로 결정할 수 없음",
     "NO_DASH_LINE_FOUND": "열 구분선을 찾을 수 없음",
     "HEADER_MISMATCH": "필수 열 누락 또는 열 이름 불일치",
     "LINE_WRAP_SUSPECTED": "머리글 또는 데이터 행 줄바꿈 의심",
@@ -23,7 +26,10 @@ STRUCTURE_REASONS = {
     "SCHEMA_VALIDATION_FAILED": "표에서 유효한 레코드를 변환할 수 없음",
 }
 _DROP_REASONS = ("INVALID_NUMERIC_CAST", "REQUIRED_FIELD_EMPTY", "INVALID_FIELD_FORMAT",
-                 "INVALID_FIELD_VALUE", "DUPLICATE_RECORD")
+                 "INVALID_FIELD_VALUE", "DUPLICATE_RECORD", "AMBIGUOUS_COLUMN_BOUNDARY")
+_NULL_REASONS = ("OPTIONAL_FIELD_ABSENT", "OPTIONAL_FIELD_EMPTY", "OPTIONAL_FIELD_SENTINEL", "OPTIONAL_FIELD_INVALID")
+_COLLECTION = ("prompt_returned", "timeout", "disconnected", "cancelled", "byte_limit", "pager_limit",
+               "terminal_uncertain", "boundary_unconfirmed", "local_limit")
 
 # Only known column labels can cross the diagnostics boundary. Unknown device
 # columns keep their position without allowing an identifier into exported JSON.
@@ -40,60 +46,18 @@ for radio in ("11a", "11g", "Radio 0", "Radio 1", "Radio 2"):
                    "Band", "Ch/EIRP/MaxEIRP/Clients", "Band/Ch/EIRP/MaxEIRP/Clients"):
         label = f"{radio} {suffix}"
         _NAMES[label.lower()] = label
-_PATTERNS = frozenset(("EMPTY", "INTEGER", "DECIMAL", "MAC", "IPV4", "TIMESTAMP",
-                       "ALPHA_NUM_DASH", "TEXT_WITH_SPACES", "MIXED"))
-
-
-def _shape(value):
-    if not value:
-        pattern = "EMPTY"
-    elif re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
-        pattern = "MAC"
-    elif re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", value):
-        pattern = "IPV4"
-    elif re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", value):
-        pattern = "TIMESTAMP"
-    elif re.fullmatch(r"[+-]?\d+", value):
-        pattern = "INTEGER"
-    elif re.fullmatch(r"[+-]?\d+\.\d+", value):
-        pattern = "DECIMAL"
-    elif re.fullmatch(r"[a-zA-Z0-9_-]+", value):
-        pattern = "ALPHA_NUM_DASH"
-    else:
-        pattern = "TEXT_WITH_SPACES" if " " in value else "MIXED"
-    return {"length": len(value), "empty": not value, "pattern": pattern}
-
-
 def _layout_shape(layout):
-    return {"columns": [_NAMES.get(name, "UNKNOWN") for name in layout.columns[:MAX_COLUMNS]],
-            "dash_starts": list(layout.starts[:MAX_COLUMNS]), "segment_count": len(layout.starts)}
+    return {"columns": [_NAMES.get(name, "UNKNOWN_HEADER") for name in layout.columns[:MAX_COLUMNS]],
+            "segment_count": len(layout.columns)}
 
 
 def record_layout(diag, layout):
-    """Save only column vocabulary and positions, including a rejected later header."""
-    if diag.structure is None:
-        return
-    signature = _layout_shape(layout)
-    layouts = diag.structure.setdefault("block_layouts", [])
-    if not layouts:
-        diag.structure.update(signature)
-    if signature not in layouts:
-        if len(layouts) >= 4:
-            layouts[-1] = signature
-        else:
-            layouts.append(signature)
-
-
-def record_first_row(diag, layout, cells):
-    """Use the first row actually emitted by the scanner, even after an empty block."""
-    if diag.structure is not None and not diag.structure.get("_first_record_seen"):
+    if diag.structure is not None:
         diag.structure.update(_layout_shape(layout))
-        diag.structure["first_row"] = [_shape(value) for value in cells[:MAX_COLUMNS]]
-        diag.structure["_first_record_seen"] = True
 
 
 def inspect_structure(command, raw, metrics=()):
-    from .cli_display import TerminalOutputLimit
+    from .cli_display import TerminalOutputLimit, TerminalStructureUncertain
     from .cli_sanitize import ANSI, PROMPT, CAPTURE_METRIC_NAMES, sanitize_cli_output, sanitization_metrics
     from .cli_tables import ArubaTableParser
 
@@ -101,14 +65,15 @@ def inspect_structure(command, raw, metrics=()):
         return None
     try:
         clean = sanitize_cli_output(raw)
-    except TerminalOutputLimit:
+    except TerminalOutputLimit as exc:
         result = dict(zip(CAPTURE_METRIC_NAMES, metrics or sanitization_metrics(raw, "")))
-        result.update(clean_line_count=None, clean_max_line_length=None)
+        result.update(clean_line_count=None, clean_max_line_length=None,
+                      collection_status="terminal_uncertain" if isinstance(exc, TerminalStructureUncertain) else "byte_limit")
         return result
     result = dict(zip(CAPTURE_METRIC_NAMES, metrics or sanitization_metrics(raw, clean)))
     last = raw.rstrip(" \t\r\n").rsplit("\n", 1)[-1]
     result["trailing_prompt"] = bool(len(last) <= 512 and PROMPT.fullmatch(ANSI.sub("", last).strip()))
-    result.update(columns=[], dash_starts=[], first_row=[], segment_count=0, wrap_hint=False)
+    result.update(columns=[], segment_count=0, wrap_hint=False)
     if command not in TABLE_TITLES:
         return result
     # A bounded prefix covers the legend, header and first row, even for a
@@ -134,14 +99,11 @@ def _natural(value):
 
 
 def _safe_layout(value):
-    names, offsets = value.get("columns"), value.get("dash_starts")
+    names = value.get("columns")
     names = names[:MAX_COLUMNS] if isinstance(names, (list, tuple)) else ()
-    offsets = offsets[:MAX_COLUMNS] if isinstance(offsets, (list, tuple)) else ()
-    return {
-        "columns": [_NAMES.get(n.lower(), "UNKNOWN") if isinstance(n, str) else "UNKNOWN" for n in names],
-        "dash_starts": [n for n in offsets if _natural(n) is not None],
-        "segment_count": _natural(value.get("segment_count")) or 0,
-    }
+    known = [_NAMES.get(n.lower(), "UNKNOWN_HEADER") if isinstance(n, str) else "UNKNOWN_HEADER" for n in names]
+    return {"columns": known, "unknown_header_count": known.count("UNKNOWN_HEADER"),
+            "segment_count": _natural(value.get("segment_count")) or 0}
 
 
 def _conversion_status(parsed, dropped, reason):
@@ -176,26 +138,11 @@ def public_structure(diag):
     out["trailing_prompt"] = value.get("trailing_prompt") is True
     out["prompt_truncation_suspected"] = value.get("prompt_truncation_suspected") is True
     out.update(_safe_layout(value))
-    layouts = value.get("block_layouts", ())
-    out["block_layouts"] = ([_safe_layout(v) for v in layouts[:4] if isinstance(v, dict)]
-                            if isinstance(layouts, (tuple, list)) else [])
-    # Render approved column names at the detected positions. Never copy a raw
-    # header from the device or trust a cached header string on export.
-    header = ""
-    for name, offset in zip(out["columns"], out["dash_starts"]):
-        header = header.ljust(min(offset, 2048)) + name
-    out["header_line"] = header
     out["wrap_hint"] = value.get("wrap_hint") is True
-    out["first_row"] = []
-    cells = value.get("first_row")
-    if isinstance(cells, (list, tuple)):
-        for cell in cells[:len(out["columns"])]:
-            if not isinstance(cell, dict):
-                continue
-            size = _natural(cell.get("length"))
-            pattern = cell.get("pattern")
-            if size is not None and isinstance(pattern, str) and pattern in _PATTERNS:
-                out["first_row"].append({"length": size, "empty": size == 0, "pattern": pattern})
+    collection = value.get("collection_status")
+    if collection not in _COLLECTION:
+        collection = "prompt_returned" if diag.source_kind == "ssh" and diag.prompt_status == "matched" else "unconfirmed"
+    out["collection_status"] = collection
     parsed = _natural(diag.parsed_record_count)
     dropped = _natural(diag.dropped_row_count)
     raw_rows = _natural(diag.raw_row_count)
@@ -212,7 +159,10 @@ def public_structure(diag):
         "dash_block_count": _natural(diag.dash_block_count), "missing_columns": missing,
         "raw_row_count": raw_rows, "boundary_collision_count": _natural(diag.boundary_collision_count),
     }
+    nulls = diag.optional_null_reasons if isinstance(diag.optional_null_reasons, dict) else {}
     out["stage2"] = {
+        "optional_null_reasons": {k: nulls[k] for k in _NULL_REASONS if _natural(nulls.get(k))},
+        "batch_complete": diag.batch_complete if type(diag.batch_complete) is bool else None,
         "parsed_record_count": parsed, "dropped_row_count": dropped,
         "drop_reasons": {code: counts[code] for code in _DROP_REASONS if _natural(counts.get(code))},
         "status": _conversion_status(parsed, dropped, reason),
@@ -241,5 +191,13 @@ def public_structure(diag):
             cause = "ZERO_DATA_ROWS"
         elif rows is not None and declared is not None and rows > declared:
             cause = "LINE_WRAP_SUSPECTED"
+    if reason in STRUCTURE_REASONS:
+        cause = reason
+    elif collection == "terminal_uncertain" or reason in ("PAGING_INCOMPLETE", "CLI_BOUNDARY_UNCONFIRMED") and not cause:
+        cause = "CAPTURE_INCOMPLETE"
+    elif reason == "TABLE_FOOTER_MISSING" and not cause:
+        cause = "CAPTURE_INCOMPLETE"
     out["reason_code"] = cause
+    from .cli_observation import public_trace
+    out["trace"] = public_trace(diag, out)
     return out

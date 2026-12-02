@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 import inspect
 import json
 
+from . import __version__
+from .cli_observation import new_run_id
 from .cli_structure import inspect_structure, public_structure
 from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
 
@@ -55,6 +57,9 @@ PARSE_REASON_LABELS = {
     "CLI_RESPONSE_MIXED": "다른 명령 응답 혼입 감지",
     "CLI_BOUNDARY_UNCONFIRMED": "명령 응답 경계 미확인",
     "FIELD_INVALID": "필드 값 또는 단위를 해석할 수 없음",
+    "CAPTURE_INCOMPLETE": "수집 완결성 미확인",
+    "AMBIGUOUS_TABLE_BLOCKS": "반복 표의 연결 근거 부족",
+    "AMBIGUOUS_COLUMN_BOUNDARY": "열 경계 불명확",
     "SCHEMA_VALIDATION_FAILED": "표에서 유효한 레코드를 변환할 수 없음",
     "PROMPT_TRUNCATION_SUSPECTED": "명령 응답이 프롬프트 경계에서 끊긴 것으로 추정",
 }
@@ -237,6 +242,10 @@ class ParseDiagnostics:
     dropped_row_count: int | None = None
     drop_reasons: dict[str, int] = field(default_factory=dict)
 
+    collector_version: str | None = __version__
+    batch_complete: bool | None = None
+    optional_null_reasons: dict[str, int] = field(default_factory=dict)
+
     def add_warning(self, code):
         if code in WARNING_REASON_LABELS and code not in self.warning_codes:
             self.warning_codes = (*self.warning_codes, code)
@@ -287,11 +296,6 @@ class ParseDiagnostics:
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_DIAGNOSTICS_BYTES:
-            if payload["structure"]:
-                payload["structure"]["block_layouts"] = []
-                payload["structure"]["header_line"] = ""
-                if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_DIAGNOSTICS_BYTES:
-                    payload["structure"]["first_row"] = []
             payload["title_line_numbers"] = []
         return payload
 
@@ -309,7 +313,9 @@ def sanitize_diagnostics(value):
     stage2 = structure.get("stage2") if isinstance(structure, dict) else None
     stage1 = stage1 if isinstance(stage1, dict) else {}
     stage2 = stage2 if isinstance(stage2, dict) else {}
+    trace = structure.get("trace") if isinstance(structure, dict) else None
     diag = ParseDiagnostics(
+        collector_version=trace.get("collector_version") if isinstance(trace, dict) else None,
         parser_contract=_safe_contract(value.get("parser_contract", "")),
         command_key=_safe_command(value.get("command_key", "")),
         reason_code=_safe_reason(value.get("reason_code")),
@@ -365,6 +371,8 @@ def sanitize_diagnostics(value):
         missing_columns=stage1.get("missing_columns", ()),
         parsed_record_count=stage2.get("parsed_record_count"),
         dropped_row_count=stage2.get("dropped_row_count"),
+        batch_complete=stage2.get("batch_complete"),
+        optional_null_reasons=stage2.get("optional_null_reasons", {}),
         drop_reasons=stage2.get("drop_reasons", {}),
     )
     return diag.to_dict()
@@ -382,6 +390,7 @@ class ParseContext:
     ):
         if not isinstance(evidence, ReceiveEvidence):
             raise TypeError("evidence must be ReceiveEvidence")
+        self.local_table = None
         self.evidence = evidence
         page_transitions = (
             len(evidence.pager_break_offsets)
@@ -409,6 +418,8 @@ class ParseContext:
         context = cls(reply.evidence, attempt_at=attempt_at, last_success_at=last_success_at)
         context.diagnostics.structure = inspect_structure(reply.evidence.command_key, reply.text,
                                                           reply.evidence.sanitize_metrics)
+        if context.diagnostics.structure is not None:
+            context.diagnostics.structure["trace"] = {"run_id": new_run_id()}
         return context
 
 
@@ -477,7 +488,7 @@ def synthetic_context(
     )
 
 
-def receive_reply(session, name, *, target=None, timeout=30, idle_timeout=10) -> CliReply:
+def receive_reply(session, name, *, target=None, timeout=30, idle_timeout=10, capture=None) -> CliReply:
     """Execute one CLI command and always return a CliReply with accurate provenance.
 
     Prefers session.run_response when present; otherwise calls legacy session.run
@@ -485,7 +496,10 @@ def receive_reply(session, name, *, target=None, timeout=30, idle_timeout=10) ->
     """
     run_response = getattr(session, "run_response", None)
     if callable(run_response):
-        reply = run_response(name, target=target, timeout=timeout, idle_timeout=idle_timeout)
+        options = dict(target=target, timeout=timeout, idle_timeout=idle_timeout)
+        if capture is not None and "capture" in inspect.signature(run_response).parameters:
+            options["capture"] = capture
+        reply = run_response(name, **options)
         if not isinstance(reply, CliReply):
             raise TypeError("session.run_response must return CliReply")
         return reply

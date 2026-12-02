@@ -32,20 +32,20 @@ class TwoStageDiagnosticTests(unittest.TestCase):
         self.assertEqual(clean["stage2"]["drop_reasons"], {"INVALID_NUMERIC_CAST": 1})
         self.assertEqual(clean["stage2"]["status"], "partial")
 
-    def test_first_row_follows_the_first_populated_block(self):
+    def test_distinct_sections_are_not_combined_into_public_diagnostics(self):
         from awqm.cli_response import ParseContext, legacy_reply
-        from awqm.cli_tables import TablePolicy, parse_cli_table
+        from awqm.cli_tables import TablePolicy, TableScanError, parse_cli_table
 
         command = "show ap database"
         text = ("AP Database\nName     Status\n----     ------\nTotal APs:0\n"
                 "AP Database\nStatus   Name\n------   ----\nDown     private-device\nTotal APs:1")
         ctx = ParseContext.from_reply(legacy_reply(command, text))
-        parse_cli_table(text, title="AP Database", required=("name", "status"),
-                        footer=r"Total APs:\s*(\d+)", policy=TablePolicy("test", command), context=ctx)
+        with self.assertRaises(TableScanError) as error:
+            parse_cli_table(text, title="AP Database", required=("name", "status"),
+                            footer=r"Total APs:\s*(\d+)", policy=TablePolicy("test", command), context=ctx)
+        self.assertEqual(error.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
         structure = ctx.diagnostics.to_dict()["structure"]
-        self.assertEqual(structure["columns"], ["Status", "Name"])
-        self.assertEqual([v["length"] for v in structure["first_row"]], [4, 14])
-        self.assertEqual(len(structure["block_layouts"]), 2)
+        self.assertNotIn("first_row", structure)
         self.assertNotIn("private-device", json.dumps(structure))
 
     def probe(self, path, *flags):
@@ -67,7 +67,7 @@ class TwoStageDiagnosticTests(unittest.TestCase):
                 path.write_bytes(sample.encode("utf-8"))
                 for flags in ((), ("--structure-only",)):
                     code, report = self.probe(path, *flags)
-                    self.assertEqual(code, 2 if bad_count == 3 else 0)
+                    self.assertEqual(code, 2 if bad_count else 0)
                     meta = report["structure"]
                     self.assertEqual(meta["raw_bytes"], path.stat().st_size)
                     self.assertEqual(meta["stage1"]["raw_row_count"], 3)

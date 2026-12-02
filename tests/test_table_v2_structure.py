@@ -30,12 +30,11 @@ class StructuralDiagnosticsTests(unittest.TestCase):
             self.assertEqual(structure["ansi_count"], 2)
             self.assertGreater(structure["raw_line_count"], structure["clean_line_count"])
             self.assertEqual(structure["columns"][0].casefold(), "name")
-            self.assertIn("NF/U/I", structure["header_line"])
-            self.assertEqual(structure["dash_starts"][0], 0)
+            self.assertIn("NF/U/I", structure["columns"])
+            self.assertNotIn("dash_starts", structure)
             self.assertEqual(structure["segment_count"], len(structure["columns"]))
             self.assertEqual(structure["parsed_rows"], result["count"])
-            self.assertEqual(len(structure["first_row"]), len(structure["columns"]))
-            self.assertGreater(structure["first_row"][0]["length"], 0)
+            self.assertNotIn("first_row", structure)
             self.assertNotIn("rows", result)
 
     def test_malformed_header_and_missing_separator(self):
@@ -65,7 +64,7 @@ class StructuralDiagnosticsTests(unittest.TestCase):
         status, report = self.run_probe("\n".join(lines), "--structure-only")
         self.assertEqual(status, 0)
         self.assertEqual(report["structure"]["segment_count"], 11)
-        self.assertEqual(len(report["structure"]["first_row"]), 11)
+        self.assertNotIn("first_row", report["structure"])
 
     def test_empty_and_wrapped_rows_have_distinct_diagnostics(self):
         raw = fixtures(1)[1]["show ap radio-summary"]
@@ -74,7 +73,7 @@ class StructuralDiagnosticsTests(unittest.TestCase):
         status, missing = self.run_probe(prefix + "\nTotal Radios:1", "--structure-only")
         self.assertEqual((status, missing["reason_code"]), (2, "ZERO_DATA_ROWS"))
         status, empty = self.run_probe(prefix + "\nTotal Radios:0", "--structure-only")
-        self.assertEqual((status, empty["count"], empty["structure"]["first_row"]), (0, 0, []))
+        self.assertEqual((status, empty["count"], empty["structure"]["stage2"]["parsed_record_count"]), (0, 0, 0))
         continuation = " " * 12 + "private-ap"
         status, wrapped = self.run_probe("\n".join((prefix, first, continuation, "Total Radios:1")))
         self.assertEqual((status, wrapped["reason_code"]), (2, "LINE_WRAP_SUSPECTED"))
