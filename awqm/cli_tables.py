@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import ipaddress
 import re
 
+from .cli_legend_notes import active_note_end, inventory_note_end, association_note_end, bss_note_end
 from .cli_response import ParseContext, ParseDiagnostics
 from .cli_display import TerminalOutputLimit, TerminalStructureUncertain, cell_width, expand_terminal_tabs
 from .cli_sanitize import PROMPT, parse_echo_line, sanitize_cli_output
@@ -292,6 +293,8 @@ ACTIVE_DETAILS_POLICY = TablePolicy(
     base_command="show ap active",
     column_aliases=(("ap name", "name"),),
     allow_paged_headers=True,
+    allow_unpaged_counted_headers=True,
+    header_note_end=active_note_end,
     legend_starts=(
         (re.compile(r"^\s*Flags\s*:", re.I), True),
         (re.compile(r"^\s*Channel\s+followed\s+by\b", re.I), False),
@@ -310,6 +313,8 @@ DATABASE_LONG_POLICY = TablePolicy(
     base_command="show ap database",
     column_aliases=(("ap name", "name"),),
     allow_paged_headers=True,
+    allow_unpaged_counted_headers=True,
+    header_note_end=inventory_note_end,
     legend_starts=((re.compile(r"^\s*Flags\s*:", re.I), True),),
     legend_continuations=(_FLAG_EQ_CONT,),
 )
@@ -319,6 +324,8 @@ ASSOCIATION_POLICY = TablePolicy(
     command_key="show ap association",
     column_aliases=(("ap name", "name"), ("phy cap", "phy_cap")),
     allow_paged_headers=True,
+    allow_unpaged_counted_headers=True,
+    header_note_end=association_note_end,
     pre_title_legends=(
         (re.compile(r"^\s*The\s+phy\s+column\s+shows\b", re.I), False),
         (re.compile(r"^\s*Flags\s*:", re.I), True),
@@ -344,6 +351,8 @@ BSS_TABLE_POLICY = TablePolicy(
     profile_id="aos8_bss_table_v2",
     command_key="show ap bss-table",
     allow_paged_headers=True,
+    allow_unpaged_counted_headers=True,
+    header_note_end=bss_note_end,
     pre_title_legends=(
         (re.compile(r"^\s*fm\s*(?:\(forward mode\)\s*)?:", re.I), False),
         (re.compile(r"^\s*cluster\s*(?:\(cluster role\)\s*)?:", re.I), False),
