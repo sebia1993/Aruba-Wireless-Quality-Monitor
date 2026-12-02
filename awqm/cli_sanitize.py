@@ -83,6 +83,15 @@ _HIGHLIGHTED_INLINE = re.compile(
 _COMPLETE_PAGE_LINE = re.compile(
     r"^[ \t]*" + _MARKER + r"[ \t]*\n(?=[ \t\n]*\S)", re.I | re.M
 )
+_SPLIT_NUMERIC = re.compile(r"(?<=[0-9a-f:.])--[ \t]+more[ \t]+--(?=[0-9a-f:.])", re.I | re.ASCII)
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_NUMERIC_FIELD = re.compile(
+    r"(?<!\S)(?:"
+    + _OCTET + r"(?:\." + _OCTET + r"){3}"
+    + r"|[0-9a-f]{2}(?::[0-9a-f]{2}){5}"
+    + r"|-\d{1,3}[ \t]*/[ \t]*\d{1,3}[ \t]*/[ \t]*\d{1,3})(?!\S)",
+    re.I | re.ASCII,
+)
 _LINE_BREAK = re.compile(r"\r\n?|\n")
 # These documented short forms also appear in copied output from manual queries.
 _CAPTURE_COMMANDS = frozenset(("show ap active", "show ap database", *AP_COMMANDS))
@@ -99,6 +108,20 @@ def pending_pager_prefix(raw_page, visible):
     return None
 
 
+def _repair_numeric_marker(marker):
+    # Unstyled pager text can also occur in a name. Only join a split IPv4,
+    # MAC or NF/U/I value when the complete, whitespace-delimited field fits.
+    raw = marker.string
+    start = max(0, marker.start() - 64)
+    stop = min(len(raw), marker.end() + 64)
+    left = ("!" if start else "") + raw[start:marker.start()]
+    right = raw[marker.end():stop] + ("!" if stop < len(raw) else "")
+    for field in _NUMERIC_FIELD.finditer(left + right):
+        if field.start() < len(left) < field.end():
+            return ""
+    return marker[0]
+
+
 def normalize_terminal_body(raw_text, *, completed_capture=False):
     """Clean a body while preserving literal marker text and fixed-width spacing."""
     text = _HIGHLIGHTED_INLINE.sub("", raw_text)
@@ -112,6 +135,7 @@ def normalize_terminal_body(raw_text, *, completed_capture=False):
         if PROMPT.fullmatch(trimmed[tail:].strip()):
             end = len(trimmed[:tail].rstrip(" \t\r\n\b"))
         text = _ERASED_MARKER.sub(lambda match: "" if match.end() < end else match[0], text)
+        text = _SPLIT_NUMERIC.sub(_repair_numeric_marker, text)
     text = text.replace("\r", "").replace("\b", "")
     if completed_capture and "--" in text:
         text = _COMPLETE_PAGE_LINE.sub("", text)

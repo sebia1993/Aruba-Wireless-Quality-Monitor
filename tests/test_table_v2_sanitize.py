@@ -31,6 +31,17 @@ class SanitizerTests(unittest.TestCase):
         self.assertEqual(sanitize_cli_output(literal), literal.replace("\r\n", "\n"))
         self.assertEqual(sanitize_cli_output("a\x08b"), "ab")
 
+    def test_spaced_pager_inside_a_structured_numeric_field(self):
+        for row, expected in (
+            ("  lab  -96/ 7-- More --0/ 4   ", "  lab  -96/ 70/ 4   "),
+            ("02:00:00:-- More --00:01:9f   lab", "02:00:00:00:01:9f   lab"),
+            ("  192.0.2.1-- More --9   Up", "  192.0.2.19   Up"),
+            ("Floor 7-- More --0 Guest", "Floor 7-- More --0 Guest"),
+            ("AP192.0.2.1-- More --9", "AP192.0.2.1-- More --9"),
+        ):
+            with self.subTest(row=row):
+                self.assertEqual(sanitize_cli_output(row), expected)
+
     def test_incomplete_paging_and_cli_errors_remain_visible(self):
         for end in ("", "\r\n", "\r\n(lab) # "):
             with self.subTest(end=repr(end)):
