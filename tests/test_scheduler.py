@@ -9,13 +9,16 @@ class Clock:
 
 class Channel:
     def __init__(self, chunks, paging_response=None):
-        self.chunks=list(chunks);self.sent=[];self.closed=False
+        self.next_response=[];self.chunks=list(chunks);self.sent=[];self.closed=False
         greeting = b"".join(self.chunks).rstrip().splitlines()
         self.paging_response = greeting[-1] if paging_response is None and greeting else paging_response
     def recv_ready(self):return bool(self.chunks)
     def recv(self,n):return self.chunks.pop(0)
     def sendall(self, x):
         self.sent.append(x)
+        if x.startswith("show "):
+            self.chunks.extend(self.next_response)
+            self.next_response = []
         if x == "no paging\n" and self.paging_response:
             self.chunks.append(self.paging_response)
     def close(self):self.closed=True
@@ -48,13 +51,13 @@ class SchedulerTests(unittest.TestCase):
     def test_shell(self):
         c=Channel([b"(demo) [node] # "])
         clock=Clock();s=ShellSession(Transport(c),clock.now,clock.sleep)
-        s.open();c.chunks=[b"show cpuload\r\nuser 1%, system 2%, idle 97%\r\n(demo) [node] # "]
+        s.open();c.next_response=[b"show cpuload\r\nuser 1%, system 2%, idle 97%\r\n(demo) [node] # "]
         self.assertEqual(s.run("show cpuload"),"user 1%, system 2%, idle 97%")
         self.assertEqual(c.sent,["no paging\n", "show cpuload\n"])
     def test_prompt_with_trailing_newline(self):
         c=Channel([b"(demo) # \r\n"]);clock=Clock()
         s=ShellSession(Transport(c),clock.now,clock.sleep);s.open()
-        c.chunks=[b"show version\r\nversion fixture\r\n(demo) # \r\n"]
+        c.next_response=[b"show version\r\nversion fixture\r\n(demo) # \r\n"]
         self.assertEqual(s.run("show version"),"version fixture")
     def test_timeout_closes(self):
         c=Channel([b"(demo) # "]);clock=Clock()
@@ -109,7 +112,7 @@ class SchedulerTests(unittest.TestCase):
                         else:
                             channel.chunks = [b"\r\x1b[2K  row three\r\n" + opening]
                 channel.sendall = reply
-                self.assertEqual(session.run("show ap radio-summary"), "row one\n  row two\n  row three")
+                self.assertEqual(session.run("show ap radio-summary"), "row one\n    row two \n  row three")
                 self.assertEqual(channel.sent, [*expected_setup, "show ap radio-summary\n", " ", " "])
 
     def test_inline_pager_text_in_table_row_is_observation_data(self):
@@ -118,9 +121,10 @@ class SchedulerTests(unittest.TestCase):
         session = ShellSession(Transport(channel), clock.now, clock.sleep)
         self.addCleanup(session.close)
         session.open()
-        channel.chunks = [b"show ap radio-summary\r\nAP name: Floor -- More --"]
+        channel.next_response = [b"show ap radio-summary\r\nAP name: Floor -- More --"]
         def finish(delay):
             clock.sleep(delay)
+            session.sleep = clock.sleep
             channel.chunks.append(b"\r\nwlc>")
         session.sleep = finish
         self.assertEqual(session.run("show ap radio-summary"), "AP name: Floor -- More --")

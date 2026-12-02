@@ -52,7 +52,7 @@ class TerminalStreamTests(unittest.TestCase):
                 channel.chunks = list(chunks)
                 with self.assertRaises(ShellDisconnected) as error:
                     session.run_response("show cpuload")
-                self.assertEqual(error.exception.reason_code, "CLI_BOUNDARY_UNCONFIRMED")
+                self.assertEqual(error.exception.reason_code, "CAPTURE_INCOMPLETE")
                 self.assertEqual(channel.sent, [])
 
     def test_console_log_without_repaint_requires_this_commands_echo(self):
@@ -67,7 +67,7 @@ class TerminalStreamTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ShellDisconnected) as rejection:
                         receive_reply(session, "show cpuload")
-                    self.assertEqual(rejection.exception.reason_code, "CLI_BOUNDARY_UNCONFIRMED")
+                    self.assertEqual(rejection.exception.reason_code, "CAPTURE_INCOMPLETE")
 
     def test_indented_prompt_like_data_and_delayed_hash_text_preserve_the_frame(self):
         command = "show ap radio-summary"
@@ -76,6 +76,7 @@ class TerminalStreamTests(unittest.TestCase):
         old_sleep = session.sleep
         def finish_later(delay):
             old_sleep(delay)
+            session.sleep = old_sleep
             channel.chunks = [b"\r\n  (lab)>\r\nnext#value\r\n(lab)>"]
         session.sleep = finish_later
         result = session.run_response(command)
@@ -128,14 +129,14 @@ class TerminalStreamTests(unittest.TestCase):
         session = self.open(channel)
         with self.assertRaises(ShellError) as error:
             session.run_response("show cpuload")
-        self.assertEqual(error.exception.reason_code, "RESPONSE_INVALID")
+        self.assertEqual(error.exception.reason_code, "CAPTURE_INCOMPLETE")
 
     def test_midrow_page_resumes_tabs_in_the_same_display_column(self):
         raw1 = "show ap radio-summary\r\n한글\x1b[7m-- More --\x1b[0m".encode()
-        raw2 = b"\x08\x08\tvalue\r\n(lab)>"
+        raw2 = b"\b"*10 + b" "*10 + b"\b"*10 + b"\tvalue\r\n(lab)>"
         channel = InteractiveChannel([b"(lab)>"], {"show ap radio-summary\n": [raw1], " ": [raw2]})
         session = self.open(channel)
         result = session.run_response("show ap radio-summary")
-        self.assertEqual(result.text, "한글    value")
+        self.assertEqual(result.text, "한글    value ")
         self.assertEqual(result.evidence.pager_break_offsets, (2,))
         self.assertEqual(result.evidence.sanitize_metrics[6:], (len(raw1 + raw2), 0, 1, 1))

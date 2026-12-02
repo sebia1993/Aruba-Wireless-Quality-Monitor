@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import patch
 
+from awqm.cli_display import TerminalStructureUncertain
 from awqm.cli_sanitize import pending_pager_prefix, sanitize_cli_output, sanitization_metrics
 from awqm.ssh_shell import ShellSession
 from test_cli_response import InteractiveChannel
@@ -14,41 +15,36 @@ class SanitizerTests(unittest.TestCase):
             "(lab) ^*[mm] (config) # show ap active\r\n"
             "\x1b[1mName         Status\x1b[0m\r\n"
             "----         ------\r\n"
-            "AP-1         U\rp 20d\r\n"
-            "  -- More -- \r\n"
+            "AP-1         Unknown\r\x1b[13CUp 20d \r\n"
+            "-- More --\r\x1b[2K"
             "AP-2         Down\r\n"
             "(lab) ^*[mm] (config) # \r\n"
         )
-        clean = "Name         Status\n----         ------\nAP-1         Up 20d\nAP-2         Down"
+        clean = "Name         Status\n----         ------\nAP-1         Up 20d \nAP-2         Down"
         self.assertEqual(sanitize_cli_output(raw), clean)
         self.assertEqual(sanitize_cli_output(clean), clean)
 
     def test_midrow_pager_erasure_preserves_spacing_and_literal_cell_contents(self):
-        for erase in ("\b" * 10 + " " * 10 + "\b" * 10, "\r\x1b[2K"):
+        for erase, expected in (("\b" * 10 + " " * 10 + "\b" * 10, "AP-1    2 [0x5]    "), ("\r\x1b[2K", "  2 [0x5]    ")):
             with self.subTest(erase=repr(erase)):
                 raw = "AP-1  -- More --" + erase + "  2 [0x5]    "
-                self.assertEqual(sanitize_cli_output(raw), "AP-1    2 [0x5]    ")
+                self.assertEqual(sanitize_cli_output(raw), expected)
         literal = "AP name: Floor -- More --\r\n  LAB --More-- SSID   "
         self.assertEqual(sanitize_cli_output(literal), literal.replace("\r\n", "\n"))
-        self.assertEqual(sanitize_cli_output("a\x08b"), "ab")
+        self.assertEqual(sanitize_cli_output("a\x08b"), "b")
 
-    def test_spaced_pager_inside_a_structured_numeric_field(self):
-        for row, expected in (
-            ("  lab  -96/ 7-- More --0/ 4   ", "  lab  -96/ 70/ 4   "),
-            ("02:00:00:-- More --00:01:9f   lab", "02:00:00:00:01:9f   lab"),
-            ("  192.0.2.1-- More --9   Up", "  192.0.2.19   Up"),
-            ("Floor 7-- More --0 Guest", "Floor 7-- More --0 Guest"),
-            ("AP192.0.2.1-- More --9", "AP192.0.2.1-- More --9"),
-        ):
+    def test_bare_inline_marker_alone_is_not_a_page_transition(self):
+        for row in ("  lab  -96/ 7-- More --0/ 4   ", "02:00:00:-- More --00:01:9f   lab",
+                    "  192.0.2.1-- More --9   Up", "Floor 7-- More --0 Guest", "AP192.0.2.1-- More --9"):
             with self.subTest(row=row):
-                self.assertEqual(sanitize_cli_output(row), expected)
+                self.assertEqual(sanitize_cli_output(row), row)
 
     def test_incomplete_paging_and_cli_errors_remain_visible(self):
         for end in ("", "\r\n", "\r\n(lab) # "):
             with self.subTest(end=repr(end)):
                 self.assertIn("--More--", sanitize_cli_output("data\r\n--More--" + end))
-        self.assertIn("--More--", sanitize_cli_output("data\r\n--More--\b\b \r\n(lab) #"))
-        self.assertEqual(sanitize_cli_output("a\n  --More--\b\b\r\n  b"), "a\n  b")
+        self.assertRaises(TerminalStructureUncertain, sanitize_cli_output, "data\r\n--More--\b\b \r\n(lab) #")
+        self.assertEqual(sanitize_cli_output("a\n  --More--\b\b\r\n  b"), "a\n  --More--\n  b")
         self.assertIn("Permission denied", sanitize_cli_output("show cpuload\r\n% Permission denied\r\n(lab)#"))
 
     def test_explicit_command_preserves_foreign_echo(self):
@@ -60,8 +56,8 @@ class SanitizerTests(unittest.TestCase):
     def test_metrics_are_numeric_only_and_count_real_capture_shape(self):
         raw = "show cpuload\r\n\x1b[7m-- More --\x1b[0m\r\nsample\r\n(lab) #"
         clean = sanitize_cli_output(raw)
-        self.assertEqual(clean, "sample")
-        self.assertEqual(sanitization_metrics(raw, clean), (4, 18, 1, 6, 1, 2, len(raw.encode()), 0, 0, 0))
+        self.assertEqual(clean, "-- More --\nsample")
+        self.assertEqual(sanitization_metrics(raw, clean), (4, 18, 2, 10, 1, 2, len(raw.encode()), 0, 0, 0))
         self.assertEqual(sanitization_metrics("", ""), (0,) * 10)
 
     def test_newly_arrived_data_invalidates_a_pending_pager(self):
@@ -108,7 +104,7 @@ class SanitizerTests(unittest.TestCase):
         reply = session.run_response(command)
         self.assertEqual(transport.options, {"term": "vt100", "width": 512, "height": 1000})
         self.assertEqual(channel.sent, [command + "\n", " "])
-        self.assertEqual(reply.text, "  AP-01      Value  ")
+        self.assertEqual(reply.text, "  AP-01      Value        ")
         self.assertEqual(reply.evidence.pager_break_offsets, (len("  AP-01      Val"),))
         self.assertEqual(reply.evidence.sanitize_metrics, sanitization_metrics(first + last, reply.text))
         self.assertEqual(reply.evidence.echo_status, "matched")

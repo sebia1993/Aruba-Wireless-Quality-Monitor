@@ -17,12 +17,12 @@ class ControllerIdentityTests(unittest.TestCase):
 
     def test_reported_prompt_and_changed_markers_survive_split_responses(self):
         session, channel = self.shell(b"fixture*#")
-        channel.chunks = [
+        channel.next_response = [
             b"show hostname\r\nhostname is ",
             "서울 WLC-2".encode("utf-8") + b"\r\nfixture#",
         ]
         self.assertEqual(lookup_hostname(session), ("서울 WLC-2", "confirmed"))
-        channel.chunks = [b"show cpuload\r\nrows end in #\r\nother#",
+        channel.next_response = [b"show cpuload\r\nrows end in #\r\nother#",
                           b" is a data line\r\nfixture^#"]
         self.assertEqual(session.run("show cpuload"), "rows end in #\nother# is a data line")
         self.assertEqual(channel.sent, ["no paging\n", "show hostname\n", "show cpuload\n"])
@@ -35,20 +35,20 @@ class ControllerIdentityTests(unittest.TestCase):
         ]:
             with self.subTest(opening=opening):
                 session, channel = self.shell(opening)
-                channel.chunks = [b"show hostname\r\n% Permission denied\r\n" + closing]
+                channel.next_response = [b"show hostname\r\n% Permission denied\r\n" + closing]
                 self.assertEqual(lookup_hostname(session), (None, "permission_denied"))
                 self.assertFalse(channel.closed)
 
     def test_non_unicode_banner_does_not_obscure_ascii_prompt(self):
         session, channel = self.shell("승인된 사용자만".encode("cp949") + b"\r\nfixture*#")
-        channel.chunks = [b"show hostname\r\nhostname is Device 5\r\nfixture*#"]
+        channel.next_response = [b"show hostname\r\nhostname is Device 5\r\nfixture*#"]
         self.assertEqual(lookup_hostname(session), ("Device 5", "confirmed"))
 
     def test_controller_can_redraw_its_prompt_when_echoing_the_command(self):
         session, channel = self.shell(b"fixture*#")
-        channel.chunks = [b"\r\nfixture*# show hostname\r\nhostname is Actual Name\r\nfixture#"]
+        channel.next_response = [b"\r\nfixture*# show hostname\r\nhostname is Actual Name\r\nfixture#"]
         self.assertEqual(lookup_hostname(session), ("Actual Name", "confirmed"))
-        channel.chunks = [b"unrelated# show hostname\r\nhostname is Unconfirmed\r\nfixture#"]
+        channel.next_response = [b"unrelated# show hostname\r\nhostname is Unconfirmed\r\nfixture#"]
         self.assertEqual(lookup_hostname(session), (None, "parse_error"))
 
     def test_missing_prompt_is_an_open_failure(self):
@@ -69,7 +69,7 @@ class ControllerIdentityTests(unittest.TestCase):
         for closed in (False, True):
             with self.subTest(closed=closed):
                 session, channel = self.shell(b"fixture*#")
-                channel.chunks = [b"show hostname\r\nhostname is Unconfirmed\r\n"]
+                channel.next_response = [b"show hostname\r\nhostname is Unconfirmed\r\n"]
                 channel.closed = closed
                 self.assertEqual(lookup_hostname(session), (None, "transport_error"))
                 self.assertIsNone(session.channel)
@@ -78,10 +78,11 @@ class ControllerIdentityTests(unittest.TestCase):
     def test_literal_pager_text_inside_a_hostname_never_sends_space(self):
         session, channel = self.shell(b"fixture*#")
         clock_sleep = session.sleep
-        channel.chunks = [b"show hostname\r\nhostname is Floor --More--"]
+        channel.next_response = [b"show hostname\r\nhostname is Floor --More--"]
 
         def finish_reply(delay):
             clock_sleep(delay)
+            session.sleep = clock_sleep
             channel.chunks.append(b"\r\nfixture*#")
 
         session.sleep = finish_reply
@@ -98,7 +99,7 @@ class ControllerIdentityTests(unittest.TestCase):
                 channel.chunks.append(b"part two\r\nfixture#")
 
         channel.sendall = send_part
-        channel.chunks = [b"show version\r\npart one\r\n--More--\r\n"]
+        channel.next_response = [b"show version\r\npart one\r\n--More--\r\n"]
         self.assertEqual(session.run("show version"), "part one\npart two")
         self.assertEqual(channel.sent, ["no paging\n", "show version\n", " "])
 

@@ -53,7 +53,7 @@ class DetailTableTests(unittest.TestCase):
     def test_810_client_with_extended_reordered_columns_and_paging(self):
         data = {"RX_Chains": "3 [0x7]", "Tx_Bytes": "12345", **CLIENT_88, "Rx_Bytes": "23456"}
         raw = fixed_table("Client Table", list(data), [data]) + CLIENT_LEGEND
-        raw = raw.replace("Synthetic  Guest", "Synthe\x1b[7m-- More --\x1b[0mtic  Guest")
+        raw = raw.replace("Synthetic  Guest", "Synthe\x1b[7m-- More --\x1b[0m" + "\b"*10 + " "*10 + "\b"*10 + "tic  Guest")
         raw = "\x1b[32m" + raw.replace("\n", "\r\n") + "\x1b[0m\r\n(lab) >"
         ctx = offline_context("show ap debug client-table")
         row, = client_table(raw, context=ctx)

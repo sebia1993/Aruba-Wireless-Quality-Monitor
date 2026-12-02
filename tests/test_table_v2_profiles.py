@@ -39,7 +39,7 @@ class VersionedTableProfiles(unittest.TestCase):
             with self.subTest(extended=bool(extra)):
                 text = capture("AP Database", [*common, *extra], "Flags: U = Unprovisioned\nTotal APs:1")
                 row = inventory(text, context=offline_context("show ap database"))[0]
-                self.assertEqual((row["status"], row["flags"], row["standby_ip"]), ("Up 12d:4h:10m", "", ""))
+                self.assertEqual((row["status"], row["flags"], row["standby_ip"]), ("Up 12d:4h:10m", "", None))
                 self.assertEqual(row["mac"], expected)
                 if not extra:
                     with self.assertRaises(ParseError):
@@ -58,7 +58,7 @@ class VersionedTableProfiles(unittest.TestCase):
         text = capture("AP Database", [("Name", "LAB-WEST"), ("Group", "Training Room"),
             ("AP Type", "535"), ("IP Address", "192.0.2.7"), ("Status", "Up 2d"),
             ("Switch IP", "192.0.2.1"), ("Standby IP", "")], "Total APs:1")
-        text = text.replace("Training Room", "Training\x1b[7m-- More --\x1b[0m\b\b Room")
+        text = text.replace("Training Room", "Training\x1b[7m-- More --\x1b[0m" + "\b"*10 + " "*10 + "\b"*10 + " Room")
         body = "(lab) [test] #show ap database\r\n" + text.replace("\n", "\r\n") + "\r\n(lab) >"
         self.assertEqual(inventory(body, context=offline_context("show ap database"))[0]["group"], "Training Room")
         with self.assertRaises(ParseError):

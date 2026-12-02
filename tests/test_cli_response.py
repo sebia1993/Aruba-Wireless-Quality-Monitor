@@ -167,7 +167,7 @@ class CliResponseTests(unittest.TestCase):
         session.open()
 
         reply = session.run_response("show ap radio-summary")
-        expected = "APs Radios information\n한글-AP  row1\nAPs Radios information\n  row2\n  row3"
+        expected = "APs Radios information\n한글-AP  row1\n  APs Radios information\n  row2\n  row3"
         self.assertEqual(reply.text, expected)
         self.assertEqual(reply.evidence.no_paging_status, "denied")
         self.assertEqual(reply.evidence.echo_status, "matched")
@@ -175,7 +175,7 @@ class CliResponseTests(unittest.TestCase):
         # 2 pager transitions even though 10 recv() chunks arrived.
         self.assertEqual(len(reply.evidence.pager_break_offsets), 2)
         off1, off2 = reply.evidence.pager_break_offsets
-        self.assertTrue(reply.text[off1:].startswith("APs Radios information\n  row2\n"))
+        self.assertTrue(reply.text[off1:].startswith("  APs Radios information\n  row2\n"))
         self.assertTrue(reply.text[off2:].startswith("  row3"))
         # Offsets are character positions, not UTF-8 byte positions.
         self.assertEqual(off1, len("APs Radios information\n한글-AP  row1\n"))
@@ -196,7 +196,7 @@ class CliResponseTests(unittest.TestCase):
                 self.addCleanup(session.close)
                 session.open()
                 self.assertEqual(session.no_paging_status, expected_status)
-                channel.chunks = [b"show cpuload\r\nuser 1%, system 2%, idle 97%\r\n" + greeting]
+                channel.next_response = [b"show cpuload\r\nuser 1%, system 2%, idle 97%\r\n" + greeting]
                 reply = session.run_response("show cpuload")
                 self.assertEqual(reply.evidence.no_paging_status, expected_status)
 
@@ -212,7 +212,7 @@ class CliResponseTests(unittest.TestCase):
         channel.chunks = [b"unfinished residual bytes"]
         with self.assertRaises(ShellDisconnected) as ctx:
             session.run_response("show cpuload")
-        self.assertEqual(ctx.exception.reason_code, "CLI_BOUNDARY_UNCONFIRMED")
+        self.assertEqual(ctx.exception.reason_code, "CAPTURE_INCOMPLETE")
         self.assertEqual(channel.sent, ["no paging\n"])
         self.assertTrue(channel.closed)
 
@@ -284,7 +284,7 @@ class CliResponseTests(unittest.TestCase):
         session.open()
         with self.assertRaises(ShellDisconnected) as ctx:
             session.run_response("show ap radio-summary")
-        self.assertEqual(ctx.exception.reason_code, "CLI_BOUNDARY_UNCONFIRMED")
+        self.assertEqual(ctx.exception.reason_code, "CAPTURE_INCOMPLETE")
         self.assertIsInstance(ctx.exception.diagnostics, ParseDiagnostics)
         serialized = json.dumps(ctx.exception.diagnostics.to_dict(), ensure_ascii=False)
         self.assertNotIn(secret_marker, serialized)
@@ -306,7 +306,7 @@ class CliResponseTests(unittest.TestCase):
         with self.assertRaises(ShellError) as ctx:
             session.run_response("show ap radio-summary")
         self.assertIs(type(ctx.exception), ShellError)
-        self.assertEqual(ctx.exception.reason_code, "RESPONSE_INVALID")
+        self.assertEqual(ctx.exception.reason_code, "CAPTURE_INCOMPLETE")
         self.assertNotIn(secret_marker, json.dumps(ctx.exception.diagnostics.to_dict()))
 
         # Missing initial prompt preserves ShellPromptTimeout

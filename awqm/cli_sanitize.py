@@ -1,7 +1,7 @@
 """Normalize Aruba terminal transcripts without changing fixed-width data cells."""
 import re
 
-from .cli_display import CURSOR_FORWARD, MAX_NORMALIZED_CHARS, expand_terminal_tabs
+from .cli_display import MAX_NORMALIZED_CHARS, TerminalStructureUncertain, render_terminal
 from .collector import AP, AP_COMMANDS, BASE_COMMANDS, MAC, PROTECTED_CLUSTER_COMMANDS
 
 PROMPT = re.compile(
@@ -72,27 +72,6 @@ _HIGHLIGHTED = _REVERSE_VIDEO + _MARKER + _RESET_VIDEO
 _PAUSED_INLINE = re.compile(_HIGHLIGHTED + r"[ \t]*\Z", re.I)
 _PAUSED_LINE = re.compile(r"^[ \t]*" + _MARKER + r"[ \t\b\n]*\Z", re.M | re.I)
 
-# A confirmed live pager may erase itself with BS/spaces/BS, CR + clear-line,
-# or a newline. Stop at the last control byte to retain the resumed indentation.
-PAGER_ERASE = re.compile(r"\A(?:[ \t\b\r]*[\b\r]\n?|\n)")
-_ERASED_MARKER = re.compile(
-    r"(?:^[ \t]*)?" + _MARKER + r"(?:[ \t\x08]*\x08|\r(?!\n))(?:[ \t]*\r?\n)?", re.I | re.M
-)
-_HIGHLIGHTED_INLINE = re.compile(
-    _HIGHLIGHTED + r"(?=[^\r\n\x1b])(?!(?:[ \t]*[\b\r])|[ \t]*(?:\n|\Z))", re.I
-)
-_COMPLETE_PAGE_LINE = re.compile(
-    r"^[ \t]*" + _MARKER + r"[ \t]*\n(?=[ \t\n]*\S)", re.I | re.M
-)
-_SPLIT_NUMERIC = re.compile(r"(?<=[0-9a-f:.])--[ \t]+more[ \t]+--(?=[0-9a-f:.])", re.I | re.ASCII)
-_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-_NUMERIC_FIELD = re.compile(
-    r"(?<!\S)(?:"
-    + _OCTET + r"(?:\." + _OCTET + r"){3}"
-    + r"|[0-9a-f]{2}(?::[0-9a-f]{2}){5}"
-    + r"|-\d{1,3}[ \t]*/[ \t]*\d{1,3}[ \t]*/[ \t]*\d{1,3})(?!\S)",
-    re.I | re.ASCII,
-)
 _LINE_BREAK = re.compile(r"\r\n?|\n")
 # These documented short forms also appear in copied output from manual queries.
 _CAPTURE_COMMANDS = frozenset(("show ap active", "show ap database", *AP_COMMANDS))
@@ -111,55 +90,36 @@ def pending_pager_prefix(raw_page, visible):
     return None
 
 
-def _repair_numeric_marker(marker):
-    # Unstyled pager text can also occur in a name. Only join a split IPv4,
-    # MAC or NF/U/I value when the complete, whitespace-delimited field fits.
-    raw = marker.string
-    start = max(0, marker.start() - 64)
-    stop = min(len(raw), marker.end() + 64)
-    left = ("!" if start else "") + raw[start:marker.start()]
-    right = raw[marker.end():stop] + ("!" if stop < len(raw) else "")
-    for field in _NUMERIC_FIELD.finditer(left + right):
-        if field.start() < len(left) < field.end():
-            return ""
-    return marker[0]
-
-
-def normalize_terminal_body(raw_text, *, completed_capture=False, initial_column=0, max_chars=MAX_NORMALIZED_CHARS):
-    """Clean a body while preserving literal marker text and fixed-width spacing."""
-    text = _HIGHLIGHTED_INLINE.sub("", raw_text)
-    text = ANSI.sub(lambda m: m[0] if CURSOR_FORWARD.fullmatch(m[0]) else "", text)
-    if "--" in text:
-        # An erased marker at EOF still signals an incomplete capture. The
-        # parser must see it even if a final CLI prompt follows immediately.
-        trimmed = text.rstrip(" \t\r\n\b")
-        end = len(trimmed)
-        tail = trimmed.rfind("\n") + 1
-        if PROMPT.fullmatch(trimmed[tail:]):
-            end = len(trimmed[:tail].rstrip(" \t\r\n\b"))
-        text = _ERASED_MARKER.sub(lambda match: "" if match.end() < end else match[0], text)
-        text = _SPLIT_NUMERIC.sub(_repair_numeric_marker, text)
-    text = text.replace("\r", "").replace("\b", "")
-    if completed_capture and "--" in text:
-        text = _COMPLETE_PAGE_LINE.sub("", text)
-    return expand_terminal_tabs(text, initial_column=initial_column, max_chars=max_chars)
+def normalize_terminal_body(raw_text, *, initial_column=0, max_chars=MAX_NORMALIZED_CHARS):
+    """Replay the received bytes' terminal effects. Pager transitions belong to SSH."""
+    return render_terminal(raw_text, initial_column=initial_column, max_chars=max_chars)
 
 
 def sanitize_cli_output(raw_text: str, *, command=None) -> str:
-    """Strip a copied command's outer frame and terminal artifacts before parsing."""
-    text = raw_text.replace("\r\n", "\n")
+    """Remove a copied command's verified outer frame after terminal replay."""
+    if "--" in raw_text and ("\b" in raw_text or "\r\x1b[2K" in raw_text):
+        source = raw_text.replace("\r\n", "\n").rstrip("\n")
+        prefix, _, last = source.rpartition("\n")
+        if PROMPT.fullmatch(ANSI.sub("", last)):
+            last = prefix.rstrip("\n").rpartition("\n")[2]
+        last = ANSI.sub("", last).lstrip(" \t")
+        marker = _PAGER_TOKEN.match(last)
+        tail = last[marker.end():] if marker else ""
+        if ("\b" in tail or "\r" in tail) and not tail.strip("\b\r \t"):
+            # A pager erased at EOF provides no evidence of a resumed page.
+            raise TerminalStructureUncertain()
+    text = normalize_terminal_body(raw_text)
     first, _, rest = text.lstrip("\n").partition("\n")
-    visible = ANSI.sub("", first).replace("\r", "").rstrip()
-    echoed_label, echoed = parse_echo_line(visible)
+    echoed_label, echoed = parse_echo_line(first)
     last = text.rstrip(" \t\n")
     body, newline, tail = last.rpartition("\n")
-    closing = PROMPT.fullmatch(ANSI.sub("", tail).replace("\r", ""))
+    closing = PROMPT.fullmatch(tail)
     if closing and echoed_label in (None, closing["label"]):
         text = body if newline else ""
         rest = text.lstrip("\n").partition("\n")[2]
     if echoed is None:
-        prompt = PROMPT.match(visible)
-        short = visible[prompt.end():].strip() if prompt else visible
+        prompt = PROMPT.match(first)
+        short = first[prompt.end():].strip() if prompt else first.rstrip()
         if short in _CAPTURE_COMMANDS:
             echoed = short
     expected = (command,) if isinstance(command, str) else command
@@ -167,7 +127,7 @@ def sanitize_cli_output(raw_text: str, *, command=None) -> str:
         expected is None or echoed in expected or echoed.partition(" ap-name ")[0] in expected
     ):
         text = rest
-    return normalize_terminal_body(text, completed_capture=True)
+    return text
 
 
 CAPTURE_METRIC_NAMES = (
@@ -228,7 +188,7 @@ class RawCaptureMetrics:
         self.pagers += sum(1 for _ in _PAGER_TOKEN.finditer(raw))
         for match in ANSI.finditer(raw):
             self.ansi += 1
-            self.cursor += CURSOR_FORWARD.fullmatch(match[0]) is not None
+            self.cursor += match[0][-1] in "ABCDEFGHIZ`adefsu"
 
     def finish(self, clean):
         after = _LineShape()

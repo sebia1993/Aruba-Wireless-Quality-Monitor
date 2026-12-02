@@ -34,21 +34,21 @@ def cases(modern):
            {"bss": "02:00:00:00:00:01", "ess": "Lab Floor", "ip": "192.0.2.1",
             ("band/ht-mode/bandwidth" if modern else "phy"): ("6GHz/HE/80MHz" if modern else "a-HT"),
             "type": "ap", "ch/EIRP/max-EIRP": "36/15/22", "cur-cl": marker, "ap name": "LAB #1", "fm": "T"},
-           "cur-cl", "private-invalid", "clients", "Num APs:{}")
+           "ap name", "", "clients", "Num APs:{}")
     yield ("show ap association", associations, "Association Table",
            {"Name": "LAB #1", "bssid": "02:00:00:00:00:01", "mac": "02:00:00:00:00:02",
             "auth": "y", "assoc": "y", "essid": "Lab Floor", "Flags": "", "aid": marker,
             "phy": "6GHz-HE" if modern else "a-VHT"},
-           "aid", "private-invalid", "aid", "Num Clients:{}")
+           "auth", "", "aid", "Num Clients:{}")
     client = {**CLIENT_88, "Rx_Rate": marker}
     if modern:
         client.update({"RX_Chains": "2 [0x5]", "Tx_Bytes": ""})
-    yield ("show ap debug client-table", client_table, "Client Table", client, "Rx_Rate", "private-invalid",
+    yield ("show ap debug client-table", client_table, "Client Table", client, "Assoc_State", "",
            "rx_rate", "Total clients:{}" + CLIENT_LEGEND)
     neighbor = {**NEIGHBOR_88, "SNR": marker}
     if modern:
         neighbor["phy-type"] = "6GHz"
-    yield ("show ap arm neighbors", arm_neighbors, "ARM Neighbors", neighbor, "SNR", "private-invalid",
+    yield ("show ap arm neighbors", arm_neighbors, "ARM Neighbors", neighbor, "AP Flags", "",
            "snr", "Total neighbors:{}")
 
 
@@ -74,7 +74,7 @@ class ConversionStages(unittest.TestCase):
                     # A tab at the last display column, immediately before the
                     # next header, reaches the same tab stop as the prior padding.
                     headers = headers[:widths[0] - 1] + "\t" + headers[widths[0]:]
-                    data = line(row.values()).replace("동관#Lab", "동\x1b[7m-- More --\x1b[0m관#Lab")
+                    data = line(row.values()).replace("동관#Lab", "동\x1b[7m-- More --\x1b[0m" + "\b"*10 + " "*10 + "\b"*10 + "관#Lab")
                     data = re.sub(" {4}", "\x1b[4C", data, count=1)
                     raw = "\r\n".join([title, "-" * len(title), headers,
                                        line(["-" * len(k) for k in row]), data, footer.format(1), "(lab) #"])
@@ -122,7 +122,7 @@ class ConversionStages(unittest.TestCase):
                 self.assertEqual((ctx.diagnostics.parsed_record_count, ctx.diagnostics.dropped_row_count), (0, 1))
 
     def test_invalid_duplicate_does_not_establish_a_unique_client(self):
-        rows = [CLIENT_88, {**CLIENT_88, "Tx_Rate": "invalid"},
+        rows = [CLIENT_88, {**CLIENT_88, "Tx_Pkts": "invalid"},
                 {**CLIENT_88, "MAC": "02:00:00:00:00:79"}]
         ctx = offline_context("show ap debug client-table")
         text = fixed_table("Client Table", list(CLIENT_88), rows) + CLIENT_LEGEND
