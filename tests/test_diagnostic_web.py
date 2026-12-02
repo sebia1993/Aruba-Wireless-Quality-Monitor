@@ -119,7 +119,7 @@ class DiagnosticHTTPTests(unittest.TestCase):
             view=DiagnosticView(s,time.time,incidents=ledger.incidents)
             view.publish({"coherent_controllers":1},[(r.radio_id,t)],quality=quality)
             audit=AuditLog(p/"audit.db")
-            auth_time=[time.monotonic()]
+            auth_time=[1000.0]
             auth=Auth({"op":"operator","admin":"admin"},lambda u,p:p=="fixture",
                       clock=lambda:auth_time[0],audit_sink=audit.auth_event)
             cfg=WebConfig("127.0.0.1","127.0.0.1:0",0,(IPv4Network("127.0.0.1/32"),),"w1",c,k,{},cert_expiry(c,"127.0.0.1"))
