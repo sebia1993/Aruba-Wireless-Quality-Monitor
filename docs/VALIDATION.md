@@ -4,6 +4,8 @@ The [current follow-up report](FOLLOWUP_DEVELOPMENT_REPORT_KO.md) lists the veri
 
 ## Prepare the candidate source on a developer PC
 
+Select the authorized candidate run using the [current Windows gate](CI_WORKFLOW.md). Check its full `headSha` against `candidate.source_sha` before using any of its artifacts. [Current harness handoff](agent-harness/HANDOFF.md)
+
 Download `AWQM-candidate-evidence`, `AWQM-Windows-dev-x64` and `AWQM-unified-installer` from the same candidate run. Place `candidate.json`, `build-sbom.cdx.json`, `BUILD-DEPENDENCIES.txt`, `native-runtime.json` and the installer `AWQM.exe` together in a new evidence directory. Use this installer for Windows installation checks. The Git checkout supplies the synthetic validators.
 
 The PowerShell example uses new directories for the source, private interpreter and isolated virtual environment. Start on a developer PC with Windows x64 CPython 3.14.10. Preparation verifies the vendor SQLite download and installs the recorded dependency versions. Run subsequent trials in this PowerShell session. For offline use, retain the prepared directories at the same absolute paths.
@@ -23,9 +25,16 @@ foreach ($name in $digests.Keys) {
     $actual = (Get-FileHash -LiteralPath (Join-Path $evidence $name) -Algorithm SHA256 -ErrorAction Stop).Hash
     if ($digests[$name] -notmatch '^[0-9a-fA-F]{64}$' -or $actual -ine $digests[$name]) { throw "Hash mismatch for $name" }
 }
-git clone --no-checkout --branch feature/unified-launcher https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor.git D:\AWQM-Validation\src
+$sourceDirectory = 'D:\AWQM-Validation\src'
+if (Test-Path -LiteralPath $sourceDirectory) { throw 'Choose a new candidate source directory' }
+git clone --no-checkout https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor.git $sourceDirectory
 if ($LASTEXITCODE) { throw 'Fresh checkout required' }
-Set-Location D:\AWQM-Validation\src
+Set-Location -LiteralPath $sourceDirectory
+git cat-file -e "$($candidate.source_sha)^{commit}" 2>$null
+if ($LASTEXITCODE) {
+    git fetch --no-tags origin $candidate.source_sha
+    if ($LASTEXITCODE) { throw 'Candidate commit unavailable; recover the exact source before testing' }
+}
 git checkout --detach $candidate.source_sha
 if ($LASTEXITCODE -or (git rev-parse HEAD) -cne $candidate.source_sha) { throw 'Candidate source mismatch' }
 py -3.14 -I tools/windows_runtime.py prepare D:\AWQM-Validation\private-python
