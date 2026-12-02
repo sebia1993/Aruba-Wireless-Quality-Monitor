@@ -3,6 +3,7 @@ from bisect import bisect_left
 from collections.abc import Callable
 from array import array
 from dataclasses import dataclass
+from functools import partial
 import ipaddress
 import re
 
@@ -572,6 +573,12 @@ def parse_cli_table(
     def matches(candidate):
         return _valid_header(candidate.columns, required, one_of) and (
             validate_layout is None or validate_layout(candidate.columns, set(required)))
+
+    if local is not None:
+        # Retain the strict header contract for a possible private preview.
+        # The callback captures the schema alone, never the reply text.
+        from .cli_preview import preview_rows
+        local.preview_rows = partial(preview_rows, title=title, policy=policy, matches=matches)
 
     def distinct_schema(candidate):
         # Name alone occurs in many unrelated layouts. A shared target-specific

@@ -19,6 +19,7 @@ class LocalTable:
         self.remaining = 65536
         self.truncated = False
         self.current = None
+        self.preview_rows = None
         capture.on_discard(self.discard)
 
     def discard(self):

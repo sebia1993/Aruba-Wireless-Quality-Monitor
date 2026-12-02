@@ -62,7 +62,7 @@ def _bounded_table(source):
         if not isinstance(block, dict):
             continue
         kind = block.get("kind")
-        entry = {"kind": kind if kind in ("selected", "repeated", "separate", "rejected") else "selected",
+        entry = {"kind": kind if kind in ("selected", "repeated", "separate", "rejected", "preview") else "selected",
                  "columns": cells(block.get("columns")), "rows": []}
         result["blocks"].append(entry)
         rows = block.get("rows", [])
@@ -114,15 +114,25 @@ class CaptureRun:
                          truncated=(truncated is True or status in ("capture_limit", "byte_limit") or len(raw) > RAW_LIMIT
                                     or len(normalized) > TEXT_LIMIT))
 
-    def finish(self, command, normalized, parsed_table, diagnostics, *, status):
+    def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None):
         with self._store._lock:
             entry = self._store._entry(self._key, self.run_id, command)
             if entry is None or not entry.get("transport"):
                 return
+            # Preview only the transport-attested text, including when a caller supplies a replacement.
+            same_reply = normalized is None or normalized == entry["normalized"]
             # The transport's normalized prefix is authoritative on incomplete receives.
             if normalized and entry["transport"] == "complete":
                 entry["normalized"] = normalized[:TEXT_LIMIT]
                 entry["truncated"] |= len(normalized) > TEXT_LIMIT
+            if (preview_rows is not None and same_reply and status in ("partial", "parse_error")
+                    and entry["transport"] == "complete" and entry["prompt_seen"] and not entry["truncated"]
+                    and diagnostics.get("command_key") == command and diagnostics.get("source_kind") in ("ssh", "synthetic")
+                    and diagnostics.get("prompt_status") == "matched" and diagnostics.get("echo_status") != "mismatch"
+                    and diagnostics.get("reason_code") not in ("CLI_RESPONSE_MIXED", "CLI_BOUNDARY_UNCONFIRMED")):
+                preview = preview_rows(entry["normalized"])
+                if preview is not None:
+                    parsed_table = preview
             table = _bounded_table(parsed_table)
             entry.update(table=table, diagnostics=sanitize_diagnostics(diagnostics),
                          status=status if status in STATUSES else "parse_error",

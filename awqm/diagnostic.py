@@ -105,7 +105,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             out.append(entry)
             if capture is not None:
                 try:
-                    capture.finish(name, normalized, local_table.view(), safe, status=entry["status"])
+                    capture.finish(name, normalized, local_table.view(), safe, status=entry["status"],
+                                   preview_rows=local_table.preview_rows)
                 finally:
                     capture.remove_discard_callback(local_table.discard)
                     local_table.discard()
