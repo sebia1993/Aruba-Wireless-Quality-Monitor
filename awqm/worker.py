@@ -810,10 +810,12 @@ class ClusterWorkers:
             raise ValueError("unique controller identifiers required")
     def coherent(self,site="default"):
         snapshots=[s for w in self.workers if (s:=w.snapshot()) is not None]
+        newest=max((s.observed_at for s in snapshots), default=0)
+        snapshots=[s for s in snapshots if newest-s.observed_at<=45]
         coherent={s.controller for s in snapshots}
         identities=(s for w in self.workers if w.controller not in coherent
                     and (s:=w.identity_only_snapshot(int(w.wall()))) is not None)
-        radios,unresolved=merge_radios(snapshots,site,identity_only=identities)
-        clients,conflicts=merge_associations(snapshots)
+        radios,unresolved=merge_radios(snapshots,site,max_skew=None,identity_only=identities)
+        clients,conflicts=merge_associations(snapshots,max_skew=None)
         return {"radios":radios,"unresolved":unresolved,"clients":clients,
                 "client_conflicts":conflicts,"coverage":len(snapshots),"expected":len(self.workers)}

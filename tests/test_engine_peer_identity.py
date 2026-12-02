@@ -52,6 +52,16 @@ class IncompletePeerTests(unittest.TestCase):
         self.peer._record(INVENTORY, "success", self.first.inventory)
         self.assert_result(2)
 
+    def test_cluster_radio_skew_excludes_peer_rf_but_keeps_fresh_peer_inventory(self):
+        self.peer_time = self.now - 46
+        self.peer._record(RADIO, "success", self.peer.latest[RADIO].data)
+        self.peer_time = self.now
+        self.peer._record(INVENTORY, "success", [dict(self.first.inventory[0], name="RENAMED")])
+        self.assertIsNotNone(self.peer.snapshot())
+        result = ClusterWorkers([self.owner, self.peer]).coherent()
+        self.assertEqual((len(result["radios"]), len(result["unresolved"])), (0, 2))
+        self.assertEqual((result["coverage"], result["expected"]), (1, 2))
+
     def test_independent_aac_veto_expires_or_clears_with_its_own_reading(self):
         self.peer._record(INVENTORY, "partial", self.first.inventory)
         for age, mapped in ((151, 2), (150, 0), (-1, 2), (0, 0)):
