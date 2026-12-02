@@ -99,6 +99,29 @@ class DetailTableTests(unittest.TestCase):
                 self.assertIsNone(second["last_update_raw"])
                 self.assertEqual(ctx.diagnostics.received_row_count, 2)
 
+    def test_leading_blanks_and_optional_detail_totals(self):
+        for parse, command, title, record, legend, label in (
+            (client_table, "show ap debug client-table", "Client Table", CLIENT_88, CLIENT_LEGEND, "clients"),
+            (arm_neighbors, "show ap arm neighbors", "ARM Neighbors", NEIGHBOR_88, "", "neighbors"),
+        ):
+            lines = fixed_table(title, list(record), [record]).splitlines()
+            header = "\n".join(lines[:-1]) + "\n \t\n\n"
+            row = lines[-1]
+            for observed, declared in ((1, 1), (0, 0), (0, 2), (1, 2)):
+                with self.subTest(title=title, observed=observed, declared=declared):
+                    raw = header + (row if observed else "") + f"\n\nTotal {label}: {declared}" + legend
+                    ctx = offline_context(command)
+                    if observed == declared:
+                        self.assertEqual(len(parse(raw, context=ctx)), observed)
+                    else:
+                        with self.assertRaises(ParseError) as failure:
+                            parse(raw, context=ctx)
+                        self.assertEqual(failure.exception.code, "TABLE_ROW_COUNT_MISMATCH")
+                    self.assertEqual(ctx.diagnostics.received_row_count, observed)
+                    self.assertEqual(ctx.diagnostics.declared_row_count, declared)
+            # An unrelated secondary count remains a section boundary.
+            self.assertEqual(len(parse(header + row + "\nTotal packets: 500" + legend)), 1)
+
     def test_detail_failures_identify_missing_headers_and_client_completion(self):
         bad = fixed_table("ARM Neighbors", list(NEIGHBOR_88), [NEIGHBOR_88]).replace("Tx-power", "Tx-other")
         with self.assertRaises(ParseError) as mismatch:

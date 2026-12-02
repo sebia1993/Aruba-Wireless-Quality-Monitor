@@ -1,4 +1,4 @@
-"""Common layout and diagnostics for AOS detail tables without a declared row total."""
+"""Common layout and diagnostics for AOS detail tables with optional row totals."""
 from contextlib import contextmanager
 import re
 
@@ -6,6 +6,41 @@ from .aos8 import ParseError, _attach_field_diagnostics, cleaned, norm
 from .cli_response import ParseDiagnostics
 from .cli_sanitize import sanitize_cli_output
 from .cli_tables import ArubaTableParser
+
+
+_PRIMARY_TOTAL = {
+    "Client Table": re.compile(r"\s*Total\s+clients\s*:\s*([0-9]+)\s*", re.I),
+    "ARM Neighbors": re.compile(r"\s*Total\s+neighbors\s*:\s*([0-9]+)\s*", re.I),
+}
+
+
+def _next_nonblank(lines, pos):
+    while pos < len(lines) and not lines[pos].strip():
+        pos += 1
+    return pos
+
+
+def _check_optional_total(lines, title, diag):
+    # No documented primary footer is required. Accept an explicit count only
+    # at the data boundary, before any legend or unrelated section.
+    pos = _next_nonblank(lines, diag.received_row_count)
+    if pos == len(lines):
+        return
+    pattern = _PRIMARY_TOTAL[title]
+    match = pattern.fullmatch(lines[pos])
+    if not match:
+        return
+    diag.primary_footer_count = 1
+    digits = match[1].lstrip("0") or "0"
+    if len(digits) > 9:
+        raise ParseError("invalid declared row count", code="TABLE_ROW_COUNT_MISMATCH")
+    diag.declared_row_count = int(digits)
+    following = _next_nonblank(lines, pos + 1)
+    if following < len(lines) and pattern.fullmatch(lines[following]):
+        diag.primary_footer_count = 2
+        raise ParseError("ambiguous detail total", code="TABLE_FOOTER_AMBIGUOUS")
+    if diag.declared_row_count != diag.received_row_count:
+        raise ParseError("detail row-count mismatch", code="TABLE_ROW_COUNT_MISMATCH")
 
 
 @contextmanager
@@ -34,7 +69,9 @@ def detail_table(text, title, required, *, command, contract, context, aliases=N
         diag.header_column_count = len(layout.columns)
         if "" in layout.columns or len(set(layout.columns)) != len(layout.columns) or not required.issubset(layout.columns):
             raise ParseError("detail header lacks required fields", code="TABLE_HEADER_UNRECOGNIZED")
-        yield layout, lines[index + 1:], diag
+        body = lines[_next_nonblank(lines, index + 1):]
+        yield layout, body, diag
+        _check_optional_total(body, title, diag)
     except ParseError as exc:
         _attach_field_diagnostics(exc, diag)
 
