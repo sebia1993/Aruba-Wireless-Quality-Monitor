@@ -71,8 +71,12 @@ class Monitor:
                     capture.receive(name, raw=(marker+"\x1b[2C<script>fixture()</script>").encode(),
                                     normalized=marker, status=reception,
                                     page_transitions=0, prompt_seen=reception=="complete")
-                    capture.finish(name, marker, {"blocks":[{"columns":["Name"],"rows":[[marker]]}]},
-                                   {}, status=parsed)
+                    blocks = [{"kind": "selected", "columns": ["Name"], "rows": [[marker]]}]
+                    diagnostics = {"command_key": name}
+                    if parsed == "parse_error":
+                        blocks.append({"kind": "repeated", "columns": ["Name"], "rows": []})
+                        diagnostics["reason_code"] = "AMBIGUOUS_TABLE_BLOCKS"
+                    capture.finish(name, marker, {"blocks": blocks}, diagnostics, status=parsed)
                     source["run_id"] = capture.run_id
                 sources.append(source)
             self.states[profile.id].update(sources=sources, tables={"AP": (("AP 이름",), [("AP-1",)])})
@@ -115,6 +119,11 @@ def server(root):
 
 
 def verify_capture(browser):
+    def copy_checklist(page):
+        page.locator("#capture-copy").click()
+        expect(page.locator("#capture-copy-status")).to_have_text("체크표를 복사했습니다.")
+        return page.evaluate("navigator.clipboard.readText()")
+
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
         ctx = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width":1150,"height":800})
@@ -132,6 +141,7 @@ def verify_capture(browser):
             opener = page.locator('#source-results tr[data-command="show ap radio-summary"] .raw-open')
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            assert copy_checklist(page).endswith("파싱 코드 모름 / ③ 표시 행 모름")
             page.locator("#capture-close").click()
             page.locator("#capture-enable").check()
             page.locator("#capture-detail").select_option("show ap arm neighbors")
@@ -149,14 +159,16 @@ def verify_capture(browser):
             expect(page.locator("#capture-data td")).to_have_text(marker)
             expect(page.locator("#capture-data script")).to_have_count(0)
             page.locator("#capture-pattern").select_option("C")
-            page.locator("#capture-copy").click()
-            expect(page.locator("#capture-copy-status")).to_have_text("체크표를 복사했습니다.")
-            copied = page.evaluate("navigator.clipboard.readText()")
+            copied = copy_checklist(page)
+            run_id = page.locator("#capture-command option:checked").get_attribute("data-run")
+            assert copied.endswith("파싱 코드 AMBIGUOUS_TABLE_BLOCKS / ③ 표시 행 선택 표 행 있음, 반복 머리글 행 없음")
+            assert run_id and all(private not in copied for private in (run_id, marker, "192.0.2.1", "Name", "1행", "0행"))
             if ("패턴 C" not in copied or "명령 키 radio" not in copied or "제한·타임아웃 있음" not in copied
                     or marker in copied or "WLC" in copied):
                 raise RuntimeError("Unexpected field checklist values")
             page.locator("#capture-command").select_option("show cpuload")
             expect(page.locator("#capture-notice")).to_contain_text("수신 완료")
+            assert copy_checklist(page).endswith("파싱 코드 없음 / ③ 표시 행 선택 표 행 있음")
             page.locator("#capture-command").select_option("show ap arm neighbors")
             expect(page.locator("#capture-notice")).to_contain_text("show ap arm neighbors")
             expect(page.locator("#capture-data td")).to_have_text(marker)

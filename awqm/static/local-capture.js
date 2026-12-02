@@ -10,6 +10,10 @@
   const transport = {complete:"수신 완료", timeout:"타임아웃", disconnected:"연결 종료", cancelled:"수집 취소",
     byte_limit:"수신 한도", capture_limit:"캡처 한도", pager_incomplete:"페이지 수신 미완료",
     terminal_uncertain:"터미널 복원 미확인", unavailable:"수신 확인 불가"};
+  const kinds = new Map([
+    ["selected","선택 표"], ["repeated","반복 머리글"], ["separate","별개 표"], ["rejected","미선택 표"],
+    ["preview","진단용 미확정 표"]
+  ]);
   const dialog = $("capture-view");
   let lease = null, requestOrder = 0, timer, starting = false, targetOrder = 0;
   let checklist = null, shownDiagnostics = null;
@@ -143,14 +147,12 @@
     section(panel, "① SSH 수신 원문", el("pre", result.raw));
     section(panel, "② 정규화 후 텍스트", el("pre", result.normalized));
     const wrap = el("div"); wrap.className = "table-wrap";
-    const kinds = {selected:"선택 표", repeated:"반복 머리글", separate:"별개 표", rejected:"미선택 표",
-      preview:"진단용 미확정 표"};
     if (result.table.blocks.some(block => block.kind === "preview")) {
       wrap.append(el("p", "열을 구분할 수 있는 행을 표시합니다. 이 미리보기는 관측값으로 저장하지 않습니다."));
     }
     for (const block of result.table.blocks) {
       const table = el("table");
-      table.append(el("caption", kinds[block.kind] || "표"));
+      table.append(el("caption", kinds.get(block.kind) || "표"));
       const header = el("tr");
       for (const name of block.columns) header.append(el("th",name));
       table.append(header);
@@ -176,7 +178,8 @@
     $("capture-copy-status").textContent = $("capture-notice").textContent = "";
     $("capture-notice").dataset.incomplete = "false";
     $("capture-pattern").value = "U";
-    checklist = {command:commands.get(menu.value) || "모름", prompt:"모름", pages:"모름", limits:"모름"};
+    checklist = {command:commands.get(menu.value) || "모름", prompt:"모름", pages:"모름", limits:"모름",
+      reason:"모름", blocks:"모름"};
     if (!lease || lease.id !== menu.dataset.slot || lease.run !== option?.dataset.run || Date.now() >= lease.expires) {
       empty(); return;
     }
@@ -190,6 +193,14 @@
       checklist.prompt = capture.prompt_seen ? "확인" : "미확인";
       checklist.pages = capture.page_transitions > 0 ? "전환 있음" : "없음";
       checklist.limits = capture.truncated || ["timeout","byte_limit","capture_limit","pager_incomplete"].includes(capture.transport) ? "있음" : "없음";
+      const code = capture.diagnostics?.reason_code ?? capture.diagnostics?.structure?.reason_code;
+      if (typeof code === "string" && (Object.hasOwn(parseReasonLabels, code) || Object.hasOwn(structureReasons, code))) {
+        checklist.reason = code;
+      } else if (code == null && capture.status === "parsed") {
+        checklist.reason = "없음";
+      }
+      checklist.blocks = capture.table.blocks.map(block =>
+        (kinds.get(block.kind) || "표") + (block.rows.length ? " 행 있음" : " 행 없음")).join(", ") || "표 없음";
       showData(capture);
     } catch (e) { if (order === requestOrder) $("capture-notice").textContent = e.message; }
   }
@@ -213,7 +224,8 @@
     if (!Object.hasOwn(phases, pattern)) return;
     const version = /^\d+\.\d+\.\d+$/.test(snapshot?.collector_version) ? snapshot.collector_version : "모름";
     const text = ["수집기 버전 " + version, "명령 키 " + checklist.command, "종료 프롬프트 " + checklist.prompt,
-      "페이지 " + checklist.pages, "제한·타임아웃 " + checklist.limits, "첫 불일치 " + phases[pattern], "패턴 " + pattern].join(" / ");
+      "페이지 " + checklist.pages, "제한·타임아웃 " + checklist.limits, "첫 불일치 " + phases[pattern], "패턴 " + pattern,
+      "파싱 코드 " + checklist.reason, "③ 표시 행 " + checklist.blocks].join(" / ");
     try { await navigator.clipboard.writeText(text); $("capture-copy-status").textContent = "체크표를 복사했습니다."; }
     catch (_) { $("capture-copy-status").textContent = "체크표 복사 권한을 확인하세요."; }
   }
