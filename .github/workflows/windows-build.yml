@@ -88,7 +88,7 @@ jobs:
           & .\dist\AWQM\AWQM.exe --validate-cli cpu cpu-fixture.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $probe = & .\dist\AWQM\AWQM.exe --validate-cli radio tests/fixtures/aruba_cli/radio_doc_01.txt --structure-only | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $probe.status -ne 'parsed' -or $probe.structure.first_row.Count -lt 3 -or $probe.count -lt 1) {
+          if ($LASTEXITCODE -ne 0 -or $probe.status -ne 'parsed' -or $probe.structure.columns.Count -lt 3 -or $probe.structure.PSObject.Properties.Name -contains 'first_row' -or $probe.count -lt 1) {
             throw 'Packaged radio structure validation failed'
           }
           if ($probe.structure.stage1.raw_row_count -ne 3 -or $probe.structure.stage2.parsed_record_count -ne 3) {
@@ -469,6 +469,8 @@ jobs:
         run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
+      - name: Compare one synthetic SSH run through SQLite, local API and rendered table
+        run: python -m tools.aos810_replay_validation
       - name: Ten concurrent Chromium sessions on the full synthetic inventory
         run: python -m tools.browser_load_validation --active-collection --output browser-load-validation
       - uses: actions/upload-artifact@v4
