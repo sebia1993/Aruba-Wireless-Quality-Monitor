@@ -4,7 +4,7 @@ No live connection is created by the current launcher. Session factories are
 provided by tests; a future approved service will inject the pinned SSH session.
 Only commands with a parser are enabled in this increment.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 import time
 from uuid import uuid4
@@ -75,6 +75,21 @@ DETAIL_PARSERS={"show ap debug client-table":client_table,"show ap debug client-
 DETAIL_TABLES = frozenset(("show ap debug client-table", NEIGHBOR))
 AUTH_ERRORS={"AuthenticationException","BadAuthenticationType","PasswordRequiredException","BadHostKeyException","HostKeyUnapproved","IncompatiblePeer","SharedCredentialRejected","CredentialUnavailable"}
 BACKOFF=(15,30,60,120,300)
+
+
+def _transport_failure(command, exc, attempt_at, last_success_at, was_ssh):
+    diag = getattr(exc, "diagnostics", None)
+    reasons = (getattr(exc, "reason_code", None), getattr(diag, "reason_code", None))
+    code = next((reason for reason in reasons if isinstance(reason, str) and reason in PARSE_REASON_LABELS), None)
+    if not isinstance(diag, ParseDiagnostics):
+        if command not in DIAGNOSTIC_COMMANDS and command not in DETAIL_TABLES:
+            return code, None
+        diag = ParseDiagnostics(prompt_status="lost", source_kind="ssh" if was_ssh else "legacy")
+    # Some detail queries include a target in the wire command. Only the fixed
+    # catalog command is allowed outside the session, including on failures.
+    safe = replace(diag, command_key=command, reason_code=code, attempt_at=attempt_at,
+                   last_success_at=last_success_at)
+    return code, safe.to_dict()
 
 @dataclass(frozen=True)
 class Reading:
@@ -153,7 +168,7 @@ class ControllerWorker:
         r=Reading(name,status,int(self.wall()),data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
         self.outcomes[name]=r
-        if status=="success":
+        if status=="success" or (status=="partial" and name=="show ap radio-summary"):
             self.latest[name]=r
         inv,active=self.identity_frame
         if name=="show ap database long":
@@ -218,31 +233,15 @@ class ControllerWorker:
             attempt_at=int(self.wall())
             prev_success=self.latest.get(p.name)
             prev_success_at=prev_success.observed_at if prev_success is not None else None
+            if prev_success is not None and prev_success.status != "success":
+                prev_success_at = (prev_success.diagnostics or {}).get("last_success_at")
             was_ssh=isinstance(self.session, ShellSession)
             try:
                 reply=receive_reply(self.session,p.name,timeout=p.timeout)
             except Exception as exc:
                 self.schedule.finish(self.clock())
                 self._failed(type(exc).__name__)
-                reason_code=getattr(exc,"reason_code",None)
-                if reason_code not in PARSE_REASON_LABELS:
-                    reason_code=None
-                raw_diag=getattr(exc,"diagnostics",None)
-                if isinstance(raw_diag,ParseDiagnostics):
-                    raw_diag.attempt_at=attempt_at
-                    raw_diag.last_success_at=prev_success_at
-                    diag_dict=raw_diag.to_dict()
-                elif p.name in DIAGNOSTIC_COMMANDS:
-                    diag_dict=ParseDiagnostics(
-                        command_key=p.name,
-                        reason_code=reason_code,
-                        prompt_status="lost",
-                        attempt_at=attempt_at,
-                        last_success_at=prev_success_at,
-                        source_kind="ssh" if was_ssh else "legacy",
-                    ).to_dict()
-                else:
-                    diag_dict=None
+                reason_code, diag_dict = _transport_failure(p.name, exc, attempt_at, prev_success_at, was_ssh)
                 return self._record(p.name,"transport_error",reason=reason_code or type(exc).__name__,diagnostics=diag_dict)
             raw=reply.text
             try:
@@ -262,8 +261,10 @@ class ControllerWorker:
                         result=PARSERS[p.name](raw,context=ctx)
                         if p.name=="show cpuload":
                             self.schedule.protection.cpu(result,self.clock())
-                        ctx.diagnostics.last_success_at=int(self.wall())
-                        r=self._record(p.name,"success",result,diagnostics=ctx.diagnostics.to_dict())
+                        status="partial" if ctx.diagnostics.dropped_row_count else "success"
+                        if status == "success":
+                            ctx.diagnostics.last_success_at = int(self.wall())
+                        r=self._record(p.name,status,result,diagnostics=ctx.diagnostics.to_dict())
                         # Only successful CLI execution resets the retry streak.
                         self.failures=0
                     except (ParseError,ValueError,TypeError) as exc:
@@ -654,6 +655,9 @@ class ControllerWorker:
                     or not guard(self,job)):
                     self.jobs.finish(job.job_id,"skipped","dispatch_context_changed",self.wall());continue
             ctx = None
+            attempt_at = int(self.wall())
+            last_success = None
+            was_ssh = isinstance(self.session, ShellSession)
             try:
                 if self.live_detail and job.name=="show ap debug client-stats":
                     try:
@@ -673,13 +677,11 @@ class ControllerWorker:
                     options = dict(target=job.target, timeout=min(10,available), idle_timeout=min(10,available))
                     if job.name in DETAIL_TABLES:
                         previous = self.detail_outcomes.get(job.name)
-                        last_success = None
                         if previous is not None and previous[2] == self.generation:
                             if previous[0] == "success":
                                 last_success = previous[1]
                             elif isinstance(previous, DetailObservation) and previous.diagnostics:
                                 last_success = previous.diagnostics.get("last_success_at")
-                        attempt_at = int(self.wall())
                         reply = receive_reply(self.session, job.name, **options)
                         ctx = ParseContext.from_reply(reply, attempt_at=attempt_at, last_success_at=last_success)
                         ctx.diagnostics.command_key = job.name
@@ -697,7 +699,8 @@ class ControllerWorker:
                             value = DETAIL_PARSERS[job.name](raw)
                         else:
                             value = DETAIL_PARSERS[job.name](raw, context=ctx)
-                            ctx.diagnostics.last_success_at = int(self.wall())
+                            if not ctx.diagnostics.dropped_row_count:
+                                ctx.diagnostics.last_success_at = int(self.wall())
                     except (ValueError,TypeError) as exc:
                         code = ""
                         if ctx is not None:
@@ -707,7 +710,8 @@ class ControllerWorker:
                         return Reading(job.name,"parse_error",int(self.wall()),reason=code,generation=self.generation,
                                        target=job.target if self.live_detail and ctx is not None else None,
                                        diagnostics=ctx.diagnostics.to_dict() if ctx is not None else None)
-                reading=Reading(job.name,"success",int(self.wall()),value,generation=self.generation,target=job.target,
+                status="partial" if ctx is not None and ctx.diagnostics.dropped_row_count else "success"
+                reading=Reading(job.name,status,int(self.wall()),value,generation=self.generation,target=job.target,
                                 diagnostics=ctx.diagnostics.to_dict() if ctx is not None else None)
                 # Bounded cache; full historical client persistence is not yet enabled.
                 key=(job.name,job.target)
@@ -721,9 +725,14 @@ class ControllerWorker:
                 # CLI already ran, so neither reconnect nor retry the command.
                 raise
             except Exception as exc:
-                self.jobs.finish(job.job_id,"failed",type(exc).__name__,self.wall())
+                code, diagnostics = (None, None)
+                if job.name in DETAIL_TABLES:
+                    code, diagnostics = _transport_failure(job.name, exc, attempt_at, last_success, was_ssh)
+                self.jobs.finish(job.job_id,"failed",code or type(exc).__name__,self.wall())
                 self._failed(type(exc).__name__)
-                return Reading(job.name,"transport_error",int(self.wall()),generation=self.generation,target=job.target if self.live_detail and job.name in ("show ap debug client-stats","show ap debug client-table",NEIGHBOR) else None)
+                return Reading(job.name,"transport_error",int(self.wall()),reason=code or "",
+                               generation=self.generation,diagnostics=diagnostics,
+                               target=job.target if self.live_detail and job.name in DETAIL_PARSERS else None)
             finally:
                 self.schedule.protection.account(now,self.clock(),True)
         return None
@@ -739,7 +748,9 @@ class ControllerWorker:
             keys=("show ap database long","show ap active details","show ap radio-summary")
             readings=[self.latest.get(k) for k in keys]
             if self.session is None or any(r is None or r.generation!=self.generation for r in readings):return None
-            if any(self.outcomes[k].status!="success" for k in keys):return None
+            if any(self.outcomes[k].status!="success" for k in keys[:2]):return None
+            radio_status=self.outcomes[keys[2]].status
+            if radio_status not in ("success","partial"):return None
             times=[r.observed_at for r in readings]
             now=int(self.wall())
             radio_t=times[2]
@@ -755,7 +766,7 @@ class ControllerWorker:
             assoc=a.data if a and a.generation==self.generation and self.outcomes[a.command].status=="success" and 0<=now-a.observed_at<=150 and abs(a.observed_at-radio_t)<=max_skew else None
             approval=self.field_approval;tag=None;until=None
             v=self.latest.get("show version")
-            if (approval and v and v.generation==self.generation and self.outcomes[v.command].status=="success"
+            if (radio_status=="success" and approval and v and v.generation==self.generation and self.outcomes[v.command].status=="success"
                 and approval.permits(v.data,fingerprint(self.session),radio_t,now,v.observed_at)):
                 tag=approval.tag;until=min(approval.valid_until,v.observed_at+660)
             return ControllerSnapshot(self.controller,radio_t,readings[0].data,readings[1].data,readings[2].data,assoc,
