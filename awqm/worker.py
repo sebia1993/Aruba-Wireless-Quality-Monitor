@@ -24,7 +24,7 @@ from .association_history import COMMANDS as USER_TABLES,user_table
 from .ap_detail_target import current_ap_binding
 from .controller_resources import COMMANDS as RESOURCE_COMMANDS,MEMORY,DATAPATH,memory,datapath
 from .ap_anchors import COMMANDS as ANCHOR_COMMANDS,STANDBY,UAC,standby,uac_database
-from .cli_capabilities import matrix as capability_matrix
+from .cli_capabilities import DetailObservation, matrix as capability_matrix
 from .ap_port_status import COMMAND as AP_PORT, port_status
 from .live_ap_ports import ApPorts
 from .arm_rf_summary import COMMAND as RF_SUMMARY, rf_summary
@@ -72,6 +72,7 @@ PARSERS={
     MEMORY:memory,DATAPATH:datapath,STANDBY:standby,UAC:uac_database,
 }
 DETAIL_PARSERS={"show ap debug client-table":client_table,"show ap debug client-stats":station_stats,NEIGHBOR:arm_neighbors}
+DETAIL_TABLES = frozenset(("show ap debug client-table", NEIGHBOR))
 AUTH_ERRORS={"AuthenticationException","BadAuthenticationType","PasswordRequiredException","BadHostKeyException","HostKeyUnapproved","IncompatiblePeer","SharedCredentialRejected","CredentialUnavailable"}
 BACKOFF=(15,30,60,120,300)
 
@@ -195,7 +196,10 @@ class ControllerWorker:
                     reading=self._selected_detail_tick()
                 if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST,CLUSTER_HISTORY,CLUSTER_HEARTBEAT,CLUSTER_VLAN_PROBE,CLIENT_TRAIL)):
                     # Do not retain AP/client targets, payloads or exception text.
-                    self.detail_outcomes[reading.command]=(reading.status,reading.observed_at,reading.generation)
+                    outcome = (reading.status, reading.observed_at, reading.generation)
+                    if reading.command in DETAIL_TABLES:
+                        outcome = DetailObservation(*outcome, sanitize_diagnostics(reading.diagnostics))
+                    self.detail_outcomes[reading.command] = outcome
                 return reading
             if p.name in RESOURCE_COMMANDS or p.name in ANCHOR_COMMANDS:
                 at=int(self.wall());a=self.resource_approval if p.name in RESOURCE_COMMANDS else self.anchor_approval;r=self.field_approval;v=self.latest.get("show version")
@@ -649,6 +653,7 @@ class ControllerWorker:
                     or available<1 or not self._live_detail_allowed(job) or not self._detail_target(job)
                     or not guard(self,job)):
                     self.jobs.finish(job.job_id,"skipped","dispatch_context_changed",self.wall());continue
+            ctx = None
             try:
                 if self.live_detail and job.name=="show ap debug client-stats":
                     try:
@@ -665,17 +670,45 @@ class ControllerWorker:
                         self.jobs.finish(job.job_id,"failed","station_validation_failed",self.wall())
                         return Reading(job.name,"parse_error",int(self.wall()),generation=self.generation,target=job.target)
                 else:
-                    raw=self.session.run(job.name,target=job.target,timeout=min(10,available),idle_timeout=min(10,available))
+                    options = dict(target=job.target, timeout=min(10,available), idle_timeout=min(10,available))
+                    if job.name in DETAIL_TABLES:
+                        previous = self.detail_outcomes.get(job.name)
+                        last_success = None
+                        if previous is not None and previous[2] == self.generation:
+                            if previous[0] == "success":
+                                last_success = previous[1]
+                            elif isinstance(previous, DetailObservation) and previous.diagnostics:
+                                last_success = previous.diagnostics.get("last_success_at")
+                        attempt_at = int(self.wall())
+                        reply = receive_reply(self.session, job.name, **options)
+                        ctx = ParseContext.from_reply(reply, attempt_at=attempt_at, last_success_at=last_success)
+                        ctx.diagnostics.command_key = job.name
+                        raw = reply.text
+                    else:
+                        raw = self.session.run(job.name, **options)
                     if DENIED.search(raw) or UNSUPPORTED.search(raw):
                         self.detail_disabled.add(job.name)
                         self.jobs.finish(job.job_id,"skipped","permission_denied_or_unsupported",self.wall())
-                        return Reading(job.name,"unsupported",int(self.wall()),generation=self.generation,target=job.target if self.live_detail and job.name in (NEIGHBOR,"show ap debug client-table") else None)
+                        return Reading(job.name,"unsupported",int(self.wall()),generation=self.generation,
+                                       target=job.target if self.live_detail and ctx is not None else None,
+                                       diagnostics=ctx.diagnostics.to_dict() if ctx is not None else None)
                     try:
-                        value=DETAIL_PARSERS[job.name](raw)
-                    except (ValueError,TypeError):
+                        if ctx is None:
+                            value = DETAIL_PARSERS[job.name](raw)
+                        else:
+                            value = DETAIL_PARSERS[job.name](raw, context=ctx)
+                            ctx.diagnostics.last_success_at = int(self.wall())
+                    except (ValueError,TypeError) as exc:
+                        code = ""
+                        if ctx is not None:
+                            code = exc.code if isinstance(exc, ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
+                            ctx.diagnostics.reason_code = code
                         self.jobs.finish(job.job_id,"failed","parse_error",self.wall())
-                        return Reading(job.name,"parse_error",int(self.wall()),generation=self.generation,target=job.target if self.live_detail and job.name in (NEIGHBOR,"show ap debug client-table") else None)
-                reading=Reading(job.name,"success",int(self.wall()),value,generation=self.generation,target=job.target)
+                        return Reading(job.name,"parse_error",int(self.wall()),reason=code,generation=self.generation,
+                                       target=job.target if self.live_detail and ctx is not None else None,
+                                       diagnostics=ctx.diagnostics.to_dict() if ctx is not None else None)
+                reading=Reading(job.name,"success",int(self.wall()),value,generation=self.generation,target=job.target,
+                                diagnostics=ctx.diagnostics.to_dict() if ctx is not None else None)
                 # Bounded cache; full historical client persistence is not yet enabled.
                 key=(job.name,job.target)
                 if not self.live_detail:

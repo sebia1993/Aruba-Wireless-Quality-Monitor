@@ -4,6 +4,8 @@ Catalog membership is not device support, authorization, or semantic
 validation. The runtime projection uses only bounded categorical outcomes
 from the existing worker, never issues a command or returns a target.
 """
+from typing import NamedTuple
+
 # IDs and templates from approved v1 section 3.1/3.2.
 # Entries not implemented in the worker are not a new command allowlist.
 CATALOG = (
@@ -43,6 +45,14 @@ CATALOG = (
 )
 
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
+
+
+class DetailObservation(NamedTuple):
+    status: str
+    observed_at: int
+    generation: int
+    diagnostics: dict | None
+
 
 # A successful command is a parsed response, not acceptance of metrics.
 OUTCOMES = {"success": "parsed_response", "permission_denied": "permission_denied",
@@ -111,6 +121,10 @@ def matrix(worker):
                     if base_reading.reason in PARSE_REASON_LABELS:
                         reason_code = base_reading.reason
                     diagnostics = sanitize_diagnostics(getattr(base_reading, "diagnostics", None))
+                elif isinstance(reading, DetailObservation):
+                    diagnostics = sanitize_diagnostics(reading.diagnostics)
+                    if diagnostics:
+                        reason_code = diagnostics["reason_code"]
         row = dict(id=command_id, command=name, implementation=implementation,
                          configured=configured, disabled_latched=latched,
                          observation=outcome, observed_at=observed_at,
