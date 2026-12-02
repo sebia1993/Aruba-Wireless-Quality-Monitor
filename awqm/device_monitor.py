@@ -121,13 +121,8 @@ def _command_status_text(outcome, diag):
         code = diag.get("reason_code") if isinstance(diag, dict) else None
     if kind == "parsed":
         repeated = diag.get("repeated_headers_accepted") if isinstance(diag, dict) else None
-        rows = outcome.get("rows")
         if type(repeated) is int and repeated > 0:
             status = f"조회 성공 · 반복 머리글 처리 {repeated}회"
-        elif rows == 0:
-            status = "조회 성공 · 0건"
-        elif rows is not None:
-            status = f"조회 성공 · 데이터 {rows}건"
         else:
             status = "조회 성공"
         warnings = diag.get("warning_codes") if isinstance(diag, dict) else ()

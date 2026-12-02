@@ -67,6 +67,7 @@ class DeviceMonitorTests(unittest.TestCase):
         bss = dict(zip(tables["SSID / BSSID"][0], tables["SSID / BSSID"][1][0]))
         self.assertEqual([bss[k] for k in ("SSID", "BSS 연결 수", "활성 연결 수")], ["DEMO-GUEST", "1", "1"])
         self.assertTrue(all(len(row) == len(cols) for cols, rows in tables.values() for row in rows))
+        self.assertTrue(all(row[1] == "조회 성공" for row in tables["명령 결과"][1]))
 
     def test_zero_associations_and_unavailable_bss_counter_are_explicit(self):
         session = Session()
