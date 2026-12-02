@@ -107,8 +107,10 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             value=parse(raw,context=ctx)
             done_at=int(wall())
             results[name]=value;at[name]=done_at
-            ctx.diagnostics.last_success_at=done_at
-            out.append({"command":name,"status":"parsed",
+            status="partial" if ctx.diagnostics.dropped_row_count else "parsed"
+            if status=="parsed":
+                ctx.diagnostics.last_success_at=done_at
+            out.append({"command":name,"status":status,
                         "rows":len(value) if isinstance(value,list) else None,
                         "diagnostics":ctx.diagnostics.to_dict()})
         except (ValueError,TypeError) as exc:
@@ -131,6 +133,11 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
 
 def collect_controller(controller,session,clock=time.monotonic,wall=time.time,budget=30):
     results,at,out=collect_readings(session,clock,wall,budget)
+    # A partial table can display positively observed rows, but cannot prove
+    # a unique network-wide identity or supply a complete association count.
+    for entry in out:
+        if entry["status"] == "partial" and entry["command"] != "show ap radio-summary":
+            results.pop(entry["command"], None)
     required=("show ap database long","show ap active details","show ap radio-summary")
     if any(k not in results for k in required) or max(at[k] for k in required)-min(at[k] for k in required)>45:
         return Result(controller,out,None)

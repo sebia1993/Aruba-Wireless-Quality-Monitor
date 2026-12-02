@@ -54,7 +54,7 @@ def _association_counts(rows):
     return len(active) + len(conflicts), groups
 
 
-def _ap_rows(values, dates):
+def _ap_rows(values, dates, partial):
     inventory = values.get(INVENTORY, ())
     active = values.get(ACTIVE, ())
     ap_rows = []
@@ -63,7 +63,7 @@ def _ap_rows(values, dates):
     for ap in inventory:
         key = ap["name"], ap["ip"]
         known.add(key)
-        listed = "활성" if key in active_keys else ("목록에 없음" if ACTIVE in values else UNKNOWN)
+        listed = "활성" if key in active_keys else ("목록에 없음" if ACTIVE in values and ACTIVE not in partial else UNKNOWN)
         ap_rows.append((ap["name"], _display(ap["ip"]), _display(ap["group"]), _display(ap["model"]),
                         _display(ap["status"]), listed, dates[INVENTORY], dates[ACTIVE]))
     for name, ip in sorted(active_keys - known):
@@ -71,7 +71,7 @@ def _ap_rows(values, dates):
     return ap_rows
 
 
-def _radio_rows(values, dates):
+def _radio_rows(values, dates, partial):
     radio_clients = defaultdict(list)
     for ap in values.get(ACTIVE, ()):
         for radio in ap["radios"]:
@@ -83,7 +83,7 @@ def _radio_rows(values, dates):
     radio_rows = []
     for radio, key in zip(radios, radio_keys):
         candidates = radio_clients.get(key, ())
-        match = radio_clients.pop(key)[0] if key_counts[key] == len(candidates) == 1 else {}
+        match = radio_clients.pop(key)[0] if key_counts[key] == len(candidates) == 1 and not partial.intersection((ACTIVE, RADIO)) else {}
         radio_rows.append((_display(radio["name"]), _display(radio["band"]), _display(radio["channel"]),
             _display(radio["mode"]), _display(radio["utilization"], UNMEASURED),
             _display(radio["interference"], UNMEASURED), _display(radio["noise"], UNMEASURED),
@@ -92,25 +92,25 @@ def _radio_rows(values, dates):
     # Active details can supply radio identity, channel and count even when RF metrics fail.
     for (name, _, band, channel), radios in radio_clients.items():
         for radio in radios:
-            radio_rows.append((name, band, str(channel), "활성 목록", UNMEASURED, UNMEASURED, UNMEASURED,
-                               str(radio["clients"]), str(radio["radio_id"]), "—", dates[ACTIVE]))
+            radio_rows.append((name, _display(band), _display(channel), "활성 목록", UNMEASURED, UNMEASURED, UNMEASURED,
+                               _display(radio["clients"], UNMEASURED), _display(radio["radio_id"]), "—", dates[ACTIVE]))
     return radio_rows
 
 
-def _bss_rows(values, dates):
+def _bss_rows(values, dates, partial):
     associations, by_bss = values.get(ASSOCIATION, (None, {}))
     bss_rows = []
     known_bsses = set()
     for b in values.get(BSS, ()):
         key = b["ap_name"], b["bssid"], b["ssid"]
         known_bsses.add(key)
-        count = by_bss.get(key, 0) if associations is not None else None
+        count = by_bss.get(key, 0) if associations is not None and ASSOCIATION not in partial else None
         bss_rows.append((_display(b["ap_name"]), _display(b["ssid"]), _display(b["bssid"]), _display(b["band"]),
                          _display(b["channel"]), _display(b["clients"], UNMEASURED),
                          _display(count, UNMEASURED), dates[BSS], dates[ASSOCIATION]))
     for name, bssid, ssid in sorted(by_bss.keys() - known_bsses):
         bss_rows.append((name, ssid, bssid, UNKNOWN, UNKNOWN, UNMEASURED,
-                         _display(by_bss[name, bssid, ssid], UNMEASURED), "—", dates[ASSOCIATION]))
+                         _display(by_bss[name, bssid, ssid] if ASSOCIATION not in partial else None, UNMEASURED), "—", dates[ASSOCIATION]))
     return bss_rows
 
 
@@ -119,6 +119,12 @@ def _command_status_text(outcome, diag):
     code = outcome.get("reason_code")
     if code not in PARSE_REASON_LABELS:
         code = diag.get("reason_code") if isinstance(diag, dict) else None
+    structure = (diag or {}).get("structure") or {}
+    if kind == "partial":
+        stage = structure.get("stage2") or {}
+        return f"부분 조회 · 유효 {stage.get('parsed_record_count', 0)}건 · 제외 {stage.get('dropped_row_count', 0)}행"
+    if kind in ("parse_error", "transport_error") and structure.get("reason_code"):
+        return f"{OUTCOMES[kind]} · {structure['reason_code']}"
     if kind == "parsed":
         repeated = diag.get("repeated_headers_accepted") if isinstance(diag, dict) else None
         if type(repeated) is int and repeated > 0:
@@ -152,29 +158,34 @@ def _command_status_text(outcome, diag):
     return OUTCOMES.get(kind, OUTCOMES["not_run"])
 
 
-def _tables(profile, values, times, outcomes, attempts, diagnostics=None):
-    diagnostics = diagnostics or {}
-    previous = {cmd for cmd in times if outcomes.get(cmd, {}).get("status") != "parsed"}
+def _tables(profile, history, outcomes):
+    values, times, partial = history.values, history.times, history.partial
+    previous = {cmd for cmd in times if outcomes.get(cmd, {}).get("status") not in ("parsed", "partial")}
     dates = {cmd: _time_string(times.get(cmd)) + (" · 이전 값" if cmd in previous else "") for cmd in SOURCE_LABELS}
     associations, _ = values.get(ASSOCIATION, (None, {}))
+    if ASSOCIATION in partial:
+        associations = None
     command_rows = []
     for cmd in SOURCE_LABELS:
         outcome = outcomes.get(cmd, {})
-        diag = outcome.get("diagnostics") or diagnostics.get(cmd)
+        diag = history.diagnostics.get(cmd) or outcome.get("diagnostics")
         status = _command_status_text(outcome, diag)
+        last_success = _time_string(history.complete_times.get(cmd))
+        if cmd in previous and cmd in history.complete_times:
+            last_success += " · 이전 값"
         command_rows.append((cmd, status,
                              _display(outcome["rows"]) if outcome.get("rows") is not None else "—",
-                             dates[cmd], _time_string(attempts.get(cmd))))
+                             last_success, _time_string(history.attempts.get(cmd))))
     return {
         "장비": (("항목", "관측값"), [("관리 IP", profile.host),
                 ("CPU 이용률(%)", _display(values.get(CPU), UNMEASURED) + (" · 이전 값" if CPU in previous else "")),
                 ("활성 연결 수", _display(associations, UNMEASURED) + (" · 이전 값" if ASSOCIATION in previous else ""))]),
         "AP": (("AP 이름", "관리 IP", "그룹", "모델", "장비 보고 상태", "활성 목록",
-                "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates)),
+                "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates, partial)),
         "Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수",
-                   "Radio ID", "Radio 시각", "연결 수 시각"), _radio_rows(values, dates)),
+                   "Radio ID", "Radio 시각", "연결 수 시각"), _radio_rows(values, dates, partial)),
         "SSID / BSSID": (("AP 이름", "SSID", "BSSID", "대역", "채널", "BSS 연결 수", "활성 연결 수",
-                          "BSS 시각", "활성 연결 시각"), _bss_rows(values, dates)),
+                          "BSS 시각", "활성 연결 시각"), _bss_rows(values, dates, partial)),
         "명령 결과": (("명령", "조회 결과", "확인 행 수", "마지막 성공", "마지막 시도"), command_rows),
     }
 
@@ -189,9 +200,11 @@ def _initial(profile=None):
 class _ObservationHistory:
     values: dict = field(default_factory=dict)
     times: dict = field(default_factory=dict)
+    complete_times: dict = field(default_factory=dict)
     attempts: dict = field(default_factory=dict)
     outcomes: dict = field(default_factory=dict)
     diagnostics: dict = field(default_factory=dict)
+    partial: set = field(default_factory=set)
 
 
 def _observation_status(outcomes, cpu, transport_failed):
@@ -201,6 +214,8 @@ def _observation_status(outcomes, cpu, transport_failed):
         return "무선 관측 보류 · CPU 보호"
     wireless = [outcomes.get(cmd, {}).get("status") for cmd in SOURCE_LABELS if cmd != CPU]
     available = wireless.count("parsed")
+    if "partial" in wireless:
+        return f"부분 관측 · 무선 명령 {wireless.count('partial')}개에서 일부 행 제외"
     if available == len(wireless):
         return "정상 관측"
     summary = "부분 관측 · " + (f"무선 명령 {available}/{len(wireless)}개 확인" if available else "CPU만 갱신")
@@ -582,6 +597,11 @@ class DeviceMonitor:
                     continue
                 due[name] = now + PERIODS[name] * self._interval
                 outcomes[name] = result
+                if result["status"] == "partial":
+                    history.partial.add(name)
+                elif result["status"] == "parsed":
+                    history.partial.discard(name)
+                    history.complete_times[name] = at[name]
             values.update(readings)
             times.update(at)
             for result in attempted:
@@ -591,8 +611,7 @@ class DeviceMonitor:
                 raw_diag = result.get("diagnostics")
                 if isinstance(raw_diag, dict):
                     merged = dict(raw_diag)
-                    if name in times:
-                        merged["last_success_at"] = int(times[name])
+                    merged["last_success_at"] = history.complete_times.get(name)
                     if name in history.attempts:
                         merged["attempt_at"] = int(history.attempts[name])
                     history.diagnostics[name] = sanitize_diagnostics(merged)
@@ -639,13 +658,13 @@ class DeviceMonitor:
                     next_due = max(next_poll, wall + due.get(cmd, finished) - finished)
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
                                     reason_code=reason_code, diagnostics=diag,
-                                    last_success_at=times.get(cmd), last_attempt_at=history.attempts.get(cmd),
+                                    last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
                                     next_due_at=next_due))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),
                           current_command=None, next_poll_at=next_poll, sources=sources,
-                          tables=_tables(profile, values, times, visible_outcomes, history.attempts, history.diagnostics))
+                          tables=_tables(profile, history, visible_outcomes))
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
                 fields["retryable_disconnect"] = any(r.get("retryable_disconnect", False) for r in attempted)

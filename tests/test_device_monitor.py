@@ -2,10 +2,12 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import paramiko
 
-from awqm.device_monitor import DeviceMonitor
+from awqm.device_monitor import DeviceMonitor, _ObservationHistory, _time_string
+from awqm.diagnostic import collect_readings
 from awqm.device_profiles import DeviceProfile, DeviceShellUnavailable, HostKeyMismatch
 from awqm.collector import HostKeyUnapproved
 from tools.fixtures.fixture_session import FixtureSession, table
@@ -46,6 +48,60 @@ class DeviceMonitorTests(unittest.TestCase):
         until(lambda: not monitor.state("WLC-1")["running"])
         self.assertTrue(session.closed)
         return monitor.state("WLC-1")
+
+    def test_partial_associations_keep_positive_rows_but_do_not_imply_a_complete_count(self):
+        session = Session()
+        command = "show ap association"
+        raw = session.responses[command]
+        corrupt = raw.replace("02:00:00:01:00:01", "zz:00:00:01:00:01", 1)
+        self.assertNotEqual(corrupt, raw)
+        session.responses[command] = corrupt
+        state = self.collect_once(session)
+        source = next(s for s in state["sources"] if s["command"] == command)
+        self.assertEqual((source["status"], source["rows"]), ("partial", 7))
+        self.assertIsNone(source["last_success_at"])
+        self.assertIsNone(source["diagnostics"]["last_success_at"])
+        self.assertEqual(source["diagnostics"]["structure"]["stage2"]["dropped_row_count"], 1)
+        self.assertIn(("활성 연결 수", "미측정"), state["tables"]["장비"][1])
+        headers, bsses = state["tables"]["SSID / BSSID"]
+        self.assertTrue(bsses)
+        self.assertTrue(all(row[headers.index("활성 연결 수")] == "미측정" for row in bsses))
+
+    def test_complete_partial_and_failed_polls_keep_separate_radio_times(self):
+        session = Session()
+        command = "show ap radio-summary"
+        complete = session.responses[command]
+        partial = complete.replace("-96/ 24/ 2", "bad/ 24/ 2")
+        self.assertNotEqual(complete, partial)
+        monitor = self.monitor(lambda *args, **kwargs: session)
+        history = _ObservationHistory()
+        complete_at = 1_700_000_000
+        partial_at = complete_at + 60
+        for response, epoch, status, observed in (
+            (complete, complete_at, "parsed", complete_at),
+            (partial, partial_at, "partial", partial_at),
+            (complete + "\n" + session.responses["show ap database long"], partial_at + 60, "parse_error", partial_at),
+        ):
+            with self.subTest(status=status):
+                session.responses[command] = response
+
+                def collect_at(session, **kwargs):
+                    readings, times, outcomes = collect_readings(session, wall=lambda: epoch, **kwargs)
+                    radio = next(result for result in outcomes if result["command"] == command)
+                    self.assertEqual(radio["diagnostics"]["last_success_at"], epoch if status == "parsed" else None)
+                    return readings, times, outcomes
+
+                with patch.object(monitor, "_publish"), patch("awqm.device_monitor.collect_readings", collect_at):
+                    state = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+                source = next(s for s in state["sources"] if s["command"] == command)
+                self.assertEqual((source["status"], source["last_success_at"]), (status, complete_at))
+                self.assertEqual(source["diagnostics"]["last_success_at"], complete_at)
+                columns, rows = state["tables"]["명령 결과"]
+                result_row = next(row for row in rows if row[0] == command)
+                self.assertTrue(result_row[columns.index("마지막 성공")].startswith(_time_string(complete_at)))
+                columns, radios = state["tables"]["Radio"]
+                observed_label = _time_string(observed) + (" · 이전 값" if status == "parse_error" else "")
+                self.assertEqual(radios[0][columns.index("Radio 시각")], observed_label)
 
     def test_ap_inventory_includes_down_and_radio_and_bss_counts_remain_distinct(self):
         session = Session()
@@ -321,7 +377,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 if name == "show ap radio-summary" and self.calls.count(name) >= 1:
                     self.calls.append(name)
                     orig = self.responses[name]
-                    return orig + "\n" + orig
+                    return orig + "\n" + self.responses["show ap database long"]
                 return super().run(name, **kwargs)
 
         monitor = self.monitor(lambda p, pw, *, stopped: FlakyRadio(), interval=.02)
