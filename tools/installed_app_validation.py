@@ -330,9 +330,9 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
-    if prior_digest != "cbf367d181da36b589d69b16dd0e9562451810740b4c217d2145d4d72423253b":
+    if prior_digest != "3987402f3c8b5c35b3ba5312c0505bcb9b887af7480026d74768be6ea1bb3565":
         raise RuntimeError("Previous field RC installer digest differs")
-    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 8):
+    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 9):
         raise RuntimeError("Candidate must be newer than the field RC")
 
     def check_settings(opener, base, token, expected, *, seed=False):
@@ -343,7 +343,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
             api({"action": "interval", "seconds": 137})
             api({"action": "alerts", "enabled": True})
         state = api({"action": "read", "id": expected["id"], "table": "AP", "page": 0})
-        if (state["collector_version"] != ("1.0.8" if seed else candidate_version)
+        if (state["collector_version"] != ("1.0.9" if seed else candidate_version)
                 or state["interval"] != 137 or state["alerts_enabled"] is not True
                 or state["account"] != {"username": "fixture-rc-upgrade", "remember": True, "has_password": True}
                 or len(state["slots"]) != 1 or state["slots"][0]["profile"]["host"] != expected["host"]
@@ -374,7 +374,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if (legacy_rows(db_path) != identity or saved_account() != original_account
             or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
         raise RuntimeError("Field RC upgrade changed device trust or installed an unexpected version")
-    return {"from_version": "1.0.8", "to_version": candidate_version, "baseline_sha256": prior_digest,
+    return {"from_version": "1.0.9", "to_version": candidate_version, "baseline_sha256": prior_digest,
             "settings_preserved": True, "host_keys_preserved": True}
 
 
