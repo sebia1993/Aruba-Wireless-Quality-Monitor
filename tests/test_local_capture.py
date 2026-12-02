@@ -95,6 +95,14 @@ class LocalCaptureTests(unittest.TestCase):
         self.assertTrue(report["incomplete"])
         self.assertTrue(report["truncated"])
 
+    def test_incomplete_receive_reports_both_timeout_and_transport_capture_clipping(self):
+        self.run.receive(RADIO, raw=b"short", normalized="short", status="timeout",
+                         page_transitions=0, prompt_seen=False, truncated=True)
+        self.run.finish(RADIO, "", None, {}, status="transport_error")
+        report = self.read()
+        self.assertEqual(report["transport"], "timeout")
+        self.assertTrue(report["truncated"])
+
 
 class FixtureMonitor:
     def __init__(self):
@@ -197,4 +205,3 @@ class LocalCaptureHTTPTests(unittest.TestCase):
             code, _, body = self.request({"action":"view"})
         self.assertEqual(code,400)
         self.assertNotIn(MARKER,body)
-

@@ -104,14 +104,14 @@ class CaptureRun:
             if view:
                 view.discard_callbacks.discard(callback)
 
-    def receive(self, command, *, raw, normalized, status, page_transitions, prompt_seen):
+    def receive(self, command, *, raw, normalized, status, page_transitions, prompt_seen, truncated=False):
         with self._store._lock:
             entry = self._store._entry(self._key, self.run_id, command)
             if entry is None or status not in TRANSPORT or status == "unavailable":
                 return
             entry.update(raw=bytes(raw[:RAW_LIMIT]), normalized=normalized[:TEXT_LIMIT], transport=status,
                          page_transitions=max(0, int(page_transitions)), prompt_seen=prompt_seen is True,
-                         truncated=(status in ("capture_limit", "byte_limit") or len(raw) > RAW_LIMIT
+                         truncated=(truncated is True or status in ("capture_limit", "byte_limit") or len(raw) > RAW_LIMIT
                                     or len(normalized) > TEXT_LIMIT))
 
     def finish(self, command, normalized, parsed_table, diagnostics, *, status):
