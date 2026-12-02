@@ -1,84 +1,13 @@
 """Persistent interactive Aruba CLI with bounded reads and read-only commands."""
 import codecs
-import re
 import threading
 import time
 from .cli_response import CliReply, ParseDiagnostics, ReceiveEvidence
-from .collector import (
-    AP,
-    AP_COMMANDS,
-    BASE_COMMANDS,
-    DENIED,
-    MAC,
-    PROTECTED_CLUSTER_COMMANDS,
-    PinnedSSH,
-    UNSUPPORTED,
-    command,
+from .cli_sanitize import (
+    ANSI, PAGER_ERASE, PROMPT, RawCaptureMetrics, normalize_terminal_body,
+    parse_echo_line, pending_pager_prefix,
 )
-
-PROMPT = re.compile(
-    r"(?P<label>\([^\x00-\x1f\x7f]{1,64}?\)|\w[\w.-]{0,63})"
-    r"[ \t]*[*^]?[ \t]*(?:\[[^\x00-\x1f\x7f\]]+\][ \t]*)?"
-    r"(?:\(config(?:-[\w-]+)?\)[ \t]*)?(?P<mode>[#>])[ \t]*"
-)
-PAGER = re.compile(r"^[ \t]*--[ \t]*More[ \t]*--[ \t\x08\n]*\Z", re.I | re.M)
-# The controller may erase its marker with backspaces/spaces or CR + clear-line.
-# Keep the next row's indentation, which can carry table column boundaries.
-PAGER_ERASE = re.compile(r"\A(?:[ \t\x08\r]*[\x08\r]\n?|\n)")
-ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-_EXACT_COMMANDS = BASE_COMMANDS | PROTECTED_CLUSTER_COMMANDS | frozenset(("no paging",))
-_AP_ECHO = re.compile(
-    r"^(" + "|".join(re.escape(c) for c in sorted(AP_COMMANDS)) + r") ap-name " + AP.pattern + r"$",
-    re.ASCII,
-)
-_MAC_ECHO = re.compile(
-    r"^(?:show ap association client-mac|show ap arm neighbors bssid|show ap client trail-info) "
-    + MAC.pattern
-    + r"$",
-    re.ASCII,
-)
-_RADIO_STATS_ECHO = re.compile(
-    r"^show ap debug radio-stats ap-name " + AP.pattern + r" radio [012] advanced$",
-    re.ASCII,
-)
-_CLIENT_STATS_ECHO = re.compile(
-    r"^show ap debug client-stats client-mac " + MAC.pattern + r" advanced$",
-    re.ASCII,
-)
-
-
-def _match_allowlisted_command(stripped):
-    if stripped in _EXACT_COMMANDS:
-        return stripped
-    if (
-        _AP_ECHO.fullmatch(stripped)
-        or _MAC_ECHO.fullmatch(stripped)
-        or _RADIO_STATS_ECHO.fullmatch(stripped)
-        or _CLIENT_STATS_ECHO.fullmatch(stripped)
-    ):
-        return stripped
-    return None
-
-
-def _parse_echo_line(line):
-    """Classify a standalone line as bare command, standalone prompt, or prompt + command."""
-    stripped = line.strip()
-    if not stripped:
-        return None, None
-    bare = _match_allowlisted_command(stripped)
-    if bare is not None:
-        return None, bare
-    prompt = PROMPT.match(stripped)
-    if prompt is None:
-        return None, None
-    rest = stripped[prompt.end():].strip()
-    if not rest:
-        return prompt["label"], ""
-    echoed = _match_allowlisted_command(rest)
-    if echoed is not None:
-        return prompt["label"], echoed
-    return None, None
+from .collector import DENIED, PinnedSSH, UNSUPPORTED, command
 
 
 class ShellError(RuntimeError):
@@ -142,7 +71,9 @@ class ShellSession:
         start = self.clock()
         last = start
         size = 0
-        output = ""
+        chunks = []
+        suffix = ""
+        metrics = RawCaptureMetrics()
         completed_pages = []
         # Setup consumes only the prompt; banners and refusals can use a local code page.
         errors = "replace" if prompt_only else "strict"
@@ -187,14 +118,24 @@ class ShellSession:
                         prompt_status="absent" if self.prompt is None else "lost",
                     )
                     raise ShellError("CLI response size limit", reason_code="RESPONSE_INVALID", diagnostics=diag)
-                output += decoder.decode(data)
-                # Handle only the known Aruba pager marker, never send arbitrary input.
-                clean = ANSI.sub("", output)
+                chunk = decoder.decode(data)
+                chunks.append(chunk)
+                # Keep preceding bytes when an escape sequence spans packets.
+                suffix = (suffix + chunk[-512:])[-512:]
+                if self.channel.recv_ready():
+                    continue
+                # A table can span many SSH packets. Only assemble a page when
+                # there is a possible terminal boundary in the current packet.
+                tail = ANSI.sub("", suffix).rstrip(" \t\r\n\b")
+                if tail and tail[-1] not in "#>-":
+                    continue
+                raw_page = "".join(chunks)
+                page = raw_page
                 if completed_pages:
-                    clean = PAGER_ERASE.sub("", clean, count=1)
-                clean = clean.replace("\r", "")
-                pager = PAGER.search(clean) if allow_pager else None
-                if pager and not self.channel.recv_ready():
+                    page = PAGER_ERASE.sub("", page, count=1)
+                clean = normalize_terminal_body(page)
+                prefix = pending_pager_prefix(page, clean) if allow_pager else None
+                if prefix is not None:
                     if len(completed_pages) >= 1000:
                         elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
                         diag = self._failure_diag(
@@ -206,8 +147,10 @@ class ShellSession:
                             prompt_status="lost",
                         )
                         raise ShellError("pager limit", reason_code="PAGING_INCOMPLETE", diagnostics=diag)
-                    completed_pages.append(clean[:pager.start()])
-                    output = ""
+                    metrics.add_page(raw_page)
+                    completed_pages.append(prefix)
+                    chunks.clear()
+                    suffix = ""
                     self.channel.sendall(" ")
                     continue
                 body, _, line = clean.rstrip(" \t\n").rpartition("\n")
@@ -227,7 +170,8 @@ class ShellSession:
                             pos += len(page)
                             offsets.append(pos)
                         combined = "".join(completed_pages) + body
-                        return combined, prompt["mode"], tuple(offsets), size, elapsed
+                        metrics.add_page(raw_page)
+                        return combined, prompt["mode"], tuple(offsets), size, elapsed, metrics
             elif self.channel.closed:
                 elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
                 diag = self._failure_diag(
@@ -275,7 +219,7 @@ class ShellSession:
     def _classify_no_paging(self, body):
         lines = body.lstrip("\n").splitlines()
         if lines:
-            prompt_label, echoed = _parse_echo_line(lines[0])
+            prompt_label, echoed = parse_echo_line(lines[0])
             if echoed == "no paging" and (prompt_label is None or prompt_label == self.prompt):
                 lines = lines[1:]
         remaining = "\n".join(lines).strip()
@@ -302,7 +246,7 @@ class ShellSession:
         self.no_paging_status = "unknown"
         self._command_sequence = 0
         try:
-            _, mode, _, _, _ = self._receive(15, 15, prompt_only=True)
+            _, mode, _, _, _, _ = self._receive(15, 15, prompt_only=True)
             if mode == "#":
                 # AOS 8 applies this only to the current enable-mode session.
                 # An AAA rejection is fine once the prompt returns: later show
@@ -310,7 +254,7 @@ class ShellSession:
                 if self._cancel.is_set():
                     raise ShellError("CLI session stopped", reason_code="CLI_BOUNDARY_UNCONFIRMED")
                 self.channel.sendall("no paging\n")
-                setup_body, _, _, _, _ = self._receive(10, 10, allow_pager=False, prompt_only=True)
+                setup_body, _, _, _, _, _ = self._receive(10, 10, allow_pager=False, prompt_only=True)
                 self.no_paging_status = self._classify_no_paging(setup_body)
             else:
                 self.no_paging_status = "not_attempted"
@@ -325,7 +269,7 @@ class ShellSession:
         after_echo = stripped_leading
         if stripped_leading:
             first_line, sep, rest = stripped_leading.partition("\n")
-            prompt_label, echoed_cmd = _parse_echo_line(first_line)
+            prompt_label, echoed_cmd = parse_echo_line(first_line)
             if echoed_cmd == cmd and (prompt_label is None or prompt_label == self.prompt):
                 echo_status = "matched"
                 delta += len(first_line) + len(sep)
@@ -369,7 +313,7 @@ class ShellSession:
         for line in body_lines[start_check:]:
             if not line.strip():
                 continue
-            prompt_label, echoed_cmd = _parse_echo_line(line)
+            prompt_label, echoed_cmd = parse_echo_line(line)
             if echoed_cmd == "" and prompt_label == self.prompt:
                 diag = self._failure_diag(
                     name,
@@ -442,7 +386,7 @@ class ShellSession:
             self.channel.sendall(cmd + "\n")
             # The hostname reply fits on a single line. Its text can legally
             # contain the pager marker, including at a packet boundary.
-            raw_body, _, raw_offsets, received_bytes, elapsed_ms = self._receive(
+            raw_body, _, raw_offsets, received_bytes, elapsed_ms, metrics = self._receive(
                 timeout,
                 idle_timeout,
                 allow_pager=(cmd != "show hostname"),
@@ -458,6 +402,7 @@ class ShellSession:
                 received_bytes=received_bytes,
                 elapsed_ms=elapsed_ms,
                 pager_break_offsets=adjusted_offsets,
+                sanitize_metrics=metrics.finish(final_text),
                 prompt_status="matched",
                 echo_status=echo_status,
                 no_paging_status=self.no_paging_status,

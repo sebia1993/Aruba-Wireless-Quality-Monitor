@@ -1,0 +1,193 @@
+"""Normalize Aruba terminal transcripts without changing fixed-width data cells."""
+import re
+
+from .collector import AP, AP_COMMANDS, BASE_COMMANDS, MAC, PROTECTED_CLUSTER_COMMANDS
+
+PROMPT = re.compile(
+    r"(?P<label>\([^\x00-\x1f\x7f]{1,64}?\)|\w[\w.-]{0,63})"
+    r"[ \t]*(?:\^\*?|\*\^?)?[ \t]*(?:\[[^\x00-\x1f\x7f\]]+\][ \t]*)?"
+    r"(?:\(config(?:-[\w-]+)?\)[ \t]*)?(?P<mode>[#>])[ \t]*"
+)
+_EXACT_COMMANDS = BASE_COMMANDS | PROTECTED_CLUSTER_COMMANDS | frozenset(("no paging",))
+_AP_ECHO = re.compile(
+    r"^(" + "|".join(re.escape(c) for c in sorted(AP_COMMANDS)) + r") ap-name " + AP.pattern + r"$",
+    re.ASCII,
+)
+_MAC_ECHO = re.compile(
+    r"^(?:show ap association client-mac|show ap arm neighbors bssid|show ap client trail-info) "
+    + MAC.pattern
+    + r"$",
+    re.ASCII,
+)
+_RADIO_STATS_ECHO = re.compile(
+    r"^show ap debug radio-stats ap-name " + AP.pattern + r" radio [012] advanced$",
+    re.ASCII,
+)
+_CLIENT_STATS_ECHO = re.compile(
+    r"^show ap debug client-stats client-mac " + MAC.pattern + r" advanced$",
+    re.ASCII,
+)
+
+
+def _match_allowlisted_command(stripped):
+    if stripped in _EXACT_COMMANDS:
+        return stripped
+    if (
+        _AP_ECHO.fullmatch(stripped)
+        or _MAC_ECHO.fullmatch(stripped)
+        or _RADIO_STATS_ECHO.fullmatch(stripped)
+        or _CLIENT_STATS_ECHO.fullmatch(stripped)
+    ):
+        return stripped
+    return None
+
+
+def parse_echo_line(line):
+    """Classify a standalone line as bare command, standalone prompt, or prompt + command."""
+    stripped = line.strip()
+    if not stripped:
+        return None, None
+    bare = _match_allowlisted_command(stripped)
+    if bare is not None:
+        return None, bare
+    prompt = PROMPT.match(stripped)
+    if prompt is None:
+        return None, None
+    rest = stripped[prompt.end():].strip()
+    if not rest:
+        return prompt["label"], ""
+    echoed = _match_allowlisted_command(rest)
+    if echoed is not None:
+        return prompt["label"], echoed
+    return None, None
+
+
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_MARKER = r"--[ \t]*more[ \t]*--"
+_PAGER_TOKEN = re.compile(_MARKER, re.I)
+_REVERSE_VIDEO = r"\x1b\[(?:[0-9]+;)*7(?:;[0-9]+)*m"
+_RESET_VIDEO = r"(?:\x1b\[(?:0|27)?m)?"
+_HIGHLIGHTED = _REVERSE_VIDEO + _MARKER + _RESET_VIDEO
+_PAUSED_INLINE = re.compile(_HIGHLIGHTED + r"[ \t]*\Z", re.I)
+_PAUSED_LINE = re.compile(r"^[ \t]*" + _MARKER + r"[ \t\b\n]*\Z", re.M | re.I)
+
+# A confirmed live pager may erase itself with BS/spaces/BS, CR + clear-line,
+# or a newline. Stop at the last control byte to retain the resumed indentation.
+PAGER_ERASE = re.compile(r"\A(?:[ \t\b\r]*[\b\r]\n?|\n)")
+_ERASED_MARKER = re.compile(
+    r"(?:^[ \t]*)?" + _MARKER + r"(?:[ \t\x08]*\x08|\r(?!\n))(?:[ \t]*\r?\n)?", re.I | re.M
+)
+_HIGHLIGHTED_INLINE = re.compile(
+    _HIGHLIGHTED + r"(?=[^\r\n\x1b])(?!(?:[ \t]*[\b\r])|[ \t]*(?:\n|\Z))", re.I
+)
+_COMPLETE_PAGE_LINE = re.compile(
+    r"^[ \t]*" + _MARKER + r"[ \t]*\n(?=[ \t\n]*\S)", re.I | re.M
+)
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+# These documented short forms also appear in copied output from manual queries.
+_CAPTURE_COMMANDS = frozenset(("show ap active", "show ap database", *AP_COMMANDS))
+
+
+def pending_pager_prefix(raw_page, visible):
+    """Return text preceding a recognized interactive pager, or None."""
+    line_marker = _PAUSED_LINE.search(visible)
+    if line_marker:
+        return visible[:line_marker.start()]
+    highlighted = _PAUSED_INLINE.search(raw_page)
+    if highlighted:
+        return normalize_terminal_body(raw_page[:highlighted.start()])
+    return None
+
+
+def normalize_terminal_body(raw_text, *, completed_capture=False):
+    """Clean a body while preserving literal marker text and fixed-width spacing."""
+    text = _HIGHLIGHTED_INLINE.sub("", raw_text)
+    text = ANSI.sub("", text)
+    if "--" in text:
+        # An erased marker at EOF still signals an incomplete capture. The
+        # parser must see it even if a final CLI prompt follows immediately.
+        trimmed = text.rstrip(" \t\r\n\b")
+        end = len(trimmed)
+        tail = trimmed.rfind("\n") + 1
+        if PROMPT.fullmatch(trimmed[tail:].strip()):
+            end = len(trimmed[:tail].rstrip(" \t\r\n\b"))
+        text = _ERASED_MARKER.sub(lambda match: "" if match.end() < end else match[0], text)
+    text = text.replace("\r", "").replace("\b", "")
+    if completed_capture and "--" in text:
+        text = _COMPLETE_PAGE_LINE.sub("", text)
+    return text
+
+
+def sanitize_cli_output(raw_text: str, *, command=None) -> str:
+    """Strip a copied command's outer frame and terminal artifacts before parsing."""
+    text = raw_text.replace("\r\n", "\n")
+    last = text.rstrip(" \t\n")
+    body, newline, tail = last.rpartition("\n")
+    if PROMPT.fullmatch(ANSI.sub("", tail).replace("\r", "").strip()):
+        text = body if newline else ""
+
+    first, _, rest = text.lstrip("\n").partition("\n")
+    visible = ANSI.sub("", first).replace("\r", "").strip()
+    _, echoed = parse_echo_line(visible)
+    if echoed is None:
+        prompt = PROMPT.match(visible)
+        short = visible[prompt.end():].strip() if prompt else visible
+        if short in _CAPTURE_COMMANDS:
+            echoed = short
+    expected = (command,) if isinstance(command, str) else command
+    if echoed and (
+        expected is None or echoed in expected or echoed.partition(" ap-name ")[0] in expected
+    ):
+        text = rest
+    return normalize_terminal_body(text, completed_capture=True)
+
+
+class _LineShape:
+    """Count physical lines across page boundaries without retaining their text."""
+
+    def __init__(self):
+        self.completed = 0
+        self.width = 0
+        self.longest = 0
+        self.ends_cr = False
+
+    def feed(self, text):
+        if not text:
+            return
+        start = int(self.ends_cr and text.startswith("\n"))
+        self.ends_cr = text.endswith("\r")
+        for end in _LINE_BREAK.finditer(text, start):
+            self.longest = max(self.longest, self.width + end.start() - start)
+            self.completed += 1
+            self.width = 0
+            start = end.end()
+        self.width += len(text) - start
+
+    def shape(self):
+        return self.completed + int(self.width > 0), max(self.width, self.longest)
+
+
+class RawCaptureMetrics:
+    """Aggregate numeric transport counters once per complete raw page."""
+
+    def __init__(self):
+        self.lines = _LineShape()
+        self.pagers = 0
+        self.ansi = 0
+
+    def add_page(self, raw):
+        self.lines.feed(raw)
+        self.pagers += sum(1 for _ in _PAGER_TOKEN.finditer(raw))
+        self.ansi += sum(1 for _ in ANSI.finditer(raw))
+
+    def finish(self, clean):
+        after = _LineShape()
+        after.feed(clean)
+        return (*self.lines.shape(), *after.shape(), self.pagers, self.ansi)
+
+
+def sanitization_metrics(raw_text: str, cleaned_text: str) -> tuple[int, ...]:
+    """Return raw/clean line count and width, pager count and ANSI count."""
+    metrics = RawCaptureMetrics()
+    metrics.add_page(raw_text)
+    return metrics.finish(cleaned_text)
