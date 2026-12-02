@@ -8,8 +8,8 @@ from dataclasses import dataclass
 import re
 
 from .cli_response import ParseContext, ParseDiagnostics
+from .cli_sanitize import sanitize_cli_output
 
-ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 FAIL = re.compile(
     r"(?im)^\s*(?:%\s*(?:invalid|incomplete|ambiguous|error|permission)|"
     r"(?:%\s*)?(?:not authorized|authorization failed|unrecognized command|"
@@ -91,6 +91,8 @@ class ArubaTableParser:
             left = start - delta
             if left > previous and line[left - 1].isspace():
                 return left
+        if 0 < len(line) - start <= 2 and following >= len(line):
+            return len(line)
         return start
 
     def cells(self, line):
@@ -127,6 +129,7 @@ class TablePolicy:
     secondary_totals: tuple[tuple[str, re.Pattern], ...] = ()
     post_footer_legend_starts: tuple[tuple[re.Pattern, bool], ...] = ()
     post_footer_legend_continuations: tuple[re.Pattern, ...] = ()
+    base_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,7 +145,7 @@ class TableParseResult:
 RADIO_SUMMARY_POLICY = TablePolicy(
     profile_id="aos8_radio_summary_v2",
     command_key="show ap radio-summary",
-    column_aliases=(("eirp/max eirp", "eirp/maxeirp"),),
+    column_aliases=(("eirp/max eirp", "eirp/maxeirp"), ("ap name", "name")),
     allow_paged_headers=True,
     legend_starts=(
         (re.compile(r"^\s*NF\s*:", re.I), False),
@@ -155,6 +158,8 @@ RADIO_SUMMARY_POLICY = TablePolicy(
 ACTIVE_DETAILS_POLICY = TablePolicy(
     profile_id="aos8_active_details_v2",
     command_key="show ap active details",
+    base_command="show ap active",
+    column_aliases=(("ap name", "name"),),
     allow_paged_headers=True,
     legend_starts=(
         (re.compile(r"^\s*Flags\s*:", re.I), True),
@@ -171,6 +176,8 @@ ACTIVE_DETAILS_POLICY = TablePolicy(
 DATABASE_LONG_POLICY = TablePolicy(
     profile_id="aos8_database_long_v2",
     command_key="show ap database long",
+    base_command="show ap database",
+    column_aliases=(("ap name", "name"),),
     allow_paged_headers=True,
     legend_starts=((re.compile(r"^\s*Flags\s*:", re.I), True),),
     legend_continuations=(_FLAG_EQ_CONT,),
@@ -179,6 +186,7 @@ DATABASE_LONG_POLICY = TablePolicy(
 ASSOCIATION_POLICY = TablePolicy(
     profile_id="aos8_association_v2",
     command_key="show ap association",
+    column_aliases=(("ap name", "name"), ("phy cap", "phy_cap")),
     allow_paged_headers=True,
     pre_title_legends=(
         (re.compile(r"^\s*The\s+phy\s+column\s+shows\b", re.I), False),
@@ -206,8 +214,8 @@ BSS_TABLE_POLICY = TablePolicy(
     command_key="show ap bss-table",
     allow_paged_headers=True,
     pre_title_legends=(
-        (re.compile(r"^\s*fm\s*\(forward mode\)\s*:", re.I), False),
-        (re.compile(r"^\s*cluster\s*\(cluster role\)\s*:", re.I), False),
+        (re.compile(r"^\s*fm\s*(?:\(forward mode\)\s*)?:", re.I), False),
+        (re.compile(r"^\s*cluster\s*(?:\(cluster role\)\s*)?:", re.I), False),
     ),
     legend_starts=(
         (re.compile(r"^\s*Channel\s+followed\s+by\b", re.I), False),
@@ -257,14 +265,16 @@ def _locate_header_after_title(entries, title_idx, alias_map):
         return None, None, None
 
 
-def _match_primary_footer(stripped, primary_re, alias_res):
-    m = primary_re.fullmatch(stripped)
-    if m:
-        return int(m.group(1)), False
-    for alias_re in alias_res:
-        am = alias_re.fullmatch(stripped)
-        if am:
-            return int(am.group(1)), True
+def _match_primary_footer(stripped, primary_re, alias_res, fail):
+    for index, pattern in enumerate((primary_re, *alias_res)):
+        match = pattern.fullmatch(stripped)
+        if match:
+            # Bounded input cannot contain a billion rows. Reject the count without
+            # passing an arbitrarily long digit string to Python's int conversion.
+            digits = match.group(1).lstrip("0") or "0"
+            if len(digits) > 9:
+                fail("invalid declared row count", "TABLE_ROW_COUNT_MISMATCH")
+            return int(digits), index > 0
     return None, False
 
 
@@ -316,7 +326,11 @@ def parse_cli_table(
     if not isinstance(text, str) or len(text) > 16_000_000:
         fail("invalid output size", "RESPONSE_INVALID")
 
-    clean = ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    accepted_commands = (policy.command_key,)
+    if policy.base_command and (context is None or context.evidence.command_key == policy.base_command):
+        accepted_commands += (policy.base_command,)
+    clean = (text if context is not None and context.evidence.source == "ssh"
+             else sanitize_cli_output(text, command=accepted_commands))
     if not clean.strip():
         fail("empty response", "RESPONSE_EMPTY")
     if FAIL.search(clean):
@@ -417,16 +431,19 @@ def parse_cli_table(
     secondary_totals = {}
     legend_allows_cont = False
     post_legend_allows_cont = False
+    data_ended = False
 
     while idx < len(entries):
         _, start_char, _, raw = entries[idx]
         stripped = raw.strip()
         if not stripped:
+            if state == "IN_DATA" and rows:
+                data_ended = True
             idx += 1
             continue
 
         if state == "IN_DATA":
-            total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases)
+            total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases, fail)
             if total_val is not None:
                 declared_total = total_val
                 footer_alias_used = alias_hit
@@ -455,11 +472,20 @@ def parse_cli_table(
                 consumed_breaks.add(break_idx)
                 diag.header_count += 1
                 diag.repeated_headers_accepted += 1
+                data_ended = False
                 idx = sep_idx + 1
                 continue
 
+            header_size = 0
             if idx + 1 < len(entries) and ArubaTableParser.is_separator(entries[idx + 1][3]):
+                header_size = 1
                 rep_spans, rep_cols = _parse_header_pair(raw, entries[idx + 1][3], alias_map)
+            elif idx + 2 < len(entries) and ArubaTableParser.is_separator(entries[idx + 2][3]):
+                # The current line may instead be the last data row before a normal header.
+                rep_spans, rep_cols = _parse_header_pair((raw, entries[idx + 1][3]), entries[idx + 2][3], alias_map)
+                if _valid_header(rep_cols, required, one_of):
+                    header_size = 2
+            if header_size:
                 break_idx = available_pager_break(start_char) if policy.allow_paged_headers else None
                 if break_idx is not None:
                     if not _valid_header(rep_cols, required, one_of):
@@ -469,7 +495,8 @@ def parse_cli_table(
                     consumed_breaks.add(break_idx)
                     diag.header_count += 1
                     diag.repeated_headers_accepted += 1
-                    idx += 2
+                    data_ended = False
+                    idx += header_size + 1
                     continue
                 if rep_cols == first_cols:
                     fail("repeated header without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS")
@@ -478,8 +505,14 @@ def parse_cli_table(
             if ANY_SEP.fullmatch(raw):
                 fail("unexpected separator", "TABLE_ROW_LAYOUT")
 
+            if data_ended:
+                break_idx = available_pager_break(start_char)
+                if break_idx is None:
+                    fail("data followed a table-ending blank line", "TABLE_ROW_LAYOUT")
+                consumed_breaks.add(break_idx)
+                data_ended = False
             row = layout.row(raw)
-            if not row[first_cols[0]]:
+            if not row[required[0] if required else first_cols[0]]:
                 fail("invalid or wrapped data row", "TABLE_ROW_LAYOUT")
             rows.append(row)
             diag.received_row_count = len(rows)
@@ -487,7 +520,7 @@ def parse_cli_table(
             continue
 
         if state == "IN_PRE_FOOTER_LEGEND":
-            total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases)
+            total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases, fail)
             if total_val is not None:
                 declared_total = total_val
                 footer_alias_used = alias_hit
@@ -518,7 +551,7 @@ def parse_cli_table(
             fail("unexpected data row after legend", "TABLE_ROW_LAYOUT")
 
         # State 3: AFTER_PRIMARY_FOOTER
-        total_val, _ = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases)
+        total_val, _ = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases, fail)
         if total_val is not None:
             diag.primary_footer_count += 1
             fail("ambiguous footer", "TABLE_FOOTER_AMBIGUOUS")
@@ -535,7 +568,7 @@ def parse_cli_table(
         if sec_key is not None:
             if sec_key in secondary_totals:
                 fail("duplicate secondary total", "TABLE_FOOTER_AMBIGUOUS")
-            if not re.fullmatch(r"\d+", sec_raw):
+            if not re.fullmatch(r"[0-9]{1,9}", sec_raw):
                 fail("malformed secondary total", "UNEXPECTED_TRAILING_DATA")
             secondary_totals[sec_key] = int(sec_raw)
             diag.secondary_totals_present = True

@@ -20,6 +20,8 @@ class DashOffsetLayoutTests(unittest.TestCase):
                          ("ABCDEFGHIJKL", "Guest", "Up 2d"))
         self.assertEqual(layout.cells("short   AGroup        Up 2d"),
                          ("short", "AGroup", "Up 2d"))
+        two = ArubaTableParser.from_header("Name      Flags", "----      -----")
+        self.assertEqual(two.cells("ABCDEFGHIJKL"), ("ABCDEFGHIJKL", ""))
 
     def test_requires_distinct_dash_groups_and_merges_stacked_labels(self):
         lines = ["Table", "-------", "AP        IP          Standby",
