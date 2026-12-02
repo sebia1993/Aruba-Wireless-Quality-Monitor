@@ -32,6 +32,30 @@ def wait_for(description, probe, timeout=45):
     raise TimeoutError(description)
 
 
+def check_empty_dashboard_browser(address):
+    """Exercise the installed desktop's private launch URL in the same user's Edge."""
+    from playwright.sync_api import expect, sync_playwright
+
+    phase = "launching Microsoft Edge"
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge", chromium_sandbox=True)
+            try:
+                phase = "loading device settings"
+                page = browser.new_page()
+                page.goto(address, wait_until="domcontentloaded")
+                expect(page.locator("#heading")).to_have_text("장비 설정")
+                phase = "opening the local operations dashboard"
+                page.get_by_role("button", name="운영 대시보드", exact=True).click()
+                expect(page.locator("#heading")).to_have_text("운영 대시보드")
+                expect(page.locator("#overview").get_by_role("button", name="장비 등록", exact=True)).to_be_visible()
+            finally:
+                browser.close()
+    except Exception:
+        # Playwright's diagnostic text can contain the private navigation URL.
+        raise RuntimeError("Standard-user dashboard check failed while " + phase) from None
+
+
 def check_live_dashboard(opener, base, token, expected_profile):
     def call(data):
         request = Request(base + "/api/desktop/devices", method="POST",
@@ -78,7 +102,7 @@ def check_live_dashboard(opener, base, token, expected_profile):
 
 
 def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
-             legacy_baseline=False, progress=lambda phase: None):
+             legacy_baseline=False, check_overview=False, progress=lambda phase: None):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -103,7 +127,7 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
         raise RuntimeError("An existing dashboard window is open")
     with tempfile.TemporaryDirectory(prefix="awqm-first-launch-") as directory:
         captured = Path(directory) / "browser-url.txt"
-        # webbrowser opens this harmless test handler instead of a real browser.
+        # Capture the exact browser-launch request from the installed executable.
         os.environ["AWQM_CAPTURE_FILE"] = str(captured)
         os.environ["BROWSER"] = f'"{Path(sys.executable).as_posix()}" "{Path(__file__).resolve().as_posix()}" --capture %s'
         if installer:
@@ -154,6 +178,10 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     token = parse_qs(url.fragment)["settings"][0]
                     check_live_dashboard(local, base, token, expected_profile)
                     progress("empty live observations and retired sample routes verified")
+                if check_overview:
+                    progress("opening the installed dashboard in standard-user Edge")
+                    check_empty_dashboard_browser(address)
+                    progress("one-click local operations dashboard verified")
                 if repeat:
                     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
                     user32.IsIconic.argtypes = [wintypes.HWND]
@@ -359,10 +387,12 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         if app.exists():
             raise RuntimeError("Existing current-user application detected")
         progress("standard-user identity and fresh application directory verified")
-        validate(installer.resolve(strict=True), app, installer=True, legacy_baseline=legacy_baseline, progress=progress)
+        validate(installer.resolve(strict=True), app, installer=True, legacy_baseline=legacy_baseline,
+                 check_overview=full, progress=progress)
         progress("application exited cleanly")
         record["first_install"] = True
         if full:
+            record["one_click_local_dashboard"] = True
             # Exercise the exact public EXE twice after the initial install,
             # including the duplicate-process/window restoration assertion.
             validate(installer.resolve(strict=True), app, installer=True, repeat=True, progress=progress)

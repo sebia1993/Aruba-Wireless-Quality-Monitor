@@ -637,10 +637,15 @@ class DeviceMonitor:
                 next_due = None
                 if next_poll is not None and outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
                     next_due = max(next_poll, wall + due.get(cmd, finished) - finished)
-                sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
-                                    reason_code=reason_code, diagnostics=diag,
-                                    last_success_at=times.get(cmd), last_attempt_at=history.attempts.get(cmd),
-                                    next_due_at=next_due))
+                source = dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
+                              reason_code=reason_code, diagnostics=diag,
+                              last_success_at=times.get(cmd), last_attempt_at=history.attempts.get(cmd),
+                              next_due_at=next_due)
+                if cmd == CPU:
+                    source["value"] = values.get(CPU)
+                elif cmd == ASSOCIATION:
+                    source["value"] = values[ASSOCIATION][0] if ASSOCIATION in values else None
+                sources.append(source)
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),

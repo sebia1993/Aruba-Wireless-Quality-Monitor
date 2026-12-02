@@ -1,5 +1,18 @@
 # AWQM 후속 개발 결과
 
+## 1.0.5 로컬 운영 대시보드 검증 후보
+
+| 운영 흐름 | 변경 파일 | 개발자 검증 항목 |
+|---|---|---|
+| 장비 설정·실시간 관측에서 대시보드 열기 | `awqm/static/devices.html`, `devices.js`, `devices.css` | 같은 탭에서 한 번 클릭해 등록한 장비와 최근 수집 오류를 확인한다. 장비가 없는 화면에서는 장비 등록으로 이동한다. 서비스 전환 도구는 운영 설정에서 연다. |
+| WLC별 CPU·활성 연결 수 확인 | `awqm/device_monitor.py`, `awqm/device_web.py`, `tests/test_shared_device_account.py` | 항목별 최신 성공 값과 시각을 보존한다. 실측 0, 미측정, 일부 명령 실패 후 이전 값을 구분한다. |
+| 장비별 AP·Radio·SSID / BSSID·명령 결과 열기 | `tools/browser_device_validation.py`, `tools/device_settings_validation.py` | 브라우저에서 네 장비를 반복 선택하고 선택 장비와 관측표를 대조한다. 루프백 SSH에서 화면 전환 전후의 로그인·CLI 횟수와 다음 60초 수집을 검사한다. |
+| 일반 Windows 계정에서 사용 | `tools/installed_app_validation.py`, `tools/hosted_standard_user_validation.ps1`, `.github/workflows/windows-build.yml` | 설치된 앱과 Edge로 대시보드를 열고 빈 상태를 확인한다. CI의 설치 파일 및 일반 사용자 검증 기록에서 동일 파일의 SHA-256을 대조할 수 있다. |
+
+추가 회귀 조건은 수집기가 예외로 멈춘 직후의 마지막 값과 느린 조회 응답이 도착하는 동안의 장비 전환이다. 전자는 이전 값과 시각을 표시해야 하고, 후자는 마지막으로 선택한 WLC의 표를 표시해야 한다.
+
+사내 인수 항목은 Aruba 7240XM 4대에서 표시값·성공 시각과 장비별 상세를 대조하고 AP-535 Radio의 다음 갱신을 확인하는 것이다. 구조 진단에 표시되는 명령별 실패는 해당 장비의 **명령 결과**에서 확인한다.
+
 ## 1.0.4 Windows 현장 시험 후보
 
 SSH 수신기가 Aruba의 전체 페이지 메뉴와 청크 경계에서 뒤늦게 도착한 메뉴 뒷부분을 처리한다. 고정폭 데이터의 들여쓰기와 최종 본문 기준 페이지 위치를 보존한다. 명령별 표 구획, 합계, 화면에 표시되는 실패 위치와 회귀 결과는 [CLI 검증 기록](CLI_VALIDATION.md)에서 확인할 수 있다. 설치 제품 버전은 1.0.4다.

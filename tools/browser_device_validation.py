@@ -3,11 +3,13 @@ from contextlib import contextmanager
 from concurrent.futures import Future
 import json
 from pathlib import Path
+import re
 import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright, expect
 from awqm import __version__
+from awqm.device_monitor import ASSOCIATION, CPU
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.desktop_web import desktop_server
@@ -93,6 +95,119 @@ def server(root):
             devices.close()
 
 
+def verify_delayed_dashboard_read(page):
+    # The old poll and the service status lookup finish after a second WLC is selected.
+    page.locator("#cards [data-slot-id='WLC-1']").get_by_role("button", name="AP", exact=True).click()
+    expect(page.locator("#readings tbody")).to_contain_text("WLC-1 / AP")
+    deferred = {}
+
+    def hold_first_response(route):
+        data = route.request.post_data_json
+        action = data["action"]
+        if action not in deferred and (action == "service_setup" or
+                                       (action == "read" and data["id"] == "WLC-1")):
+            deferred[action] = route
+        else:
+            route.continue_()
+
+    path = "**/api/desktop/devices"
+    page.route(path, hold_first_response)
+    page.locator("#refresh").click()
+    page.locator("[data-view=operations]").click()
+    page.locator("#check-service-setup").click()
+    page.locator("[data-view=overview]").click()
+    page.locator("#cards [data-slot-id='WLC-2']").get_by_role("button", name="AP", exact=True).click()
+    for action in ("read", "service_setup"):
+        route = deferred[action]
+        with page.expect_response(lambda reply: reply.request == route.request) as pending:
+            route.continue_()
+        pending.value.finished()
+    expect(page.locator("#readings tbody")).to_contain_text("WLC-2 / AP")
+    expect(page.locator("#observed-slot")).to_have_value("WLC-2")
+    page.unroute(path, hold_first_response)
+
+
+def verify_cached_dashboard(browser):
+    # Give every controller a different source outcome and sample time.
+    # These are cache contents, as if the background worker had already polled.
+    metrics = [
+        ((0, "parsed"), (0, "parsed")),
+        ((12.5, "parsed"), (21, "parsed")),
+        ((26, "parsed"), (8, "parse_error")),
+        ((None, "not_run"), (None, "not_run")),
+    ]
+    tables = ("AP", "Radio", "SSID / BSSID", "명령 결과")
+    with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices):
+        page = browser.new_page(viewport={"width":1280, "height":800})
+        try:
+            page.goto(base + "devices#settings=" + token)
+            expect(page.locator("#heading")).to_have_text("장비 설정")
+            page.locator("#hosts").fill("\n".join(f"192.0.2.{n}" for n in range(21, 25)))
+            page.locator("#username").fill("fixture")
+            page.locator("#password").fill("fixture-only-password")
+            page.get_by_role("button", name="저장하고 점검 시작").click()
+            expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(4)
+            expect(page.locator("#heading")).to_have_text("실시간 관측")
+            for index, readings in enumerate(metrics, start=1):
+                slot = f"WLC-{index}"
+                state = devices.monitor.states[slot]
+                for offset, ((value, status), command) in enumerate(zip(readings, (CPU, ASSOCIATION))):
+                    state["sources"].append(dict(command=command, label=command, status=status, value=value,
+                                                 last_success_at=1700000000 + index * 100 + offset if value is not None else None))
+                state["tables"].update({name: (("비교값",), [(f"{slot} / {name}",)]) for name in tables})
+                if index == 3:
+                    state["observation"] = "부분 관측 · 단말 해석 실패"
+
+            original_url = page.url
+            initial_requests = list(devices.monitor.requests)
+            if initial_requests != [(f"WLC-{i}", False) for i in range(1, 5)]:
+                raise RuntimeError("Expected four existing collector sessions")
+            api_actions = []
+            def record_action(req):
+                if req.url.endswith("/api/desktop/devices") and req.method == "POST":
+                    api_actions.append(req.post_data_json["action"])
+            page.on("request", record_action)
+            page.locator("#refresh").click()
+            for width, height in ((1280,800), (390,844)):
+                page.set_viewport_size({"width":width, "height":height})
+                page.get_by_role("button", name="운영 대시보드", exact=True).click()
+                expect(page.locator("#heading")).to_have_text("운영 대시보드")
+                expect(page.locator("#cards article[data-slot-id]")).to_have_count(4)
+                expect(page.locator("#prepare-handoff")).not_to_be_visible()
+                for index, readings in enumerate(metrics, start=1):
+                    card = page.locator(f"#cards [data-slot-id='WLC-{index}']")
+                    for offset, ((value, status), key) in enumerate(zip(readings, ("cpu", "active_connections"))):
+                        metric = card.locator(f"[data-metric='{key}']")
+                        if value is None:
+                            expect(metric).to_contain_text("미측정")
+                            continue
+                        suffix = "%" if key == "cpu" else ""
+                        stamp = page.evaluate("t => new Date(t * 1000).toLocaleString('ko-KR')",
+                                              1700000000 + index * 100 + offset)
+                        sample = ("이전 값 · " if status == "parse_error" else "") + stamp
+                        expected = rf"^{re.escape(f'{value}{suffix}')}\s*{re.escape(sample)}$"
+                        expect(metric.get_by_role("definition")).to_have_text(re.compile(expected))
+                if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+                    raise RuntimeError("Dashboard cards overflow the viewport")
+                for index, table in enumerate(tables, start=1):
+                    slot = f"WLC-{index}"
+                    page.locator(f"#cards [data-slot-id='{slot}']").get_by_role("button", name=table, exact=True).click()
+                    expect(page.locator("#observed-slot")).to_have_value(slot)
+                    expect(page.locator("#table")).to_have_value(table)
+                    expect(page.locator("#readings tbody")).to_contain_text(f"{slot} / {table}")
+                    page.get_by_role("button", name="운영 대시보드", exact=True).click()
+            expect(page).to_have_url(original_url)
+            if set(api_actions) - {"read"} or not api_actions or devices.handoff_pending:
+                raise RuntimeError(f"Viewing dashboard changed local state: {api_actions}")
+            verify_delayed_dashboard_read(page)
+            if devices.monitor.requests != initial_requests or not all(s["running"] for s in devices.monitor.states.values()):
+                raise RuntimeError("Viewing dashboard changed active collector sessions")
+            if devices.monitor.interval != 60:
+                raise RuntimeError("Viewing dashboard changed the default collection interval")
+        finally:
+            page.close()
+
+
 def verify(output):
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -105,6 +220,12 @@ def verify(output):
             page.goto(base + "#settings=" + token)
             expect(page.locator("#heading")).to_have_text("장비 설정")
             expect(page.locator("#notice")).to_contain_text("WLC 관리 IP")
+            expect(page.locator("#device-nav [data-view=overview]")).to_have_text("운영 대시보드")
+            page.get_by_role("button", name="운영 대시보드", exact=True).click()
+            expect(page.locator("#heading")).to_have_text("운영 대시보드")
+            expect(page.locator("#cards")).to_contain_text("등록된 WLC가 없습니다")
+            page.locator("#overview").get_by_role("button", name="장비 등록").click()
+            expect(page.locator("#heading")).to_have_text("장비 설정")
             expect(page.locator("#start")).to_be_disabled()
             expect(page.locator("#host-inputs :is(input, textarea, select, button, summary)")).to_have_count(1)
             expect(page.locator("#host-inputs #hosts")).to_be_editable()
@@ -321,6 +442,9 @@ def verify(output):
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             page.locator("#device-nav [data-view=overview]").click()
+            expect(page.locator("#dashboard-alerts")).to_contain_text("SSH 연결 실패")
+            page.locator("#device-nav [data-view=operations]").click()
+            expect(page.locator("#operations").get_by_role("heading", name="Windows 서비스 관리")).to_be_visible()
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
@@ -333,7 +457,7 @@ def verify(output):
             page.locator("#device-nav [data-view=settings]").click()
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
-            page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#device-nav [data-view=operations]").click()
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
             if devices.monitor.requests != expected:
@@ -353,7 +477,7 @@ def verify(output):
                 raise RuntimeError("Profile removal or browser execution failed")
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
-            page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#device-nav [data-view=operations]").click()
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()
@@ -375,6 +499,7 @@ def verify(output):
                 raise RuntimeError("Local capability or referrer leaked across service boundary")
             if devices.monitor.requests != expected:
                 raise RuntimeError("Service navigation initiated local collection")
+            verify_cached_dashboard(browser)
             result = {"status":"pass","desktop_and_mobile":True,"direct_web_registration":True,"save_and_start_single_login":True,"partial_wireless_observation_visible":True, "zero_and_unmeasured_distinct":True,
                       "address_only_registration":True, "browser_close_keeps_collection":True,"account_reuse":True,
                       "password_not_returned_to_form":True,"persisted_interval":True,"stop_and_remove":True,
@@ -383,7 +508,9 @@ def verify(output):
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
                       "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
-                      "collector_version":__version__,"multiple_table_diagnostics":True}
+                      "collector_version":__version__,"multiple_table_diagnostics":True,
+                      "local_dashboard_four_controllers":True,"local_dashboard_read_only_actions":True,
+                      "local_dashboard_delayed_selection":True}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

@@ -14,7 +14,7 @@ import paramiko
 from awqm.device_monitor import DeviceMonitor
 from awqm.device_profiles import DeviceProfile, DeviceShellUnavailable, HostKeyMismatch, Profiles
 from awqm.device_web import DeviceWeb
-from tools.fixtures.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession, table
 
 
 READ = {"action":"read", "id":"WLC-1", "table":"AP", "page":0}
@@ -33,6 +33,126 @@ class SharedAccountTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())) / "desktop"
         self.store = Profiles(self.root)
+
+    def test_dashboard_reads_four_cached_devices_without_touching_collection(self):
+        sessions = []
+        commands = []
+
+        class CountedSession(FixtureSession):
+            def run(self, name, **kwargs):
+                commands.append((self.index, name))
+                return super().run(name, **kwargs)
+
+        def factory(profile, password, *, stopped):
+            index = int(profile.id[-1])
+            session = CountedSession(index)
+            sessions.append(session)
+            if index == 1:
+                session.responses["show cpuload"] = "user 0%, system 0%, idle 100%"
+                session.responses["show ap association"] = table("Association Table",
+                    ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"], [], "Num Clients:0")
+            elif index == 2:
+                session.responses["show ap association"] = "% Invalid command"
+            elif index == 3:
+                session.responses["show cpuload"] = "unknown CPU output"
+            return session
+
+        monitor = DeviceMonitor(factory, interval=600)
+        web = DeviceWeb(self.store, monitor)
+        self.addCleanup(web.close)
+        web.dispatch({"action":"configure", "hosts":HOSTS, "username":"common",
+                      "password":"fixture", "remember":False})
+        missing = {"value":None, "observed_at":None, "status":"unmeasured"}
+        for slot in web.dispatch(READ)["slots"]:
+            self.assertEqual(slot["summary"], {"cpu":missing, "active_connections":missing})
+        web.dispatch({"action":"start_all"})
+        until(lambda: web.batch is None and all(slot["sources"] for slot in web.dispatch(READ)["slots"]))
+        slots = web.dispatch(READ)["slots"]
+        expected = [(0, 0), (20, None), (None, None), (20, 8)]
+        for slot, pair in zip(slots, expected, strict=True):
+            sources = {source["command"]:source for source in slot["sources"]}
+            for key, cmd, value in (("cpu", "show cpuload", pair[0]),
+                                    ("active_connections", "show ap association", pair[1])):
+                if value is None:
+                    self.assertEqual(slot["summary"][key], missing)
+                else:
+                    stamp = sources[cmd]["last_success_at"]
+                    self.assertGreater(stamp, 0)
+                    self.assertEqual(slot["summary"][key], {"value":value, "observed_at":stamp, "status":"current"})
+        self.assertEqual(len(sessions), 4)
+        issued = list(commands)
+        with patch.object(monitor, "start", wraps=monitor.start) as start, patch.object(monitor, "stop", wraps=monitor.stop) as stop:
+            for slot in slots:
+                snapshot = web.dispatch(dict(READ, id=slot["id"], table="장비"))
+                self.assertEqual(snapshot["slots"], slots)
+            start.assert_not_called()
+            stop.assert_not_called()
+        self.assertEqual(commands, issued)
+        self.assertEqual(len(sessions), 4)
+        self.assertTrue(all(not session.closed for session in sessions))
+        with patch("awqm.device_monitor.time.time", return_value=slots[0]["observed_at"] + 3600):
+            aged = web.dispatch(READ)["slots"][0]
+        self.assertTrue(aged["running"] and aged["stale"])
+        for key, metric in slots[0]["summary"].items():
+            self.assertEqual(aged["summary"][key], dict(metric, status="previous"))
+
+        web.dispatch({"action":"stop", "id":"WLC-1"})
+        stopped, *others = web.dispatch(READ)["slots"]
+        for key, metric in slots[0]["summary"].items():
+            self.assertEqual(stopped["summary"][key], dict(metric, status="previous"))
+        self.assertEqual([other["summary"] for other in others], [slot["summary"] for slot in slots[1:]])
+
+    def test_stopped_collector_keeps_recent_successful_samples_as_previous(self):
+        monitor = DeviceMonitor(lambda profile, password, *, stopped: FixtureSession(1), interval=.1)
+        web = DeviceWeb(self.store, monitor)
+        self.addCleanup(web.close)
+        web.dispatch({"action": "configure", "hosts": HOSTS[:1], "username": "common",
+                      "password": "fixture", "remember": False})
+        web.dispatch({"action": "start_all"})
+        until(lambda: bool(monitor.state("WLC-1")["sources"]))
+        initial = web.dispatch(READ)["slots"][0]["summary"]
+        self.assertTrue(all(metric["status"] == "current" for metric in initial.values()))
+        with patch("awqm.device_monitor._tables", side_effect=RuntimeError("fixture processing error")):
+            until(lambda: not monitor.state("WLC-1")["running"])
+        stopped = web.dispatch(READ)["slots"][0]
+        self.assertEqual(stopped["status"], "조회 실패")
+        sources = {source["command"]: source for source in stopped["sources"]}
+        for key, command in (("cpu", "show cpuload"), ("active_connections", "show ap association")):
+            self.assertEqual(stopped["summary"][key], {"value": initial[key]["value"], "status": "previous",
+                                                       "observed_at": sources[command]["last_success_at"]})
+
+    def test_failed_association_keeps_its_own_value_and_time_while_cpu_updates(self):
+        fail = Event()
+        disconnect = Event()
+
+        class ChangedResponse(FixtureSession):
+            def run(self, name, **kwargs):
+                if disconnect.is_set():
+                    raise OSError("fixture disconnected")
+                if name == "show ap association" and fail.is_set():
+                    return "% Invalid command"
+                return super().run(name, **kwargs)
+
+        monitor = DeviceMonitor(lambda profile, password, *, stopped: ChangedResponse(1), interval=.03)
+        web = DeviceWeb(self.store, monitor)
+        self.addCleanup(web.close)
+        web.dispatch({"action":"configure", "hosts":HOSTS[:1], "username":"common",
+                      "password":"fixture", "remember":False})
+        web.dispatch({"action":"start_all"})
+        until(lambda: bool(web.dispatch(READ)["slots"][0]["sources"]))
+        initial = web.dispatch(READ)["slots"][0]["summary"]["active_connections"]
+        self.assertEqual((initial["status"], initial["value"]), ("current", 8))
+        fail.set()
+        until(lambda: any(s["command"] == "show ap association" and s["status"] == "unsupported"
+                          for s in monitor.state("WLC-1")["sources"]))
+        updated = web.dispatch(READ)["slots"][0]["summary"]
+        self.assertEqual(updated["active_connections"], dict(initial, status="previous"))
+        self.assertEqual(updated["cpu"]["status"], "current")
+        disconnect.set()
+        until(lambda: monitor.state("WLC-1")["stale"])
+        lost = web.dispatch(READ)["slots"][0]["summary"]
+        self.assertEqual((lost["cpu"]["value"], lost["cpu"]["status"]), (20, "previous"))
+        self.assertEqual(lost["active_connections"], updated["active_connections"])
 
     def test_legacy_credentials_stay_unused_and_trust_follows_the_same_host(self):
         self.assertEqual(self.store.shared_credentials(), ("", "", False))

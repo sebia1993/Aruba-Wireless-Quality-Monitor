@@ -98,6 +98,14 @@ try {
     Add-LocalGroupMember -Group $users.Name -Member $user -ErrorAction SilentlyContinue
     $sid = $user.SID.Value
     New-Item -ItemType Directory -Path $root,$receiptDir -Force | Out-Null
+    # The alternate logon has its own profile. Put the pinned test driver in the
+    # shared fixture directory and use the system Edge already on the runner.
+    $browserEnv = Join-Path $root 'browser-venv'
+    & $python -m venv $browserEnv
+    if ($LASTEXITCODE -ne 0) { throw 'Shared browser test environment creation failed' }
+    $testPython = Join-Path $browserEnv 'Scripts\python.exe'
+    & $testPython -m pip install -r (Join-Path (Split-Path $PSScriptRoot -Parent) 'requirements-browser.txt')
+    if ($LASTEXITCODE -ne 0) { throw 'Pinned browser test dependencies installation failed' }
     Copy-Item -LiteralPath $installerPath -Destination (Join-Path $root 'AWQM.exe')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'installed_app_validation.py') -Destination $root
     Copy-Item -LiteralPath $previousPath -Destination (Join-Path $root 'AWQM-Setup.exe')
@@ -107,11 +115,11 @@ try {
     & icacls.exe $receiptDir /grant ("*" + $sid + ':(OI)(CI)M') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture result ACL failed' }
     $args = '"{0}" --hosted-standard-user "{1}" "{2}" "{3}" "{4}"' -f (Join-Path $root 'installed_app_validation.py'),(Join-Path $root 'AWQM.exe'),$receipt,$name,(Join-Path $root 'AWQM-Setup.exe')
-    $exitCode = [AwqmCiLogon]::Run($name, $env:COMPUTERNAME, $password, $python, $args, $root, 480000)
+    $exitCode = [AwqmCiLogon]::Run($name, $env:COMPUTERNAME, $password, $testPython, $args, $root, 480000)
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($exitCode -ne 0 -or !$result.passed -or !$result.first_install -or
+    if ($exitCode -ne 0 -or !$result.passed -or !$result.first_install -or !$result.one_click_local_dashboard -or
         !$result.same_download_no_reinstall -or !$result.duplicate_window_restored -or
         !$result.start_menu_relaunch -or !$result.uninstall_verified -or
         !$result.v047_upgrade_preserves_settings -or !$result.uninstall_preserves_user_settings -or
@@ -119,7 +127,7 @@ try {
         $phase = if (Test-Path -LiteralPath (Join-Path $receiptDir 'result.phase')) { Get-Content -LiteralPath (Join-Path $receiptDir 'result.phase') -Raw } else { 'unknown' }
         throw "Standard-user launch qualification failed in phase $phase : $($result.error)"
     }
-    Write-Host "Standard-user install, repeat launch and v0.47 upgrade passed; Windows product type $($result.windows_product_type), build $($result.windows_build)."
+    Write-Host "Standard-user install, one-click dashboard, repeat launch and v0.47 upgrade passed; Windows product type $($result.windows_product_type), build $($result.windows_build)."
 } finally {
     if (!(Test-Path -LiteralPath $outputPath) -and (Test-Path -LiteralPath $receipt)) {
         Copy-Item -LiteralPath $receipt -Destination $outputPath -ErrorAction SilentlyContinue

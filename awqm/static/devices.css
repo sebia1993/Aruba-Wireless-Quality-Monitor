@@ -34,3 +34,22 @@
 .diag-details summary { cursor: pointer; font-weight: 600; }
 .diag-list { margin: 6px 0; padding-left: 16px; font-size: 12px; line-height: 1.45; }
 .copy-diag { margin-top: 4px; padding: 4px 8px; font-size: 12px; }
+.dashboard-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.dashboard-heading h3 { margin: 0; }
+#cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 1440px) { #cards { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 620px) { #cards { grid-template-columns: minmax(0, 1fr); } }
+#cards .kpi { display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+#cards h4 { margin: 0 0 8px; font-size: 16px; }
+#cards p { margin: 3px 0; }
+.dashboard-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.metric dt { color: var(--muted); }
+.metric dd { margin: 2px 0 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi .metric-value { color: var(--fg); }
+.metric-time { font-size: 12px; font-weight: 400; line-height: 1.4; }
+.kpi .metric-time.previous { color: var(--warn); }
+.dashboard-links { display: flex; flex-wrap: wrap; gap: 5px; }
+.dashboard-links button { min-height: 32px; padding: 6px 8px; }
+#register-device { margin: 0 0 18px; }
+#dashboard-alerts ul, #alert-history ul { padding-left: 20px; }
+#service-management { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }

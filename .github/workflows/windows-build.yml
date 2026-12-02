@@ -206,7 +206,7 @@ jobs:
         with:
           name: AWQM-unified-installer
           path: installer
-      - name: Qualify actual downloaded EXE under a disposable standard user
+      - name: Qualify the downloaded EXE and one-click local dashboard under a disposable standard user
         shell: pwsh
         run: |
           $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
@@ -264,7 +264,7 @@ jobs:
           } else {
             Write-Warning 'Elevated runner: download relaunch requires the separate non-elevated Windows 11 validation.'
           }
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-browser.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Hosted Windows images may start OpenSSH on TCP/22, which is the
           # fixed real WLC port and must remain unchanged in the shipped EXE.
@@ -282,7 +282,7 @@ jobs:
               $listeners | Format-Table LocalAddress,LocalPort,OwningProcess | Out-String | Write-Host
               throw 'TCP/22 is occupied; no unrelated process will be terminated'
             }
-            python -m tools.device_settings_validation "$app" "device-settings-result.json" --wait-for-refresh
+            python -m tools.device_settings_validation "$app" "device-settings-result.json" --wait-for-refresh --browser-dashboard
             $fixtureExit = $LASTEXITCODE
             if ($fixtureExit -ne 0) { throw "Packaged SSH fixture failed: $fixtureExit" }
           } finally {
@@ -303,6 +303,7 @@ jobs:
           path: |
             device-settings-result.json
             device-settings-result.error.txt
+            device-settings-result.png
           if-no-files-found: warn
           retention-days: 3
 

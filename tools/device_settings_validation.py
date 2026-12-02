@@ -255,7 +255,55 @@ def configure(call, password, *, remember=False, start=False):
                  "hosts": HOSTS})
 
 
-def verify(entry, report, wait_for_refresh=False):
+def verify_dashboard_navigation(capture, devices, ids, screenshot):
+    from playwright.sync_api import expect, sync_playwright
+
+    def traffic():
+        return (sum(len(session.attempts) for sessions, _, _ in devices for session in sessions),
+                sum(len(session.commands) for sessions, _, _ in devices for session in sessions))
+
+    address = capture.read_text(encoding="utf-8").strip()
+    actions = []
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch(channel="msedge") as browser:
+            page = browser.new_page(viewport={"width": 1280, "height": 850})
+            def record_action(request):
+                if request.method == "POST" and urlsplit(request.url).path == "/api/desktop/devices":
+                    actions.append(request.post_data_json.get("action"))
+
+            page.on("request", record_action)
+            try:
+                page.goto(address)
+            except Exception:
+                raise RuntimeError("Edge could not open the installed application's local dashboard") from None
+            nav = page.locator("#device-nav")
+            before_logins, before_commands = traffic()
+            active_sessions = [sessions[-1] for sessions, _, _ in devices]
+            for device_id in ids[:4]:
+                nav.get_by_role("button", name="운영 대시보드", exact=True).click()
+                expect(page.get_by_role("heading", name="운영 대시보드", exact=True)).to_be_visible()
+                card = page.locator(f'#cards [data-slot-id="{device_id}"]')
+                expect(card).to_contain_text("CPU")
+                expect(card).to_contain_text("활성 연결")
+                card.get_by_role("button", name="Radio", exact=True).click()
+                expect(page.locator("#observed-slot")).to_have_value(device_id)
+                expect(page.locator("#table")).to_have_value("Radio")
+                expect(page.locator("#readings tbody tr")).to_have_count(2)
+            nav.get_by_role("button", name="운영 대시보드", exact=True).click()
+            expect(page.locator("#cards [data-slot-id]")).to_have_count(len(devices))
+            page.screenshot(path=str(screenshot))
+            after_logins, after_commands = traffic()
+            if (after_logins, after_commands) != (before_logins, before_commands):
+                raise RuntimeError("Local dashboard navigation contacted a controller")
+            if any(session.disconnected.is_set() for session in active_sessions):
+                raise RuntimeError("A collection session closed during dashboard navigation")
+            if not actions or set(actions) != {"read"} or urlsplit(page.url).netloc != urlsplit(address).netloc:
+                raise RuntimeError("Local dashboard navigation did more than read the local snapshot")
+    return {"drilled_into_controllers": 4, "additional_ssh_logins": after_logins - before_logins,
+            "additional_cli_commands": after_commands - before_commands}
+
+
+def verify(entry, report, wait_for_refresh=False, browser_dashboard=False):
     with tempfile.TemporaryDirectory(prefix="awqm-device-ui-") as temp, ExitStack() as stack:
         modes = ("allowed", "denied", "user", "allowed", "allowed", "allowed")
         devices = [stack.enter_context(controller(host, mode)) for host, mode in zip(HOSTS, modes, strict=True)]
@@ -314,6 +362,8 @@ def verify(entry, report, wait_for_refresh=False):
                 wait_for("Wrong row count: " + table,
                          lambda: read(call, "WLC-1", table)["table"]["total"] == expected)
                 counts[table] = expected
+            navigation = (verify_dashboard_navigation(capture, devices, ids, report.with_suffix(".png"))
+                          if browser_dashboard else None)
             if wait_for_refresh:
                 # Only the third controller drops its persistent session during the next CPU poll.
                 devices[2][2].update(name="reconnected-third", drop_next_cpu=True)
@@ -437,6 +487,8 @@ def verify(entry, report, wait_for_refresh=False):
                   "changed_key_device_commands":len(rejected.commands), "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
                   "stored_common_password_blobs":common_count}
+        if navigation is not None:
+            result["local_dashboard_navigation"] = navigation
         if entry.suffix.lower() == ".exe":
             with entry.open("rb") as application:
                 result["application_sha256"] = hashlib.file_digest(application, "sha256").hexdigest()
@@ -451,9 +503,11 @@ if __name__ == "__main__":
     parser.add_argument("application", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--wait-for-refresh", action="store_true")
+    parser.add_argument("--browser-dashboard", action="store_true",
+                        help="Verify local dashboard navigation in Edge while loopback collection is active")
     args = parser.parse_args()
     try:
-        verify(args.application.resolve(strict=True), args.report, args.wait_for_refresh)
+        verify(args.application.resolve(strict=True), args.report, args.wait_for_refresh, args.browser_dashboard)
     except Exception:
         import traceback
         args.report.with_suffix(".error.txt").write_text(traceback.format_exc(), encoding="utf-8")

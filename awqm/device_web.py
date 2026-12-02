@@ -8,7 +8,7 @@ import time
 from . import __version__
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from .collection_owner import CollectionBusy
-from .device_monitor import DeviceMonitor
+from .device_monitor import ASSOCIATION, CPU, DeviceMonitor
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
 from .service_config import ID
@@ -21,6 +21,15 @@ MAC_QUERY = re.compile(r"(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a
 
 def _mac(value):
     return re.sub(r"[:.\-]", "", value).casefold() if MAC_QUERY.fullmatch(value) else None
+
+
+def _dashboard_metric(source, live):
+    value = source.get("value")
+    observed_at = source.get("last_success_at")
+    if type(value) not in (int, float) or type(observed_at) not in (int, float):
+        return {"value": None, "observed_at": None, "status": "unmeasured"}
+    current = live and source.get("status") == "parsed"
+    return {"value": value, "observed_at": observed_at, "status": "current" if current else "previous"}
 
 
 def _search_rows(states, names, table, query):
@@ -164,15 +173,21 @@ class DeviceWeb:
                 if "reason_code" in item and item["reason_code"] not in PARSE_REASON_LABELS:
                     item["reason_code"] = None
                 safe_sources.append(item)
+            sources_by_command = {src.get("command"): src for src in safe_sources}
+            running = state.get("running", False)
+            stale = state.get("stale", False)
+            live = running and not stale
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
-                "can_start": not state.get("running") and bool(password),
+                "can_start": not running and bool(password),
                 "observed_host": observed.host if observed else None,
-                "status": state.get("status", "대기"), "running": state.get("running", False),
-                "stale": state.get("stale", False), "observed_at": state.get("observed_at"),
+                "status": state.get("status", "대기"), "running": running,
+                "stale": stale, "observed_at": state.get("observed_at"),
+                "summary": {"cpu": _dashboard_metric(sources_by_command.get(CPU, {}), live),
+                            "active_connections": _dashboard_metric(sources_by_command.get(ASSOCIATION, {}), live)},
                 "connection": state.get("connection", "미연결"), "cli": state.get("cli", "미실행"),
                 "observation": state.get("observation") or "미측정",
                 "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),
