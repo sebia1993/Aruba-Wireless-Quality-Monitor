@@ -41,11 +41,16 @@ def replay(root):
     responses["show ap active details"] = table("Active AP Table",
         ["Name", "IP Address", "Cluster Role", "Radio 0 Band Ch/EIRP/MaxEIRP/Clients", "Radio 1 Band Ch/EIRP/MaxEIRP/Clients"],
         [[ap, "192.0.2.11", "A", "AP:5GHz-HE:44+/18/24/4", "AP:2.4GHz-HE:6/12/20/4"],
-         ["LAB #2", "192.0.2.150", "A", "AP:5GHz-HE:149/18/24/4", "AP:2.4GHz-HE:1/12/20/4"]], "Num APs:2")
-    responses[RADIO] = table("APs Radios information",
+         ["LAB #2", "192.0.2.150", "A", "AP:5GHz-HE:149/18/24/4", "AP:2.4GHz-HE:1/12/20/4"],
+         ["PAGED-12", "192.0.2.12", "A", "AP:5GHz-HE:36/18/24/4", "AP:2.4GHz-HE:11/12/20/4"]], "Num APs:3")
+    radio_lines = table("APs Radios information",
         ["Name", "Group", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "Clients"],
-        [[ap, "GROUP", "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"]],
-        "Total Radios:1")
+        [[ap, "GROUP", "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"],
+         ["PAGED-12", "GROUP", "192.0.2.12", "2.4GHz", "AP:11", "12/20", "-96/ 36/ 2", "7"]],
+        "Total Radios:2").splitlines()
+    # The WLC prints its columns again inside one response without a terminal pager.
+    radio_lines[5:5] = radio_lines[2:4]
+    responses[RADIO] = "\n".join(radio_lines)
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
                for cmd, value in responses.items()}
@@ -104,7 +109,10 @@ def verify(browser):
             api = result.value.json()
             source = next(source for slot in api["slots"] for source in slot["sources"] if source["command"] == RADIO)
             trace = source["diagnostics"]["structure"]["trace"]
-            assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (1, 1, 1)
+            assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (2, 2, 2)
+            assert source["diagnostics"]["page_transition_count"] == 0
+            assert source["diagnostics"]["repeated_headers_accepted"] == 1
+            assert "-96/ 36/ 2" not in json.dumps(api)  # Raw cell is private to the opt-in capture.
             page.locator("#observation-query").fill("LAB #1")
             page.locator("#observation-search button[type=submit]").click()
             expect(page.locator("#search-source-header")).to_be_visible()
@@ -113,7 +121,7 @@ def verify(browser):
                 row = page.locator(f'{search_radio}[data-slot="{slot}"]')
                 expect(row.locator("td").first).to_contain_text("192.0.2." + slot[-1])
                 row.locator("summary").click()
-                expect(row.locator(".diag-list")).to_contain_text(f"전체 표시 대상 {count} · 현재 페이지 행 {count}")
+                expect(row.locator(".diag-list")).to_contain_text(f"전체 표시 대상 2 · 현재 페이지 행 {count}")
             peer_row = page.locator(f'{search_radio}[data-slot="WLC-2"]')
             peer_row.locator(".raw-open").click()
             expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
@@ -135,33 +143,47 @@ def verify(browser):
             expect(page.locator("#capture-data td").filter(has_text="LAB #1")).to_have_count(1)
             expect(page.locator("#capture-data pre").first).to_contain_text("-94/ 73/ 7")
             expect(page.locator("#capture-data pre").last).to_contain_text("-94/ 73/ 7")
-            expect(page.locator("#capture-data td").filter(has_text="-94/ 73/ 7")).to_have_count(1)
+            expect(page.locator("#capture-notice")).to_contain_text("페이지 전환 0회")
+            for index, (caption, name, rf) in enumerate((
+                    ("선택 표", "LAB #1", "-94/ 73/ 7"), ("반복 머리글", "PAGED-12", "-96/ 36/ 2"))):
+                block = page.locator("#capture-data table").nth(index)
+                expect(block.locator("caption")).to_have_text(caption)
+                expect(block.locator("tr")).to_have_count(2)
+                expect(block.locator("td").first).to_have_text(name)
+                expect(block.get_by_role("cell", name=rf, exact=True)).to_be_visible()
             assert events["cpu"] == 20
             snapshot = events["result"].snapshot
-            assert snapshot is not None and len(snapshot.radios) == 1
+            assert snapshot is not None and len(snapshot.radios) == 2
             converted = snapshot.radios[0]
             fields = ("band", "channel", "utilization", "interference", "noise", "clients")
             expected = ("5GHz", 44, 73, 7, -94, 13)
             assert tuple(converted[k] for k in fields) == expected
             radios, unresolved = merge_radios([snapshot])
-            assert len(radios) == 1 and not unresolved
+            second_expected = ("2.4GHz", 11, 36, 2, -96, 7)
+            assert tuple(snapshot.radios[1][k] for k in fields) == second_expected
+            assert len(radios) == 2 and not unresolved
             store = Store(Path(temp) / "db", mode="diagnostic")
-            assert store.save_cycle(radios) == 1
-            saved, = store.history(radios[0].radio_id, snapshot.observed_at, snapshot.observed_at + 1)
-            assert tuple(saved[k] for k in fields) == expected
+            assert store.save_cycle(radios) == 2
+            for radio, values in zip(radios, (expected, second_expected)):
+                saved, = store.history(radio.radio_id, snapshot.observed_at, snapshot.observed_at + 1)
+                assert tuple(saved[k] for k in fields) == values
             page.locator("#capture-close").click()
             expect(page.locator("#observation-query")).to_have_value("LAB #1")
             expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
             page.locator("#clear-search").click()
             expect(page.locator("#observed")).not_to_contain_text("전체 WLC 검색")
             assert source["run_id"] == events["run_id"] == source["diagnostics"]["structure"]["trace"]["run_id"]
-            row, = [r for r in api["table"]["rows"] if "44" in r]
             labels = ("대역", "채널", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수")
             indices = [api["table"]["headers"].index(label) for label in labels]
-            assert tuple(row[i] for i in indices) == tuple(map(str, expected))
-            cells = page.locator("#readings tbody tr").filter(has_text="5GHz").first.locator("td")
-            for index, value in zip(indices, expected):
-                expect(cells.nth(index)).to_have_text(str(value))
+            for name, values in (("LAB #1", expected), ("PAGED-12", second_expected)):
+                band = values[0]
+                row, = [r for r in api["table"]["rows"] if r[0] == name and r[indices[0]] == band]
+                assert tuple(row[i] for i in indices) == tuple(map(str, values))
+                visible = page.locator("#readings tbody tr").filter(
+                    has=page.get_by_role("cell", name=name, exact=True)).filter(
+                    has=page.get_by_role("cell", name=band, exact=True))
+                for index, value in zip(indices, values):
+                    expect(visible.locator("td").nth(index)).to_have_text(str(value))
             inventory = page.locator(f'#source-results tr[data-command="{INVENTORY}"]')
             inventory.locator("summary").click()
             expect(inventory).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 미확인")
@@ -180,14 +202,14 @@ def verify(browser):
             assert filtered["diagnostics"]["structure"]["trace"]["displayed_rows"] == 0
             expect(inventory.locator(".diag-list")).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 0")
             expect(page.locator("#readings tbody tr")).to_have_count(1)
-            assert wire.sent.count(RADIO + "\n") == 1
+            assert wire.sent.count(RADIO + "\n") == 1 and " " not in wire.sent
             print(json.dumps({"fixture": "synthetic AOS 8.10", "run_id": events["run_id"],
                               "expected_rows": trace["expected_rows"], "received_rows": trace["received_rows"],
                               "receive": "matched", "normalized": "matched", "separated": trace["separated_rows"],
                               "converted": trace["converted_rows"], "sqlite": len(radios),
                               "projected": trace["projected_rows"], "displayed": trace["displayed_rows"],
                               "api": "matched", "browser": "matched", "inventory_pagination": "matched",
-                              "search_source_counts": "matched", "cpu": "matched",
+                              "search_source_counts": "matched", "unpaged_radio_repeat": "matched", "cpu": "matched",
                               "first_mismatch": None, "field_verified": False}))
         finally:
             page.close()
