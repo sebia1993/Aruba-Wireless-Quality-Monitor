@@ -233,6 +233,7 @@ class TablePolicy:
     optional_footer: bool = False
     client_legend: bool = False
     auxiliary_schemas: tuple[frozenset[str], ...] = ()
+    allow_unpaged_counted_headers: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,6 +252,7 @@ RADIO_SUMMARY_POLICY = TablePolicy(
     column_aliases=(("eirp/max eirp", "eirp/maxeirp"), ("ap name", "name")),
     allow_paged_headers=True,
     auxiliary_schemas=(frozenset(("band", "count")),),
+    allow_unpaged_counted_headers=True,
     legend_starts=(
         (re.compile(r"^\s*NF\s*:", re.I), False),
         (re.compile(r"^\s*TD(?:/TM/TC)?(?:\s*:|\b)", re.I), False),
@@ -492,6 +494,12 @@ def parse_cli_table(
         fail("command boundary unconfirmed", reason)
 
     lines = clean.split("\n")
+    # Some controllers reprint the radio header inside a single nonpaged reply.
+    # Copied transcripts cannot establish that all the rows came from one command.
+    allow_counted_repeat = (policy.allow_unpaged_counted_headers and context is not None
+                            and context.evidence.command_key == policy.command_key
+                            and context.evidence.source in ("ssh", "synthetic")
+                            and not context.evidence.pager_break_offsets)
     pager_offsets = set()
     if context is not None and context.evidence.source in ("ssh", "synthetic") and clean == text:
         pager_offsets = set(context.evidence.pager_break_offsets)
@@ -565,6 +573,8 @@ def parse_cli_table(
     ended = False
     skipped = None
     left_section = False
+    block_row_start = 0
+    unpaged_repeats = 0
 
     def header_at(index):
         """Return an actual target header, without mistaking the previous data row for its top half."""
@@ -682,14 +692,20 @@ def parse_cli_table(
             if layout is not None:
                 if client_uapsd and not client_complete:
                     fail("interrupted client completion legend", "TABLE_FOOTER_MISSING")
-                if (left_section or footer_seen or legend or location not in page_starts or
-                        not policy.allow_paged_headers):
+                paged = location in page_starts
+                counted = allow_counted_repeat and new_layout == layout and len(rows) > block_row_start
+                if left_section or footer_seen or legend or not policy.allow_paged_headers or not (paged or counted):
                     if local is not None:
                         local.start_block(new_layout.columns, kind="rejected")
                     fail("no evidence that both blocks form one table", "AMBIGUOUS_TABLE_BLOCKS")
                 if new_layout != layout:
                     fail("continuation layout changed at pager", "TABLE_HEADER_MISMATCH")
-                diag.repeated_headers_accepted += 1
+                if paged:
+                    diag.repeated_headers_accepted += 1
+                else:
+                    # The proof is provisional until the one closing total covers all groups.
+                    unpaged_repeats += 1
+            block_row_start = len(rows)
             if local is not None:
                 local.start_block(new_layout.columns, kind="repeated" if layouts else "selected")
             layouts.append(new_layout)
@@ -767,6 +783,8 @@ def parse_cli_table(
 
     if skipped is not None and not skipped.complete():
         fail("separate section incomplete", "AMBIGUOUS_TABLE_BLOCKS")
+    if unpaged_repeats and (not footer_seen or len(rows) == block_row_start):
+        fail("unpaged radio continuation without rows or one matching total", "AMBIGUOUS_TABLE_BLOCKS")
     if layout is None or (policy.client_legend and not client_complete) or (
             not policy.optional_footer and not footer_seen):
         fail("missing footer or completion legend", "TABLE_FOOTER_MISSING")
@@ -776,6 +794,7 @@ def parse_cli_table(
         if not rows:
             fail("no row with a unique column boundary", diag.reason_code)
     diag.batch_complete = not diag.drop_reasons
+    diag.repeated_headers_accepted += unpaged_repeats
     secondary_totals = {key: value for key, value in secondary_totals.items()
                         if secondary_groups[key] == diag.primary_footer_count}
     return TableParseResult(rows, tuple(columns), layouts[0].starts, secondary_totals, diag, footer_alias_used)

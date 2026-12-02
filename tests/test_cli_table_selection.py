@@ -138,6 +138,46 @@ class SingleTableSelection(unittest.TestCase):
             self.assertEqual([r["name"] for r in radio_summary(first + "\n" + last)],
                              ["DEMO-AP", "DEMO-AP"])
 
+    def test_radio_unpaged_repeats_preserve_both_local_blocks_under_one_total(self):
+        lines = sample()[2].splitlines()
+        for repeated in (lines[:4], lines[2:4]):
+            ctx = synthetic_context("show ap radio-summary")
+            ctx.local_table = LocalTable(Mock(spec=["on_discard"]))
+            with self.subTest(titled=len(repeated) == 4):
+                text = "\n".join((*lines[:5], "", *repeated, *lines[5:]))
+                records = radio_summary(text, context=ctx)
+                self.assertEqual([r["channel"] for r in records], [44, 6])
+                diag = ctx.diagnostics
+                self.assertTrue(diag.batch_complete)
+                self.assertEqual((diag.raw_row_count, diag.parsed_record_count, diag.declared_row_count), (2, 2, 2))
+                self.assertEqual((diag.page_transition_count, diag.repeated_headers_accepted), (0, 1))
+                blocks = ctx.local_table.view()["blocks"]
+                self.assertEqual([(b["kind"], len(b["rows"])) for b in blocks], [("selected", 1), ("repeated", 1)])
+                self.assertEqual([b["rows"][0][b["columns"].index("mode")] for b in blocks], ["AP:44+", "AP:6"])
+
+    def test_radio_unpaged_repeats_require_populated_groups_and_one_matching_total(self):
+        title, underline, header, separator, first, second, total = sample()[2].splitlines()
+        repeat = [header, separator]
+        cases = {
+            "empty first": [*repeat, first, second, total],
+            "empty last": [first, second, *repeat, total],
+            "empty middle": [first, *repeat, *repeat, second, total],
+            "missing total": [first, *repeat, second],
+            "short total": [first, *repeat, second, "Total Radios:1"],
+            "two totals": [first, "Total Radios:1", *repeat, second, "Total Radios:1"],
+            "closing legend": [first, "NF: Noise Floor(dBm)", *repeat, second, total],
+            "different layout": [first, " " + header, " " + separator, second, total],
+            "foreign table": [first, OTHER, *repeat, second, total],
+            "different command": [first, "(lab) #show ap active", *repeat, second, total],
+        }
+        for label, body in cases.items():
+            with self.subTest(label=label):
+                ctx = synthetic_context("show ap radio-summary")
+                with self.assertRaises(ParseError):
+                    radio_summary("\n".join([title, underline, *repeat, *body]), context=ctx)
+                self.assertFalse(ctx.diagnostics.batch_complete)
+                self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+
     def test_pager_after_radio_legends_cannot_reopen_the_table_body(self):
         radio = sample()[2].splitlines()
         for legend in ("NF: noise floor", "TD/TM/TC: transmit time"):

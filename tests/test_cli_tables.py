@@ -101,7 +101,7 @@ class CliTablesTests(unittest.TestCase):
         page2 = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[1], "Total Radios:2"])
         full = page1 + page2
 
-        for ctx in (None, offline_context("show ap radio-summary"), synthetic_context("show ap radio-summary")):
+        for ctx in (None, offline_context("show ap radio-summary")):
             with self.assertRaises(TableScanError) as err:
                 parse_cli_table(full, title="APs Radios information", required=required,
                                 footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
