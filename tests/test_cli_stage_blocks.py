@@ -1,7 +1,7 @@
 """Synthetic AOS single-reply table sections and terminal-cell boundaries."""
 import unittest
 
-from awqm.aos8 import active_details, associations, inventory, radio_summary
+from awqm.aos8 import ParseError, active_details, associations, inventory, radio_summary
 from awqm.cli_response import offline_context
 from awqm.cli_tables import ArubaTableParser, TablePolicy, TableScanError, parse_cli_table
 from awqm.client import bss_table, client_table
@@ -80,3 +80,11 @@ class StageBlockTests(unittest.TestCase):
             with self.subTest(boundary=boundary), self.assertRaises(TableScanError) as issue:
                 self.parse(first + boundary + "\n" + first)
             self.assertEqual(issue.exception.code, "CLI_RESPONSE_MIXED")
+
+    def test_client_group_cannot_borrow_another_groups_completion_legend(self):
+        command = "show ap debug client-table"
+        first = fixtures(1)[1][command].partition("\nHT_State")[0]
+        last = fixtures(2)[1][command]
+        with self.assertRaises(ParseError) as error:
+            client_table(first + "\n" + last)
+        self.assertEqual(error.exception.code, "TABLE_FOOTER_MISSING")

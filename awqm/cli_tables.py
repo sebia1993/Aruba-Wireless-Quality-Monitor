@@ -522,6 +522,8 @@ def parse_cli_table(
                 fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED")
             if layout is not None:
                 independent = footer_seen or client_complete
+                if client_uapsd and not client_complete:
+                    fail("interrupted client completion legend", "TABLE_FOOTER_MISSING")
                 if not policy.allow_paged_headers:
                     fail("repeated header not supported", "TABLE_TITLE_AMBIGUOUS")
                 if not independent and location in page_starts and new_layout != layout:
