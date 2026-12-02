@@ -462,7 +462,7 @@ def receive_reply(session, name, *, target=None, timeout=30, idle_timeout=10) ->
     try:
         params = inspect.signature(run_fn).parameters
         has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        if target is not None and (has_var_kw or "target" in params):
+        if target is not None:
             kwargs["target"] = target
         if has_var_kw or "timeout" in params:
             kwargs["timeout"] = timeout
