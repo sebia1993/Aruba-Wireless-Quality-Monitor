@@ -42,6 +42,10 @@ class OptionalFields:
         # A configured name such as "Down" can be a literal in a text column.
         return value if value is not None and value.strip() else self(value)
 
+    def component(self, value, convert):
+        """Accept null markers inside a required composite field; malformed encodings still fail."""
+        return self(value) if missing(value) else convert(value)
+
     def __call__(self, value, convert=None, *args):
         if missing(value):
             reason = ("OPTIONAL_FIELD_ABSENT" if value is None else

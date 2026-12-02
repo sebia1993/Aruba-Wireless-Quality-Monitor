@@ -14,7 +14,7 @@ from .cli_schema import missing, optional_count, required, schema_records
 from .cli_response import ParseContext
 
 
-def _last_update(value):
+def _last_update(value, optional):
     if missing(value):
         return None, None
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2} +\d{2}:\d{2}:\d{2})(?:\s*\((\d+)\))?", value)
@@ -24,7 +24,7 @@ def _last_update(value):
         datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S")
     except ValueError as exc:
         raise ParseError("invalid neighbor update timestamp") from exc
-    return match[1], optional_count(match[2])
+    return match[1], optional(match[2], optional_count)
 
 
 def arm_neighbors(text, *, context: ParseContext | None = None):
@@ -60,7 +60,7 @@ def _neighbor_record(row, optional):
     flags = required(row["ap flags"]).lower()
     if flags not in ("active", "passive", "indirect"):
         raise ParseError("unknown discovery method")
-    stamp, updates = optional(row["last update"], _last_update) or (None, None)
+    stamp, updates = optional(row["last update"], _last_update, optional) or (None, None)
     return dict(
         bssid=bssid, band=phy, primary_channel=channel, width_candidate=width,
         channel_raw=row["channel"], snr=optional(row["snr"], nullable_measurement, -20, 100),

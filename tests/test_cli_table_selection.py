@@ -3,11 +3,13 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from awqm.aos8 import ControllerSnapshot, active_details, associations, inventory, merge_radios, radio_summary
+from awqm.aos8 import ControllerSnapshot, ParseError, active_details, associations, cpu_load, inventory, merge_radios, radio_summary
 from awqm.cli_observation import LocalTable
 from awqm.cli_response import offline_context, synthetic_context
 from awqm.cli_tables import ArubaTableParser, TablePolicy, TableScanError, parse_cli_table
 from test_aos8 import sample
+from test_cli_schema_stages import cases
+from test_table_v2_client_neighbors import fixed_table
 
 
 TITLE = "AP Database"
@@ -105,3 +107,74 @@ class SingleTableSelection(unittest.TestCase):
                 snap = ControllerSnapshot("fixture", 120, inventory(inv), active_details(active), records, associations(assoc))
                 radios, _ = merge_radios([snap])
                 self.assertEqual([item.clients for item in radios], [expected, expected])
+
+    def test_cpu_control_never_authorizes_collection_from_an_unconfirmed_command(self):
+        line = "user 5%, system 10%, idle 85%"
+        for text, ctx, reason in (
+            ("(lab) #show ap radio-summary\n" + line + "\n(lab) #", offline_context("show cpuload"), "CLI_RESPONSE_MIXED"),
+            ("show unsupported-cpu-view\n" + line, offline_context("show cpuload"), "CLI_RESPONSE_MIXED"),
+            (line, synthetic_context("show cpuload", prompt_status="lost"), "CLI_BOUNDARY_UNCONFIRMED"),
+            (line, synthetic_context("show cpuload", echo_status="mismatch"), "CLI_RESPONSE_MIXED"),
+            (line, synthetic_context("show ap radio-summary"), "CLI_RESPONSE_MIXED"),
+            (line, offline_context("show ap radio-summary"), "CLI_RESPONSE_MIXED"),
+            (line.replace(", system", ",\nsystem"), offline_context("show cpuload"), "FIELD_INVALID"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(ParseError) as error:
+                    cpu_load(text, context=ctx)
+                self.assertEqual(error.exception.code, reason)
+                self.assertFalse(ctx.diagnostics.batch_complete)
+        self.assertEqual(cpu_load("(lab) #show cpuload\n" + line + "\n(lab) #"), 15)
+
+    def test_optional_components_increment_the_reason_when_the_observation_is_missing(self):
+        for command, column, normal, incomplete, reason in (
+            ("show ap radio-summary", "Mode", "AP:36", "AP:-", "OPTIONAL_FIELD_SENTINEL"),
+            ("show ap active", "Radio 2 Band Ch/EIRP/MaxEIRP/Clients", "AP:6GHz-HE:37/18/24/2",
+             "AP:6GHz-HE:-/18/24/2", "OPTIONAL_FIELD_SENTINEL"),
+            ("show ap bss-table", "ch/EIRP/max-EIRP", "36/15/22", "-/15/22", "OPTIONAL_FIELD_SENTINEL"),
+            ("show ap arm neighbors", "Last Update (Total updates)", "2026-12-01 10:00:10(7)",
+             "2026-12-01 10:00:10", "OPTIONAL_FIELD_ABSENT"),
+        ):
+            _, parser, title, source, _, _, _, footer = next(item for item in cases(True) if item[0] == command)
+            counts = []
+            for value in (normal, incomplete):
+                row = {**source, column: value}
+                ctx = offline_context(command)
+                parser(fixed_table(title, list(row), [row]) + "\n" + footer.format(1), context=ctx)
+                counts.append(ctx.diagnostics.optional_null_reasons.get(reason, 0))
+                self.assertTrue(ctx.diagnostics.batch_complete)
+            with self.subTest(command=command):
+                self.assertEqual(counts[1], counts[0] + 1)
+
+    def test_all_seven_profiles_keep_known_values_and_identify_invalid_optional_cells(self):
+        profiles = {
+            "show ap radio-summary": ("Clients", "19", "bad", "clients", 19),
+            "show ap database": ("Standby IP", "192.0.2.18", "bad", "standby_ip", "192.0.2.18"),
+            "show ap bss-table": ("cur-cl", "8", "bad", "clients", 8),
+            "show ap association": ("aid", "17", "bad", "aid", 17),
+            "show ap debug client-table": ("Rx_Rate", "144", "bad", "rx_rate", 144),
+            "show ap arm neighbors": ("SNR", "38", "bad", "snr", 38),
+        }
+        for modern in (False, True):
+            for command, parser, title, source, _, _, _, footer in cases(modern):
+                if command == "show ap active":
+                    key = "Radio 2 Band Ch/EIRP/MaxEIRP/Clients" if modern else "11a Clients"
+                    prefix = "AP:6GHz-HE:37/18/24/" if modern else ""
+                    good, bad, field, expected = prefix + "5", prefix + "bad", "clients", 5
+                else:
+                    key, good, bad, field, expected = profiles[command]
+                with self.subTest(command=command, modern=modern):
+                    for cell, value, invalid in ((good, expected, 0), (bad, None, 1)):
+                        source = {**source, key: cell}
+                        ctx = offline_context(command)
+                        ctx.local_table = LocalTable(Mock(spec=["on_discard"]))
+                        record, = parser(fixed_table(title, list(source), [source]) + "\n" + footer.format(1),
+                                         context=ctx)
+                        block, = ctx.local_table.view()["blocks"]
+                        cells, = block["rows"]
+                        self.assertEqual(cells[block["columns"].index(key.lower())], cell)
+                        if command == "show ap active":
+                            record, = record["radios" if modern else "band_radios"]
+                        self.assertEqual(record[field], value)
+                        self.assertEqual(ctx.diagnostics.optional_null_reasons.get("OPTIONAL_FIELD_INVALID", 0), invalid)
+                        self.assertTrue(ctx.diagnostics.batch_complete)

@@ -190,6 +190,17 @@ class TableScanError(ValueError):
         self.diagnostics = diagnostics
 
 
+def command_boundary_reason(context, command_keys):
+    if context is None:
+        return None
+    evidence = context.evidence
+    if evidence.source in ("ssh", "synthetic") and evidence.prompt_status != "matched":
+        return "CLI_BOUNDARY_UNCONFIRMED"
+    if evidence.echo_status == "mismatch" or (evidence.command_key and evidence.command_key not in command_keys):
+        return "CLI_RESPONSE_MIXED"
+    return None
+
+
 @dataclass(frozen=True)
 class TablePolicy:
     profile_id: str
@@ -460,11 +471,9 @@ def parse_cli_table(
     if PAGER_LEFTOVER.search(clean) or "\x08" in clean:
         fail("incomplete paging", "PAGING_INCOMPLETE")
 
-    live_reply = context is not None and context.evidence.source in ("ssh", "synthetic")
-    if live_reply and context.evidence.prompt_status != "matched":
-        fail("SSH prompt boundary unconfirmed", "CLI_BOUNDARY_UNCONFIRMED")
-    if live_reply and context.evidence.echo_status == "mismatch":
-        fail("mismatched command echo", "CLI_RESPONSE_MIXED")
+    reason = command_boundary_reason(context, accepted_commands)
+    if reason is not None:
+        fail("command boundary unconfirmed", reason)
 
     lines = clean.split("\n")
     pager_offsets = set()

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import ipaddress
 import re
 from .cli_response import PARSE_REASON_LABELS, ParseContext, ParseDiagnostics
-from .cli_sanitize import sanitize_cli_output
+from .cli_sanitize import PROMPT, normalize_terminal_body, sanitize_cli_output
 from .cli_schema import ParseError, missing, optional_count, required, schema_records
 from .cli_tables import (
     ACTIVE_DETAILS_POLICY,
@@ -16,6 +16,7 @@ from .cli_tables import (
     DATABASE_LONG_POLICY,
     RADIO_SUMMARY_POLICY,
     TableScanError,
+    command_boundary_reason,
     parse_cli_table,
 )
 from .model import Radio, number
@@ -211,9 +212,11 @@ def _radio_record(row, optional):
     if not active and not re.match(r"^(?:AM|Spectrum|Disabled|Down|Off|Monitor)(?:$|[:^?])", mode, re.I):
         raise ParseError("unsupported radio mode")
     channel = width = None
-    if active and ":" in mode:
-        raw_channel = mode.rsplit(":", 1)[1]
-        if not missing(raw_channel):
+    if active:
+        raw_channel = mode.rsplit(":", 1)[1] if ":" in mode else None
+        if missing(raw_channel):
+            optional(raw_channel)
+        else:
             channel, width = channel_info(raw_channel)
     triplet = row["nf/u/i"]
     if missing(triplet):
@@ -231,7 +234,7 @@ def _radio_record(row, optional):
     power = row["eirp/maxeirp"]
     if not missing(power):
         for item in compound_fields(power, 2):
-            radio_power(item)
+            optional.component(item, radio_power)
     return dict(name=required(row["name"]), group=optional.text(row.get("group")), model=optional(row.get("ap type")),
                 ip=ip(required(row["ip address"])), band=band(required(row["band"])), mode=mode,
                 channel=channel, width=width, service=active, noise=nf, utilization=utilization,
@@ -272,16 +275,21 @@ def _legacy_active_bands(row, optional):
     """A band-labelled column identifies no physical radio slot."""
     bands = []
     for prefix, radio_band in (("11g", "2.4GHz"), ("11a", "5GHz")):
-        value = row.get(prefix + " ch/eirp/maxeirp", "")
+        column = prefix + " ch/eirp/maxeirp"
+        if column not in row:
+            continue
+        value = row[column]
         if missing(value):
+            optional(value)
             continue
         if re.match(r"^(?:AM|Spectrum|Disabled|Off|Monitor)(?:$|[:^?])", value, re.I):
             continue
         value = re.sub(r"^AP[\^?]?:(?:[\w.-]+:)?", "", value, flags=re.I)
         raw_channel, current, maximum = compound_fields(value, 3)
-        eirp, max_eirp = radio_power(current), radio_power(maximum)
+        eirp, max_eirp = optional.component(current, radio_power), optional.component(maximum, radio_power)
         count = optional(row.get(prefix + " clients"), optional_count)
         if missing(raw_channel):
+            optional(raw_channel)
             continue
         channel, width = channel_info(raw_channel)
         bands.append(dict(band=radio_band, channel=channel, width=width,
@@ -335,10 +343,11 @@ def _active_record(row, optional):
         if not match:
             raise ParseError("invalid service radio field")
         raw_channel, current, maximum, raw_clients = compound_fields(match[2], 4)
-        radio_power(current)
-        radio_power(maximum)
+        optional.component(current, radio_power)
+        optional.component(maximum, radio_power)
         clients = optional(raw_clients, optional_count)
         if missing(raw_channel):
+            optional(raw_channel)
             continue
         channel, width = channel_info(raw_channel)
         radios.append(dict(radio_id=int(slot[1]), band=band(match[1]), channel=channel, width=width,
@@ -386,25 +395,31 @@ def cpu_load(text, *, context: ParseContext | None = None):
         diag.command_key = "show cpuload"
     diag.field_validated = False
     try:
-        if context is not None and context.evidence.source == "ssh" and context.evidence.prompt_status != "matched":
-            raise ParseError("SSH prompt boundary unconfirmed", code="CLI_BOUNDARY_UNCONFIRMED")
+        reason = command_boundary_reason(context, ("show cpuload",))
+        if reason is not None:
+            raise ParseError("CPU command boundary unconfirmed", code=reason)
         if not isinstance(text,str) or len(text)>16_000_000:
             raise ParseError("invalid output size",code="RESPONSE_INVALID")
         try:
-            clean=cleaned(sanitize_cli_output(text,command="show cpuload"))
+            clean=cleaned(normalize_terminal_body(text) if context is not None and context.evidence.source == "ssh" else
+                          sanitize_cli_output(text,command="show cpuload"))
         except TerminalStructureUncertain:
             diag.structure = dict(diag.structure or {}, terminal_uncertain=True, collection_status="terminal_uncertain")
             raise ParseError("uncertain terminal edit", code="CAPTURE_INCOMPLETE") from None
         except TerminalOutputLimit:
             raise ParseError("terminal output size limit", code="RESPONSE_INVALID") from None
+        # A command or a prompt left in the body contradicts the CPU sample's scope.
+        for line in clean.splitlines():
+            if PROMPT.match(line) or re.match(r"^[ \t]*show\s+", line, re.I):
+                raise ParseError("foreign command in CPU response", code="CLI_RESPONSE_MIXED")
         samples = re.findall(r"(?im)^[ \t]*user\b[^\n]*$", clean)
         diag.received_row_count = len(samples)
         diag.parsed_record_count = 0 if samples else None
         diag.dropped_row_count = len(samples)
         diag.drop_reasons = {"INVALID_NUMERIC_CAST": len(samples)} if samples else {}
         percent=r"([0-9]{1,3}(?:\.[0-9]+)?|\.[0-9]+)[ \t]*%"
-        matches=list(re.finditer(r"(?im)^[ \t]*user\s+"+percent+r",\s*system\s+"+percent+
-                                 r",\s*idle\s+"+percent+r"[ \t]*$",clean))
+        matches=list(re.finditer(r"(?im)^[ \t]*user[ \t]+"+percent+r",[ \t]*system[ \t]+"+percent+
+                                 r",[ \t]*idle[ \t]+"+percent+r"[ \t]*$",clean))
         if len(samples)!=1 or len(matches)!=1:
             raise ParseError("CPU sample missing or ambiguous")
         user,system,idle=(field_num(v,0,100) for v in matches[0].groups())

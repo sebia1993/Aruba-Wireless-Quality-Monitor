@@ -131,11 +131,15 @@ def _bss_record(row, optional):
         radio_band, width = band(parts[0]), parts[2]
     raw_channel = row["ch/eirp/max-eirp"]
     channel = None
-    if not missing(raw_channel):
+    if missing(raw_channel):
+        optional(raw_channel)
+    else:
         ch, current, maximum = compound_fields(raw_channel, 3)
-        radio_power(current)
-        radio_power(maximum)
-        if not missing(ch):
+        optional.component(current, radio_power)
+        optional.component(maximum, radio_power)
+        if missing(ch):
+            optional(ch)
+        else:
             channel, _ = channel_info(ch)
     role_type = required(row["type"]).lower()
     if role_type not in ("ap", "am"):
