@@ -91,6 +91,47 @@ class LocalCaptureTests(unittest.TestCase):
                 fields = capture.receive.call_args.kwargs
                 self.assertEqual((fields["raw"], fields["normalized"], fields["status"]), (b"", "", "unavailable"))
 
+    def test_prompt_shaped_ap_name_remains_in_the_three_local_views(self):
+        from pathlib import Path
+        from awqm.aos8 import radio_summary
+        from awqm.cli_response import ParseContext
+        from awqm.cli_observation import LocalTable
+        from awqm.local_capture import CaptureStore
+
+        name = "show ap radio-summary"
+        fixture = Path(__file__).parent / "fixtures/aruba_cli/radio_doc_01.txt"
+        body = fixture.read_text(encoding="utf-8").strip().replace("LAB-AP-01", "LAB #1   ")
+        wire = (name + "\r\n" + body.replace("\n", "\r\n") + "\r\n(demo)>").encode()
+        store = CaptureStore()
+        self.addCleanup(store.close)
+        key = "2" * 64
+        run = store.start("fixture", key)
+        reply = self.session([wire], name=name).run_response(name, capture=run)
+        context = ParseContext.from_reply(reply)
+        context.local_table = LocalTable(run)
+        rows = radio_summary(reply.text, context=context)
+        self.assertEqual([row["name"] for row in rows].count("LAB #1"), 2)
+        run.finish(name, None, context.local_table.view(), context.diagnostics.to_dict(), status="parsed")
+        view = store.read("fixture", key, run.run_id, name)
+        self.assertIsNotNone(view)
+        self.assertIn("LAB #1", view["raw"])
+        self.assertIn("LAB #1", view["normalized"])
+        self.assertEqual(view["table"]["blocks"][0]["rows"][0][0], "LAB #1")
+        self.assertFalse(view["incomplete"])
+
+    def test_prompt_shaped_text_outside_selected_table_does_not_release_capture(self):
+        from pathlib import Path
+
+        command = "show ap radio-summary"
+        fixture = Path(__file__).parent / "fixtures/aruba_cli/radio_doc_01.txt"
+        radio = fixture.read_text(encoding="utf-8").strip()
+        other = "Health history\n--------------\nName        Count\n----        -----\nLAB #1      12\nTotal entries:1"
+        body = (command + "\r\n" + (other + "\n" + radio).replace("\n", "\r\n") + "\r\n(demo)>").encode()
+        capture = Mock()
+        self.session([body], name=command).run_response(command, capture=capture)
+        self.assertEqual(capture.receive.call_args.kwargs["status"], "unavailable")
+        self.assertEqual(capture.receive.call_args.kwargs["raw"], b"")
+
     def test_non_observation_command_not_tapped(self):
         name = "show hostname"
         capture = Mock()

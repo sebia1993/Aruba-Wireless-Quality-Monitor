@@ -391,6 +391,7 @@ class ParseContext:
         if not isinstance(evidence, ReceiveEvidence):
             raise TypeError("evidence must be ReceiveEvidence")
         self.local_table = None
+        self.observe_name_row = None
         self.evidence = evidence
         page_transitions = (
             len(evidence.pager_break_offsets)

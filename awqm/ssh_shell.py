@@ -1,10 +1,11 @@
 """Persistent interactive Aruba CLI with bounded reads and read-only commands."""
+from collections import Counter
 import codecs
 import re
 import threading
 import time
 from .cli_display import MAX_NORMALIZED_CHARS, TerminalOutputLimit, TerminalStructureUncertain, end_column
-from .cli_response import CliReply, ParseDiagnostics, ReceiveEvidence
+from .cli_response import CliReply, ParseContext, ParseDiagnostics, ReceiveEvidence
 from .cli_sanitize import (
     ANSI, CAPTURE_METRIC_NAMES, PROMPT, RawCaptureMetrics, normalize_terminal_body,
     parse_echo_line, pending_pager_prefix,
@@ -107,7 +108,31 @@ class _CommandCapture:
                 self.clipped |= len(text) > _LOCAL_CAPTURE_LIMIT
                 self.partial = text[:_LOCAL_CAPTURE_LIMIT]
 
-    def _attributable(self, raw_text, normalized, complete):
+    def _confirmed_name_rows(self, lines, normalized, evidence):
+        """Account for every prompt-shaped physical line in the selected command table."""
+        from .diagnostic import COMMANDS, LOCAL_DETAIL
+
+        if evidence is None or self.clipped or len(normalized) >= _LOCAL_CAPTURE_LIMIT:
+            return False
+        parser = next((parse for name, parse, _ in COMMANDS if name == self.key), LOCAL_DETAIL.get(self.key))
+        if parser is None or self.key == "show cpuload":
+            return False
+
+        def observe(row, name):
+            # A marker inside an identifier (e.g. "LAB #1") must be followed by
+            # name characters inside that same cell. An actual prompt stands alone.
+            if row in lines and re.fullmatch(r"[\w.-]+[ ]*[#>][\w.-]+(?: [\w.-]+)*", name):
+                lines[row] -= 1
+
+        ctx = ParseContext(evidence)
+        ctx.observe_name_row = observe
+        try:
+            parser(normalized, context=ctx)
+        except (ValueError, TypeError):
+            return False
+        return ctx.diagnostics.batch_complete is True and all(n == 0 for n in lines.values())
+
+    def _attributable(self, raw_text, normalized, complete, evidence):
         # Inspect the unmodified transcript too: CR/erase may hide a foreign
         # prompt or authentication exchange in the normalized rendering.
         plain = ANSI.sub("", raw_text)
@@ -127,22 +152,27 @@ class _CommandCapture:
         # Inspect original physical lines independently of rendered contents.
         # Only the original command echo and the final expected prompt may be framed.
         lines = plain.replace("\r\n", "\n").replace("\r", "\n").strip("\n").split("\n")
+        possible_name_rows = Counter()
         for i, line in enumerate(lines):
             at_prompt = PROMPT.match(line)
             if at_prompt:
                 rest = line[at_prompt.end():].strip()
-                if not (i == 0 and rest == self.cmd and at_prompt["label"] == self.prompt
-                        or i == len(lines) - 1 and not rest and at_prompt["label"] == self.prompt):
-                    return False
+                framed = (i == 0 and rest == self.cmd or i == len(lines) - 1 and not rest)
+                if not (framed and at_prompt["label"] == self.prompt):
+                    if (not complete or not rest or at_prompt["label"] == self.prompt
+                            or at_prompt["label"].startswith("(") or _COMMAND_VERB.match(rest)
+                            or _SENSITIVE_LINE.match(rest)):
+                        return False
+                    possible_name_rows[line] += 1
             if not at_prompt and _COMMAND_VERB.match(line):
                 if i or line.strip() != self.cmd:
                     return False
             _, other = parse_echo_line(line)
             if other and (i or other != self.cmd):
                 return False
-        return True
+        return not possible_name_rows or self._confirmed_name_rows(possible_name_rows, normalized, evidence)
 
-    def emit(self, normalized, status, pages, prompt_seen):
+    def emit(self, normalized, status, pages, prompt_seen, evidence=None):
         with self.lock:
             if self.discarded or self.emitted:
                 return
@@ -150,7 +180,7 @@ class _CommandCapture:
             raw = bytes(self.raw)
         clean = normalized[:_LOCAL_CAPTURE_LIMIT]
         if status == "unavailable" or raw and not self._attributable(raw.decode("utf-8", "replace"), clean,
-                                                                     status == "complete"):
+                                                                     status == "complete", evidence):
             raw, clean, status = b"", "", "unavailable"
         elif status == "complete" and (self.clipped or len(normalized) > _LOCAL_CAPTURE_LIMIT):
             status = "capture_limit"
@@ -595,7 +625,7 @@ class ShellSession:
             reply = CliReply(text=final_text, evidence=evidence)
             if tap is not None:
                 tap.emit(final_text, "complete" if echo_status != "mismatch" else "unavailable",
-                         len(adjusted_offsets), True)
+                         len(adjusted_offsets), True, evidence)
             return reply
         except Exception as exc:
             if tap is not None:
