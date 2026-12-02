@@ -25,7 +25,7 @@ EXPECTED = {
 
 # Only these operator resources belong in the desktop/service payload.
 WEB_ASSETS = {
-    "devices.html", "devices.css", "devices.js", "style.css",
+    "devices.html", "devices.css", "devices.js", "style.css", "cli-structure.js",
     "diagnostic.html", "diagnostic.css", "diagnostic.js", "login-detail.js",
 }
 OPERATOR_DOCUMENTS = {

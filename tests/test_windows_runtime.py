@@ -10,6 +10,12 @@ from tools import windows_runtime as runtime
 
 
 class WindowsRuntimeTests(unittest.TestCase):
+    def test_packaged_web_assets_match_the_dashboard_sources(self):
+        root = Path(__file__).resolve().parents[1]
+        assets = {item.relative_to(root).as_posix() for item in (root / "awqm/static").rglob("*")
+                  if item.is_file()}
+        runtime.verify_live_inventory({"awqm.desktop_web"}, assets)
+
     def test_frozen_inventory_rejects_fixtures_and_seed_data(self):
         assets = {"awqm/static/" + name for name in runtime.WEB_ASSETS}
         modules = {"awqm.desktop_web", "awqm.engine", "awqm.live_clients"}
