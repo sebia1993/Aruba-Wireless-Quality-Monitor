@@ -128,8 +128,12 @@ def field_repeated_replies(replies):
             rows.append(peer[command].splitlines()[4])
             total = total.rsplit(":", 1)[0] + ":2"
         middle = len(rows) // 2
-        result[command] = "\n".join((title, underline, header, rule, *rows[:middle],
-                                     *legend, header, rule, *rows[middle:], total))
+        second_block = [header, rule, *rows[middle:]]
+        if command == "show ap radio-summary":
+            # The controller sizes each printed block separately, even with the same columns.
+            next_column = list(re.finditer(r"-+", rule))[1].start()
+            second_block = [line[:next_column] + "      " + line[next_column:] for line in second_block]
+        result[command] = "\n".join((title, underline, header, rule, *rows[:middle], *legend, *second_block, total))
     return result
 
 
@@ -152,10 +156,13 @@ def verify(executable):
             [["DEMO-AP-002", "192.0.2.12", "Up", "02:00:00:00:00:02"],
              ["DEMO-AP-002", "192.0.2.22", "Down", "-"]], "Total APs:2")
         repeated = field_repeated_replies(replies)
+        # Change an RF measurement too: a mistaken write must be visible even in the same second.
+        mismatch = repeated[RADIO_COMMAND].replace("Total Radios:2", "Total Radios:3").replace("-96/ 24/ 2", "-96/ 87/ 2")
         partial_radio = replies[RADIO_COMMAND].replace("-96/ 24/ 2", "bad/ 24/ 2")
         baseline = None
         for index, (override, radio_status, radio_scope, writes, unresolved) in enumerate((
                 (repeated, "parsed", "complete", 2, 0),
+                ({RADIO_COMMAND: mismatch}, "parse_error", "unavailable", 0, 0),
                 ({RADIO_COMMAND: partial_radio}, "partial", "unavailable", 0, 0),
                 ({RADIO_COMMAND: "% Permission denied"}, "permission_denied", "unavailable", 0, 0),
                 ({"show ap database long": inventory_conflict}, "parsed", "partial", 0, 2)), 1):
@@ -165,19 +172,24 @@ def verify(executable):
             if len(sessions) != index or sessions[-1].commands != ["no paging", *READ_ONLY_COMMANDS]:
                 raise RuntimeError("Packaged collection did not run the expected read-only command sequence")
             source, = result["controllers"]
-            outcomes = {entry["command"]: entry["status"] for entry in source["commands"]}
+            reports = {entry["command"]: entry for entry in source["commands"]}
+            radio = reports[RADIO_COMMAND]
             if (result["merged_radios"] != writes or result["written"] != writes
-                    or result["unresolved_radios"] != unresolved or outcomes[RADIO_COMMAND] != radio_status
+                    or result["unresolved_radios"] != unresolved or radio["status"] != radio_status
                     or result["scopes"]["radio"]["status"] != radio_scope
                     or result["merged_clients"] != 8 or source["association_rows"] != 8 or source["bss_rows"] != 4):
                 raise RuntimeError(f"Packaged collection returned the wrong observations in fixture round {index}")
             retained = verify_stored_observations(root / "data")
+            if radio_status == "parse_error":
+                diag = radio["diagnostics"]
+                if (radio.get("reason_code"), diag["received_row_count"], diag["declared_row_count"],
+                        diag["structure"]["trace"]["stored_rows"]) != ("TABLE_ROW_COUNT_MISMATCH", 2, 3, 0):
+                    raise RuntimeError("Mismatched Total Radios did not report the compared counts and zero writes")
             if baseline is None:
                 expected_rows = {"show ap radio-summary": 2, "show ap active details": 2,
                                  "show ap database long": 2, "show ap association": 8, "show ap bss-table": 4}
                 if sessions[-1].page_advances != 0:
                     raise RuntimeError("The zero-pager fixture received an unexpected page advance")
-                reports = {entry["command"]: entry for entry in source["commands"]}
                 for command, count in expected_rows.items():
                     entry = reports[command]
                     report = entry["diagnostics"]
@@ -205,6 +217,8 @@ def verify(executable):
     print("All five table commands retained the rows following their field legend and repeated header.")
     print("Unpaged repeated radio header accepted; zero page advances and two stored radio observations.")
     print("Frozen --collect-once verified two radios in SQLite latest and history, including RF units.")
+    print("Frozen independently sized radio blocks matched Total Radios; both rows reached SQLite latest and history.")
+    print("Mismatched Total Radios preserved prior SQLite latest and history with zero new radio samples.")
     print("Partial, denied and ambiguous radio rounds preserved both rows and independently reported 8 clients and 4 BSS rows.")
     print("A second loopback controller with a denied radio command vetoed conflicting writes from the first.")
 
