@@ -427,7 +427,10 @@ function render() {
 async function refresh() {
   const id=selected, table=$("table").value, p=page, order=++sequence;
   try {
-    const data=await api(searchQuery?{action:"search",table,query:searchQuery,page:p}:{action:"read",id,table,page:p});
+    const [data] = await Promise.all([
+      api(searchQuery?{action:"search",table,query:searchQuery,page:p}:{action:"read",id,table,page:p}),
+      window.localCapture?.checkLease()
+    ]);
     if(order!==sequence)return;
     const initial = snapshot === null;
     snapshot = data;

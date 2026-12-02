@@ -128,6 +128,13 @@ class CaptureRun:
                          status=status if status in STATUSES else "parse_error",
                          truncated=entry["truncated"] or table["truncated"])
 
+    def finalize_diagnostics(self, command, diagnostics):
+        with self._store._lock:
+            view = self._store._view(self._key, self.run_id)
+            entry = view.entries.get(command) if view else None
+            if entry and "status" in entry:
+                entry["diagnostics"] = sanitize_diagnostics(diagnostics)
+
 
 class CaptureStore:
     def __init__(self, *, ttl=TTL_SECONDS):
@@ -177,6 +184,11 @@ class CaptureStore:
                     "normalized": _visible(entry["normalized"]), "command": command, "run_id": run_id,
                     "expires_in_ms": max(0, int((view.expires - monotonic()) * 1000)),
                     "incomplete": entry["transport"] != "complete" or not entry["prompt_seen"] or entry["truncated"]}
+
+    def active(self, owner, key, run_id):
+        with self._lock:
+            view = self._view(key, run_id)
+            return view is not None and view.owner == owner
 
     def discard(self, key):
         with self._lock:

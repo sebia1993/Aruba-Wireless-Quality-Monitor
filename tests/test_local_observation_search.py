@@ -81,3 +81,28 @@ class LocalObservationSearchTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 self.web.dispatch({"action":"search","table":"AP","query":"ap","page":0, **patch})
         self.assertEqual(self.monitor.calls, [])
+
+    def test_trace_counts_only_inventory_contributions_on_this_page_and_wlc(self):
+        cmd = "show ap database long"
+        run = "a" * 32
+        inventory = [(f"LAB-{i}", "", "", "", "", "", "date", "—") for i in range(101)]
+        joined = ("LAB-active", "", "", "", "", "", "—", "date")
+        self.observe(1, inventory + [joined])
+        self.observe(2, [inventory[0]])
+        for slot, count in (("WLC-1", 101), ("WLC-2", 1)):
+            self.monitor.states[slot]["sources"] = [dict(command=cmd, run_id=run, status="parsed",
+                diagnostics={"command_key":cmd, "structure":{"trace":{"run_id":run, "storage_kind":"memory",
+                    "stored_rows":count, "projected_rows":count}}})]
+
+        def counts(**request):
+            data = self.web.dispatch(request)
+            return [(t["projected_rows"], t["displayed_rows"]) for slot in data["slots"]
+                    for src in slot["sources"] for t in (src["diagnostics"]["structure"]["trace"],)]
+
+        self.assertEqual(counts(action="read", id="WLC-1", table="AP", page=0), [(101, 100), (1, None)])
+        self.assertEqual(counts(action="read", id="WLC-1", table="AP", page=1), [(101, 1), (1, None)])
+        self.assertEqual(counts(action="read", id="WLC-1", table="Radio", page=0), [(101, None), (1, None)])
+        self.assertEqual(counts(action="search", query="LAB-", table="AP", page=1), [(101, 1), (1, 1)])
+        self.assertEqual(counts(action="search", query="LAB-active", table="AP", page=0), [(101, 0), (1, 0)])
+        self.monitor.states["WLC-1"]["sources"][0]["diagnostics"]["command_key"] = "show ap active details"
+        self.assertIsNone(counts(action="read", id="WLC-1", table="AP", page=0)[0][1])

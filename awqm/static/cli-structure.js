@@ -60,7 +60,7 @@ function cliStructureLines(info) {
     lines.push("첫 불일치 단계 · " + (stages[t.first_mismatch] || "미확정"));
     lines.push("기대 " + count(t.expected_rows) + " · 분리 " + count(t.separated_rows) +
                " · 변환 " + count(t.converted_rows) + " · 저장 " + count(t.stored_rows) +
-               " · 화면 행 " + count(t.displayed_rows));
+               " · 전체 표시 대상 " + count(t.projected_rows) + " · 현재 페이지 행 " + count(t.displayed_rows));
   }
   return lines;
 }

@@ -9,7 +9,7 @@ from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from . import __version__
 from .collection_owner import CollectionBusy
 from .collector import AP
-from .device_monitor import DeviceMonitor
+from .device_monitor import DeviceMonitor, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
 from .local_capture import CaptureStore, VIEW_KEY
@@ -50,7 +50,7 @@ def _search_rows(states, names, table, query):
             bssid_match = (table == "SSID / BSSID" and len(row) > 2 and
                            mac is not None and _mac(str(row[2])) == mac)
             if source_match or bssid_match or any(folded in v.casefold() for v in identifiers):
-                matches.append((source, host, freshness, *row))
+                matches.append((slot, (source, host, freshness, *row)))
     return ("출처 WLC", "관측 WLC IP", "수집 상태", *headers), matches
 # Collection failure is not evidence of AP Down or a service outage.
 FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "인증 실패", "CLI 열기 실패",
@@ -189,22 +189,44 @@ class DeviceWeb:
                 "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),
                 "next_poll_at": state.get("next_poll_at"), "sources": safe_sources,
             })
+        start = page * PAGE_SIZE
+        page_by_slot = {}
         if query is None:
             if id not in saved:
                 id = next(iter(saved), None)
             headers, rows = states.get(id, {}).get("tables", {}).get(table, ((), ()))
             if table == "장비" and rows and names.get(id):
                 rows = [("호스트네임", names[id]), *rows]
+            page_rows = rows[start:start + PAGE_SIZE]
+            page_by_slot[id] = page_rows
         else:
             headers, rows = _search_rows(states, names, table, query)
-        start = page * PAGE_SIZE
+            page_rows = []
+            for slot, row in rows[start:start + PAGE_SIZE]:
+                page_rows.append(row)
+                page_by_slot.setdefault(slot, []).append(row[3:])
+        for entry in entries:
+            selected = query is not None or entry["id"] == id
+            for source in entry["sources"]:
+                diag = source.get("diagnostics") or {}
+                structure = diag.get("structure")
+                trace = structure.get("trace") if structure else None
+                if trace is None:
+                    continue
+                trace["displayed_rows"] = None
+                if (selected and source.get("status") == "parsed" and trace["storage_kind"] == "memory"
+                        and diag["command_key"] == source.get("command")
+                        and trace["run_id"] and trace["run_id"] == source.get("run_id")
+                        and trace["projected_rows"] is not None):
+                    trace["displayed_rows"] = projected_row_count(source.get("command"), table,
+                                                                  page_by_slot.get(entry["id"], ()))
         return {"local_ownership": self._ownership(), "collector_version": __version__,
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
                 "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
-                "rows": rows[start:start + PAGE_SIZE], "total": len(rows), "page": page,
+                "rows": page_rows, "total": len(rows), "page": page,
                 "page_size": PAGE_SIZE, "scope": "all" if query is not None else "slot"}}
 
     def _reconnect_result(self, id, result):
@@ -361,6 +383,8 @@ class DeviceWeb:
                 raise CollectionBusy("local handoff", reason="handoff_pending")
             if not isinstance(owner, str) or owner not in self._saved():
                 raise ValueError("등록된 WLC를 선택하세요.")
+            if action == "check" and set(data) == {"action", "view", "id", "run_id"} and valid_key:
+                return {"active": self.captures.active(owner, key, data["run_id"])}
             if action == "view" and set(data) == {"action", "view", "id", "command", "run_id"} and valid_key:
                 if not isinstance(data["run_id"], str) or not isinstance(data["command"], str):
                     raise ValueError("실행과 명령을 확인하세요.")

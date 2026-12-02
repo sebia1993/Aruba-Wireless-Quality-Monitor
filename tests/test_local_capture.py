@@ -200,6 +200,16 @@ class LocalCaptureHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(detail | {"target":"AP-1"})[0],200)
         self.assertEqual(self.monitor.calls[-1],("WLC-1",True,False,True,("show ap debug client-table","AP-1")))
 
+    def test_lease_check_returns_only_authorization_and_never_reads_capture(self):
+        start = {"action":"start","id":"WLC-1","view":KEY,"detail":None,"target":None}
+        run = json.loads(self.request(start)[2])["run_id"]
+        check = {"action":"check", "id":"WLC-1", "view":KEY, "run_id":run}
+        with patch.object(self.devices.captures, "read", side_effect=AssertionError("raw access")):
+            self.assertEqual(json.loads(self.request(check)[2]), {"active":True})
+            self.assertEqual(json.loads(self.request(check | {"run_id":"b"*32})[2]), {"active":False})
+            self.devices.captures.discard_device("WLC-1")
+            self.assertEqual(json.loads(self.request(check)[2]), {"active":False})
+
     def test_unexpected_capture_exception_text_never_reaches_the_browser(self):
         with patch.object(self.devices,"capture_request",side_effect=ValueError(MARKER)):
             code, _, body = self.request({"action":"view"})

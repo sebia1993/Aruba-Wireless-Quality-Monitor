@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 
 from playwright.sync_api import sync_playwright, expect
 from awqm.device_profiles import Profiles
@@ -59,7 +60,7 @@ class Monitor:
         if success and once:
             sources = []
             entries = [
-                    ("show ap radio-summary", "Radio", "parse_error", "timeout"),
+                    ("show ap radio-summary", "Radio", "parse_error", "pager_incomplete"),
                     ("show cpuload", "CPU", "parsed", "complete")]
             if detail:
                 entries.append((detail[0], "AP 상세", "parsed", "complete"))
@@ -137,7 +138,7 @@ def verify_capture(browser):
             expect(page.locator("#capture-target")).to_have_value("AP-1")
             page.locator("#capture-start").click()
             expect(page.locator("#capture-enable")).not_to_be_checked()
-            if events != ["start","targets","start"] or len(devices.monitor.requests) != 2:
+            if [action for action in events if action != "check"] != ["start","targets","start"] or len(devices.monitor.requests) != 2:
                 raise RuntimeError("Unexpected capture prefetch or collector run")
             marker = "LOCAL-CAPTURE-FIXTURE"
             expect(page.locator("body")).not_to_contain_text(marker)
@@ -151,7 +152,8 @@ def verify_capture(browser):
             page.locator("#capture-copy").click()
             expect(page.locator("#capture-copy-status")).to_have_text("체크표를 복사했습니다.")
             copied = page.evaluate("navigator.clipboard.readText()")
-            if "패턴 C" not in copied or "명령 키 radio" not in copied or marker in copied or "WLC" in copied:
+            if ("패턴 C" not in copied or "명령 키 radio" not in copied or "제한·타임아웃 있음" not in copied
+                    or marker in copied or "WLC" in copied):
                 raise RuntimeError("Unexpected field checklist values")
             page.locator("#capture-command").select_option("show cpuload")
             expect(page.locator("#capture-notice")).to_contain_text("수신 완료")
@@ -163,21 +165,58 @@ def verify_capture(browser):
             second.locator("#device-nav [data-view=observations]").click()
             second.locator(".raw-open").first.click()
             expect(second.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
-            second.close()
-            page.locator("#capture-close").click()
+            second.locator("#capture-close").click()
+            second.locator("#device-nav [data-view=settings]").click()
+            reads = events.count("view")
+            second.locator("#password").fill("fixture-new-password")
+            second.locator("#save").click()
+            expect(page.locator("#capture-view")).not_to_be_visible(timeout=8000)
             expect(page.locator("#capture-data")).to_be_empty()
+            assert events.count("view") == reads
+            second.locator("#password").fill("fixture-only-password")
+            second.locator("#save").click()
+            expect(second.locator("#save")).to_be_disabled()
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
             page.locator("#capture-close").click()
             page.locator("#capture-enable").check()
             page.locator("#capture-start").click()
             expect(page.locator("#capture-enable")).not_to_be_checked()
+            opener.click()
+            expect(page.locator("#capture-data pre").first).to_contain_text(marker)
+            delayed = []
+            def hold_view(route):
+                if route.request.post_data_json["action"] == "view":
+                    delayed.append((route, route.fetch()))
+                else:
+                    route.continue_()
+            page.route("**/api/desktop/local-capture", hold_view)
+            page.locator("#capture-command").select_option("show cpuload")
+            deadline = time.monotonic() + 5
+            while not delayed and time.monotonic() < deadline:
+                page.wait_for_timeout(10)
+            assert delayed
+            second.locator("#start").click()
+            second.locator("#device-nav [data-view=settings]").click()
+            second.locator("#stop").click()
+            expect(page.locator("#capture-view")).not_to_be_visible(timeout=8000)
+            with page.expect_event("requestfinished", predicate=lambda req: req.url.endswith("/api/desktop/local-capture")
+                                   and req.post_data_json["action"] == "view"):
+                delayed[0][0].fulfill(response=delayed[0][1])
+            page.bring_to_front()
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            expect(page.locator("#capture-data")).to_be_empty()
+            assert events.count("view") == reads + 2
+            second.close()
+            page.unroute("**/api/desktop/local-capture")
+            page.locator("#capture-enable").check()
+            page.locator("#capture-start").click()
+            expect(page.locator("#capture-enable")).not_to_be_checked()
             page.goto("about:blank")
-            import time
             deadline = time.monotonic() + 5
             while devices.captures._views and time.monotonic() < deadline:
                 time.sleep(.02)
-            if devices.captures._views or len(devices.monitor.requests) != 3 or errors:
+            if devices.captures._views or len(devices.monitor.requests) != 5 or errors:
                 raise RuntimeError("Capture lifecycle or view-only operation failed")
         finally:
             ctx.close()

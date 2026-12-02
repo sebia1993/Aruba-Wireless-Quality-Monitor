@@ -26,14 +26,23 @@ from test_scheduler import Clock, Transport
 
 RADIO = "show ap radio-summary"
 CPU = "show cpuload"
+INVENTORY = "show ap database long"
 
 
 @contextmanager
 def replay(root):
     ap, responses = fixtures(1)
+    responses[INVENTORY] = table("AP Database",
+        ["Name", "Group", "AP Type", "IP Address", "Status", "Switch IP", "Standby IP", "Wired MAC Address", "Serial #"],
+        [[ap if i == 11 else f"PAGED-{i}", "GROUP", "535", f"192.0.2.{i}", "Up 1d", "198.51.100.1", "198.51.100.9",
+          f"02:00:00:00:01:{i:02x}", f"TEST-{i}"] for i in range(1, 102)], "Total APs:101")
+    responses["show ap active details"] = table("Active AP Table",
+        ["Name", "IP Address", "Cluster Role", "Radio 0 Band Ch/EIRP/MaxEIRP/Clients", "Radio 1 Band Ch/EIRP/MaxEIRP/Clients"],
+        [[ap, "192.0.2.11", "A", "AP:5GHz-HE:44+/18/24/4", "AP:2.4GHz-HE:6/12/20/4"],
+         ["LAB #1", "192.0.2.150", "A", "AP:5GHz-HE:149/18/24/4", "AP:2.4GHz-HE:1/12/20/4"]], "Num APs:2")
     responses[RADIO] = table("APs Radios information",
-        ["Name", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "Clients"],
-        [[ap, "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"]],
+        ["Name", "Group", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "Clients"],
+        [[ap, "LAB #1", "192.0.2.11", "5GHz", "AP:44+", "18/24", "-94/ 73/ 7", "13"]],
         "Total Radios:1")
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
@@ -77,8 +86,27 @@ def verify(browser):
             page.locator("#capture-enable").check()
             page.locator("#capture-start").click()
             page.wait_for_function("() => !document.querySelector('#source-results').textContent.includes('첫 관측 대기') && document.querySelector('#source-results').textContent.includes('조회 성공')")
+            with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/devices") and
+                                      (resp.request.post_data_json or {}).get("table") == "Radio") as result:
+                page.locator("#table").select_option("Radio")
+            api = result.value.json()
+            source = next(source for slot in api["slots"] for source in slot["sources"] if source["command"] == RADIO)
+            trace = source["diagnostics"]["structure"]["trace"]
+            assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (1, 1, 1)
             opener = page.locator('#source-results [data-command="show ap radio-summary"] .raw-open')
-            opener.click()
+            with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/local-capture") and
+                                      resp.request.post_data_json["action"] == "view") as opened:
+                opener.click()
+            private = opened.value.json()["capture"]
+            capture_trace = private["diagnostics"]["structure"]["trace"]
+            assert {k:v for k,v in capture_trace.items() if k != "displayed_rows"} == {
+                k:v for k,v in trace.items() if k != "displayed_rows"}
+            assert capture_trace["displayed_rows"] is None
+            source_line = page.locator('#source-results [data-command="show ap radio-summary"] li').filter(has_text="기대 ").text_content()
+            expect(page.locator("#capture-data")).to_contain_text(source_line)
+            expect(page.locator("#capture-data pre").first).to_contain_text("LAB #1")
+            expect(page.locator("#capture-data pre").last).to_contain_text("LAB #1")
+            expect(page.locator("#capture-data td").filter(has_text="LAB #1")).to_have_count(1)
             expect(page.locator("#capture-data pre").first).to_contain_text("-94/ 73/ 7")
             expect(page.locator("#capture-data pre").last).to_contain_text("-94/ 73/ 7")
             expect(page.locator("#capture-data td").filter(has_text="-94/ 73/ 7")).to_have_count(1)
@@ -96,11 +124,6 @@ def verify(browser):
             saved, = store.history(radios[0].radio_id, snapshot.observed_at, snapshot.observed_at + 1)
             assert tuple(saved[k] for k in fields) == expected
             page.locator("#capture-close").click()
-            with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/devices") and
-                                      (resp.request.post_data_json or {}).get("table") == "Radio") as result:
-                page.locator("#table").select_option("Radio")
-            api = result.value.json()
-            source = next(source for slot in api["slots"] for source in slot["sources"] if source["command"] == RADIO)
             assert source["run_id"] == events["run_id"] == source["diagnostics"]["structure"]["trace"]["run_id"]
             row, = [r for r in api["table"]["rows"] if "44" in r]
             labels = ("대역", "채널", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수")
@@ -109,11 +132,30 @@ def verify(browser):
             cells = page.locator("#readings tbody tr").filter(has_text="5GHz").first.locator("td")
             for index, value in zip(indices, expected):
                 expect(cells.nth(index)).to_have_text(str(value))
+            inventory = page.locator(f'#source-results tr[data-command="{INVENTORY}"]')
+            inventory.locator("summary").click()
+            expect(inventory).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 미확인")
+            page.locator("#table").select_option("AP")
+            expect(inventory).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 100")
+            expect(page.locator("#readings tbody tr")).to_have_count(100)
+            page.locator("#next").click()
+            expect(inventory).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 1")
+            expect(page.locator("#readings tbody tr")).to_have_count(2)
+            page.locator("#observation-query").fill("LAB #1")
+            with page.expect_response(lambda response: response.url.endswith("/api/desktop/devices")
+                                      and response.request.post_data_json["action"] == "search") as searched:
+                page.locator("#observation-search button[type=submit]").click()
+            result = searched.value.json()
+            filtered = next(src for src in result["slots"][0]["sources"] if src["command"] == INVENTORY)
+            assert filtered["diagnostics"]["structure"]["trace"]["displayed_rows"] == 0
+            expect(page.locator("#readings tbody tr")).to_have_count(1)
             assert wire.sent.count(RADIO + "\n") == 1
             print(json.dumps({"fixture": "synthetic AOS 8.10", "run_id": events["run_id"],
-                              "expected_rows": 1, "received_rows": 1, "receive": "matched",
-                              "normalized": "matched", "separated": 1,
-                              "converted": 1, "sqlite": 1, "api": "matched", "browser": "matched",
+                              "expected_rows": trace["expected_rows"], "received_rows": trace["received_rows"],
+                              "receive": "matched", "normalized": "matched", "separated": trace["separated_rows"],
+                              "converted": trace["converted_rows"], "sqlite": len(radios),
+                              "projected": trace["projected_rows"], "displayed": trace["displayed_rows"],
+                              "api": "matched", "browser": "matched", "inventory_pagination": "matched",
                               "cpu": "matched", "first_mismatch": None, "field_verified": False}))
         finally:
             page.close()

@@ -34,6 +34,22 @@ UNKNOWN = "미확인"
 UNMEASURED = "미측정"
 
 
+# Each primary table includes the observation time of the contributing command.
+# Joined rows supplied solely by another command have no timestamp in this column.
+_PROJECTIONS = {CPU: ("장비", None), INVENTORY: ("AP", 6), RADIO: ("Radio", 9), BSS: ("SSID / BSSID", 7)}
+
+
+def projected_row_count(command, table, rows):
+    if command not in _PROJECTIONS or _PROJECTIONS[command][0] != table:
+        return None
+    stamp = _PROJECTIONS[command][1]
+    if stamp is None:
+        return sum(bool(row) and row[0] == "CPU 이용률(%)" for row in rows)
+    if any(len(row) <= stamp for row in rows):
+        return None
+    return sum(row[stamp] != "—" for row in rows)
+
+
 def _display(value, missing=UNKNOWN):
     if value is None or value == "":
         return missing
@@ -710,14 +726,11 @@ class DeviceMonitor:
                         # counts describe this local in-memory projection, never a SQL write.
                         trace["storage_kind"] = "memory"
                         trace["stored_rows"] = 1 if cmd == CPU else outcome.get("rows")
-                        if cmd == CPU:
-                            trace["displayed_rows"] = 1
-                        elif cmd == BSS:
-                            trace["displayed_rows"] = len(values.get(BSS, ()))
-                        elif cmd == RADIO:
-                            trace["displayed_rows"] = sum(row[9] != "—" for row in tables["Radio"][1])
-                        elif cmd == INVENTORY:
-                            trace["displayed_rows"] = sum(row[6] != "—" for row in tables["AP"][1])
+                        if cmd in _PROJECTIONS:
+                            table, _ = _PROJECTIONS[cmd]
+                            trace["projected_rows"] = projected_row_count(cmd, table, tables[table][1])
+                    if capture is not None and outcome.get("run_id") == capture.run_id:
+                        capture.finalize_diagnostics(cmd, diag)
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
                                     run_id=outcome.get("run_id"),
                                     reason_code=reason_code, diagnostics=diag,

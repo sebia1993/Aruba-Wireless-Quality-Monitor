@@ -94,4 +94,5 @@ def public_trace(diag, structure):
             "first_mismatch": phase, "expected_rows": expected if type(expected) is int and 0 <= expected <= 64_000_000 else None,
             "received_rows": count("received_rows"), "separated_rows": structure["stage1"]["raw_row_count"],
             "converted_rows": structure["stage2"]["parsed_record_count"],
-            "stored_rows": count("stored_rows"), "displayed_rows": count("displayed_rows")}
+            "stored_rows": count("stored_rows"), "projected_rows": count("projected_rows"),
+            "displayed_rows": count("displayed_rows")}

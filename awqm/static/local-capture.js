@@ -12,7 +12,7 @@
     terminal_uncertain:"터미널 복원 미확인", unavailable:"수신 확인 불가"};
   const dialog = $("capture-view");
   let lease = null, requestOrder = 0, timer, starting = false, targetOrder = 0;
-  let checklist = null;
+  let checklist = null, shownDiagnostics = null;
 
   async function request(body, keepalive = false) {
     const response = await fetch("/api/desktop/local-capture", {method:"POST", cache:"no-store", keepalive,
@@ -26,7 +26,7 @@
     ++requestOrder;
     clearTimeout(timer);
     const previous = lease;
-    lease = checklist = null;
+    lease = checklist = shownDiagnostics = null;
     $("capture-data").replaceChildren();
     $("capture-command").replaceChildren();
     $("capture-copy-status").textContent = $("capture-notice").textContent = "";
@@ -43,6 +43,7 @@
   }
   function update() {
     if (lease && (snapshot?.handoff_pending || selected !== lease.id || active()?.profile.host !== lease.host)) clear();
+    if (shownDiagnostics) renderDiagnostics();
     const precise = $("capture-enable").checked;
     const detail = precise && !!$("capture-detail").value;
     $("capture-detail-label").hidden = !precise;
@@ -52,6 +53,16 @@
     $("capture-hint").textContent = active()?.running
       ? "선택 장비에서 점검 중입니다. 1회 실행하려면 장비 설정에서 진행 중인 점검을 먼저 중지하세요."
       : "정밀 진단을 켜면 이번 실행의 원문을 이 화면에서 5분 동안 확인할 수 있습니다.";
+  }
+  async function checkLease() {
+    const owner = lease;
+    if (!owner?.run) return;
+    try {
+      const result = await request({action:"check", id:owner.id, run_id:owner.run, view:owner.key});
+      if (result.active !== true && lease === owner) clear();
+    } catch (_) {
+      if (lease === owner) clear();
+    }
   }
   async function targets() {
     const order = ++targetOrder;
@@ -104,6 +115,14 @@
     details.append(el("summary", title), content);
     parent.append(details);
   }
+  function renderDiagnostics() {
+    const {node, command, run, structure} = shownDiagnostics;
+    const source = active()?.sources.find(s => s.command === command && s.run_id === run);
+    const safe = source?.diagnostics;
+    const matched = safe?.command_key === command && safe.structure?.trace?.run_id === run;
+    const selectedStructure = matched ? safe.structure : structure;
+    node.replaceChildren(...cliStructureLines(selectedStructure).map(text => el("p", text)));
+  }
   function showData(result) {
     const message = $("capture-notice"), panel = $("capture-data");
     message.dataset.incomplete = String(result.incomplete);
@@ -129,11 +148,15 @@
       wrap.append(table);
     }
     if (!result.table.blocks.length) wrap.append(el("p","확인된 표 블록 없음"));
-    for (const text of cliStructureLines(result.diagnostics?.structure)) wrap.append(el("p",text));
+    const node = el("div");
+    wrap.append(node);
+    shownDiagnostics = {node, command:result.command, run:result.run_id, structure:result.diagnostics?.structure};
+    renderDiagnostics();
     section(panel, "③ 파싱된 표", wrap);
   }
   async function load() {
     const order = ++requestOrder;
+    shownDiagnostics = null;
     const menu = $("capture-command"), option = menu.selectedOptions[0];
     $("capture-data").replaceChildren();
     $("capture-copy-status").textContent = $("capture-notice").textContent = "";
@@ -152,7 +175,7 @@
       timer = setTimeout(clear, Math.max(0, lease.expires - Date.now()));
       checklist.prompt = capture.prompt_seen ? "확인" : "미확인";
       checklist.pages = capture.page_transitions > 0 ? "전환 있음" : "없음";
-      checklist.limits = capture.truncated || ["timeout","byte_limit","capture_limit"].includes(capture.transport) ? "있음" : "없음";
+      checklist.limits = capture.truncated || ["timeout","byte_limit","capture_limit","pager_incomplete"].includes(capture.transport) ? "있음" : "없음";
       showData(capture);
     } catch (e) { if (order === requestOrder) $("capture-notice").textContent = e.message; }
   }
@@ -179,7 +202,7 @@
     try { await navigator.clipboard.writeText(text); $("capture-copy-status").textContent = "체크표를 복사했습니다."; }
     catch (_) { $("capture-copy-status").textContent = "체크표 복사 권한을 확인하세요."; }
   }
-  window.localCapture = {open, clear:reset, update};
+  window.localCapture = {open, clear:reset, update, checkLease};
   $("capture-start").addEventListener("click", start);
   $("capture-enable").addEventListener("change", targets);
   $("capture-detail").addEventListener("change", targets);
