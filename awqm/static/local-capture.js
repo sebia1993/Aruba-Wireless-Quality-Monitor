@@ -143,7 +143,11 @@
     section(panel, "① SSH 수신 원문", el("pre", result.raw));
     section(panel, "② 정규화 후 텍스트", el("pre", result.normalized));
     const wrap = el("div"); wrap.className = "table-wrap";
-    const kinds = {selected:"선택 표", repeated:"반복 머리글", separate:"별개 표", rejected:"미선택 표"};
+    const kinds = {selected:"선택 표", repeated:"반복 머리글", separate:"별개 표", rejected:"미선택 표",
+      preview:"진단용 미확정 표"};
+    if (result.table.blocks.some(block => block.kind === "preview")) {
+      wrap.append(el("p", "열을 구분할 수 있는 행을 표시합니다. 이 미리보기는 관측값으로 저장하지 않습니다."));
+    }
     for (const block of result.table.blocks) {
       const table = el("table");
       table.append(el("caption", kinds[block.kind] || "표"));

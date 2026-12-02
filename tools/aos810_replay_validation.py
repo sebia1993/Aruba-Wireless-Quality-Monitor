@@ -49,9 +49,8 @@ HEADER_NOTES = {
 
 
 @contextmanager
-def replay(root):
+def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND):
     fixture_ap, responses = fixtures(1)
-    ap = "LAB #1"
     responses = {key: value.replace(fixture_ap, ap.ljust(len(fixture_ap))) for key, value in responses.items()}
     responses[INVENTORY] = table("AP Database",
         ["Name", "Group", "AP Type", "IP Address", "Status", "Switch IP", "Standby IP", "Wired MAC Address", "Serial #"],
@@ -71,7 +70,7 @@ def replay(root):
         lines = responses[cmd].splitlines()
         # Each synthetic response has one title, its underline, the headers and rule,
         # then one genuine row before the controller reprints its notes and headers.
-        lines[5:5] = [*notes, *lines[2:4]]
+        lines[5:5] = [*(radio_notes if cmd == RADIO else notes), *lines[2:4]]
         responses[cmd] = "\n".join(lines)
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
@@ -264,6 +263,49 @@ def verify(browser):
                               "search_source_counts": "matched", "unpaged_radio_repeat": "matched",
                               "spectrum_legend_repeat": "matched", "command_legend_repeats": "matched", "cpu": "matched",
                               "first_mismatch": None, "field_verified": False}))
+        finally:
+            page.close()
+    verify_private_preview(browser)
+
+
+def verify_private_preview(browser):
+    notes = ("Unrecognized vendor explanation: rows continue on the following page.",
+             "Example only: AP-UNRELATED at 192.0.2.250")
+    with tempfile.TemporaryDirectory() as temp, replay(Path(temp), ap="LAB-01", radio_notes=notes) as (url, events, wire):
+        page = browser.new_page()
+        try:
+            page.goto(url)
+            page.locator("#device-nav [data-view=observations]").click()
+            page.locator("#capture-enable").check()
+            page.locator("#capture-start").click()
+            source = page.locator(f'#source-results tr[data-slot="WLC-1"][data-command="{RADIO}"]')
+            expect(source).to_contain_text("해석 실패")
+            with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and
+                                      r.request.post_data_json.get("table") == "Radio") as read:
+                page.locator("#table").select_option("Radio")
+            public = read.value.json()
+            result = next(entry for entry in public["slots"][0]["sources"] if entry["command"] == RADIO)
+            assert result["status"] == "parse_error" and result["last_success_at"] is None
+            assert events["result"].snapshot is None
+            utilization = public["table"]["headers"].index("이용률(%)")
+            assert all(row[utilization] == "미측정" for row in public["table"]["rows"])
+            assert all(note not in json.dumps(public) for note in notes)
+            source.locator(".raw-open").click()
+            for pane in (page.locator("#capture-data pre").first, page.locator("#capture-data pre").last):
+                for line in notes:
+                    expect(pane).to_contain_text(line)
+            blocks = page.locator("#capture-data table")
+            expect(blocks).to_have_count(2)
+            for index, (ap_name, rf) in enumerate((("LAB-01", "-94/ 73/ 7"), ("PAGED-12", "-96/ 36/ 2"))):
+                block = blocks.nth(index)
+                expect(block.locator("caption")).to_have_text("진단용 미확정 표")
+                expect(block.locator("tr")).to_have_count(2)
+                expect(block.locator("td").first).to_have_text(ap_name)
+                expect(block.get_by_role("cell", name=rf, exact=True)).to_be_visible()
+            expect(page.locator("#capture-data table").filter(has_text="AP-UNRELATED")).to_have_count(0)
+            expect(page.locator("#capture-data")).to_contain_text("미리보기는 관측값으로 저장하지 않습니다.")
+            assert wire.sent.count(RADIO + "\n") == 1
+            print(json.dumps({"diagnostic_table_preview": "matched", "published_rf_rows": 0}))
         finally:
             page.close()
 
