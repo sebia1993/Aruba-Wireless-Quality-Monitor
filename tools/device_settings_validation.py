@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import sqlite3
 import subprocess
@@ -208,7 +209,7 @@ def probed(sessions, index):
         raise RuntimeError("Connection test must authenticate without collecting inventory")
 
 
-def browser_api(capture):
+def browser_api(capture, *, endpoint="devices"):
     address = wait_for("Browser entry did not open", lambda: capture.read_text() if capture.exists() else None)
     url = urlsplit(address)
     if url.hostname != "127.0.0.1" or url.scheme != "http" or url.path not in ("/", "/devices"):
@@ -217,7 +218,7 @@ def browser_api(capture):
     token = parse_qs(url.fragment)["settings"][0]
     opener = build_opener(ProxyHandler({}))
     def call(data):
-        req = Request(origin + "/api/desktop/devices", method="POST", data=json.dumps(data).encode(),
+        req = Request(origin + "/api/desktop/" + endpoint, method="POST", data=json.dumps(data).encode(),
                       headers={"Origin": origin, "X-AWQM-Settings": token, "Content-Type":"application/json"})
         try:
             with opener.open(req, timeout=5) as response:
@@ -251,6 +252,38 @@ def slot(call, id="WLC-1"):
 def configure(call, password, *, remember=False, start=False):
     return call({"action": "configure_start" if start else "configure", "username": USER, "password": password, "remember": remember,
                  "hosts": HOSTS})
+
+
+def check_packaged_table_preview(call, capture, device_id, controller_state):
+    private = browser_api(capture, endpoint="local-capture")
+    key = secrets.token_hex(32)
+    title, underline, header, rule, first, second, total = controller_state["replies"][RADIO_COMMAND].splitlines()
+    explanation = "Local fixture annotation for a future firmware format."
+    controller_state["replies"][RADIO_COMMAND] = "\n".join(
+        (title, underline, header, rule, first, explanation, header, rule, second, total))
+    started = private({"action": "start", "id": device_id, "view": key, "detail": None, "target": None})
+    try:
+        request = {"action": "view", "id": device_id, "view": key, "run_id": started["run_id"], "command": RADIO_COMMAND}
+        data = wait_for("Packaged field view did not receive the radio observation",
+                        lambda: private(request)["capture"])
+        blocks = data["table"]["blocks"]
+        if (data["status"] != "parse_error" or explanation not in data["normalized"]
+                or len(blocks) != 2 or any(len(block["rows"]) != 1 or block["kind"] != "preview" for block in blocks)):
+            raise RuntimeError("Packaged field view did not isolate two unconfirmed device rows")
+        modes = [block["rows"][0][block["columns"].index("mode")] for block in blocks]
+
+        def completed_state():
+            public = read(call, device_id, "Radio")
+            source = next(item for item in public["slots"] if item["id"] == device_id)
+            report = next((item for item in source["sources"] if item["command"] == RADIO_COMMAND), None)
+            if report and report["run_id"] == started["run_id"] and report["status"] == "parse_error":
+                return public
+
+        public = wait_for("Packaged public dashboard did not report the incomplete run", completed_state)
+        if modes != ["AP:44+", "AP:6"] or explanation in json.dumps(blocks) or explanation in json.dumps(public):
+            raise RuntimeError("Packaged private rows differed from the fixture or reached a public result")
+    finally:
+        private({"action": "close", "view": key})
 
 
 def verify(entry, report, wait_for_refresh=False):
@@ -400,8 +433,11 @@ def verify(entry, report, wait_for_refresh=False):
             wait_for("A changed key prevented another registered WLC from being queried", remaining_identified)
             for attempts, _, _ in devices[1:]:
                 probed(attempts, len(attempts) - 1)
-        if [len(attempts) for attempts, _, _ in devices] != [4, 2, 2 + int(wait_for_refresh), 2, 3, 3]:
-            raise RuntimeError("Unexpected SSH connection")
+            if [len(attempts) for attempts, _, _ in devices] != [4, 2, 2 + int(wait_for_refresh), 2, 3, 3]:
+                raise RuntimeError("Unexpected SSH connection")
+            check_packaged_table_preview(call, capture, ids[3], devices[3][2])
+            if not collected(devices[3][0], 2, "Private view did not complete one collection").disconnected.wait(5):
+                raise RuntimeError("Private field view retained its fixture SSH connection")
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             credentials = db.execute("SELECT id, credential IS NOT NULL FROM profiles ORDER BY id").fetchall()
@@ -421,7 +457,7 @@ def verify(entry, report, wait_for_refresh=False):
                   "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,
                   "unchanged_devices_queried_after_key_change":len(devices) - 1,
                   "changed_key_status":mismatch["status"], "changed_key_authentication_attempts":len(rejected.attempts),
-                  "changed_key_device_commands":len(rejected.commands), "stop_closed_connection":True, "local_owner_drain_verified":True,
+                  "changed_key_device_commands":len(rejected.commands), "private_table_preview_verified":True, "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
                   "stored_common_password_blobs":common_count}
         if entry.suffix.lower() == ".exe":
