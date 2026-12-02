@@ -219,6 +219,78 @@ class CliResponseTests(unittest.TestCase):
                         radio_summary(reply.text, context=ctx)
                     self.assertEqual(error.exception.code, "MULTIPLE_TABLE_BLOCKS")
 
+    def test_full_pager_menu_fragments_and_delayed_suffix(self):
+        menu = b" (q) quit (u) pageup (/) search (n) repeat"
+        first = "    Header\n    한글  --More--"
+        second = "    다음 행"
+        start = ("show ap radio-summary\r\n" + first + "\r\n").encode("utf-8")
+        marker = b"\x1b[7m--More--"
+        # Some devices finish printing the menu after the short marker has
+        # already prompted a Space. Test every TCP cut independently of that.
+        for delayed in (False, True):
+            for cut in range(len(menu) + 1):
+                with self.subTest(delayed=delayed, cut=cut):
+                    suffix = [part for part in (menu[:cut], menu[cut:]) if part]
+                    erase = [b"\x1b[", b"0m\r   ", b"   \r"]
+                    next_row = (second + "\r\n(wlc) # ").encode("utf-8")
+                    channel = InteractiveChannel([b"(wlc) > "], {
+                        "show ap radio-summary\n": [start + marker] + ([] if delayed else suffix),
+                        " ": (suffix if delayed else []) + erase + [next_row],
+                    })
+                    clock = Clock()
+                    session = ShellSession(Transport(channel), clock.now, clock.sleep)
+                    self.addCleanup(session.close)
+                    session.open()
+                    reply = session.run_response("show ap radio-summary")
+                    self.assertEqual(channel.sent, ["show ap radio-summary\n", " "])
+                    self.assertEqual(reply.text, first + "\n" + second)
+                    self.assertEqual(reply.evidence.pager_break_offsets, (len(first) + 1,))
+
+    def test_first_cell_pager_text_across_an_idle_poll(self):
+        clock = Clock()
+        channel = InteractiveChannel([b"wlc>"], {
+            "show ap radio-summary\n": [b"show ap radio-summary\r\n--More--"],
+        })
+        def finish_row(delay):
+            clock.sleep(delay)
+            if not channel.chunks:
+                channel.chunks.append(b"   5GHz   1\r\nwlc>")
+        session = ShellSession(Transport(channel), clock.now, finish_row)
+        self.addCleanup(session.close)
+        session.open()
+        reply = session.run_response("show ap radio-summary")
+        self.assertEqual(channel.sent, ["show ap radio-summary\n"])
+        self.assertEqual(reply.text, "--More--   5GHz   1")
+        self.assertEqual(reply.evidence.pager_break_offsets, ())
+
+    def test_full_pager_limits_cancel_and_changed_prompt_fail_closed(self):
+        marker = b"row\r\n--More-- (q) quit (u) pageup (/) search (n) repeat"
+        for end, expected_code, expected_pages in (
+            ("page_limit", "PAGING_INCOMPLETE", 1000),
+            ("cancel", "CLI_BOUNDARY_UNCONFIRMED", 1),
+            ("changed_prompt", "CLI_BOUNDARY_UNCONFIRMED", 1),
+        ):
+            with self.subTest(end=end):
+                channel = InteractiveChannel([b"(wlc) >"], {
+                    "show ap radio-summary\n": [marker],
+                })
+                clock = Clock()
+                session = ShellSession(Transport(channel), clock.now, clock.sleep)
+                def next_page(_channel):
+                    if end == "cancel":
+                        session.cancel()
+                    if end == "changed_prompt":
+                        return [b"\r\nlast row\r\n(other) >"]
+                    return [b"\r\n" + marker]
+                channel.script[" "] = next_page
+                session.open()
+                with self.assertRaises(ShellError) as error:
+                    session.run_response("show ap radio-summary")
+                self.assertEqual(error.exception.reason_code, expected_code)
+                self.assertEqual(error.exception.diagnostics.page_transition_count, expected_pages)
+                self.assertEqual(channel.sent.count(" "), expected_pages)
+                self.assertTrue(channel.closed)
+
     def test_no_paging_outcomes(self):
         cases = [
             (b"wlc*#", b"no paging\r\nwlc*#", "completed_no_error"),

@@ -21,7 +21,13 @@ PROMPT = re.compile(
     r"[ \t]*[*^]?[ \t]*(?:\[[^\x00-\x1f\x7f\]]+\][ \t]*)?"
     r"(?:\(config(?:-[\w-]+)?\)[ \t]*)?(?P<mode>[#>])[ \t]*"
 )
-PAGER = re.compile(r"^[ \t]*--[ \t]*More[ \t]*--[ \t\x08\n]*\Z", re.I | re.M)
+PAGER_MENU = (r"\(q\)[ \t]+quit[ \t]+\(u\)[ \t]+pageup"
+              r"[ \t]+\(/\)[ \t]+search[ \t]+\(n\)[ \t]+repeat")
+PAGER = re.compile(
+    r"^[ \t]*--[ \t]*More[ \t]*--(?:[ \t]+(?P<menu>" + PAGER_MENU + r"))?[ \t\x08\n]*\Z",
+    re.I | re.M,
+)
+LATE_PAGER_MENU = re.compile(r"\A[ \t]*" + PAGER_MENU + r"(?=[ \t\r\n\x08]|\Z)", re.I)
 # The controller may erase its marker with backspaces/spaces or CR + clear-line.
 # Keep the next row's indentation, which can carry table column boundaries.
 PAGER_ERASE = re.compile(r"\A(?:[ \t\x08\r]*[\x08\r]\n?|\n)")
@@ -144,6 +150,8 @@ class ShellSession:
         size = 0
         output = ""
         completed_pages = []
+        pager = None
+        expect_menu_suffix = False
         # Setup consumes only the prompt; banners and refusals can use a local code page.
         errors = "replace" if prompt_only else "strict"
         decoder = codecs.getincrementaldecoder("utf-8")(errors)
@@ -191,25 +199,13 @@ class ShellSession:
                 # Handle only the known Aruba pager marker, never send arbitrary input.
                 clean = ANSI.sub("", output)
                 if completed_pages:
+                    if expect_menu_suffix:
+                        # The help text can arrive after we advanced a short
+                        # marker. Match only the full menu before any erasure.
+                        clean = LATE_PAGER_MENU.sub("", clean, count=1)
                     clean = PAGER_ERASE.sub("", clean, count=1)
                 clean = clean.replace("\r", "")
                 pager = PAGER.search(clean) if allow_pager else None
-                if pager and not self.channel.recv_ready():
-                    if len(completed_pages) >= 1000:
-                        elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
-                        diag = self._failure_diag(
-                            command_key,
-                            "PAGING_INCOMPLETE",
-                            received_bytes=size,
-                            elapsed_ms=elapsed,
-                            page_transitions=len(completed_pages),
-                            prompt_status="lost",
-                        )
-                        raise ShellError("pager limit", reason_code="PAGING_INCOMPLETE", diagnostics=diag)
-                    completed_pages.append(clean[:pager.start()])
-                    output = ""
-                    self.channel.sendall(" ")
-                    continue
                 body, _, line = clean.rstrip(" \t\n").rpartition("\n")
                 prompt = PROMPT.fullmatch(line)
                 if prompt and not self.channel.recv_ready():
@@ -241,6 +237,25 @@ class ShellSession:
                 raise ShellDisconnected(
                     "SSH channel closed", reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=diag
                 )
+            elif pager and (pager["menu"] or self.clock() - last >= .02):
+                # Give a short marker one idle poll to disambiguate a split
+                # first data cell. Later menu bytes remain tied to this page.
+                if len(completed_pages) >= 1000:
+                    elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
+                    diag = self._failure_diag(
+                        command_key,
+                        "PAGING_INCOMPLETE",
+                        received_bytes=size,
+                        elapsed_ms=elapsed,
+                        page_transitions=len(completed_pages),
+                        prompt_status="lost",
+                    )
+                    raise ShellError("pager limit", reason_code="PAGING_INCOMPLETE", diagnostics=diag)
+                completed_pages.append(clean[:pager.start()])
+                expect_menu_suffix = pager["menu"] is None
+                pager = None
+                output = ""
+                self.channel.sendall(" ")
             else:
                 self.sleep(.02)
         elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))

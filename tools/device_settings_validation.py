@@ -34,11 +34,15 @@ RADIO_COMMAND = "show ap radio-summary"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
 
 
-def send_paged_radio(channel, body, prompt):
-    # The page boundary falls between the two radio rows, before the count footer.
-    first, second, footer = body.rsplit("\r\n", 2)
-    channel.sendall((RADIO_COMMAND + "\r\n" + first + "\r\n-- Mo").encode())
-    channel.sendall(b"re --")
+def send_paged_radio(channel, body, prompt, *, full_menu):
+    title, underline, header, rule, row1, row2, footer = body.split("\r\n")
+    channel.sendall(("\r\n".join((RADIO_COMMAND, title, underline, header, rule, row1)) + "\r\n").encode())
+    if full_menu:
+        channel.sendall(b"--More-- (q) quit (u) pageup")
+        channel.sendall(b" (/) search (n) repeat")
+    else:
+        channel.sendall(b"-- Mo")
+        channel.sendall(b"re --")
     channel.settimeout(6)
     try:
         advance = channel.recv(256)
@@ -48,7 +52,7 @@ def send_paged_radio(channel, body, prompt):
         raise EOFError()
     if advance != b" ":
         raise ValueError("Expected one pager space without a newline")
-    channel.sendall(("\r\x1b[2K" + second + "\r\n" + footer + "\r\n" + prompt).encode())
+    channel.sendall(("\r\x1b[2K" + "\r\n".join((header, rule, row2, footer, prompt))).encode())
 
 
 @contextmanager
@@ -130,7 +134,7 @@ def controller(host, paging_mode):
                                         raise ValueError("Unexpected device command")
                                     interface.commands.append(name)
                                     if name == RADIO_COMMAND and not interface.paging_disabled:
-                                        send_paged_radio(channel, body, prompt)
+                                        send_paged_radio(channel, body, prompt, full_menu=paging_mode == "denied")
                                         interface.page_advances += 1
                                     else:
                                         channel.sendall((name + "\r\n" + body + "\r\n" + prompt).encode())
@@ -295,6 +299,11 @@ def verify(entry, report, wait_for_refresh=False):
                     raise RuntimeError("Radio measurements from both pages did not reach the dashboard")
                 if session.paging_disabled != (mode == "allowed") or bool(session.page_advances) != (mode != "allowed"):
                     raise RuntimeError("Unexpected paging setup or continuation on the SSH session")
+                radio = next(s for s in slot(call, id)["sources"] if s["command"] == RADIO_COMMAND)
+                expected = int(mode != "allowed")
+                diag = radio["diagnostics"]
+                if (diag["page_transition_count"], diag["repeated_headers_accepted"]) != (expected, expected):
+                    raise RuntimeError("Packaged collector lost Radio page or repeated-header evidence")
             counts = {}
             for table, expected in (("AP", 1), ("Radio", 2), ("SSID / BSSID", 4)):
                 wait_for("Wrong row count: " + table,
@@ -414,6 +423,7 @@ def verify(entry, report, wait_for_refresh=False):
                   "cli_rejection_and_hostname_denial_distinguished":True, "changed_key_hides_old_name":True, "application":entry.name,
                   "sessions_disabling_paging":modes.count("allowed"), "pager_after_denied_setup":True,
                   "user_mode_pager_without_setup":True, "radio_rows_across_page_boundary":2,
+                  "full_menu_and_repeated_header_verified":True,
                   "tables":counts, "web_direct_settings":True, "same_key_after_restart":True,
                   "common_account_and_profiles_persisted":True, "interval_persisted":True,
                   "session_password_forgotten":True, "auth_failure_halts_remaining_logins":True,
