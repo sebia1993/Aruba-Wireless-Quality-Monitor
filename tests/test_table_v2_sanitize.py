@@ -61,8 +61,8 @@ class SanitizerTests(unittest.TestCase):
         raw = "show cpuload\r\n\x1b[7m-- More --\x1b[0m\r\nsample\r\n(lab) #"
         clean = sanitize_cli_output(raw)
         self.assertEqual(clean, "sample")
-        self.assertEqual(sanitization_metrics(raw, clean), (4, 18, 1, 6, 1, 2))
-        self.assertEqual(sanitization_metrics("", ""), (0, 0, 0, 0, 0, 0))
+        self.assertEqual(sanitization_metrics(raw, clean), (4, 18, 1, 6, 1, 2, len(raw.encode()), 0, 0, 0))
+        self.assertEqual(sanitization_metrics("", ""), (0,) * 10)
 
     def test_newly_arrived_data_invalidates_a_pending_pager(self):
         command = "show ap radio-summary"

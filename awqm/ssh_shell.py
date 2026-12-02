@@ -2,9 +2,10 @@
 import codecs
 import threading
 import time
+from .cli_display import MAX_NORMALIZED_CHARS, TerminalOutputLimit, end_column
 from .cli_response import CliReply, ParseDiagnostics, ReceiveEvidence
 from .cli_sanitize import (
-    ANSI, PAGER_ERASE, PROMPT, RawCaptureMetrics, normalize_terminal_body,
+    ANSI, CAPTURE_METRIC_NAMES, PAGER_ERASE, PROMPT, RawCaptureMetrics, normalize_terminal_body,
     parse_echo_line, pending_pager_prefix,
 )
 from .collector import DENIED, PinnedSSH, UNSUPPORTED, command
@@ -75,9 +76,32 @@ class ShellSession:
         suffix = ""
         metrics = RawCaptureMetrics()
         completed_pages = []
+        completed_chars = 0
+        page_column = 0
+        max_chars = min(self.max_bytes, MAX_NORMALIZED_CHARS)
         # Setup consumes only the prompt; banners and refusals can use a local code page.
         errors = "replace" if prompt_only else "strict"
         decoder = codecs.getincrementaldecoder("utf-8")(errors)
+        def boundary_diagnostics():
+            diag = self._failure_diag(
+                command_key, "CLI_BOUNDARY_UNCONFIRMED", received_bytes=size,
+                elapsed_ms=int(round(max(0.0, (self.clock() - start) * 1000))),
+                page_transitions=len(completed_pages), prompt_status="absent" if self.prompt is None else "lost",
+            )
+            if size and command_key and not prompt_only:
+                raw = "".join(chunks)
+                metrics.add_page(raw, byte_count=size - metrics.raw_bytes)
+                partial = PAGER_ERASE.sub("", raw, count=1) if completed_pages else raw
+                try:
+                    clean = normalize_terminal_body(partial, initial_column=page_column,
+                                                    max_chars=max_chars - completed_chars)
+                    shape = dict(zip(CAPTURE_METRIC_NAMES, metrics.finish("".join(completed_pages) + clean)))
+                except TerminalOutputLimit:
+                    shape = dict(zip(CAPTURE_METRIC_NAMES, metrics.finish("")))
+                    shape.update(clean_line_count=None, clean_max_line_length=None)
+                diag.structure = dict(shape, prompt_truncation_suspected=True)
+            return diag
+
         while self.clock() - start < timeout and self.clock() - last < idle_timeout:
             if self._cancel.is_set():
                 elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
@@ -93,17 +117,9 @@ class ShellSession:
             if self.channel.recv_ready():
                 data = self.channel.recv(65536)
                 if not data:
-                    elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
-                    diag = self._failure_diag(
-                        command_key,
-                        "CLI_BOUNDARY_UNCONFIRMED",
-                        received_bytes=size,
-                        elapsed_ms=elapsed,
-                        page_transitions=len(completed_pages),
-                        prompt_status="absent" if self.prompt is None else "lost",
-                    )
                     raise ShellDisconnected(
-                        "SSH channel closed", reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=diag
+                        "SSH channel closed", reason_code="CLI_BOUNDARY_UNCONFIRMED",
+                        diagnostics=boundary_diagnostics(),
                     )
                 last = self.clock()
                 size += len(data)
@@ -133,7 +149,13 @@ class ShellSession:
                 page = raw_page
                 if completed_pages:
                     page = PAGER_ERASE.sub("", page, count=1)
-                clean = normalize_terminal_body(page)
+                try:
+                    clean = normalize_terminal_body(page, initial_column=page_column,
+                                                    max_chars=max_chars - completed_chars)
+                except TerminalOutputLimit:
+                    diag = self._failure_diag(command_key, "RESPONSE_INVALID", received_bytes=size,
+                                              page_transitions=len(completed_pages))
+                    raise ShellError("CLI display size limit", reason_code="RESPONSE_INVALID", diagnostics=diag) from None
                 prefix = pending_pager_prefix(page, clean) if allow_pager else None
                 if prefix is not None:
                     if self.channel.recv_ready():
@@ -149,8 +171,10 @@ class ShellSession:
                             prompt_status="lost",
                         )
                         raise ShellError("pager limit", reason_code="PAGING_INCOMPLETE", diagnostics=diag)
-                    metrics.add_page(raw_page)
+                    metrics.add_page(raw_page, byte_count=size - metrics.raw_bytes)
                     completed_pages.append(prefix)
+                    completed_chars += len(prefix)
+                    page_column = end_column(prefix, page_column)
                     chunks.clear()
                     suffix = ""
                     self.channel.sendall(" ")
@@ -172,50 +196,22 @@ class ShellSession:
                             pos += len(page)
                             offsets.append(pos)
                         combined = "".join(completed_pages) + body
-                        metrics.add_page(raw_page)
+                        metrics.add_page(raw_page, byte_count=size - metrics.raw_bytes)
                         return combined, prompt["mode"], tuple(offsets), size, elapsed, metrics
             elif self.channel.closed:
-                elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
-                diag = self._failure_diag(
-                    command_key,
-                    "CLI_BOUNDARY_UNCONFIRMED",
-                    received_bytes=size,
-                    elapsed_ms=elapsed,
-                    page_transitions=len(completed_pages),
-                    prompt_status="absent" if self.prompt is None else "lost",
-                )
                 raise ShellDisconnected(
-                    "SSH channel closed", reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=diag
+                    "SSH channel closed", reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=boundary_diagnostics(),
                 )
             else:
                 self.sleep(.02)
-        elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))
         if self.prompt is None:
-            diag = self._failure_diag(
-                command_key,
-                "CLI_BOUNDARY_UNCONFIRMED",
-                received_bytes=size,
-                elapsed_ms=elapsed,
-                page_transitions=len(completed_pages),
-                prompt_status="absent",
-            )
             raise ShellPromptTimeout(
                 "CLI prompt not recognized before deadline",
-                reason_code="CLI_BOUNDARY_UNCONFIRMED",
-                diagnostics=diag,
+                reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=boundary_diagnostics(),
             )
-        diag = self._failure_diag(
-            command_key,
-            "CLI_BOUNDARY_UNCONFIRMED",
-            received_bytes=size,
-            elapsed_ms=elapsed,
-            page_transitions=len(completed_pages),
-            prompt_status="lost",
-        )
         raise ShellDisconnected(
             "CLI response deadline exceeded",
-            reason_code="CLI_BOUNDARY_UNCONFIRMED",
-            diagnostics=diag,
+            reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=boundary_diagnostics(),
         )
 
     def _classify_no_paging(self, body):
@@ -239,6 +235,50 @@ class ShellSession:
             or bool(getattr(self.channel, "detect_pending_before_send", False))
         )
 
+    def _drain_pending(self, command_key):
+        """Discard complete pre-command console records; never attribute them to the next command."""
+        if not self._check_pending_before_send() or not self.channel.recv_ready():
+            return False
+
+        def reject():
+            diag = self._failure_diag(command_key, "CLI_BOUNDARY_UNCONFIRMED", received_bytes=0)
+            raise ShellDisconnected("CLI idle boundary unconfirmed", reason_code=diag.reason_code, diagnostics=diag)
+
+        # Run only when input is already pending. A quiet window catches split
+        # console records without delaying the normal command/response cycle.
+        deadline = self.clock() + .25
+        last_data = self.clock()
+        limit = min(self.max_bytes, 65536)
+        discarded = bytearray()
+        while self.clock() < deadline:
+            if self._cancel.is_set() or self.channel.closed:
+                reject()
+            if self.channel.recv_ready():
+                data = self.channel.recv(min(4096, limit - len(discarded) + 1))
+                if not data or len(discarded) + len(data) > limit:
+                    reject()
+                discarded.extend(data)
+                last_data = self.clock()
+            elif self.clock() - last_data >= .04:
+                break
+            else:
+                self.sleep(.01)
+        else:
+            reject()
+
+        visible = ANSI.sub("", discarded.decode("utf-8", errors="replace"))
+        if not visible.strip():
+            return False
+        last = visible.rstrip().splitlines()[-1]
+        prompt = PROMPT.fullmatch(last)
+        if prompt and prompt["label"] == self.prompt:
+            return False
+        if not prompt and visible.rstrip(" \t").endswith(("\r", "\n")):
+            # A complete asynchronous log line can arrive without prompt
+            # repaint. Require a matching new echo before trusting this reply.
+            return True
+        reject()
+
     def open(self):
         if self.transport.client is None:
             raise ShellError("SSH connection not established")
@@ -255,8 +295,11 @@ class ShellSession:
                 # commands still advance the pager if the controller displays it.
                 if self._cancel.is_set():
                     raise ShellError("CLI session stopped", reason_code="CLI_BOUNDARY_UNCONFIRMED")
+                require_echo = self._drain_pending("no paging")
                 self.channel.sendall("no paging\n")
                 setup_body, _, _, _, _, _ = self._receive(10, 10, allow_pager=False, prompt_only=True)
+                if require_echo and parse_echo_line(setup_body.lstrip("\n").partition("\n")[0])[1] != "no paging":
+                    raise ShellDisconnected("CLI setup echo missing after drain", reason_code="CLI_BOUNDARY_UNCONFIRMED")
                 self.no_paging_status = self._classify_no_paging(setup_body)
             else:
                 self.no_paging_status = "not_attempted"
@@ -369,20 +412,7 @@ class ShellSession:
                 raise ShellError("CLI session stopped", reason_code="CLI_BOUNDARY_UNCONFIRMED", diagnostics=diag)
             if self.channel is None:
                 raise ShellError("CLI session not initialized")
-            if self._check_pending_before_send() and self.channel.recv_ready():
-                diag = self._failure_diag(
-                    name,
-                    "CLI_BOUNDARY_UNCONFIRMED",
-                    received_bytes=0,
-                    elapsed_ms=0,
-                    page_transitions=0,
-                    prompt_status="lost",
-                )
-                raise ShellDisconnected(
-                    "unexpected pending bytes before CLI command",
-                    reason_code="CLI_BOUNDARY_UNCONFIRMED",
-                    diagnostics=diag,
-                )
+            require_echo = self._drain_pending(name)
             self._command_sequence += 1
             sequence = self._command_sequence
             self.channel.sendall(cmd + "\n")
@@ -397,6 +427,11 @@ class ShellSession:
             final_text, adjusted_offsets, echo_status = self._normalize_and_check_mixed(
                 name, cmd, raw_body, raw_offsets, received_bytes, elapsed_ms
             )
+            if require_echo and echo_status != "matched":
+                diag = self._failure_diag(name, "CLI_BOUNDARY_UNCONFIRMED", received_bytes=received_bytes,
+                                          elapsed_ms=elapsed_ms, page_transitions=len(raw_offsets),
+                                          prompt_status="matched", echo_status=echo_status)
+                raise ShellDisconnected("CLI echo missing after drain", reason_code=diag.reason_code, diagnostics=diag)
             evidence = ReceiveEvidence(
                 command_key=name,
                 source="ssh",

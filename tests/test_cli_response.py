@@ -201,7 +201,7 @@ class CliResponseTests(unittest.TestCase):
                 self.assertEqual(reply.evidence.no_paging_status, expected_status)
 
     def test_foreign_echo_and_pending_bytes(self):
-        # 1. Unexpected pending bytes before sending command -> CLI_BOUNDARY_UNCONFIRMED, no send!
+        # 1. Incomplete pending console line cannot be safely drained before sending.
         channel = InteractiveChannel(
             [b"(wlc) # "],
             {"no paging\n": [b"no paging\r\n(wlc) # "]},
@@ -209,7 +209,7 @@ class CliResponseTests(unittest.TestCase):
         clock = Clock()
         session = ShellSession(Transport(channel), clock.now, clock.sleep)
         session.open()
-        channel.chunks = [b"stale residual bytes\r\n(wlc) # "]
+        channel.chunks = [b"unfinished residual bytes"]
         with self.assertRaises(ShellDisconnected) as ctx:
             session.run_response("show cpuload")
         self.assertEqual(ctx.exception.reason_code, "CLI_BOUNDARY_UNCONFIRMED")
