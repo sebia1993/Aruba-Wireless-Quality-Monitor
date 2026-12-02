@@ -4,13 +4,8 @@ from dataclasses import dataclass
 from threading import Lock
 import re
 
-BASE_COMMANDS=frozenset(("show version","show hostname","show cpuload","show lc-cluster group-membership",
-    "show lc-cluster load distribution ap","show lc-cluster load distribution client",
-    "show ap radio-summary","show ap active details","show ap database long","show ap association",
-    "show user-table","show user-table standby","show ap bss-table","show ap standby",
-    "show memory","show datapath utilization","show ap uac-database"))
-AP_COMMANDS=frozenset(("show ap debug client-table","show ap arm neighbors","show ap arm rf-summary","show ap arm history","show ap port status","show ap monitor ap-list"))
-PROTECTED_CLUSTER_COMMANDS=frozenset(("show lc-cluster history","show lc-cluster heartbeat counters","show lc-cluster vlan-probe status"))
+from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
+
 MAC=re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}",re.ASCII)
 AP=re.compile(r"[A-Za-z0-9_.-]{1,128}",re.ASCII)
 DENIED=re.compile(r"(?im)^\s*(?:%\s*)?(?:permission denied|access denied|not authorized|authorization failed)")

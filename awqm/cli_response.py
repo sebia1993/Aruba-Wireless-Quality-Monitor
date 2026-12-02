@@ -4,12 +4,12 @@ This module intentionally holds only data structures, allowlisted reason codes,
 diagnostics serialization, and the legacy session adapter. It must not import
 SSH libraries or command-specific CLI parsers.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import inspect
 import json
-import re
 
 from .cli_structure import inspect_structure, public_structure
+from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
 
 VALID_SOURCES = frozenset(("ssh", "offline", "synthetic", "legacy"))
 VALID_PROMPT_STATUS = frozenset(("matched", "absent", "lost"))
@@ -24,8 +24,17 @@ VALID_SECONDARY_CONSISTENCY = frozenset(
 MAX_DIAGNOSTICS_BYTES = 16 * 1024
 MAX_POSITION_ITEMS = 20
 
-_SAFE_CONTRACT = re.compile(r"^[A-Za-z0-9_.-]{0,64}$", re.ASCII)
-_SAFE_COMMAND_KEY = re.compile(r"^[a-z0-9 -]{0,64}$", re.ASCII)
+_COMMAND_KEYS = BASE_COMMANDS | AP_COMMANDS | PROTECTED_CLUSTER_COMMANDS | {
+    "no paging", "show ap active", "show ap database", "show ap association client-mac",
+    "show ap arm neighbors bssid", "show ap client trail-info", "show ap debug radio-stats",
+    "show ap debug client-stats",
+}
+_CONTRACTS = {
+    "aos8_radio_summary_v2", "aos8_active_details_v2", "aos8_active_details_total_alias_v2",
+    "aos8_active_base_v2", "aos8_database_long_v2", "aos8_database_base_v2", "aos8_association_v2",
+    "aos8_bss_table_v2", "aos8_bss_pre_8_9_v2", "aos8_bss_8_9_plus_v2", "aos8_cpuload_v1",
+    "aos8_debug_client_table_v2", "aos8_arm_neighbors_v2",
+}
 
 PARSE_REASON_LABELS = {
     "RESPONSE_EMPTY": "장비 응답이 비어 있음",
@@ -46,6 +55,8 @@ PARSE_REASON_LABELS = {
     "CLI_RESPONSE_MIXED": "다른 명령 응답 혼입 감지",
     "CLI_BOUNDARY_UNCONFIRMED": "명령 응답 경계 미확인",
     "FIELD_INVALID": "필드 값 또는 단위를 해석할 수 없음",
+    "SCHEMA_VALIDATION_FAILED": "표에서 유효한 레코드를 변환할 수 없음",
+    "PROMPT_TRUNCATION_SUSPECTED": "명령 응답이 프롬프트 경계에서 끊긴 것으로 추정",
 }
 
 WARNING_REASON_LABELS = {
@@ -90,13 +101,13 @@ def _positive_int(value):
 
 
 def _safe_command(value):
-    if isinstance(value, str) and _SAFE_COMMAND_KEY.fullmatch(value):
+    if isinstance(value, str) and value in _COMMAND_KEYS:
         return value
     return ""
 
 
 def _safe_contract(value):
-    if isinstance(value, str) and _SAFE_CONTRACT.fullmatch(value):
+    if isinstance(value, str) and value in _CONTRACTS:
         return value
     return ""
 
@@ -218,6 +229,13 @@ class ParseDiagnostics:
     source_kind: str = "legacy"
     field_validated: bool = False
     structure: dict | None = None
+    dash_block_count: int | None = None
+    missing_columns: tuple[str, ...] = ()
+    raw_row_count: int | None = None
+    boundary_collision_count: int | None = None
+    parsed_record_count: int | None = None
+    dropped_row_count: int | None = None
+    drop_reasons: dict[str, int] = field(default_factory=dict)
 
     def add_warning(self, code):
         if code in WARNING_REASON_LABELS and code not in self.warning_codes:
@@ -265,13 +283,15 @@ class ParseDiagnostics:
                 self.source_kind if self.source_kind in VALID_SOURCES else "legacy"
             ),
             "field_validated": False,
-            "structure": public_structure(self.structure, self.reason_code,
-                                          self.received_row_count, self.declared_row_count),
+            "structure": public_structure(self),
         }
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_DIAGNOSTICS_BYTES:
             if payload["structure"]:
-                payload["structure"]["first_row"] = []
+                payload["structure"]["block_layouts"] = []
+                payload["structure"]["header_line"] = ""
+                if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_DIAGNOSTICS_BYTES:
+                    payload["structure"]["first_row"] = []
             payload["title_line_numbers"] = []
         return payload
 
@@ -284,6 +304,11 @@ def sanitize_diagnostics(value):
         return value.to_dict()
     if not isinstance(value, dict):
         return None
+    structure = value.get("structure")
+    stage1 = structure.get("stage1") if isinstance(structure, dict) else None
+    stage2 = structure.get("stage2") if isinstance(structure, dict) else None
+    stage1 = stage1 if isinstance(stage1, dict) else {}
+    stage2 = stage2 if isinstance(stage2, dict) else {}
     diag = ParseDiagnostics(
         parser_contract=_safe_contract(value.get("parser_contract", "")),
         command_key=_safe_command(value.get("command_key", "")),
@@ -333,7 +358,14 @@ def sanitize_diagnostics(value):
             else "legacy"
         ),
         field_validated=False,
-        structure=value.get("structure"),
+        structure=structure,
+        dash_block_count=stage1.get("dash_block_count"),
+        raw_row_count=stage1.get("raw_row_count"),
+        boundary_collision_count=stage1.get("boundary_collision_count"),
+        missing_columns=stage1.get("missing_columns", ()),
+        parsed_record_count=stage2.get("parsed_record_count"),
+        dropped_row_count=stage2.get("dropped_row_count"),
+        drop_reasons=stage2.get("drop_reasons", {}),
     )
     return diag.to_dict()
 

@@ -1228,7 +1228,8 @@ function operationsPanel(){
         TABLE_FOOTER_AMBIGUOUS:"표 끝의 합계가 여러 번 나타남",TABLE_ROW_COUNT_MISMATCH:"합계와 수신한 행 수가 다름",
         MULTIPLE_TABLE_BLOCKS:"여러 표 구획 감지",UNEXPECTED_TRAILING_DATA:"알려진 범례·부가 통계 외의 데이터 감지",
         TABLE_LEGEND_UNSUPPORTED:"미지원 범례 구조 감지",CLI_RESPONSE_MIXED:"다른 명령 응답 혼입 감지",
-        CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음"
+        CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음",
+        PROMPT_TRUNCATION_SUSPECTED:"프롬프트 경계에서 응답이 끊긴 것으로 추정",SCHEMA_VALIDATION_FAILED:"유효한 레코드로 변환한 행 없음"
       };
       const warningLabels={BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"};
       const diagAllowlist=[
@@ -1282,7 +1283,10 @@ function operationsPanel(){
         capability.append(table(["ID","CLI (템플릿)","구현","설정","차단 유지","최근 관측","관측 시각 KST","구조 진단"],
           entries.map(x=>{
             let obs=observations[x.observation]||"미관측";
-            if(x.reason_code&&parseReasons[x.reason_code])obs+=" · "+parseReasons[x.reason_code];
+            const cause=x.diagnostics?.structure?.reason_code;
+            if(x.observation==="partial_response")obs="부분 조회";
+            if(cause&&structureReasons[cause])obs+=" · "+cause+" · "+structureReasons[cause];
+            else if(x.reason_code&&parseReasons[x.reason_code])obs+=" · "+parseReasons[x.reason_code];
             else if(x.observation==="parsed_response"&&x.diagnostics?.repeated_headers_accepted>0)obs+=" · 반복 머리글 처리 "+x.diagnostics.repeated_headers_accepted+"회";
             return [x.id,x.command,implementations[x.implementation]||"미확인",
               x.configured?"설정됨":"미설정",x.disabled_latched?"차단":"—",

@@ -204,10 +204,24 @@ def verify(output):
             page.locator("#refresh").click()
             expect(diag_row).to_contain_text("HEADER_MISMATCH")
             expect(diag_row.locator(".diag-list")).to_contain_text("0, 16")
+            expect(diag_row.locator(".diag-list")).to_contain_text("1단계 · 표 분리")
+            expect(diag_row.locator(".diag-list")).to_contain_text("누락된 필수 열")
+            expect(diag_row.locator(".diag-list")).to_contain_text("2단계 · 필드 변환 미실행")
             diag_row.locator("button.copy-diag").click()
             safe = page.evaluate("window.__awqmLastCopiedDiagnostics")
             if "Private-Fixture" in safe or "Hidden-" in safe or "UNKNOWN" not in safe:
                 raise RuntimeError("Unexpected contents of copied header diagnostics")
+            fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/aruba_cli/radio_doc_01.txt"
+            mixed = fixture.read_text(encoding="utf-8").replace("-96/ 67/ 5", "-xx/ 67/ 5")
+            ctx = ParseContext.from_reply(legacy_reply("show ap radio-summary", mixed))
+            valid = radio_summary(mixed, context=ctx)
+            devices.monitor.states["WLC-1"]["sources"] = [
+                dict(command="show ap radio-summary", label="Radio", status="partial",
+                     rows=len(valid), diagnostics=ctx.diagnostics.to_dict())]
+            page.locator("#refresh").click()
+            expect(diag_row).to_contain_text("부분 조회 · 유효 2건 · 제외 1행")
+            expect(diag_row.locator(".diag-list")).to_contain_text("추출 3행")
+            expect(diag_row.locator(".diag-list")).to_contain_text("INVALID_NUMERIC_CAST · 1행")
             expect(page.locator("#readings tbody")).to_contain_text("미측정")
             devices.monitor.states["WLC-1"]["sources"] = [
                 dict(command=cmd, label=label, status="parsed", rows=0, last_success_at=1700000000,

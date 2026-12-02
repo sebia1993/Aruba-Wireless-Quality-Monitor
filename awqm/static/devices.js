@@ -168,7 +168,9 @@ const parseReasonLabels = {
   TABLE_LEGEND_UNSUPPORTED:"미지원 범례 구조 감지",
   CLI_RESPONSE_MIXED:"다른 명령 응답 혼입 감지",
   CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",
-  FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음"
+  FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음",
+  SCHEMA_VALIDATION_FAILED:"유효한 레코드로 변환한 행 없음",
+  PROMPT_TRUNCATION_SUSPECTED:"프롬프트 경계에서 응답이 끊긴 것으로 추정"
 };
 const warningLabels = {
   BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"
@@ -222,7 +224,10 @@ function sourceStateText(slot, source) {
   if (slot.current_command === source.command) return "조회 중";
   const code = source.reason_code || diag?.reason_code || null;
   let state = sourceLabels[source.status] || "미측정";
-  if (source.status === "parsed") {
+  if (source.status === "partial") {
+    const stage = diag?.structure?.stage2;
+    state = stage ? "부분 조회 · 유효 " + stage.parsed_record_count + "건 · 제외 " + stage.dropped_row_count + "행" : "부분 조회";
+  } else if (source.status === "parsed") {
     const repeated = diag?.repeated_headers_accepted;
     if (typeof repeated === "number" && repeated > 0) {
       state = source.rows != null
@@ -247,11 +252,13 @@ function sourceStateText(slot, source) {
       state = "응답 해석 실패 · " + parseReasonLabels[code];
     }
   } else if (source.status === "transport_error") {
-    if ((code === "CLI_BOUNDARY_UNCONFIRMED" || code === "CLI_RESPONSE_MIXED") && parseReasonLabels[code]) {
+    if (diag?.structure?.reason_code === "PROMPT_TRUNCATION_SUSPECTED") {
+      state = "CLI 수신 실패 · PROMPT_TRUNCATION_SUSPECTED";
+    } else if ((code === "CLI_BOUNDARY_UNCONFIRMED" || code === "CLI_RESPONSE_MIXED") && parseReasonLabels[code]) {
       state = "CLI 수신 실패 · " + parseReasonLabels[code];
     }
   }
-  if (source.last_success_at && (source.stale || slot.stale || !slot.running || source.status !== "parsed")) {
+  if (source.last_success_at && (source.stale || slot.stale || !slot.running || !["parsed","partial"].includes(source.status))) {
     state += " · 이전 값";
   }
   return state;

@@ -16,6 +16,14 @@
 | `HEADER_MISMATCH` | 표시된 열 이름과 순서를 해당 명령의 헤더와 대조합니다. |
 | `LINE_WRAP_SUSPECTED` | 터미널 폭과 중간에서 끊긴 행을 확인합니다. |
 | `ZERO_DATA_ROWS` | 양수 합계를 보고한 표에서 데이터 행이 빠졌는지 확인합니다. 정상적인 합계 0은 파싱 성공입니다. |
+| `PROMPT_TRUNCATION_SUSPECTED` | 예상 합계 전에 프롬프트가 돌아왔거나 수신 도중 연결이 끝났습니다. 같은 명령의 수동 캡처와 수신 바이트 수를 비교합니다. |
+| `SCHEMA_VALIDATION_FAILED` | 표 분리 후 모든 행이 필드 검증에서 탈락했습니다. 2단계의 탈락 사유와 건수를 확인합니다. |
+
+**1단계 표 분리**의 `dash_block_count`는 발견한 열 구분선 수, `raw_row_count`는 변환 전 추출 행 수입니다. 필수 열이 빠지면 `missing_columns`를 확인합니다. 한글이나 탭이 포함된 행의 열 위치가 의심되면 `boundary_collision_count`, `non_ascii_line_count`, `tab_line_count`, `cursor_ansi_count`를 함께 봅니다.
+
+**2단계 필드 변환**의 `parsed_record_count`는 유효한 레코드 수, `dropped_row_count`는 제외한 행 수입니다. 예를 들어 10행을 추출하고 숫자 변환에 실패한 행이 2개라면 유효 8건과 `INVALID_NUMERIC_CAST` 2행으로 표시합니다. 필수 값이 비어 있으면 `REQUIRED_FIELD_EMPTY`로 집계합니다. 측정값을 보고하지 않은 선택 필드는 미측정으로 남습니다.
+
+헤더를 찾지 못한 경우에는 장비에서 같은 계정과 MM·MD 경로를 사용했는지 확인합니다. 업데이트 뒤에도 예전 화면이 보이면 실행 중인 프로그램과 Windows 서비스의 설치 경로 및 버전을 대조합니다. 현장 외부에 전달할 때는 **진단 정보 복사** 결과를 사용합니다.
 
 This is an explicitly enabled, one-shot field-validation aid, not the production web dashboard or service. Do not execute it on any controller without local authorization and an approved read-only account. AWQM's developers have not connected to actual enterprise equipment.
 

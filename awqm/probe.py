@@ -199,7 +199,7 @@ def main():
     else:
         report={"status":"parsed","kind":a.kind,"cpu_percent":result,"field_validated":False}
     if ctx is not None:
-        if isinstance(result,list):
+        if isinstance(result,list) and ctx.diagnostics.received_row_count is None:
             ctx.diagnostics.received_row_count=len(result)
         safe=ctx.diagnostics.to_dict()
         report["structure"]=safe["structure"]

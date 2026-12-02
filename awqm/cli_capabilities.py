@@ -55,7 +55,7 @@ class DetailObservation(NamedTuple):
 
 
 # A successful command is a parsed response, not acceptance of metrics.
-OUTCOMES = {"success": "parsed_response", "permission_denied": "permission_denied",
+OUTCOMES = {"success": "parsed_response", "partial": "partial_response", "permission_denied": "permission_denied",
             "unsupported": "unsupported", "parse_error": "parse_error",
             "transport_error": "transport_error", "withheld": "withheld"}
 
@@ -108,7 +108,8 @@ def matrix(worker):
         observed_at = None
         reason_code = None
         diagnostics = None
-        if (connected and reading is not None and reading[2] == worker.generation
+        if (reading is not None and (connected or reading[0] == "transport_error")
+                and reading[2] == worker.generation
                 and 0 <= now - reading[1] <= 660):
             outcome = OUTCOMES.get(reading[0], "unobserved")
             # Existing detail worker reports a single unsupported category
