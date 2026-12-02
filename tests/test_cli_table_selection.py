@@ -16,6 +16,8 @@ TITLE = "AP Database"
 HEAD = "Name      Status\n----      ------"
 ONE = TITLE + "\n" + HEAD + "\nKNOWN     Up 3d\nTotal APs:1"
 OTHER = "Health history\n--------------\nYear   Count\n----   -----\n2025   17\nTotal entries:1"
+SPECTRUM_NOTES = ('AP followed by "^" indicates that spctrum monitoring is enable on the radio in AP mode',
+                  'AP followed by "?" indicates that spctrum monitoring is enable on a radio that does not support it')
 
 
 def parse(text, ctx=None):
@@ -154,6 +156,54 @@ class SingleTableSelection(unittest.TestCase):
                 blocks = ctx.local_table.view()["blocks"]
                 self.assertEqual([(b["kind"], len(b["rows"])) for b in blocks], [("selected", 1), ("repeated", 1)])
                 self.assertEqual([b["rows"][0][b["columns"].index("mode")] for b in blocks], ["AP:44+", "AP:6"])
+
+    def test_spectrum_mode_explanations_decorate_only_the_following_header(self):
+        title, rule, header, separator, first, second, total = sample()[2].splitlines()
+        notes = SPECTRUM_NOTES
+        for prefix, repeated in (
+                ([], [*notes, "", header, separator]),
+                ([*notes, ""], [*notes, title, rule, header, separator]),
+                ([], [title, rule, *notes, header, separator]),
+                ([], [*(line + r"\r" for line in notes), header, separator])):
+            ctx = synthetic_context("show ap radio-summary")
+            ctx.local_table = LocalTable(Mock(spec=["on_discard"]))
+            with self.subTest(prefix=bool(prefix), repeated=repeated[0]):
+                frame = [*prefix, title, rule, header, separator, first, *repeated, second, *notes, total]
+                records = radio_summary("\r\n".join(frame), context=ctx)
+                self.assertEqual([r["channel"] for r in records], [44, 6])
+                diag = ctx.diagnostics
+                self.assertEqual((diag.page_transition_count, diag.repeated_headers_accepted), (0, 1))
+                self.assertEqual((diag.raw_row_count, diag.parsed_record_count, diag.declared_row_count), (2, 2, 2))
+                self.assertTrue(diag.batch_complete)
+                blocks = ctx.local_table.view()["blocks"]
+                self.assertEqual([(b["kind"], len(b["rows"])) for b in blocks], [("selected", 1), ("repeated", 1)])
+                self.assertEqual([b["rows"][0][b["columns"].index("mode")] for b in blocks], ["AP:44+", "AP:6"])
+
+    def test_spectrum_note_at_a_real_pager_keeps_the_observed_page_count(self):
+        title, rule, header, sep, first, second, total = sample()[2].splitlines()
+        page1 = "\n".join([title, rule, header, sep, first]) + "\n"
+        page2 = "\n".join([*SPECTRUM_NOTES, header, sep, second, total])
+        ctx = synthetic_context("show ap radio-summary", pager_break_offsets=(len(page1),))
+        self.assertEqual(len(radio_summary(page1 + page2, context=ctx)), 2)
+        self.assertEqual((ctx.diagnostics.page_transition_count, ctx.diagnostics.repeated_headers_accepted), (1, 1))
+
+    def test_spectrum_explanations_do_not_override_other_boundaries(self):
+        title, rule, header, sep, first, second, total = sample()[2].splitlines()
+        caret, question = SPECTRUM_NOTES
+        for between in ([caret], [question, caret], [caret, question + " changed"],
+                        ["NF: noise floor", caret, question], ["Total Radios:1", caret, question],
+                        [caret, "(LAB) #show ap active", question]):
+            with self.subTest(between=between):
+                ctx = synthetic_context("show ap radio-summary")
+                frame = [title, rule, header, sep, first, *between, header, sep, second, total]
+                with self.assertRaises(ParseError):
+                    radio_summary("\n".join(frame), context=ctx)
+                self.assertFalse(ctx.diagnostics.batch_complete)
+        # A recognized pair is also a valid terminal legend. Without a new header
+        # the scanner must not silently resume consuming rows after it.
+        ctx = synthetic_context("show ap radio-summary")
+        with self.assertRaises(ParseError):
+            radio_summary("\n".join([title, rule, header, sep, first, caret, question, second, total]), context=ctx)
 
     def test_radio_unpaged_repeats_require_populated_groups_and_one_matching_total(self):
         title, underline, header, separator, first, second, total = sample()[2].splitlines()

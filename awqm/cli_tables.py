@@ -1,5 +1,6 @@
 """Identify, split and count fixed-width blocks within an ArubaOS command reply."""
 from bisect import bisect_left
+from collections.abc import Callable
 from array import array
 from dataclasses import dataclass
 import ipaddress
@@ -33,6 +34,26 @@ _PHY_CONT = re.compile(r"^\s*(?:(?:HT|VHT|HE|EHT)\s*:|<n>ss\s*:)", re.I)
 
 def _norm(value):
     return re.sub(r"\s+", " ", value.strip()).lower()
+
+
+_RADIO_MODE_NOTES = (
+    re.compile(r'ap followed by "\^" indicates that spe?ctrum monitoring is enabled? on the radio in ap mode'),
+    re.compile(r'ap followed by "\?" indicates that spe?ctrum monitoring is enabled? on a radio that does not support it'),
+)
+
+
+def _radio_mode_note_end(lines, index):
+    """Recognize the full ordered pair, allowing the spelling printed by older WLCs."""
+    if index >= len(lines) or lines[index].lstrip()[:2].casefold() != "ap":
+        return index
+    pos = index
+    for pattern in _RADIO_MODE_NOTES:
+        if pos >= len(lines) or not pattern.fullmatch(_norm(lines[pos].rstrip().removesuffix(r"\r"))):
+            return index
+        pos += 1
+        while pos < len(lines) and not lines[pos].strip():
+            pos += 1
+    return pos
 
 
 def _cell_positions(line, last_start):
@@ -124,7 +145,7 @@ class ArubaTableParser:
         return cls(starts, tuple(aliases.get(label, label) for label in labels))
 
     @classmethod
-    def after_title(cls, lines, title_index, aliases=None):
+    def after_title(cls, lines, title_index, aliases=None, *, header_note_end=None):
         """Find the first header, optionally stacked on two lines, after a title."""
         pos = title_index + 1
         limit = min(title_index + 8, len(lines))
@@ -134,6 +155,8 @@ class ArubaTableParser:
             pos += 1
         while pos < limit and not lines[pos].strip():
             pos += 1
+        if header_note_end is not None:
+            pos = header_note_end(lines, pos)
         for count in (1, 2):
             separator = pos + count
             if separator >= len(lines) or not lines[separator - 1].strip():
@@ -234,6 +257,7 @@ class TablePolicy:
     client_legend: bool = False
     auxiliary_schemas: tuple[frozenset[str], ...] = ()
     allow_unpaged_counted_headers: bool = False
+    header_note_end: Callable[[list[str], int], int] | None = None
 
 
 @dataclass(frozen=True)
@@ -253,6 +277,7 @@ RADIO_SUMMARY_POLICY = TablePolicy(
     allow_paged_headers=True,
     auxiliary_schemas=(frozenset(("band", "count")),),
     allow_unpaged_counted_headers=True,
+    header_note_end=_radio_mode_note_end,
     legend_starts=(
         (re.compile(r"^\s*NF\s*:", re.I), False),
         (re.compile(r"^\s*TD(?:/TM/TC)?(?:\s*:|\b)", re.I), False),
@@ -553,7 +578,8 @@ def parse_cli_table(
     titled = {}
     for number in title_lines:
         try:
-            titled[number - 1] = ArubaTableParser.after_title(lines, number - 1, aliases)
+            titled[number - 1] = ArubaTableParser.after_title(
+                lines, number - 1, aliases, header_note_end=policy.header_note_end)
         except ValueError:
             pass
     has_target = any(matches(item) for _, item in titled.values())
@@ -643,6 +669,19 @@ def parse_cli_table(
         if skipped is not None:
             skipped.consume(raw, fail)
             continue
+
+        # A documented note can decorate the next header or conclude the table.
+        # Only step over it for the former; the header still must pass the
+        # normal command, layout, continuation and closing-total checks.
+        if policy.header_note_end is not None and not (footer_seen or legend or left_section):
+            following = policy.header_note_end(lines, location)
+            if location < following < len(lines):
+                candidate = header_at(following)
+                if candidate is not None and matches(candidate[1]):
+                    if page_starts and any(pos in page_starts for pos in range(location, following)):
+                        page_starts.add(following)
+                    index = following
+                    continue
 
         # Documented command legends can precede the title or follow its footer.
         if layout is None or footer_seen:
