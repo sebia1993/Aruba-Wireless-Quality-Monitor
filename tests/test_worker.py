@@ -172,8 +172,8 @@ class WorkerTests(unittest.TestCase):
 
         # Case 2: missing counts and mixed-command blocks produce the same reason in both paths.
         for bad_name, bad_text, expected_code in (
-            ("incomplete_repeat", paged_radio.replace("Total Radios:2",""), "TABLE_FOOTER_MISSING"),
-            ("mixed_commands", two_tables + "\n" + db_long, "MULTIPLE_TABLE_BLOCKS"),
+            ("incomplete_repeat", paged_radio.replace("Total Radios:2",""), "AMBIGUOUS_TABLE_BLOCKS"),
+            ("mixed_commands", two_tables, "AMBIGUOUS_TABLE_BLOCKS"),
         ):
             with self.subTest(case=bad_name):
                 bad_replies = dict(replies, **{"show ap radio-summary": make_reply("show ap radio-summary", bad_text)})
@@ -198,12 +198,12 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(original.observed_at, 0)
 
         clock.t = 61
-        session.responses["show ap radio-summary"] += "\n" + session.responses["show ap database long"]
+        session.responses["show ap radio-summary"] += "\n(LAB) #show ap database long\n" + session.responses["show ap database long"]
         w.tick()  # cpuload
         failed = w.tick()  # radio-summary
         self.assertEqual(failed.status, "parse_error")
-        self.assertEqual(failed.reason, "MULTIPLE_TABLE_BLOCKS")
-        self.assertEqual(failed.diagnostics["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(failed.reason, "CLI_RESPONSE_MIXED")
+        self.assertEqual(failed.diagnostics["reason_code"], "CLI_RESPONSE_MIXED")
         self.assertEqual(failed.diagnostics["last_success_at"], 0)
         self.assertEqual(failed.diagnostics["attempt_at"], 61)
         # Previous successful data and timestamp remain untouched (not replaced with 0 rows).

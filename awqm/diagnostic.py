@@ -16,7 +16,8 @@ import sys
 import time
 import warnings
 
-from .collector import PinnedSSH
+from .cli_observation import LocalTable, new_run_id
+from .collector import AP, PinnedSSH
 from .cli_response import (
     PARSE_REASON_LABELS,
     ParseContext,
@@ -25,7 +26,8 @@ from .cli_response import (
 )
 from .ssh_shell import ShellSession,is_ssh_disconnect
 from .aos8 import ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_associations
-from .client import bss_table
+from .client import bss_table, client_table
+from .rf_neighbors import arm_neighbors
 from .worker import DENIED,UNSUPPORTED
 from .storage import Store,disk_level
 
@@ -38,6 +40,19 @@ COMMANDS=(
     ("show ap association",associations,60),
     ("show ap bss-table",bss_table,60),
 )
+LOCAL_DETAIL = {"show ap debug client-table": client_table, "show ap arm neighbors": arm_neighbors}
+
+
+def _detail_ready(readings, outcomes, name):
+    commands = ("show ap database long", "show ap active details")
+    complete = {r["command"] for r in outcomes if r["status"] == "parsed"}
+    if not set(commands).issubset(complete):
+        return False
+    groups = [[row for row in readings[cmd] if row["name"] == name] for cmd in commands]
+    return all(len(group) == 1 for group in groups) and bool(groups[0][0]["ip"]) and (
+        groups[0][0]["ip"] == groups[1][0]["ip"])
+
+
 # Use a separate limit from the continuous scheduler. No retry/backfill.
 AUTH_FAILURES={"AuthenticationException","BadAuthenticationType","PasswordRequiredException"}
 
@@ -49,13 +64,23 @@ class Result:
     bsses:list | None=None
 
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
-                     commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None):
+                     commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None, capture=None, detail=None):
     """One CPU-gated, bounded round. Each successful command is independent evidence."""
     if not commands or commands[0] != COMMANDS[0] or any(cmd not in COMMANDS for cmd in commands):
         raise ValueError("CPU must precede supported read-only commands")
     start=clock()
     results={};at={};out=[]
+    run_id = capture.run_id if capture is not None else new_run_id()
+    if detail is not None:
+        if (capture is None or not isinstance(detail, tuple) or len(detail) != 2 or
+                detail[0] not in LOCAL_DETAIL or not isinstance(detail[1], str) or not AP.fullmatch(detail[1])):
+            raise ValueError("invalid local diagnostic selection")
+        commands = (*commands, (detail[0], LOCAL_DETAIL[detail[0]], 10))
     for name,parse,maximum in commands:
+        target = detail[1] if detail is not None and name == detail[0] else None
+        if target is not None and not _detail_ready(results, out, target):
+            out.append({"command": name, "status": "target_unverified"})
+            continue
         if stopped is not None and stopped.is_set():
             break
         remaining=budget-(clock()-start)
@@ -65,8 +90,25 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
         if on_command_start is not None:
             on_command_start(name)
         attempt_at=int(wall())
+        local_table = LocalTable(capture) if capture is not None else None
+
+        def record(entry, normalized=None):
+            entry["run_id"] = run_id
+            safe = entry.get("diagnostics") or {}
+            structure = safe.get("structure")
+            if structure is not None:
+                structure["trace"]["run_id"] = run_id
+            out.append(entry)
+            if capture is not None:
+                try:
+                    capture.finish(name, normalized, local_table.view(), safe, status=entry["status"])
+                finally:
+                    capture.remove_discard_callback(local_table.discard)
+                    local_table.discard()
+
         try:
-            reply=receive_reply(session,name,timeout=min(maximum,remaining),idle_timeout=min(10,remaining))
+            reply=receive_reply(session,name,target=target,timeout=min(maximum,remaining),
+                                idle_timeout=min(10,remaining),capture=capture)
         except Exception as exc:
             # session.run performs I/O only on the already-open channel. Size,
             # decoder, pager and local validation errors should not prompt a new login.
@@ -91,26 +133,30 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                    "retryable_disconnect":retryable,"diagnostics":diag_dict}
             if reason_code is not None:
                 entry["reason_code"]=reason_code
-            out.append(entry)
+            record(entry)
             break
         raw=reply.text
         ctx=ParseContext.from_reply(reply,attempt_at=attempt_at)
+        ctx.local_table=local_table
         try:
             if DENIED.search(raw):
-                out.append({"command":name,"status":"permission_denied","diagnostics":ctx.diagnostics.to_dict()})
+                record({"command":name,"status":"permission_denied","diagnostics":ctx.diagnostics.to_dict()})
                 if name=="show cpuload" or not continue_on_denied:break
                 continue
             if UNSUPPORTED.search(raw):
-                out.append({"command":name,"status":"unsupported","diagnostics":ctx.diagnostics.to_dict()})
+                record({"command":name,"status":"unsupported","diagnostics":ctx.diagnostics.to_dict()})
                 if name=="show cpuload":break
                 continue
             value=parse(raw,context=ctx)
             done_at=int(wall())
             results[name]=value;at[name]=done_at
-            status="partial" if ctx.diagnostics.dropped_row_count else "parsed"
+            status="partial" if ctx.diagnostics.dropped_row_count or ctx.diagnostics.batch_complete is False else "parsed"
             if status=="parsed":
                 ctx.diagnostics.last_success_at=done_at
-            out.append({"command":name,"status":status,
+            if local_table is not None and name == "show cpuload":
+                local_table.start_block(("CPU (%)",))
+                local_table.row((str(value),))
+            record({"command":name,"status":status,
                         "rows":len(value) if isinstance(value,list) else None,
                         "diagnostics":ctx.diagnostics.to_dict()})
         except (ValueError,TypeError) as exc:
@@ -123,7 +169,7 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                 for key,count in (("received_rows",exc.rows),("header_columns",exc.columns)):
                     if type(count) is int and count>=0:
                         result[key]=count
-            out.append(result)
+            record(result)
             if name=="show cpuload":break
             continue
         if name=="show cpuload" and (value is None or value>=70):
@@ -133,10 +179,14 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
 
 def collect_controller(controller,session,clock=time.monotonic,wall=time.time,budget=30):
     results,at,out=collect_readings(session,clock,wall,budget)
+    return _controller_result(controller, results, at, out)
+
+
+def _controller_result(controller, results, at, out):
     # A partial table can display positively observed rows, but cannot prove
     # a unique network-wide identity or supply a complete association count.
     for entry in out:
-        if entry["status"] == "partial" and entry["command"] != "show ap radio-summary":
+        if entry["status"] == "partial":
             results.pop(entry["command"], None)
     required=("show ap database long","show ap active details","show ap radio-summary")
     if any(k not in results for k in required) or max(at[k] for k in required)-min(at[k] for k in required)>45:
@@ -187,6 +237,17 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
         written=0
         for i in range(0,len(radios),1000):
             written+=store.save_batch(radios[i:i+1000])
+        # Successful idempotent samples also exist in the raw partition, even
+        # when save_batch reports no advance to the latest state.
+        persisted = {}
+        for radio in radios:
+            persisted[radio.controller] = persisted.get(radio.controller, 0) + 1
+        for result in results:
+            for item in result.commands:
+                if item["command"] == "show ap radio-summary":
+                    trace = (item.get("diagnostics") or {}).get("structure", {}).get("trace")
+                    if trace is not None:
+                        trace.update(storage_kind="sqlite", stored_rows=persisted.get(result.controller, 0))
         return {"mode":"diagnostic","field_validated":False,
             "status":"observations_available" if radios else "no_coherent_radio_data",
             "connections":connection,"coherent_controllers":len(snapshots),

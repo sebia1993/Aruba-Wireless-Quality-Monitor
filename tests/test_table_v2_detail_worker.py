@@ -61,7 +61,7 @@ class DetailWorkerDiagnosticsTests(unittest.TestCase):
         _, row = self.collect(NEIGHBORS, "02:00:00:00:07:99", raw)
         self.assertEqual(row["observation"], "parse_error")
         self.assertEqual(row["diagnostics"]["structure"]["reason_code"], "HEADER_MISMATCH")
-        self.assertIn("UNKNOWN", row["diagnostics"]["structure"]["columns"])
+        self.assertIn("UNKNOWN_HEADER", row["diagnostics"]["structure"]["columns"])
         self.assertNotIn("bad-type", json.dumps(row))
         self.assertEqual(len(self.calls), 1)
         self.worker.generation += 1
@@ -81,7 +81,7 @@ class DetailWorkerDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.collect(command, target, raw)[0].status, "success")
         self.clock.t = 1
         row = next(line for line in raw.splitlines() if line.startswith("02:"))
-        bad = row.replace("02:00:00:00:01:01", "02:00:00:00:01:02").replace("22/88", "xx/88")
+        bad = row.replace("02:00:00:00:01:01", "xx:00:00:00:01:02")
         reading, result = self.collect(command, target, raw.replace(row, row + "\n" + bad))
         self.assertEqual(reading.status, "partial")
         self.assertEqual(result["diagnostics"]["last_success_at"], 0)

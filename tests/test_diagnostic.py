@@ -38,7 +38,7 @@ class DiagnosticTests(unittest.TestCase):
                 channel=Channel([b"device>"])
                 session=ShellSession(Transport(channel),clock.now,clock.sleep,max_bytes=32)
                 session.open()
-                channel.chunks=chunks.copy()
+                channel.next_response=chunks.copy()
                 _,_,rows=collect_readings(session,clock=clock.now)
                 self.assertEqual(rows[0]["status"],"transport_error")
                 self.assertIs(rows[0]["retryable_disconnect"],retry)
@@ -121,7 +121,7 @@ class DiagnosticTests(unittest.TestCase):
 
         root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
         good_active = (root / "active_6ghz_sparse_01.txt").read_text(encoding="utf-8")
-        bad_radio = (root / "radio_two_tables_01.txt").read_text(encoding="utf-8") + "\n" + good_active
+        bad_radio = (root / "radio_two_tables_01.txt").read_text(encoding="utf-8")
         good_db = (root / "db_long_normal_01.txt").read_text(encoding="utf-8")
         good_assoc = (root / "assoc_normal_01.txt").read_text(encoding="utf-8")
         good_bss = (root / "bss_pre89_phy_01.txt").read_text(encoding="utf-8")
@@ -145,7 +145,7 @@ class DiagnosticTests(unittest.TestCase):
         results, _, rows = collect_readings(session, clock=clock.now, wall=lambda: 1700000000)
         by_cmd = {r["command"]: r for r in rows}
         self.assertEqual(by_cmd["show ap radio-summary"]["status"], "parse_error")
-        self.assertEqual(by_cmd["show ap radio-summary"]["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(by_cmd["show ap radio-summary"]["reason_code"], "AMBIGUOUS_TABLE_BLOCKS")
         self.assertEqual(by_cmd["show ap active details"]["status"], "parsed")
         self.assertEqual(len(results["show ap active details"]), 2)
         self.assertIsNone(by_cmd["show ap active details"]["diagnostics"]["reason_code"])

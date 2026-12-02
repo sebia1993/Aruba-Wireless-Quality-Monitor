@@ -168,7 +168,7 @@ class ControllerWorker:
         r=Reading(name,status,int(self.wall()),data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
         self.outcomes[name]=r
-        if status=="success" or (status=="partial" and name=="show ap radio-summary"):
+        if status=="success":
             self.latest[name]=r
         inv,active=self.identity_frame
         if name=="show ap database long":
@@ -261,7 +261,7 @@ class ControllerWorker:
                         result=PARSERS[p.name](raw,context=ctx)
                         if p.name=="show cpuload":
                             self.schedule.protection.cpu(result,self.clock())
-                        status="partial" if ctx.diagnostics.dropped_row_count else "success"
+                        status="partial" if ctx.diagnostics.dropped_row_count or ctx.diagnostics.batch_complete is False else "success"
                         if status == "success":
                             ctx.diagnostics.last_success_at = int(self.wall())
                         r=self._record(p.name,status,result,diagnostics=ctx.diagnostics.to_dict())
@@ -750,7 +750,7 @@ class ControllerWorker:
             if self.session is None or any(r is None or r.generation!=self.generation for r in readings):return None
             if any(self.outcomes[k].status!="success" for k in keys[:2]):return None
             radio_status=self.outcomes[keys[2]].status
-            if radio_status not in ("success","partial"):return None
+            if radio_status!="success":return None
             times=[r.observed_at for r in readings]
             now=int(self.wall())
             radio_t=times[2]
@@ -766,7 +766,7 @@ class ControllerWorker:
             assoc=a.data if a and a.generation==self.generation and self.outcomes[a.command].status=="success" and 0<=now-a.observed_at<=150 and abs(a.observed_at-radio_t)<=max_skew else None
             approval=self.field_approval;tag=None;until=None
             v=self.latest.get("show version")
-            if (radio_status=="success" and approval and v and v.generation==self.generation and self.outcomes[v.command].status=="success"
+            if (approval and v and v.generation==self.generation and self.outcomes[v.command].status=="success"
                 and approval.permits(v.data,fingerprint(self.session),radio_t,now,v.observed_at)):
                 tag=approval.tag;until=min(approval.valid_until,v.observed_at+660)
             return ControllerSnapshot(self.controller,radio_t,readings[0].data,readings[1].data,readings[2].data,assoc,

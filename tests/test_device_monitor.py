@@ -79,8 +79,8 @@ class DeviceMonitorTests(unittest.TestCase):
         partial_at = complete_at + 60
         for response, epoch, status, observed in (
             (complete, complete_at, "parsed", complete_at),
-            (partial, partial_at, "partial", partial_at),
-            (complete + "\n" + session.responses["show ap database long"], partial_at + 60, "parse_error", partial_at),
+            (partial, partial_at, "partial", complete_at),
+            (complete + "\n(LAB) #show ap database long\n" + session.responses["show ap database long"], partial_at + 60, "parse_error", complete_at),
         ):
             with self.subTest(status=status):
                 session.responses[command] = response
@@ -100,7 +100,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 result_row = next(row for row in rows if row[0] == command)
                 self.assertTrue(result_row[columns.index("마지막 성공")].startswith(_time_string(complete_at)))
                 columns, radios = state["tables"]["Radio"]
-                observed_label = _time_string(observed) + (" · 이전 값" if status == "parse_error" else "")
+                observed_label = _time_string(observed) + (" · 이전 값" if status != "parsed" else "")
                 self.assertEqual(radios[0][columns.index("Radio 시각")], observed_label)
 
     def test_ap_inventory_includes_down_and_radio_and_bss_counts_remain_distinct(self):
@@ -377,7 +377,7 @@ class DeviceMonitorTests(unittest.TestCase):
                 if name == "show ap radio-summary" and self.calls.count(name) >= 1:
                     self.calls.append(name)
                     orig = self.responses[name]
-                    return orig + "\n" + self.responses["show ap database long"]
+                    return orig + "\n(LAB) #show ap database long\n" + self.responses["show ap database long"]
                 return super().run(name, **kwargs)
 
         monitor = self.monitor(lambda p, pw, *, stopped: FlakyRadio(), interval=.02)
@@ -388,13 +388,13 @@ class DeviceMonitorTests(unittest.TestCase):
         ))
         state = monitor.state("WLC-1")
         radio_source = next(s for s in state["sources"] if s["command"] == "show ap radio-summary")
-        self.assertEqual(radio_source["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(radio_source["reason_code"], "CLI_RESPONSE_MIXED")
         self.assertIsNotNone(radio_source["last_success_at"])
-        self.assertEqual(radio_source["diagnostics"]["reason_code"], "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(radio_source["diagnostics"]["reason_code"], "CLI_RESPONSE_MIXED")
         self.assertEqual(radio_source["diagnostics"]["last_success_at"], int(radio_source["last_success_at"]))
         self.assertIs(radio_source["diagnostics"]["field_validated"], False)
         # Previous Radio rows remain visible with '이전 값', never overwritten with 0 rows.
         self.assertTrue(state["tables"]["Radio"][1])
         self.assertIn("이전 값", str(state["tables"]["Radio"][1]))
-        self.assertIn("여러 표 구획 감지", str(state["tables"]["명령 결과"]))
+        self.assertIn("다른 명령 응답 혼입 감지", str(state["tables"]["명령 결과"]))
         self.assertNotIn("private", str(state))

@@ -15,7 +15,7 @@ from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
 from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
-from .diagnostic import COMMANDS, collect_readings
+from .diagnostic import COMMANDS, LOCAL_DETAIL, collect_readings
 from .worker import BACKOFF
 
 
@@ -28,7 +28,7 @@ OUTCOMES = {
     "parsed": "조회 성공", "permission_denied": "권한 부족", "unsupported": "명령 미지원",
     "parse_error": "응답 형식 미확인", "budget_deferred": "시간 한도로 보류",
     "transport_error": "CLI 통신 실패", "cpu_protection": "CPU 보호로 보류",
-    "not_run": "미실행",
+    "not_run": "미실행", "target_unverified": "대상 AP 확인 필요",
 }
 UNKNOWN = "미확인"
 UNMEASURED = "미측정"
@@ -84,11 +84,13 @@ def _radio_rows(values, dates, partial):
     for radio, key in zip(radios, radio_keys):
         candidates = radio_clients.get(key, ())
         match = radio_clients.pop(key)[0] if key_counts[key] == len(candidates) == 1 and not partial.intersection((ACTIVE, RADIO)) else {}
+        own_count = radio.get("clients_reported", radio.get("clients") is not None)
+        clients = radio.get("clients") if own_count else match.get("clients")
         radio_rows.append((_display(radio["name"]), _display(radio["band"]), _display(radio["channel"]),
             _display(radio["mode"]), _display(radio["utilization"], UNMEASURED),
             _display(radio["interference"], UNMEASURED), _display(radio["noise"], UNMEASURED),
-            _display(match.get("clients"), UNMEASURED), _display(match.get("radio_id")),
-            dates[RADIO], dates[ACTIVE] if match else "—"))
+            _display(clients, UNMEASURED), _display(match.get("radio_id")),
+            dates[RADIO], dates[RADIO] if own_count else dates[ACTIVE] if match else "—"))
     # Active details can supply radio identity, channel and count even when RF metrics fail.
     for (name, _, band, channel), radios in radio_clients.items():
         for radio in radios:
@@ -124,7 +126,10 @@ def _command_status_text(outcome, diag):
         stage = structure.get("stage2") or {}
         return f"부분 조회 · 유효 {stage.get('parsed_record_count', 0)}건 · 제외 {stage.get('dropped_row_count', 0)}행"
     if kind in ("parse_error", "transport_error") and structure.get("reason_code"):
-        return f"{OUTCOMES[kind]} · {structure['reason_code']}"
+        dimensions = [f"{outcome[key]}{unit}" for key, unit in (("received_rows", "행"), ("header_columns", "열"))
+                      if key in outcome]
+        counts = " (" + " · ".join(dimensions) + ")" if dimensions else ""
+        return f"{OUTCOMES[kind]} · {structure['reason_code']}{counts}"
     if kind == "parsed":
         repeated = diag.get("repeated_headers_accepted") if isinstance(diag, dict) else None
         if type(repeated) is int and repeated > 0:
@@ -160,13 +165,13 @@ def _command_status_text(outcome, diag):
 
 def _tables(profile, history, outcomes):
     values, times, partial = history.values, history.times, history.partial
-    previous = {cmd for cmd in times if outcomes.get(cmd, {}).get("status") not in ("parsed", "partial")}
+    previous = {cmd for cmd in times if outcomes.get(cmd, {}).get("status") != "parsed"}
     dates = {cmd: _time_string(times.get(cmd)) + (" · 이전 값" if cmd in previous else "") for cmd in SOURCE_LABELS}
     associations, _ = values.get(ASSOCIATION, (None, {}))
     if ASSOCIATION in partial:
         associations = None
     command_rows = []
-    for cmd in SOURCE_LABELS:
+    for cmd in (*SOURCE_LABELS, *(cmd for cmd in LOCAL_DETAIL if cmd in outcomes)):
         outcome = outcomes.get(cmd, {})
         diag = history.diagnostics.get(cmd) or outcome.get("diagnostics")
         status = _command_status_text(outcome, diag)
@@ -291,6 +296,7 @@ class DeviceMonitor:
         self.on_connection_result = None
         self._slots = {}
         self._states = {}
+        self._histories = {}
         self._closed = False
 
     def configure_interval(self, seconds):
@@ -300,7 +306,9 @@ class DeviceMonitor:
         with self._lock:
             self._interval = seconds
 
-    def start(self, profile, password, *, once=False, probe=False):
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
+        if (detail is not None and capture is None) or (capture is not None and (not once or probe)):
+            raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
         with self._lock:
             if self._closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
@@ -316,9 +324,13 @@ class DeviceMonitor:
                 lease.__enter__()
                 self._owner = lease
             previous = self._states.get(profile.id)
-            self._states[profile.id] = dict(_initial(profile), running=True, status="연결 중", connection="연결 중")
+            initial = _initial(profile)
+            if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
+                initial.update(tables=previous["tables"], observed_at=previous["observed_at"], stale=True,
+                               observation="이전 관측 · 새 수집 대기")
+            self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중")
             login = Future()
-            request = (profile, password, once, probe, self._login_generation, login)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, login)
             if slot is not None:
                 slot.cancel()
                 slot.pending = request
@@ -397,10 +409,12 @@ class DeviceMonitor:
         with self._lock:
             self._stop_locked(id)
             self._states.pop(id, None)
+            self._histories.pop(id, None)
 
     def close(self):
         with self._lock:
             self._closed = True
+            self._histories.clear()
             for id in self._slots:
                 self._stop_locked(id)
 
@@ -473,7 +487,7 @@ class DeviceMonitor:
             self._monitor_request(slot, stopped, *request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, login):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, login):
         id = profile.id
         failures = 0
         history = _ObservationHistory()
@@ -495,9 +509,21 @@ class DeviceMonitor:
                 if stopped.is_set():
                     break
                 key = getattr(session, "host_key_fingerprint", None)
-                if verified_key and key and key != verified_key:
-                    history = _ObservationHistory()
-                    self._publish(id, stopped, **(_initial(profile) | {"running": True, "connection": "SSH 인증 성공"}))
+                if not probe:
+                    identity = (profile.host, profile.username, key)
+                    with self._lock:
+                        if stopped.is_set():
+                            break
+                        cached = self._histories.get(id)
+                        if cached is not None and cached[0] == identity:
+                            # Keep only confirmed readings when a fresh run starts.
+                            history = cached[1]
+                            if verified_key is None:
+                                history.outcomes.clear()
+                                history.diagnostics.clear()
+                        else:
+                            history = _ObservationHistory()
+                            self._histories[id] = (identity, history)
                 verified_key = key
                 hostname, name_status = lookup_hostname(session)
                 self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
@@ -518,7 +544,7 @@ class DeviceMonitor:
                     self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중", retry_at=None)
                     report(result)
                     started = time.monotonic()
-                    final = self._poll(profile, session, stopped, once, history)
+                    final = self._poll(profile, session, stopped, once, history, capture=capture, detail=detail)
                     retry = final.pop("retryable_disconnect", False)
                     # A still-active authenticated peer can survive an operator reset.
                     # A settings change cancels this request before replacing its credentials.
@@ -570,7 +596,7 @@ class DeviceMonitor:
         if not login.done():
             login.set_result("cancelled")
 
-    def _poll(self, profile, session, stopped, once, history=None):
+    def _poll(self, profile, session, stopped, once, history=None, *, capture=None, detail=None):
         if history is None:
             history = _ObservationHistory()
         values, times, outcomes = history.values, history.times, history.outcomes
@@ -586,7 +612,7 @@ class DeviceMonitor:
                 now >= due.get(entry[0], 0) and
                 outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
             readings, at, attempted = collect_readings(session, commands=commands, continue_on_denied=True,
-                                                      stopped=stopped, on_command_start=command_started)
+                                                      stopped=stopped, on_command_start=command_started, capture=capture, detail=detail)
             if stopped.is_set():
                 break
             if ASSOCIATION in readings:
@@ -595,15 +621,21 @@ class DeviceMonitor:
                 name = result["command"]
                 if name == "remaining":
                     continue
-                due[name] = now + PERIODS[name] * self._interval
+                if name in PERIODS:
+                    due[name] = now + PERIODS[name] * self._interval
                 outcomes[name] = result
-                if result["status"] == "partial":
-                    history.partial.add(name)
-                elif result["status"] == "parsed":
+                if name in LOCAL_DETAIL:
+                    # Detail observations exist only inside the in-memory local viewer.
+                    if result["status"] == "parsed":
+                        history.complete_times[name] = at[name]
+                    continue
+                if result["status"] == "parsed":
                     history.partial.discard(name)
                     history.complete_times[name] = at[name]
-            values.update(readings)
-            times.update(at)
+                    values[name] = readings[name]
+                    times[name] = at[name]
+                elif result["status"] == "partial" and name not in times:
+                    history.partial.add(name)
             for result in attempted:
                 name = result["command"]
                 if name == "remaining":
@@ -643,8 +675,12 @@ class DeviceMonitor:
             observed_at = max(times.values(), default=None)
             finished, wall = time.monotonic(), time.time()
             next_poll = None if terminal else wall + self._interval
+            tables = _tables(profile, history, visible_outcomes)
             sources = []
-            for cmd, label in SOURCE_LABELS.items():
+            labels = dict(SOURCE_LABELS)
+            if detail is not None:
+                labels[detail[0]] = "단말 상세" if detail[0] == "show ap debug client-table" else "RF 이웃"
+            for cmd, label in labels.items():
                 outcome = visible_outcomes.get(cmd, {})
                 status = outcome.get("status", "not_run")
                 reason_code = outcome.get("reason_code")
@@ -656,7 +692,22 @@ class DeviceMonitor:
                 next_due = None
                 if next_poll is not None and outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
                     next_due = max(next_poll, wall + due.get(cmd, finished) - finished)
+                if diag is not None:
+                    trace = diag["structure"]["trace"]
+                    if status == "parsed" and cmd not in LOCAL_DETAIL:
+                        # counts describe this local in-memory projection, never a SQL write.
+                        trace["storage_kind"] = "memory"
+                        trace["stored_rows"] = 1 if cmd == CPU else outcome.get("rows")
+                        if cmd == CPU:
+                            trace["displayed_rows"] = 1
+                        elif cmd == BSS:
+                            trace["displayed_rows"] = len(values.get(BSS, ()))
+                        elif cmd == RADIO:
+                            trace["displayed_rows"] = sum(row[9] != "—" for row in tables["Radio"][1])
+                        elif cmd == INVENTORY:
+                            trace["displayed_rows"] = sum(row[6] != "—" for row in tables["AP"][1])
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
+                                    run_id=outcome.get("run_id"),
                                     reason_code=reason_code, diagnostics=diag,
                                     last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
                                     next_due_at=next_due))
@@ -664,7 +715,7 @@ class DeviceMonitor:
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),
                           current_command=None, next_poll_at=next_poll, sources=sources,
-                          tables=_tables(profile, history, visible_outcomes))
+                          tables=tables)
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
                 fields["retryable_disconnect"] = any(r.get("retryable_disconnect", False) for r in attempted)
