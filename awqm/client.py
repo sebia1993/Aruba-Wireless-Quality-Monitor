@@ -6,74 +6,55 @@ successful parse never enables real Airtime automatically.
 from dataclasses import dataclass, asdict
 import re
 from .aos8 import (
-    _attach_field_diagnostics,
     _parse_policy_table,
     cleaned,
     norm,
-    table,
     mac,
     ip,
     band,
-    field_num,
+    nullable_measurement,
     channel_info,
     ParseError,
 )
 from .cli_response import ParseContext
-from .cli_detail_tables import detail_rows, detail_table
+from .cli_detail_tables import detail_table
+from .cli_schema import missing, optional_count, required, schema_records
 from .cli_tables import BSS_TABLE_POLICY
 from .model import delta, number
 from .analysis import retry_ratio,client_quality
 
-MISSING={"","-","NA","N/A"}
-
-def count(value):
-    if value.upper() in MISSING:return None
-    if not re.fullmatch(r"\d+",value):raise ParseError("invalid counter")
-    return int(value)
-
 def client_table(text, *, context: ParseContext | None = None):
-    """Client Table has no documented total footer. Require its final legend.
+    """The final CLI legend confirms the table boundary, not a census of all clients."""
+    fields = {"mac", "essid", "bssid", "assoc_state", "tx_pkts", "rx_pkts"}
+    with detail_table(text, "Client Table", fields, command="show ap debug client-table",
+                      contract="aos8_debug_client_table_v2", context=context) as (rows, diag):
+        return schema_records(rows, diag, _client_record,
+                              identity=lambda row: (row["mac"].lower(), row["bssid"].lower()))
 
-    Transport completeness must also be established before using samples.
-    Never treat an absent MAC as disconnected using this parser.
-    """
-    required = {"mac", "essid", "bssid", "assoc_state", "tx_pkts", "rx_pkts", "tx_retries",
-                "tx_rate", "rx_rate", "last_ack_snr", "last_rx_snr", "idle time", "client health (c/r)"}
-    with detail_table(text, "Client Table", required, command="show ap debug client-table",
-                      contract="aos8_debug_client_table_v2", context=context) as (layout, lines, diag):
-        ends = [i for i, line in enumerate(lines) if re.match(r"^\s*UAPSD:\s*\(", line, re.I)]
-        if len(ends) > 1:
-            raise ParseError("ambiguous client table legend", code="TABLE_FOOTER_AMBIGUOUS")
-        if not ends or not any("ht_state" in line.lower() and "original capabilities" in line.lower()
-                               for line in lines[ends[0]:]):
-            raise ParseError("client table completion unverified", code="TABLE_FOOTER_MISSING")
-        out = []
-        seen = set()
-        for row in detail_rows(layout, lines[:ends[0]]):
-            if not row["mac"] or not row["bssid"]:
-                raise ParseError("incomplete client row", code="TABLE_ROW_LAYOUT")
-            client, bssid = mac(row["mac"]), mac(row["bssid"])
-            if (client, bssid) in seen:
-                raise ParseError("duplicate client/BSSID")
-            seen.add((client, bssid))
-            health = re.fullmatch(r"(N/A|NA|-|\d+(?:\.\d+)?)/(N/A|NA|-|\d+(?:\.\d+)?)",
-                                  row["client health (c/r)"], re.I)
-            if not health:
-                raise ParseError("client/radio health pair invalid")
-            out.append(dict(
-                client_mac=client, bssid=bssid, ssid=row["essid"], assoc_state=row["assoc_state"],
-                tx_packets=count(row["tx_pkts"]), rx_packets=count(row["rx_pkts"]),
-                tx_retries=count(row["tx_retries"]), tx_rate=field_num(row["tx_rate"], 0, 100000),
-                rx_rate=field_num(row["rx_rate"], 0, 100000), ack_snr=field_num(row["last_ack_snr"], -20, 100),
-                rx_snr=field_num(row["last_rx_snr"], -20, 100), idle_seconds=count(row["idle time"]),
-                health=field_num(health[1], 0, 100), radio_health=field_num(health[2], 0, 100),
-                tx_bytes=count(row.get("tx_bytes", "")), rx_bytes=count(row.get("rx_bytes", "")),
-                tx_chains=row.get("tx_chains") or None, rx_chains=row.get("rx_chains") or None,
-                tx_timestamp=row.get("tx_timestamp") or None, rx_timestamp=row.get("rx_timestamp") or None,
-                row_count_verified=False,
-            ))
-            diag.received_row_count = len(out)
-        return out
+
+def _client_record(row):
+    client, bssid = mac(required(row["mac"])), mac(required(row["bssid"]))
+    health = radio_health = None
+    pair = row.get("client health (c/r)")
+    if not missing(pair):
+        token = r"(N/A|NA|Down|-|\*|\d+(?:\.\d+)?|)"
+        match = re.fullmatch(token + "/" + token, pair, re.I)
+        if not match:
+            raise ParseError("invalid client health pair", drop_reason="INVALID_NUMERIC_CAST")
+        health, radio_health = (nullable_measurement(value, 0, 100) for value in match.groups())
+    return dict(
+        client_mac=client, bssid=bssid, ssid=row["essid"], assoc_state=required(row["assoc_state"]),
+        tx_packets=optional_count(row["tx_pkts"]), rx_packets=optional_count(row["rx_pkts"]),
+        tx_retries=optional_count(row.get("tx_retries")), tx_rate=nullable_measurement(row.get("tx_rate"), 0, 100000),
+        rx_rate=nullable_measurement(row.get("rx_rate"), 0, 100000),
+        ack_snr=nullable_measurement(row.get("last_ack_snr"), -20, 100),
+        rx_snr=nullable_measurement(row.get("last_rx_snr"), -20, 100), idle_seconds=optional_count(row.get("idle time")),
+        health=health, radio_health=radio_health, tx_bytes=optional_count(row.get("tx_bytes")),
+        rx_bytes=optional_count(row.get("rx_bytes")), tx_chains=row.get("tx_chains") or None,
+        rx_chains=row.get("rx_chains") or None, tx_timestamp=row.get("tx_timestamp") or None,
+        rx_timestamp=row.get("rx_timestamp") or None, row_count_verified=False,
+    )
+
 
 COUNTERS={"Frames Transmitted":"sent","Success With Retry":"retried","Tx Frames Dropped":"dropped",
           "Dropped After Retry":"retry_dropped","Missed ACKs":"missed_ack","Tx Data Frames":"tx_data",
@@ -108,37 +89,10 @@ def bss_table(text, *, context: ParseContext | None = None):
         diag.parser_contract = "aos8_bss_pre_8_9_v2"
     else:
         diag.parser_contract = "aos8_bss_8_9_plus_v2"
-    result=[]
-    try:
-        for r in parsed.rows:
-            if "phy" in r:
-                # Pre-8.9 PHY values identify the band but do not report channel width.
-                phy=r["phy"].lower()
-                if phy not in ("a","a-ht","a-vht","dot11a","g","g-ht","dot11g"):
-                    raise ParseError("unsupported BSS PHY")
-                radio_band="5GHz" if phy.startswith("a") or phy=="dot11a" else "2.4GHz"
-                width=None
-            elif "band" in r:
-                radio_band=band(r["band"])
-                width=None
-            else:
-                info=r["band/ht-mode/bandwidth"].split("/")
-                if len(info)!=3 or info[2] not in ("20MHz","40MHz","80MHz","160MHz","80+80MHz"):
-                    raise ParseError("unsupported BSS band/width")
-                radio_band=band(info[0])
-                width=info[2]
-            chan=r["ch/eirp/max-eirp"].split("/")
-            if len(chan)!=3:raise ParseError("invalid BSS channel field")
-            channel,_=channel_info(chan[0])
-            role=r.get("cluster","")
-            result.append(dict(bssid=mac(r["bss"]),ssid=r["ess"],ap_name=r["ap name"],ip=ip(r["ip"]),
-                band=radio_band,width=width,channel=channel,forward_mode=r["fm"],role=role,
-                service=r["type"].lower()=="ap",clients=count(r["cur-cl"])))
-    except ParseError as exc:
-        _attach_field_diagnostics(exc, diag)
+    result = schema_records(parsed.rows, diag, _bss_record)
     if "num_associations" in parsed.secondary_totals:
         diag.secondary_totals_present = True
-        if all(item["clients"] is not None for item in result):
+        if not diag.dropped_row_count and all(item["clients"] is not None for item in result):
             if sum(item["clients"] for item in result) == parsed.secondary_totals["num_associations"]:
                 diag.secondary_consistency = "matched"
             else:
@@ -146,10 +100,41 @@ def bss_table(text, *, context: ParseContext | None = None):
                 diag.add_warning("BSS_SECONDARY_TOTAL_MISMATCH")
         else:
             diag.secondary_consistency = "not_comparable"
-    else:
+    elif not diag.secondary_totals_present:
         diag.secondary_totals_present = False
         diag.secondary_consistency = "not_present"
     return result
+
+def _bss_record(row):
+    bssid = mac(required(row["bss"]))
+    width = None
+    if "phy" in row:
+        phy = required(row["phy"]).lower()
+        if phy not in ("a", "a-ht", "a-vht", "dot11a", "g", "g-ht", "dot11g"):
+            raise ParseError("unsupported BSS PHY")
+        radio_band = "5GHz" if phy.startswith("a") or phy == "dot11a" else "2.4GHz"
+    elif "band" in row:
+        radio_band = band(required(row["band"]))
+    else:
+        parts = required(row["band/ht-mode/bandwidth"]).split("/")
+        if len(parts) != 3 or parts[2] not in ("20MHz", "40MHz", "80MHz", "160MHz", "80+80MHz"):
+            raise ParseError("unsupported BSS band/width")
+        radio_band, width = band(parts[0]), parts[2]
+    raw_channel = row["ch/eirp/max-eirp"]
+    channel = None
+    if not missing(raw_channel):
+        match = re.fullmatch(r"(N/A|[^/]*)/(N/A|[^/]*)/(N/A|[^/]*)", raw_channel, re.I)
+        if not match:
+            raise ParseError("invalid BSS channel field", drop_reason="INVALID_NUMERIC_CAST")
+        if not missing(match[1]):
+            channel, _ = channel_info(match[1])
+    role_type = required(row["type"]).lower()
+    if role_type not in ("ap", "am"):
+        raise ParseError("unknown BSS radio type")
+    return dict(bssid=bssid, ssid=row["ess"], ap_name=required(row["ap name"]), ip=ip(required(row["ip"])),
+                band=radio_band, width=width, channel=channel, forward_mode=row["fm"], role=row.get("cluster", ""),
+                service=role_type == "ap", clients=optional_count(row.get("cur-cl")))
+
 
 def match_bss(bssid,ssid,bsses,radios):
     """Do not assume BSSID arithmetic or choose one of several same-band radios."""

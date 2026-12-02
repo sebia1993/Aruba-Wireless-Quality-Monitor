@@ -39,7 +39,6 @@ class ParserTests(unittest.TestCase):
             (radio.removesuffix("Total Radios:2"),"TABLE_FOOTER_MISSING"),
             (radio.replace("Total Radios:2","Total Radios:3"),"TABLE_ROW_COUNT_MISMATCH"),
             (radio+"\nTotal Radios:2","TABLE_FOOTER_AMBIGUOUS"),
-            (radio.replace("-94/ 91/ 5","-94/ xx/ 5"),"FIELD_INVALID"),
         ]
         for raw,code in cases:
             with self.subTest(code=code),self.assertRaises(ParseError) as issue:
@@ -64,9 +63,14 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(len(merge_associations([s,other])[1]),1)
     def test_missing_and_malformed(self):
         _,_,rf,_=sample()
-        for bad in (rf.replace("Total Radios:2","Total Radios:3"),rf.replace("Total Radios:2",""),
-                    rf.replace("-94/ 91/ 5","-94/ 191/5"),rf+"\n--More--"):
+        for bad in (rf.replace("Total Radios:2","Total Radios:3"),rf.replace("Total Radios:2",""),rf+"\n--More--"):
             with self.assertRaises(ParseError):radio_summary(bad)
+        from awqm.cli_response import offline_context
+        for invalid in ("-94/ 191/5", "-94/ xx/ 5"):
+            ctx = offline_context("show ap radio-summary")
+            retained = radio_summary(rf.replace("-94/ 91/ 5", invalid), context=ctx)
+            self.assertEqual([item["band"] for item in retained], ["2.4GHz"])
+            self.assertEqual(ctx.diagnostics.drop_reasons, {"INVALID_NUMERIC_CAST": 1})
         # Missing markers are formatted in a new aligned table, not inserted into
         # an existing fixed-width output where they could shift following fields.
         fields=["Name","Group","AP Type","IP Address","Band","Mode","EIRP/MaxEIRP","NF/U/I","TD","TM","TC"]

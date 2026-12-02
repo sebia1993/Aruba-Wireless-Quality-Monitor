@@ -8,13 +8,14 @@ verified timezone and clock. Do not make a negative inference from absence.
 from dataclasses import dataclass
 from datetime import datetime
 import re
-from .aos8 import mac, band, channel_info, field_num, ParseError
-from .cli_detail_tables import detail_rows, detail_table
+from .aos8 import mac, band, channel_info, nullable_measurement, ParseError
+from .cli_detail_tables import detail_table
+from .cli_schema import missing, optional_count, required, schema_records
 from .cli_response import ParseContext
 
 
 def _last_update(value):
-    if value.upper() in ("", "NA", "N/A", "-"):
+    if missing(value):
         return None, None
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2} +\d{2}:\d{2}:\d{2})(?:\s*\((\d+)\))?", value)
     if not match:
@@ -23,44 +24,48 @@ def _last_update(value):
         datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S")
     except ValueError as exc:
         raise ParseError("invalid neighbor update timestamp") from exc
-    return match[1], int(match[2]) if match[2] is not None else None
+    return match[1], optional_count(match[2])
 
 
 def arm_neighbors(text, *, context: ParseContext | None = None):
-    required = {"bssid", "essid", "channel", "snr", "tx-power", "pl (db)", "ap flags", "last update"}
-    with detail_table(text, "ARM Neighbors", required, command="show ap arm neighbors",
+    fields = {"bssid", "essid", "channel", "snr", "tx-power", "pl (db)", "ap flags", "last update"}
+    with detail_table(text, "ARM Neighbors", fields, command="show ap arm neighbors",
                       contract="aos8_arm_neighbors_v2", context=context,
-                      aliases={"last update (total updates)": "last update"}) as (layout, lines, diag):
-        # Before 8.9 only the eight documented columns identify the unbanded layout.
-        if "phy-type" not in layout.columns and set(layout.columns) != required:
-            raise ParseError("unknown legacy neighbor header", code="TABLE_HEADER_UNRECOGNIZED")
-        out = []
-        seen = set()
-        for row in detail_rows(layout, lines):
-            if not row["bssid"] or not row["channel"]:
-                raise ParseError("incomplete neighbor row", code="TABLE_ROW_LAYOUT")
-            bssid = mac(row["bssid"])
-            phy = band(row["phy-type"]) if "phy-type" in row else None
-            channel, width = channel_info(row["channel"])
-            flags = row["ap flags"].lower()
-            if flags not in ("active", "passive", "indirect"):
-                raise ParseError("unknown discovery method")
-            if (bssid, phy) in seen:
-                raise ParseError("ambiguous duplicate neighbor")
-            seen.add((bssid, phy))
-            stamp, updates = _last_update(row["last update"])
-            # ESSID may contain the source BSSID; it is unnecessary for RF evidence.
-            out.append(dict(
-                bssid=bssid, band=phy, primary_channel=channel, width_candidate=width,
-                channel_raw=row["channel"], snr=field_num(row["snr"], -20, 100),
-                tx_power=field_num(row["tx-power"], -30, 60), path_loss=field_num(row["pl (db)"], 0, 250),
-                discovery=flags, last_update_raw=stamp, total_updates=updates, row_count_verified=False,
-                timestamp_verified=False, receiving_radio_verified=False,
-            ))
-            diag.received_row_count = len(out)
-            if len(out) > 20000:
-                raise ParseError("neighbor table exceeds limit")
-        return out
+                      aliases={"last update (total updates)": "last update"},
+                      validate_layout=_neighbor_layout) as (rows, diag):
+        if len(rows) > 20000:
+            raise ParseError("neighbor table exceeds limit")
+        return schema_records(rows, diag, _neighbor_record,
+                              identity=lambda row: (row["bssid"].lower(), _neighbor_band(row)))
+
+
+def _neighbor_layout(columns, fields):
+    # Before 8.9, the documented eight columns distinguish the unbanded layout
+    # from a newer header with a damaged phy-type field.
+    return "phy-type" in columns or set(columns) == fields
+
+
+def _neighbor_band(row):
+    value = row.get("phy-type")
+    return None if missing(value) else band(value)
+
+
+def _neighbor_record(row):
+    bssid = mac(required(row["bssid"]))
+    phy = _neighbor_band(row)
+    channel, width = (None, None) if missing(row["channel"]) else channel_info(row["channel"])
+    flags = required(row["ap flags"]).lower()
+    if flags not in ("active", "passive", "indirect"):
+        raise ParseError("unknown discovery method")
+    stamp, updates = _last_update(row["last update"])
+    return dict(
+        bssid=bssid, band=phy, primary_channel=channel, width_candidate=width,
+        channel_raw=row["channel"], snr=nullable_measurement(row["snr"], -20, 100),
+        tx_power=nullable_measurement(row["tx-power"], -30, 60), path_loss=nullable_measurement(row["pl (db)"], 0, 250),
+        discovery=flags, last_update_raw=stamp, total_updates=updates, row_count_verified=False,
+        timestamp_verified=False, receiving_radio_verified=False,
+    )
+
 
 def center_mhz(phy,ch):
     if type(ch) is not int:return None
