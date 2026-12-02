@@ -254,19 +254,25 @@ def configure(call, password, *, remember=False, start=False):
                  "hosts": HOSTS})
 
 
-def check_packaged_table_preview(call, capture, device_id, controller_state, *, resized_radio):
+def check_packaged_radio_blocks(call, capture, device_id, controller_state, *, scenario):
     private = browser_api(capture, endpoint="local-capture")
     key = secrets.token_hex(32)
     original = controller_state["replies"][RADIO_COMMAND]
     title, underline, header, rule, first, second, total = original.splitlines()
     repeat_header, repeat_rule = header, rule
     notes = ("Local fixture annotation for a future firmware format.",)
-    if resized_radio:
+    counted = scenario == "matching_total"
+    if scenario != "unknown_note":
         notes = ('AP followed by "^" indicates that spctrum monitoring is enable on the radio in AP mode',
                  'AP followed by "?" indicates that spctrum monitoring is enable on a radio that does not support it')
         group = header.index("Group")
         repeat_header, repeat_rule, second = [line[:group] + " " * 6 + line[group:]
                                               for line in (header, rule, second)]
+    last_noise = "-96/ 24/ 2"
+    if scenario == "mismatched_total":
+        total = "Total Radios:3"
+        second = second.replace(last_noise, "-85/ 67/ 9")
+        last_noise = "-85/ 67/ 9"
     controller_state["replies"][RADIO_COMMAND] = "\n".join(
         (title, underline, header, rule, first, *notes, repeat_header, repeat_rule, second, total))
     started = private({"action": "start", "id": device_id, "view": key, "detail": None, "target": None})
@@ -275,10 +281,12 @@ def check_packaged_table_preview(call, capture, device_id, controller_state, *, 
         data = wait_for("Packaged field view did not receive the radio observation",
                         lambda: private(request)["capture"])
         blocks = data["table"]["blocks"]
-        if (data["status"] != "parse_error" or data["truncated"] or not data["prompt_seen"] or data["page_transitions"]
+        expected_status = "parsed" if counted else "parse_error"
+        kinds = ["selected", "repeated"] if counted else ["preview", "preview"]
+        if (data["status"] != expected_status or data["truncated"] or not data["prompt_seen"] or data["page_transitions"]
                 or any(note not in data["normalized"] or note not in data["raw"] for note in notes)
-                or len(blocks) != 2 or any(len(block["rows"]) != 1 or block["kind"] != "preview" for block in blocks)):
-            raise RuntimeError("Packaged field view did not isolate two unconfirmed device rows")
+                or [block["kind"] for block in blocks] != kinds or any(len(block["rows"]) != 1 for block in blocks)):
+            raise RuntimeError(f"Packaged radio block classification differed in the {scenario} case")
         radio_fields = ("band", "mode", "nf/u/i")
         rows = [tuple(block["rows"][0][block["columns"].index(field)] for field in radio_fields) for block in blocks]
 
@@ -286,14 +294,25 @@ def check_packaged_table_preview(call, capture, device_id, controller_state, *, 
             public = read(call, device_id, "Radio")
             source = next(item for item in public["slots"] if item["id"] == device_id)
             report = next((item for item in source["sources"] if item["command"] == RADIO_COMMAND), None)
-            if report and report["run_id"] == started["run_id"] and report["status"] == "parse_error":
-                return public
+            if report and report["run_id"] == started["run_id"] and report["status"] == expected_status:
+                return public, report
 
-        public = wait_for("Packaged public dashboard did not report the incomplete run", completed_state)
-        marker = "spctrum monitoring" if resized_radio else notes[0]
-        if (rows != [("5", "AP:44+", "-94/ 24/ 5"), ("2.4", "AP:6", "-96/ 24/ 2")]
-                or marker in json.dumps(blocks) or marker in json.dumps(public)):
-            raise RuntimeError("Packaged private rows differed from the fixture or reached a public result")
+        public, report = wait_for("Packaged public dashboard did not report this radio collection", completed_state)
+        if (rows != [("5", "AP:44+", "-94/ 24/ 5"), ("2.4", "AP:6", last_noise)]
+                or any(note in json.dumps(blocks) or note in json.dumps(public) for note in notes)):
+            raise RuntimeError("Packaged radio cells or public note isolation differed")
+        trace = report["diagnostics"]["structure"]["trace"]
+        noise = public["table"]["headers"].index("노이즈(dBm)")
+        published = [row[noise] for row in public["table"]["rows"]]
+        if counted:
+            if (report["rows"] != 2 or report["diagnostics"]["repeated_headers_accepted"] != 1
+                    or sorted(published) != ["-94", "-96"]
+                    or any(trace[name] != 2 for name in ("expected_rows", "separated_rows", "converted_rows", "stored_rows"))):
+                raise RuntimeError("The matched Total Radios did not publish both rows")
+        elif scenario == "mismatched_total":
+            if (report["reason_code"] != "TABLE_ROW_COUNT_MISMATCH" or "-85" in published
+                    or (trace["expected_rows"], trace["separated_rows"], trace["stored_rows"]) != (3, 2, None)):
+                raise RuntimeError("A mismatched Total Radios published a new measurement or lost its count evidence")
     finally:
         controller_state["replies"][RADIO_COMMAND] = original
         private({"action": "close", "view": key})
@@ -448,8 +467,8 @@ def verify(entry, report, wait_for_refresh=False):
                 probed(attempts, len(attempts) - 1)
             if [len(attempts) for attempts, _, _ in devices] != [4, 2, 2 + int(wait_for_refresh), 2, 3, 3]:
                 raise RuntimeError("Unexpected SSH connection")
-            for session_index, resized_radio in ((2, False), (3, True)):
-                check_packaged_table_preview(call, capture, ids[3], devices[3][2], resized_radio=resized_radio)
+            for session_index, scenario in enumerate(("unknown_note", "matching_total", "mismatched_total"), start=2):
+                check_packaged_radio_blocks(call, capture, ids[3], devices[3][2], scenario=scenario)
                 session = collected(devices[3][0], session_index, "Private view did not complete one collection")
                 if not session.disconnected.wait(5):
                     raise RuntimeError("Private field view retained its fixture SSH connection")
@@ -473,7 +492,8 @@ def verify(entry, report, wait_for_refresh=False):
                   "unchanged_devices_queried_after_key_change":len(devices) - 1,
                   "changed_key_status":mismatch["status"], "changed_key_authentication_attempts":len(rejected.attempts),
                   "changed_key_device_commands":len(rejected.commands), "private_table_preview_verified":True,
-                  "resized_radio_preview_verified":True, "stop_closed_connection":True, "local_owner_drain_verified":True,
+                  "counted_radio_blocks_verified":True, "radio_total_mismatch_verified":True,
+                  "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
                   "stored_common_password_blobs":common_count}
         if entry.suffix.lower() == ".exe":

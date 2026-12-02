@@ -49,7 +49,7 @@ HEADER_NOTES = {
 
 
 @contextmanager
-def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=False):
+def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=False, radio_total=2):
     fixture_ap, responses = fixtures(1)
     responses = {key: value.replace(fixture_ap, ap.ljust(len(fixture_ap))) for key, value in responses.items()}
     responses[INVENTORY] = table("AP Database",
@@ -65,7 +65,7 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
         ["Name", "Group", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "Clients"],
         [[ap, "GROUP", "192.0.2.11", "5GHz", "AP^:44+", "18/24", "-94/ 73/ 7", "13"],
          ["PAGED-12", "GROUP", "192.0.2.12", "2.4GHz", "AP?:11", "12/20", "-96/ 36/ 2", "7"]],
-        "Total Radios:2")
+        f"Total Radios:{radio_total}")
     for cmd, notes in HEADER_NOTES.items():
         lines = responses[cmd].splitlines()
         # Each synthetic response has one title, its underline, the headers and rule,
@@ -117,7 +117,7 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
 
 
 def verify(browser):
-    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles") as (url, events, wire):
+    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_radio=True) as (url, events, wire):
         page = browser.new_page()
         page.set_default_timeout(12000)
         try:
@@ -138,6 +138,8 @@ def verify(browser):
             trace = source["diagnostics"]["structure"]["trace"]
             assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (2, 2, 2)
             assert (trace["expected_rows"], trace["separated_rows"], trace["converted_rows"]) == (2, 2, 2)
+            expect(page.locator(f'#source-results tr[data-command="{RADIO}"]')).to_contain_text("Total Radios 일치")
+            assert source["status"] == "parsed" and source["rows"] == 2
             assert source["diagnostics"]["page_transition_count"] == 0
             assert source["diagnostics"]["repeated_headers_accepted"] == 1
             normal_response = json.dumps(api)
@@ -266,20 +268,22 @@ def verify(browser):
                               "converted": trace["converted_rows"], "sqlite": len(radios),
                               "projected": trace["projected_rows"], "displayed": trace["displayed_rows"],
                               "api": "matched", "browser": "matched", "inventory_pagination": "matched",
+                              "counted_radio_blocks": "matched",
                               "search_source_counts": "matched", "unpaged_radio_repeat": "matched",
                               "spectrum_legend_repeat": "matched", "command_legend_repeats": "matched", "cpu": "matched",
                               "first_mismatch": None, "field_verified": False}))
         finally:
             page.close()
     verify_private_preview(browser)
-    verify_private_preview(browser, resized_radio=True)
+    verify_private_preview(browser, mismatched_total=True)
 
 
-def verify_private_preview(browser, *, resized_radio=False):
-    notes = SPECTRUM_LEGEND if resized_radio else ("Unrecognized vendor explanation: rows continue on the following page.",
+def verify_private_preview(browser, *, mismatched_total=False):
+    notes = SPECTRUM_LEGEND if mismatched_total else ("Unrecognized vendor explanation: rows continue on the following page.",
              "Example only: AP-UNRELATED at 192.0.2.250")
     with tempfile.TemporaryDirectory() as temp, replay(
-            Path(temp), ap="LAB-01", radio_notes=notes, resized_radio=resized_radio) as (url, events, wire):
+            Path(temp), ap="LAB-01", radio_notes=notes, resized_radio=mismatched_total,
+            radio_total=3 if mismatched_total else 2) as (url, events, wire):
         page = browser.new_page()
         try:
             page.goto(url)
@@ -294,12 +298,14 @@ def verify_private_preview(browser, *, resized_radio=False):
             public = read.value.json()
             result = next(entry for entry in public["slots"][0]["sources"] if entry["command"] == RADIO)
             assert result["status"] == "parse_error" and result["last_success_at"] is None
-            if resized_radio:
-                assert result["reason_code"] == "AMBIGUOUS_TABLE_BLOCKS"
+            if mismatched_total:
+                assert result["reason_code"] == "TABLE_ROW_COUNT_MISMATCH"
+                trace = result["diagnostics"]["structure"]["trace"]
+                assert (trace["separated_rows"], trace["expected_rows"], trace["stored_rows"]) == (2, 3, None)
             assert events["result"].snapshot is None
             utilization = public["table"]["headers"].index("이용률(%)")
             assert all(row[utilization] == "미측정" for row in public["table"]["rows"])
-            private_markers = ("spctrum monitoring",) if resized_radio else notes
+            private_markers = ("spctrum monitoring",) if mismatched_total else notes
             assert all(marker not in json.dumps(public) for marker in private_markers)
             with page.expect_response(lambda r: r.url.endswith("/api/desktop/local-capture") and
                                       r.request.post_data_json["action"] == "view") as opened:
@@ -324,7 +330,7 @@ def verify_private_preview(browser, *, resized_radio=False):
                 expect(page.locator("#capture-data table").filter(has_text=note)).to_have_count(0)
             expect(page.locator("#capture-data")).to_contain_text("미리보기는 관측값으로 저장하지 않습니다.")
             assert wire.sent.count(RADIO + "\n") == 1
-            marker = "resized_radio_preview" if resized_radio else "diagnostic_table_preview"
+            marker = "radio_total_mismatch" if mismatched_total else "diagnostic_table_preview"
             print(json.dumps({marker: "matched", "published_rf_rows": 0}))
         finally:
             page.close()
