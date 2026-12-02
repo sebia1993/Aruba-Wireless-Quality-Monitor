@@ -52,8 +52,9 @@ def send_paged_radio(channel, body, prompt):
 
 
 @contextmanager
-def controller(host, paging_mode):
-    key = paramiko.RSAKey.generate(2048)
+def controller(host, paging_mode, *, key=None):
+    if key is None:
+        key = paramiko.RSAKey.generate(2048)
     state = {"name": "fixture-" + host.rsplit(".", 1)[1], "deny_name": False, "deny_cli": False}
     prompt = "fixture-prompt>" if paging_mode == "user" else "fixture-prompt*#"
 

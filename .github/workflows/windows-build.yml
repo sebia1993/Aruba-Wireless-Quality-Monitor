@@ -87,6 +87,10 @@ jobs:
           "user 10%, system 10%, idle 80%" | Set-Content -Encoding utf8 cpu-fixture.txt
           & .\dist\AWQM\AWQM.exe --validate-cli cpu cpu-fixture.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $probe = & .\dist\AWQM\AWQM.exe --validate-cli radio tests/fixtures/aruba_cli/radio_doc_01.txt --structure-only | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $probe.status -ne 'parsed' -or $probe.structure.first_row.Count -lt 3 -or $probe.count -lt 1) {
+            throw 'Packaged radio structure validation failed'
+          }
       - name: Frozen client-info Airtime inspection option (no SSH)
         shell: pwsh
         run: |
@@ -264,7 +268,7 @@ jobs:
           } else {
             Write-Warning 'Elevated runner: download relaunch requires the separate non-elevated Windows 11 validation.'
           }
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt pywinpty==3.1.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Hosted Windows images may start OpenSSH on TCP/22, which is the
           # fixed real WLC port and must remain unchanged in the shipped EXE.
@@ -285,6 +289,8 @@ jobs:
             python -m tools.device_settings_validation "$app" "device-settings-result.json" --wait-for-refresh
             $fixtureExit = $LASTEXITCODE
             if ($fixtureExit -ne 0) { throw "Packaged SSH fixture failed: $fixtureExit" }
+            python -m tools.collect_once_validation "$app"
+            if ($LASTEXITCODE -ne 0) { throw 'Frozen --collect-once loopback test failed' }
           } finally {
             if ($restoreSshd) { Start-Service -Name sshd -ErrorAction Stop }
           }
