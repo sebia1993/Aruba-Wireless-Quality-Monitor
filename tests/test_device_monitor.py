@@ -1,6 +1,7 @@
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import paramiko
@@ -68,6 +69,35 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertEqual([bss[k] for k in ("SSID", "BSS 연결 수", "활성 연결 수")], ["DEMO-GUEST", "1", "1"])
         self.assertTrue(all(len(row) == len(cols) for cols, rows in tables.values() for row in rows))
         self.assertTrue(all(row[1] == "조회 성공" for row in tables["명령 결과"][1]))
+
+    def test_radio_trailer_and_wrapped_bss_legend_publish_rows_in_same_round(self):
+        session = Session()
+        samples = Path(__file__).parent / "fixtures" / "aruba_cli"
+        radio_lines = (samples / "radio_doc_01.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(radio_lines[-1], "Total Radios:3")
+        session.responses["show ap radio-summary"] = "\n".join(
+            [*radio_lines[:-3], radio_lines[-1], *radio_lines[-3:-1], "----  ----"]
+        )
+        bss = (samples / "bss_89_810_01.txt").read_text(encoding="utf-8")
+        session.responses["show ap bss-table"] = bss.replace("due to unsupported", "due to\n  unsupported")
+
+        state = self.collect_once(session)
+        statuses = {source["command"]: source["status"] for source in state["sources"]}
+        self.assertEqual(len(statuses), 6)
+        self.assertEqual(set(statuses.values()), {"parsed"}, statuses)
+        counts = {s["command"]: s["diagnostics"]["received_row_count"] for s in state["sources"]}
+        self.assertEqual(counts["show ap radio-summary"], 3)
+        self.assertEqual(counts["show ap bss-table"], 2)
+        radio_rows = state["tables"]["Radio"][1]
+        self.assertEqual({(r[0], r[1], r[2]) for r in radio_rows if r[3].startswith("AP:")}, {
+            ("LAB-AP-01", "2.4GHz", "1"), ("LAB-AP-01", "5GHz", "44"), ("LAB-AP-02", "6GHz", "37"),
+        })
+        bss_rows = state["tables"]["SSID / BSSID"][1]
+        self.assertEqual({(row[1], row[2]) for row in bss_rows if row[3] in ("5GHz", "6GHz")}, {
+            ("LAB-SSID-5G", "02:d4:7e:e6:17:50"), ("LAB-SSID-6G", "02:88:c7:41:64:60"),
+        })
+        for command in statuses:
+            self.assertEqual(session.calls.count(command), 1)
 
     def test_zero_associations_and_unavailable_bss_counter_are_explicit(self):
         session = Session()

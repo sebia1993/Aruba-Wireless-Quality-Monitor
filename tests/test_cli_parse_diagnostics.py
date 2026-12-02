@@ -10,6 +10,8 @@ from awqm import aos8
 from awqm.cli_capabilities import matrix as cli_capabilities_matrix
 from awqm.cli_response import (
     ALLOWED_DIAGNOSTIC_KEYS,
+    FAILURE_SHAPES,
+    FAILURE_STAGES,
     MAX_DIAGNOSTICS_BYTES,
     MAX_POSITION_ITEMS,
     PARSE_REASON_LABELS,
@@ -77,6 +79,21 @@ class _DummySession:
 
 
 class CliParseDiagnosticsTests(unittest.TestCase):
+    def test_failure_location_is_structural_and_optional_for_older_results(self):
+        fields = ("failure_line", "failure_stage", "failure_shape")
+        failure = {"reason_code": "TABLE_ROW_LAYOUT", "failure_line": 9,
+                   "failure_stage": "data", "failure_shape": "empty_first_column"}
+        cleaned = sanitize_diagnostics(failure)
+        self.assertEqual(tuple(cleaned.get(k) for k in fields), (9, "data", "empty_first_column"))
+        for invalid_line in (True, "10", -1, 0, 16_000_002):
+            dirty = {**failure, "failure_line": invalid_line, "failure_stage": SECRETS[0],
+                     "failure_shape": [SECRETS[1]]}
+            sanitized = sanitize_diagnostics(dirty)
+            _assert_clean_diagnostics(self, sanitized)
+            self.assertEqual(tuple(sanitized[k] for k in fields), (None,) * 3)
+        for record in ({"reason_code": "TABLE_ROW_LAYOUT"}, {**failure, "reason_code": None}):
+            self.assertEqual(tuple(sanitize_diagnostics(record)[k] for k in fields), (None,) * 3)
+
     def test_diagnostics_contain_no_identifiers_or_raw(self):
         # 1. Direct sanitize_diagnostics with adversarial / secret inputs
         dirty = {
@@ -127,6 +144,11 @@ class CliParseDiagnosticsTests(unittest.TestCase):
         self.assertIsNotNone(cm.exception.diagnostics)
         _assert_clean_diagnostics(self, cm.exception.diagnostics.to_dict())
         _assert_clean_diagnostics(self, ctx_bad.diagnostics.to_dict())
+        location_keys = ("failure_stage", "failure_line", "failure_shape")
+        bad_diag = ctx_bad.diagnostics.to_dict()
+        failure_location = tuple(bad_diag[key] for key in location_keys)
+        self.assertIn(failure_location[0], FAILURE_STAGES)
+        self.assertIn(failure_location[2], FAILURE_SHAPES)
 
         bad_cpu = "RAW-PAYLOAD-LEAK-TOKEN admin-secret-user 198.51.100.77"
         ctx_cpu = offline_context("show cpuload", received_bytes=len(bad_cpu.encode()))
@@ -169,6 +191,8 @@ class CliParseDiagnosticsTests(unittest.TestCase):
         for cmd, entry in readings.items():
             _assert_clean_diagnostics(self, entry["diagnostics"])
         self.assertEqual(readings["show ap bss-table"]["status"], "parse_error")
+        self.assertEqual(tuple(readings["show ap bss-table"]["diagnostics"][key] for key in location_keys),
+                         failure_location)
 
         # Transport error containing secret text in ShellError message
         err_session = _DummySession({
@@ -198,8 +222,9 @@ class CliParseDiagnosticsTests(unittest.TestCase):
             lambda: now_val,
             lambda: now_val,
             mode="standard",
+            enable_bss=True,
         )
-        for _ in range(5):
+        for _ in range(6):
             worker.tick()
         self.assertIn("show ap radio-summary", worker.outcomes)
         for cmd, outcome in worker.outcomes.items():
@@ -209,6 +234,8 @@ class CliParseDiagnosticsTests(unittest.TestCase):
         self.assertGreaterEqual(len(diag_entries), 5)
         for entry in diag_entries:
             _assert_clean_diagnostics(self, entry["diagnostics"])
+        bss = next(entry["diagnostics"] for entry in diag_entries if entry["command"] == "show ap bss-table")
+        self.assertEqual(tuple(bss[key] for key in location_keys), failure_location)
 
         # 5. DeviceMonitor + DeviceWeb snapshot sanitization
         with tempfile.TemporaryDirectory() as tmp:
@@ -439,6 +466,15 @@ class CliParseDiagnosticsTests(unittest.TestCase):
     def test_reason_codes_registered_across_backend_and_ui(self):
         devices_js = (REPO_ROOT / "awqm" / "static" / "devices.js").read_text(encoding="utf-8")
         diagnostic_js = (REPO_ROOT / "awqm" / "static" / "diagnostic.js").read_text(encoding="utf-8")
+        for name, allowed in (("failureStages", FAILURE_STAGES), ("failureShapes", FAILURE_SHAPES)):
+            maps = []
+            for js in (devices_js, diagnostic_js):
+                match = re.search(r"const " + name + r"\s*=\s*\{([^}]+)\}", js)
+                self.assertIsNotNone(match)
+                labels = dict(re.findall(r'(\w+):\s*"([^"]+)"', match[1]))
+                self.assertEqual(set(labels), allowed)
+                maps.append(labels)
+            self.assertEqual(*maps)
         for code in PARSE_REASON_LABELS:
             self.assertIn(code, devices_js, f"{code} missing from devices.js")
             self.assertIn(code, diagnostic_js, f"{code} missing from diagnostic.js")

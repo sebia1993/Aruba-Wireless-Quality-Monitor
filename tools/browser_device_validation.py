@@ -141,6 +141,7 @@ def verify(output):
                          diagnostics=dict(
                              parser_contract="aos8_radio_summary_v2", command_key="show ap radio-summary",
                              reason_code="TABLE_ROW_COUNT_MISMATCH", warning_codes=[],
+                             failure_stage="after_footer", failure_line=8, failure_shape="footer",
                              title_count=1, title_line_numbers=[1], header_count=1, header_column_count=11,
                              page_transition_count=0, repeated_headers_accepted=0,
                              received_row_count=1, primary_footer_count=1, declared_row_count=3,
@@ -172,17 +173,26 @@ def verify(output):
             expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
             expect(diag_row.locator(".diag-list")).to_contain_text("TABLE_ROW_COUNT_MISMATCH")
             expect(diag_row.locator(".diag-list")).to_contain_text("수신 1행 / 합계 3행")
+            expect(diag_row.locator(".diag-list")).to_contain_text("실패 위치 · 합계 뒤 · 8번째 줄 · 합계 줄")
             diag_row.locator("button.copy-diag").click()
             copied_raw = page.evaluate("window.__awqmLastCopiedDiagnostics")
             copied = json.loads(copied_raw)
             if (copied.get("reason_code") != "TABLE_ROW_COUNT_MISMATCH"
                     or copied.get("received_row_count") != 1
                     or copied.get("declared_row_count") != 3
+                    or (copied.get("failure_stage"), copied.get("failure_line"),
+                        copied.get("failure_shape")) != ("after_footer", 8, "footer")
                     or copied.get("field_validated") is not False):
                 raise RuntimeError("Copied diagnostics JSON did not match expected structure")
             for forbidden in ("192.0.2.", "fixture-WLC", "fixture-only-password"):
                 if forbidden in copied_raw:
                     raise RuntimeError("Copied diagnostics leaked sensitive identifier")
+            success = page.locator("#source-results tr[data-command='show ap active details']")
+            expect(success.locator(".diag-list")).not_to_contain_text("실패 위치")
+            invalid = page.evaluate("safeDiagnosticsCopy({reason_code:'TABLE_ROW_LAYOUT', failure_stage:'fixture-WLC', "
+                                    "failure_line:'8', failure_shape:['data_row']})")
+            if any(invalid[k] is not None for k in ("failure_stage", "failure_line", "failure_shape")):
+                raise RuntimeError("Invalid failure location reached the device copy")
             if devices.monitor.requests != requests_before_diag:
                 raise RuntimeError("Expanding or copying diagnostics triggered collector requests")
             page.locator("#refresh").click()

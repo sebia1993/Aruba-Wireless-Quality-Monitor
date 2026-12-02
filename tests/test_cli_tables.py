@@ -1,8 +1,11 @@
 """State-based table structure parser and repeated-header policy tests (T3)."""
 import json
 import unittest
+from pathlib import Path
 
 from awqm.aos8 import ParseError, table as legacy_table
+from awqm.aos8 import active_details, associations, inventory, radio_summary
+from awqm.client import bss_table
 from awqm.cli_response import (
     CliReply,
     ParseContext,
@@ -42,6 +45,134 @@ def _radio_parts(widths=None):
 
 
 class CliTablesTests(unittest.TestCase):
+    def test_documented_radio_legend_after_sum_with_terminal_rule(self):
+        original = self.fixture("radio_doc_01.txt")
+        body, legends = original.split("NF:", 1)
+        legends, total = legends.split("Total Radios:", 1)
+        expected = radio_summary(original)
+        for rule in ("---------", "----     ----"):
+            text = body + "Total Radios:" + total.strip() + "\nNF:" + legends + rule
+            self.assertEqual(radio_summary(text), expected)
+        cases = [
+            ("arbitrary unexplained sentence.\n---    ---", "UNEXPECTED_TRAILING_DATA", "other"),
+            ("TD: arbitrary unexplained sentence.", "UNEXPECTED_TRAILING_DATA", "other"),
+            ("Unknown section\nColumn A    Column B\n--------    --------\nX           Y", "MULTIPLE_TABLE_BLOCKS", "table_block"),
+            ("Unknown section\n802.11 Mode    # Clients\n-----------    ---------\nx              5", "MULTIPLE_TABLE_BLOCKS", "table_block"),
+        ]
+        for suffix, code, shape in cases:
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(ParseError) as caught:
+                    radio_summary(original.rstrip() + "\n" + suffix)
+                self.assertEqual(caught.exception.code, code)
+                diag = caught.exception.diagnostics
+                self.assertEqual((diag.failure_stage, diag.failure_line, diag.failure_shape),
+                                 ("after_footer", len(original.splitlines()) + 1, shape))
+
+    def test_radio_name_with_legend_prefix_is_a_data_row(self):
+        original = self.fixture("radio_doc_01.txt")
+        for name in ("TD-AP-002", "NF-AP-002", "Mode-AP02", "AP-TEST02"):
+            changed = original.replace("LAB-AP-02", name)
+            row = next(line for line in changed.splitlines() if line.startswith(name))
+            with self.subTest(name=name):
+                self.assertEqual(radio_summary(changed)[-1]["name"], name)
+                with self.assertRaises(ParseError) as caught:
+                    radio_summary(changed + "\n" + row)
+                self.assertEqual(caught.exception.code, "UNEXPECTED_TRAILING_DATA")
+
+    def test_command_specific_flags_after_primary_total(self):
+        for filename, parser, footer in (
+            ("active_6ghz_sparse_01.txt", active_details, "Num APs:2"),
+            ("db_long_normal_01.txt", inventory, "Total APs:3"),
+            ("assoc_normal_01.txt", associations, "Num Clients:2"),
+        ):
+            with self.subTest(filename=filename):
+                original = self.fixture(filename)
+                before, after = original.split("Flags:", 1)
+                if parser is associations:
+                    flag_line, after = after.split("\n", 1)
+                    # Wrap after the first complete flag list entry.
+                    flags = "Flags:" + flag_line.replace(", ", ",\n       ", 1)
+                    changed = (before + after).replace(footer, footer + "\n" + flags)
+                else:
+                    flags, after = after.split(footer)
+                    changed = before + footer + "\nFlags:" + flags + after
+                self.assertEqual(parser(changed), parser(original))
+                row = next(line for line in original.splitlines() if line.startswith("LAB-AP-"))
+                for junk, code in (
+                    (row, "UNEXPECTED_TRAILING_DATA"),
+                    ("Flags: unrelated output", "UNEXPECTED_TRAILING_DATA"),
+                    (footer, "TABLE_FOOTER_AMBIGUOUS"),
+                    ("Another table\nCol One    Col Two\n-------    -------", "MULTIPLE_TABLE_BLOCKS"),
+                ):
+                    with self.assertRaises(ParseError) as caught:
+                        parser(changed + "\n" + junk)
+                    self.assertEqual(caught.exception.code, code)
+
+    @staticmethod
+    def fixture(name):
+        return (Path(__file__).parent / "fixtures" / "aruba_cli" / name).read_text(encoding="utf-8")
+
+    def test_bss_safe_divider_and_wrapped_documented_legends(self):
+        original = self.fixture("bss_89_810_01.txt")
+        expected = bss_table(original)
+        lines = original.splitlines()
+        first = next(i for i, line in enumerate(lines) if line.startswith("02:"))
+        for rule in ("------------------", lines[first - 1]):
+            changed = "\n".join([*lines[:first], "", rule, *lines[first:]])
+            for left, right in (("due to", "unsupported"), ("Spectrum Override", "in effect.")):
+                split = changed.replace(left + " " + right, left + "\n  " + right)
+                self.assertEqual(bss_table(split), expected)
+        self.assertEqual(bss_table(original.replace("unsupported", "unsuppor\n ted")), expected)
+        with self.assertRaises(ParseError) as caught:
+            bss_table(original + "\nChannel followed by completely unrelated output")
+        self.assertEqual(caught.exception.code, "UNEXPECTED_TRAILING_DATA")
+        for bad in ("unsupported made-up remainder.", "02:d4:7e:e6:17:50"):
+            changed = original.replace("due to unsupported configured channel.", "due to\n  " + bad)
+            with self.assertRaises(ParseError) as caught:
+                bss_table(changed)
+            diag = caught.exception.diagnostics
+            self.assertEqual((diag.failure_stage, diag.failure_shape), ("legend", "legend_continuation"))
+            self.assertEqual(diag.failure_line, changed.splitlines().index("  " + bad) + 1)
+
+    def test_bss_bind_only_unambiguous_aligned_tail(self):
+        text = self.fixture("bss_89_810_01.txt")
+        lines = text.splitlines()
+        fm = next(line for line in lines if line.startswith("bss ")).index("fm ")
+        first = next(i for i, line in enumerate(lines) if line.startswith("02:"))
+        row = lines[first]
+        split = "\n".join([*lines[:first], row[:fm].rstrip(), " " * fm + row[fm:], *lines[first + 1:]])
+        self.assertEqual(bss_table(split), bss_table(text))
+        for page_text in (split, split.replace("\n", "\r\n")):
+            offset = page_text.index(" " * fm + row[fm:])
+            ctx = synthetic_context("show ap bss-table", pager_break_offsets=(offset,))
+            with self.subTest(eol=len(page_text)), self.assertRaises(ParseError):
+                bss_table(page_text, context=ctx)
+        for changed in (split.replace("Num APs:2", "Num APs:1"),
+                        split.replace(row[:17], "invalid-bssid", 1),
+                        split.replace(" " * fm + row[fm:], " " * fm + "ZZ", 1),
+                        text.replace(row, row + "\n" + " " * fm + row[fm:])):
+            with self.assertRaises(ParseError):
+                bss_table(changed)
+        for extra, shape in (("                   unknown fragment", "empty_first_column"),
+                             ("------------------", "separator")):
+            changed = text.replace(row, row + "\n" + extra)
+            with self.assertRaises(ParseError) as caught:
+                bss_table(changed)
+            diag = caught.exception.diagnostics
+            self.assertEqual((diag.reason_code, diag.failure_stage, diag.failure_shape, diag.failure_line),
+                             ("TABLE_ROW_LAYOUT", "data", shape, first + 2))
+
+    def test_bss_cut_before_forward_mode_and_followed_by_footer(self):
+        lines = self.fixture("bss_89_810_01.txt").splitlines()
+        header = next(line for line in lines if line.startswith("bss "))
+        last = max(i for i, line in enumerate(lines) if line.startswith("02:"))
+        text = "\n".join([*lines[:last], lines[last][:header.index("fm ")].rstrip(), "Num APs:2"])
+        with self.assertRaises(ParseError) as caught:
+            bss_table(text)
+        diag = caught.exception.diagnostics
+        self.assertEqual((diag.reason_code, diag.failure_stage, diag.failure_shape, diag.failure_line),
+                         ("TABLE_ROW_LAYOUT", "data", "data_row", last + 1))
+
     def test_continuation_header_with_transport_evidence(self):
         _, hdr, sep, rows = _radio_parts()
         required = ("name", "group", "ap type", "ip address", "band", "mode", "eirp/maxeirp", "nf/u/i", "td", "tm", "tc")

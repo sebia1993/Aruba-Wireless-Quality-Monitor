@@ -173,6 +173,11 @@ const parseReasonLabels = {
 const warningLabels = {
   BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"
 };
+const failureStages = {preamble:"표 시작 전", header:"머리글", data:"데이터", legend:"범례", after_footer:"합계 뒤"};
+const failureShapes = {
+  title:"표 제목", header:"열 머리글", separator:"구분선", empty_first_column:"빈 첫 열",
+  legend_continuation:"범례 이어지는 줄", data_row:"데이터 행", footer:"합계 줄", table_block:"표 구획", other:"기타 줄"
+};
 const secondaryLabels = {
   matched:"일치", mismatched:"불일치", not_comparable:"비교 불가", not_present:"부가 합계 미확인"
 };
@@ -187,6 +192,11 @@ const expandedDiagnostics = new Set();
 function safeDiagnosticsCopy(diag) {
   const out = {};
   for (const key of diagAllowlist) out[key] = diag[key] ?? null;
+  const failed = typeof diag.reason_code === "string" && Object.hasOwn(parseReasonLabels, diag.reason_code);
+  out.reason_code = failed ? diag.reason_code : null;
+  out.failure_stage = failed && typeof diag.failure_stage === "string" && Object.hasOwn(failureStages, diag.failure_stage) ? diag.failure_stage : null;
+  out.failure_line = failed && Number.isSafeInteger(diag.failure_line) && diag.failure_line >= 1 && diag.failure_line <= 16000001 ? diag.failure_line : null;
+  out.failure_shape = failed && typeof diag.failure_shape === "string" && Object.hasOwn(failureShapes, diag.failure_shape) ? diag.failure_shape : null;
   out.warning_codes = Array.isArray(diag.warning_codes) ? diag.warning_codes.filter(w => w in warningLabels) : [];
   out.title_line_numbers = Array.isArray(diag.title_line_numbers) ? diag.title_line_numbers.slice(0, 20) : [];
   out.field_validated = false;
@@ -279,6 +289,7 @@ function diagnosticsCell(slotId, source) {
     ? safe.warning_codes.map(w => w + " (" + warningLabels[w] + ")").join(", ")
     : "없음";
   const linesText = safe.title_line_numbers.length ? " (줄: " + safe.title_line_numbers.join(", ") + ")" : "";
+  const location = [failureStages[safe.failure_stage], safe.failure_line && safe.failure_line + "번째 줄", failureShapes[safe.failure_shape]].filter(Boolean);
   const items = [
     "오류 코드: " + codeText,
     "경고: " + warnText,
@@ -288,6 +299,7 @@ function diagnosticsCell(slotId, source) {
     "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
     "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
   ];
+  if (location.length) items.push(["실패 위치", ...location].join(" · "));
   for (const text of items) list.append(el("li", text));
   details.append(list);
   const copyBtn = el("button", "진단 정보 복사");

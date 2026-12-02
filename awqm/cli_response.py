@@ -18,6 +18,9 @@ VALID_NO_PAGING_STATUS = frozenset(
 VALID_SECONDARY_CONSISTENCY = frozenset(
     ("matched", "mismatched", "not_comparable", "not_present")
 )
+FAILURE_STAGES = frozenset(("preamble", "header", "data", "legend", "after_footer"))
+FAILURE_SHAPES = frozenset(("title", "header", "separator", "empty_first_column", "legend_continuation",
+                            "data_row", "footer", "table_block", "other"))
 
 MAX_DIAGNOSTICS_BYTES = 16 * 1024
 MAX_POSITION_ITEMS = 20
@@ -54,6 +57,9 @@ ALLOWED_DIAGNOSTIC_KEYS = frozenset((
     "parser_contract",
     "command_key",
     "reason_code",
+    "failure_stage",
+    "failure_line",
+    "failure_shape",
     "warning_codes",
     "title_count",
     "title_line_numbers",
@@ -213,16 +219,26 @@ class ParseDiagnostics:
     last_success_at: int | None = None
     source_kind: str = "legacy"
     field_validated: bool = False
+    failure_stage: str | None = None
+    failure_line: int | None = None
+    failure_shape: str | None = None
 
     def add_warning(self, code):
         if code in WARNING_REASON_LABELS and code not in self.warning_codes:
             self.warning_codes = (*self.warning_codes, code)
 
     def to_dict(self):
+        reason = _safe_reason(self.reason_code)
+        stage = self.failure_stage
+        shape = self.failure_shape
+        line = self.failure_line
         payload = {
             "parser_contract": _safe_contract(self.parser_contract),
             "command_key": _safe_command(self.command_key),
-            "reason_code": _safe_reason(self.reason_code),
+            "reason_code": reason,
+            "failure_stage": stage if reason and isinstance(stage, str) and stage in FAILURE_STAGES else None,
+            "failure_line": line if reason and type(line) is int and 1 <= line <= 16_000_001 else None,
+            "failure_shape": shape if reason and isinstance(shape, str) and shape in FAILURE_SHAPES else None,
             "warning_codes": _safe_warnings(self.warning_codes),
             "title_count": _non_negative_int(self.title_count),
             "title_line_numbers": _safe_positions(self.title_line_numbers),
@@ -279,6 +295,9 @@ def sanitize_diagnostics(value):
         parser_contract=_safe_contract(value.get("parser_contract", "")),
         command_key=_safe_command(value.get("command_key", "")),
         reason_code=_safe_reason(value.get("reason_code")),
+        failure_stage=value.get("failure_stage"),
+        failure_line=value.get("failure_line"),
+        failure_shape=value.get("failure_shape"),
         warning_codes=tuple(_safe_warnings(value.get("warning_codes", ()))),
         title_count=_non_negative_int(value.get("title_count")),
         title_line_numbers=tuple(_safe_positions(value.get("title_line_numbers", ()))),

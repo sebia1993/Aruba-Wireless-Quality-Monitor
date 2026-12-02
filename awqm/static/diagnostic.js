@@ -1231,6 +1231,11 @@ function operationsPanel(){
         CLI_BOUNDARY_UNCONFIRMED:"명령 응답 경계 미확인",FIELD_INVALID:"필드 값 또는 단위를 해석할 수 없음"
       };
       const warningLabels={BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"};
+      const failureStages = {preamble:"표 시작 전", header:"머리글", data:"데이터", legend:"범례", after_footer:"합계 뒤"};
+      const failureShapes = {
+        title:"표 제목", header:"열 머리글", separator:"구분선", empty_first_column:"빈 첫 열",
+        legend_continuation:"범례 이어지는 줄", data_row:"데이터 행", footer:"합계 줄", table_block:"표 구획", other:"기타 줄"
+      };
       const diagAllowlist=[
         "parser_contract","command_key","reason_code","warning_codes","title_count","title_line_numbers",
         "header_count","header_column_count","page_transition_count","repeated_headers_accepted",
@@ -1241,6 +1246,11 @@ function operationsPanel(){
       function safeDiag(d){
         const copy={};
         for(const k of diagAllowlist)copy[k]=d[k]??null;
+        const failed = typeof d.reason_code === "string" && Object.hasOwn(parseReasons, d.reason_code);
+        copy.reason_code = failed ? d.reason_code : null;
+        copy.failure_stage = failed && typeof d.failure_stage === "string" && Object.hasOwn(failureStages, d.failure_stage) ? d.failure_stage : null;
+        copy.failure_line = failed && Number.isSafeInteger(d.failure_line) && d.failure_line >= 1 && d.failure_line <= 16000001 ? d.failure_line : null;
+        copy.failure_shape = failed && typeof d.failure_shape === "string" && Object.hasOwn(failureShapes, d.failure_shape) ? d.failure_shape : null;
         copy.warning_codes=Array.isArray(d.warning_codes)?d.warning_codes.filter(w=>w in warningLabels):[];
         copy.title_line_numbers=Array.isArray(d.title_line_numbers)?d.title_line_numbers.slice(0,20):[];
         copy.field_validated=false;
@@ -1253,12 +1263,14 @@ function operationsPanel(){
         const box=el("details");
         box.append(el("summary","진단 상세"));
         const m=v=>v==null?"미확인":String(v);
+        const location = [failureStages[safe.failure_stage], safe.failure_line && safe.failure_line + "번째 줄", failureShapes[safe.failure_shape]].filter(Boolean);
         const parts=[
           "오류 코드: "+(safe.reason_code||"없음"),
           "페이지 경계: "+m(safe.page_transition_count)+"회 · 반복 머리글: "+m(safe.repeated_headers_accepted)+"회",
           "제목/머리글: "+m(safe.title_count)+"회 / "+m(safe.header_count)+"회 · 열 "+m(safe.header_column_count)+"개",
           "행수/합계: "+m(safe.received_row_count)+" / "+m(safe.declared_row_count)+" · 부가: "+(safe.secondary_consistency||"미확인")
         ];
+        if (location.length) parts.push(["실패 위치", ...location].join(" · "));
         if(safe.warning_codes.length)parts.push("경고: "+safe.warning_codes.map(w=>warningLabels[w]||w).join(", "));
         for(const line of parts)box.append(el("div",line));
         const btn=el("button","진단 정보 복사");

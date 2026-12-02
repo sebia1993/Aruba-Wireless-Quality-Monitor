@@ -308,14 +308,35 @@ def check_anchor_and_rf_evidence(page, view):
         {"ap_name":ap,"received_at":now,**record[2]} for (ap,_),record in path.records.items()]}
     version = {"id":"C01", "command":"show version", "implementation":"base", "configured":True,
                "observation":"parsed_response", "observed_at":now, "firmware":"8.10.0.23"}
+    bss_error = {"id":"B01", "command":"show ap bss-table", "implementation":"base", "configured":True,
+                 "observation":"parse_error", "observed_at":now, "reason_code":"TABLE_ROW_LAYOUT",
+                 "diagnostics":{"reason_code":"TABLE_ROW_LAYOUT", "failure_stage":"data",
+                                "failure_line":11, "failure_shape":"empty_first_column"}}
+    malformed = {**bss_error, "id":"R01", "command":"show ap radio-summary",
+                 "diagnostics":{"reason_code":"TABLE_ROW_LAYOUT", "failure_stage":"fixture-WLC",
+                                "failure_line":"8", "failure_shape":["data_row"]}}
     with view.lock:
         view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence,
-                                                "cli_capabilities":[version]}]}
+                                                "cli_capabilities":[version,bss_error,malformed]}]}
     page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
     matrix=page.locator("details").filter(has=page.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True))
-    matrix.locator("summary").click()
+    matrix.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True).click()
     expect(matrix.get_by_text("기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 8.10.0.23",exact=False)).to_be_visible()
     expect(matrix.get_by_text("기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 미확인",exact=True)).to_be_visible()
+    bss_details=matrix.get_by_role("row").filter(has_text="show ap bss-table")
+    bss_details.get_by_text("진단 상세",exact=True).click()
+    expect(bss_details.get_by_text("실패 위치 · 데이터 · 11번째 줄 · 빈 첫 열",exact=True)).to_be_visible()
+    bss_details.get_by_role("button",name="진단 정보 복사").click()
+    copied=json.loads(page.evaluate("window.__awqmLastCopiedDiagnostics"))
+    require((copied.get("failure_stage"),copied.get("failure_line"),copied.get("failure_shape"))==
+            ("data",11,"empty_first_column"),"Admin diagnostic copy lost the failure location")
+    invalid=matrix.get_by_role("row").filter(has_text="show ap radio-summary")
+    invalid.get_by_text("진단 상세",exact=True).click()
+    expect(invalid).not_to_contain_text("실패 위치")
+    invalid.get_by_role("button",name="진단 정보 복사").click()
+    cleaned=json.loads(page.evaluate("window.__awqmLastCopiedDiagnostics"))
+    require(all(cleaned[k] is None for k in ("failure_stage","failure_line","failure_shape")),
+            "Invalid failure location reached the admin copy")
     rf=page.locator("details").filter(has=page.get_by_text("승인 AP 주변 채널 RF 관측 (D04)",exact=True))
     rf.locator("summary").click()
     marked=rf.get_by_role("row").filter(has_text="조회 조건과 일치")
@@ -738,6 +759,7 @@ def browser_test(output, display_channels=()):
                         expect(association).to_contain_text("이력 수집 비활성 또는 현장 승인 만료")
                         check_anchor_and_rf_evidence(page,view)
                         result["scenarios"]["uac_status_and_trigger_channel"]="pass"
+                        result["scenarios"]["admin_cli_parse_diagnostics_and_copy"]="pass"
                         capacity=page.locator("#selected-history-capacity")
                         expect(capacity).to_contain_text("저장 이력 24 / 50000건")
                         expect(capacity).to_contain_text("조회 범위 밖에 보존된 이력 0건")

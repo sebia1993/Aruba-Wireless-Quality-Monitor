@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import re
 
 from .cli_response import ParseContext, ParseDiagnostics
+from .collector import MAC
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 FAIL = re.compile(
@@ -22,17 +23,36 @@ ANY_SEP = re.compile(r"\s*-+(?:\s+-+)*\s*")
 TITLE_UNDERLINE = re.compile(r"\s*-{3,}\s*")
 UNKNOWN_LEGEND_SHAPE = re.compile(r"^\s*[A-Za-z][A-Za-z0-9 /_-]{0,30}:\s*\S")
 
-_FLAG_EQ_CONT = re.compile(
-    r"^\s*[A-Za-z0-9][+-]?\s*=\s*[^;=]+(?:;\s*[A-Za-z0-9][+-]?\s*=\s*[^;=]+)*;?\s*$"
-)
-_FLAG_COLON_CONT = re.compile(
-    r"^\s*[A-Za-z0-9]\s*:\s*[^:,]+(?:,\s*[A-Za-z0-9]\s*:\s*[^:,]+)*,?\s*$"
-)
+_EQ_FLAG = r"[a-zA-Z0-9][+-]?\s*=\s*[^;=\s][^;=]*"
+_COLON_FLAG = r"[a-zA-Z0-9]\s*:\s*[^:,\s][^:,]*"
+_EQ_LIST = rf"{_EQ_FLAG}(?:;\s*{_EQ_FLAG})*;?\s*$"
+_COLON_LIST = rf"{_COLON_FLAG}(?:,\s*{_COLON_FLAG})*,?\s*$"
+_FLAG_EQ_CONT = re.compile(r"^\s*" + _EQ_LIST)
+_FLAG_COLON_CONT = re.compile(r"^\s*" + _COLON_LIST)
+_EQ_FLAGS_LEGEND = ((re.compile(r"^\s*Flags\s*:\s*" + _EQ_LIST, re.I), True),)
+_COLON_FLAGS_LEGEND = ((re.compile(r"^\s*Flags\s*:\s*" + _COLON_LIST, re.I), True),)
 _PHY_CONT = re.compile(r"^\s*(?:(?:HT|VHT|HE|EHT)\s*:|<n>ss\s*:)", re.I)
+_HEADER_LABEL = re.compile(r"(?=[a-z0-9 /#_.()-]*[a-z])[a-z0-9#][a-z0-9 /#_.()-]*")
+_CHANNEL_LEGENDS = (
+    'channel followed by "*" indicates channel selected due to unsupported configured channel.',
+    '"spectrum" followed by "^" indicates local spectrum override in effect.',
+)
+_RADIO_METRIC_LEGENDS = (
+    (re.compile(r"^\s*NF\s*:\s*Noise Floor\s*\(dBm\)\s*;\s*U\s*:\s*Utilization\s*\(%\)"
+                r"\s*;\s*I\s*:\s*Interference\s*\(%\)\s*$", re.I), False),
+    (re.compile(r"^\s*TD(?:/TM/TC)?\s*:\s*Time used by data frames\s*\(%\)\s*;\s*"
+                r"TM\s*:\s*time used by (?:mgnt|mgmt|management) frames\s*\(%\)\s*;\s*"
+                r"(?:TC\s*:\s*)?time used by (?:ctrl|control) frames\s*\(%\)\s*$", re.I), False),
+)
 
 
 def _norm(value):
     return re.sub(r"\s+", " ", value.strip()).lower()
+
+
+def _literal_legend(sentence):
+    words = r"\s+".join(map(re.escape, sentence.split()))
+    return re.compile(r"^\s*" + words + r"\s*$", re.I), False
 
 
 class TableScanError(ValueError):
@@ -75,12 +95,11 @@ RADIO_SUMMARY_POLICY = TablePolicy(
     command_key="show ap radio-summary",
     column_aliases=(("eirp/max eirp", "eirp/maxeirp"),),
     allow_paged_headers=True,
-    legend_starts=(
-        (re.compile(r"^\s*NF\s*:", re.I), False),
-        (re.compile(r"^\s*TD(?:/TM/TC)?(?:\s*:|\b)", re.I), False),
+    legend_starts=_RADIO_METRIC_LEGENDS + (
         (re.compile(r"^\s*Mode\s*:", re.I), False),
         (re.compile(r"^\s*AP\s+followed\s+by\b", re.I), False),
     ),
+    post_footer_legend_starts=_RADIO_METRIC_LEGENDS,
 )
 
 ACTIVE_DETAILS_POLICY = TablePolicy(
@@ -97,6 +116,12 @@ ACTIVE_DETAILS_POLICY = TablePolicy(
     ),
     legend_continuations=(_FLAG_EQ_CONT,),
     primary_footer_aliases=(re.compile(r"^Total APs:\s*(\d+)$", re.I),),
+    post_footer_legend_starts=_EQ_FLAGS_LEGEND + tuple(_literal_legend(line) for line in (
+        *_CHANNEL_LEGENDS,
+        "Channel flags: +/- = 40 MHz, E = 80 MHz, S = 160 MHz, E+E = 80 + 80 MHz (i.e. 36E+149E)",
+        "Cluster Role: U = UAC, A = AAC, SU = Standby UAC , SA = Standby AAC",
+    )),
+    post_footer_legend_continuations=(_FLAG_EQ_CONT,),
 )
 
 DATABASE_LONG_POLICY = TablePolicy(
@@ -105,6 +130,8 @@ DATABASE_LONG_POLICY = TablePolicy(
     allow_paged_headers=True,
     legend_starts=((re.compile(r"^\s*Flags\s*:", re.I), True),),
     legend_continuations=(_FLAG_EQ_CONT,),
+    post_footer_legend_starts=_EQ_FLAGS_LEGEND,
+    post_footer_legend_continuations=(_FLAG_EQ_CONT,),
 )
 
 ASSOCIATION_POLICY = TablePolicy(
@@ -123,6 +150,8 @@ ASSOCIATION_POLICY = TablePolicy(
         (re.compile(r"^\s*PHY\s+Details\s*:", re.I), True),
     ),
     legend_continuations=(_PHY_CONT, _FLAG_COLON_CONT),
+    post_footer_legend_starts=_COLON_FLAGS_LEGEND,
+    post_footer_legend_continuations=(_FLAG_COLON_CONT,),
     secondary_totals=(
         ("dual_band_total", re.compile(r"^Total num of dual-band capable clients:\s*(.+)$", re.I)),
         ("dual_band_24g", re.compile(r"^Total num of dual-band capable clients in 2\.4G(?:Hz)? band:\s*(.+)$", re.I)),
@@ -140,14 +169,10 @@ BSS_TABLE_POLICY = TablePolicy(
         (re.compile(r"^\s*fm\s*\(forward mode\)\s*:", re.I), False),
         (re.compile(r"^\s*cluster\s*\(cluster role\)\s*:", re.I), False),
     ),
-    legend_starts=(
-        (re.compile(r"^\s*Channel\s+followed\s+by\b", re.I), False),
-        (re.compile(r'^\s*"?Spectrum"?\s+followed\s+by\b', re.I), False),
-    ),
     secondary_totals=(
         ("num_associations", re.compile(r"^Num Associations:\s*(.+)$", re.I)),
     ),
-    post_footer_legend_starts=((re.compile(r"^\s*Flags\s*:", re.I), True),),
+    post_footer_legend_starts=_EQ_FLAGS_LEGEND,
     post_footer_legend_continuations=(_FLAG_EQ_CONT,),
 )
 
@@ -228,11 +253,60 @@ def _match_secondary_total(stripped, secondary_specs):
 
 
 def _looks_like_following_table_block(entries, start_idx, alias_map):
-    """Check whether lines at start_idx open another table block (title+sep or hdr+sep)."""
+    """Require recognizable aligned column labels in addition to a dashed line."""
     if start_idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[start_idx + 1][3]):
-        return True
-    sep_idx, _, _ = _locate_header_after_title(entries, start_idx, alias_map)
-    return sep_idx is not None
+        sep_idx = start_idx + 1
+        spans, cols = _parse_header_pair(entries[start_idx][3], entries[sep_idx][3], alias_map)
+    else:
+        sep_idx, spans, cols = _locate_header_after_title(entries, start_idx, alias_map)
+        if sep_idx is None:
+            return False
+    header = entries[sep_idx - 1][3]
+    return (len(set(cols)) == len(cols) and
+            all(_HEADER_LABEL.fullmatch(col) and start < len(header)
+                and not header[start].isspace() and (start == 0 or header[start - 1].isspace())
+                for col, start in zip(cols, spans)))
+
+
+def _bss_legend_end(entries, start):
+    """Consume soft or hard line breaks only when the full vendor sentence matches."""
+    furthest = start
+    for sentence in _CHANNEL_LEGENDS:
+        end = start
+        remaining = sentence
+        while end < len(entries):
+            part = _norm(entries[end][3])
+            if not part or not remaining.startswith(part):
+                break
+            remaining = remaining[len(part):]
+            end += 1
+            if not remaining:
+                return end, True
+            remaining = remaining.lstrip(" ")
+        furthest = max(furthest, end)
+    return furthest, False
+
+
+def _aligned_bss_tail(entries, idx, raw, row, columns, spans, required, one_of, page_offsets):
+    """Recover a single indented forwarding-mode tail with no missing or overlapping identity."""
+    if row.get("fm") != "" or not MAC.fullmatch(row.get("bss", "")) or idx + 1 >= len(entries):
+        return None
+    forward_index = columns.index("fm")
+    forward_start = spans[forward_index]
+    identity = set(required).difference({"fm"}) | set(one_of).intersection(columns)
+    if len(raw.rstrip()) > forward_start or not identity.issubset(columns[:forward_index]):
+        return None
+    if not all(row[col] for col in identity):
+        return None
+    _, _, tail_end, tail = entries[idx + 1]
+    if not tail.startswith(" " * forward_start) or len(tail) <= forward_start:
+        return None
+    end = spans[forward_index + 1] if forward_index + 1 < len(spans) else None
+    if not re.fullmatch(r"[TSDB][spban]*", tail[forward_start:end].rstrip()):
+        return None
+    if any(entries[idx][1] < position <= tail_end for position in page_offsets):
+        return None
+    return raw.rstrip().ljust(forward_start) + tail[forward_start:]
 
 
 def parse_cli_table(
@@ -259,9 +333,17 @@ def parse_cli_table(
     if not diag.command_key:
         diag.command_key = policy.command_key
     diag.field_validated = False
+    diag.failure_stage = diag.failure_line = diag.failure_shape = None
 
-    def fail(message, code):
+    stage = None
+    line_no = None
+
+    def fail(message, code, shape="other", *, at_stage=None):
         diag.reason_code = code
+        if stage:
+            diag.failure_stage = at_stage or stage
+            diag.failure_line = line_no
+            diag.failure_shape = shape
         raise TableScanError(message, code=code, diagnostics=diag)
 
     if not isinstance(text, str) or len(text) > 16_000_000:
@@ -287,6 +369,9 @@ def parse_cli_table(
         and clean == text
     ):
         pager_offsets = context.evidence.pager_break_offsets
+    can_align_bss_tail = policy is BSS_TABLE_POLICY and not (
+        context and context.evidence.pager_break_offsets and not pager_offsets
+    )
     consumed_breaks = set()
 
     def available_pager_break(line_start):
@@ -316,8 +401,10 @@ def parse_cli_table(
     diag.secondary_totals_present = False
     diag.secondary_consistency = "not_present"
 
+    stage = "preamble"
     if diag.title_count == 0:
-        fail("table missing", "TABLE_TITLE_MISSING")
+        line_no = None
+        fail("table missing", "TABLE_TITLE_MISSING", "title")
 
     alias_map = dict(policy.column_aliases)
     primary_re = re.compile(footer, re.I)
@@ -328,7 +415,7 @@ def parse_cli_table(
     first_spans = None
     first_cols = None
     while idx < len(entries):
-        _, _, _, raw = entries[idx]
+        line_no, _, _, raw = entries[idx]
         if not raw.strip():
             idx += 1
             continue
@@ -337,7 +424,9 @@ def parse_cli_table(
             if spans is not None:
                 diag.header_column_count = len(spans)
             if sep_idx is None or not _valid_header(cols, required, one_of):
-                fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED")
+                if sep_idx is not None:
+                    line_no = entries[sep_idx - 1][0]
+                fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED", "header", at_stage="header")
             first_spans = spans
             first_cols = cols
             diag.header_count = 1
@@ -353,14 +442,19 @@ def parse_cli_table(
             idx += 1
             continue
         if _looks_like_following_table_block(entries, idx, alias_map):
-            fail("multiple table blocks detected before target table", "MULTIPLE_TABLE_BLOCKS")
+            fail("multiple table blocks detected before target table", "MULTIPLE_TABLE_BLOCKS", "table_block")
         fail("unexpected preamble before table title", "UNEXPECTED_TRAILING_DATA")
 
     if first_cols is None:
         fail("table missing", "TABLE_TITLE_MISSING")
 
     # State 1: IN_DATA -> State 2: IN_PRE_FOOTER_LEGEND -> State 3: AFTER_PRIMARY_FOOTER
-    state = "IN_DATA"
+    stage = "data"
+    header_separator = entries[idx - 1][3].strip()
+    while idx < len(entries) and not entries[idx][3].strip():
+        idx += 1
+    body_start = idx
+    footer_line = None
     rows = []
     declared_total = None
     footer_alias_used = False
@@ -369,43 +463,65 @@ def parse_cli_table(
     post_legend_allows_cont = False
 
     while idx < len(entries):
-        _, start_char, _, raw = entries[idx]
+        line_no, start_char, _, raw = entries[idx]
         stripped = raw.strip()
         if not stripped:
             idx += 1
             continue
 
-        if state == "IN_DATA":
+        if policy is BSS_TABLE_POLICY and stripped.lower().startswith(("channel", '"spectrum"')):
+            end, complete = _bss_legend_end(entries, idx)
+            if not complete:
+                line_no = entries[min(end, len(entries) - 1)][0]
+                if stage == "after_footer":
+                    fail("unexpected trailing data after footer", "UNEXPECTED_TRAILING_DATA", "legend_continuation")
+                fail("unrecognized BSS legend", "TABLE_LEGEND_UNSUPPORTED", "legend_continuation", at_stage="legend")
+            if stage == "data":
+                stage = "legend"
+            legend_allows_cont = post_legend_allows_cont = False
+            idx = end
+            continue
+
+        if stage == "data":
             total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases)
             if total_val is not None:
                 declared_total = total_val
                 footer_alias_used = alias_hit
                 diag.primary_footer_count += 1
                 diag.declared_row_count = declared_total
-                state = "AFTER_PRIMARY_FOOTER"
+                stage = "after_footer"
+                footer_line = line_no
                 idx += 1
                 continue
 
             matched_legend, allows_cont = _match_legend_start(raw, policy.legend_starts)
             if matched_legend:
                 legend_allows_cont = allows_cont
-                state = "IN_PRE_FOOTER_LEGEND"
+                stage = "legend"
                 idx += 1
                 continue
 
             if _norm(raw) == title_norm:
                 break_idx = available_pager_break(start_char) if policy.allow_paged_headers else None
                 if break_idx is None:
-                    fail("repeated table title without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS")
+                    fail("repeated table title without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS", "title")
                 sep_idx, rep_spans, rep_cols = _locate_header_after_title(entries, idx, alias_map)
                 if sep_idx is None or not _valid_header(rep_cols, required, one_of):
-                    fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED")
+                    fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED", "header")
                 if rep_cols != first_cols or rep_spans != first_spans:
-                    fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH")
+                    fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH", "header")
                 consumed_breaks.add(break_idx)
                 diag.header_count += 1
                 diag.repeated_headers_accepted += 1
                 idx = sep_idx + 1
+                continue
+
+            if policy is BSS_TABLE_POLICY and idx == body_start and (
+                TITLE_UNDERLINE.fullmatch(raw) or stripped == header_separator
+            ):
+                # Some layouts add one rule immediately below the verified header.
+                # A rule in the data region is still ambiguous.
+                idx += 1
                 continue
 
             if idx + 1 < len(entries) and COLUMN_SEP.fullmatch(entries[idx + 1][3]):
@@ -413,38 +529,48 @@ def parse_cli_table(
                 break_idx = available_pager_break(start_char) if policy.allow_paged_headers else None
                 if break_idx is not None:
                     if not _valid_header(rep_cols, required, one_of):
-                        fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED")
+                        fail("repeated header unrecognized", "TABLE_HEADER_UNRECOGNIZED", "header")
                     if rep_cols != first_cols or rep_spans != first_spans:
-                        fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH")
+                        fail("repeated header column layout mismatch", "TABLE_HEADER_MISMATCH", "header")
                     consumed_breaks.add(break_idx)
                     diag.header_count += 1
                     diag.repeated_headers_accepted += 1
                     idx += 2
                     continue
                 if rep_cols == first_cols:
-                    fail("repeated header without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS")
-                fail("unexpected separator", "TABLE_ROW_LAYOUT")
+                    fail("repeated header without confirmed pager boundary", "TABLE_TITLE_AMBIGUOUS", "header")
+                line_no = entries[idx + 1][0]
+                fail("unexpected separator", "TABLE_ROW_LAYOUT", "separator")
 
             if ANY_SEP.fullmatch(raw):
-                fail("unexpected separator", "TABLE_ROW_LAYOUT")
+                fail("unexpected separator", "TABLE_ROW_LAYOUT", "separator")
 
             vals = [raw[a:b].strip() for a, b in zip(first_spans, list(first_spans[1:]) + [None])]
             row = dict(zip(first_cols, vals))
             if not row[first_cols[0]]:
-                fail("invalid or wrapped data row", "TABLE_ROW_LAYOUT")
+                fail("invalid or wrapped data row", "TABLE_ROW_LAYOUT", "empty_first_column")
+            if can_align_bss_tail and row.get("fm") == "":
+                joined = _aligned_bss_tail(entries, idx, raw, row, first_cols, first_spans, required, one_of, pager_offsets)
+                if joined is not None:
+                    row = {col: joined[a:b].strip() for col, a, b in
+                           zip(first_cols, first_spans, (*first_spans[1:], None))}
+                    idx += 1
+            if policy is BSS_TABLE_POLICY and row.get("fm") == "":
+                fail("missing forwarding mode in data row", "TABLE_ROW_LAYOUT", "data_row")
             rows.append(row)
             diag.received_row_count = len(rows)
             idx += 1
             continue
 
-        if state == "IN_PRE_FOOTER_LEGEND":
+        if stage == "legend":
             total_val, alias_hit = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases)
             if total_val is not None:
                 declared_total = total_val
                 footer_alias_used = alias_hit
                 diag.primary_footer_count += 1
                 diag.declared_row_count = declared_total
-                state = "AFTER_PRIMARY_FOOTER"
+                stage = "after_footer"
+                footer_line = line_no
                 idx += 1
                 continue
 
@@ -460,34 +586,34 @@ def parse_cli_table(
 
             if _norm(raw) == title_norm:
                 if _looks_like_following_table_block(entries, idx, alias_map):
-                    fail("table block restarted after legend", "MULTIPLE_TABLE_BLOCKS")
-                fail("repeated table title after legend", "TABLE_TITLE_AMBIGUOUS")
+                    fail("table block restarted after legend", "MULTIPLE_TABLE_BLOCKS", "table_block")
+                fail("repeated table title after legend", "TABLE_TITLE_AMBIGUOUS", "title")
 
             if UNKNOWN_LEGEND_SHAPE.match(raw):
-                fail("unsupported legend line before footer", "TABLE_LEGEND_UNSUPPORTED")
+                fail("unsupported legend line before footer", "TABLE_LEGEND_UNSUPPORTED", "legend_continuation")
 
-            fail("unexpected data row after legend", "TABLE_ROW_LAYOUT")
+            fail("unexpected data row after legend", "TABLE_ROW_LAYOUT", "legend_continuation")
 
         # State 3: AFTER_PRIMARY_FOOTER
         total_val, _ = _match_primary_footer(stripped, primary_re, policy.primary_footer_aliases)
         if total_val is not None:
             diag.primary_footer_count += 1
-            fail("ambiguous footer", "TABLE_FOOTER_AMBIGUOUS")
+            fail("ambiguous footer", "TABLE_FOOTER_AMBIGUOUS", "footer")
 
         if _norm(raw) == title_norm:
             if _looks_like_following_table_block(entries, idx, alias_map):
-                fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS")
-            fail("table ambiguous", "TABLE_TITLE_AMBIGUOUS")
+                fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS", "table_block")
+            fail("table ambiguous", "TABLE_TITLE_AMBIGUOUS", "title")
 
         if _looks_like_following_table_block(entries, idx, alias_map):
-            fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS")
+            fail("multiple table blocks detected", "MULTIPLE_TABLE_BLOCKS", "table_block")
 
         sec_key, sec_raw = _match_secondary_total(stripped, policy.secondary_totals)
         if sec_key is not None:
             if sec_key in secondary_totals:
-                fail("duplicate secondary total", "TABLE_FOOTER_AMBIGUOUS")
+                fail("duplicate secondary total", "TABLE_FOOTER_AMBIGUOUS", "footer")
             if not re.fullmatch(r"\d+", sec_raw):
-                fail("malformed secondary total", "UNEXPECTED_TRAILING_DATA")
+                fail("malformed secondary total", "UNEXPECTED_TRAILING_DATA", "footer")
             secondary_totals[sec_key] = int(sec_raw)
             diag.secondary_totals_present = True
             diag.secondary_consistency = "not_comparable"
@@ -505,13 +631,18 @@ def parse_cli_table(
             idx += 1
             continue
 
+        if (TITLE_UNDERLINE.fullmatch(raw) or COLUMN_SEP.fullmatch(raw)) and not clean[entries[idx][2]:].strip():
+            break
+
         fail("unexpected trailing data after footer", "UNEXPECTED_TRAILING_DATA")
 
     if declared_total is None:
-        fail("missing footer", "TABLE_FOOTER_MISSING")
+        line_no = None
+        fail("missing footer", "TABLE_FOOTER_MISSING", "footer")
 
     if declared_total != len(rows):
-        fail("row-count mismatch", "TABLE_ROW_COUNT_MISMATCH")
+        line_no = footer_line
+        fail("row-count mismatch", "TABLE_ROW_COUNT_MISMATCH", "footer")
 
     diag.reason_code = None
     return TableParseResult(

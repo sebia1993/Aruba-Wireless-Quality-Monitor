@@ -26,7 +26,7 @@
 | `show ap active details` | `Active AP Table` | `Num APs:<N>` (호환 별칭 `Total APs:<N>`) | `aos8_active_details_v2` | 고정폭 빈 `Radio 0/1/2`·`Cluster Role` 보존. 빈 `Cluster Role`은 소유권 미확인 유지. `Flags:`(연속줄 포함)·`Channel`·`"Spectrum"`·`Channel flags:`·`Cluster Role:` 범례 제외 |
 | `show ap database long` | `AP Database` | `Total APs:<N>` | `aos8_database_long_v2` | 필수 신원 열(`Wired MAC Address` 포함) 요구. 선택 추가 열(`Flags`, `Serial #`, `Port`, `FQLN`, `Outer IP`, `User`)은 이름으로 위치 해석. 빈 `Flags`/`Port`/`User`와 Down AP의 `-` IP 보존. `Flags:` 범례 제외 |
 | `show ap association` | `Association Table` | `Num Clients:<N>` | `aos8_association_v2` | 표 앞 `The phy column...`·`Flags:`·`PHY Details:` 범례 허용. `Flags` 대소문자(`A`/`W`/`w`) 및 공백 포함 `essid` 보존. `Num Clients` 뒤 대역별 통계(`Total num of ...`)는 부가 통계로 분리 |
-| `show ap bss-table` | `Aruba AP BSS Table` | `Num APs:<N>` | `aos8_bss_pre_8_9_v2` / `aos8_bss_8_9_plus_v2` | `Num APs`는 BSS 행 수와 대조(물리 AP 수로 해석 금지). `phy`와 `band/ht-mode/bandwidth` 배타 선택. 표 앞 `fm`/`cluster` 범례, 합계 앞 `Channel`/`"Spectrum"` 범례, 합계 뒤 `Num Associations` 부가 합계 및 `Flags:` 범례 허용 |
+| `show ap bss-table` | `Aruba AP BSS Table` | `Num APs:<N>` | `aos8_bss_pre_8_9_v2` / `aos8_bss_8_9_plus_v2` | `Num APs`는 BSS 행 수와 대조(물리 AP 수로 해석 금지). `phy`와 `band/ht-mode/bandwidth` 배타 선택. 표 앞 `fm`/`cluster` 범례, 합계 전후 `Channel`/`"Spectrum"` 범례, 합계 뒤 `Num Associations` 부가 합계 및 `Flags:` 범례 허용 |
 
 ### 2.1 명령별 세부 주의사항
 
@@ -67,9 +67,15 @@
 - **범례 뒤 데이터 재등장:** `TABLE_ROW_LAYOUT`으로 거절한다.
 - **미지원 범례 / 주 합계 뒤 미확인 데이터:** `TABLE_LEGEND_UNSUPPORTED` / `UNEXPECTED_TRAILING_DATA`로 거절한다.
 
+### 3.3 합계 뒤 범례와 BSS 줄바꿈
+
+- 명령별로 인식하는 범례는 주 합계 앞뒤에 올 수 있다. 마지막 범례나 부가 합계 뒤에는 장식용 대시선 한 줄을 허용한다. 별도 표의 머리글과 구분선이 이어지거나 미확인 데이터가 남으면 해당 응답을 거부한다.
+- BSS 표에서는 검증한 첫 머리글 바로 아래의 추가 구분선 한 줄을 허용한다. `Channel`과 `Spectrum` 범례가 여러 줄로 나뉘면 단어를 이어 공식 설명 문장과 일치하는지 확인한다.
+- BSS 데이터 행은 BSSID와 필수 항목이 이미 있고 바로 다음 줄의 전달 모드(`fm`) 값이 정확히 해당 열에서 시작할 때만 이어 읽는다. 페이지 경계, 열 겹침 또는 불명확한 들여쓰기가 있으면 복원하지 않는다. 복원한 행에도 같은 필드 및 합계 검증을 적용한다.
+
 ## 4. 허용 사유·경고 코드와 구조 진단 계약
 
-진단 직렬화(`ParseDiagnostics.to_dict()`)는 원문·예외 메시지·IP·AP명·SSID·MAC·계정·인증 자료·동적 열 이름을 절대 포함하지 않으며, 24개 허용 키만 16KiB 이내(위치 배열 앞 20개 제한)로 출력한다. `field_validated`는 항상 `false`이다.
+진단 직렬화(`ParseDiagnostics.to_dict()`)는 허용한 27개 키만 16KiB 이내로 출력한다. 제목 위치는 앞 20개로 제한한다. 1.0.2에서 추가한 `failure_line`은 정규화된 응답의 첫 줄을 1로 센 실패 위치이고, `failure_stage`와 `failure_shape`는 허용한 처리 단계와 줄 유형이다. 위치를 특정할 수 없는 경우도 있다. 원문·예외 메시지·IP·AP명·SSID·MAC·계정·인증 자료·동적 열 이름은 출력하지 않는다. `field_validated`는 항상 `false`이다.
 
 | 코드 | 분류 | 한국어 표시 |
 |---|---|---|

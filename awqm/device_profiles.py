@@ -512,7 +512,6 @@ class _DeviceSocket(socket.socket):
 
     def _check(self):
         if self.stopped.is_set():
-            self.close()
             raise ConnectionAbortedError(errno.ECONNABORTED, "장비 연결을 중지했습니다.")
 
     def connect_device(self, host, port):
@@ -537,14 +536,12 @@ class _DeviceSocket(socket.socket):
     def send(self, data, flags=0):
         # Paramiko writes each encrypted packet here, including authentication.
         if self.stopped.is_set():
-            self.close()
             raise EOFError
         return super().send(data, flags)
 
     def recv(self, size, flags=0):
         # The Paramiko transport polls its socket, including while waiting for a banner or PTY.
         if self.stopped.is_set():
-            self.close()
             return b""
         return super().recv(size, flags)
 
@@ -562,18 +559,20 @@ class _DeviceSSH(PinnedSSH):
         # transport instead. This is not a claim that a WLC command ended.
         self.close()
 
-    def close(self):
+    def _close_client(self, client):
         sock = self._device_socket
         try:
+            # Paramiko marks its packet reader closed before releasing the handle.
+            # Closing the raw socket first races the Windows receive thread (10038).
+            super()._close_client(client)
+        finally:
+            # A failed connection may not have handed the socket to Paramiko.
+            # Keep the reference on cleanup failure for the ownership guard.
             if sock is not None:
                 sock.close()
                 if sock.fileno() != -1:
                     raise OSError("local SSH socket close unconfirmed")
                 self._device_socket = None
-        finally:
-            # Even a socket close error must attempt Paramiko cleanup, and
-            # must propagate so DeviceMonitor retains its owner guard.
-            super().close()
 
     def _connect_client(self, client, username, password):
         from paramiko.auth_strategy import Password
@@ -589,16 +588,11 @@ class _DeviceSSH(PinnedSSH):
 
         sock = _DeviceSocket(self.host, self.stopped) if self.stopped is not None else None
         self._device_socket = sock
-        try:
-            if sock is not None:
-                sock.connect_device(self.host, self.port)
-            client.connect(self.host, port=self.port, username=username, sock=sock,
-                           timeout=10, banner_timeout=15, auth_timeout=15, channel_timeout=15,
-                           auth_strategy=Password(username, verified_password))
-        except BaseException:
-            if sock is not None:
-                sock.close()
-            raise
+        if sock is not None:
+            sock.connect_device(self.host, self.port)
+        client.connect(self.host, port=self.port, username=username, sock=sock,
+                       timeout=10, banner_timeout=15, auth_timeout=15, channel_timeout=15,
+                       auth_strategy=Password(username, verified_password))
 
     def _configure_trust(self, client):
         import paramiko

@@ -1,6 +1,12 @@
 # CLI validation
 
-Implemented documentation-shaped, aligned single-line table parsers for radio summary, AP database long, AP active details, association and CPU load. All fixtures are invented using TEST-NET addresses and locally administered MACs. Device-specific output support is not established.
+## 1.0.2 사내 점검
+
+1. **장비 설정 → 명령 결과**에서 같은 WLC의 CPU, Radio, 활성 AP, AP 인벤토리, 접속 단말 및 BSS의 마지막 성공 시각을 확인한다. **SSID / BSSID**에서 이번 회차의 행 수와 식별자를 장비 값과 대조한다.
+2. 오류가 있는 행에서 **진단 상세**를 펼친다. 표 구조 오류에는 가능한 경우 정규화된 응답의 줄 번호, 처리 단계 및 줄의 유형이 표시된다. 합계 전후 어디에서 멈췄는지, 빈 첫 열이나 추가 구분선이 있었는지 사내 화면에서 확인할 수 있다. 합계를 확인하지 못하면 관측을 갱신하지 않으며 직전 값에는 이전 시각을 표시한다.
+3. **점검 중지** 후 같은 장비 점검을 다시 시작한다. 정상 종료 시의 소켓 오류와 수집 도중 연결이 끊겨 재접속하는 경우를 구별하고, 재시작 후 성공 시각이 갱신되는지 확인한다. 장비 출력과 진단 정보는 사내에 보관한다.
+
+The parsers support documented layouts for Radio summary, AP database, active APs, association, BSS and CPU load. All fixtures are invented using TEST-NET addresses and locally administered MACs. Device-specific output support is not established.
 
 Official documentation:
 - https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-radio-summary.html
@@ -23,7 +29,7 @@ For the six base read-only commands (`cpu`, `radio`, `active`, `inventory`, `ass
 python -m awqm.probe radio path/to/local-radio-output.txt --diagnostics
 .\AWQM.exe --validate-cli radio path\to\local-radio-output.txt --diagnostics
 ```
-Default output is counts or CPU only. `--detail` prints parsed data locally; do not upload it to GitHub. By contrast, `--diagnostics` (and the local web UI `진단 정보 복사` button) emits only allowlisted structural metadata (`parser_contract`, `command_key`, `reason_code`, `warning_codes`, title/header/row/footer counts, capped title line positions up to 20, secondary total consistency, prompt/echo/`no paging` states, byte count, elapsed time, source kind, and `field_validated: false`) with zero raw CLI lines, AP names, SSIDs, IPs, MACs, usernames, or local file paths. Operators may review or share only those structural diagnostics without exporting raw WLC outputs, keeping raw captures inside the organization; note that structural diagnostics help narrow parser/paging causes but do not by themselves prove field validation (`field_validated=false`) or guarantee every unknown WLC quirk can be diagnosed without further local verification. A successful parse is not field validation. Wrapped tables, missing count footers, permission errors and unsupported formats fail closed. No assumptions about TD/TM/TC time windows or Airtime. For physical Radio matching, require unique wired MAC, AAC and band/channel correspondence to an actual Radio ID. Conflicts remain unresolved; missing data does not indicate Down.
+Default output is counts or CPU only. `--detail` prints parsed data locally; do not upload it to GitHub. By contrast, `--diagnostics` (and the local web UI `진단 정보 복사` button) emits only allowlisted structural metadata (`parser_contract`, `command_key`, `reason_code`, `warning_codes`, failure stage, line number and line shape where known, title/header/row/footer counts, capped title line positions up to 20, secondary total consistency, prompt/echo/`no paging` states, byte count, elapsed time, source kind, and `field_validated: false`) with zero raw CLI lines, AP names, SSIDs, IPs, MACs, usernames, or local file paths. Operators can review the diagnostics entirely within their organization. Use the collection time and controller-side values to validate the result on site. Unrecognized line wraps, missing count footers, permission errors and unsupported formats fail closed. No assumptions about TD/TM/TC time windows or Airtime. For physical Radio matching, require unique wired MAC, AAC and band/channel correspondence to an actual Radio ID. Conflicts remain unresolved; missing data does not indicate Down.
 
 The desktop collector and protected service use separate credentials and collection ownership. Offline probe commands read local files. In Windows PowerShell, run installed-program examples from the installed application directory using `.\AWQM.exe`. The public installer opens or installs the application.
 

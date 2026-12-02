@@ -101,11 +101,13 @@ class PinnedSSH:
             if transport is None or not transport.is_authenticated():
                 raise paramiko.AuthenticationException("SSH authentication incomplete")
             transport.set_keepalive(30)
-        except Exception:
-            client.close()
+        except BaseException:
+            self._close_client(client)
             raise
         self.client=client
+    def _close_client(self, client):
+        if client is not None:
+            client.close()
     def close(self):
-        if self.client is not None:
-            self.client.close()
-            self.client=None
+        self._close_client(self.client)
+        self.client=None

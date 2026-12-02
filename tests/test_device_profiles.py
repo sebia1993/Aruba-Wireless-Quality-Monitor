@@ -139,6 +139,21 @@ class DeviceSSHTests(unittest.TestCase):
                 finally:
                     session.close()
 
+    def test_normal_close_finishes_live_transport_without_socket_errors(self):
+        with server(self.trusted) as (port, peer, state):
+            session = devices.open_session(self.profile, PASSWORD, port=port, stopped=Event())
+            self.addCleanup(session.close)
+            self.assertEqual(session.run("show cpuload"), CPU)
+            transport = session.transport.client.get_transport()
+            sock = session.transport._device_socket
+            transport.set_log_channel("awqm.test.normal_device_close")
+            with self.assertNoLogs(transport.get_log_channel(), level="ERROR"):
+                session.close()
+                transport.join(3)
+                self.assertFalse(transport.is_alive())
+            self.assertEqual(sock.fileno(), -1)
+            self.assertEqual(peer.attempts, [USER])
+
     def test_stopped_live_socket_closes_without_sending_channel_eof(self):
         # Actual Paramiko loopback connection; model the Stop race where
         # sending any channel close packet is no longer permitted.
@@ -149,11 +164,16 @@ class DeviceSSHTests(unittest.TestCase):
             try:
                 self.assertEqual(session.run("show cpuload"), CPU)
                 channel = session.channel
-                stopped.set()
-                session.cancel()
-                with patch.object(channel, "close", side_effect=EOFError("cancelled socket")) as close:
-                    session.close()
-                    close.assert_not_called()
+                transport = session.transport.client.get_transport()
+                transport.set_log_channel("awqm.test.cancelled_device_close")
+                with self.assertNoLogs(transport.get_log_channel(), level="ERROR"):
+                    stopped.set()
+                    session.cancel()
+                    with patch.object(channel, "close", side_effect=EOFError("cancelled socket")) as close:
+                        session.close()
+                        close.assert_not_called()
+                    transport.join(3)
+                    self.assertFalse(transport.is_alive())
                 self.assertEqual(sock.fileno(), -1)
                 self.assertIsNone(session.transport.client)
                 self.assertIsNone(session.channel)
@@ -175,6 +195,22 @@ class DeviceSSHTests(unittest.TestCase):
             transport.close_cli()
         client.close.assert_called_once()
         self.assertIs(transport._device_socket, sock)
+
+    def test_failed_connection_retires_client_before_its_socket(self):
+        from unittest.mock import Mock
+        ssh = devices._DeviceSSH(self.profile, 22, Event())
+        client, sock = Mock(), Mock()
+        sock.fileno.return_value = -1
+        client.connect.side_effect = paramiko.AuthenticationException("rejected")
+        order = []
+        client.close.side_effect = lambda: order.append("client")
+        sock.close.side_effect = lambda: order.append("socket")
+        with patch.object(paramiko, "SSHClient", return_value=client), patch.object(
+                devices, "_DeviceSocket", return_value=sock):
+            with self.assertRaises(paramiko.AuthenticationException):
+                ssh.connect(USER, PASSWORD)
+        self.assertEqual(order, ["client", "socket"])
+        self.assertIsNone(ssh._device_socket)
 
     def test_key_change_blocks_password_for_file_pin_and_conflicting_file_plus_pin(self):
         for source in ("file", "pin", "combined"):
