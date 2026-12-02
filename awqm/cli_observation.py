@@ -80,7 +80,8 @@ def public_trace(diag, structure):
         phase = "conversion"
     if reason in ("AMBIGUOUS_TABLE_BLOCKS", "AMBIGUOUS_COLUMN_BOUNDARY", "HEADER_MISMATCH",
                   "LINE_WRAP_SUSPECTED", "NO_DASH_LINE_FOUND", "ZERO_DATA_ROWS", "TABLE_ROW_COUNT_MISMATCH"):
-        phase = "table"
+        phase = "unconfirmed" if diag.command_key == "show cpuload" else "table"
+
     def count(key):
         value = saved.get(key)
         return value if type(value) is int and 0 <= value <= 64_000_000 else None
