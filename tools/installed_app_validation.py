@@ -32,14 +32,18 @@ def wait_for(description, probe, timeout=45):
     raise TimeoutError(description)
 
 
-def check_live_dashboard(opener, base, token, expected_profile):
+def desktop_api(opener, base, token):
     def call(data):
         request = Request(base + "/api/desktop/devices", method="POST",
                           data=json.dumps(data).encode(),
                           headers={"Origin": base, "X-AWQM-Settings": token, "Content-Type": "application/json"})
         with opener.open(request, timeout=5) as response:
             return json.load(response)
+    return call
 
+
+def check_live_dashboard(opener, base, token, expected_profile):
+    call = desktop_api(opener, base, token)
     for path, method in (("/api/snapshot", "GET"), ("/api/history", "GET"),
                          ("/api/history.csv", "GET"), ("/api/history.html", "GET"),
                          ("/api/demo/jobs", "POST"), ("/api/demo/jobs/cancel", "POST")):
@@ -78,7 +82,7 @@ def check_live_dashboard(opener, base, token, expected_profile):
 
 
 def validate(entry, application, *, installer=False, repeat=False, expected_profile=None,
-             legacy_baseline=False, progress=lambda phase: None):
+             legacy_baseline=False, progress=lambda phase: None, check_dashboard=check_live_dashboard):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -152,8 +156,8 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                         raise RuntimeError("Dashboard page not available")
                 if not legacy_baseline:
                     token = parse_qs(url.fragment)["settings"][0]
-                    check_live_dashboard(local, base, token, expected_profile)
-                    progress("empty live observations and retired sample routes verified")
+                    check_dashboard(local, base, token, expected_profile)
+                    progress("installed dashboard checks passed")
                 if repeat:
                     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
                     user32.IsIconic.argtypes = [wintypes.HWND]
@@ -320,7 +324,46 @@ def verify_migrated_storage(db_path, identity):
             raise RuntimeError("A superseded per-device credential remains after configuring the common account")
 
 
-def standard_user_trial(installer, receipt, username, *, full=False, previous=None, legacy_baseline=False):
+def verify_previous_rc_upgrade(previous, installer, application, profile, db_path, candidate_version, progress):
+    """Use normal user launches on both releases, with settings written by the prior RC."""
+    prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
+    if prior_digest != "cbf367d181da36b589d69b16dd0e9562451810740b4c217d2145d4d72423253b":
+        raise RuntimeError("Previous field RC installer digest differs")
+    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 8):
+        raise RuntimeError("Candidate must be newer than the field RC")
+
+    def check_settings(opener, base, token, expected, *, seed=False):
+        api = desktop_api(opener, base, token)
+        if seed:
+            api({"action": "configure", "username": "fixture-rc-upgrade", "password": secrets.token_urlsafe(24),
+                 "remember": True, "hosts": [expected["host"]]})
+            api({"action": "interval", "seconds": 137})
+            api({"action": "alerts", "enabled": True})
+        state = api({"action": "read", "id": expected["id"], "table": "AP", "page": 0})
+        if (state["collector_version"] != ("1.0.8" if seed else candidate_version)
+                or state["interval"] != 137 or state["alerts_enabled"] is not True
+                or state["account"] != {"username": "fixture-rc-upgrade", "remember": True, "has_password": True}
+                or len(state["slots"]) != 1 or state["slots"][0]["profile"]["host"] != expected["host"]
+                or state["slots"][0]["running"]):
+            raise RuntimeError("Installed release identity or saved user settings differ")
+
+    progress("opening prior field RC and saving settings")
+    validate(previous, application, installer=True, expected_profile=profile, progress=progress,
+             check_dashboard=lambda *args: check_settings(*args, seed=True))
+    identity = legacy_rows(db_path)
+    if not identity[1]:
+        raise RuntimeError("Missing synthetic SSH trust before the RC upgrade")
+    progress("updating prior field RC from the downloaded candidate")
+    validate(installer, application, installer=True, expected_profile=profile, progress=progress,
+             check_dashboard=check_settings)
+    if (legacy_rows(db_path) != identity or not application.with_name("VERSION.txt").is_file()
+            or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
+        raise RuntimeError("Field RC upgrade changed device trust or installed an unexpected version")
+    return {"from_version": "1.0.8", "to_version": candidate_version, "baseline_sha256": prior_digest,
+            "settings_preserved": True, "host_keys_preserved": True}
+
+
+def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, legacy_baseline=False):
     record = {"passed": False}
     def progress(phase):
         temporary = receipt.with_suffix(".phase.tmp")
@@ -396,6 +439,10 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                 if legacy_rows(db_path) != rows:
                     raise RuntimeError("Uninstall removed or changed the user's saved settings")
                 record["uninstall_preserves_user_settings"] = True
+                if prior_rc is not None:
+                    record["previous_rc_upgrade"] = verify_previous_rc_upgrade(
+                        prior_rc, installer, app, profile, db_path, candidate_version, progress)
+                    uninstall_current_user(app, local, shortcut)
             record["installer_sha256"] = hashlib.sha256(installer.read_bytes()).hexdigest()
             record["windows_build"] = sys.getwindowsversion().build
             record["windows_product_type"] = sys.getwindowsversion().product_type
@@ -419,8 +466,9 @@ if __name__ == "__main__":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     elif len(sys.argv) == 5 and sys.argv[1] == "--install-baseline":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], legacy_baseline=True)
-    elif len(sys.argv) == 6 and sys.argv[1] == "--hosted-standard-user":
-        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]))
+    elif len(sys.argv) in (6, 7) and sys.argv[1] == "--hosted-standard-user":
+        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]),
+                            prior_rc=Path(sys.argv[6]) if len(sys.argv) == 7 else None)
     elif len(sys.argv) == 4 and sys.argv[1] == "--repeat-download":
         validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
                  installer=True, repeat=True)
