@@ -311,7 +311,8 @@ def check_anchor_and_rf_evidence(page, view):
     bss_error = {"id":"B01", "command":"show ap bss-table", "implementation":"base", "configured":True,
                  "observation":"parse_error", "observed_at":now, "reason_code":"TABLE_ROW_LAYOUT",
                  "diagnostics":{"reason_code":"TABLE_ROW_LAYOUT", "failure_stage":"data",
-                                "failure_line":11, "failure_shape":"empty_first_column"}}
+                                "failure_line":11, "failure_shape":"empty_first_column",
+                                "primary_footer_count":0, "prompt_status":"matched", "raw":"RAW-PAYLOAD-SENTINEL"}}
     malformed = {**bss_error, "id":"R01", "command":"show ap radio-summary",
                  "diagnostics":{"reason_code":"TABLE_ROW_LAYOUT", "failure_stage":"fixture-WLC",
                                 "failure_line":"8", "failure_shape":["data_row"], "table_block_evidence":"__proto__"}}
@@ -329,10 +330,16 @@ def check_anchor_and_rf_evidence(page, view):
     bss_details=matrix.get_by_role("row").filter(has_text="show ap bss-table")
     bss_details.get_by_text("진단 상세",exact=True).click()
     expect(bss_details.get_by_text("실패 위치 · 데이터 · 11번째 줄 · 빈 첫 열",exact=True)).to_be_visible()
+    expect(bss_details).to_contain_text("주 합계 줄 0회")
+    expect(bss_details).to_contain_text("프롬프트 matched")
     bss_details.get_by_role("button",name="진단 정보 복사").click()
     copied=json.loads(page.evaluate("window.__awqmLastCopiedDiagnostics"))
     require((copied.get("failure_stage"),copied.get("failure_line"),copied.get("failure_shape"))==
             ("data",11,"empty_first_column"),"Admin diagnostic copy lost the failure location")
+    require((copied.get("primary_footer_count"),copied.get("prompt_status"))==(0,"matched"),
+            "Admin diagnostic copy lost footer or prompt evidence")
+    require("raw" not in copied and "RAW-PAYLOAD-SENTINEL" not in bss_details.inner_text(),
+            "Admin diagnostics exposed raw fixture data")
     invalid=matrix.get_by_role("row").filter(has_text="show ap radio-summary")
     invalid.get_by_text("진단 상세",exact=True).click()
     expect(invalid).not_to_contain_text("실패 위치")

@@ -312,7 +312,8 @@ function diagnosticsCell(slotId, source, collectorVersion) {
     "경고: " + warnText,
     "페이지 경계 처리: " + metric(safe.page_transition_count, "회") + " · 반복 머리글: " + metric(safe.repeated_headers_accepted, "회"),
     "제목/머리글: 제목 " + metric(safe.title_count, "회") + linesText + " · 머리글 " + metric(safe.header_count, "회") + " · 열 " + metric(safe.header_column_count, "개"),
-    "행수/합계: 수신 " + metric(safe.received_row_count, "행") + " / 합계 " + metric(safe.declared_row_count, "행") + " · 부가 합계: " + (secondaryLabels[safe.secondary_consistency] || "미확인"),
+    "행수/합계: 수신 " + metric(safe.received_row_count, "행") + " / 합계 " + metric(safe.declared_row_count, "행") +
+      " · 주 합계 줄 " + metric(safe.primary_footer_count, "회") + " · 부가 합계: " + (secondaryLabels[safe.secondary_consistency] || "미확인"),
     "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
     "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
   ];

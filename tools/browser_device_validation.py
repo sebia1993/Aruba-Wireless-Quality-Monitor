@@ -142,6 +142,7 @@ def verify(output):
                          diagnostics=dict(
                              parser_contract="aos8_radio_summary_v2", command_key="show ap radio-summary",
                              reason_code="TABLE_ROW_COUNT_MISMATCH", warning_codes=[],
+                             raw="RAW-PAYLOAD-SENTINEL",
                              failure_stage="after_footer", failure_line=8, failure_shape="footer",
                              title_count=1, title_line_numbers=[1], header_count=1, header_column_count=11,
                              page_transition_count=0, repeated_headers_accepted=0,
@@ -174,6 +175,8 @@ def verify(output):
             expect(diag_row.locator("details.diag-details")).to_have_attribute("open", "")
             expect(diag_row.locator(".diag-list")).to_contain_text("TABLE_ROW_COUNT_MISMATCH")
             expect(diag_row.locator(".diag-list")).to_contain_text("수신 1행 / 합계 3행")
+            expect(diag_row.locator(".diag-list")).to_contain_text("주 합계 줄 1회")
+            expect(diag_row.locator(".diag-list")).to_contain_text("프롬프트 matched")
             expect(diag_row.locator(".diag-list")).to_contain_text("실패 위치 · 합계 뒤 · 8번째 줄 · 합계 줄")
             expect(diag_row.locator(".diag-list")).to_contain_text(f"로컬 수집기 · AWQM {__version__}")
             attempted = page.evaluate("new Date(1700000012000).toLocaleString('ko-KR')")
@@ -184,13 +187,16 @@ def verify(output):
             if (copied.get("reason_code") != "TABLE_ROW_COUNT_MISMATCH"
                     or copied.get("received_row_count") != 1
                     or copied.get("declared_row_count") != 3
+                    or copied.get("primary_footer_count") != 1
+                    or copied.get("prompt_status") != "matched"
                     or (copied.get("failure_stage"), copied.get("failure_line"),
                         copied.get("failure_shape")) != ("after_footer", 8, "footer")
                     or copied.get("field_validated") is not False):
                 raise RuntimeError("Copied diagnostics JSON did not match expected structure")
-            for forbidden in ("192.0.2.", "fixture-WLC", "fixture-only-password"):
-                if forbidden in copied_raw:
-                    raise RuntimeError("Copied diagnostics leaked sensitive identifier")
+            displayed = diag_row.locator(".diag-list").inner_text()
+            for forbidden in ("192.0.2.", "fixture-WLC", "fixture-only-password", "RAW-PAYLOAD-SENTINEL"):
+                if forbidden in copied_raw or forbidden in displayed:
+                    raise RuntimeError("Desktop diagnostics leaked a fixture identifier or raw data")
             success = page.locator("#source-results tr[data-command='show ap active details']")
             expect(success.locator(".diag-list")).not_to_contain_text("실패 위치")
             invalid = page.evaluate("safeDiagnosticsCopy({reason_code:'TABLE_ROW_LAYOUT', failure_stage:'fixture-WLC', "

@@ -1277,7 +1277,9 @@ function operationsPanel(){
           "오류 코드: "+(safe.reason_code||"없음"),
           "페이지 경계: "+m(safe.page_transition_count)+"회 · 반복 머리글: "+m(safe.repeated_headers_accepted)+"회",
           "제목/머리글: "+m(safe.title_count)+"회 / "+m(safe.header_count)+"회 · 열 "+m(safe.header_column_count)+"개",
-          "행수/합계: "+m(safe.received_row_count)+" / "+m(safe.declared_row_count)+" · 부가: "+(safe.secondary_consistency||"미확인")
+          "행수/합계: "+m(safe.received_row_count)+" / "+m(safe.declared_row_count)+
+            " · 주 합계 줄 "+(safe.primary_footer_count==null?"미확인":safe.primary_footer_count+"회")+" · 부가: "+(safe.secondary_consistency||"미확인"),
+          "프롬프트 "+m(safe.prompt_status)
         ];
         if (location.length) parts.push(["실패 위치", ...location].join(" · "));
         if (safe.table_block_evidence) parts.push(tableBlockLabels[safe.table_block_evidence]);

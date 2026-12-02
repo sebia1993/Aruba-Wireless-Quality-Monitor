@@ -43,6 +43,7 @@ SECRETS = (
     "SECRET-AP-MARKER-99",
     "CORP-SECRET-SSID-42",
     "admin-secret-user",
+    "pw-secret",
     "RAW-PAYLOAD-LEAK-TOKEN",
 )
 
@@ -277,6 +278,8 @@ class CliParseDiagnosticsTests(unittest.TestCase):
                 self.assertGreaterEqual(len(snap["slots"][0]["sources"]), 6)
                 for src in snap["slots"][0]["sources"]:
                     _assert_clean_diagnostics(self, src["diagnostics"])
+                failed = next(src for src in snap["slots"][0]["sources"] if src["command"] == "show ap bss-table")
+                self.assertEqual(tuple(failed["diagnostics"][key] for key in location_keys), failure_location)
             finally:
                 web.close()
                 monitor.close()

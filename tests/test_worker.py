@@ -105,6 +105,8 @@ class WorkerTests(unittest.TestCase):
 
         root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
         paged_radio = (root / "radio_paged_repeat_01.txt").read_text(encoding="utf-8")
+        # Same cell width: an unavailable measurement and a measured zero on one page.
+        paged_radio = paged_radio.replace("-96/ 67/ 5", "N/A/  0/ 5")
         paged_offset = paged_radio.index("\nAPs Radios information\n") + 1
         two_tables = (root / "radio_two_tables_01.txt").read_text(encoding="utf-8")
         bss_warn = (root / "bss_secondary_mismatch_warn_01.txt").read_text(encoding="utf-8")
@@ -170,24 +172,40 @@ class WorkerTests(unittest.TestCase):
                             "secondary_consistency", "page_transition_count", "prompt_status", "field_validated"):
                     self.assertEqual(worker.outcomes[cmd].diagnostics[key], local_by_cmd[cmd]["diagnostics"][key])
 
-        # Case 2: unconfirmed repeat & multiple tables produce identical allowlisted reason_code in both paths.
+        radio_command = "show ap radio-summary"
+        previous_radio = worker.latest[radio_command]
+        first = previous_radio.data[0]
+        self.assertEqual((first["noise"], first["utilization"], first["interference"]), (None, 0, 5))
+        self.assertEqual(first["tm"], "33/33/33/32/32/32")
+        sparse_ap = worker.latest["show ap active details"].data[0]
+        self.assertEqual(sparse_ap["roles"], [])
+        self.assertEqual([(r["radio_id"], r["clients"]) for r in sparse_ap["radios"]], [(2, 0)])
+        self.assertEqual(worker.latest["show ap association"].data, [])
+        self.assertEqual(worker.latest["show ap bss-table"].diagnostics["secondary_consistency"], "mismatched")
+
+        # Run each invalid Radio in the same worker after all six commands become due again.
         for bad_name, bad_text, expected_code in (
             ("repeat_no_evidence", paged_radio, "TABLE_TITLE_AMBIGUOUS"),
             ("two_tables", two_tables, "MULTIPLE_TABLE_BLOCKS"),
         ):
             with self.subTest(case=bad_name):
-                bad_replies = dict(replies, **{"show ap radio-summary": make_reply("show ap radio-summary", bad_text)})
-                _, _, lrows = collect_readings(ReplySession(bad_replies), wall=lambda: 1700000000)
-                lradio = next(r for r in lrows if r["command"] == "show ap radio-summary")
-                wc = Clock()
-                wc.t = 1700000000
-                ww = ControllerWorker("W1", lambda: ReplySession(bad_replies), wc.now, wc.now, mode="standard")
-                ww.tick()  # cpuload
-                wradio = ww.tick()  # radio-summary
+                replies[radio_command] = make_reply(radio_command, bad_text)
+                clock.t += 601
+                _, _, lrows = collect_readings(ReplySession(replies), wall=clock.now)
+                lradio = next(r for r in lrows if r["command"] == radio_command)
+                for _ in range(6):
+                    worker.tick()
+                wradio = worker.outcomes[radio_command]
                 self.assertEqual(lradio["reason_code"], expected_code)
                 self.assertEqual(wradio.reason, expected_code)
                 self.assertEqual(wradio.diagnostics["reason_code"], expected_code)
                 self.assertEqual(lradio["diagnostics"]["reason_code"], expected_code)
+                self.assertIs(worker.latest[radio_command], previous_radio)
+                self.assertEqual(wradio.diagnostics["last_success_at"], previous_radio.observed_at)
+                self.assertEqual(wradio.diagnostics["attempt_at"], clock.t)
+                for cmd in replies.keys() - {radio_command}:
+                    self.assertEqual(worker.outcomes[cmd].status, "success", cmd)
+                    self.assertEqual(worker.latest[cmd].observed_at, clock.t, cmd)
 
     def test_failed_update_preserves_last_success(self):
         clock, session, w = setup()
