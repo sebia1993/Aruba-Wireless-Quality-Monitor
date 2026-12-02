@@ -223,9 +223,9 @@ jobs:
       - name: Upgrade the previous public field RC under a fresh standard user
         shell: pwsh
         run: |
-          $rc = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.10-rc.1.exe'
-          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.10-rc.1/AWQM.exe' -OutFile $rc
-          if ((Get-FileHash -LiteralPath $rc).Hash -ine '756c9de0255560b00611a49a0f141d1ceed61a372f9d9b72685ad6995bc0d1df') { throw 'Field RC digest mismatch' }
+          $rc = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.11-rc.1.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.11-rc.1/AWQM.exe' -OutFile $rc
+          if ((Get-FileHash -LiteralPath $rc).Hash -ine '17b776fb1009ee511b20640e7ab6e85f789abb267e16565ca4747964046de3e9') { throw 'Field RC digest mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $rc -FieldRC -Output standard-user-rc-upgrade.json
       - uses: actions/upload-artifact@v4
         if: always()
