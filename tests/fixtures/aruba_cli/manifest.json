@@ -125,9 +125,9 @@
       "transformations": [
         "Identical repeated header text as radio_paged_repeat_01, but evaluated with no pager boundary evidence"
       ],
-      "expected_status": "parsed",
-      "expected_count": 2,
-      "expected_reason": null,
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "AMBIGUOUS_TABLE_BLOCKS",
       "expected_warnings": []
     },
     {
@@ -142,9 +142,9 @@
       "transformations": [
         "Two complete APs Radios information tables concatenated back to back"
       ],
-      "expected_status": "parsed",
-      "expected_count": 2,
-      "expected_reason": null,
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "AMBIGUOUS_TABLE_BLOCKS",
       "expected_warnings": []
     },
     {

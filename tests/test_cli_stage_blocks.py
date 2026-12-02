@@ -16,15 +16,15 @@ class StageBlockTests(unittest.TestCase):
                                footer=r"Total APs:\s*(\d+)", policy=TablePolicy("test", "show ap database"),
                                context=context or offline_context("show ap database"))
 
-    def test_counted_sections_use_own_layout_and_aggregate(self):
+    def test_two_matching_counted_sections_are_ambiguous(self):
         body = ("AP Database\nName        Group      Status\n----        -----      ------\n"
                 "한글-AP     동관       Up 2d\nTotal APs:1\n\n"
                 "AP Database\nStatus    Name\n------    ----\nDown      TEST-LONG\nTotal APs:1")
-        result = self.parse(body)
-        self.assertEqual(result.rows, [{"name":"한글-AP", "group":"동관", "status":"Up 2d"},
-                                       {"name":"TEST-LONG", "status":"Down"}])
-        diag = result.diagnostics
-        self.assertEqual((diag.dash_block_count, diag.raw_row_count, diag.declared_row_count), (2,2,2))
+        with self.assertRaises(TableScanError) as error:
+            self.parse(body)
+        self.assertEqual(error.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
+        diag = error.exception.diagnostics
+        self.assertEqual((diag.dash_block_count, diag.raw_row_count, diag.declared_row_count), (2,1,1))
         self.assertEqual(diag.boundary_collision_count, 0)
 
     def test_overflow_corrected_in_display_cells_including_two_cell_glyph(self):
@@ -36,21 +36,27 @@ class StageBlockTests(unittest.TestCase):
     def test_missing_header_and_partial_table_row_counts(self):
         ctx = offline_context("show ap database")
         first = "AP Database\nName      Status\n----      ------\nTEST-ONE  Up\nTotal APs:1\n"
-        with self.assertRaises(TableScanError):
-            self.parse(first + "AP Database\nName      Other\n----      -----\nTEST-TWO  Up\nTotal APs:1", ctx)
-        self.assertEqual(tuple(ctx.diagnostics.missing_columns), ("status",))
+        wrong = "AP Database\nName      Other\n----      -----\nTEST-TWO  Up\nTotal APs:1"
+        self.assertEqual(len(self.parse(first + wrong, ctx).rows), 1)
         self.assertEqual(ctx.diagnostics.raw_row_count, 1)
         self.assertEqual(ctx.diagnostics.dash_block_count, 2)
+        ctx = offline_context("show ap database")
+        with self.assertRaises(TableScanError):
+            self.parse(wrong, ctx)
+        self.assertEqual(tuple(ctx.diagnostics.missing_columns), ("status",))
+        self.assertEqual(ctx.diagnostics.raw_row_count, 0)
 
     def test_continuations_under_one_total_but_each_complete_footer_must_match(self):
         first = "AP Database\nName      Status\n----      ------\nTEST-ONE  Up\n"
         second = "Status    Name\n------    ----\nDown      TEST-TWO\n"
-        self.assertEqual(len(self.parse(first + second + "Total APs:2").rows), 2)
+        with self.assertRaises(TableScanError) as issue:
+            self.parse(first + second + "Total APs:2")
+        self.assertEqual(issue.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
         with self.assertRaises(TableScanError) as issue:
             self.parse(first + "Total APs:2\n" + second + "Total APs:0")
         self.assertEqual(issue.exception.code, "TABLE_ROW_COUNT_MISMATCH")
 
-    def test_seven_adapters_join_sections_without_changing_records(self):
+    def test_seven_adapters_refuse_unrelated_complete_runs(self):
         _, first = fixtures(1)
         _, second = fixtures(2)
         neighbor_new = {"phy-type": "5GHz", **NEIGHBOR_88, "BSSID": "02:00:00:00:00:85"}
@@ -61,20 +67,22 @@ class StageBlockTests(unittest.TestCase):
                                ("show ap association", associations), ("show ap debug client-table", client_table),
                                ("show ap arm neighbors", arm_neighbors)):
             with self.subTest(command=command):
-                expected = parse(first[command]) + parse(second[command])
+                self.assertTrue(parse(first[command]))
+                self.assertTrue(parse(second[command]))
                 ctx = offline_context(command)
                 source = first[command] + "\n\n" + second[command]
-                self.assertEqual(parse(source, context=ctx), expected)
+                with self.assertRaises(ParseError) as issue:
+                    parse(source, context=ctx)
+                self.assertEqual(issue.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
                 self.assertEqual(ctx.diagnostics.dash_block_count, 2)
-                self.assertEqual(ctx.diagnostics.raw_row_count, len(expected))
 
     def test_section_labels_and_embedded_command_boundary(self):
         first = "AP Database\nName     Status\n----     ------\nA        Up\nTotal APs:1\n"
         section = "AP Group: Training\n------------------\nStatus    Name\n------    ----\nDown      B\nTotal APs:1"
-        self.assertEqual(self.parse(first + section).rows[-1]["name"], "B")
-        summary = "Summary by group\n----------------\nGroup       Count\n-----       -----\nWest        1\n"
+        self.assertEqual(self.parse(first + section).rows[-1]["name"], "A")
+        summary = "Summary by group\n----------------\nGroup       Count\n-----       -----\nWest        1\nTotal groups:1\n"
         result = self.parse(first + summary + section)
-        self.assertEqual([row["name"] for row in result.rows], ["A", "B"])
+        self.assertEqual([row["name"] for row in result.rows], ["A"])
         self.assertEqual(result.diagnostics.dash_block_count, 3)
         for boundary in ("(lab) #show ap association", "(lab) #", "show ap database"):
             with self.subTest(boundary=boundary), self.assertRaises(TableScanError) as issue:

@@ -47,21 +47,25 @@ def _neighbor_layout(columns, fields):
 
 def _neighbor_band(row):
     value = row.get("phy-type")
-    return None if missing(value) else band(value)
+    try:
+        return None if missing(value) else band(value)
+    except ParseError:
+        return None
 
 
-def _neighbor_record(row):
+def _neighbor_record(row, optional):
     bssid = mac(required(row["bssid"]))
-    phy = _neighbor_band(row)
-    channel, width = (None, None) if missing(row["channel"]) else channel_info(row["channel"])
+    phy = optional(row.get("phy-type"), band)
+    channel, width = optional(row["channel"], channel_info) or (None, None)
     flags = required(row["ap flags"]).lower()
     if flags not in ("active", "passive", "indirect"):
         raise ParseError("unknown discovery method")
-    stamp, updates = _last_update(row["last update"])
+    stamp, updates = optional(row["last update"], _last_update) or (None, None)
     return dict(
         bssid=bssid, band=phy, primary_channel=channel, width_candidate=width,
-        channel_raw=row["channel"], snr=nullable_measurement(row["snr"], -20, 100),
-        tx_power=nullable_measurement(row["tx-power"], -30, 60), path_loss=nullable_measurement(row["pl (db)"], 0, 250),
+        channel_raw=row["channel"], snr=optional(row["snr"], nullable_measurement, -20, 100),
+        tx_power=optional(row["tx-power"], nullable_measurement, -30, 60),
+        path_loss=optional(row["pl (db)"], nullable_measurement, 0, 250),
         discovery=flags, last_update_raw=stamp, total_updates=updates, row_count_verified=False,
         timestamp_verified=False, receiving_radio_verified=False,
     )

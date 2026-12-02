@@ -181,6 +181,7 @@ def channel_info(s):
     return int(m[1]), {"+":40,"-":40,"E":80,"S":160,"":20}[m[2]] if "E+" not in s else None
 
 def _attach_field_diagnostics(exc, diag):
+    diag.batch_complete = False
     diag.reason_code = exc.code if exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
     exc.diagnostics = diag
     if exc.rows is None:
@@ -202,7 +203,7 @@ def radio_summary(text, *, context: ParseContext | None = None):
     return schema_records(parsed.rows, parsed.diagnostics, _radio_record)
 
 
-def _radio_record(row):
+def _radio_record(row, optional):
     mode = row["mode"]
     if not mode:
         raise ParseError("radio mode empty", drop_reason="REQUIRED_FIELD_EMPTY")
@@ -216,7 +217,7 @@ def _radio_record(row):
             channel, width = channel_info(raw_channel)
     triplet = row["nf/u/i"]
     if missing(triplet):
-        nf = utilization = interference = None
+        nf, utilization, interference = (optional(triplet) for _ in range(3))
     else:
         # Treat N/A as a whole token even though the separator itself is a slash.
         token = r"(N/A|NA|Down|[+-]?(?:\d+(?:\.\d*)?|\.\d+)|-|\*|)"
@@ -224,18 +225,19 @@ def _radio_record(row):
         if not match:
             raise ParseError("invalid RF triplet", drop_reason="INVALID_NUMERIC_CAST")
         nf, utilization, interference = (
-            None if missing(value) else field_num(value, *bounds)
+            optional(value) if missing(value) else field_num(value, *bounds)
             for value, bounds in zip(match.groups(), ((-130, 0), (0, 100), (0, 100)))
         )
     power = row["eirp/maxeirp"]
     if not missing(power):
         for item in compound_fields(power, 2):
             radio_power(item)
-    return dict(name=required(row["name"]), group=row.get("group"), model=row.get("ap type"),
+    return dict(name=required(row["name"]), group=optional.text(row.get("group")), model=optional(row.get("ap type")),
                 ip=ip(required(row["ip address"])), band=band(required(row["band"])), mode=mode,
                 channel=channel, width=width, service=active, noise=nf, utilization=utilization,
-                interference=interference, eirp_raw=None if missing(power) else power, td=row.get("td"),
-                tm=row.get("tm"), tc=row.get("tc"), clients=optional_count(row.get("clients")))
+                interference=interference, eirp_raw=optional(power), td=optional(row.get("td")),
+                tm=optional(row.get("tm")), tc=optional(row.get("tc")),
+                clients=optional(row.get("clients"), optional_count), clients_reported="clients" in row)
 
 
 def inventory(text, *, context: ParseContext | None = None):
@@ -255,16 +257,18 @@ def inventory(text, *, context: ParseContext | None = None):
     return schema_records(parsed.rows, parsed.diagnostics, _inventory_record)
 
 
-def _inventory_record(row):
+def _inventory_record(row, optional):
     address = row["ip address"]
     wired = row.get("wired mac address")
-    return dict(name=required(row["name"]), group=row.get("group"), model=row.get("ap type"),
-                ip=None if missing(address) else ip(address), mac=None if missing(wired) else mac(wired),
-                status=row["status"] or None, flags=row.get("flags"), switch_ip=row.get("switch ip"),
-                standby_ip=row.get("standby ip"), serial=row.get("serial #"))
+    if missing(row["status"]) and row["status"].lower() != "down":
+        raise ParseError("AP status empty", drop_reason="REQUIRED_FIELD_EMPTY")
+    return dict(name=required(row["name"]), group=optional.text(row.get("group")), model=optional(row.get("ap type")),
+                ip=optional(address, ip), mac=optional(wired, mac), status=row["status"], flags=row.get("flags"),
+                switch_ip=optional(row.get("switch ip"), ip), standby_ip=optional(row.get("standby ip"), ip),
+                serial=optional(row.get("serial #")))
 
 
-def _legacy_active_bands(row):
+def _legacy_active_bands(row, optional):
     """A band-labelled column identifies no physical radio slot."""
     bands = []
     for prefix, radio_band in (("11g", "2.4GHz"), ("11a", "5GHz")):
@@ -276,7 +280,7 @@ def _legacy_active_bands(row):
         value = re.sub(r"^AP[\^?]?:(?:[\w.-]+:)?", "", value, flags=re.I)
         raw_channel, current, maximum = compound_fields(value, 3)
         eirp, max_eirp = radio_power(current), radio_power(maximum)
-        count = optional_count(row.get(prefix + " clients"))
+        count = optional(row.get(prefix + " clients"), optional_count)
         if missing(raw_channel):
             continue
         channel, width = channel_info(raw_channel)
@@ -312,14 +316,17 @@ def active_details(text, *, context: ParseContext | None = None):
     return schema_records(parsed.rows, parsed.diagnostics, _active_record)
 
 
-def _active_record(row):
+def _active_record(row, optional):
     roles = set(filter(None, re.split(r"[,/\s]+", row.get("cluster role", ""))))
     if not roles <= {"A", "SA", "U", "SU"}:
         roles.clear()
     radios = []
     for key, value in row.items():
         slot = re.fullmatch(r"radio ([012]) band ch/eirp/maxeirp/clients", key)
-        if not slot or missing(value):
+        if not slot:
+            continue
+        if missing(value):
+            optional(value)
             continue
         # AM/mesh/disabled slots are not AP service evidence.
         if not re.match(r"^AP[\^?]?:", value):
@@ -330,15 +337,15 @@ def _active_record(row):
         raw_channel, current, maximum, raw_clients = compound_fields(match[2], 4)
         radio_power(current)
         radio_power(maximum)
-        clients = optional_count(raw_clients)
+        clients = optional(raw_clients, optional_count)
         if missing(raw_channel):
             continue
         channel, width = channel_info(raw_channel)
         radios.append(dict(radio_id=int(slot[1]), band=band(match[1]), channel=channel, width=width,
                            clients=clients))
     return dict(name=required(row["name"]), ip=ip(required(row["ip address"])),
-                roles=sorted(roles), radios=radios, group=row.get("group"), flags=row.get("flags"),
-                outer_ip=row.get("outer ip"), band_radios=_legacy_active_bands(row))
+                roles=sorted(roles), radios=radios, group=optional.text(row.get("group")), flags=row.get("flags"),
+                outer_ip=optional(row.get("outer ip"), ip), band_radios=_legacy_active_bands(row, optional))
 
 
 def associations(text, *, context: ParseContext | None = None):
@@ -353,7 +360,7 @@ def associations(text, *, context: ParseContext | None = None):
     return schema_records(parsed.rows, parsed.diagnostics, _association_record)
 
 
-def _association_record(row):
+def _association_record(row, optional):
     auth, assoc = row["auth"].lower(), row["assoc"].lower()
     if auth not in ("y", "n") or assoc not in ("y", "n"):
         raise ParseError("unknown association status",
@@ -361,13 +368,13 @@ def _association_record(row):
     return dict(ap_name=required(row["name"]), bssid=mac(required(row["bssid"])),
                 client_mac=mac(required(row["mac"])), ssid=row["essid"],
                 active="A" in row["flags"] and assoc == "y", authenticated=auth == "y",
-                flags=row["flags"], association_time=row.get("assoc. time"), phy=row.get("phy"),
-                phy_cap=row.get("phy_cap"), aid=optional_count(row.get("aid")),
-                num_assoc=optional_count(row.get("num assoc")))
+                flags=row["flags"], association_time=optional(row.get("assoc. time")), phy=optional(row.get("phy")),
+                phy_cap=optional(row.get("phy_cap")), aid=optional(row.get("aid"), optional_count),
+                num_assoc=optional(row.get("num assoc"), optional_count))
 
 
 def cpu_load(text, *, context: ParseContext | None = None):
-    from .cli_display import TerminalOutputLimit
+    from .cli_display import TerminalOutputLimit, TerminalStructureUncertain
 
     diag = (
         context.diagnostics
@@ -385,6 +392,9 @@ def cpu_load(text, *, context: ParseContext | None = None):
             raise ParseError("invalid output size",code="RESPONSE_INVALID")
         try:
             clean=cleaned(sanitize_cli_output(text,command="show cpuload"))
+        except TerminalStructureUncertain:
+            diag.structure = dict(diag.structure or {}, terminal_uncertain=True, collection_status="terminal_uncertain")
+            raise ParseError("uncertain terminal edit", code="CAPTURE_INCOMPLETE") from None
         except TerminalOutputLimit:
             raise ParseError("terminal output size limit", code="RESPONSE_INVALID") from None
         samples = re.findall(r"(?im)^[ \t]*user\b[^\n]*$", clean)
@@ -401,10 +411,12 @@ def cpu_load(text, *, context: ParseContext | None = None):
         if abs(user+system+idle-100)>1.1:
             raise ParseError("CPU percentages inconsistent")
     except ParseError as exc:
+        diag.batch_complete = False
         diag.reason_code = exc.code if exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
         exc.diagnostics = diag
         raise
     diag.received_row_count = 1
+    diag.batch_complete = True
     diag.parsed_record_count = 1
     diag.dropped_row_count = 0
     diag.drop_reasons = {}
@@ -520,7 +532,8 @@ def merge_radios(snapshots, site="default", max_skew=45):
                     # Reject multiple summary rows that would map to the same radio below.
                     result.append(Radio(a+":"+str(rid),a,r["name"],s.controller,r["band"],r["channel"],
                                         s.observed_at,r["utilization"],r["interference"],r["noise"],
-                                        radios[0]["clients"],source="aos8-cli-unvalidated",
+                                        r.get("clients") if r.get("clients_reported") else radios[0]["clients"],
+                                        source="aos8-cli-unvalidated",
                                         epoch=f'{s.controller}:{r["band"]}:{r["mode"]}'))
             if why:
                 unresolved.append(dict(controller=s.controller,name=r["name"],reason=why))

@@ -101,17 +101,11 @@ class CliTablesTests(unittest.TestCase):
         page2 = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[1], "Total Radios:2"])
         full = page1 + page2
 
-        for ctx in (None, offline_context("show ap radio-summary")):
-            result = parse_cli_table(full, title="APs Radios information", required=required,
-                                     footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
-            self.assertEqual(len(result.rows), 2)
-            self.assertEqual(result.diagnostics.repeated_headers_accepted, 1)
-
-        # A fully framed live response may contain independent blocks without invoking the pager.
-        ctx = synthetic_context("show ap radio-summary")
-        live = parse_cli_table(full, title="APs Radios information", required=required,
-                               footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
-        self.assertEqual(len(live.rows), 2)
+        for ctx in (None, offline_context("show ap radio-summary"), synthetic_context("show ap radio-summary")):
+            with self.assertRaises(TableScanError) as err:
+                parse_cli_table(full, title="APs Radios information", required=required,
+                                footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
+            self.assertEqual(err.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
         for ctx, reason in ((synthetic_context("show ap radio-summary", prompt_status="lost"), "CLI_BOUNDARY_UNCONFIRMED"),
                             (synthetic_context("show ap radio-summary", echo_status="mismatch"), "CLI_RESPONSE_MIXED")):
             with self.subTest(reason=reason), self.assertRaises(TableScanError) as err:
@@ -121,10 +115,11 @@ class CliTablesTests(unittest.TestCase):
 
         # A matching title-less continuation in a copied transcript has one final total.
         headless = page1 + "\n".join([hdr, sep, rows[1], "Total Radios:2"])
-        result = parse_cli_table(headless, title="APs Radios information", required=required,
-                                 footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY,
-                                 context=offline_context("show ap radio-summary"))
-        self.assertEqual(len(result.rows), 2)
+        with self.assertRaises(TableScanError) as err:
+            parse_cli_table(headless, title="APs Radios information", required=required,
+                            footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY,
+                            context=offline_context("show ap radio-summary"))
+        self.assertEqual(err.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
 
         # Policy with allow_paged_headers=False rejects repeated header even with pager offsets.
         no_paged_policy = TablePolicy(
@@ -142,7 +137,7 @@ class CliTablesTests(unittest.TestCase):
                 policy=no_paged_policy,
                 context=ctx,
             )
-        self.assertEqual(err.exception.code, "TABLE_TITLE_AMBIGUOUS")
+        self.assertEqual(err.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
 
     def test_complete_same_command_groups_and_mixed_reply(self):
         _, hdr, sep, rows = _radio_parts()
@@ -151,26 +146,30 @@ class CliTablesTests(unittest.TestCase):
         second = "\n".join(["APs Radios information", "----------------------", hdr, sep, rows[1], "Total Radios:1"])
         combined = first + second
 
-        # Each recognized group has its own footer. A transport page break is optional here.
+        # A page break after the completed footer cannot prove continuation.
         for ctx in (
             offline_context("show ap radio-summary"),
             synthetic_context("show ap radio-summary", pager_break_offsets=(len(first),)),
         ):
-            parsed = parse_cli_table(combined, title="APs Radios information", required=required,
-                                     footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
-            self.assertEqual((len(parsed.rows), parsed.diagnostics.primary_footer_count), (2, 2))
+            with self.assertRaises(TableScanError) as err:
+                parse_cli_table(combined, title="APs Radios information", required=required,
+                                footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY, context=ctx)
+            self.assertEqual(err.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
 
-        # A completely different table appended after the primary footer -> MULTIPLE_TABLE_BLOCKS.
+        # A separate finished section can be identified. An extra command cannot.
         other = "\n".join(["Active AP Table", "---------------", "Name   IP Address", "----   ----------", "Num APs:0"])
+        result = parse_cli_table(first + other, title="APs Radios information", required=required,
+                                 footer=r"Total Radios:\s*(\d+)", policy=RADIO_SUMMARY_POLICY)
+        self.assertEqual(len(result.rows), 1)
         with self.assertRaises(TableScanError) as err:
             parse_cli_table(
-                first + other,
+                first + "(lab) #show ap active details\n" + other,
                 title="APs Radios information",
                 required=required,
                 footer=r"Total Radios:\s*(\d+)",
                 policy=RADIO_SUMMARY_POLICY,
             )
-        self.assertEqual(err.exception.code, "MULTIPLE_TABLE_BLOCKS")
+        self.assertEqual(err.exception.code, "CLI_RESPONSE_MIXED")
 
     def test_title_in_data_is_not_table_start(self):
         cols = ["Name", "Group", "AP Type", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "TD", "TM", "TC"]

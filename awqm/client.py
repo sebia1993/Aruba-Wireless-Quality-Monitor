@@ -34,27 +34,34 @@ def client_table(text, *, context: ParseContext | None = None):
                               identity=lambda row: (row["mac"].lower(), row["bssid"].lower()))
 
 
-def _client_record(row):
+def _client_record(row, optional):
     client, bssid = mac(required(row["mac"])), mac(required(row["bssid"]))
     health = radio_health = None
     pair = row.get("client health (c/r)")
-    if not missing(pair):
+    if missing(pair):
+        health = optional(pair)
+        radio_health = optional(pair)
+    else:
         token = r"(N/A|NA|Down|-|\*|\d+(?:\.\d+)?|)"
         match = re.fullmatch(token + "/" + token, pair, re.I)
-        if not match:
-            raise ParseError("invalid client health pair", drop_reason="INVALID_NUMERIC_CAST")
-        health, radio_health = (nullable_measurement(value, 0, 100) for value in match.groups())
+        if match:
+            health, radio_health = (optional(value, nullable_measurement, 0, 100) for value in match.groups())
+        else:
+            optional.reasons["OPTIONAL_FIELD_INVALID"] += 2
     return dict(
         client_mac=client, bssid=bssid, ssid=row["essid"], assoc_state=required(row["assoc_state"]),
-        tx_packets=optional_count(row["tx_pkts"]), rx_packets=optional_count(row["rx_pkts"]),
-        tx_retries=optional_count(row.get("tx_retries")), tx_rate=nullable_measurement(row.get("tx_rate"), 0, 100000),
-        rx_rate=nullable_measurement(row.get("rx_rate"), 0, 100000),
-        ack_snr=nullable_measurement(row.get("last_ack_snr"), -20, 100),
-        rx_snr=nullable_measurement(row.get("last_rx_snr"), -20, 100), idle_seconds=optional_count(row.get("idle time")),
-        health=health, radio_health=radio_health, tx_bytes=optional_count(row.get("tx_bytes")),
-        rx_bytes=optional_count(row.get("rx_bytes")), tx_chains=row.get("tx_chains") or None,
-        rx_chains=row.get("rx_chains") or None, tx_timestamp=row.get("tx_timestamp") or None,
-        rx_timestamp=row.get("rx_timestamp") or None, row_count_verified=False,
+        tx_packets=optional(row["tx_pkts"]) if missing(row["tx_pkts"]) else optional_count(row["tx_pkts"]),
+        rx_packets=optional(row["rx_pkts"]) if missing(row["rx_pkts"]) else optional_count(row["rx_pkts"]),
+        tx_retries=optional(row.get("tx_retries"), optional_count),
+        tx_rate=optional(row.get("tx_rate"), nullable_measurement, 0, 100000),
+        rx_rate=optional(row.get("rx_rate"), nullable_measurement, 0, 100000),
+        ack_snr=optional(row.get("last_ack_snr"), nullable_measurement, -20, 100),
+        rx_snr=optional(row.get("last_rx_snr"), nullable_measurement, -20, 100),
+        idle_seconds=optional(row.get("idle time"), optional_count), health=health, radio_health=radio_health,
+        tx_bytes=optional(row.get("tx_bytes"), optional_count), rx_bytes=optional(row.get("rx_bytes"), optional_count),
+        tx_chains=optional(row.get("tx_chains")), rx_chains=optional(row.get("rx_chains")),
+        tx_timestamp=optional(row.get("tx_timestamp")), rx_timestamp=optional(row.get("rx_timestamp")),
+        row_count_verified=False,
     )
 
 
@@ -107,7 +114,7 @@ def bss_table(text, *, context: ParseContext | None = None):
         diag.secondary_consistency = "not_present"
     return result
 
-def _bss_record(row):
+def _bss_record(row, optional):
     bssid = mac(required(row["bss"]))
     width = None
     if "phy" in row:
@@ -134,8 +141,9 @@ def _bss_record(row):
     if role_type not in ("ap", "am"):
         raise ParseError("unknown BSS radio type")
     return dict(bssid=bssid, ssid=row["ess"], ap_name=required(row["ap name"]), ip=ip(required(row["ip"])),
-                band=radio_band, width=width, channel=channel, forward_mode=row["fm"], role=row.get("cluster", ""),
-                service=role_type == "ap", clients=optional_count(row.get("cur-cl")))
+                band=radio_band, width=width, channel=channel, forward_mode=row["fm"], role=optional(row.get("cluster")),
+                datazone=optional(row.get("datazone")),
+                service=role_type == "ap", clients=optional(row.get("cur-cl"), optional_count))
 
 
 def match_bss(bssid,ssid,bsses,radios):

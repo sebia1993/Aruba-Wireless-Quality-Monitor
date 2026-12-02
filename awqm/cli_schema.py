@@ -32,18 +32,44 @@ def optional_count(value):
     return int(value)
 
 
+class OptionalFields:
+    """Collect value-free reasons at the point each optional value is converted."""
+
+    def __init__(self):
+        self.reasons = Counter()
+
+    def text(self, value):
+        # A configured name such as "Down" can be a literal in a text column.
+        return value if value is not None and value.strip() else self(value)
+
+    def __call__(self, value, convert=None, *args):
+        if missing(value):
+            reason = ("OPTIONAL_FIELD_ABSENT" if value is None else
+                      "OPTIONAL_FIELD_EMPTY" if not value.strip() else "OPTIONAL_FIELD_SENTINEL")
+        elif convert is None:
+            return value
+        else:
+            try:
+                return convert(value, *args)
+            except ParseError:
+                reason = "OPTIONAL_FIELD_INVALID"
+        self.reasons[reason] += 1
+        return None
+
+
 def schema_records(rows, diagnostics, convert, *, identity=None):
     """Keep independently valid records. Ambiguous duplicate identities yield no evidence."""
     converted = []
     keys = []
     seen = Counter()
-    reasons = Counter()
+    reasons = Counter(diagnostics.drop_reasons)
+    optional = OptionalFields()
     for row in rows:
         try:
             if identity is not None:
                 key = identity(row)
                 seen[key] += 1
-            converted.append(convert(row))
+            converted.append(convert(row, optional))
             if identity is not None:
                 keys.append(key)
         except ParseError as exc:
@@ -57,9 +83,11 @@ def schema_records(rows, diagnostics, convert, *, identity=None):
     diagnostics.parsed_record_count = len(converted)
     diagnostics.dropped_row_count = sum(reasons.values())
     diagnostics.drop_reasons = dict(reasons)
+    diagnostics.optional_null_reasons = dict(optional.reasons)
+    diagnostics.batch_complete = not reasons
     if not converted and reasons:
-        diagnostics.reason_code = "SCHEMA_VALIDATION_FAILED"
-        raise ParseError("no row passed schema validation", code="SCHEMA_VALIDATION_FAILED",
+        diagnostics.reason_code = diagnostics.reason_code or "SCHEMA_VALIDATION_FAILED"
+        raise ParseError("no row passed schema validation", code=diagnostics.reason_code,
                          rows=diagnostics.received_row_count, columns=diagnostics.header_column_count,
                          diagnostics=diagnostics)
     return converted
