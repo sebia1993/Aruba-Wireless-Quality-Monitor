@@ -93,6 +93,65 @@ class SingleTableSelection(unittest.TestCase):
         self.assertEqual(ctx.diagnostics.optional_null_reasons["OPTIONAL_FIELD_SENTINEL"], 2)
         self.assertTrue(ctx.diagnostics.batch_complete)
 
+    def test_whitespace_inside_overflowing_name_preserves_the_neighboring_address(self):
+        header = ("Name      IP Address        Status  Group\n"
+                  "----      ----------        ------  -----")
+        rows = ["ABCDEFGHI X 192.0.2.8       Up      East  Wing",
+                "ABCDEFGHI X                 Down    West",
+                "ABC DEF   N/A               Down    North",
+                "ABC DEF                     Down    South"]
+        ctx = offline_context("show ap database")
+        records = inventory("\n".join((TITLE, header, *rows, "Total APs:4")), context=ctx)
+        self.assertEqual([(r["name"], r["ip"], r["group"]) for r in records],
+                         [("ABCDEFGHI X", "192.0.2.8", "East  Wing"),
+                          ("ABCDEFGHI", None, "West"), ("ABC DEF", None, "North"),
+                          ("ABC DEF", None, "South")])
+        self.assertEqual(ctx.diagnostics.boundary_collision_count, 1)
+        self.assertEqual(ctx.diagnostics.optional_null_reasons["OPTIONAL_FIELD_INVALID"], 1)
+        self.assertTrue(ctx.diagnostics.batch_complete)
+
+    def test_early_free_text_starts_where_the_preceding_address_ends(self):
+        parser = ArubaTableParser.from_header("IP Address  Group", "----------  -----")
+        self.assertEqual(parser.cells_with_collisions("192.0.2.1 X East  Wing"),
+                         (("192.0.2.1", "X East  Wing"), 1))
+
+    def test_compound_band_straddling_the_nominal_start_keeps_its_numeric_value(self):
+        parser = ArubaTableParser.from_header("Group     Band", "-----     ----")
+        self.assertEqual(parser.cells_with_collisions("Hall    5 GHz"), (("Hall", "5 GHz"), 1))
+
+    def test_damaged_target_schema_cannot_be_skipped_in_favor_of_another_target(self):
+        radio = sample()[2]
+        damaged = radio.replace("NF/U/I", "N?/U/I")
+        for first, last in ((damaged, radio), (radio, damaged)):
+            ctx = offline_context("show ap radio-summary")
+            with self.subTest(first_damaged=first == damaged):
+                with self.assertRaises(ParseError) as error:
+                    radio_summary(first + "\n" + last, context=ctx)
+                self.assertEqual(error.exception.code, "TABLE_HEADER_UNRECOGNIZED")
+                self.assertEqual(ctx.diagnostics.missing_columns, ("nf/u/i",))
+                self.assertFalse(ctx.diagnostics.batch_complete)
+
+    def test_same_title_band_counts_are_a_distinct_radio_summary_schema(self):
+        radio = sample()[2]
+        counts = "APs Radios information\nBand   Count\n----   -----\n5GHz   27\nTotal bands:1"
+        for first, last in ((counts, radio), (radio, counts)):
+            self.assertEqual([r["name"] for r in radio_summary(first + "\n" + last)],
+                             ["DEMO-AP", "DEMO-AP"])
+
+    def test_pager_after_radio_legends_cannot_reopen_the_table_body(self):
+        radio = sample()[2].splitlines()
+        for legend in ("NF: noise floor", "TD/TM/TC: transmit time"):
+            for repeated in (radio[:4], radio[2:4]):
+                page1 = "\n".join((*radio[:5], legend, ""))
+                page2 = "\n".join((*repeated, *radio[5:]))
+                ctx = synthetic_context("show ap radio-summary", pager_break_offsets=(len(page1),))
+                with self.subTest(legend=legend, titled=len(repeated) == 4):
+                    with self.assertRaises(ParseError) as error:
+                        radio_summary(page1 + page2, context=ctx)
+                    self.assertEqual(error.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
+                    self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+                    self.assertFalse(ctx.diagnostics.batch_complete)
+
     def test_radio_client_counts_use_the_selected_command_and_preserve_its_null(self):
         inv, active, radio, assoc = sample()
         text = radio.splitlines()

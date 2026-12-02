@@ -143,8 +143,17 @@ class ArubaTableParser:
         raise ValueError("no column header following title")
 
     def _boundary(self, line, start, previous, following, positions, index):
-        if start >= len(line) or line[start - 1].isspace() or line[start].isspace():
+        if start >= len(line):
             return start
+        aligned = line[start - 1].isspace() or line[start].isspace()
+        left_column, right_column = self.columns[index - 1:index + 1]
+        if aligned:
+            left, right = line[previous:start].strip(), line[start:following].strip()
+            # An interior space in a long name can coincide with the dash start.
+            # Preserve aligned empty cells and accept the nominal split when
+            # both neighbors fit. Otherwise look for a unique populated split.
+            if not left or not right or (_plausible(left_column, left) and _plausible(right_column, right)):
+                return start
         nominal = self.starts[index]
         lo = max(previous + 1, bisect_left(positions, nominal - 2) if positions else nominal - 2)
         hi = min(len(line), following, bisect_left(positions, nominal + 3) - 1 if positions else nominal + 2)
@@ -153,8 +162,13 @@ class ArubaTableParser:
             if pos < len(line) and not (line[pos - 1].isspace() or line[pos].isspace()):
                 continue
             left, right = line[previous:pos].strip(), line[pos:following].strip()
-            if _plausible(self.columns[index-1], left) and _plausible(self.columns[index], right):
+            if aligned and not (left and right):
+                continue
+            if _plausible(left_column, left) and _plausible(right_column, right):
                 candidates[(left, right)] = pos
+        if aligned and not candidates:
+            # Genuinely unknown or invalid optional values belong to the adapter.
+            return start
         if len(candidates) != 1:
             raise AmbiguousColumnBoundary("column boundary unconfirmed")
         return next(iter(candidates.values()))
@@ -218,6 +232,7 @@ class TablePolicy:
     base_command: str | None = None
     optional_footer: bool = False
     client_legend: bool = False
+    auxiliary_schemas: tuple[frozenset[str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -235,6 +250,7 @@ RADIO_SUMMARY_POLICY = TablePolicy(
     command_key="show ap radio-summary",
     column_aliases=(("eirp/max eirp", "eirp/maxeirp"), ("ap name", "name")),
     allow_paged_headers=True,
+    auxiliary_schemas=(frozenset(("band", "count")),),
     legend_starts=(
         (re.compile(r"^\s*NF\s*:", re.I), False),
         (re.compile(r"^\s*TD(?:/TM/TC)?(?:\s*:|\b)", re.I), False),
@@ -508,10 +524,21 @@ def parse_cli_table(
 
     aliases = dict(policy.column_aliases)
     local = getattr(context, "local_table", None)
+    name_row_observer = getattr(context, "observe_name_row", None)
+    target_fields = set(required).union(one_of).difference(("name", "ap name"))
 
     def matches(candidate):
         return _valid_header(candidate.columns, required, one_of) and (
             validate_layout is None or validate_layout(candidate.columns, set(required)))
+
+    def distinct_schema(candidate):
+        # Name alone occurs in many unrelated layouts. A shared target-specific
+        # field, however, can indicate damage to the requested header.
+        labels = candidate.columns
+        if not _valid_header(labels, (), ()):
+            return False
+        fields = frozenset(labels)
+        return fields in policy.auxiliary_schemas or fields.isdisjoint(target_fields)
 
     # A title can name both the requested view and a differently shaped subtable.
     # Only skip an incompatible titled layout when an actual matching one exists.
@@ -587,7 +614,8 @@ def parse_cli_table(
                 separate = ArubaTableParser.after_title(lines, location, aliases)
             except ValueError:
                 pass
-        if location in titled and has_target and not matches(titled[location][1]):
+        if (location in titled and has_target and not matches(titled[location][1])
+                and distinct_schema(titled[location][1])):
             separate = titled[location]
         if skipped is not None and (key == title_key or separate is not None):
             if not skipped.complete():
@@ -632,7 +660,7 @@ def parse_cli_table(
         candidate = header_at(location)
         if layout is None and key != title_key:
             if candidate is not None:
-                if has_target and not matches(candidate[1]):
+                if has_target and not matches(candidate[1]) and distinct_schema(candidate[1]):
                     separator, foreign_layout = candidate
                     skipped = _SeparateBlock(foreign_layout, "", local)
                     index = separator + 1
@@ -654,7 +682,7 @@ def parse_cli_table(
             if layout is not None:
                 if client_uapsd and not client_complete:
                     fail("interrupted client completion legend", "TABLE_FOOTER_MISSING")
-                if (left_section or footer_seen or client_complete or location not in page_starts or
+                if (left_section or footer_seen or legend or location not in page_starts or
                         not policy.allow_paged_headers):
                     if local is not None:
                         local.start_block(new_layout.columns, kind="rejected")
@@ -727,6 +755,8 @@ def parse_cli_table(
             diag.drop_reasons["AMBIGUOUS_COLUMN_BOUNDARY"] = diag.drop_reasons.get("AMBIGUOUS_COLUMN_BOUNDARY", 0) + 1
             continue
         if any(cells):
+            if name_row_observer is not None and layout.columns[0] in ("name", "ap name"):
+                name_row_observer(raw, cells[0])
             if local is not None:
                 local.row(cells)
             rows.append(dict(zip(layout.columns, cells)))
