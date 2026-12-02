@@ -244,6 +244,10 @@ function sourceStateText(slot, source) {
       state = source.rows != null
         ? "조회 성공 · " + source.rows + "건 확인 · 반복 머리글 처리 " + repeated + "회"
         : "조회 성공 · 반복 머리글 처리 " + repeated + "회";
+      if (source.command === "show ap radio-summary" && diag.primary_footer_count === 1 &&
+          Number.isInteger(source.rows) && source.rows === diag.received_row_count && source.rows === diag.declared_row_count) {
+        state += " · Total Radios 일치";
+      }
     } else if (source.rows === 0) {
       state = "조회 성공 · 0건 확인";
     } else if (source.rows != null) {
