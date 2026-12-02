@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import time
@@ -45,13 +46,15 @@ def verify_stored_observations(data_dir):
                 raise RuntimeError("Frozen collection used an unexpected storage mode")
             if db.execute("SELECT count(*) FROM pending").fetchone() != (0,):
                 raise RuntimeError("Frozen collection left pending radio observations")
-            latest = _check_radio_rows(db.execute("SELECT radio_id,observed_at,payload FROM latest"), "latest")
+            latest = db.execute("SELECT radio_id,observed_at,payload,state FROM latest ORDER BY radio_id").fetchall()
+            latest_times = _check_radio_rows((row[:3] for row in latest), "latest")
         historical = []
         for partition in data_dir.glob("radio_" + "[0-9]" * 8 + ".db"):
             with read_only(partition) as db:
                 historical.extend(db.execute("SELECT radio_id,observed_at,payload FROM radio_raw"))
-        if _check_radio_rows(historical, "historical") != latest:
+        if _check_radio_rows(historical, "historical") != latest_times:
             raise RuntimeError("Stored observation times differ between the fixture's latest and historical rows")
+        return latest, sorted(historical)
     except (sqlite3.Error, ValueError, TypeError):
         raise RuntimeError("Frozen collection SQLite fixture data could not be verified") from None
 
@@ -67,39 +70,84 @@ def await_prompt(proc, prompt):
         tail = (tail + proc.read())[-2048:]
 
 
+def run_console(argv, expected_exit):
+    from winpty import PtyProcess
+    from tools.ssh_validation import PASSWORD, USER
+
+    proc = PtyProcess.spawn(argv, dimensions=(1000, 250))
+    try:
+        await_prompt(proc, "Approved controller username:")
+        proc.write(USER + "\r")
+        await_prompt(proc, "Controller password (not stored):")
+        proc.write(PASSWORD + "\r")
+        deadline = time.monotonic() + 90
+        output = ""
+        while len(output) <= 256 * 1024:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Packaged collection report timed out")
+            proc.fileobj.settimeout(remaining)
+            try:
+                output += proc.read(16384)
+            except EOFError:
+                break
+        else:
+            raise RuntimeError("Packaged collection report exceeded the fixture limit")
+        if proc.isalive() or proc.exitstatus != expected_exit:
+            raise RuntimeError(f"Packaged collection expected exit {expected_exit}, got {proc.exitstatus}")
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+        try:
+            return json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+        except ValueError:
+            raise RuntimeError("Packaged collection returned no readable JSON report") from None
+    finally:
+        proc.close(force=True)
+
+
 def verify(executable):
     import paramiko
-    from winpty import PtyProcess
-    from tools.device_settings_validation import controller, READ_ONLY_COMMANDS
-    from tools.ssh_validation import PASSWORD, USER
+    from tools.device_settings_validation import controller, READ_ONLY_COMMANDS, RADIO_COMMAND
+    from tools.fixtures.fixture_session import table
 
     host = "127.0.0.27"
     key = paramiko.RSAKey.generate(2048)
-    with tempfile.TemporaryDirectory() as temp, controller(host, "allowed", key=key) as (sessions, _, _):
+    with tempfile.TemporaryDirectory() as temp, controller(host, "allowed", key=key) as (sessions, _, state):
         root = Path(temp)
         known = root / "known_hosts"
         known.write_text(f"{host} {key.get_name()} {key.get_base64()}\n", encoding="ascii")
         argv = [str(executable.resolve()), "--collect-once", "--authorized", "--host", host,
                 "--known-hosts", str(known), "--data-dir", str(root / "data")]
-        proc = PtyProcess.spawn(argv)
-        try:
-            await_prompt(proc, "Approved controller username:")
-            proc.write(USER + "\r")
-            await_prompt(proc, "Controller password (not stored):")
-            proc.write(PASSWORD + "\r")
-            deadline = time.monotonic() + 90
-            while proc.isalive() and time.monotonic() < deadline:
-                time.sleep(0.1)
-            if proc.isalive() or proc.exitstatus != 0:
-                raise RuntimeError("Packaged collection did not complete with radio observations")
-        finally:
-            proc.close(force=True)
-        if len(sessions) != 1 or sessions[0].commands != ["no paging", *READ_ONLY_COMMANDS]:
-            raise RuntimeError("Packaged collection did not run the expected read-only command sequence")
-        verify_stored_observations(root / "data")
-    print("Frozen --collect-once passed with one loopback controller and all read-only tables.")
-    print("SQLite latest and historical observations matched both fixture radios: "
-          "band, channel, utilization (%), interference (%), noise (dBm), and client count.")
+        replies = state["replies"]
+        baseline_responses = replies.copy()
+        inventory_conflict = table("AP Database", ["Name", "IP Address", "Status", "Wired MAC Address"],
+            [["DEMO-AP-002", "192.0.2.12", "Up", "02:00:00:00:00:02"],
+             ["DEMO-AP-002", "192.0.2.22", "Down", "-"]], "Total APs:2")
+        partial_radio = replies[RADIO_COMMAND].replace("-96/ 24/ 2", "bad/ 24/ 2")
+        baseline = None
+        for index, (override, radio_status, radio_scope, writes, unresolved) in enumerate((
+                ({}, "parsed", "complete", 2, 0),
+                ({RADIO_COMMAND: partial_radio}, "partial", "unavailable", 0, 0),
+                ({RADIO_COMMAND: "% Permission denied"}, "permission_denied", "unavailable", 0, 0),
+                ({"show ap database long": inventory_conflict}, "parsed", "partial", 0, 2)), 1):
+            replies.update(baseline_responses)
+            replies.update(override)
+            result = run_console(argv, expected_exit=0 if writes else 2)
+            if len(sessions) != index or sessions[-1].commands != ["no paging", *READ_ONLY_COMMANDS]:
+                raise RuntimeError("Packaged collection did not run the expected read-only command sequence")
+            source, = result["controllers"]
+            outcomes = {entry["command"]: entry["status"] for entry in source["commands"]}
+            if (result["merged_radios"] != writes or result["written"] != writes
+                    or result["unresolved_radios"] != unresolved or outcomes[RADIO_COMMAND] != radio_status
+                    or result["scopes"]["radio"]["status"] != radio_scope
+                    or result["merged_clients"] != 8 or source["association_rows"] != 8 or source["bss_rows"] != 4):
+                raise RuntimeError(f"Packaged collection returned the wrong observations in fixture round {index}")
+            retained = verify_stored_observations(root / "data")
+            if baseline is None:
+                baseline = retained
+            elif retained != baseline:
+                raise RuntimeError(f"Packaged collection changed previous SQLite rows in fixture round {index}")
+    print("Frozen --collect-once verified two radios in SQLite latest and history, including RF units.")
+    print("Partial, denied and ambiguous radio rounds preserved both rows and independently reported 8 clients and 4 BSS rows.")
 
 
 if __name__ == "__main__":

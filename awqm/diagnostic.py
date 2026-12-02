@@ -25,7 +25,7 @@ from .cli_response import (
     receive_reply,
 )
 from .ssh_shell import ShellSession,is_ssh_disconnect
-from .aos8 import ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_associations
+from .aos8 import ControllerSnapshot,ParseError,radio_summary,inventory,active_details,associations,cpu_load,merge_radios,merge_association_tables
 from .client import bss_table, client_table
 from .rf_neighbors import arm_neighbors
 from .worker import DENIED,UNSUPPORTED
@@ -62,6 +62,9 @@ class Result:
     commands:list
     snapshot:ControllerSnapshot | None
     bsses:list | None=None
+    associations:list | None=None
+    association_at:int | None=None
+    bss_at:int | None=None
 
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                      commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None, capture=None, detail=None):
@@ -178,23 +181,36 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
     return results,at,out
 
 def collect_controller(controller,session,clock=time.monotonic,wall=time.time,budget=30):
-    results,at,out=collect_readings(session,clock,wall,budget)
+    results,at,out=collect_readings(session,clock,wall,budget,continue_on_denied=True)
     return _controller_result(controller, results, at, out)
 
 
 def _controller_result(controller, results, at, out):
-    # A partial table can display positively observed rows, but cannot prove
-    # a unique network-wide identity or supply a complete association count.
-    for entry in out:
-        if entry["status"] == "partial":
-            results.pop(entry["command"], None)
-    required=("show ap database long","show ap active details","show ap radio-summary")
-    if any(k not in results for k in required) or max(at[k] for k in required)-min(at[k] for k in required)>45:
-        return Result(controller,out,None)
-    assoc=results.get("show ap association")
-    return Result(controller,out,ControllerSnapshot(controller,at[required[2]],results[required[0]],
-        results[required[1]],results[required[2]],assoc,inventory_at=at[required[0]],anchor_at=at[required[1]],
-        association_at=at.get("show ap association")),results.get("show ap bss-table"))
+    complete = {entry["command"]: results[entry["command"]] for entry in out if entry["status"] == "parsed"}
+    assoc = complete.get("show ap association")
+    bsses = complete.get("show ap bss-table")
+    result = Result(controller, out, None, bsses=bsses, associations=assoc,
+                    association_at=at.get("show ap association"), bss_at=at.get("show ap bss-table"))
+    required = ("show ap database long", "show ap active details", "show ap radio-summary")
+    if all(k in complete for k in required) and max(at[k] for k in required) - min(at[k] for k in required) <= 45:
+        inv, active, radio = required
+        result.snapshot = ControllerSnapshot(controller, at[radio], complete[inv], complete[active],
+            complete[radio], assoc, inventory_at=at[inv], anchor_at=at[active], association_at=result.association_at)
+    return result
+
+
+def _aligned(timed_values):
+    """Each independent observation scope uses its own newest complete table."""
+    pairs = [(ts, value) for ts, value in timed_values if ts is not None and value is not None]
+    newest = max((ts for ts, _ in pairs), default=0)
+    return [value for ts, value in pairs if newest - ts <= 45]
+
+
+def _coverage(observed, expected, *, unresolved=False, **counts):
+    if not observed:
+        return {"status": "unavailable", "observed_controllers": 0, **dict.fromkeys(counts)}
+    status = "partial" if observed < expected or unresolved else "complete"
+    return {"status": status, "observed_controllers": observed, **counts}
 
 def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time):
     """Sequential initial logins, parallel independent bounded command rounds.
@@ -224,16 +240,23 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
                 if type(exc).__name__ in AUTH_FAILURES:
                     blocked=True
         # An authentication rejection is a stop condition for this trial.
-        if blocked:
-            return {"mode":"diagnostic","field_validated":False,"status":"authentication_rejected",
-                    "connections":connection,"coherent_controllers":0,"expected_controllers":len(targets),
-                    "merged_radios":0,"merged_clients":0,"written":0}
-        with ThreadPoolExecutor(max_workers=max(1,min(4,len(sessions)))) as pool:
-            jobs=[pool.submit(collect_controller,n,s,clock,wall) for n,s in sessions]
-            results=[f.result() for f in jobs]
-        snapshots=[r.snapshot for r in results if r.snapshot is not None]
-        radios,unresolved=merge_radios(snapshots,site="local-trial")
-        clients,conflicts=merge_associations(snapshots)
+        results = []
+        if sessions and not blocked:
+            with ThreadPoolExecutor(max_workers=min(4,len(sessions))) as pool:
+                jobs=[pool.submit(collect_controller,n,s,clock,wall) for n,s in sessions]
+                results=[f.result() for f in jobs]
+        snapshots = _aligned((r.snapshot.observed_at, r.snapshot) for r in results if r.snapshot is not None)
+        assoc_tables = _aligned((r.association_at, r.associations) for r in results)
+        bss_tables = _aligned((r.bss_at, r.bsses) for r in results)
+        radios,unresolved=merge_radios(snapshots,site="local-trial",max_skew=None)
+        clients,conflicts=merge_association_tables(assoc_tables)
+        expected = len(targets)
+        scopes = {
+            "radio": _coverage(len(snapshots), expected, unresolved=bool(unresolved), accepted_radios=len(radios)),
+            "association": _coverage(len(assoc_tables), expected, unresolved=bool(conflicts),
+                                     observed_clients=len(clients), observed_conflicts=len(conflicts)),
+            "bss": _coverage(len(bss_tables), expected, observed_rows=sum(map(len, bss_tables))),
+        }
         written=0
         for i in range(0,len(radios),1000):
             written+=store.save_batch(radios[i:i+1000])
@@ -248,12 +271,15 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
                     trace = (item.get("diagnostics") or {}).get("structure", {}).get("trace")
                     if trace is not None:
                         trace.update(storage_kind="sqlite", stored_rows=persisted.get(result.controller, 0))
+        status = "observations_available" if radios else "no_coherent_radio_data"
         return {"mode":"diagnostic","field_validated":False,
-            "status":"observations_available" if radios else "no_coherent_radio_data",
+            "status":"authentication_rejected" if blocked else status,
             "connections":connection,"coherent_controllers":len(snapshots),
-            "expected_controllers":len(targets),"merged_radios":len(radios),"merged_clients":len(clients),
-            "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts),"written":written,
+            "expected_controllers":expected,"scopes":scopes,"merged_radios":len(radios),
+            "merged_clients":len(clients) if scopes["association"]["status"]=="complete" else None,
+            "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts) if len(assoc_tables)==expected else None,"written":written,
             "controllers":[{"controller":r.controller,"commands":r.commands,
+                            "association_rows":None if r.associations is None else len(r.associations),
                             "coherent":r.snapshot is not None,"bss_rows":None if r.bsses is None else len(r.bsses)} for r in results],
             "quality_assessment":"not_field_validated","continuous_collection":False}
     finally:

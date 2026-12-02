@@ -76,6 +76,7 @@ def controller(host, paging_mode, *, key=None):
         key = paramiko.RSAKey.generate(2048)
 
     _, replies = fixtures(2)
+    state["replies"] = replies
     stopped = threading.Event()
     sessions = []
     errors = []

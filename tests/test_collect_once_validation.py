@@ -43,3 +43,10 @@ class InstalledCollectionOracleTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_stored_observations(missing)
         self.assertFalse(missing.exists())
+
+    def test_oracle_compares_entire_previous_rows_including_state(self):
+        original = verify_stored_observations(self.data)
+        with closing(sqlite3.connect(self.data / "core.db")) as db:
+            db.execute("UPDATE latest SET state='{}'")
+            db.commit()
+        self.assertNotEqual(verify_stored_observations(self.data), original)

@@ -469,6 +469,8 @@ def merge_radios(snapshots, site="default", max_skew=45):
     inventory_by_name={}
     names_by_mac=defaultdict(set)
     ips_by_mac=defaultdict(set)
+    ips_by_name=defaultdict(set)
+    names_by_ip=defaultdict(set)
     local={}
     for s in fresh:
         by_key=defaultdict(list)
@@ -476,7 +478,17 @@ def merge_radios(snapshots, site="default", max_skew=45):
         ips=Counter()
         macs=Counter()
         for a in s.inventory:
-            key=(a["name"],a["ip"])
+            name,address=a["name"],a["ip"]
+            key=(name,address)
+            # Missing MACs still make positive name/IP claims. Count local
+            # rows before considering which rows can supply a physical ID.
+            if name:
+                names[name]+=1
+            if address:
+                ips[address]+=1
+            if name and address:
+                ips_by_name[name].add(address)
+                names_by_ip[address].add(name)
             wired=a["mac"]
             if not wired:
                 continue
@@ -486,8 +498,6 @@ def merge_radios(snapshots, site="default", max_skew=45):
             if a["ip"]:
                 ips_by_mac[wired].add(a["ip"])
             by_key[key].append(wired)
-            names[a["name"]]+=1
-            ips[a["ip"]]+=1
             macs[wired]+=1
         local[s.controller]=(by_key,names,ips,macs,
                              Counter(a["name"] for a in s.active),
@@ -534,7 +544,8 @@ def merge_radios(snapshots, site="default", max_skew=45):
                 # A fresh peer can report the same wired MAC with a different
                 # name or IP even without claiming AAC. Withhold until the
                 # positive claims agree; a missing IP is not a conflicting IP.
-                if len(names_by_mac[wired])!=1 or len(ips_by_mac[wired])!=1:
+                if (len(names_by_mac[wired])!=1 or len(ips_by_mac[wired])!=1
+                        or len(ips_by_name[key[0]])!=1 or len(names_by_ip[key[1]])!=1):
                     unresolved.append(dict(controller=s.controller,name=r["name"],
                                            reason="cross-controller inventory identity conflict"))
                     continue
