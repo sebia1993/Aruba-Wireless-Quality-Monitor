@@ -41,7 +41,7 @@ def detail_table(text, title, required, *, command, contract, context, aliases=N
 
 def detail_rows(layout, lines):
     for index, line in enumerate(lines):
-        if not line.strip() or re.match(r"^\s*(?:Total\b|Num [^:]+:)", line, re.I):
+        if not line.strip() or re.fullmatch(r"\s*(?:Total|Num)\b[\w ()/-]*:\s*\d+\s*", line, re.I):
             break
         if re.fullmatch(r"[\s-]+", line) or (
             index + 1 < len(lines) and ArubaTableParser.is_separator(lines[index + 1])

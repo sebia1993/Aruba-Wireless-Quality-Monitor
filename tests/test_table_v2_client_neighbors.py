@@ -67,6 +67,11 @@ class DetailTableTests(unittest.TestCase):
         row, = client_table(raw)
         self.assertEqual((row["ssid"], row["bssid"]), ("Synthetic  Guest", "02:00:00:00:00:21"))
 
+    def test_reordered_client_ssid_can_begin_with_total(self):
+        data = {"ESSID": "Total Guest", **{k: v for k, v in CLIENT_88.items() if k != "ESSID"}}
+        raw = fixed_table("Client Table", list(data), [data]) + CLIENT_LEGEND
+        self.assertEqual([row["ssid"] for row in client_table(raw)], ["Total Guest"])
+
     def test_88_neighbor_without_phy_or_update_count(self):
         raw = NEIGHBOR_LEGEND + fixed_table("ARM Neighbors", list(NEIGHBOR_88), [NEIGHBOR_88])
         row, = arm_neighbors(raw)
