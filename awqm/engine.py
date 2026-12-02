@@ -397,11 +397,12 @@ class Engine:
             active=[]
             inventory_tables=[]
             aligned_tables=[]
+            wall=int(self.wall())
             for name,s in self.snapshots.items():
                 if name in maintenance_blocked:continue
                 if s is None:continue
                 # Never relabel an expired cached snapshot as a current reading.
-                w=self.workers[name];wall=int(self.wall())
+                w=self.workers[name]
                 max_radio=360 if w.schedule.mode=="safe" else 90
                 if not 0<=wall-s.observed_at<=max_radio:continue
                 if s.anchor_at is None or not 0<=wall-s.anchor_at<=150:continue
@@ -419,7 +420,10 @@ class Engine:
                         aligned_tables.append(s.associations)
             # Staggered WLC polls are independently freshness-checked above.
             # Conflicting ownership remains unresolved.
-            radios,unresolved=merge_radios(active,self.site,max_skew=None)
+            coherent={s.controller for s in active}
+            identities=(s for name,w in self.workers.items() if name not in coherent and name not in maintenance_blocked
+                        and (s:=w.identity_only_snapshot(wall)) is not None)
+            radios,unresolved=merge_radios(active,self.site,max_skew=None,identity_only=identities)
             inventory_clients,conflicts=merge_association_tables(inventory_tables)
             clients=inventory_clients
             if len(aligned_tables)!=len(inventory_tables):

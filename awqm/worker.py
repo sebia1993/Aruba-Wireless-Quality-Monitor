@@ -6,6 +6,7 @@ Only commands with a parser are enabled in this increment.
 """
 from dataclasses import dataclass, replace
 from threading import Lock
+from typing import NamedTuple
 import time
 from uuid import uuid4
 from .aos8 import (radio_summary,inventory,active_details,associations,cpu_load,
@@ -103,6 +104,13 @@ class Reading:
     selected_receipt: Receipt|None=None
     diagnostics: dict|None=None
 
+
+class _IdentityFrame(NamedTuple):
+    observed_at: int
+    rows: tuple
+    generation: int
+
+
 class ControllerWorker:
     def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None):
         self.controller=controller;self.session_factory=session_factory
@@ -172,10 +180,12 @@ class ControllerWorker:
             self.latest[name]=r
         inv,active=self.identity_frame
         if name=="show ap database long":
-            inv=(r.observed_at,tuple((a["name"],a["ip"],a["mac"]) for a in data)) if status=="success" else None
+            inv=(_IdentityFrame(r.observed_at,tuple((a["name"],a["ip"],a["mac"]) for a in data),r.generation)
+                 if status=="success" else None)
             self.identity_frame=(inv,active)
         elif name=="show ap active details":
-            active=(r.observed_at,tuple((a["name"],a["ip"],"A" in a["roles"]) for a in data)) if status=="success" else None
+            active=(_IdentityFrame(r.observed_at,tuple((a["name"],a["ip"],"A" in a["roles"]) for a in data),r.generation)
+                    if status=="success" else None)
             self.identity_frame=(inv,active)
         return r
     def tick(self,cluster_load=False):
@@ -739,6 +749,26 @@ class ControllerWorker:
     def close(self):
         with self.lock:
             self._close()
+
+    def identity_only_snapshot(self, now):
+        """Read atomically published claims without waiting on an in-flight poll."""
+        inv, active = self.identity_frame
+        generation = self.generation
+        if self.session is None or self.blocked or self.maintenance_requested or self.schedule.paused:
+            return None
+        if inv and (inv.generation != generation or not 0 <= now - inv.observed_at <= 660):
+            inv = None
+        if active and (active.generation != generation or not 0 <= now - active.observed_at <= 150):
+            active = None
+        if not (inv or active):
+            return None
+        inventory = [dict(name=name, ip=ip, mac=mac) for name, ip, mac in inv.rows] if inv else []
+        anchors = [dict(name=name, ip=ip, roles=("A",) if aac else ())
+                   for name, ip, aac in active.rows] if active else []
+        return ControllerSnapshot(self.controller, max(f.observed_at for f in (inv, active) if f),
+                                  inventory, anchors, [], inventory_at=inv.observed_at if inv else None,
+                                  anchor_at=active.observed_at if active else None)
+
     def snapshot(self,max_skew=45):
         """Each command has its own freshness contract; anchor identity is rechecked.
         The Radio measurement timestamp is not changed to the inventory timestamp.
@@ -780,7 +810,10 @@ class ClusterWorkers:
             raise ValueError("unique controller identifiers required")
     def coherent(self,site="default"):
         snapshots=[s for w in self.workers if (s:=w.snapshot()) is not None]
-        radios,unresolved=merge_radios(snapshots,site)
+        coherent={s.controller for s in snapshots}
+        identities=(s for w in self.workers if w.controller not in coherent
+                    and (s:=w.identity_only_snapshot(int(w.wall()))) is not None)
+        radios,unresolved=merge_radios(snapshots,site,identity_only=identities)
         clients,conflicts=merge_associations(snapshots)
         return {"radios":radios,"unresolved":unresolved,"clients":clients,
                 "client_conflicts":conflicts,"coverage":len(snapshots),"expected":len(self.workers)}
