@@ -1,4 +1,4 @@
-"""AOS 8.9+ RF neighbor parser and conservative channel-overlap evidence.
+"""AOS 8 RF neighbor parser and conservative channel-overlap evidence.
 
 Offline parser results are document-shaped, not field validated. In particular
 ARM neighbor output has no documented row-count footer, an AP-level query
@@ -8,53 +8,59 @@ verified timezone and clock. Do not make a negative inference from absence.
 from dataclasses import dataclass
 from datetime import datetime
 import re
-from .aos8 import cleaned,norm,mac,band,channel_info,field_num,ParseError
+from .aos8 import mac, band, channel_info, field_num, ParseError
+from .cli_detail_tables import detail_rows, detail_table
+from .cli_response import ParseContext
 
-def arm_neighbors(text):
-    lines=cleaned(text).splitlines()
-    starts=[i for i,x in enumerate(lines) if norm(x)=="arm neighbors"]
-    if len(starts)!=1:raise ParseError("unique ARM Neighbors table required")
-    required={"bssid","essid","phy-type","channel","snr","tx-power","pl (db)","ap flags","last update (total updates)"}
-    found=None
-    for i in range(starts[0]+1,min(starts[0]+8,len(lines)-1)):
-        if not re.fullmatch(r"\s*-+(?:\s+-+)+\s*",lines[i+1]):continue
-        spans=[m.start() for m in re.finditer(r"-+",lines[i+1])]
-        cols=[norm(lines[i][a:b]) for a,b in zip(spans,spans[1:]+[None])]
-        if len(cols)==len(set(cols)) and required<=set(cols):
-            found=(i+2,spans,cols);break
-    if not found:raise ParseError("unsupported or wrapped ARM table")
-    pos,spans,cols=found
-    out=[];seen=set()
-    for line in lines[pos:]:
-        if not line.strip():continue
-        values=[line[a:b].strip() for a,b in zip(spans,spans[1:]+[None])]
-        row=dict(zip(cols,values))
-        b=mac(row["bssid"]);phy=band(row["phy-type"])
-        ch,width=channel_info(row["channel"])
-        flags=row["ap flags"].lower()
-        if flags not in ("active","passive","indirect"):raise ParseError("unknown discovery method")
-        snr=field_num(row["snr"],-20,100)
-        tx=field_num(row["tx-power"],-30,60)
-        loss=field_num(row["pl (db)"],0,250)
-        last=row["last update (total updates)"]
-        stamp=None;updates=None
-        if last and last.upper() not in ("NA","N/A","-"):
-            m=re.fullmatch(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*\((\d+)\)",last)
-            if not m:raise ParseError("unsupported neighbor update timestamp")
-            try:datetime.strptime(m[1],"%Y-%m-%d %H:%M:%S")
-            except ValueError as exc:raise ParseError("invalid neighbor update timestamp") from exc
-            stamp=m[1];updates=int(m[2])
-        key=(b,phy)
-        if key in seen:raise ParseError("ambiguous duplicate neighbor")
-        seen.add(key)
-        # ESSID may include a source BSSID. Keep neither in the parsed neighbor
-        # record: the discovered BSSID and verified mapping are sufficient.
-        out.append(dict(bssid=b,band=phy,primary_channel=ch,width_candidate=width,
-            channel_raw=row["channel"],snr=snr,tx_power=tx,path_loss=loss,discovery=flags,
-            last_update_raw=stamp,total_updates=updates,row_count_verified=False,
-            timestamp_verified=False,receiving_radio_verified=False))
-        if len(out)>20000:raise ParseError("neighbor table exceeds limit")
-    return out
+
+def _last_update(value):
+    if value.upper() in ("", "NA", "N/A", "-"):
+        return None, None
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2} +\d{2}:\d{2}:\d{2})(?:\s*\((\d+)\))?", value)
+    if not match:
+        raise ParseError("unsupported neighbor update timestamp")
+    try:
+        datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S")
+    except ValueError as exc:
+        raise ParseError("invalid neighbor update timestamp") from exc
+    return match[1], int(match[2]) if match[2] is not None else None
+
+
+def arm_neighbors(text, *, context: ParseContext | None = None):
+    required = {"bssid", "essid", "channel", "snr", "tx-power", "pl (db)", "ap flags", "last update"}
+    with detail_table(text, "ARM Neighbors", required, command="show ap arm neighbors",
+                      contract="aos8_arm_neighbors_v2", context=context,
+                      aliases={"last update (total updates)": "last update"}) as (layout, lines, diag):
+        # Before 8.9 only the eight documented columns identify the unbanded layout.
+        if "phy-type" not in layout.columns and set(layout.columns) != required:
+            raise ParseError("unknown legacy neighbor header", code="TABLE_HEADER_UNRECOGNIZED")
+        out = []
+        seen = set()
+        for row in detail_rows(layout, lines):
+            if not row["bssid"] or not row["channel"]:
+                raise ParseError("incomplete neighbor row", code="TABLE_ROW_LAYOUT")
+            bssid = mac(row["bssid"])
+            phy = band(row["phy-type"]) if "phy-type" in row else None
+            channel, width = channel_info(row["channel"])
+            flags = row["ap flags"].lower()
+            if flags not in ("active", "passive", "indirect"):
+                raise ParseError("unknown discovery method")
+            if (bssid, phy) in seen:
+                raise ParseError("ambiguous duplicate neighbor")
+            seen.add((bssid, phy))
+            stamp, updates = _last_update(row["last update"])
+            # ESSID may contain the source BSSID; it is unnecessary for RF evidence.
+            out.append(dict(
+                bssid=bssid, band=phy, primary_channel=channel, width_candidate=width,
+                channel_raw=row["channel"], snr=field_num(row["snr"], -20, 100),
+                tx_power=field_num(row["tx-power"], -30, 60), path_loss=field_num(row["pl (db)"], 0, 250),
+                discovery=flags, last_update_raw=stamp, total_updates=updates, row_count_verified=False,
+                timestamp_verified=False, receiving_radio_verified=False,
+            ))
+            diag.received_row_count = len(out)
+            if len(out) > 20000:
+                raise ParseError("neighbor table exceeds limit")
+        return out
 
 def center_mhz(phy,ch):
     if type(ch) is not int:return None

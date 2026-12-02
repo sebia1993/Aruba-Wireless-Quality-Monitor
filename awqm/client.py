@@ -19,6 +19,7 @@ from .aos8 import (
     ParseError,
 )
 from .cli_response import ParseContext
+from .cli_detail_tables import detail_rows, detail_table
 from .cli_tables import BSS_TABLE_POLICY
 from .model import delta, number
 from .analysis import retry_ratio,client_quality
@@ -30,50 +31,49 @@ def count(value):
     if not re.fullmatch(r"\d+",value):raise ParseError("invalid counter")
     return int(value)
 
-def client_table(text):
+def client_table(text, *, context: ParseContext | None = None):
     """Client Table has no documented total footer. Require its final legend.
 
     Transport completeness must also be established before using samples.
     Never treat an absent MAC as disconnected using this parser.
     """
-    lines=cleaned(text).splitlines()
-    starts=[i for i,line in enumerate(lines) if norm(line)=="client table"]
-    if len(starts)!=1:raise ParseError("Client Table not found")
-    required={"mac","essid","bssid","assoc_state","tx_pkts","rx_pkts","tx_retries",
-              "tx_rate","rx_rate","last_ack_snr","last_rx_snr","idle time","client health (c/r)"}
-    found=None
-    for i in range(starts[0]+1,min(starts[0]+8,len(lines)-1)):
-        if not re.fullmatch(r"\s*-+(?:\s+-+)+\s*",lines[i+1]):continue
-        spans=[m.start() for m in re.finditer(r"-+",lines[i+1])]
-        cols=[norm(lines[i][a:b]) for a,b in zip(spans,spans[1:]+[None])]
-        if len(cols)==len(set(cols)) and required<=set(cols):
-            found=(i+2,spans,cols);break
-    if not found:raise ParseError("client header missing or wrapped")
-    pos,spans,cols=found
-    # The documented legend closes the table; reject truncated exports.
-    ends=[i for i in range(pos,len(lines)) if re.match(r"^\s*UAPSD:\s*\(",lines[i],re.I)]
-    if len(ends)!=1 or not any("original capabilities" in x.lower() and "ht_state" in x.lower() for x in lines[ends[0]:]):
-        raise ParseError("client table completion unverified")
-    out=[]
-    for line in lines[pos:ends[0]]:
-        if not line.strip():continue
-        vals=[line[a:b].strip() for a,b in zip(spans,spans[1:]+[None])]
-        row=dict(zip(cols,vals))
-        h=re.fullmatch(r"(N/A|NA|-|\d+(?:\.\d+)?)/(N/A|NA|-|\d+(?:\.\d+)?)",row["client health (c/r)"],re.I)
-        if not h:raise ParseError("client/radio health pair invalid")
-        d=dict(client_mac=mac(row["mac"]),bssid=mac(row["bssid"]),ssid=row["essid"],
-            assoc_state=row["assoc_state"],tx_packets=count(row["tx_pkts"]),rx_packets=count(row["rx_pkts"]),
-            tx_retries=count(row["tx_retries"]),tx_rate=field_num(row["tx_rate"],0,100000),
-            rx_rate=field_num(row["rx_rate"],0,100000),ack_snr=field_num(row["last_ack_snr"],-20,100),
-            rx_snr=field_num(row["last_rx_snr"],-20,100),idle_seconds=count(row["idle time"]),
-            health=field_num(h[1],0,100),radio_health=field_num(h[2],0,100),
-            row_count_verified=False)
-        for cli,key in (("tx_bytes","tx_bytes"),("rx_bytes","rx_bytes")):
-            d[key]=count(row[cli]) if cli in row else None
-        out.append(d)
-    if len({(r["client_mac"],r["bssid"]) for r in out})!=len(out):
-        raise ParseError("duplicate client/BSSID")
-    return out
+    required = {"mac", "essid", "bssid", "assoc_state", "tx_pkts", "rx_pkts", "tx_retries",
+                "tx_rate", "rx_rate", "last_ack_snr", "last_rx_snr", "idle time", "client health (c/r)"}
+    with detail_table(text, "Client Table", required, command="show ap debug client-table",
+                      contract="aos8_debug_client_table_v2", context=context) as (layout, lines, diag):
+        ends = [i for i, line in enumerate(lines) if re.match(r"^\s*UAPSD:\s*\(", line, re.I)]
+        if len(ends) > 1:
+            raise ParseError("ambiguous client table legend", code="TABLE_FOOTER_AMBIGUOUS")
+        if not ends or not any("ht_state" in line.lower() and "original capabilities" in line.lower()
+                               for line in lines[ends[0]:]):
+            raise ParseError("client table completion unverified", code="TABLE_FOOTER_MISSING")
+        out = []
+        seen = set()
+        for row in detail_rows(layout, lines[:ends[0]]):
+            if not row["mac"] or not row["bssid"]:
+                raise ParseError("incomplete client row", code="TABLE_ROW_LAYOUT")
+            client, bssid = mac(row["mac"]), mac(row["bssid"])
+            if (client, bssid) in seen:
+                raise ParseError("duplicate client/BSSID")
+            seen.add((client, bssid))
+            health = re.fullmatch(r"(N/A|NA|-|\d+(?:\.\d+)?)/(N/A|NA|-|\d+(?:\.\d+)?)",
+                                  row["client health (c/r)"], re.I)
+            if not health:
+                raise ParseError("client/radio health pair invalid")
+            out.append(dict(
+                client_mac=client, bssid=bssid, ssid=row["essid"], assoc_state=row["assoc_state"],
+                tx_packets=count(row["tx_pkts"]), rx_packets=count(row["rx_pkts"]),
+                tx_retries=count(row["tx_retries"]), tx_rate=field_num(row["tx_rate"], 0, 100000),
+                rx_rate=field_num(row["rx_rate"], 0, 100000), ack_snr=field_num(row["last_ack_snr"], -20, 100),
+                rx_snr=field_num(row["last_rx_snr"], -20, 100), idle_seconds=count(row["idle time"]),
+                health=field_num(health[1], 0, 100), radio_health=field_num(health[2], 0, 100),
+                tx_bytes=count(row.get("tx_bytes", "")), rx_bytes=count(row.get("rx_bytes", "")),
+                tx_chains=row.get("tx_chains") or None, rx_chains=row.get("rx_chains") or None,
+                tx_timestamp=row.get("tx_timestamp") or None, rx_timestamp=row.get("rx_timestamp") or None,
+                row_count_verified=False,
+            ))
+            diag.received_row_count = len(out)
+        return out
 
 COUNTERS={"Frames Transmitted":"sent","Success With Retry":"retried","Tx Frames Dropped":"dropped",
           "Dropped After Retry":"retry_dropped","Missed ACKs":"missed_ack","Tx Data Frames":"tx_data",
@@ -99,7 +99,7 @@ def bss_table(text, *, context: ParseContext | None = None):
         "Aruba AP BSS Table",
         required,
         r"Num APs:\s*(\d+)",
-        one_of=("phy","band/ht-mode/bandwidth"),
+        one_of=("phy","band","band/ht-mode/bandwidth"),
         policy=BSS_TABLE_POLICY,
         context=context,
     )
@@ -114,9 +114,12 @@ def bss_table(text, *, context: ParseContext | None = None):
             if "phy" in r:
                 # Pre-8.9 PHY values identify the band but do not report channel width.
                 phy=r["phy"].lower()
-                if phy not in ("a","a-ht","a-vht","g","g-ht"):
+                if phy not in ("a","a-ht","a-vht","dot11a","g","g-ht","dot11g"):
                     raise ParseError("unsupported BSS PHY")
-                radio_band="5GHz" if phy.startswith("a") else "2.4GHz"
+                radio_band="5GHz" if phy.startswith("a") or phy=="dot11a" else "2.4GHz"
+                width=None
+            elif "band" in r:
+                radio_band=band(r["band"])
                 width=None
             else:
                 info=r["band/ht-mode/bandwidth"].split("/")
