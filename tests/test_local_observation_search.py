@@ -73,6 +73,13 @@ class LocalObservationSearchTests(unittest.TestCase):
         self.assertEqual(single["scope"], "slot")
         self.assertEqual(single["total"], 1)
         self.assertEqual(single["rows"][0], ("AP-101", "192.0.2.11"))
+        # Even when two cached observations carry the same device address, their
+        # rows and command traces still belong to independently registered slots.
+        self.monitor.states["WLC-2"]["profile"] = self.monitor.states["WLC-1"]["profile"]
+        self.assertEqual(self.search("AP-")["source_slots"], ["WLC-1"])
+        self.assertEqual(self.search("AP-", page=1)["source_slots"], ["WLC-1", "WLC-2"])
+        self.assertEqual(self.search("AP-101")["source_slots"], ["WLC-2"])
+        self.assertEqual(self.search("missing")["source_slots"], [])
 
     def test_reject_invalid_search_inputs(self):
         for patch in ({"query":""}, {"query":" "}, {"query":"x"*129}, {"query":42},

@@ -2,7 +2,12 @@
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
-const searchable = ["AP","Radio","SSID / BSSID"];
+const searchSources = {
+  AP: ["show ap database long", "show ap active details"],
+  Radio: ["show ap radio-summary", "show ap active details"],
+  "SSID / BSSID": ["show ap bss-table", "show ap association"]
+};
+const searchable = Object.keys(searchSources);
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", pollTimer;
 const testLabels = {
@@ -334,15 +339,16 @@ function observationText(slot) {
   if (slot.stale && slot.observed_at) text.push("이전 값");
   return text.join(" · ");
 }
-function renderSources(slot, searching) {
-  const body = $("source-results");
-  body.replaceChildren();
-  const sources = slot?.sources || [];
-  $("source-summary").hidden = searching || !sources.length;
-  if (searching) return;
-  for (const source of sources) {
+function appendSourceRows(body, slot, sources, searching) {
+  for (const [index, source] of sources.entries()) {
     const row = el("tr");
     row.dataset.command = source.command || "";
+    row.dataset.slot = slot.id;
+    if (searching && index === 0) {
+      const origin = el("td", (slot.hostname || slot.id) + " (" + (slot.observed_host || slot.profile.host) + ")");
+      origin.rowSpan = sources.length;
+      row.append(origin);
+    }
     const state = sourceStateText(slot, source);
     const next = slot.running && !slot.retry_at ? source.next_due_at : null;
     for (const value of [source.label, state, timestamp(source.last_success_at), timestamp(next)])
@@ -356,6 +362,22 @@ function renderSources(slot, searching) {
     row.append(diagnostic);
     body.append(row);
   }
+}
+function renderSources(slot, data) {
+  const body = $("source-results");
+  body.replaceChildren();
+  const searching = data.scope === "all";
+  $("search-source-header").hidden = !searching;
+  let slots = slot ? [slot] : [];
+  if (searching && data.source_slots.length) {
+    const slotsOnPage = new Set(data.source_slots);
+    slots = snapshot.slots.filter(origin => slotsOnPage.has(origin.id));
+  }
+  for (const origin of slots) {
+    const sources = searching ? origin.sources.filter(s => searchSources[data.name].includes(s.command)) : origin.sources;
+    appendSourceRows(body, origin, sources, searching);
+  }
+  $("source-summary").hidden = !body.childElementCount;
 }
 function emptyMessage(slot, table) {
   const byTable = {"AP":["활성 AP","AP 목록"],"Radio":["Radio"],"SSID / BSSID":["단말","SSID / BSSID"]};
@@ -407,7 +429,7 @@ function render() {
     ? [deviceName(s),connectionText(s),observationText(s),
       s.next_poll_at && s.running && !s.retry_at ? "다음 점검 " + timestamp(s.next_poll_at) : ""].filter(Boolean).join(" · ")
     : "등록된 WLC가 없습니다.";
-  renderSources(s, data.scope === "all");
+  renderSources(s, data);
   const table=$("readings");table.replaceChildren();
   if (data.scope !== "all" && data.id !== selected) {
     $("page").textContent = "관측 결과 조회 중";

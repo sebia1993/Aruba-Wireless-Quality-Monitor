@@ -226,7 +226,8 @@ class DeviceWeb:
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
                 "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
-                "rows": page_rows, "total": len(rows), "page": page,
+                "rows": page_rows, "source_slots": [slot for slot, values in page_by_slot.items() if values],
+                "total": len(rows), "page": page,
                 "page_size": PAGE_SIZE, "scope": "all" if query is not None else "slot"}}
 
     def _reconnect_result(self, id, result):

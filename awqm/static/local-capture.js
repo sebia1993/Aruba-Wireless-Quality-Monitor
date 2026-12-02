@@ -22,16 +22,25 @@
     return data;
   }
 
-  function clear() {
+  function clearDialog() {
     ++requestOrder;
-    clearTimeout(timer);
-    const previous = lease;
-    lease = checklist = shownDiagnostics = null;
+    checklist = shownDiagnostics = null;
     $("capture-data").replaceChildren();
     $("capture-command").replaceChildren();
     $("capture-copy-status").textContent = $("capture-notice").textContent = "";
     if (dialog.open) dialog.close();
+  }
+  function clear() {
+    clearDialog();
+    clearTimeout(timer);
+    const previous = lease;
+    lease = null;
     if (previous) request({action:"close", view:previous.key}, true).catch(() => {});
+  }
+  function closeViewer() {
+    const menu = $("capture-command");
+    if (lease && (menu.dataset.slot !== lease.id || menu.selectedOptions[0]?.dataset.run !== lease.run)) clearDialog();
+    else clear();
   }
   function reset() {
     clear();
@@ -117,7 +126,8 @@
   }
   function renderDiagnostics() {
     const {node, command, run, structure} = shownDiagnostics;
-    const source = active()?.sources.find(s => s.command === command && s.run_id === run);
+    const owner = snapshot?.slots.find(slot => slot.id === $("capture-command").dataset.slot);
+    const source = owner?.sources.find(s => s.command === command && s.run_id === run);
     const safe = source?.diagnostics;
     const matched = safe?.command_key === command && safe.structure?.trace?.run_id === run;
     const selectedStructure = matched ? safe.structure : structure;
@@ -163,11 +173,11 @@
     $("capture-notice").dataset.incomplete = "false";
     $("capture-pattern").value = "U";
     checklist = {command:commands.get(menu.value) || "모름", prompt:"모름", pages:"모름", limits:"모름"};
-    if (!lease || lease.id !== selected || lease.run !== option?.dataset.run || Date.now() >= lease.expires) {
+    if (!lease || lease.id !== menu.dataset.slot || lease.run !== option?.dataset.run || Date.now() >= lease.expires) {
       empty(); return;
     }
     try {
-      const {capture} = await request({action:"view", id:selected, command:menu.value, run_id:lease.run, view:lease.key});
+      const {capture} = await request({action:"view", id:lease.id, command:menu.value, run_id:lease.run, view:lease.key});
       if (order !== requestOrder || !dialog.open) return;
       if (!capture || !capture.expires_in_ms) { empty(); return; }
       clearTimeout(timer);
@@ -181,6 +191,7 @@
   }
   function open(slot, source) {
     const menu = $("capture-command");
+    menu.dataset.slot = slot.id;
     menu.replaceChildren();
     for (const item of slot.sources.filter(s => s.command === source.command ||
       (source.run_id && s.run_id === source.run_id && commands.has(s.command)))) {
@@ -207,10 +218,10 @@
   $("capture-enable").addEventListener("change", targets);
   $("capture-detail").addEventListener("change", targets);
   $("capture-target").addEventListener("change", update);
-  $("capture-close").addEventListener("click", clear);
+  $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", load);
   $("capture-copy").addEventListener("click", copyChecklist);
-  dialog.addEventListener("cancel", e => {e.preventDefault(); clear();});
+  dialog.addEventListener("cancel", e => {e.preventDefault(); closeViewer();});
   for (const name of ["copy", "cut", "dragstart", "contextmenu"]) $("capture-data").addEventListener(name,e=>e.preventDefault());
   window.addEventListener("pagehide", reset);
   document.addEventListener("visibilitychange", () => {if (lease?.expires && Date.now() >= lease.expires) reset();});

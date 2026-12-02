@@ -17,7 +17,7 @@ from awqm.device_web import DeviceWeb
 from awqm.diagnostic import _controller_result, collect_readings
 from awqm.ssh_shell import ShellSession
 from awqm.storage import Store
-from tools.fixtures.fixture_session import fixtures, table
+from tools.fixtures.fixture_session import FixtureSession, fixtures, table
 
 # These transports deliver bytes only when the actual SSH shell sends its command.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
@@ -53,18 +53,24 @@ def replay(root):
     wire = InteractiveChannel([host], replies)
     clock = Clock()
     def connect(profile, password, *, stopped):
+        if profile.id == "WLC-2":
+            peer = FixtureSession(2)
+            peer.responses = {key: value.replace(peer.ap, ap.ljust(len(peer.ap)))
+                              for key, value in peer.responses.items()}
+            return peer
         shell = ShellSession(Transport(wire), clock.now, clock.sleep)
         shell.open()
         return shell
     profiles = Profiles(root)
-    profiles.configure_shared("fixture", "fixture-password", False, ["192.0.2.1"])
+    profiles.configure_shared("fixture", "fixture-password", False, ["192.0.2.1", "192.0.2.2"])
     monitor = DeviceMonitor(connect)
     devices = DeviceWeb(profiles, monitor)
     events = {}
     def observe(session, **kwargs):
         data, times, results = collect_readings(session, **kwargs)
-        events.update(run_id=kwargs["capture"].run_id, cpu=data[CPU],
-                      result=_controller_result("WLC-1", dict(data), times, results))
+        if kwargs["capture"] is not None:
+            events.update(run_id=kwargs["capture"].run_id, cpu=data[CPU],
+                          result=_controller_result("WLC-1", dict(data), times, results))
         return data, times, results
     token = "fixture-" + "a" * 48
     with patch("awqm.device_monitor.collect_readings", observe), desktop_server(0, settings_token=token, devices=devices) as server:
@@ -85,6 +91,10 @@ def verify(browser):
         try:
             page.goto(url)
             page.locator("#device-nav [data-view=observations]").click()
+            page.locator("#observed-slot").select_option("WLC-2")
+            page.locator("#capture-start").click()
+            expect(page.locator('#source-results tr[data-command="show ap radio-summary"]')).to_contain_text("조회 성공")
+            page.locator("#observed-slot").select_option("WLC-1")
             page.locator("#capture-enable").check()
             page.locator("#capture-start").click()
             page.wait_for_function("() => !document.querySelector('#source-results').textContent.includes('첫 관측 대기') && document.querySelector('#source-results').textContent.includes('조회 성공')")
@@ -95,16 +105,30 @@ def verify(browser):
             source = next(source for slot in api["slots"] for source in slot["sources"] if source["command"] == RADIO)
             trace = source["diagnostics"]["structure"]["trace"]
             assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (1, 1, 1)
-            opener = page.locator('#source-results [data-command="show ap radio-summary"] .raw-open')
+            page.locator("#observation-query").fill("LAB #1")
+            page.locator("#observation-search button[type=submit]").click()
+            expect(page.locator("#search-source-header")).to_be_visible()
+            search_radio = '#source-results tr[data-command="show ap radio-summary"]'
+            for slot, count in (("WLC-1", 1), ("WLC-2", 2)):
+                row = page.locator(f'{search_radio}[data-slot="{slot}"]')
+                expect(row.locator("td").first).to_contain_text("192.0.2." + slot[-1])
+                row.locator("summary").click()
+                expect(row.locator(".diag-list")).to_contain_text(f"전체 표시 대상 {count} · 현재 페이지 행 {count}")
+            peer_row = page.locator(f'{search_radio}[data-slot="WLC-2"]')
+            peer_row.locator(".raw-open").click()
+            expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            page.locator("#capture-close").click()
+            own_row = page.locator(f'{search_radio}[data-slot="WLC-1"]')
             with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/local-capture") and
                                       resp.request.post_data_json["action"] == "view") as opened:
-                opener.click()
+                own_row.locator(".raw-open").click()
+            assert opened.value.request.post_data_json["id"] == "WLC-1"
             private = opened.value.json()["capture"]
             capture_trace = private["diagnostics"]["structure"]["trace"]
             assert {k:v for k,v in capture_trace.items() if k != "displayed_rows"} == {
                 k:v for k,v in trace.items() if k != "displayed_rows"}
             assert capture_trace["displayed_rows"] is None
-            source_line = page.locator('#source-results [data-command="show ap radio-summary"] li').filter(has_text="기대 ").text_content()
+            source_line = own_row.locator("li").filter(has_text="기대 ").text_content()
             expect(page.locator("#capture-data")).to_contain_text(source_line)
             expect(page.locator("#capture-data pre").first).to_contain_text("LAB #1")
             expect(page.locator("#capture-data pre").last).to_contain_text("LAB #1")
@@ -126,6 +150,10 @@ def verify(browser):
             saved, = store.history(radios[0].radio_id, snapshot.observed_at, snapshot.observed_at + 1)
             assert tuple(saved[k] for k in fields) == expected
             page.locator("#capture-close").click()
+            expect(page.locator("#observation-query")).to_have_value("LAB #1")
+            expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
+            page.locator("#clear-search").click()
+            expect(page.locator("#observed")).not_to_contain_text("전체 WLC 검색")
             assert source["run_id"] == events["run_id"] == source["diagnostics"]["structure"]["trace"]["run_id"]
             row, = [r for r in api["table"]["rows"] if "44" in r]
             labels = ("대역", "채널", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수")
@@ -150,6 +178,7 @@ def verify(browser):
             result = searched.value.json()
             filtered = next(src for src in result["slots"][0]["sources"] if src["command"] == INVENTORY)
             assert filtered["diagnostics"]["structure"]["trace"]["displayed_rows"] == 0
+            expect(inventory.locator(".diag-list")).to_contain_text("전체 표시 대상 101 · 현재 페이지 행 0")
             expect(page.locator("#readings tbody tr")).to_have_count(1)
             assert wire.sent.count(RADIO + "\n") == 1
             print(json.dumps({"fixture": "synthetic AOS 8.10", "run_id": events["run_id"],
@@ -158,7 +187,8 @@ def verify(browser):
                               "converted": trace["converted_rows"], "sqlite": len(radios),
                               "projected": trace["projected_rows"], "displayed": trace["displayed_rows"],
                               "api": "matched", "browser": "matched", "inventory_pagination": "matched",
-                              "cpu": "matched", "first_mismatch": None, "field_verified": False}))
+                              "search_source_counts": "matched", "cpu": "matched",
+                              "first_mismatch": None, "field_verified": False}))
         finally:
             page.close()
 
