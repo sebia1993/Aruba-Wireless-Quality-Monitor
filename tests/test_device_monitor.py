@@ -103,6 +103,49 @@ class DeviceMonitorTests(unittest.TestCase):
                 observed_label = _time_string(observed) + (" · 이전 값" if status != "parsed" else "")
                 self.assertEqual(radios[0][columns.index("Radio 시각")], observed_label)
 
+    def test_new_ap_and_bss_cannot_inherit_a_negative_result_from_an_older_scope(self):
+        session = Session()
+        monitor = self.monitor(lambda *args, **kwargs: session)
+        history = _ObservationHistory()
+        names = ["LAB-A", "LAB-B", "LAB-C"]
+        ips = ["192.0.2.11", "192.0.2.12", "192.0.2.13"]
+        macs = ["02:00:00:00:00:11", "02:00:00:00:00:12", "02:00:00:00:00:13"]
+        stations = ["02:01:00:00:00:11", "02:01:00:00:00:12", "02:01:00:00:00:13"]
+        for round_no in (1, 2, 3):
+            size = 2 if round_no == 1 else 3
+            epoch = 1700000000 + round_no * 60
+            session.responses["show ap database long"] = table("AP Database",
+                ["Name", "IP Address", "Status", "Wired MAC Address"],
+                [[names[i], ips[i], "Up", macs[i]] for i in range(size)], f"Total APs:{size}")
+            session.responses["show ap bss-table"] = table("Aruba AP BSS Table",
+                ["bss", "ess", "ip", "band", "ch/EIRP/max-EIRP", "type", "cur-cl", "ap name", "fm"],
+                [[macs[i], "Demo", ips[i], "5GHz", "36/10/15", "ap", 0, names[i], "T"] for i in range(size)],
+                f"Num APs:{size}")
+            active = [[names[0], ips[0], "A"]]
+            clients = [[names[0], macs[0], stations[0], "y", "y", "Demo", "A"]]
+            if round_no == 2:
+                active.append([names[2], "invalid", "A"])
+                clients.append([names[2], macs[2], "invalid", "y", "y", "Demo", "A"])
+            session.responses["show ap active details"] = table("Active AP Table",
+                ["Name", "IP Address", "Cluster Role"], active, f"Num APs:{len(active)}")
+            session.responses["show ap association"] = table("Association Table",
+                ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"], clients, f"Num Clients:{len(clients)}")
+            def collect_at(session, **kwargs):
+                return collect_readings(session, wall=lambda: epoch, **kwargs)
+            with patch.object(monitor, "_publish"), patch("awqm.device_monitor.collect_readings", collect_at):
+                state = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+            aps = {r[0]: r for r in state["tables"]["AP"][1]}
+            bsses = {r[0]: r for r in state["tables"]["SSID / BSSID"][1]}
+            if round_no == 2:
+                old = _time_string(epoch - 60) + " · 이전 값"
+                for i, membership, count in ((0, "활성", "1"), (1, "목록에 없음", "0"), (2, "미확인", "미측정")):
+                    label = old if i < 2 else "—"
+                    self.assertEqual((aps[names[i]][5], aps[names[i]][7]), (membership, label))
+                    self.assertEqual((bsses[names[i]][6], bsses[names[i]][8]), (count, label))
+            elif round_no == 3:
+                self.assertEqual((aps["LAB-C"][5], bsses["LAB-C"][6]), ("목록에 없음", "0"))
+                self.assertEqual((aps["LAB-C"][7], bsses["LAB-C"][8]), (_time_string(epoch), _time_string(epoch)))
+
     def test_ap_inventory_includes_down_and_radio_and_bss_counts_remain_distinct(self):
         session = Session()
         session.responses["show ap database long"] = table("AP Database",
@@ -117,6 +160,8 @@ class DeviceMonitorTests(unittest.TestCase):
         tables = state["tables"]
         self.assertIn("Down-AP", str(tables["AP"]))
         self.assertIn("Down", str(tables["AP"]))
+        offline, = (row for row in tables["AP"][1] if row[0] == "Down-AP")
+        self.assertEqual((offline[5], offline[7]), ("미확인", "—"))
         radio = dict(zip(tables["Radio"][0], tables["Radio"][1][0]))
         self.assertEqual([radio[k] for k in ("대역", "채널", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수")],
                          ["5GHz", "44", "94", "5", "-94", "4"])
@@ -229,6 +274,17 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertIn(("활성 연결 수", "1"), tables["장비"][1])
         cols, rows = tables["SSID / BSSID"]
         self.assertEqual([dict(zip(cols, row))["활성 연결 수"] for row in rows], ["미측정", "미측정", "0", "0"])
+
+    def test_bssid_with_conflicting_ssid_cannot_imply_zero_for_the_other_scope(self):
+        session = Session()
+        session.responses["show ap association"] = table("Association Table",
+            ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"],
+            [["DEMO-AP-001", "02:ff:00:01:00:01", "02:00:00:01:00:01", "y", "y", "Other", "WA"]],
+            "Num Clients:1")
+        _, rows = self.collect_once(session)["tables"]["SSID / BSSID"]
+        matching = {row[1]: (row[6], row[8]) for row in rows if row[2] == "02:ff:00:01:00:01"}
+        self.assertEqual(matching["DEMO-GUEST"], ("미측정", "—"))
+        self.assertEqual(matching["Other"][0], "1")
 
     def test_poll_sources_have_times_in_their_own_results(self):
         tables = self.collect_once(Session())["tables"]

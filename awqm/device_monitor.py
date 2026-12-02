@@ -54,7 +54,7 @@ def _association_counts(rows):
     return len(active) + len(conflicts), groups
 
 
-def _ap_rows(values, dates, partial):
+def _ap_rows(values, dates, inventory_at_active):
     inventory = values.get(INVENTORY, ())
     active = values.get(ACTIVE, ())
     ap_rows = []
@@ -63,9 +63,10 @@ def _ap_rows(values, dates, partial):
     for ap in inventory:
         key = ap["name"], ap["ip"]
         known.add(key)
-        listed = "활성" if key in active_keys else ("목록에 없음" if ACTIVE in values and ACTIVE not in partial else UNKNOWN)
+        listed = "활성" if key in active_keys else ("목록에 없음" if key in inventory_at_active else UNKNOWN)
+        active_date = dates[ACTIVE] if listed != UNKNOWN else "—"
         ap_rows.append((ap["name"], _display(ap["ip"]), _display(ap["group"]), _display(ap["model"]),
-                        _display(ap["status"]), listed, dates[INVENTORY], dates[ACTIVE]))
+                        _display(ap["status"]), listed, dates[INVENTORY], active_date))
     for name, ip in sorted(active_keys - known):
         ap_rows.append((name, ip, UNKNOWN, UNKNOWN, UNKNOWN, "활성", "—", dates[ACTIVE]))
     return ap_rows
@@ -99,20 +100,23 @@ def _radio_rows(values, dates, partial):
     return radio_rows
 
 
-def _bss_rows(values, dates, partial):
+def _bss_rows(values, dates, bsses_at_association):
     associations, by_bss = values.get(ASSOCIATION, (None, {}))
+    associated_bssids = {bssid for _, bssid, _ in by_bss}
     bss_rows = []
     known_bsses = set()
     for b in values.get(BSS, ()):
         key = b["ap_name"], b["bssid"], b["ssid"]
         known_bsses.add(key)
-        count = by_bss.get(key, 0) if associations is not None and ASSOCIATION not in partial else None
+        known_empty = key in bsses_at_association and b["bssid"] not in associated_bssids
+        measured = associations is not None and (key in by_bss or known_empty)
+        count = by_bss.get(key, 0) if measured else None
         bss_rows.append((_display(b["ap_name"]), _display(b["ssid"]), _display(b["bssid"]), _display(b["band"]),
                          _display(b["channel"]), _display(b["clients"], UNMEASURED),
-                         _display(count, UNMEASURED), dates[BSS], dates[ASSOCIATION]))
+                         _display(count, UNMEASURED), dates[BSS], dates[ASSOCIATION] if measured else "—"))
     for name, bssid, ssid in sorted(by_bss.keys() - known_bsses):
         bss_rows.append((name, ssid, bssid, UNKNOWN, UNKNOWN, UNMEASURED,
-                         _display(by_bss[name, bssid, ssid] if ASSOCIATION not in partial else None, UNMEASURED), "—", dates[ASSOCIATION]))
+                         _display(by_bss[name, bssid, ssid], UNMEASURED), "—", dates[ASSOCIATION]))
     return bss_rows
 
 
@@ -186,11 +190,11 @@ def _tables(profile, history, outcomes):
                 ("CPU 이용률(%)", _display(values.get(CPU), UNMEASURED) + (" · 이전 값" if CPU in previous else "")),
                 ("활성 연결 수", _display(associations, UNMEASURED) + (" · 이전 값" if ASSOCIATION in previous else ""))]),
         "AP": (("AP 이름", "관리 IP", "그룹", "모델", "장비 보고 상태", "활성 목록",
-                "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates, partial)),
+                "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates, history.inventory_at_active)),
         "Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수",
                    "Radio ID", "Radio 시각", "연결 수 시각"), _radio_rows(values, dates, partial)),
         "SSID / BSSID": (("AP 이름", "SSID", "BSSID", "대역", "채널", "BSS 연결 수", "활성 연결 수",
-                          "BSS 시각", "활성 연결 시각"), _bss_rows(values, dates, partial)),
+                          "BSS 시각", "활성 연결 시각"), _bss_rows(values, dates, history.bsses_at_association)),
         "명령 결과": (("명령", "조회 결과", "확인 행 수", "마지막 성공", "마지막 시도"), command_rows),
     }
 
@@ -210,6 +214,8 @@ class _ObservationHistory:
     outcomes: dict = field(default_factory=dict)
     diagnostics: dict = field(default_factory=dict)
     partial: set = field(default_factory=set)
+    inventory_at_active: set = field(default_factory=set)
+    bsses_at_association: set = field(default_factory=set)
 
 
 def _observation_status(outcomes, cpu, transport_failed):
@@ -636,6 +642,12 @@ class DeviceMonitor:
                     times[name] = at[name]
                 elif result["status"] == "partial" and name not in times:
                     history.partial.add(name)
+            # An empty lookup is evidence only for a key known when this complete
+            # response was collected. Newly discovered keys have no earlier count.
+            if ACTIVE in readings and outcomes[ACTIVE]["status"] == "parsed":
+                history.inventory_at_active = {(ap["name"], ap["ip"]) for ap in values.get(INVENTORY, ()) if ap["ip"]}
+            if ASSOCIATION in readings and outcomes[ASSOCIATION]["status"] == "parsed":
+                history.bsses_at_association = {(b["ap_name"], b["bssid"], b["ssid"]) for b in values.get(BSS, ())}
             for result in attempted:
                 name = result["command"]
                 if name == "remaining":
