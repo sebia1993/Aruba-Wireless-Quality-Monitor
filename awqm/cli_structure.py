@@ -81,7 +81,8 @@ def inspect_structure(command, raw, metrics=()):
     # large inventory. The command parser still checks the complete response.
     lines = clean[:262144].split("\n", 1024)[:1024]
     title = TABLE_TITLES[command]
-    index = next((i for i, line in enumerate(lines) if line.strip().lower() == title), None)
+    index = next((i for i, line in enumerate(lines)
+                  if re.sub(r"\s+", " ", line.strip()).lower() == title), None)
     if index is None:
         return result
     try:
@@ -93,10 +94,9 @@ def inspect_structure(command, raw, metrics=()):
     result["segment_count"] = len(layout.starts)
     result["dash_starts"] = list(layout.starts[:MAX_COLUMNS])
     result["columns"] = [_NAMES.get(name, "UNKNOWN") for name in layout.columns[:MAX_COLUMNS]]
-    if end + 1 < len(lines):
-        line = lines[end + 1]
-        if line.strip() and not _END_ROW.match(line.strip()):
-            result["first_row"] = [_shape(value) for value in layout.cells(line)[:MAX_COLUMNS]]
+    line = next((line for line in lines[end + 1:] if line.strip()), "")
+    if line and not _END_ROW.match(line.strip()):
+        result["first_row"] = [_shape(value) for value in layout.cells(line)[:MAX_COLUMNS]]
     return result
 
 

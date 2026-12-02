@@ -58,6 +58,15 @@ class StructuralDiagnosticsTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn("cpu_percent", report)
 
+    def test_layout_tracks_parser_through_title_spacing_and_blank_before_data(self):
+        lines = fixtures(1)[1]["show ap radio-summary"].splitlines()
+        lines[0] = lines[0].replace(" ", "  ")
+        lines.insert(4, "")
+        status, report = self.run_probe("\n".join(lines), "--structure-only")
+        self.assertEqual(status, 0)
+        self.assertEqual(report["structure"]["segment_count"], 11)
+        self.assertEqual(len(report["structure"]["first_row"]), 11)
+
     def test_empty_and_wrapped_rows_have_distinct_diagnostics(self):
         raw = fixtures(1)[1]["show ap radio-summary"]
         head, underline, headers, dashes, first, *_ = raw.splitlines()
