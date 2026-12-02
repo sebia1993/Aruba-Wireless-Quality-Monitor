@@ -324,8 +324,11 @@ def verify_migrated_storage(db_path, identity):
             raise RuntimeError("A superseded per-device credential remains after configuring the common account")
 
 
-def verify_previous_rc_upgrade(previous, installer, application, profile, db_path, candidate_version, progress):
+def verify_previous_rc_upgrade(previous, installer, application, db_path, candidate_version, progress):
     """Use normal user launches on both releases, with settings written by the prior RC."""
+    if db_path.exists():
+        raise RuntimeError("RC upgrade requires a fresh standard-user database")
+    profile = {"id": "WLC-1", "host": "192.0.2.5"}
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     if prior_digest != "cbf367d181da36b589d69b16dd0e9562451810740b4c217d2145d4d72423253b":
         raise RuntimeError("Previous field RC installer digest differs")
@@ -350,20 +353,32 @@ def verify_previous_rc_upgrade(previous, installer, application, profile, db_pat
     progress("opening prior field RC and saving settings")
     validate(previous, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=lambda *args: check_settings(*args, seed=True))
+    # Only seed the simulated peer pin. The public prior RC creates its own schema,
+    # device row, preferences, and current-user encrypted shared credentials.
+    with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
+                   (profile["host"], "SHA256:" + "A" * 43))
     identity = legacy_rows(db_path)
-    if not identity[1]:
-        raise RuntimeError("Missing synthetic SSH trust before the RC upgrade")
+
+    def saved_account():
+        with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT revision, credential FROM shared_account WHERE id=1").fetchone()
+            if row is None or not all(row):
+                raise RuntimeError("Previous field RC did not save a protected account")
+            return row
+
+    original_account = saved_account()
     progress("updating prior field RC from the downloaded candidate")
     validate(installer, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=check_settings)
-    if (legacy_rows(db_path) != identity or not application.with_name("VERSION.txt").is_file()
+    if (legacy_rows(db_path) != identity or saved_account() != original_account
             or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
         raise RuntimeError("Field RC upgrade changed device trust or installed an unexpected version")
     return {"from_version": "1.0.8", "to_version": candidate_version, "baseline_sha256": prior_digest,
             "settings_preserved": True, "host_keys_preserved": True}
 
 
-def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, legacy_baseline=False):
+def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False):
     record = {"passed": False}
     def progress(phase):
         temporary = receipt.with_suffix(".phase.tmp")
@@ -402,6 +417,12 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         if app.exists():
             raise RuntimeError("Existing current-user application detected")
         progress("standard-user identity and fresh application directory verified")
+        if prior_rc is not None:
+            record["previous_rc_upgrade"] = verify_previous_rc_upgrade(
+                prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress)
+            uninstall_current_user(app, local, programs / "Aruba Wireless Quality Monitor.lnk")
+            record.update(installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest(), passed=True)
+            return
         validate(installer.resolve(strict=True), app, installer=True, legacy_baseline=legacy_baseline, progress=progress)
         progress("application exited cleanly")
         record["first_install"] = True
@@ -439,10 +460,6 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                 if legacy_rows(db_path) != rows:
                     raise RuntimeError("Uninstall removed or changed the user's saved settings")
                 record["uninstall_preserves_user_settings"] = True
-                if prior_rc is not None:
-                    record["previous_rc_upgrade"] = verify_previous_rc_upgrade(
-                        prior_rc, installer, app, profile, db_path, candidate_version, progress)
-                    uninstall_current_user(app, local, shortcut)
             record["installer_sha256"] = hashlib.sha256(installer.read_bytes()).hexdigest()
             record["windows_build"] = sys.getwindowsversion().build
             record["windows_product_type"] = sys.getwindowsversion().product_type
@@ -466,9 +483,11 @@ if __name__ == "__main__":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     elif len(sys.argv) == 5 and sys.argv[1] == "--install-baseline":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], legacy_baseline=True)
-    elif len(sys.argv) in (6, 7) and sys.argv[1] == "--hosted-standard-user":
-        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]),
-                            prior_rc=Path(sys.argv[6]) if len(sys.argv) == 7 else None)
+    elif len(sys.argv) == 6 and sys.argv[1] == "--hosted-standard-user":
+        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]))
+    elif len(sys.argv) == 7 and sys.argv[1] == "--hosted-rc-upgrade":
+        standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4],
+                            prior_rc=Path(sys.argv[5]), candidate_version=sys.argv[6])
     elif len(sys.argv) == 4 and sys.argv[1] == "--repeat-download":
         validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
                  installer=True, repeat=True)
