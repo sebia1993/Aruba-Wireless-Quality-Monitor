@@ -91,6 +91,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $probe.status -ne 'parsed' -or $probe.structure.first_row.Count -lt 3 -or $probe.count -lt 1) {
             throw 'Packaged radio structure validation failed'
           }
+          if ($probe.structure.stage1.raw_row_count -ne 3 -or $probe.structure.stage2.parsed_record_count -ne 3) {
+            throw 'Frozen validator did not report both parser stages'
+          }
       - name: Frozen client-info Airtime inspection option (no SSH)
         shell: pwsh
         run: |
