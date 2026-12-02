@@ -141,6 +141,8 @@ class ArubaTableParser:
             if "\t" in line:
                 line = expand_terminal_tabs(line)
             indices, _ = _char_starts(line, starts)
+            if line[:indices[0]].strip():
+                raise ValueError("header text precedes the first column")
             for parts, left, right in zip(fragments, indices, (*indices[1:], None)):
                 parts.append(line[left:right])
         labels = (_norm(" ".join(parts)) for parts in fragments)
@@ -634,7 +636,11 @@ def parse_cli_table(
             if sep >= len(lines):
                 break
             if ArubaTableParser.is_separator(lines[sep]):
-                candidate = ArubaTableParser.from_header(lines[index:sep], lines[sep], aliases)
+                try:
+                    candidate = ArubaTableParser.from_header(lines[index:sep], lines[sep], aliases)
+                except ValueError:
+                    # The line being probed may be a data row or terminal legend.
+                    continue
                 if height == 1 or _valid_header(candidate.columns, required, one_of):
                     return sep, candidate
         return None

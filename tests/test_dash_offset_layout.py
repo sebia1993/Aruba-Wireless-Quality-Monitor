@@ -23,6 +23,16 @@ class DashOffsetLayoutTests(unittest.TestCase):
         two = ArubaTableParser.from_header("Name      Flags", "----      -----")
         self.assertEqual(two.cells("ABCDEFGHIJKL"), ("ABCDEFGHIJKL", ""))
 
+    def test_each_line_of_an_indented_titled_header_must_fit_its_ruler(self):
+        lines = ["Table", "-----", "        AP       IP", "        Name     Address", "        --       -------"]
+        _, layout = ArubaTableParser.after_title(lines, 0)
+        self.assertEqual(layout.columns, ("ap name", "ip address"))
+        for index in (2, 3):
+            damaged = list(lines)
+            damaged[index] = "END" + damaged[index][3:]
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ArubaTableParser.after_title(damaged, 0)
+
     def test_requires_distinct_dash_groups_and_merges_stacked_labels(self):
         lines = ["Table", "-------", "AP        IP          Standby",
                  "Name      Address     IP", "--        -------     -------"]

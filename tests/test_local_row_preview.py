@@ -107,6 +107,29 @@ class LocalRowPreviewTests(unittest.TestCase):
                         self.assertEqual([b["kind"] for b in blocks], kinds)
                         self.assertEqual([b["rows"] for b in blocks], [[expected[0]], [expected[1]]])
 
+    def test_indented_radio_repeat_cannot_absorb_a_line_before_its_first_column(self):
+        command = "show ap radio-summary"
+        title, rule, header, sep, first, second, total = fixtures(2)[1][command].splitlines()
+        # Each of these fits entirely to the left of the reprinted first column.
+        indent = " " * 32
+        group = [indent + s for s in (header, sep, second)]
+        for preceding in ["END", "new mode", "NF: noise floor", "TD/TM/TC: transmit time"]:
+            with self.subTest(preceding=preceding):
+                values, source, view = self.read(command, "\n".join([title, rule, header, sep, first, preceding, *group, total]))
+                self.assertNotIn(command, values)
+                self.assertEqual(source["status"], "parse_error")
+                self.assertEqual([(b["kind"], len(b["rows"])) for b in view["table"]["blocks"]], [("preview", 1)] * 2)
+        # The scanner can probe a real data row for a stacked header, then read it normally.
+        values, source, _ = self.read(command, "\n".join([title, rule, header, sep, first, *group, total]))
+        self.assertEqual(source["status"], "parsed")
+        self.assertEqual(len(values[command]), 2)
+        # Also reject an apparent single-line header with characters outside its ruler.
+        group[0] = "END" + group[0][3:]
+        values, source, view = self.read(command, "\n".join([title, rule, header, sep, first, *group, total]))
+        self.assertNotIn(command, values)
+        self.assertEqual(source["status"], "parse_error")
+        self.assertEqual([len(b["rows"]) for b in view["table"]["blocks"]], [1])
+
     def test_preview_stops_when_required_columns_are_reordered(self):
         from test_table_v2_client_neighbors import fixed_table
 

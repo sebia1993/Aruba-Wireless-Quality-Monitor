@@ -84,7 +84,10 @@ def preview_rows(text, *, title, policy, matches):
             candidate = None
             for height in (1, 2):
                 if index >= height and all(part.strip() for part in lines[index-height:index]):
-                    heading = ArubaTableParser.from_header(lines[index-height:index], line, aliases)
+                    try:
+                        heading = ArubaTableParser.from_header(lines[index-height:index], line, aliases)
+                    except ValueError:
+                        continue
                     if matches(heading):
                         candidate = heading
                         break
