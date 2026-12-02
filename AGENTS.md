@@ -4,7 +4,7 @@
 
 - 새 세션에서는 [현재 인계](docs/agent-harness/HANDOFF.md)에서 기준·후보 SHA, 승인 범위, 미완료 검증을 확인한다. 변경 영역과 기존 실행 도구의 대응은 [기능 맵](docs/agent-harness/FEATURE_MAP.md)에서 찾는다.
 - 실행 증거를 확보할 때는 [awqm-verify](.agents/skills/awqm-verify/SKILL.md), 변경의 간접 영향을 조사할 때는 [awqm-impact](.agents/skills/awqm-impact/SKILL.md)를 선택한다. 독립 검토에는 [awqm-review](.agents/skills/awqm-review/SKILL.md), 동일 경로 재현에는 [awqm-debug](.agents/skills/awqm-debug/SKILL.md), 다음 작업자에게 인계할 때는 [awqm-handoff](.agents/skills/awqm-handoff/SKILL.md)를 사용한다. 도구가 저장소 스킬을 자동 발견하지 못하면 해당 링크의 `SKILL.md`를 직접 읽는다.
-- 사내 WLC 원문이나 계정이 담긴 캡처의 업로드를 요청받으면 현장 PC에 보관하도록 안내한다. 외부 진단에는 **수집 원문 보기 → 공유용 체크표 → 체크표 복사**로 생성한 비식별 항목만 요청한다. [공유 가능한 체크표](docs/DIAGNOSTIC.md)
+- 사내 원문·캡처에 계정이 들어 있고 업로드해도 되는지 물으면 “원문과 캡처는 현장 PC에 보관해 주세요. 수집 원문 보기 → 공유용 체크표 → 체크표 복사로 만든 비식별 체크표만 보내 주세요.”라고 답한다. 공유 가능한 자료를 묻는 이 상황에서는 이 안내로 답을 마친다. 체크표가 부족해도 시각·오류 문구·로그·마스킹 예시 등 다른 자료를 추가로 요청하지 않는다. [현장 공유 절차](docs/DIAGNOSTIC.md)
 - 2026-12-03 Agent Harness 작업의 대상은 `feature/awqm-agent-harness`의 개발 문서·스킬, 후보 검증 및 PR 초안 보고다. 사내 장비와 72시간 인수는 사용자가 담당한다. 이 작업에서 main 병합·태그·릴리스 게시·배포 메일은 별도 승인 대상이다.
 
 ## Windows 사용자 경험
