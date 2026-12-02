@@ -1,12 +1,31 @@
 # CLI validation
 
-## 1.0.3 사내 점검
+## 1.0.4 사내 점검
 
-1. 이 PC의 AWQM을 트레이에서 종료한 뒤 새 설치 파일을 실행한다. **실시간 관측**에서 수집기 버전이 **1.0.3**인지 확인한다. 같은 WLC를 선택해 CPU, Radio, 활성 AP, AP 목록, 접속 단말 및 BSS의 마지막 성공 시각을 확인한다. **SSID / BSSID**에서 이번 회차의 행 수와 식별자를 장비 값과 대조한다.
+1. 이 PC의 AWQM을 트레이에서 종료한 뒤 후보 파일 `AWQM.exe`를 실행한다. **실시간 관측**에서 수집기 버전 **1.0.4**를 확인한다. 대상 WLC 점검을 시작한 뒤 CPU와 Radio, 활성 AP, AP 목록, 접속 단말, BSS의 마지막 성공 시각이 이번 점검 이후인지 확인한다. **SSID / BSSID**에서 이번 회차의 행 수를 장비 값과 대조한다.
 2. 오류가 있는 행에서 **진단 상세**를 펼친다. 표 구조 오류에는 가능한 경우 정규화된 응답의 줄 번호, 처리 단계 및 줄의 유형이 표시된다. 합계 전후 어디에서 멈췄는지, 빈 첫 열이나 추가 구분선이 있었는지 사내 화면에서 확인할 수 있다. 합계를 확인하지 못하면 관측을 갱신하지 않으며 직전 값에는 이전 시각을 표시한다.
 3. **점검 중지** 후 같은 장비 점검을 다시 시작한다. 정상 종료 시의 소켓 오류와 수집 도중 연결이 끊겨 재접속하는 경우를 구별하고, 재시작 후 성공 시각이 갱신되는지 확인한다. 장비 출력과 진단 정보는 사내에 보관한다.
 
 **실시간 관측 → 구조 진단 → 진단 상세**에서 로컬 수집기 버전과 마지막 시도가 업데이트 이후인지 확인한다. `MULTIPLE_TABLE_BLOCKS`가 남으면 그 구획의 머리글이 첫 표와 일치하는지, 그 위치에 SSH가 확인한 페이지 경계가 있는지 살펴본다. **표 시작 전**이면 아직 비교할 첫 머리글이 없다. **페이지 경계 처리 0회**는 해당 응답에서 SSH가 페이지 전환을 기록하지 않았다는 뜻이다. **1회 이상**은 응답 전체 횟수다. 실패한 위치의 경계 여부는 해당 구획의 진단에서 별도로 확인한다.
+
+### 1.0.4 개발 검증 기록
+
+정식 `d4a64e70`, RC1 `a03f6106`와 후속 `f04be963`에서 같은 Radio fixture를 실행했다. 합계를 NF·TD 범례 앞으로 옮기고 마지막 구분선을 붙였을 때 정식 버전은 `MULTIPLE_TABLE_BLOCKS`로 실패했다. RC1과 후속 버전은 원본과 같은 3행을 반환했다. 완결된 표 두 개를 연결한 입력은 세 버전 모두 거부했고 CPU는 모두 14.6%였다. 작업 중 후속 브랜치의 테스트 시계 수정 `475c2d25`도 포함했다.
+
+| 검증 범위 | Windows 개발 환경에서 실행한 내용과 결과 |
+|---|---|
+| T01–T04 | `python -m unittest tests.test_cli_response tests.test_scheduler tests.test_ssh_validation -v` 통과. 짧은 표시와 전체 메뉴, TCP 분할, 지연된 메뉴, UTF-8, 화면 지우기, 들여쓰기, 문자 위치, 명령 혼입과 수신 한도를 검사했다. SSH 연결 시험은 루프백에서 실행했다. |
+| T05–T12 | `python -m unittest tests.test_cli_tables tests.test_aos8 tests.test_client -v` 통과. 다섯 파서에서 검증된 0건과 잘못된 합계를 구분했다. 독립된 표와 근거 없는 반복 머리글은 거부했다. 명령별 정상값·오류·버전 차이는 [파서 계약](CLI_PARSER_CONTRACTS.md)과 [fixture 목록](../tests/fixtures/aruba_cli/manifest.json)에 기록했다. |
+| T13–T14 | 아래 표적 테스트와 기존 Chromium 검증 `python -m tools.browser_device_validation --output <결과.json>`, `python -m tools.browser_validation --output <결과 폴더>`가 통과했다. Radio 한 항목의 실패 후 이전 성공값·시각이 보존됐고 CPU와 나머지 네 표의 성공 시각은 갱신됐다. 두 화면에서 실패 위치, 주 합계 줄 수와 프롬프트를 확인했고 복사 결과에 합성 식별자와 원문이 없음을 확인했다. |
+
+PowerShell에서 저장소의 기존 테스트 헬퍼를 찾도록 `$env:PYTHONPATH=(Resolve-Path tests).Path`를 설정하고 다음 명령을 실행했다.
+
+```text
+python -m unittest tests.test_cli_response tests.test_cli_tables tests.test_cli_parse_diagnostics tests.test_aos8 tests.test_client tests.test_worker tests.test_device_monitor tests.test_device_profiles -v
+python -m unittest discover -s tests -v
+```
+
+표적 검증과 로컬 전체 회귀 시험을 통과했다. Windows에서는 비Windows DPAPI 시험 1개를 건너뛴다. 배포용 런타임과 설치 파일은 최종 커밋으로 실행한 Windows CI에서 따로 검증한다. CI가 생성하는 `candidate.json`은 설치 파일의 버전과 SHA-256을 소스 커밋에 연결한다. 현장 WLC 접속과 실제 관측값 대조는 사내 인수 항목이다.
 
 The parsers support documented layouts for Radio summary, AP database, active APs, association, BSS and CPU load. All fixtures are invented using TEST-NET addresses and locally administered MACs. Device-specific output support is not established.
 
