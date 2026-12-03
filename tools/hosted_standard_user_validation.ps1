@@ -135,7 +135,8 @@ try {
         $unified = $result.unified_operations
         $qualified = $qualified -and $unified.service_missing -and $unified.restart_unchanged -and
             $unified.observed_radios -eq 2 -and $unified.persisted_samples -ge 1 -and
-            $unified.incident_timeline -and $unified.exact_recent_capture -and $unified.history_and_incident_csv_html
+            $unified.incident_timeline -and $unified.exact_recent_capture -and $unified.history_and_incident_csv_html -and
+            $unified.standard_user_binary_rollback_and_reupgrade
     }
     if ($exitCode -ne 0 -or !$result.passed -or !$qualified -or
         $result.installer_sha256 -ne (Get-FileHash -LiteralPath $installerPath).Hash.ToLowerInvariant()) {

@@ -452,7 +452,12 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
                 prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress)
             if operations_manifest:
                 from unified_installed_trial import verify
-                record["unified_operations"] = verify(app, validate, desktop_api, wait_for, operations_manifest, progress)
+                def rollback(check_previous):
+                    progress("opening the previous release after removing only the candidate application")
+                    uninstall_current_user(app, local, programs / "Aruba Wireless Quality Monitor.lnk")
+                    validate(prior_rc, app, installer=True, progress=progress, check_dashboard=check_previous)
+                record["unified_operations"] = verify(app, validate, desktop_api, wait_for, operations_manifest, progress,
+                                                      rollback=(rollback, installer))
             uninstall_current_user(app, local, programs / "Aruba Wireless Quality Monitor.lnk")
             record.update(installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest(), passed=True)
             return

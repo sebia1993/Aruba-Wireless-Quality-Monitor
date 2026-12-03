@@ -2,13 +2,14 @@
 import json
 import os
 from pathlib import Path
+import hashlib
 import secrets
 import subprocess
 import time
 from urllib.request import Request
 
 
-def verify(app, validate, desktop_api, wait_for, manifest, progress):
+def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback=None):
     """Called only from the fresh Windows-hosted standard-user upgrade trial."""
     if os.name != "nt" or not manifest.is_file():
         raise RuntimeError("Missing isolated Windows fixture")
@@ -112,7 +113,26 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress):
         raise RuntimeError("No diagnostic database in this standard user's LocalAppData")
     progress("relaunching the installed app without starting collection")
     validate(app, app, check_dashboard=lambda *args: inspect(*args, restarted=True), progress=progress)
-    return {"service_missing":True,"actual_registered_controller":1,"observed_radios":2,
+    if rollback:
+        def durable_files():
+            return {p.name:hashlib.sha256(p.read_bytes()).digest() for p in diagnostic_db.parent.glob("*.db")
+                    if p.name == "core.db" or p.name.startswith("radio_")}
+        expected_files = durable_files()
+        if "core.db" not in expected_files or len(expected_files) < 2:
+            raise RuntimeError("Rollback requires persisted core and partitioned history")
+        def legacy(opener, origin, token, _):
+            state = desktop_api(opener, origin, token)({"action":"read", "id":"WLC-1", "table":"AP", "page":0})
+            if (state["collector_version"] != "1.0.18" or state["slots"][0]["profile"]["host"] != "127.0.0.22"
+                    or state["slots"][0]["running"] or not state["account"]["has_password"]):
+                raise RuntimeError("Prior release did not open the intact registered profile")
+        # The approved installer protects against downgrade-in-place. Exercise the operator's uninstall/reinstall path.
+        reopen_prior, candidate = rollback
+        reopen_prior(legacy)
+        if expected_files != durable_files():
+            raise RuntimeError("Reopening the previous release changed the candidate's durable data")
+        restore = lambda *args: inspect(*args, restarted=True)
+        validate(candidate, app, installer=True, check_dashboard=restore, progress=progress)
+    return {"standard_user_binary_rollback_and_reupgrade": bool(rollback), "service_missing":True,"actual_registered_controller":1,"observed_radios":2,
             "persisted_samples":len(saved["samples"]), "restart_unchanged":True,
             "incident_timeline":True,"exact_recent_capture":True,"restart_capture_unavailable":True,
             "history_and_incident_csv_html":True,"policy":"synthetic loopback key only"}
