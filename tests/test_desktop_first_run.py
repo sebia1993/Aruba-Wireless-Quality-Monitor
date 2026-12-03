@@ -1,5 +1,6 @@
 """Fresh, local-only profiles must open read menus before the first WLC is configured."""
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -8,6 +9,8 @@ import unittest
 
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
+from awqm.maintenance import verified_backup
+from awqm.storage import Store
 
 
 class DesktopFirstRunTests(unittest.TestCase):
@@ -20,13 +23,30 @@ class DesktopFirstRunTests(unittest.TestCase):
                 for route in ("/api/clients?q=&page=1", "/api/interests"):
                     status, result = devices.operations.dispatch({"source": route})
                     self.assertEqual(status, 200)
-                self.assertEqual({p.name for p in root.iterdir()}, {"interests.sqlite3", "operations-audit.sqlite3"})
+                self.assertEqual({p.name for p in root.iterdir()}, {"data", "logs"})
+                self.assertEqual({p.name for p in (root / "data").iterdir()}, {"interests.db"})
                 self.assertFalse(devices.operations.diagnostics.status()["writer_active"])
-                with closing(sqlite3.connect(root / "operations-audit.sqlite3")) as db:
+                with closing(sqlite3.connect(root / "logs" / "web-audit.db")) as db:
                     self.assertEqual(db.execute("SELECT event FROM audit ORDER BY id").fetchall(),
                                      [("client_view",), ("interest_list",)])
             finally:
                 devices.close()
+
+    def test_existing_backup_copies_operator_audit_and_interests(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "desktop"
+            devices = DeviceWeb(Profiles(root))
+            try:
+                devices.operations.dispatch({"source":"/api/interests"})
+            finally:
+                devices.close()
+            archive = verified_backup(Store(root / "data", mode="diagnostic"), root / "backup" / "verified",
+                                      audit_path=root / "logs" / "web-audit.db")
+            manifest = json.loads((archive / "manifest.json").read_text(encoding="utf8"))
+            self.assertEqual(manifest["scope"], "radio-core-audit")
+            self.assertTrue({"web-audit.db", "interests.db"} <= manifest["sha256"].keys())
+            with closing(sqlite3.connect(archive / "web-audit.db")) as db:
+                self.assertEqual(db.execute("SELECT event FROM audit").fetchall(), [("interest_list",)])
 
     def test_refuses_reparse_sidecar_before_opening_local_metadata(self):
         with TemporaryDirectory() as tmp:
@@ -34,7 +54,8 @@ class DesktopFirstRunTests(unittest.TestCase):
             root.mkdir()
             target = Path(tmp) / "other"
             target.mkdir()
-            sidecar = root / "operations-audit.sqlite3-wal"
+            (root / "logs").mkdir()
+            sidecar = root / "logs" / "web-audit.db-wal"
             if os.name == "nt":
                 import _winapi
                 _winapi.CreateJunction(str(target), str(sidecar))
@@ -45,6 +66,6 @@ class DesktopFirstRunTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     devices.operations.dispatch({"source":"/api/clients?q=&page=1"})
                 self.assertEqual(list(target.iterdir()), [])
-                self.assertFalse((root / "operations-audit.sqlite3").exists())
+                self.assertFalse((root / "logs" / "web-audit.db").exists())
             finally:
                 devices.close()

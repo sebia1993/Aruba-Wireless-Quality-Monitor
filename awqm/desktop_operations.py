@@ -21,8 +21,8 @@ class DesktopOperations:
 
     def _metadata_path(self, name):
         root = _safe_user_root(self.root / "data").parent
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = safe_path(root, name)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         for suffix in ("-wal", "-shm", "-journal"):
             safe_path(root, name + suffix)
         return path
@@ -30,14 +30,14 @@ class DesktopOperations:
     @property
     def interests(self):
         with self._lock:
-            path = self._metadata_path("interests.sqlite3")
+            path = self._metadata_path("data/interests.db")
             if self._interests is None:
                 self._interests = UserInterests(path)
             return self._interests
 
     def record(self, event, target=None):
         with self._lock:
-            path = self._metadata_path("operations-audit.sqlite3")
+            path = self._metadata_path("logs/web-audit.db")
             if self._audit is None:
                 self._audit = AuditLog(path)
             self._audit.record("desktop-user", event, target)
