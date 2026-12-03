@@ -170,6 +170,25 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertTrue(all(len(row) == len(cols) for cols, rows in tables.values() for row in rows))
         self.assertTrue(all(row[1] == "조회 성공" for row in tables["명령 결과"][1]))
 
+    def test_warning_only_refreshes_bss_cache_without_changing_radio_or_active_counts(self):
+        session = Session()
+        cmd = "show ap bss-table"
+        session.responses[cmd] += "\nNum Associations:17"
+        state = self.collect_once(session)
+        source = next(s for s in state["sources"] if s["command"] == cmd)
+        self.assertEqual((source["status"], source["rows"]), ("parsed", 4))
+        self.assertGreater(source["last_success_at"], 0)
+        self.assertEqual(source["diagnostics"]["warning_codes"], ["BSS_SECONDARY_TOTAL_MISMATCH"])
+        self.assertEqual(source["diagnostics"]["structure"]["trace"]["stored_rows"], 4)
+        tables = state["tables"]
+        self.assertIn(("활성 연결 수", "8"), tables["장비"][1])
+        for table_name, column, expected in (("Radio", "연결 수", ["4", "4"]),
+                                              ("SSID / BSSID", "BSS 연결 수", ["1", "1", "3", "3"]),
+                                              ("SSID / BSSID", "활성 연결 수", ["1", "1", "3", "3"])):
+            headers, rows = tables[table_name]
+            self.assertEqual(sorted(row[headers.index(column)] for row in rows), expected)
+        self.assertNotIn("bss_client_totals", str(state))
+
     def test_zero_associations_and_unavailable_bss_counter_are_explicit(self):
         session = Session()
         session.responses["show ap association"] = table("Association Table",

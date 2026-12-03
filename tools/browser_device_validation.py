@@ -497,9 +497,11 @@ def verify_capture(browser):
 
 
 def verify(output):
+    from tools.browser_bss_totals import verify_bss_totals
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
+            verify_bss_totals(browser, server)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
@@ -777,6 +779,7 @@ def verify(output):
                       "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
                       "local_capture_opt_in_lifecycle":True,"routine_raw_viewer_lifecycle":True,
                       "raw_console_style_pane1_only":True}
+            result["private_bss_totals_precision_stale_and_copy"] = True
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

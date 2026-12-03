@@ -65,7 +65,7 @@ PARSE_REASON_LABELS = {
 }
 
 WARNING_REASON_LABELS = {
-    "BSS_SECONDARY_TOTAL_MISMATCH": "부가 단말 합계 불일치",
+    "BSS_SECONDARY_TOTAL_MISMATCH": "BSS 연결 수 합계 차이",
 }
 
 ALLOWED_DIAGNOSTIC_KEYS = frozenset((
@@ -391,6 +391,7 @@ class ParseContext:
         if not isinstance(evidence, ReceiveEvidence):
             raise TypeError("evidence must be ReceiveEvidence")
         self.local_table = None
+        self.local_bss_totals = None
         self.observe_name_row = None
         self.evidence = evidence
         page_transitions = (

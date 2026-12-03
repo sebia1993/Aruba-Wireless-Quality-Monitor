@@ -72,6 +72,16 @@
   font-size: 13px;
   color: var(--muted);
 }
+#capture-bss-totals dl {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  gap: .3rem .7rem;
+}
+#capture-bss-totals dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
 #capture-data .capture-raw-console {
   --capture-raw-outer-bg: #101A2A;
   --capture-raw-base-bg: #101A27;

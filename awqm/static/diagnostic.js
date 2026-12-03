@@ -1232,7 +1232,7 @@ function operationsPanel(){
         AMBIGUOUS_TABLE_BLOCKS:"표 블록 연결 근거 부족",AMBIGUOUS_COLUMN_BOUNDARY:"열 경계 불명확",CAPTURE_INCOMPLETE:"수집 완결성 미확인",
         PROMPT_TRUNCATION_SUSPECTED:"프롬프트 경계에서 응답이 끊긴 것으로 추정",SCHEMA_VALIDATION_FAILED:"유효한 레코드로 변환한 행 없음"
       };
-      const warningLabels={BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"};
+      const warningLabels={BSS_SECONDARY_TOTAL_MISMATCH:"BSS 연결 수 합계 차이"};
       const diagAllowlist=[
         "parser_contract","command_key","reason_code","warning_codes","title_count","title_line_numbers",
         "header_count","header_column_count","page_transition_count","repeated_headers_accepted",

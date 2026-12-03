@@ -184,7 +184,7 @@ const parseReasonLabels = {
   PROMPT_TRUNCATION_SUSPECTED:"프롬프트 경계에서 응답이 끊긴 것으로 추정"
 };
 const warningLabels = {
-  BSS_SECONDARY_TOTAL_MISMATCH:"부가 단말 합계 불일치"
+  BSS_SECONDARY_TOTAL_MISMATCH:"BSS 연결 수 합계 차이"
 };
 const secondaryLabels = {
   matched:"일치", mismatched:"불일치", not_comparable:"비교 불가", not_present:"부가 합계 미확인"

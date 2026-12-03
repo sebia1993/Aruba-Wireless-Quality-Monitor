@@ -105,7 +105,7 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             else:
                 local_table = LocalTable(capture)
 
-        def record(entry, normalized=None):
+        def record(entry, normalized=None, *, bss_client_totals=None):
             entry["run_id"] = run_id
             safe = entry.get("diagnostics") or {}
             structure = safe.get("structure")
@@ -118,7 +118,7 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                         table_view = local_table.view() if local_table is not None else None
                         preview = local_table.preview_rows if local_table is not None else None
                         capture.finish(name, normalized, table_view, safe, status=entry["status"],
-                                       preview_rows=preview)
+                                       preview_rows=preview, bss_client_totals=bss_client_totals)
                     except Exception:
                         pass
                     finally:
@@ -134,7 +134,7 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                 else:
                     try:
                         capture.finish(name, normalized, local_table.view(), safe, status=entry["status"],
-                                       preview_rows=local_table.preview_rows)
+                                       preview_rows=local_table.preview_rows, bss_client_totals=bss_client_totals)
                     finally:
                         capture.remove_discard_callback(local_table.discard)
                         local_table.discard()
@@ -198,7 +198,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                     local_table.row((str(value),))
             record({"command":name,"status":status,
                         "rows":len(value) if isinstance(value,list) else None,
-                        "diagnostics":ctx.diagnostics.to_dict()})
+                        "diagnostics":ctx.diagnostics.to_dict()},
+                   raw if ctx.local_bss_totals is not None else None, bss_client_totals=ctx.local_bss_totals)
         except (ValueError,TypeError) as exc:
             code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
             diag=exc.diagnostics if isinstance(exc,ParseError) and isinstance(exc.diagnostics,ParseDiagnostics) else ctx.diagnostics

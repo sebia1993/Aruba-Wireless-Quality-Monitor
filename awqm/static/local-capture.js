@@ -115,7 +115,15 @@
     if (!shownSnapshot?.contextNode) return;
     const {slotId, command, runId, contextNode} = shownSnapshot;
     const owner = snapshot?.slots.find(slot => slot.id === slotId);
-    const source = owner?.sources.find(s => s.command === command && s.run_id === runId);
+    const current = owner?.sources.find(s => s.command === command);
+    const source = current?.run_id === runId ? current : null;
+    if (shownSnapshot.bssMismatchNote) {
+      const previous = shownSnapshot.previous || !source || source.status !== "parsed" || source.stale ||
+        owner.stale || !owner.running || current.capture?.relation === "previous_attempt";
+      shownSnapshot.bssMismatchNote.textContent = previous
+        ? "이전 수집 결과의 연결 수 합계입니다. 당시 행별 관측값을 그대로 표시합니다."
+        : "BSS 목록은 정상 조회되었습니다. 연결 수 합계가 달라 확인이 필요하며, 행별 관측값은 그대로 표시합니다.";
+    }
     const safe = source?.diagnostics;
     const matched = !!(safe?.command_key === command && safe.structure?.trace?.run_id === runId);
     if (!matched) {
@@ -357,6 +365,45 @@
     consoleBox.append(bar, commandRow, pre, footer);
     return consoleBox;
   }
+  function renderBssTotals(parent, result) {
+    if (result.command !== "show ap bss-table") return null;
+    const check = el("section");
+    check.id = "capture-bss-totals";
+    check.append(el("h4", "연결 수 합계 확인"));
+    parent.append(check);
+    const rows = result.diagnostics?.received_row_count, declared = result.diagnostics?.declared_row_count;
+    if (Number.isInteger(rows) && Number.isInteger(declared)) {
+      check.append(el("p", "BSS 행 수 " + rows + " / Num APs " + declared +
+        (rows === declared ? " · 일치" : " · 차이 있음")));
+    }
+    const totals = result.bss_client_totals;
+    if (!totals) {
+      check.append(el("p", "비교값 미보관"));
+      return null;
+    }
+    const {consistency, row_sum, reported_total, difference} = totals;
+    const comparable = consistency === "matched" || consistency === "mismatched";
+    const signed = difference == null ? "비교 불가" : difference === "0" ? "0" :
+      difference.startsWith("-") ? "−" + difference.slice(1) : "+" + difference;
+    const values = el("dl");
+    for (const [label, value] of [
+      ["BSS 행별 연결 수 합계", row_sum ?? "미측정"],
+      ["장비 보고 합계 (Num Associations)", reported_total ?? (consistency === "not_present" ? "미제공" : "미확인")],
+      ["차이 (행별 합계 − 장비 보고)", signed]
+    ]) values.append(el("dt", label), el("dd", value));
+    check.append(values);
+    if (comparable && result.table?.truncated) check.append(el("p", "전체 응답 기준 · 현재 표는 일부만 표시"));
+    else if (comparable && result.truncated) check.append(el("p", "전체 응답 기준 · 원문은 보관 범위만 표시"));
+    const description = {
+      matched: "행별 연결 수 합계와 장비 보고 합계가 일치합니다.",
+      mismatched: "이 수집 결과의 행별 연결 수 합계와 장비 보고 합계에 차이가 있습니다.",
+      not_comparable: "미측정 또는 불완전한 행이 있어 합계 비교 불가",
+      not_present: "장비가 부가 합계를 제공하지 않음"
+    };
+    const note = el("p", description[consistency]);
+    check.append(note);
+    return result.status === "parsed" && consistency === "mismatched" ? note : null;
+  }
   function showData(result, ownerSlot, ownerSource, metaContext) {
     const message = $("capture-notice"), panel = $("capture-data"), metaLine = $("capture-meta");
     const capturedText = formatKst(result.captured_at ?? metaContext?.capturedAt);
@@ -427,6 +474,7 @@
     if (!result.table.blocks.length) wrap.append(el("p", "확인된 표 블록 없음"));
     const fixedDiag = el("div");
     fixedDiag.id = "capture-snapshot-diagnostics";
+    const bssMismatchNote = renderBssTotals(fixedDiag, result);
     for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
     wrap.append(fixedDiag);
     const contextNode = el("p");
@@ -434,7 +482,7 @@
     contextNode.hidden = true;
     wrap.append(contextNode);
     shownSnapshot = {slotId: ownerSlot?.id || viewer?.slotId, command: result.command,
-      runId: result.run_id, structure: result.diagnostics?.structure, contextNode};
+      runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
     renderPageContext();
     section(panel, "③ 파싱된 표", wrap);
   }

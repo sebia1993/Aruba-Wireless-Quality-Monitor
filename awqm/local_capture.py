@@ -51,6 +51,31 @@ RELATIONS = frozenset(("same_attempt", "previous_attempt"))
 VIEW_KEY = re.compile(r"[0-9a-f]{64}")
 SNAPSHOT_ID = re.compile(r"[0-9a-f]{32}")
 RUN_ID = re.compile(r"[0-9a-f]{32}")
+_BSS_COUNT = re.compile(r"0|[1-9][0-9]{0,63}")
+_BSS_DIFFERENCE = re.compile(r"0|-?[1-9][0-9]{0,63}")
+
+
+def _bounded_bss_totals(value):
+    """Copy only internally consistent, bounded decimal strings into private storage."""
+    if type(value) is not dict or len(value) != 4 or value.keys() != {
+        "consistency", "row_sum", "reported_total", "difference"
+    }:
+        return None
+    state, rows, reported, delta = (value[k] for k in ("consistency", "row_sum", "reported_total", "difference"))
+    if type(state) is not str or state not in ("matched", "mismatched", "not_comparable", "not_present"):
+        return None
+    for number, pattern in ((rows, _BSS_COUNT), (reported, _BSS_COUNT), (delta, _BSS_DIFFERENCE)):
+        if number is not None and (type(number) is not str or not pattern.fullmatch(number)):
+            return None
+    if state in ("matched", "mismatched"):
+        if rows is None or reported is None or delta is None or int(rows) - int(reported) != int(delta):
+            return None
+        if (state == "matched") != (delta == "0"):
+            return None
+    elif delta is not None or (state == "not_present" and reported is not None) or (
+            state == "not_comparable" and rows is not None and reported is not None):
+        return None
+    return dict(consistency=state, row_sum=rows, reported_total=reported, difference=delta)
 
 
 def _visible(text):
@@ -126,14 +151,33 @@ def _stage_receive(entry, *, raw, normalized, status, page_transitions, prompt_s
     )
 
 
-def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None, isolate_preview=False):
+def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None,
+                    isolate_preview=False, bss_client_totals=None):
     # Preview only the transport-attested text, including when a caller supplies a replacement.
     same_reply = normalized is None or normalized == entry["normalized"]
+    safe_diag = diagnostics if isinstance(diagnostics, dict) else {}
+    entry["bss_client_totals"] = None
+    if (command == "show ap bss-table" and status in ("parsed", "partial") and
+            entry["transport"] in ("complete", "capture_limit") and entry["prompt_seen"] and
+            safe_diag.get("command_key") == command and safe_diag.get("echo_status") != "mismatch" and
+            safe_diag.get("reason_code") not in ("CLI_RESPONSE_MIXED", "CLI_BOUNDARY_UNCONFIRMED") and
+            isinstance(normalized, str) and
+            (same_reply or (len(entry["normalized"]) == TEXT_LIMIT and entry["truncated"] and
+                            normalized.startswith(entry["normalized"])))):
+        try:
+            totals = _bounded_bss_totals(bss_client_totals)
+            if totals is not None:
+                state = totals["consistency"]
+                if (safe_diag.get("secondary_consistency", state) == state and
+                        (status == "parsed" or state in ("not_comparable", "not_present"))):
+                    entry["bss_client_totals"] = totals
+        except Exception:
+            # An optional observer must not turn a successful read into a capture failure.
+            pass
     # The transport's normalized prefix is authoritative on incomplete receives.
-    if normalized and entry["transport"] == "complete":
+    if normalized and entry["transport"] == "complete" and command != "show ap bss-table":
         entry["normalized"] = normalized[:TEXT_LIMIT]
         entry["truncated"] |= len(normalized) > TEXT_LIMIT
-    safe_diag = diagnostics if isinstance(diagnostics, dict) else {}
     if (preview_rows is not None and same_reply and status in ("partial", "parse_error")
             and entry["transport"] == "complete" and entry["prompt_seen"] and not entry["truncated"]
             and safe_diag.get("command_key") == command and safe_diag.get("source_kind") in ("ssh", "synthetic")
@@ -241,6 +285,7 @@ class _RecentSnapshot:
     normalized: str
     table: dict
     diagnostics: dict
+    bss_client_totals: dict | None
     size_bytes: int
     last_accessed: float
     detail_target: str | None = None
@@ -256,6 +301,7 @@ class _RecentSnapshot:
             "normalized": self.normalized,
             "table": copy.deepcopy(self.table),
             "diagnostics": copy.deepcopy(self.diagnostics),
+            "bss_client_totals": copy.copy(self.bss_client_totals),
             "transport": self.transport_status,
             "status": self.parse_status,
             "page_transitions": self.page_transitions,
@@ -306,38 +352,39 @@ class CaptureRun:
         _invoke_callbacks(callbacks)
 
     def receive(self, command, *, raw, normalized, status, page_transitions, prompt_seen, truncated=False):
-        if status not in TRANSPORT or status == "unavailable" or command not in COMMANDS:
+        if status not in TRANSPORT or command not in COMMANDS:
             return
         staged = {}
-        _stage_receive(staged, raw=raw, normalized=normalized, status=status,
-                       page_transitions=page_transitions, prompt_seen=prompt_seen, truncated=truncated)
+        if status != "unavailable":
+            _stage_receive(staged, raw=raw, normalized=normalized, status=status,
+                           page_transitions=page_transitions, prompt_seen=prompt_seen, truncated=truncated)
         callbacks = []
         with self._store._lock:
-            entry, expired = self._store._entry_locked(self._key, self.run_id, command)
+            view, expired = self._store._view_locked(self._key, self.run_id)
             callbacks.extend(expired)
-            if entry is not None:
-                entry.update(staged)
+            if view is not None:
+                view.entries[command] = staged
         _invoke_callbacks(callbacks)
 
-    def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None):
+    def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None, bss_client_totals=None):
         callbacks = []
         with self._store._lock:
-            entry, expired = self._store._entry_locked(self._key, self.run_id, command)
+            received, expired = self._store._entry_locked(self._key, self.run_id, command)
             callbacks.extend(expired)
-            if entry is None or not entry.get("transport"):
+            if received is None or not received.get("transport"):
                 snapshot_entry = None
             else:
-                snapshot_entry = dict(entry)
+                snapshot_entry = dict(received)
         _invoke_callbacks(callbacks)
         if snapshot_entry is None:
             return
         _complete_entry(snapshot_entry, command, normalized, parsed_table, diagnostics,
-                        status=status, preview_rows=preview_rows, isolate_preview=False)
+                        status=status, preview_rows=preview_rows, isolate_preview=False, bss_client_totals=bss_client_totals)
         callbacks = []
         with self._store._lock:
             entry, expired = self._store._entry_locked(self._key, self.run_id, command)
             callbacks.extend(expired)
-            if entry is not None and entry.get("transport"):
+            if entry is received:
                 entry.update(snapshot_entry)
         _invoke_callbacks(callbacks)
 
@@ -444,7 +491,7 @@ class RecentCaptureRun:
             except Exception:
                 pass
 
-    def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None):
+    def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None, bss_client_totals=None):
         try:
             if command not in COMMANDS:
                 return
@@ -464,9 +511,9 @@ class RecentCaptureRun:
                     return
                 working = dict(staged)
             _complete_entry(working, command, normalized, parsed_table, diagnostics,
-                            status=status, preview_rows=preview_rows, isolate_preview=True)
+                            status=status, preview_rows=preview_rows, isolate_preview=True, bss_client_totals=bss_client_totals)
             with self._lock:
-                if self._cancelled or self._published or command not in self._entries:
+                if self._cancelled or self._published or self._entries.get(command) is not staged:
                     return
                 self._entries[command] = working
         except Exception:
@@ -520,12 +567,16 @@ def _prepare_snapshot(owner, identity_epoch, run_id, mode, command, entry, *, ca
     visible_normalized = _visible(entry["normalized"])
     table = copy.deepcopy(entry["table"])
     diagnostics = copy.deepcopy(entry["diagnostics"])
-    size_bytes = len(json.dumps({
+    bss_client_totals = copy.copy(entry.get("bss_client_totals"))
+    retained = {
         "raw": visible_raw,
         "normalized": visible_normalized,
         "table": table,
         "diagnostics": diagnostics,
-    }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    }
+    if bss_client_totals is not None:
+        retained["bss_client_totals"] = bss_client_totals
+    size_bytes = len(json.dumps(retained, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     transport = entry["transport"]
     prompt_seen = bool(entry["prompt_seen"])
     truncated = bool(entry["truncated"])
@@ -547,6 +598,7 @@ def _prepare_snapshot(owner, identity_epoch, run_id, mode, command, entry, *, ca
         normalized=visible_normalized,
         table=table,
         diagnostics=diagnostics,
+        bss_client_totals=bss_client_totals,
         size_bytes=size_bytes,
         last_accessed=accessed_at,
     )
@@ -680,6 +732,7 @@ class CaptureStore:
                         "normalized": _visible(entry["normalized"]),
                         "table": copy.deepcopy(entry["table"]),
                         "diagnostics": copy.deepcopy(entry["diagnostics"]),
+                        "bss_client_totals": copy.copy(entry.get("bss_client_totals")),
                         "command": command,
                         "run_id": run_id,
                         "mode": "detail",

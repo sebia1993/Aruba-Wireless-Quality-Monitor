@@ -83,6 +83,8 @@ def station_stats(text):
     return out
 
 def bss_table(text, *, context: ParseContext | None = None):
+    if context is not None:
+        context.local_bss_totals = None
     required=("bss","ess","ip","ch/eirp/max-eirp","type","cur-cl","ap name","fm")
     parsed=_parse_policy_table(
         text,
@@ -99,10 +101,14 @@ def bss_table(text, *, context: ParseContext | None = None):
     else:
         diag.parser_contract = "aos8_bss_8_9_plus_v2"
     result = schema_records(parsed.rows, diag, _bss_record)
-    if "num_associations" in parsed.secondary_totals:
+    reported = parsed.secondary_totals.get("num_associations")
+    row_sum = None
+    if not diag.dropped_row_count and all(item["clients"] is not None for item in result):
+        row_sum = sum(item["clients"] for item in result)
+    if reported is not None:
         diag.secondary_totals_present = True
-        if not diag.dropped_row_count and all(item["clients"] is not None for item in result):
-            if sum(item["clients"] for item in result) == parsed.secondary_totals["num_associations"]:
+        if row_sum is not None:
+            if row_sum == reported:
                 diag.secondary_consistency = "matched"
             else:
                 diag.secondary_consistency = "mismatched"
@@ -112,6 +118,18 @@ def bss_table(text, *, context: ParseContext | None = None):
     elif not diag.secondary_totals_present:
         diag.secondary_totals_present = False
         diag.secondary_consistency = "not_present"
+    if context is not None:
+        # Converting optional private fields must never invalidate typed observations.
+        try:
+            difference = row_sum - reported if row_sum is not None and reported is not None else None
+            context.local_bss_totals = {
+                "consistency": diag.secondary_consistency,
+                "row_sum": str(row_sum) if row_sum is not None else None,
+                "reported_total": str(reported) if reported is not None else None,
+                "difference": str(difference) if difference is not None else None,
+            }
+        except (ValueError, OverflowError):
+            pass
     return result
 
 def _bss_record(row, optional):
