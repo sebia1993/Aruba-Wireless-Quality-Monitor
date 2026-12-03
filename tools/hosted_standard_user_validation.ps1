@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Installer,
       [Parameter(Mandatory)][string]$Output,
       [Parameter(Mandatory)][string]$Previous,
       [switch]$FieldRC,
+      [string]$OperationsManifest,
       [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -112,6 +113,12 @@ try {
     $args = '"{0}" {1} "{2}" "{3}" "{4}" "{5}"' -f (Join-Path $root 'installed_app_validation.py'),$mode,(Join-Path $root 'AWQM.exe'),$receipt,$name,(Join-Path $root 'AWQM-Setup.exe')
     $version = (Get-Content (Join-Path $PSScriptRoot '../VERSION.txt') -Raw).Trim()
     if ($FieldRC) { $args += " $version" }
+    if ($OperationsManifest) {
+        $policyFixture = Join-Path $root 'synthetic-radio-validation.json'
+        Copy-Item -LiteralPath $OperationsManifest -Destination $policyFixture
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'unified_installed_trial.py') -Destination $root
+        $args += ' "' + $policyFixture + '"'
+    }
     $exitCode = [AwqmCiLogon]::Run($name, $env:COMPUTERNAME, $password, $python, $args, $root, 480000)
     if (!(Test-Path -LiteralPath $receipt)) { throw "No standard-user evidence (exit $exitCode)" }
     Copy-Item -LiteralPath $receipt -Destination $outputPath
@@ -123,6 +130,12 @@ try {
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and
             $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings
+    }
+    if ($OperationsManifest) {
+        $unified = $result.unified_operations
+        $qualified = $qualified -and $unified.service_missing -and $unified.restart_unchanged -and
+            $unified.observed_radios -eq 2 -and $unified.persisted_samples -ge 1 -and
+            $unified.incident_timeline -and $unified.exact_recent_capture -and $unified.history_and_incident_csv_html
     }
     if ($exitCode -ne 0 -or !$result.passed -or !$qualified -or
         $result.installer_sha256 -ne (Get-FileHash -LiteralPath $installerPath).Hash.ToLowerInvariant()) {

@@ -355,6 +355,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     pinned_releases = {
         "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1": "1.0.12",
         "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c": "1.0.13",
+        "5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b": "1.0.18",
     }
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     prior_version = pinned_releases.get(prior_digest)
@@ -406,7 +407,8 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
             "settings_preserved": True, "host_keys_preserved": True}
 
 
-def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False):
+def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,
+                        operations_manifest=None):
     record = {"passed": False}
     def progress(phase):
         temporary = receipt.with_suffix(".phase.tmp")
@@ -448,6 +450,9 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         if prior_rc is not None:
             record["previous_rc_upgrade"] = verify_previous_rc_upgrade(
                 prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress)
+            if operations_manifest:
+                from unified_installed_trial import verify
+                record["unified_operations"] = verify(app, validate, desktop_api, wait_for, operations_manifest, progress)
             uninstall_current_user(app, local, programs / "Aruba Wireless Quality Monitor.lnk")
             record.update(installer_sha256=hashlib.sha256(installer.read_bytes()).hexdigest(), passed=True)
             return
@@ -513,9 +518,10 @@ if __name__ == "__main__":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], legacy_baseline=True)
     elif len(sys.argv) == 6 and sys.argv[1] == "--hosted-standard-user":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], full=True, previous=Path(sys.argv[5]))
-    elif len(sys.argv) == 7 and sys.argv[1] == "--hosted-rc-upgrade":
+    elif len(sys.argv) in (7, 8) and sys.argv[1] == "--hosted-rc-upgrade":
         standard_user_trial(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4],
-                            prior_rc=Path(sys.argv[5]), candidate_version=sys.argv[6])
+                            prior_rc=Path(sys.argv[5]), candidate_version=sys.argv[6],
+                            operations_manifest=Path(sys.argv[7]) if len(sys.argv)==8 else None)
     elif len(sys.argv) == 4 and sys.argv[1] == "--repeat-download":
         validate(Path(sys.argv[2]).resolve(strict=True), Path(sys.argv[3]).resolve(strict=True),
                  installer=True, repeat=True)

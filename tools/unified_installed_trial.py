@@ -1,0 +1,118 @@
+"""Exercise the installed app as the disposable standard user, using only HTTP and a local fixture."""
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import time
+from urllib.request import Request
+
+
+def verify(app, validate, desktop_api, wait_for, manifest, progress):
+    """Called only from the fresh Windows-hosted standard-user upgrade trial."""
+    if os.name != "nt" or not manifest.is_file():
+        raise RuntimeError("Missing isolated Windows fixture")
+    service = subprocess.run(["sc.exe", "query", "AWQM"], capture_output=True)
+    if service.returncode != 1060:
+        raise RuntimeError("Expected an unregistered AWQM service")
+    profile = Path(os.environ["LOCALAPPDATA"]) / "AWQM" / "desktop"
+    diagnostic_db = profile / "data" / "core.db"
+    if diagnostic_db.exists():
+        raise RuntimeError("Expected a fresh local diagnostic history")
+    policy = profile / "config" / "radio-validation.json"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    if policy.exists():
+        raise RuntimeError("Unexpected preexisting validation policy")
+    # This fixture is valid only for the generated loopback host key, model and time.
+    policy.write_bytes(manifest.read_bytes())
+    saved = {}
+
+    def inspect(opener, origin, token, _, *, restarted=False):
+        devices = desktop_api(opener, origin, token)
+
+        def post(endpoint, payload):
+            req = Request(origin + "/api/desktop/" + endpoint, method="POST", data=json.dumps(payload).encode(),
+                          headers={"Origin":origin, "X-AWQM-Settings":token, "Content-Type":"application/json"})
+            with opener.open(req, timeout=10) as response:
+                if response.headers.get_content_type() == "application/json":
+                    return json.load(response)
+                if response.headers.get_content_disposition() != "attachment":
+                    raise RuntimeError("Expected a report attachment")
+                return response.read()
+
+        def analysis(path):
+            return post("analysis", {"source":path})
+
+        if not restarted:
+            progress("registering synthetic controller in installed candidate")
+            devices({"action":"interval", "seconds":60})
+            devices({"action":"configure_start", "username":"fixture-operator", "password":"fixture-only",
+                     "remember":True, "hosts":["127.0.0.22"]})
+        else:
+            state = devices({"action":"read", "id":"WLC-1", "table":"Radio", "page":0})
+            if len(state["slots"]) != 1 or state["slots"][0]["running"] or state["local_ownership"] != "idle":
+                raise RuntimeError("Restart did not preserve a stopped registered device")
+        overview = lambda: analysis("/api/operations/overview")
+        if not restarted:
+            wait_for("No observed Radios on unified dashboard", lambda: overview()["kpis"]["radios"] == 2, timeout=120)
+        page = analysis("/api/radios?q=&page=1")
+        radios = [r for r in page["rows"] if r["band"]=="5GHz"]
+        if len(radios)!=1 or radios[0]["ap_name"] != "DEMO-AP-001":
+            raise RuntimeError("Unified query failed to recover the unique synthetic Radio identity")
+        radio = radios[0]
+        if restarted and (page["available"] or radio["freshness"] != "stale_or_unconfirmed"):
+            raise RuntimeError("Historical observation incorrectly marked current")
+        if not restarted:
+            progress("waiting for approved synthetic observation and incident")
+        def list_incidents():
+            at = int(time.time())
+            return analysis(f"/api/incidents?page=1&status=all&start={at-3600}&end={at}")["rows"]
+        incidents = wait_for("No incident for the synthetic attested high-utilization Radio", list_incidents, timeout=240)
+        ident = incidents[0]["incident_id"]
+        detail = analysis("/api/incident?id="+ident)
+        if not detail["timeline"] or detail.get("service_impact") != "unverified":
+            raise RuntimeError("Missing evidence timeline or service-impact safeguard")
+        evidence = analysis(f"/api/incident/evidence?id={ident}&revision={detail['revision']}")
+        if restarted:
+            if evidence["available"] or saved["incident"] != ident or detail["current_observation"]:
+                raise RuntimeError("An expired raw capture or current status was reused after restart")
+        else:
+            if not evidence.get("available"):
+                raise RuntimeError("No exact recent CLI capture for the current incident revision")
+            viewkey = secrets.token_hex(32)
+            target = {"id":evidence["owner"], "snapshot_id":evidence["snapshot_id"], "view":viewkey}
+            grant = post("local-capture", dict(target, action="open"))
+            if grant["run_id"] != evidence["run_id"]:
+                raise RuntimeError("CLI run identity changed between validation and open")
+            raw = post("local-capture", dict(target, action="view", run_id=grant["run_id"], command=evidence["command"]))
+            if not raw["capture"] or "DEMO-AP-001" not in json.dumps(raw["capture"]):
+                raise RuntimeError("No matching captured Radio table")
+            post("local-capture", {"action":"close", "view":viewkey})
+        at = int(time.time())
+        qs = f"?id={radio['id']}&start={at-3600}&end={at+1}"
+        history = analysis("/api/history"+qs)
+        if history["count"]<1 or history["mode"] != "diagnostic":
+            raise RuntimeError("Expected persistent diagnostic sample")
+        samples = [(r["observed_at"],r["channel"],r["utilization"]) for r in history["rows"]]
+        for fmt in ("html","csv"):
+            for report in ("/api/history."+fmt+qs, "/api/incident/report."+fmt+"?id="+ident):
+                payload = analysis(report)
+                if not payload or b"DEMO-AP-001" not in payload or b"fixture-only" in payload:
+                    raise RuntimeError("Masked report did not contain the selected evidence")
+        if not restarted:
+            saved.update(incident=ident, samples=samples)
+            devices({"action":"stop", "id":"WLC-1"})
+            wait_for("Local writer did not drain", lambda: devices({"action":"read", "id":"WLC-1",
+                     "table":"Radio", "page":0})["local_ownership"] == "idle")
+        elif saved["samples"] != samples:
+            raise RuntimeError("Historical samples changed across stopped process restart")
+
+    validate(app, app, check_dashboard=inspect, progress=progress)
+    if not diagnostic_db.is_file():
+        raise RuntimeError("No diagnostic database in this standard user's LocalAppData")
+    progress("relaunching the installed app without starting collection")
+    validate(app, app, check_dashboard=lambda *args: inspect(*args, restarted=True), progress=progress)
+    return {"service_missing":True,"actual_registered_controller":1,"observed_radios":2,
+            "persisted_samples":len(saved["samples"]), "restart_unchanged":True,
+            "incident_timeline":True,"exact_recent_capture":True,"restart_capture_unavailable":True,
+            "history_and_incident_csv_html":True,"policy":"synthetic loopback key only"}

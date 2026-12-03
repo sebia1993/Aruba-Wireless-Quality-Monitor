@@ -23,6 +23,7 @@ import win32gui as gui
 import win32process
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from awqm.cluster import MEMBERSHIP, LOAD_COMMANDS
 from awqm.diagnostic import COMMANDS
 from tools.fixtures.fixture_session import fixtures
 from tools.ssh_validation import FixtureInterface, PASSWORD, USER
@@ -129,6 +130,11 @@ def controller(host, paging_mode, *, key=None):
                                         if name == "show cpuload" and state.pop("drop_next_cpu", False):
                                             raise EOFError()
                                         body = replies[name].replace("\n", "\r\n")
+                                    elif name == "show version" and "version_reply" in state:
+                                        body = state["version_reply"]
+                                    elif name in (MEMBERSHIP, *LOAD_COMMANDS):
+                                        # Standalone loopback device has no observed cluster peers.
+                                        body = "% Command not supported"
                                     else:
                                         raise ValueError("Unexpected device command")
                                     interface.commands.append(name)
