@@ -94,11 +94,12 @@ class LocalRowPreviewTests(unittest.TestCase):
                     ("wider", group(first), group(second, extra_spaces=5)),
                     ("narrower", group(first, extra_spaces=5), group(second)),
                     ("indented", group(first), group(second, indent=4))):
-                for prose in (known_notes, ("Unrecognized vendor message.",)):
-                    with self.subTest(command=command, change=change, prose=prose[0]):
-                        text = "\n".join([title, rule, *first_group, *prose, *second_group, footer])
+                for prose, declared, verified in ((known_notes, 2, True), (known_notes, 3, False),
+                                                  (("Unrecognized vendor message.",), 2, False)):
+                    with self.subTest(command=command, change=change, prose=prose[0], declared=declared):
+                        total = footer.partition(":")[0] + f":{declared}"
+                        text = "\n".join([title, rule, *first_group, *prose, *second_group, total])
                         values, public, view = self.read(command, text)
-                        verified = command == "show ap radio-summary" and prose == known_notes
                         self.assertEqual(command in values, verified)
                         self.assertEqual(public["status"], "parsed" if verified else "parse_error")
                         self.assertFalse(view["truncated"])
