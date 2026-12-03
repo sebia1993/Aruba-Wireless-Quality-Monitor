@@ -219,3 +219,12 @@
 .normalized-viewport button { display: block; margin: .2rem .4rem; font: inherit; text-align: left; }
 ::highlight(normalized-matches) { background: #fef3c7; color: #0f172a; }
 ::highlight(normalized-current) { background: #fbbf24; color: #0f172a; }
+
+.capture-parsed { min-width: 0; }
+.capture-parsed .parsed-scroll { max-width: 100%; overflow: auto; max-height: 36vh; margin-block: .6rem; border: 1px solid #cbd5e1; border-radius: .3rem; }
+.capture-parsed table { border-collapse: separate; border-spacing: 0; min-width: 100%; width: max-content; font-variant-numeric: tabular-nums; }
+.capture-parsed caption { text-align: left; padding: .45rem .65rem; font-weight: 600; }
+.capture-parsed th, .capture-parsed td { padding: .35rem .65rem; white-space: pre; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
+.capture-parsed th { position: sticky; top: 0; z-index: 1; background: #e2e8f0; color: #0f172a; }
+.capture-parsed tbody tr:nth-child(even) { background: #f1f5f9; }
+.capture-parsed .parsed-preview caption { color: #854d0e; background: #fef3c7; }

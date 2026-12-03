@@ -13,10 +13,6 @@
     transport_error:"수신 실패", permission_denied:"권한 부족", unsupported:"명령 미지원",
     budget_deferred:"시간 한도 보류"};
   const modeLabels = {routine:"일반 점검", once:"1회 실행"};
-  const kinds = new Map([
-    ["selected","선택 표"], ["repeated","반복 머리글"], ["separate","별개 표"], ["rejected","미선택 표"],
-    ["preview","진단용 미확정 표"]
-  ]);
   const dialog = $("capture-view");
   let viewer = null, grantTimer = null;
   let requestOrder = 0;
@@ -380,24 +376,7 @@
 
     section(panel, "① SSH 수신 원문", renderRawConsole(result));
     section(panel, "② 정규화 후 텍스트", captureEditor.renderNormalizedText(result));
-    const wrap = el("div"); wrap.className = "table-wrap";
-    if (result.table.blocks.some(block => block.kind === "preview")) {
-      wrap.append(el("p", "열을 구분할 수 있는 행을 표시합니다. 이 미리보기는 관측값으로 저장하지 않습니다."));
-    }
-    for (const block of result.table.blocks) {
-      const table = el("table");
-      table.append(el("caption", kinds.get(block.kind) || "표"));
-      const header = el("tr");
-      for (const name of block.columns) header.append(el("th", name));
-      table.append(header);
-      for (const cells of block.rows) {
-        const row = el("tr");
-        for (const cell of cells) row.append(el("td", cell));
-        table.append(row);
-      }
-      wrap.append(table);
-    }
-    if (!result.table.blocks.length) wrap.append(el("p", "확인된 표 블록 없음"));
+    const wrap = renderParsedTables(result);
     const fixedDiag = el("div");
     fixedDiag.id = "capture-snapshot-diagnostics";
     const bssMismatchNote = renderBssTotals(fixedDiag, result);

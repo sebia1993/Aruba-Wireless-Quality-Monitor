@@ -178,11 +178,11 @@ def verify(browser):
             expect(page.locator("#capture-page-context")).to_contain_text("전체 표시 대상 2 · 현재 페이지 행 1")
             expect(page.locator("#capture-data pre.cli-raw-output")).to_have_count(1)
             expect(page.locator("#capture-data pre").first).to_contain_text("LAB #1")
-            expect(page.locator("#capture-data pre").last).to_contain_text("LAB #1")
+            expect(page.locator(".normalized-viewport")).to_contain_text("LAB #1")
             expect(page.locator("#capture-data td").filter(has_text="LAB #1")).to_have_count(1)
             expect(page.locator("#capture-data pre").first).to_contain_text("-94/ 73/ 7")
-            expect(page.locator("#capture-data pre").last).to_contain_text("-94/ 73/ 7")
-            for pane in (page.locator("#capture-data pre").first, page.locator("#capture-data pre").last):
+            expect(page.locator(".normalized-viewport")).to_contain_text("-94/ 73/ 7")
+            for pane in (page.locator("#capture-data pre").first, page.locator(".normalized-viewport")):
                 for line in SPECTRUM_LEGEND:
                     expect(pane).to_contain_text(line)
             expect(page.locator("#capture-notice")).to_contain_text("페이지 전환 0회")
@@ -191,7 +191,7 @@ def verify(browser):
             for index, (caption, name, rf) in enumerate((
                     ("선택 표", "LAB #1", "-94/ 73/ 7"), ("반복 머리글", "PAGED-12", "-96/ 36/ 2"))):
                 block = page.locator("#capture-data table").nth(index)
-                expect(block.locator("caption")).to_have_text(caption)
+                expect(block.locator("caption")).to_have_text(caption + " · 표시 1행")
                 expect(block.locator("tr")).to_have_count(2)
                 expect(block.locator("td").first).to_have_text(name)
                 expect(block.get_by_role("cell", name=rf, exact=True)).to_be_visible()
@@ -226,7 +226,7 @@ def verify(browser):
                 expect(page.locator("#capture-notice")).to_contain_text("페이지 전환 0회")
                 for note in HEADER_NOTES[cmd]:
                     expect(page.locator("#capture-data pre").first).to_contain_text(note.strip())
-                    expect(page.locator("#capture-data pre").last).to_contain_text(note.strip())
+                    expect(page.locator(".normalized-viewport")).to_contain_text(note.strip())
                     expect(page.locator("#capture-data td").filter(has_text=note.strip())).to_have_count(0)
                 blocks = page.locator("#capture-data table")
                 expect(blocks).to_have_count(2)
@@ -319,7 +319,7 @@ def verify_private_preview(browser, *, mismatched_total=False):
                 source.locator(".raw-open").click()
             private = opened.value.json()["capture"]
             assert private["prompt_seen"] and not private["truncated"] and private["page_transitions"] == 0
-            for pane in (page.locator("#capture-data pre").first, page.locator("#capture-data pre").last):
+            for pane in (page.locator("#capture-data pre").first, page.locator(".normalized-viewport")):
                 for line in notes:
                     expect(pane).to_contain_text(line)
             blocks = page.locator("#capture-data table")
@@ -328,7 +328,7 @@ def verify_private_preview(browser, *, mismatched_total=False):
                     ("LAB-01", "5GHz", "AP^:44+", "-94/ 73/ 7"),
                     ("PAGED-12", "2.4GHz", "AP?:11", "-96/ 36/ 2"))):
                 block = blocks.nth(index)
-                expect(block.locator("caption")).to_have_text("진단용 미확정 표")
+                expect(block.locator("caption")).to_have_text("진단용 미확정 표 · 표시 1행")
                 expect(block.locator("tr")).to_have_count(2)
                 rendered_columns = block.locator("th").all_text_contents()
                 for column, value in (("name", ap_name), ("band", band), ("mode", mode), ("nf/u/i", rf)):

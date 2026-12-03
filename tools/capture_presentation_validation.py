@@ -69,3 +69,45 @@ def verify_normalized(browser, url):
         assert not page.evaluate("CSS.highlights.has('normalized-current')")
     finally:
         page.close()
+
+def verify_grids(browser, url):
+    fields = ["Name", "observed value"]
+    samples = [["01", "  padded  "], ["-", ""], ["192.0.2.7", "dBm"], ["02:00:00:00:00:07"]]
+    kinds = ("selected", "repeated", "separate", "rejected", "preview")
+    blocks = [{"kind": kind, "columns": fields, "rows": samples} for kind in kinds]
+    blocks.append({"kind": "selected", "columns": ["CPU (%)"], "rows": [["0"]]})
+    blocks.append({"kind": "repeated", "columns": fields, "rows": []})
+    labels = ["선택 표", "반복 머리글", "별개 표", "미선택 표", "진단용 미확정 표", "선택 표", "반복 머리글"]
+    for scale in (1, 1.25, 1.5, 2):
+        context = browser.new_context(device_scale_factor=scale)
+        try:
+            page = context.new_page()
+            page.goto(url)
+            page.wait_for_function("typeof renderParsedTables === 'function'")
+            for width in (360, 768, 1280):
+                page.set_viewport_size({"width":width, "height":800})
+                page.evaluate("""blocks => {
+                  const panel=document.querySelector('#capture-data'), dialog=document.querySelector('#capture-view');
+                  if(!dialog.open) dialog.showModal();
+                  panel.replaceChildren(renderParsedTables({table:{blocks,truncated:true}}));
+                }""", blocks)
+                tables = page.locator(".capture-parsed table")
+                expect(tables).to_have_count(len(blocks))
+                for i, block in enumerate(blocks):
+                    table = tables.nth(i)
+                    expect(table.locator("caption")).to_have_text(f"{labels[i]} · 표시 {len(block['rows'])}행")
+                    assert table.locator('th[scope="col"]').all_text_contents() == block["columns"]
+                    assert table.locator("tbody tr").evaluate_all(
+                        "rows => rows.map(r=>Array.from(r.cells,c=>c.textContent))") == block["rows"]
+                expect(page.locator(".capture-parsed")).to_contain_text("일부 행이나 셀")
+                expect(page.locator(".capture-parsed")).to_contain_text("관측값으로 저장하지 않습니다")
+                assert page.locator(".capture-parsed th").first.evaluate("e=>getComputedStyle(e).position") == "sticky"
+                page.evaluate("""() => document.querySelector('.capture-parsed td').textContent='L'.repeat(500)""")
+                assert page.locator(".parsed-scroll").first.evaluate("e=>e.scrollWidth>e.clientWidth")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                assert page.locator(".capture-parsed input, .capture-parsed select, .capture-parsed button").count() == 0
+            page.evaluate("""() => document.querySelector('#capture-data').replaceChildren(renderParsedTables({table:{blocks:[]}}))""")
+            expect(page.locator(".capture-parsed")).to_have_text("확인된 표 블록 없음")
+        finally:
+            context.close()
+

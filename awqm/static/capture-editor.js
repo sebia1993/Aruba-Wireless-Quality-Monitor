@@ -240,3 +240,31 @@ const captureEditor = (() => {
   }
   return {buildNormalizedSegments, renderNormalizedText, reset, clearHighlights};
 })();
+
+function renderParsedTables(result) {
+  const names={selected:"선택 표", repeated:"반복 머리글", separate:"별개 표", rejected:"미선택 표", preview:"진단용 미확정 표"};
+  const wrap=el("div"); wrap.className="capture-parsed";
+  for (const block of result.table.blocks) {
+    const scroller=el("div");
+    scroller.className="parsed-scroll"; scroller.tabIndex=0;
+    const table=el("table"), caption=el("caption",(names[block.kind] || "표")+" · 표시 "+block.rows.length+"행");
+    table.append(caption);
+    const header=table.createTHead().insertRow();
+    for(const name of block.columns) {
+      const column=el("th",name); column.scope="col"; header.append(column);
+    }
+    const body=table.createTBody();
+    for(const values of block.rows) {
+      const row=body.insertRow();
+      for(const value of values) row.append(el("td",value));
+    }
+    if(block.kind==="preview") {
+      scroller.classList.add("parsed-preview");
+      wrap.append(el("p","열을 구분할 수 있는 행을 표시합니다. 이 미리보기는 관측값으로 저장하지 않습니다."));
+    }
+    scroller.setAttribute("aria-label",caption.textContent); scroller.append(table); wrap.append(scroller);
+  }
+  if(!result.table.blocks.length) wrap.append(el("p","확인된 표 블록 없음"));
+  if(result.table.truncated) wrap.append(el("p","표 보관 한도로 일부 행이나 셀만 표시합니다."));
+  return wrap;
+}

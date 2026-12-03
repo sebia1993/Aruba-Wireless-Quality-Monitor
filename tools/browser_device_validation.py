@@ -218,11 +218,11 @@ def verify_capture(browser):
             expect(raw_console.locator(".capture-raw-console__title")).to_have_text("CLI OUTPUT")
             expect(raw_console.locator(".capture-raw-console__value")).to_have_text("show ap radio-summary")
             expect(page.locator("#capture-data pre").first).to_have_class(re.compile(r"\bcli-raw-output\b"))
-            expect(page.locator("#capture-data pre").last).not_to_have_class(re.compile(r"\bcli-raw-output\b"))
+            expect(page.locator(".normalized-body")).not_to_have_class(re.compile(r"\bcli-raw-output\b"))
             expect(page.locator("#capture-data details").nth(1).locator(".capture-raw-console")).to_have_count(0)
             expect(page.locator("#capture-data details").nth(2).locator(".capture-raw-console")).to_have_count(0)
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1\\x1b")
-            expect(page.locator("#capture-data pre").last).to_have_text("ROUTINE-WLC-1-RADIO-V1")
+            expect(page.locator(".normalized-body")).to_have_text("ROUTINE-WLC-1-RADIO-V1")
             expect(page.locator("#capture-data script")).to_have_count(0)
             # Close and reopen -> still readable, zero collector calls.
             page.locator("#capture-close").click()
@@ -608,8 +608,9 @@ def verify(output):
         try:
             verify_bss_totals(browser, server)
             verify_capture_interaction(browser)
-            from tools.capture_presentation_validation import verify_normalized
+            from tools.capture_presentation_validation import verify_normalized, verify_grids
             verify_normalized(browser, base+"devices#settings="+token)
+            verify_grids(browser, base+"devices#settings="+token)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
