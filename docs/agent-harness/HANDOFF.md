@@ -1,34 +1,65 @@
-# AWQM 1.0.16 통합 릴리즈 인계
+# AWQM 원문 보기·실시간 관측 필터 인계
 
-2026-12-03 소유자가 다음 세 브랜치의 `main` 병합, 정식 릴리즈 게시, 지정 수신자에게 버전별 직접 다운로드 링크 1회 발송을 승인했다. 개인 수신 주소는 저장소에 기록하지 않는다.
+작업 브랜치는 `feature/cli-viewer-ux-cleanup-20261203`이다. 기준 main은 `85cf2f3feed573dcb3faa00686472d38b2c40daa`(v1.0.16), 작업 시작 브랜치는 `78252304d8f71db01fcc3632218fab5f7984badb`이다. 시작 시점에 추가된 3개 기획 파일을 보존했다. 제품 버전 표기는 1.0.16이다. 구현과 시험 기준은 [통합 확정 v4 작업지시서](../superpowers/plans/2026-12-03-cli-viewer-ux-cleanup.md)다. 승인된 Google 문서와 이 파일의 비어 있지 않은 모든 문장을 대조했다. [이전 v1.0.16 릴리스 인계 원본](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/78252304d8f71db01fcc3632218fab5f7984badb/docs/agent-harness/HANDOFF.md)
 
-| 통합 대상 | 기준 커밋 | 주요 기능 |
+## 작업 기록
+
+| 단계 | 작업 커밋 | 결과 |
 |---|---|---|
-| `feature/awqm-tray-status` | `b66b264b0c24d420bdc538350455e9d748450da8` | Windows 트레이 실행·수집 상태와 복구·종료 |
-| `feature/routine-raw-viewer` | `9a0a704163918806b0936230a5694076d952be0f` | 정기 수집 원문의 제한된 메모리 보관과 재열람 |
-| `feature/cli-raw-console-style` | `710f20e4c4f4a07e0eaf539c2f3289973d66f546` | ① SSH 수신 원문의 콘솔 디자인 |
+| 0 | `f5d73b1a1ac31f0614ca8540ce24fd651c20a078` | 같은 BSS 응답 전체에서 행별 연결 수 합계·장비 보고값·부호 있는 차이를 계산한다. 세 값은 해당 캡처 열람 응답에서만 제공한다. 정상 조회의 파싱 채택·필드 매핑·행별 값·저장 정책은 유지한다. |
+| 1 | `87c1d44c4dd08e7f2a6949c45d3acb970f1ae8e8` | 웹의 선택 장비 1회 관측, AP 대상 정밀 실행, 공유용 체크표를 제거했다. 전용 start/targets 및 이전 view/check 요청을 거절한다. 기본 6개 명령 최근 결과·탭별 열람과 진단 정보 복사, 별도 승인 CLI 일회 수집을 보존했다. |
+| 2 | `6446ef5c6635e12cd7155304b75cb69abc34b3f2` | 창 바깥 클릭/탭, Escape, 닫기 버튼으로 종료한 뒤 열기 버튼에 포커스를 돌린다. 일시 열람 실패는 같은 결과로 재시도한다. 늦게 도착한 응답과 만료된 권한을 폐기한다. |
+| 3 | `594b7108b30938803449d66152d0d303b16d9c03` | ②에 2-A 라인 에디터와 정리 A를 적용했다. 원래 줄번호·공백·마지막 개행을 보존하며, 확인된 동일 반복을 펼치고 접을 수 있다. 문자열 검색은 접힌 줄을 포함하고 줄바꿈은 표시만 바꾼다. |
+| 4 | `d1b1198fe4332e0e078e4a746d12d42df6a206ab` | ③에 3-A 읽기 전용 그리드를 적용했다. 블록별 표시 행 수와 종류, 미확정·잘림 안내를 제공한다. 현재 관측 페이지의 행 수와 고정 캡처의 진단을 각각 표시한다. |
+| 5 | `fe79e07fff92cab322ebd58ffae8d2e86c034228` | 대역 A·SSID A·적용 범위 A. 실시간 Radio에는 단일 대역, SSID/BSSID에는 대역 및 정확한 SSID 단일 선택을 적용한다. 필터와 선택지 계산 후 100행씩 나눈다. |
+| 6 | `b0a1fc8326e7d0ea66ea80dce42370e627a4d8f2` | 일반 사용자는 서비스 등록 없이 점검한다. 운영 설정 끝의 중복 안내를 제거하고 기존 트레이 SHOW 항목명을 **Windows 서비스 관리 (고급)**으로 바꿨다. |
+| 통합 | `72eed099b876bcb5bb5a17c2ce1e18176d467a64` | Active·Database·Association·BSS의 전체 반복 설명을 fixture로 검증했다. 권한 범위 변경 감지 시 원문을 즉시 닫고, BSS 필터와 고정된 합계의 독립성을 확인했다. |
+| 7 | `4f26eaa90ee0ce6e26699f9ae3b74d3f8bdb1687` | 운영 절차·진단/파서 계약·기능/영향 맵·개발 검증 지침과 과거 인계의 적용 시점을 정리했다. |
+| 최종 화면 검증 | `9e67a17dad9d31f1e29fdda4c92df31ed1b37c43` | 밝은/어두운 테마에서 ②·③의 글자 대비와 포커스를 확인했다. 짧은 줄이 많은 131,072자 응답에서 화면 요소를 묶고, 검색어가 있을 때도 Escape 한 번으로 창을 닫도록 했다. 테마 수정은 `cdef078fe391a6b9a7293eef9fc2b9c575917274`이다. |
 
-통합 기준 main은 `a86f4b81f23269e35cc1e5a076b9a0abfa0fb38b`다. 별도 `fix/ap-table-format-recognition` 브랜치는 이번 승인 대상에 포함하지 않는다. 통합 후보 브랜치는 `release/awqm-1.0.16`, 제품 버전은 `1.0.16`이다.
+## 인수 항목별 실행 증거
 
-## 통합 시 보존한 계약
+| 작업지시서 항목 | 확인 결과 |
+|---|---|
+| AC-01 | Chromium의 실제 ①에서 클래스, 콘솔 구조, 흰 글씨·어두운 배경·고정폭 공백·스크롤 속성, 제어문자 표시를 대조했다. 시작 SHA와의 소스 대조에서 전용 렌더러와 콘솔 CSS 규칙 17개도 동일했다. |
+| AC-02, 03 | 기존 버튼·fieldset이 DOM과 탭 순서에서 제거됐다. 제거 API에 대해 정상으로 위장한 시작·열람이 일어나지 않는 것을 확인했다. |
+| AC-04, 23 | 일반 점검 중과 명시적 중지 뒤에 최근 원문을 열었다. 조회 창을 닫으면 해당 권한만 해제됐다. 가상 WLC에서 열람 전후 SSH 접속·명령 횟수는 같고 명시적 중지 뒤 세션은 종료됐다. |
+| AC-05, 06, 07 | 실제 포인터·터치와 Escape로 외부 클릭 닫기·원위치 포커스를 확인했다. 내부 스크롤·드래그는 유지됐다. 응답 순서를 역전시켜 닫은 창이나 변경한 명령이 되살아나지 않는지 검사했다. |
+| AC-08, 17 | ②에서 반복되는 설명문을 접고 접힌 검색 결과로 이동한 뒤 모두 펼쳤다. 본문 전체·공백·개행이 같은 입력과 일치했다. 표현이 바뀐 머리글·partial·잘린 표는 기본 펼침으로 검사했다. |
+| AC-09, 10 | ③에서 다섯 블록 종류·각 셀 문자열·CPU 0·0행·열 수 차이·잘림을 대조했다. 새 결과가 도착해도 고정된 원문은 그대로였고 명시적으로 바꾼 경우에만 갱신됐다. |
+| AC-11, 22 | 다중 탭, 만료, 권한 변경·장비 삭제·서비스 전환을 재생했다. 다시 시도한 열람이 고정 snapshot을 읽고 추가 SSH를 만들지 않았다. 빈 캡처, 불완전 응답, 일시 실패, 필터 결과 0건을 구별했다. |
+| AC-12 | Windows 11의 실제 Chromium 창에서 프로세스 배율 100/125/150/200%와 뷰포트 360/768/1280px 조합 12개를 검증했다. 접기·검색·줄바꿈·표 양방향 스크롤·고정 머리글·Escape와 포커스가 동작했다. OS의 실제 모니터 설정은 유지했다. 밝은/어두운 테마 일반 글자 대비 4.5:1 이상, 포커스 3:1 이상을 확인했다. |
+| AC-13, 15 | 합성 AOS 8.10에서 Radio 2행이 정규화·표 분리·변환·SQLite·API·화면까지 일치했다. CPU·반복 설명·AP 목록 2페이지·진단 복사·알림·트레이·연결 시험을 함께 재생했다. 미확정 preview와 Radio 합계 불일치 시 반영된 Radio는 0행이었다. |
+| AC-14, 29 | 현행 운영 절차와 과거 SHA의 기록을 구분했다. 단일 v4 지시서에 있는 확정안으로 구현했고, 진단 절차는 현장 PC 안에서 수행한다. |
+| AC-16, 24 | BSS 행별 값 1·2와 장비 합계 9의 합성 응답에서 조회 성공 및 행별 값을 유지하고 합계 3·보고 9·차이 −6을 표시했다. 별도의 300행 예시를 1행, 다시 0행으로 좁혀도 같은 캡처의 20자리 비교값이 유지됐다. |
+| AC-25, 26 | grant·요청 식별 결합, 사본 수정 격리, 보관 한도·만료·범위 폐기를 검사했다. 공개 진단·복사·일반 상태와 저장 경로에 세 private 필드를 넣지 않았다. 결측, 정상 0, footer 없음, 탈락 행, 이전 완료 응답과 이후 명령 타임아웃을 재생했다. |
+| AC-18, 19 | 전체에서 6 GHz와 미확인 대역을 유지했다. 2.4/5 GHz의 정확 조건, 대소문자·공백·빈 SSID·실제 이름 ‘미확인’·미측정, 페이지 밖의 SSID 선택을 확인했다. |
+| AC-20, 21 | 선택·검색 조건을 바꾸면 첫 페이지로 돌아갔다. 갱신 시 페이지 보정, 결과 0건에서 기존 선택 유지, 권한 변경 시 초기화, 늦은 응답 무시를 확인했다. 필터는 실시간 관측표에만 적용됐다. |
+| AC-27, 28 | 서비스 미등록 모의 상태에서 웹 로컬 점검과 관리 창에 접근했다. Windows에서 실제 트레이 메뉴 이름·SHOW 명령 ID와 기존 HWND를 확인했고, X로 숨기기를 세 번 반복해도 수집·트레이가 유지됐다. 관리 상태 조회, 권한 취소와 시작·중지 제약, 서비스 전환·복귀를 검증했다. 실제 SCM 수명주기는 아래 hosted Windows 실행에서 확인한다. |
 
-- `CaptureStore`를 모니터와 로컬 API가 공유한다. 점검 중지는 마지막 확정 원문을 유지하고, 장비 삭제·계정 변경·만료는 원문과 열람 권한을 폐기한다.
-- 트레이는 경량 상태만 읽는다. 원문·비밀번호·SQLite 조회를 트레이 갱신에 추가하지 않는다.
-- 원문 화면의 snapshot 고정·최신 원문 전환을 유지한다. 콘솔 디자인은 ①에만 적용하며 ② 정규화 텍스트와 ③ 파싱 결과의 의미를 바꾸지 않는다.
-- Windows 패키지에 트레이 아이콘 자산을 포함하고, 실제 설치본 트레이 검증과 공개 `v1.0.13` 업그레이드 검증을 모두 수행한다.
+## 재현 및 증거
 
-## 후보 검증과 게시
+- 제품과 시험 코드의 검증 기준 SHA는 `9e67a17dad9d31f1e29fdda4c92df31ed1b37c43`이다. 이 문서의 마지막 인계 전용 커밋은 `git log -1 --format=%H -- docs/agent-harness/HANDOFF.md`로 확인한다.
+- 동일 SHA의 [Windows 전체 후보 검증 47080086224](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47080086224)에서 `windows`, `browser-ui`, `installed-app`, `standard-user-launch`, `service-lifecycle`, `dependency-audit` 여섯 작업이 같은 실행의 첫 시도에서 모두 성공했다. 설치된 앱으로 가상 WLC 6대를 등록·조회했고, 브라우저 폴링이 없어도 정기 갱신이 진행되며 연결이 끊긴 컨트롤러만 다시 접속했다. 실제 SCM 등록·복구·업그레이드·롤백, 표준 사용자 설치·실행도 검증했다.
+- 해당 실행에서 받은 `AWQM-unified-installer`에는 `AWQM.exe` 하나(43,431,424바이트)가 있다. SHA-256 `9321f8ad798867f9a10d63a32232b8789bf1d9a9e54c9f200c0e347d56cefb84`가 같은 실행의 `AWQM-candidate-evidence/candidate.json`과 일치했다. 이 해시는 위 후보의 식별값이다.
+- 로컬 Windows 11 빌드 26200, Python 3.13.1, Chromium/Playwright. 명령은 저장소 루트에서 실행했다.
 
-`python -m unittest discover -s tests -v`, `python -m tools.browser_device_validation`, `python -m tools.aos810_replay_validation`로 통합 동작을 확인한다. 정확한 후보 SHA의 Windows full CI에서 `windows`, `browser-ui`, `dependency-audit`, `service-lifecycle`, `installed-app`, `standard-user-launch` 6개 작업이 모두 성공해야 한다.
+```powershell
+python -m unittest discover -s tests -v
+python -m tools.browser_device_validation --output <증거폴더>/browser.json
+python -m tools.aos810_replay_validation
+python -m tools.tray_validation --output <증거폴더>/native.json
+```
 
-성공한 후보 SHA를 `main`에 fast-forward 반영한다. 그 후 같은 파일 트리를 유지하는 명시적 정식 게시 요청으로만 새 태그와 릴리즈를 만든다. 기존 태그·릴리즈를 덮어쓰지 않는다. 게시 절차는 [CI 안내](../CI_WORKFLOW.md)를 따른다.
+전체 단위 시험 1,017개 가운데 1,016개 통과, 비 Windows 전용 DPAPI 시험 1개 건너뜀. 브라우저·AOS 재생·실제 Windows 트레이는 각각 통과했다. 설치된 후보 EXE의 일반 점검·최근 원문·재접속·명시적 중지는 Windows 전체 검증에서 `python -m tools.device_settings_validation "$app" device-settings-result.json --wait-for-refresh`로 실행했다. 정기 갱신과 재접속 결과는 `AWQM-installed-web-evidence/device-settings-result.json`에서 확인한다.
 
-배포 자산은 `AWQM.exe` 하나다. 같은 실행의 `AWQM-unified-installer`와 `AWQM-candidate-evidence`를 확인하고, 공개 버전별 직접 다운로드에서 다시 받은 EXE의 SHA-256을 대조한다. 릴리즈 API의 `draft=false`, `prerelease=false`, 최신 정식 릴리즈 및 업로드 완료 상태를 확인한 뒤 지정 수신자에게 1회 안내한다.
+로컬 증거는 `D:/AWQM-Validation/cli-viewer-v4-20261203/9e67a17/{unit.log,browser.json,replay.log,native.json,native-menu/results.json}`과 같은 작업 폴더의 `scale/9e67a17-windows-chromium-scale.json`(화면 24장)이다. 경로와 호스트 버전은 재현 환경의 기록이다. 로컬 원문·장비 목록은 저장소에 넣지 않았다.
 
-## 검증 범위와 재개 시 확인
+## 변경 파일과 남은 현장 인수
 
-이 문서는 검증 계획과 승인 범위를 기록한다. 실제 통과 여부는 해당 SHA의 CI run/job 결과, 후보 증거, 공개 릴리즈와 발송 결과로 확인한다. 이전 세 브랜치의 성공 기록으로 통합 후보의 통과를 대신하지 않는다.
-
-- `WINDOWS_TRAY_UNVERIFIED`: 실제 Windows 11 사용자 세션의 100/125/150/200% 배율·밝은/어두운 테마, 실제 Explorer 재시작, 강제 종료 뒤 잔상 확인.
-- `FIELD_UNVERIFIED`: 사내 WLC/AAA, 현장 PC 설치, 72시간 연속 운영 인수.
-- UI 스레드 전체 정지를 감시하는 별도 프로세스 watchdog은 포함하지 않는다.
+- 수집 및 BSS 진단은 `awqm/{cli_response,client,diagnostic,local_capture,device_monitor}.py`를 변경했다. 같은 응답에 묶인 비공개 비교값과 메모리 보관·폐기를 연결했다.
+- 로컬 조회는 `awqm/{device_web,local_observation_filters}.py`, 정적 화면 제공과 패키지 목록은 `awqm/desktop_web.py`, `tools/windows_runtime.py`에서 변경했다.
+- 원문 및 관측 화면은 `awqm/static/{devices.html,devices.css,devices.js,local-capture.js,capture-editor.js,observation-filters.js,diagnostic.js}`, 트레이는 `awqm/desktop_app.py`를 변경했다.
+- 검증은 `tests/test_{desktop_alerts,device_monitor,local_capture,local_observation_filters,local_observation_search,private_bss_totals}.py`, `tools/{aos810_replay_validation,browser_bss_totals,browser_device_validation,browser_observation_filters,capture_presentation_validation,device_settings_validation,tray_validation}.py`를 변경했다.
+- 운영 문서는 `AGENTS.md`, `README.md`, `docs/{CLI_PARSER_CONTRACTS,DIAGNOSTIC}.md`, `docs/agent-harness/{COMPATIBILITY,DECISIONS,FEATURE_MAP,HANDOFF,HANDOFF_ROUTINE_RAW_VIEWER,IMPACT_MATRIX}.md`, `.agents/skills/awqm-debug/SKILL.md`, `.agents/skills/awqm-verify/{SKILL.md,references/features/local-diagnostics.md}`, `status/index.html`를 변경했다.
+- 소유자 현장 인수는 사내 WLC·AAA, 현장 Windows 11 프로필의 설치·실제 모니터 배율과 트레이 표시, 장시간 수집·72시간 연속 운영이다. `FIELD_UNVERIFIED`.
