@@ -2,18 +2,36 @@
 
 ## Current Windows candidate gate
 
-Use the [full workflow](../.github/workflows/windows-build.yml) at the intended candidate commit. Record its full SHA before dispatch. For `feature/awqm-agent-harness`, publish the authorized candidate branch and dispatch `windows-build.yml` with that branch as the ref. The push trigger covers only `develop/awqm-foundation`, `release/awqm-0.44.0` and `feature/unified-launcher`. On those refs the full build and browser jobs also require `[awqm-full]` in the head commit message; that marker alone cannot trigger this workflow on other branches.
+Use the [full workflow](../.github/workflows/windows-build.yml) at the intended candidate commit and record its full SHA. Manual `workflow_dispatch` supports an authorized feature branch. Automatic push qualification is limited to `develop/awqm-foundation`, `release/awqm-0.44.0`, `feature/unified-launcher`, and the integration branch `release/awqm-1.0.16`; its head commit must contain `[awqm-full]`. Neither ordinary `main` pushes nor tags trigger a full build.
 
 | Job | Evidence for the candidate |
 |---|---|
-| `windows` | Unit counts and skips, synthetic capacity and timing, packaged runtime, installer and candidate receipt |
-| `standard-user-launch` | Default launch and upgrade from the pinned baseline under a disposable standard-user profile |
-| `installed-app` | Installed desktop UI and loopback collection, including writes to the synthetic SQLite database |
+| `windows` | Unit counts and skips, synthetic capacity and timing, packaged runtime including exact `awqm/assets/tray` inventory, native hosted `Shell_NotifyIcon` validation (`tools.tray_validation`), installer and candidate receipt |
+| `standard-user-launch` | Default launch, window hide/fallback accessibility, and upgrade from pinned `v0.47.0` and public `v1.0.13` under a disposable standard-user profile |
+| `installed-app` | Installed desktop UI, window hide-to-tray, and loopback collection including synthetic SQLite writes |
 | `service-lifecycle` | Service registration, restart, upgrade and rollback on the hosted Windows runner |
 | `dependency-audit` | Exact candidate dependency inventory and advisory check |
 | `browser-ui` | Real browser interactions, replay and active collection under synthetic load |
 
-For the selected run, inspect `gh run view $runId --json headBranch,headSha,status,conclusion,jobs,url`. Require the intended branch and SHA, a completed successful run and success for each of the six named jobs. Bind receipts to the **same run** using [candidate preparation](VALIDATION.md); record the run URL, source SHA, unit count/skip reason and artifact digests in the handoff. A partial SCM rerun or an earlier run at the base SHA covers only its recorded scope. Field Windows 11/WLC/AAA and 72-hour acceptance belong to the user. Publication requires separate authorization. [Current handoff](agent-harness/HANDOFF.md)
+Require the intended branch and SHA, a completed successful full run, and all six named jobs succeeding at that SHA in the same run attempt. Bind receipts and `AWQM-unified-installer` to that exact run. A partial SCM rerun or a success at a different source cannot qualify the combined candidate. [Candidate preparation](VALIDATION.md) records run/job URLs and artifact digests.
+
+## Explicit publication modes
+
+[qualified-release.yml](../.github/workflows/qualified-release.yml) keeps preview and stable publication separate. Normal pushes never publish a release.
+
+Preview publication allows manual dispatch only from `feature/unified-launcher`, `feature/awqm-tray-status`, or `feature/routine-raw-viewer`. The prior `AWQM release request: vX.Y.Z RUN_ID SOURCE_SHA` push request remains available only on `feature/unified-launcher`. Preview tags may use `vX.Y.Z` or `vX.Y.Z-rc.N` (positive N); `VERSION.txt` must match the numeric version. The full run must have the same head branch as the publication request. Preview assets remain `prerelease=true` and `latest=false`.
+
+Stable publication requires the owner's explicit authorization and a **push to `main`** whose complete commit message is:
+
+```text
+AWQM stable release request: v1.0.16 RUN_ID FULL_40_CHARACTER_SOURCE_SHA
+```
+
+Use the successful combined candidate from `release/awqm-1.0.16` (or a manually qualified exact `main` source). First fast-forward that qualified SHA into `main`; then make an empty release-request commit. The workflow requires the qualified source to be an ancestor of the request commit with **no tree/file changes**, and refuses if `main` has moved since the request. It reads `docs/releases/v1.0.16.md` from the qualified source, so the reviewed release notes must exist before qualification. A stable request does not include `[awqm-full]` and does not trigger another full build.
+
+Both modes verify the fixed repository, source SHA, workflow path and allowed run branch, all six successful jobs in the same attempt, the unique unexpired installer artifact and its SHA-256, the exact single `AWQM.exe` ZIP member and PE prefix, and the uploaded draft asset's SHA-256. Existing release tags or drafts are never overwritten. After draft-download verification, stable publication sets `prerelease=false` and `latest=true`; preview publication keeps its existing prerelease flags. The exact release tag target, API asset digest, anonymous public-download digest and (for stable) latest-release identity must all match before the workflow reports success.
+
+Hosted Windows Server `tools.tray_validation` verifies real Win32 `Shell_NotifyIcon` add/modify/delete and synthetic `TaskbarCreated` recovery. Real Windows 11 visual/DPI/theme/Explorer-restart acceptance remains `WINDOWS_TRAY_UNVERIFIED`; corporate WLC/AAA and 72-hour acceptance remain `FIELD_UNVERIFIED`. Release notes retain these limits. Merge, tag publication and deployment email follow the owner's authorization for the current task. [Current handoff](agent-harness/HANDOFF.md)
 
 ## Historical foundation and portable branch procedures
 

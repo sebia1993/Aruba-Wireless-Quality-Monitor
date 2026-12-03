@@ -28,6 +28,9 @@ WEB_ASSETS = {
     "devices.html", "devices.css", "devices.js", "style.css", "cli-structure.js", "local-capture.js",
     "diagnostic.html", "diagnostic.css", "diagnostic.js", "login-detail.js",
 }
+TRAY_ASSETS = {
+    "idle.ico", "info.ico", "ok.ico", "warning.ico", "error.ico",
+}
 OPERATOR_DOCUMENTS = {
     "AIRTIME_VALIDATION.md", "AP_ANCHORS.md", "AP_PORT_OBSERVATION.md",
     "ARM_HISTORY_OBSERVATION.md", "ASSOCIATION_HISTORY.md", "CLI_VALIDATION.md",
@@ -86,7 +89,10 @@ def verify_live_inventory(modules, resources):
     unexpected = {name for name in modules if name in forbidden or name.partition(".")[0] in {"tools", "tests"}}
     if unexpected or "awqm.desktop_web" not in modules:
         raise ValueError(f"Unexpected frozen module inventory: {sorted(unexpected)}")
-    expected = {"awqm/static/" + name for name in WEB_ASSETS}
+    expected = (
+        {"awqm/static/" + name for name in WEB_ASSETS}
+        | {"awqm/assets/tray/" + name for name in TRAY_ASSETS}
+    )
     packaged = {name for name in resources if name.startswith("awqm/")}
     if packaged != expected:
         raise ValueError(f"Unexpected frozen application resources: {sorted(packaged ^ expected)}")

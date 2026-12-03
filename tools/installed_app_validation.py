@@ -89,6 +89,9 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
     user32.FindWindowW.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.QueryFullProcessImageNameW.argtypes = [
@@ -158,10 +161,30 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     token = parse_qs(url.fragment)["settings"][0]
                     check_dashboard(local, base, token, expected_profile)
                     progress("installed dashboard checks passed")
+                    if not user32.IsWindowVisible(hwnd):
+                        # Tray icon succeeded and hid the window: verify SHOW then WM_CLOSE hides without exiting.
+                        user32.PostMessageW(hwnd, 0x0111, 109, 0)  # WM_COMMAND: SHOW
+                        wait_for("Management window did not open on SHOW", lambda: user32.IsWindowVisible(hwnd), timeout=10)
+                        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE -> hide to tray
+                        wait_for("WM_CLOSE did not hide management window to tray",
+                                 lambda: window() == hwnd and not user32.IsWindowVisible(hwnd), timeout=10)
+                        with local.open(base + url.path, timeout=5) as page:
+                            if page.status != 200:
+                                raise RuntimeError("Local dashboard stopped after WM_CLOSE hide")
+                        progress("window hide to tray verified")
+                    else:
+                        # No tray shell in this session (e.g. disposable secondary logon): verify accessible window + HIDE minimizes.
+                        user32.PostMessageW(hwnd, 0x0111, 107, 0)  # WM_COMMAND: HIDE -> minimize fallback
+                        wait_for("HIDE did not minimize fallback window",
+                                 lambda: window() == hwnd and user32.IsIconic(hwnd), timeout=10)
+                        user32.PostMessageW(hwnd, 0x0111, 109, 0)  # WM_COMMAND: SHOW
+                        wait_for("SHOW did not restore minimized window",
+                                 lambda: window() == hwnd and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd), timeout=10)
+                        with local.open(base + url.path, timeout=5) as page:
+                            if page.status != 200:
+                                raise RuntimeError("Local dashboard stopped after HIDE fallback")
+                        progress("window fallback accessibility verified")
                 if repeat:
-                    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-                    user32.IsIconic.argtypes = [wintypes.HWND]
-                    user32.IsWindowVisible.argtypes = [wintypes.HWND]
                     user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
                     duplicate = subprocess.Popen([entry])
                     try:
@@ -329,11 +352,16 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if db_path.exists():
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
+    pinned_releases = {
+        "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1": "1.0.12",
+        "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c": "1.0.13",
+    }
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
-    if prior_digest != "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1":
-        raise RuntimeError("Previous field RC installer digest differs")
-    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 12):
-        raise RuntimeError("Candidate must be newer than the field RC")
+    prior_version = pinned_releases.get(prior_digest)
+    if prior_version is None:
+        raise RuntimeError("Previous release installer digest differs from pinned baselines")
+    if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
+        raise RuntimeError("Candidate must be newer than the previous release")
 
     def check_settings(opener, base, token, expected, *, seed=False):
         api = desktop_api(opener, base, token)
@@ -343,17 +371,17 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
             api({"action": "interval", "seconds": 137})
             api({"action": "alerts", "enabled": True})
         state = api({"action": "read", "id": expected["id"], "table": "AP", "page": 0})
-        if (state["collector_version"] != ("1.0.12" if seed else candidate_version)
+        if (state["collector_version"] != (prior_version if seed else candidate_version)
                 or state["interval"] != 137 or state["alerts_enabled"] is not True
                 or state["account"] != {"username": "fixture-rc-upgrade", "remember": True, "has_password": True}
                 or len(state["slots"]) != 1 or state["slots"][0]["profile"]["host"] != expected["host"]
                 or state["slots"][0]["running"]):
             raise RuntimeError("Installed release identity or saved user settings differ")
 
-    progress("opening prior field RC and saving settings")
+    progress(f"opening prior release {prior_version} and saving settings")
     validate(previous, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=lambda *args: check_settings(*args, seed=True))
-    # Only seed the simulated peer pin. The public prior RC creates its own schema,
+    # Only seed the simulated peer pin. The public prior release creates its own schema,
     # device row, preferences, and current-user encrypted shared credentials.
     with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)) as db, db:
         db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
@@ -364,17 +392,17 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute("SELECT revision, credential FROM shared_account WHERE id=1").fetchone()
             if row is None or not all(row):
-                raise RuntimeError("Previous field RC did not save a protected account")
+                raise RuntimeError("Previous release did not save a protected account")
             return row
 
     original_account = saved_account()
-    progress("updating prior field RC from the downloaded candidate")
+    progress(f"updating prior release {prior_version} from the downloaded candidate")
     validate(installer, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=check_settings)
     if (legacy_rows(db_path) != identity or saved_account() != original_account
             or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
-        raise RuntimeError("Field RC upgrade changed device trust or installed an unexpected version")
-    return {"from_version": "1.0.12", "to_version": candidate_version, "baseline_sha256": prior_digest,
+        raise RuntimeError("Prior release upgrade changed device trust or installed an unexpected version")
+    return {"from_version": prior_version, "to_version": candidate_version, "baseline_sha256": prior_digest,
             "settings_preserved": True, "host_keys_preserved": True}
 
 

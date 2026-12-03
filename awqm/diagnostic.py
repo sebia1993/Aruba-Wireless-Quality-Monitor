@@ -75,8 +75,9 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
     start=clock()
     results={};at={};out=[]
     run_id = capture.run_id if capture is not None else new_run_id()
+    passive_capture = bool(getattr(capture, "passive", False))
     if detail is not None:
-        if (capture is None or not isinstance(detail, tuple) or len(detail) != 2 or
+        if (capture is None or passive_capture or not isinstance(detail, tuple) or len(detail) != 2 or
                 detail[0] not in LOCAL_DETAIL or not isinstance(detail[1], str) or not AP.fullmatch(detail[1])):
             raise ValueError("invalid local diagnostic selection")
         commands = (*commands, (detail[0], LOCAL_DETAIL[detail[0]], 10))
@@ -94,7 +95,15 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
         if on_command_start is not None:
             on_command_start(name)
         attempt_at=int(wall())
-        local_table = LocalTable(capture) if capture is not None else None
+        local_table = None
+        if capture is not None:
+            if passive_capture:
+                try:
+                    local_table = LocalTable(capture)
+                except Exception:
+                    local_table = None
+            else:
+                local_table = LocalTable(capture)
 
         def record(entry, normalized=None):
             entry["run_id"] = run_id
@@ -104,12 +113,31 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                 structure["trace"]["run_id"] = run_id
             out.append(entry)
             if capture is not None:
-                try:
-                    capture.finish(name, normalized, local_table.view(), safe, status=entry["status"],
-                                   preview_rows=local_table.preview_rows)
-                finally:
-                    capture.remove_discard_callback(local_table.discard)
-                    local_table.discard()
+                if passive_capture:
+                    try:
+                        table_view = local_table.view() if local_table is not None else None
+                        preview = local_table.preview_rows if local_table is not None else None
+                        capture.finish(name, normalized, table_view, safe, status=entry["status"],
+                                       preview_rows=preview)
+                    except Exception:
+                        pass
+                    finally:
+                        if local_table is not None:
+                            try:
+                                capture.remove_discard_callback(local_table.discard)
+                            except Exception:
+                                pass
+                            try:
+                                local_table.discard()
+                            except Exception:
+                                pass
+                else:
+                    try:
+                        capture.finish(name, normalized, local_table.view(), safe, status=entry["status"],
+                                       preview_rows=local_table.preview_rows)
+                    finally:
+                        capture.remove_discard_callback(local_table.discard)
+                        local_table.discard()
 
         try:
             reply=receive_reply(session,name,target=target,timeout=min(maximum,remaining),
@@ -159,8 +187,15 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             if status=="parsed":
                 ctx.diagnostics.last_success_at=done_at
             if local_table is not None and name == "show cpuload":
-                local_table.start_block(("CPU (%)",))
-                local_table.row((str(value),))
+                if passive_capture:
+                    try:
+                        local_table.start_block(("CPU (%)",))
+                        local_table.row((str(value),))
+                    except Exception:
+                        pass
+                else:
+                    local_table.start_block(("CPU (%)",))
+                    local_table.row((str(value),))
             record({"command":name,"status":status,
                         "rows":len(value) if isinstance(value,list) else None,
                         "diagnostics":ctx.diagnostics.to_dict()})

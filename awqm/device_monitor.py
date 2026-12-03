@@ -4,6 +4,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from contextlib import nullcontext
 from datetime import datetime
+import secrets
 from threading import Condition, Event, Lock, Thread
 import time
 
@@ -16,6 +17,7 @@ from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
 from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
 from .diagnostic import COMMANDS, LOCAL_DETAIL, collect_readings
+from .local_capture import CaptureStore
 from .worker import BACKOFF
 
 
@@ -285,6 +287,7 @@ def _temporary_connection_failure(exc):
 class _Slot:
     pending: tuple | None = None
     active_host: str | None = None
+    active_token: str | None = None
     stopped: Event = field(default_factory=Event)
     session: object = None
 
@@ -301,7 +304,7 @@ class _Slot:
 
 class DeviceMonitor:
     """One persistent CLI per device, with serialized logins and cancellable recovery."""
-    def __init__(self, session_factory=open_session, interval=60, *, owner_factory=None):
+    def __init__(self, session_factory=open_session, interval=60, *, owner_factory=None, captures=None):
         self._factory = session_factory
         # Injected sessions are fixtures; the shipped live factory always uses
         # the shared machine guard unless an explicit test lease is injected.
@@ -310,6 +313,7 @@ class DeviceMonitor:
         self._owner = None
         self._owner_failed = False
         self._interval = interval
+        self.captures = captures if captures is not None else CaptureStore()
         self._lock = Lock()
         self._changed = Condition(self._lock)
         self._login_busy = False
@@ -329,8 +333,10 @@ class DeviceMonitor:
             self._interval = seconds
 
     def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
-        if (detail is not None and capture is None) or (capture is not None and (not once or probe)):
+        if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
+                or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
+        superseded_token = None
         with self._lock:
             if self._closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
@@ -352,25 +358,29 @@ class DeviceMonitor:
                                observation="이전 관측 · 새 수집 대기")
             self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중")
             login = Future()
-            request = (profile, password, once, probe, self._login_generation, capture, detail, login)
+            request_token = secrets.token_hex(16)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, login)
             if slot is not None:
+                superseded_token = slot.active_token
                 slot.cancel()
                 slot.pending = request
                 self._changed.notify_all()
-                return login
-            slot = _Slot(pending=request)
-            self._slots[profile.id] = slot
-            try:
-                Thread(target=self._serve, args=(profile.id, slot), daemon=True, name="AWQM-device").start()
-            except BaseException:
-                del self._slots[profile.id]
-                if previous is None:
-                    self._states.pop(profile.id, None)
-                else:
-                    self._states[profile.id] = previous
-                self._release_idle_owner()
-                raise
-            return login
+            else:
+                slot = _Slot(pending=request)
+                self._slots[profile.id] = slot
+                try:
+                    Thread(target=self._serve, args=(profile.id, slot), daemon=True, name="AWQM-device").start()
+                except BaseException:
+                    del self._slots[profile.id]
+                    if previous is None:
+                        self._states.pop(profile.id, None)
+                    else:
+                        self._states[profile.id] = previous
+                    self._release_idle_owner()
+                    raise
+        if superseded_token is not None and self.captures is not None:
+            self.captures.cancel_owner_runs(profile.id, superseded_token)
+        return login
 
     def _release_idle_owner(self):
         # Called under _lock, only after all pending logins and session closes
@@ -383,17 +393,94 @@ class DeviceMonitor:
                 # Never report a safe handoff after a failed kernel close.
                 self._owner_failed = True
 
+    def _ownership_state_locked(self):
+        if self._owner_failed:
+            return "close_unconfirmed"
+        if self._owner is None:
+            return "idle"
+        if any(not slot.stopped.is_set() or slot.pending is not None
+               for slot in self._slots.values()):
+            return "active"
+        return "draining"
+
     def ownership_state(self):
         """Local owner state only; idle is NOT proof that SCM is stopped."""
         with self._lock:
-            if self._owner_failed:
-                return "close_unconfirmed"
-            if self._owner is None:
-                return "idle"
-            if any(not slot.stopped.is_set() or slot.pending is not None
-                   for slot in self._slots.values()):
-                return "active"
-            return "draining"
+            return self._ownership_state_locked()
+
+    def _tray_metadata_locked(self, ids):
+        items = []
+        for dev_id in ids:
+            state = self._states.get(dev_id)
+            if state is None:
+                items.append({
+                    "id": dev_id,
+                    "running": False,
+                    "stale": False,
+                    "status": "수집 대기",
+                    "connection": "미연결",
+                    "cli": "미실행",
+                    "observation": "첫 관측 대기",
+                    "observed_at": None,
+                    "current_command": None,
+                    "retry_at": None,
+                    "next_poll_at": None,
+                    "sources": (),
+                })
+                continue
+            raw_sources = state.get("sources") or ()
+            sources = tuple(
+                {
+                    "command": src.get("command"),
+                    "label": src.get("label"),
+                    "status": src.get("status", "not_run"),
+                    "rows": src.get("rows"),
+                    "reason_code": src.get("reason_code"),
+                    "last_success_at": src.get("last_success_at"),
+                    "last_attempt_at": src.get("last_attempt_at"),
+                    "next_due_at": src.get("next_due_at"),
+                }
+                for src in raw_sources
+                if isinstance(src, dict)
+            )
+            items.append({
+                "id": dev_id,
+                "running": bool(state.get("running", False)),
+                "stale": bool(state.get("stale", False)),
+                "status": state.get("status", "수집 대기"),
+                "connection": state.get("connection", "미연결"),
+                "cli": state.get("cli", "미실행"),
+                "observation": state.get("observation", "첫 관측 대기"),
+                "observed_at": state.get("observed_at"),
+                "current_command": state.get("current_command"),
+                "retry_at": state.get("retry_at"),
+                "next_poll_at": state.get("next_poll_at"),
+                "sources": sources,
+            })
+        return tuple(items)
+
+    def tray_metadata(self, ids, *, blocking=True):
+        """Copy scalar device and command status metadata without tables or credentials."""
+        if not self._lock.acquire(blocking=blocking):
+            return None
+        try:
+            return self._tray_metadata_locked(tuple(ids))
+        finally:
+            self._lock.release()
+
+    def tray_state(self, ids, *, blocking=True):
+        """Copy lightweight device metadata and ownership under a single lock acquisition."""
+        if not self._lock.acquire(blocking=blocking):
+            return None
+        try:
+            return {
+                "devices": self._tray_metadata_locked(tuple(ids)),
+                "ownership": self._ownership_state_locked(),
+                "interval": self._interval,
+                "closed": self._closed,
+            }
+        finally:
+            self._lock.release()
 
     def state(self, id):
         with self._lock:
@@ -404,7 +491,9 @@ class DeviceMonitor:
         return state
 
     def _stop_locked(self, id):
+        token = None
         if slot := self._slots.get(id):
+            token = slot.active_token
             slot.cancel()
             self._changed.notify_all()
         state = self._states.get(id)
@@ -412,10 +501,13 @@ class DeviceMonitor:
             self._states[id] = dict(state, status="중지됨", running=False,
                 connection="연결 중단", retry_at=None, next_poll_at=None, current_command=None,
                 stale=state["observed_at"] is not None)
+        return token
 
     def stop(self, id):
         with self._lock:
-            self._stop_locked(id)
+            token = self._stop_locked(id)
+        if self.captures is not None:
+            self.captures.cancel_owner_runs(id, token)
 
     def stop_all(self):
         """Cancel every current/pending local session under one monitor lock.
@@ -423,15 +515,21 @@ class DeviceMonitor:
         This is a request, not a drain acknowledgment. Retain observations and
         the owner until the worker finally closes its transport.
         """
+        cancelled = []
         with self._lock:
             for id in tuple(self._slots):
-                self._stop_locked(id)
+                cancelled.append((id, self._stop_locked(id)))
+        if self.captures is not None:
+            for id, token in cancelled:
+                self.captures.cancel_owner_runs(id, token)
 
     def forget(self, id):
         with self._lock:
             self._stop_locked(id)
             self._states.pop(id, None)
             self._histories.pop(id, None)
+        if self.captures is not None:
+            self.captures.invalidate_owner(id)
 
     def close(self):
         with self._lock:
@@ -439,6 +537,8 @@ class DeviceMonitor:
             self._histories.clear()
             for id in self._slots:
                 self._stop_locked(id)
+        if self.captures is not None:
+            self.captures.close()
 
     def _publish(self, id, stopped, **fields):
         with self._lock:
@@ -505,11 +605,12 @@ class DeviceMonitor:
                     return
                 request, slot.pending = slot.pending, None
                 slot.active_host = request[0].host
+                slot.active_token = request[7]
                 stopped = slot.stopped = Event()
             self._monitor_request(slot, stopped, *request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, login):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, login):
         id = profile.id
         failures = 0
         history = _ObservationHistory()
@@ -531,6 +632,7 @@ class DeviceMonitor:
                 if stopped.is_set():
                     break
                 key = getattr(session, "host_key_fingerprint", None)
+                identity_changed = False
                 if not probe:
                     identity = (profile.host, profile.username, key)
                     with self._lock:
@@ -544,8 +646,12 @@ class DeviceMonitor:
                                 history.outcomes.clear()
                                 history.diagnostics.clear()
                         else:
+                            if cached is not None:
+                                identity_changed = True
                             history = _ObservationHistory()
                             self._histories[id] = (identity, history)
+                if identity_changed and self.captures is not None:
+                    self.captures.invalidate_owner(id)
                 verified_key = key
                 hostname, name_status = lookup_hostname(session)
                 self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
@@ -566,7 +672,9 @@ class DeviceMonitor:
                     self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중", retry_at=None)
                     report(result)
                     started = time.monotonic()
-                    final = self._poll(profile, session, stopped, once, history, capture=capture, detail=detail)
+                    identity_epoch = self.captures.identity_epoch(id) if self.captures is not None else 0
+                    final = self._poll(profile, session, stopped, once, history, capture=capture, detail=detail,
+                                       identity_epoch=identity_epoch, request_token=request_token)
                     retry = final.pop("retryable_disconnect", False)
                     # A still-active authenticated peer can survive an operator reset.
                     # A settings change cancels this request before replacing its credentials.
@@ -598,6 +706,10 @@ class DeviceMonitor:
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
                              hostname_status="unavailable")
             if result == "key_changed":
+                with self._lock:
+                    self._histories.pop(id, None)
+                if self.captures is not None:
+                    self.captures.invalidate_owner(id)
                 final = _initial(profile) | final
             elif self.state(id)["observed_at"] is not None and result != "success":
                 final["stale"] = True
@@ -618,9 +730,14 @@ class DeviceMonitor:
         if not login.done():
             login.set_result("cancelled")
 
-    def _poll(self, profile, session, stopped, once, history=None, *, capture=None, detail=None):
+    def _poll(self, profile, session, stopped, once, history=None, *, capture=None, detail=None,
+              identity_epoch=None, request_token=None):
         if history is None:
             history = _ObservationHistory()
+        if identity_epoch is None and self.captures is not None:
+            identity_epoch = self.captures.identity_epoch(profile.id)
+        if request_token is None:
+            request_token = secrets.token_hex(16)
         values, times, outcomes = history.values, history.times, history.outcomes
         due = {}
 
@@ -633,9 +750,31 @@ class DeviceMonitor:
             commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
                 now >= due.get(entry[0], 0) and
                 outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
-            readings, at, attempted = collect_readings(session, commands=commands, continue_on_denied=True,
-                                                      stopped=stopped, on_command_start=command_started, capture=capture, detail=detail)
+            recent_run = None
+            round_capture = capture
+            if round_capture is None and self.captures is not None:
+                try:
+                    recent_run = self.captures.begin_recent(
+                        profile.id, identity_epoch, request_token,
+                        mode="once" if once else "routine",
+                    )
+                    round_capture = recent_run
+                except Exception:
+                    recent_run = None
+                    round_capture = None
+            try:
+                readings, at, attempted = collect_readings(
+                    session, commands=commands, continue_on_denied=True,
+                    stopped=stopped, on_command_start=command_started,
+                    capture=round_capture, detail=detail,
+                )
+            except BaseException:
+                if recent_run is not None and self.captures is not None:
+                    self.captures.cancel_run(recent_run)
+                raise
             if stopped.is_set():
+                if recent_run is not None and self.captures is not None:
+                    self.captures.cancel_run(recent_run)
                 break
             if ASSOCIATION in readings:
                 readings[ASSOCIATION] = _association_counts(readings[ASSOCIATION])
@@ -729,13 +868,39 @@ class DeviceMonitor:
                         if cmd in _PROJECTIONS:
                             table, _ = _PROJECTIONS[cmd]
                             trace["projected_rows"] = projected_row_count(cmd, table, tables[table][1])
-                    if capture is not None and outcome.get("run_id") == capture.run_id:
-                        capture.finalize_diagnostics(cmd, diag)
+                    if round_capture is not None and outcome.get("run_id") == round_capture.run_id:
+                        if recent_run is not None:
+                            try:
+                                round_capture.finalize_diagnostics(cmd, diag)
+                            except Exception:
+                                pass
+                        else:
+                            round_capture.finalize_diagnostics(cmd, diag)
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
                                     run_id=outcome.get("run_id"),
                                     reason_code=reason_code, diagnostics=diag,
                                     last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
                                     next_due_at=next_due))
+            if recent_run is not None and self.captures is not None:
+                if stopped.is_set():
+                    self.captures.cancel_run(recent_run)
+                    break
+                try:
+                    self.captures.publish_recent(recent_run, is_cancelled=stopped.is_set)
+                except Exception:
+                    self.captures.cancel_run(recent_run)
+            if self.captures is not None:
+                for source in sources:
+                    try:
+                        source["capture"] = self.captures.source_sidecar(
+                            profile.id,
+                            source["command"],
+                            source_run_id=source.get("run_id"),
+                            source_status=source.get("status"),
+                            current_command=None,
+                        )
+                    except Exception:
+                        pass
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),

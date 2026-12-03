@@ -2,7 +2,8 @@
 param([Parameter(Mandatory)][string]$Installer,
       [Parameter(Mandatory)][string]$Output,
       [Parameter(Mandatory)][string]$Previous,
-      [switch]$FieldRC)
+      [switch]$FieldRC,
+      [string]$PreviousVersion = '1.0.12')
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This fixture is restricted to disposable GitHub-hosted runners.'
@@ -117,7 +118,7 @@ try {
     $result = Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json
     if ($FieldRC) {
         $proof = $result.previous_rc_upgrade
-        $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq '1.0.12' -and
+        $qualified = $proof.settings_preserved -and $proof.host_keys_preserved -and $proof.from_version -eq $PreviousVersion -and
             $proof.to_version -eq $version -and $proof.baseline_sha256 -eq (Get-FileHash -LiteralPath $previousPath).Hash.ToLowerInvariant()
     } else {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and

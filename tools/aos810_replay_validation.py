@@ -155,7 +155,8 @@ def verify(browser):
                 expect(row.locator(".diag-list")).to_contain_text(f"전체 표시 대상 2 · 현재 페이지 행 {count}")
             peer_row = page.locator(f'{search_radio}[data-slot="WLC-2"]')
             peer_row.locator(".raw-open").click()
-            expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            expect(page.locator("#capture-notice")).to_contain_text("아직 수집된 원문이 없습니다")
+            expect(page.locator("#capture-data")).to_be_empty()
             page.locator("#capture-close").click()
             own_row = page.locator(f'{search_radio}[data-slot="WLC-1"]')
             with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/local-capture") and
@@ -167,8 +168,11 @@ def verify(browser):
             assert {k:v for k,v in capture_trace.items() if k != "displayed_rows"} == {
                 k:v for k,v in trace.items() if k != "displayed_rows"}
             assert capture_trace["displayed_rows"] is None
-            source_line = own_row.locator("li").filter(has_text="기대 ").text_content()
-            expect(page.locator("#capture-data")).to_contain_text(source_line)
+            expect(page.locator("#capture-snapshot-diagnostics")).to_contain_text(
+                "기대 2 · 분리 2 · 변환 2 · 저장 2 · 전체 표시 대상 2 · 현재 페이지 행 미확인"
+            )
+            expect(page.locator("#capture-page-context")).to_contain_text("전체 표시 대상 2 · 현재 페이지 행 1")
+            expect(page.locator("#capture-data pre.cli-raw-output")).to_have_count(1)
             expect(page.locator("#capture-data pre").first).to_contain_text("LAB #1")
             expect(page.locator("#capture-data pre").last).to_contain_text("LAB #1")
             expect(page.locator("#capture-data td").filter(has_text="LAB #1")).to_have_count(1)
