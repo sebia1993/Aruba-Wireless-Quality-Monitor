@@ -306,6 +306,9 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
                 g.SendMessage(hwnd, c.WM_COMMAND, DesktopWindow.SHOW, 0)
                 if not g.IsWindowVisible(hwnd):
                     raise RuntimeError("SHOW did not display the management window")
+                guidance = g.GetWindowText(window.controls[DesktopWindow.SERVICE_GUIDANCE])
+                if "일반 로컬 점검에는 Windows 서비스가 필요하지 않습니다." not in guidance:
+                    raise RuntimeError("missing service guidance in management window")
                 g.SendMessage(hwnd, c.WM_CLOSE, 0, 0)
                 if g.IsWindowVisible(hwnd) or not g.IsWindow(hwnd) or not window.tray:
                     raise RuntimeError("WM_CLOSE did not hide window while retaining tray icon")

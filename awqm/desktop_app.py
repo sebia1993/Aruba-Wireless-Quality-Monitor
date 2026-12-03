@@ -394,7 +394,7 @@ class DesktopWindow:
     TRAY_MESSAGE = 0x8000 + 42
     SHUTDOWN_DONE_MESSAGE = 0x8000 + 43
     STATUS, MODE, ADDRESS, NOTICE = range(110, 114)
-    TRAY_HELP, TRAY_SUMMARY = 114, 115
+    TRAY_HELP, TRAY_SUMMARY, SERVICE_GUIDANCE = 114, 115, 116
     states = {"missing": "미등록", "stopped": "중지됨", "running": "실행 중", "starting": "시작 중",
               "stopping": "중지 중", "other": "전환 중", "unknown": "확인할 수 없음"}
 
@@ -429,7 +429,7 @@ class DesktopWindow:
         try:
             self.hwnd = g.CreateWindowEx(c.WS_EX_CONTROLPARENT, self.class_name, TITLE,
                 c.WS_CAPTION | c.WS_SYSMENU | c.WS_MINIMIZEBOX, c.CW_USEDEFAULT, c.CW_USEDEFAULT,
-                560, 267, 0, 0, self.instance, None)
+                560, 294, 0, 0, self.instance, None)
             self.tray_icon = TrayIcon(
                 self.hwnd,
                 self.TRAY_MESSAGE,
@@ -459,6 +459,8 @@ class DesktopWindow:
                                                        (self.STOP, "중지"), (self.INSTALL, "등록 안내"))):
                 child("BUTTON", action, caption, 206 + index * 81, 118, 78, 28, c.WS_TABSTOP)
             child("STATIC", self.NOTICE, "", 18, 161, 505, 36)
+            child("STATIC", self.SERVICE_GUIDANCE, "일반 로컬 점검에는 Windows 서비스가 필요하지 않습니다. "
+                  "앱과 독립적인 운영 수집이 필요한 경우 관리자가 설정합니다.", 18, 197, 410, 47)
             child("BUTTON", self.CLOSE, "종료", 444, 194, 84, 27, c.WS_TABSTOP)
         except Exception:
             self.close()
@@ -564,7 +566,7 @@ class DesktopWindow:
             for action, label in (
                 (self.OPEN, "웹 대시보드 열기"),
                 (self.SETTINGS, "로컬 웹 설정"),
-                (self.SHOW, "서비스 관리 창"),
+                (self.SHOW, "Windows 서비스 관리 (고급)"),
                 (self.TRAY_HELP, "트레이 표시 안내"),
                 (self.UPDATE, "업데이트 확인"),
             ):
