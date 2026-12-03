@@ -89,3 +89,170 @@ class DesktopStartupTests(unittest.TestCase):
                 patch("awqm.desktop_app.DesktopWindow.manage", side_effect=AssertionError):
             result = desktop_smoke()
         self.assertTrue(result["native_controls"] and result["loopback_dashboard"])
+
+    def test_desktop_identifiers_and_dashboard_close_idempotency(self):
+        from awqm.desktop_app import DesktopWindow, TITLE, WINDOW_CLASS
+        self.assertEqual(TITLE, "Aruba Wireless Quality Monitor")
+        self.assertEqual(WINDOW_CLASS, "AWQM.Desktop")
+        self.assertEqual(DesktopWindow.CLOSE, 105)
+
+        with TemporaryDirectory() as root, patch.dict("os.environ", {"LOCALAPPDATA": root}):
+            dash = Dashboard()
+            self.assertTrue(dash.local_web_alive())
+            dash.select(None)
+            self.assertTrue(dash.local_web_alive())
+            self.assertIsNotNone(dash.server_thread)
+            self.assertTrue(dash.server_thread.is_alive())
+            dash.close()
+            dash.close()  # Idempotent second close must not raise.
+            self.assertFalse(dash.local_web_alive())
+
+    def test_tray_sync_backoff_recovery_window_preservation_and_stale_degradation(self):
+        import threading
+        from types import SimpleNamespace
+        from awqm.desktop_app import _TraySyncController
+        from awqm.tray_icon import TrayIcon
+        from awqm.tray_status import BASIC_COMMANDS, COMMAND_LABELS, COMMAND_PERIODS, CPU, LocalTraySnapshot
+        from tests.test_tray_icon import FakeTrayBackend
+
+        clock = {"mono": 100.0, "wall": 1_700_000_000.0}
+        backend = FakeTrayBackend()
+        tray = TrayIcon(hwnd=101, callback_message=0x802A, backend=backend)
+
+        scm_gate = threading.Event()
+        scm_calls = []
+
+        def slow_scm():
+            scm_calls.append(clock["mono"])
+            scm_gate.wait(2)
+            return "running"
+
+        ctrl = _TraySyncController(
+            tray,
+            scm_query=slow_scm,
+            monotonic=lambda: clock["mono"],
+            wall=lambda: clock["wall"],
+        )
+
+        # Build a dashboard stub with healthy local snapshot, then unavailable lock contention.
+        healthy_sources = tuple(
+            {
+                "command": cmd,
+                "label": COMMAND_LABELS[cmd],
+                "status": "parsed",
+                "rows": None if cmd == CPU else 2,
+                "reason_code": None,
+                "last_success_at": clock["wall"] - 5,
+                "last_attempt_at": clock["wall"] - 5,
+                "next_due_at": clock["wall"] - 5 + 60 * COMMAND_PERIODS[cmd],
+            }
+            for cmd in BASIC_COMMANDS
+        )
+        healthy_snap = LocalTraySnapshot(
+            available=True,
+            registered_count=1,
+            monitored_ids=("WLC-1",),
+            devices=({
+                "id": "WLC-1",
+                "running": True,
+                "stale": False,
+                "status": "조회 완료",
+                "connection": "SSH 인증 성공",
+                "cli": "조회 완료",
+                "observation": "정상 관측",
+                "observed_at": clock["wall"] - 5,
+                "current_command": None,
+                "retry_at": None,
+                "next_poll_at": clock["wall"] + 55,
+                "sources": healthy_sources,
+            },),
+        )
+        snap_box = {"current": healthy_snap}
+        dash = SimpleNamespace(
+            devices=SimpleNamespace(tray_snapshot=lambda *, blocking=True: snap_box["current"]),
+            local_port=12345,
+            local_web_error=None,
+            local_web_alive=lambda: True,
+        )
+
+        # Backoff schedule: 1 -> 2 -> 5 -> 10 -> 30 -> 30, without stealing focus once shown.
+        backend.fail_add = True
+        pres = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        self.assertEqual(pres.phase, "OK")
+        self.assertFalse(ctrl.initial_register(pres))
+        ctrl.fallback_window_shown = True
+        visible = {"shown": True}
+        access_calls = []
+
+        def ensure(*, activate=False):
+            visible["shown"] = True
+            access_calls.append(activate)
+
+        expected_delays = [1.0, 2.0, 5.0, 10.0, 30.0, 30.0]
+        for expected in expected_delays:
+            self.assertAlmostEqual(ctrl.next_retry_at - clock["mono"], expected)
+            # Tick before deadline does not call add again.
+            calls_before = len(backend.calls)
+            clock["mono"] += expected - 0.1
+            ctrl.sync(pres, smoke=False, shutting_down=False, is_window_visible=lambda: visible["shown"], ensure_window_accessible=ensure)
+            self.assertEqual(len(backend.calls), calls_before)
+            # Tick at deadline retries once and does NOT steal focus when window is already visible.
+            clock["mono"] += 0.1
+            ctrl.sync(pres, smoke=False, shutting_down=False, is_window_visible=lambda: visible["shown"], ensure_window_accessible=ensure)
+            self.assertEqual(len(backend.calls), calls_before + 1)
+            self.assertEqual(access_calls, [])
+
+        # Background recovery succeeds WITHOUT hiding the user's open management window.
+        backend.fail_add = False
+        clock["mono"] += 30.0
+        ctrl.sync(pres, smoke=False, shutting_down=False, is_window_visible=lambda: visible["shown"], ensure_window_accessible=ensure)
+        self.assertTrue(tray.registered)
+        self.assertTrue(visible["shown"])
+        self.assertIsNone(ctrl.next_retry_at)
+
+        # T17: transient lock contention (<5s) retains OK; >=5s degrades to WARNING (snapshot_unavailable).
+        snap_box["current"] = LocalTraySnapshot(available=False)
+        clock["mono"] += 1.0
+        clock["wall"] += 1.0
+        p1 = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        self.assertEqual(p1.phase, "OK")
+        clock["mono"] += 4.9
+        clock["wall"] += 4.9
+        p2 = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        self.assertEqual(p2.phase, "OK")
+        clock["mono"] += 0.2
+        clock["wall"] += 0.2
+        p3 = ctrl.evaluate(dash, live_url=None, service_status="missing", app_stopping=False, local_web_failed=False)
+        self.assertEqual((p3.phase, p3.icon_key, p3.reason_code), ("WARNING", "warning", "snapshot_unavailable"))
+
+        # Modify failure while hidden shows window once and schedules retry.
+        visible["shown"] = False
+        backend.fail_modify = True
+        ctrl.sync(p3, smoke=False, shutting_down=False, is_window_visible=lambda: visible["shown"], ensure_window_accessible=ensure)
+        self.assertFalse(tray.registered)
+        self.assertTrue(visible["shown"])
+        self.assertEqual(access_calls, [True])
+
+        # TaskbarCreated re-adds with latest presentation and preserves window visibility.
+        backend.fail_modify = False
+        self.assertTrue(ctrl.handle_taskbar_created(
+            p3, smoke=False, shutting_down=False, is_window_visible=lambda: visible["shown"], ensure_window_accessible=ensure
+        ))
+        self.assertTrue(tray.registered)
+        self.assertTrue(visible["shown"])
+
+        # Async SCM cache never piles up overlapping queries while one is in-flight.
+        ctrl.poll_scm_async(smoke=False, shutting_down=False)
+        clock["mono"] += 10.0
+        ctrl.poll_scm_async(smoke=False, shutting_down=False)
+        ctrl.poll_scm_async(smoke=False, shutting_down=False)
+        scm_gate.set()
+        for _ in range(100):
+            state, changed = ctrl.poll_scm_async(smoke=False, shutting_down=False)
+            if changed:
+                self.assertEqual(state, "running")
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual(len(scm_calls), 1)
+        tray.close()
+

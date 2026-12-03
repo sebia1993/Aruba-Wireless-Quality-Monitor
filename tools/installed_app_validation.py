@@ -89,6 +89,9 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
     user32.FindWindowW.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.QueryFullProcessImageNameW.argtypes = [
@@ -158,10 +161,30 @@ def validate(entry, application, *, installer=False, repeat=False, expected_prof
                     token = parse_qs(url.fragment)["settings"][0]
                     check_dashboard(local, base, token, expected_profile)
                     progress("installed dashboard checks passed")
+                    if not user32.IsWindowVisible(hwnd):
+                        # Tray icon succeeded and hid the window: verify SHOW then WM_CLOSE hides without exiting.
+                        user32.PostMessageW(hwnd, 0x0111, 109, 0)  # WM_COMMAND: SHOW
+                        wait_for("Management window did not open on SHOW", lambda: user32.IsWindowVisible(hwnd), timeout=10)
+                        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE -> hide to tray
+                        wait_for("WM_CLOSE did not hide management window to tray",
+                                 lambda: window() == hwnd and not user32.IsWindowVisible(hwnd), timeout=10)
+                        with local.open(base + url.path, timeout=5) as page:
+                            if page.status != 200:
+                                raise RuntimeError("Local dashboard stopped after WM_CLOSE hide")
+                        progress("window hide to tray verified")
+                    else:
+                        # No tray shell in this session (e.g. disposable secondary logon): verify accessible window + HIDE minimizes.
+                        user32.PostMessageW(hwnd, 0x0111, 107, 0)  # WM_COMMAND: HIDE -> minimize fallback
+                        wait_for("HIDE did not minimize fallback window",
+                                 lambda: window() == hwnd and user32.IsIconic(hwnd), timeout=10)
+                        user32.PostMessageW(hwnd, 0x0111, 109, 0)  # WM_COMMAND: SHOW
+                        wait_for("SHOW did not restore minimized window",
+                                 lambda: window() == hwnd and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd), timeout=10)
+                        with local.open(base + url.path, timeout=5) as page:
+                            if page.status != 200:
+                                raise RuntimeError("Local dashboard stopped after HIDE fallback")
+                        progress("window fallback accessibility verified")
                 if repeat:
-                    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-                    user32.IsIconic.argtypes = [wintypes.HWND]
-                    user32.IsWindowVisible.argtypes = [wintypes.HWND]
                     user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
                     duplicate = subprocess.Popen([entry])
                     try:

@@ -454,3 +454,55 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertIn("이전 값", str(state["tables"]["Radio"][1]))
         self.assertIn("다른 명령 응답 혼입 감지", str(state["tables"]["명령 결과"]))
         self.assertNotIn("private", str(state))
+
+    def test_tray_metadata_is_lightweight_isolated_and_nonblocking(self):
+        session = Session()
+        monitor = self.monitor(lambda device, password, *, stopped: session, interval=60)
+        monitor.start(profile(), "super-secret-password")
+        until(lambda: bool(monitor.state("WLC-1").get("sources")))
+        calls_before = list(session.calls)
+
+        meta = monitor.tray_metadata(("WLC-1",))
+        mstate = monitor.tray_state(("WLC-1",))
+        self.assertEqual(session.calls, calls_before)
+        self.assertEqual(len(meta), 1)
+        item = meta[0]
+        self.assertEqual(item["id"], "WLC-1")
+        self.assertTrue(item["running"])
+        self.assertEqual(len(item["sources"]), 6)
+        # No tables, profiles, raw CLI, captures, or credentials in lightweight metadata.
+        for forbidden in ("tables", "profile", "diagnostics", "host_key_fingerprint"):
+            self.assertNotIn(forbidden, item)
+        serialized = str(meta) + str(mstate)
+        for secret in ("super-secret-password", "192.0.2.1", "DEMO-AP-001", "DEMO-GUEST"):
+            self.assertNotIn(secret, serialized)
+        self.assertEqual(mstate["ownership"], "active")
+        self.assertEqual(mstate["interval"], 60)
+        self.assertFalse(mstate["closed"])
+
+        # Mutating returned copies must never mutate DeviceMonitor internal state.
+        item["status"] = "MUTATED"
+        item["sources"][0]["status"] = "MUTATED"
+        fresh = monitor.tray_metadata(("WLC-1",))[0]
+        self.assertNotEqual(fresh["status"], "MUTATED")
+        self.assertNotEqual(fresh["sources"][0]["status"], "MUTATED")
+
+        # Non-blocking acquisition returns None immediately while _lock is held.
+        held = threading.Event()
+        release = threading.Event()
+
+        def hold_lock():
+            with monitor._lock:
+                held.set()
+                release.wait(2)
+
+        holder = threading.Thread(target=hold_lock, daemon=True)
+        holder.start()
+        try:
+            self.assertTrue(held.wait(2))
+            self.assertIsNone(monitor.tray_metadata(("WLC-1",), blocking=False))
+            self.assertIsNone(monitor.tray_state(("WLC-1",), blocking=False))
+        finally:
+            release.set()
+            holder.join(timeout=2)
+

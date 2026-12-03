@@ -14,6 +14,7 @@ from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
 from .local_capture import CaptureStore, VIEW_KEY
 from .service_config import ID
+from .tray_status import LocalTraySnapshot
 
 PAGE_SIZE = 100
 TABLES = ("장비", "AP", "Radio", "SSID / BSSID", "명령 결과")
@@ -88,6 +89,8 @@ class DeviceWeb:
         self.checks = {}
         self.unsaved_names = set()
         self.invalid_names = set()
+        self._registered_ids = tuple(p.id for p in self.profiles.list())
+        self._oneshot_kinds = {}
         self.monitor.on_connection_result = self._reconnect_result
         if monitor is None:
             self.monitor.configure_interval(self.interval)
@@ -97,6 +100,7 @@ class DeviceWeb:
             self.closed = True
             self.captures.close()
             self._cancel_batch()
+            self._oneshot_kinds.clear()
             self.monitor.close()
             self.profiles.forget_session()
 
@@ -132,11 +136,108 @@ class DeviceWeb:
             return events
 
     def _saved(self):
-        return {p.id: p for p in self.profiles.list()}
+        saved = {p.id: p for p in self.profiles.list()}
+        self._registered_ids = tuple(saved.keys())
+        return saved
 
     def _ownership(self):
         owner_state = getattr(self.monitor, "ownership_state", None)
         return owner_state() if owner_state else "unknown"
+
+    def tray_snapshot(self, *, blocking=True):
+        """Read lightweight in-memory monitoring intent and metadata without SQLite or SSH."""
+        if not self.lock.acquire(blocking=blocking):
+            return LocalTraySnapshot(available=False)
+        try:
+            monitored_ids = tuple(sorted(self.monitored))
+            pending_monitor_ids = ()
+            batch_oneshot = None
+            if self.batch is not None:
+                if self.batch.probe:
+                    batch_oneshot = "probe"
+                elif self.batch.once:
+                    batch_oneshot = "observe_once"
+                else:
+                    pending_monitor_ids = tuple(
+                        p.id for p in self.batch.remaining if p.id not in self.monitored
+                    )
+            oneshot_check_ids = tuple(
+                dev_id for dev_id in self._oneshot_kinds if dev_id not in self.monitored
+            )
+            query_ids = tuple(dict.fromkeys((*monitored_ids, *oneshot_check_ids)))
+            tray_state = getattr(self.monitor, "tray_state", None)
+            if tray_state is not None:
+                mstate = tray_state(query_ids, blocking=blocking)
+                if mstate is None:
+                    return LocalTraySnapshot(available=False)
+                all_meta = {item["id"]: item for item in mstate["devices"]}
+                ownership = mstate["ownership"]
+                monitor_closed = bool(mstate["closed"])
+            else:
+                tray_meta = getattr(self.monitor, "tray_metadata", None)
+                if tray_meta is not None:
+                    raw = tray_meta(query_ids, blocking=blocking)
+                    if raw is None:
+                        return LocalTraySnapshot(available=False)
+                    all_meta = {item["id"]: item for item in raw}
+                else:
+                    all_meta = {}
+                    for dev_id in query_ids:
+                        st = self.monitor.state(dev_id) or {}
+                        raw_sources = st.get("sources") or ()
+                        all_meta[dev_id] = {
+                            "id": dev_id,
+                            "running": bool(st.get("running", False)),
+                            "stale": bool(st.get("stale", False)),
+                            "status": st.get("status", "수집 대기"),
+                            "connection": st.get("connection", "미연결"),
+                            "cli": st.get("cli", "미실행"),
+                            "observation": st.get("observation", "첫 관측 대기"),
+                            "observed_at": st.get("observed_at"),
+                            "current_command": st.get("current_command"),
+                            "retry_at": st.get("retry_at"),
+                            "next_poll_at": st.get("next_poll_at"),
+                            "sources": tuple(
+                                {
+                                    "command": src.get("command"),
+                                    "label": src.get("label"),
+                                    "status": src.get("status", "not_run"),
+                                    "rows": src.get("rows"),
+                                    "reason_code": src.get("reason_code"),
+                                    "last_success_at": src.get("last_success_at"),
+                                    "last_attempt_at": src.get("last_attempt_at"),
+                                    "next_due_at": src.get("next_due_at"),
+                                }
+                                for src in raw_sources
+                                if isinstance(src, dict)
+                            ),
+                        }
+                ownership = self._ownership()
+                monitor_closed = False
+
+            oneshot_activity = batch_oneshot
+            if oneshot_activity is None:
+                for dev_id in oneshot_check_ids:
+                    meta = all_meta.get(dev_id)
+                    if meta and meta.get("running"):
+                        oneshot_activity = self._oneshot_kinds.get(dev_id)
+                        break
+
+            devices = tuple(all_meta[dev_id] for dev_id in monitored_ids if dev_id in all_meta)
+            return LocalTraySnapshot(
+                available=True,
+                closed=bool(self.closed or monitor_closed),
+                handoff_pending=bool(self.handoff_pending),
+                ownership=ownership,
+                interval=self.interval,
+                registered_count=len(self._registered_ids),
+                monitored_ids=monitored_ids,
+                pending_monitor_ids=pending_monitor_ids,
+                oneshot_activity=oneshot_activity,
+                devices=devices,
+            )
+        finally:
+            self.lock.release()
 
     def _snapshot(self, id, table, page, *, query=None):
         saved = self._saved()
@@ -246,6 +347,7 @@ class DeviceWeb:
         if batch is not None:
             self.monitor.stop(batch.current)
             self.checks.pop(batch.current, None)
+            self._oneshot_kinds.pop(batch.current, None)
             for p in batch.remaining:
                 self.checks[p.id] = "skipped"
 
@@ -266,10 +368,15 @@ class DeviceWeb:
         self.checks[profile.id] = "testing"
         self.unsaved_names.discard(profile.id)
         self.alert_conditions.pop(profile.id, None)
-        if batch.probe or batch.once:
+        if batch.probe:
             self.monitored.discard(profile.id)
+            self._oneshot_kinds[profile.id] = "probe"
+        elif batch.once:
+            self.monitored.discard(profile.id)
+            self._oneshot_kinds[profile.id] = "observe_once"
         else:
             self.monitored.add(profile.id)
+            self._oneshot_kinds.pop(profile.id, None)
         return login
 
     def _finish_sequence(self, batch, login):
@@ -361,6 +468,7 @@ class DeviceWeb:
                 self.checks.pop(id, None)
                 self.unsaved_names.discard(id)
                 self.monitored.discard(id)
+                self._oneshot_kinds.pop(id, None)
                 self.alert_conditions.pop(id, None)
                 if current and (current.host, current.fingerprint, current.known_hosts) == (old.host, old.fingerprint, old.known_hosts):
                     self.monitor.stop(id)
@@ -473,6 +581,7 @@ class DeviceWeb:
                     self._cancel_batch()
                     self.checks.clear()
                     self.monitored.clear()
+                    self._oneshot_kinds.clear()
                     self.alert_conditions.clear()
                     self.monitor.stop_all()
                 else:
@@ -510,6 +619,7 @@ class DeviceWeb:
                     if self.checks.get(id) == "pending":
                         self.checks.pop(id, None)
                 self.monitored.discard(id)
+                self._oneshot_kinds.pop(id, None)
                 self.alert_conditions.pop(id, None)
                 self.captures.discard_device(id)
                 if action == "stop":
@@ -519,6 +629,7 @@ class DeviceWeb:
                     self.unsaved_names.discard(id)
                     self.monitor.forget(id)
                     self.profiles.remove(id)
+                    self._registered_ids = tuple(item for item in self._registered_ids if item != id)
                 return {"ok": True}
             if self.handoff_pending:
                 # In particular, a stale tab must not change saved credentials

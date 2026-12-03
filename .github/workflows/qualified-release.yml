@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version tag, e.g. v0.50.0
+        description: Version tag, e.g. v1.0.14-rc.1 or v1.0.14
         required: true
         type: string
       run_id:
@@ -29,7 +29,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      ${{ github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: ')) }}
+      ${{ (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/awqm-tray-status' && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -44,18 +44,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_REQUEST" =~ ^AWQM\ release\ request:\ (v[0-9]+\.[0-9]+\.[0-9]+)\ ([0-9]+)\ ([0-9a-f]{40})$ ]]
+          [[ "$RELEASE_REQUEST" =~ ^AWQM\ release\ request:\ (v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[1-9][0-9]*)?)\ ([0-9]+)\ ([0-9a-f]{40})$ ]]
           tag="${BASH_REMATCH[1]}"
-          run_id="${BASH_REMATCH[2]}"
-          sha="${BASH_REMATCH[3]}"
+          base_version="${BASH_REMATCH[2]}"
+          run_id="${BASH_REMATCH[4]}"
+          sha="${BASH_REMATCH[5]}"
           repo="$GITHUB_REPOSITORY"
+          expected_branch="$GITHUB_REF_NAME"
+          [[ "$expected_branch" == "feature/unified-launcher" || "$expected_branch" == "feature/awqm-tray-status" ]]
           gh api "repos/$repo/compare/$sha...$GITHUB_SHA" > compare.json
           jq -e --arg sha "$sha" '.merge_base_commit.sha == $sha' compare.json >/dev/null
           version="$(gh api "repos/$repo/contents/VERSION.txt?ref=$sha" --jq '.content' | base64 -d | tr -d '\r\n')"
-          [[ "$tag" == "v$version" ]]
+          [[ "$base_version" == "$version" ]]
           # Check provenance before waiting; never dispatch or retry an unqualified run.
           check_run_identity() {
-            jq -e --arg sha "$sha" --arg repo "$repo" '.head_sha == $sha and .head_branch == "feature/unified-launcher" and .head_repository.full_name == $repo and .path == ".github/workflows/windows-build.yml"' run.json >/dev/null
+            jq -e --arg sha "$sha" --arg repo "$repo" --arg branch "$expected_branch" '.head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and .path == ".github/workflows/windows-build.yml"' run.json >/dev/null
           }
           for attempt_wait in $(seq 1 25); do
             gh api "repos/$repo/actions/runs/$run_id" > run.json
@@ -116,8 +119,28 @@ jobs:
             exit 1
           fi
           digest="$(cut -d ' ' -f1 SHA256SUMS.txt)"
-          printf '## Windows x64 검증용 릴리즈\n\n단일 AWQM.exe: 최초 설치, 재실행 및 업데이트 통합.\n\n소스 커밋: %s\n\n전체 GitHub Actions 검증(6개 작업 통과): https://github.com/%s/actions/runs/%s\n\nSHA-256: %s\n\n실제 사내 WLC/AAA, 대상 Windows 11 환경과 72시간 연속 운영은 별도 현장 검증 대상입니다. v1.0.0 전체 명세 완료나 운영 적합성을 보증하지 않습니다.\n' "$SOURCE_SHA" "$repo" "$QUALIFIED_RUN" "$digest" > release-notes.md
-          gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "AWQM $TAG - Windows x64" --notes-file release-notes.md --draft --prerelease --latest=false
+          cat > release-notes.md <<EOF
+          ## Windows x64 검증용 프리릴리즈 ($TAG)
+
+          단일 \`AWQM.exe\`: 최초 설치, 재실행 및 업데이트 통합.
+
+          ### 주요 변경 요약
+          - 실행 중 AWQM 전용 다중 해상도 트레이 아이콘(16/20/24/32/48px, 5종 상태 기호) 표시 및 정상 종료 시 제거
+          - 로컬 수집 정상/첫 관측 대기/부분 실패·지연·CPU 보호/전체 실패 상태를 실제 명령별 관측 근거로 판정(CPU 성공·SCM running·URL 구성만으로 정상 표시 금지)
+          - 창 닫기(X) 숨김, 중복 실행 복원, 트레이 등록 실패 시 창 접근성 유지 및 백오프 복구, \`TaskbarCreated\` 복구, 비차단 종료 처리 보강
+
+          ### 검증 근거
+          - 소스 커밋: \`$SOURCE_SHA\`
+          - 전체 GitHub Actions 검증(6개 작업 통과 + 호스티드 Windows Server 네이티브 \`Shell_NotifyIcon\` 검증 포함): https://github.com/$repo/actions/runs/$QUALIFIED_RUN
+          - \`AWQM.exe\` SHA-256: \`$digest\`
+
+          ### 남은 검증 항목 (미검증)
+          - \`WINDOWS_TRAY_UNVERIFIED\`: 실제 Windows 11 사용자 세션의 100/125/150/200% 배율·밝은/어두운 테마 시각 확인, 실제 Explorer 프로세스 재시작 및 강제 종료 동작 확인
+          - \`FIELD_UNVERIFIED\`: 실제 사내 WLC/AAA 연동 및 72시간 연속 운영 인수
+
+          설치 전 기존 실행 중인 AWQM 트레이 메뉴에서 **AWQM 종료**를 선택해 주세요. 정식 릴리스 전환이나 운영 적합성을 보증하지 않는 검증용 프리릴리즈입니다.
+          EOF
+          gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "AWQM $TAG - Windows x64 (트레이 상태 표시 프리릴리즈)" --notes-file release-notes.md --draft --prerelease --latest=false
           gh release view "$TAG" --repo "$repo" --json isDraft,assets,tagName > draft.json
           jq -e --arg tag "$TAG" '.isDraft == true and .tagName == $tag and ([.assets[].name] == ["AWQM.exe"])' draft.json >/dev/null
           mkdir verified-draft
@@ -126,7 +149,7 @@ jobs:
           gh release edit "$TAG" --repo "$repo" --draft=false --prerelease --latest=false
           gh api "repos/$repo/git/ref/tags/$TAG" | jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
           gh api "repos/$repo/releases/tags/$TAG" > published.json
-          jq -e --arg tag "$TAG" --arg digest "sha256:$digest" '.draft == false and .tag_name == $tag and (.assets | length == 1) and all(.assets[]; .name == "AWQM.exe" and .state == "uploaded" and .digest == $digest)' published.json >/dev/null
+          jq -e --arg tag "$TAG" --arg digest "sha256:$digest" '.draft == false and .prerelease == true and .tag_name == $tag and (.assets | length == 1) and all(.assets[]; .name == "AWQM.exe" and .state == "uploaded" and .digest == $digest)' published.json >/dev/null
           url="$(jq -r '.assets[0].browser_download_url' published.json)"
           [[ "$url" == "https://github.com/$repo/releases/download/$TAG/AWQM.exe" ]]
           mkdir verified-public

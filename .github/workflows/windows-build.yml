@@ -51,7 +51,7 @@ jobs:
       - name: Representative actual SQLite lifecycle validation
         run: python -m tools.scale_validation lifecycle --output lifecycle-validation
       - name: Build Windows folder EXE
-        run: python -m PyInstaller --noconfirm --clean --hidden-import win32timezone --onedir --name AWQM --add-data "awqm/static;awqm/static" launcher.py
+        run: python -m PyInstaller --noconfirm --clean --hidden-import win32timezone --onedir --name AWQM --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" launcher.py
       - name: Verify actual frozen native component versions
         run: python tools/windows_runtime.py verify dist/AWQM/AWQM.exe native-runtime.json
       - name: Frozen service and manager import smoke tests (no SCM or SSH)
@@ -113,6 +113,11 @@ jobs:
         shell: pwsh
         run: |
           & .\dist\AWQM\AWQM.exe --dpapi-smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Windows tray validation (real Shell_NotifyIcon and packaged icons)
+        shell: pwsh
+        run: |
+          python -m tools.tray_validation --asset-dir dist/AWQM/_internal/awqm/assets/tray --output tray-validation-result.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Windows folder ZIP
         id: package
@@ -194,6 +199,7 @@ jobs:
             retained-validation/retained-result.json
             lifecycle-validation/lifecycle-result.json
             ssh-validation-result.json
+            tray-validation-result.json
           if-no-files-found: error
           retention-days: 3
 

@@ -383,17 +383,94 @@ class DeviceMonitor:
                 # Never report a safe handoff after a failed kernel close.
                 self._owner_failed = True
 
+    def _ownership_state_locked(self):
+        if self._owner_failed:
+            return "close_unconfirmed"
+        if self._owner is None:
+            return "idle"
+        if any(not slot.stopped.is_set() or slot.pending is not None
+               for slot in self._slots.values()):
+            return "active"
+        return "draining"
+
     def ownership_state(self):
         """Local owner state only; idle is NOT proof that SCM is stopped."""
         with self._lock:
-            if self._owner_failed:
-                return "close_unconfirmed"
-            if self._owner is None:
-                return "idle"
-            if any(not slot.stopped.is_set() or slot.pending is not None
-                   for slot in self._slots.values()):
-                return "active"
-            return "draining"
+            return self._ownership_state_locked()
+
+    def _tray_metadata_locked(self, ids):
+        items = []
+        for dev_id in ids:
+            state = self._states.get(dev_id)
+            if state is None:
+                items.append({
+                    "id": dev_id,
+                    "running": False,
+                    "stale": False,
+                    "status": "수집 대기",
+                    "connection": "미연결",
+                    "cli": "미실행",
+                    "observation": "첫 관측 대기",
+                    "observed_at": None,
+                    "current_command": None,
+                    "retry_at": None,
+                    "next_poll_at": None,
+                    "sources": (),
+                })
+                continue
+            raw_sources = state.get("sources") or ()
+            sources = tuple(
+                {
+                    "command": src.get("command"),
+                    "label": src.get("label"),
+                    "status": src.get("status", "not_run"),
+                    "rows": src.get("rows"),
+                    "reason_code": src.get("reason_code"),
+                    "last_success_at": src.get("last_success_at"),
+                    "last_attempt_at": src.get("last_attempt_at"),
+                    "next_due_at": src.get("next_due_at"),
+                }
+                for src in raw_sources
+                if isinstance(src, dict)
+            )
+            items.append({
+                "id": dev_id,
+                "running": bool(state.get("running", False)),
+                "stale": bool(state.get("stale", False)),
+                "status": state.get("status", "수집 대기"),
+                "connection": state.get("connection", "미연결"),
+                "cli": state.get("cli", "미실행"),
+                "observation": state.get("observation", "첫 관측 대기"),
+                "observed_at": state.get("observed_at"),
+                "current_command": state.get("current_command"),
+                "retry_at": state.get("retry_at"),
+                "next_poll_at": state.get("next_poll_at"),
+                "sources": sources,
+            })
+        return tuple(items)
+
+    def tray_metadata(self, ids, *, blocking=True):
+        """Copy scalar device and command status metadata without tables or credentials."""
+        if not self._lock.acquire(blocking=blocking):
+            return None
+        try:
+            return self._tray_metadata_locked(tuple(ids))
+        finally:
+            self._lock.release()
+
+    def tray_state(self, ids, *, blocking=True):
+        """Copy lightweight device metadata and ownership under a single lock acquisition."""
+        if not self._lock.acquire(blocking=blocking):
+            return None
+        try:
+            return {
+                "devices": self._tray_metadata_locked(tuple(ids)),
+                "ownership": self._ownership_state_locked(),
+                "interval": self._interval,
+                "closed": self._closed,
+            }
+        finally:
+            self._lock.release()
 
     def state(self, id):
         with self._lock:

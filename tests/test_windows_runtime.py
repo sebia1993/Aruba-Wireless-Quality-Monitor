@@ -12,24 +12,36 @@ from tools import windows_runtime as runtime
 class WindowsRuntimeTests(unittest.TestCase):
     def test_packaged_web_assets_match_the_dashboard_sources(self):
         root = Path(__file__).resolve().parents[1]
-        assets = {item.relative_to(root).as_posix() for item in (root / "awqm/static").rglob("*")
-                  if item.is_file()}
+        assets = {
+            item.relative_to(root).as_posix()
+            for base in (root / "awqm/static", root / "awqm/assets/tray")
+            for item in base.rglob("*")
+            if item.is_file()
+        }
         runtime.verify_live_inventory({"awqm.desktop_web"}, assets)
 
     def test_frozen_inventory_rejects_fixtures_and_seed_data(self):
-        assets = {"awqm/static/" + name for name in runtime.WEB_ASSETS}
-        modules = {"awqm.desktop_web", "awqm.engine", "awqm.live_clients"}
+        assets = (
+            {"awqm/static/" + name for name in runtime.WEB_ASSETS}
+            | {"awqm/assets/tray/" + name for name in runtime.TRAY_ASSETS}
+        )
+        modules = {"awqm.desktop_web", "awqm.engine", "awqm.live_clients", "awqm.tray_status", "awqm.tray_icon"}
         runtime.verify_live_inventory(modules, assets)
         for unexpected in ("awqm.client_history", "awqm.parser", "awqm.fixture_session",
-                           "tools.fixtures.demo", "tests.test_demo"):
+                           "tools.fixtures.demo", "tools.tray_validation", "tests.test_demo"):
             with self.subTest(module=unexpected), self.assertRaisesRegex(ValueError, "module inventory"):
                 runtime.verify_live_inventory(modules | {unexpected}, assets)
         for unexpected in ("awqm/static/index.html", "awqm/static/fixtures/seed.json",
+                           "awqm/assets/tray/extra.ico", "awqm/assets/tray/green.ico",
+                           "awqm/assets/tray/seed.sqlite3",
                            "awqm/fixtures/devices.csv", "seed/data.sqlite3", "old.db-wal"):
             with self.subTest(asset=unexpected), self.assertRaises(ValueError):
                 runtime.verify_live_inventory(modules, assets | {unexpected})
         with self.assertRaisesRegex(ValueError, "resources"):
             runtime.verify_live_inventory(modules, assets - {"awqm/static/devices.html"})
+        for icon in sorted(runtime.TRAY_ASSETS):
+            with self.subTest(missing_icon=icon), self.assertRaisesRegex(ValueError, "resources"):
+                runtime.verify_live_inventory(modules, assets - {"awqm/assets/tray/" + icon})
 
     def test_release_folder_contains_only_operator_documents_and_build_metadata(self):
         with tempfile.TemporaryDirectory() as directory:

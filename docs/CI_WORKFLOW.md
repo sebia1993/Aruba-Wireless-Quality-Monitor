@@ -2,18 +2,18 @@
 
 ## Current Windows candidate gate
 
-Use the [full workflow](../.github/workflows/windows-build.yml) at the intended candidate commit. Record its full SHA before dispatch. For `feature/awqm-agent-harness`, publish the authorized candidate branch and dispatch `windows-build.yml` with that branch as the ref. The push trigger covers only `develop/awqm-foundation`, `release/awqm-0.44.0` and `feature/unified-launcher`. On those refs the full build and browser jobs also require `[awqm-full]` in the head commit message; that marker alone cannot trigger this workflow on other branches.
+Use the [full workflow](../.github/workflows/windows-build.yml) at the intended candidate commit. Record its full SHA before dispatch. For feature branches such as `feature/awqm-agent-harness` or `feature/awqm-tray-status`, publish the authorized candidate branch and dispatch `windows-build.yml` with that branch as the ref. The push trigger covers only `develop/awqm-foundation`, `release/awqm-0.44.0` and `feature/unified-launcher`. On those refs the full build and browser jobs also require `[awqm-full]` in the head commit message; that marker alone cannot trigger this workflow on other branches.
 
 | Job | Evidence for the candidate |
 |---|---|
-| `windows` | Unit counts and skips, synthetic capacity and timing, packaged runtime, installer and candidate receipt |
-| `standard-user-launch` | Default launch and upgrade from the pinned baseline under a disposable standard-user profile |
-| `installed-app` | Installed desktop UI and loopback collection, including writes to the synthetic SQLite database |
+| `windows` | Unit counts and skips, synthetic capacity and timing, packaged runtime (including exact `awqm/assets/tray` inventory), native hosted `Shell_NotifyIcon` validation (`tools.tray_validation`), installer and candidate receipt |
+| `standard-user-launch` | Default launch, window hide/fallback accessibility, and upgrade from the pinned baseline and prior RC under a disposable standard-user profile |
+| `installed-app` | Installed desktop UI, window hide-to-tray check, and loopback collection, including writes to the synthetic SQLite database |
 | `service-lifecycle` | Service registration, restart, upgrade and rollback on the hosted Windows runner |
 | `dependency-audit` | Exact candidate dependency inventory and advisory check |
 | `browser-ui` | Real browser interactions, replay and active collection under synthetic load |
 
-For the selected run, inspect `gh run view $runId --json headBranch,headSha,status,conclusion,jobs,url`. Require the intended branch and SHA, a completed successful run and success for each of the six named jobs. Bind receipts to the **same run** using [candidate preparation](VALIDATION.md); record the run URL, source SHA, unit count/skip reason and artifact digests in the handoff. A partial SCM rerun or an earlier run at the base SHA covers only its recorded scope. Field Windows 11/WLC/AAA and 72-hour acceptance belong to the user. Publication requires separate authorization. [Current handoff](agent-harness/HANDOFF.md)
+For the selected run, inspect `gh run view $runId --json headBranch,headSha,status,conclusion,jobs,url`. Require the intended branch and SHA, a completed successful run and success for each of the six named jobs. Bind receipts to the **same run** using [candidate preparation](VALIDATION.md); record the run URL, source SHA, unit count/skip reason and artifact digests in the handoff. Manual pre-release publication from `feature/awqm-tray-status` uses [qualified-release.yml](../.github/workflows/qualified-release.yml) with `vX.Y.Z-rc.N` tags verified against `VERSION.txt`, the same SHA, all six passing jobs, draft-then-prerelease publication (`--latest=false`), and public download SHA-256 verification. A partial SCM rerun or an earlier run at the base SHA covers only its recorded scope. Hosted Windows Server `tools.tray_validation` verifies real Win32 `Shell_NotifyIcon` add/modify/delete and synthetic `TaskbarCreated` recovery, but real Windows 11 visual/DPI/theme/Explorer-restart acceptance (`WINDOWS_TRAY_UNVERIFIED`) and corporate WLC/AAA/72-hour acceptance (`FIELD_UNVERIFIED`) belong to the user. Publication and main merge require explicit owner authorization. [Current handoff](agent-harness/HANDOFF.md)
 
 ## Historical foundation and portable branch procedures
 
