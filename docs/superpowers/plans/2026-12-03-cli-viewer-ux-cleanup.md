@@ -1,33 +1,37 @@
-# AWQM 원문 보기·반복 표 파싱·관측 필터 — Codex 통합 확정 작업지시서
+# AWQM 원문 보기·관측 필터·BSS 합계 안내·서비스 메뉴 — Codex 단일 작업지시서
 
 > **For agentic workers:** 이 작업은 Codex에서 수행한다. 설치돼 있다면 `superpowers:subagent-driven-development` 또는 `superpowers:executing-plans`를 사용해 아래 task를 순서대로 실행한다. 미설치 스킬 도입을 작업 선행 조건으로 만들지 않는다. 체크박스는 실제 완료한 경우에만 표시한다.
 
-**Goal:** ① SSH 수신 원문을 보존하면서 ② 2-A 라인 에디터와 가역적 반복 구간 접기, ③ 3-A 데이터 그리드를 구현하고, 반복 표의 열 너비 차이에 따른 파싱 실패를 개선하며, 실시간 관측표에 단일 대역·SSID 필터를 추가한다. 창 바깥 클릭 닫기와 두 불필요한 기능 삭제도 함께 완료한다.
+**Goal:** ① SSH 수신 원문을 보존하면서 ② 2-A 라인 에디터와 가역적 반복 구간 접기, ③ 3-A 데이터 그리드를 구현하고, 정상 조회를 보존하면서 BSS 연결 수 합계 경고를 설명하고, 실시간 관측표에 단일 대역·SSID 필터를 추가한다. 창 바깥 클릭 닫기, 두 불필요한 기능 삭제와 기존 트레이 서비스 관리 진입점 정리도 함께 완료한다.
 
-**Architecture:** Python의 최근 snapshot 수집·보관·grant 계약을 재사용한다. 파서는 각 반복 구간의 구분선에서 열 위치를 읽고 하나의 종료 합계와 명령 경계로 연결을 검증한다. ②의 접기는 원래 정규화 문자열과 분리한 표시 모델이며, 관측 필터는 기존 메모리 관측에서 페이지 분할 전에 적용한다. Vanilla JS/CSS와 native dialog를 확장하고 삭제 UI 전용 API만 정리한다.
+**Architecture:** Python의 최근 snapshot 수집·보관·grant 계약을 재사용한다. 기존 파싱 성공·행별 값·연결 검증은 유지한다. BSS 비교값은 같은 수신에서 계산해 private capture에만 보관한다. ②의 접기는 원래 정규화 문자열과 분리한 표시 모델이며, 관측 필터는 기존 메모리 관측에서 페이지 분할 전에 적용한다. Vanilla JS/CSS와 native dialog를 확장하고 삭제 UI 전용 API만 정리한다.
 
 **Tech Stack:** 기존 Python, HTML5 `<dialog>/<details>`, Vanilla JavaScript, CSS, unittest, Playwright 기반 저장소 검증 도구. 새 프레임워크·CDN·대형 편집기/그리드 의존성 없음.
 
-**Spec:** [디자인·범위 명세](../specs/2026-12-03-cli-viewer-ux-cleanup-design.md). 이 작업지시서에도 실행에 필요한 요구·후보·경계·완료 조건을 함께 기록한다.
+**단일 파일 인계:** 이 MD가 실행의 기준 문서다. 저장소·브랜치, 확정 디자인, BSS 경고·서비스 메뉴의 실행 기본안, 수정 위치, 순서, 검증과 보고 기준을 모두 포함한다. 추가 채팅 설명·HTML 시안·별도 디자인 명세를 사용자가 전달할 필요가 없다. Codex는 저장소에 접근해 기존 소스·AGENTS.md·인계 기록을 직접 읽는다. 본문 링크는 근거·선택 참고이며 별도 첨부나 새 선택을 작업 선행 조건으로 만들지 않는다.
 
-작성일·통합 확정일: **2026-12-03 KST** · 문서 개정: **통합 확정 v3 · Codex 인계용** · 지시서 상태: **2-A + 3-A 및 추가 선택 4개 모두 A안 확정 / 제품 구현 전**
+작성일·통합 확정일: **2026-12-03 KST** · 문서 개정: **통합 확정 v4 · 단일 MD 인계용** · 지시서 상태: **2-A + 3-A 및 추가 선택 4개 모두 A안 확정 / 제품 구현 전**
 
-**사용자 확정 기록:** 기존 “2-A, 3-A로 계획 확정”에 이어 사용자가 **“1. A안 / 2. A안 / 3. A안 / 4. A안”**을 선택했다. 각각 **② 반복 구간 접기 / 대역 단일 선택 / 검색 가능한 SSID 단일 선택 / 실시간 관측표에만 필터 적용**을 뜻한다. ③에는 대역·SSID 필터를 추가하지 않는다. 이미 요청한 `AMBIGUOUS_TABLE_BLOCKS` 개선을 포함해 Codex는 Task 0–6을 진행하며 선택을 다시 요청하지 않는다.
+**사용자 확정 기록:** 기존 “2-A, 3-A로 계획 확정”에 이어 사용자가 **“1. A안 / 2. A안 / 3. A안 / 4. A안”**을 선택했다. 각각 **② 반복 구간 접기 / 대역 단일 선택 / 검색 가능한 SSID 단일 선택 / 실시간 관측표에만 필터 적용**을 뜻한다. ③에는 대역·SSID 필터를 추가하지 않는다. 최신 사용자 관측에 따라 현재 모든 관측 항목의 조회 성공을 보존하고, SSID/BSSID의 합계 경고 안내를 개선한다. 과거 일반 파서 일괄 보강은 필수 범위에서 제외한다. Codex는 이 MD의 Task 0–7을 진행한다.
+
+**최신 사용자 관측과 추가 기획 기본값:** 최신 릴리스에서 관측 항목 전부 조회 성공, SSID/BSSID에는 `부가 단말 합계 불일치`가 표시된다. 이 상태를 새 기준으로 삼는다. BSS는 **조회 성공 유지 + 비교한 두 수와 차이를 로컬 원문 보기에서 설명**, Windows 서비스는 **코어 유지 + 기존 트레이 관리 메뉴 활용·운영 설정 중복 안내 제거**를 실행 기본값으로 제안한다. 이번 MD를 작업 지시로 전달하면 이 기본값으로 진행하며, 임의의 새 대안 선택을 기다리지 않는다.
 
 ## 0. 저장소·브랜치·실행 범위
 
 | 항목 | 값 |
 |---|---|
 | 저장소 | https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor |
-| 분석 기준 main | `85cf2f3feed573dcb3faa00686472d38b2c40daa` |
+| 소스 분석 기준 main | `85cf2f3feed573dcb3faa00686472d38b2c40daa` |
 | 기준 tree | `8251d39af5ddb7e2ba8c9032fa605134b0ed2ce9` |
-| 기준 제품 버전 | `1.0.16` (`VERSION.txt` 확인값) |
+| 확인한 최신 정식 릴리스 | `v1.0.16`, 공개 2026-12-03 15:21 KST |
+| 릴리스 tag/source SHA | `62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43` — 분석 main과 제품 파일 차이 0개 |
+| 사용자 확인 상태 | 모든 관측 항목 조회 성공, SSID/BSSID는 부가 합계 경고 |
 | 생성한 작업 브랜치 | `feature/cli-viewer-ux-cleanup-20261203` |
 | 구현 담당 | Codex |
 | 디자인 비교 | [HTML 시안](../../design-previews/2026-12-03-cli-viewer-options.html) |
 | 확정 조합 | **② 2-A 라인 에디터형 + ③ 3-A 데이터 그리드형 — 사용자 선택 완료** |
 | 추가 확정 | **정리 A / 대역 A / SSID A / 적용 범위 A — 4개 모두 사용자 선택 완료** |
-| 문서 개정 시작 HEAD | `101b630fd9482d82d113f4949bc4b91dcda57785` — 제품 구현 커밋이 아님 |
+| 문서 개정 시작 HEAD | `f9545407fdb5de0afc96cd654d59da37820e882c` — 제품 구현 커밋이 아님 |
 
 현재 브랜치의 문서 커밋을 이어서 사용한다. 이름이 같은 다른 브랜치를 새로 만들거나 main에서 바로 구현하지 않는다. 기존 작업 트리가 있으면 먼저 확인하고 보존한다. 브랜치에서 문서·시안을 준비한 상태를 제품 개발 완료로 표현하지 않는다.
 
@@ -44,7 +48,7 @@ git diff --stat origin/main...HEAD
 
 원격 main에 후속 변경이 있으면 해당 diff와 충돌 범위를 먼저 기록한다. 기존 작업을 덮어쓰는 reset/force push를 하지 않는다. 병합·릴리스·메일에 관한 과거 다른 작업의 승인을 이 작업에 전용하지 않는다. 이번 인계는 작업 브랜치의 구현·검증·커밋과 결과 보고를 위한 것이다.
 
-**Codex 시작·재개 지침:** `AGENTS.md`와 `docs/agent-harness/HANDOFF.md`, 이 작업지시서와 디자인 명세를 읽고 현재 브랜치·작업 트리·후속 변경을 확인한다. 관련 저장소 스킬은 필요한 범위에서 사용한다. 이미 구현된 항목은 근거를 확인하고 나머지 Task 0–6을 구현·검증·커밋한다. 작업을 나눠 진행할 때는 완료 항목·남은 항목·실행한 검증·정확한 SHA를 `HANDOFF.md`에 갱신한다. 실행할 수 없는 검증은 차단 원인과 미검증 범위를 기록하고, 실행 가능한 작업은 계속 진행한다.
+**Codex 시작·재개 지침:** `AGENTS.md`와 `docs/agent-harness/HANDOFF.md`, 이 MD를 읽고 현재 브랜치·작업 트리·후속 변경을 확인한다. 관련 저장소 스킬은 필요한 범위에서 사용한다. 이미 구현된 항목은 근거를 확인하고 나머지 Task 0–7을 구현·검증·커밋한다. 작업을 나눠 진행할 때는 완료 항목·남은 항목·실행한 검증·정확한 SHA를 `HANDOFF.md`에 갱신한다. 실행할 수 없는 검증은 차단 원인과 미검증 범위를 기록하고, 실행 가능한 작업은 계속 진행한다.
 
 ## 1. Global Constraints — 확정 요구사항
 
@@ -57,7 +61,7 @@ git diff --stat origin/main...HEAD
 - **선택 장비 1회 관측 기능을 삭제한다.** 해당 fieldset의 정밀 진단·추가 명령·AP 선택·1회 실행을 함께 제거한다.
 - 일반 점검·자동 수집·원문 재열람·최신 snapshot 전환·현재 결과 표시를 유지한다.
 - 기존 loopback/Origin/token 인증, raw 보관 한도, TTL, 계정 변경 폐기, 원문 복사 제한을 유지한다.
-- 파싱 변경은 **Task 0의 반복 구간 연결 정책과 진단 사유 보완**으로 한정한다. 정규화 삭제 방식으로 오류를 우회하지 않는다. 데이터베이스 스키마, 60초 기본 주기, 트레이·설치·업데이트 구조를 새로 설계하지 않는다.
+- 파싱 성공/실패 판정과 정책은 기본 보존한다. **Task 0은 BSS 경고 설명과 로컬 비교값 전달이 중심**이며, 실제 결함이 현재 후보에서 재현될 때만 원인에 맞는 최소 수정을 한다. 정규화 삭제 방식으로 오류를 우회하지 않는다. 데이터베이스 스키마, 60초 기본 주기, 설치·업데이트·서비스 소유권 구조를 새로 설계하지 않는다. 트레이 변경은 Task 6의 기존 메뉴/관리 창 정리 범위로 한정한다.
 - 실장비 원문·계정·운영 IP·캡처를 개발 자료로 제출하도록 요구하지 않는다. 시안과 시험은 합성 fixture를 사용한다.
 
 ## 2. 확정 디자인과 이전 비교 기록
@@ -84,7 +88,7 @@ git diff --stat origin/main...HEAD
 
 HTML 시안은 합성 데이터만 사용한 독립 비교 도구다. 시안의 ②/③ 선택 탭이나 옵션 버튼을 제품 전체 구조로 그대로 복사하지 않는다. 제품의 ①→②→③ 열린 details 구조와 ① 콘솔을 유지한다.
 
-**선택 기록:** ② **2-A 라인 에디터형** / ③ **3-A 데이터 그리드형** 및 아래 추가 A안 네 가지 — **2026-12-03 KST 사용자 확정**. HTML은 기존 기본 디자인의 합성 시안이며 추가 확정 동작의 작동 데모를 의미하지 않는다. 구현 기준은 이 문서와 디자인 명세다.
+**선택 기록:** ② **2-A 라인 에디터형** / ③ **3-A 데이터 그리드형** 및 아래 추가 A안 네 가지 — **2026-12-03 KST 사용자 확정**. HTML은 기존 기본 디자인의 합성 시안이며 추가 확정 동작의 작동 데모를 의미하지 않는다. 구현 기준은 이 단일 MD이며 보조 명세는 같은 요구의 참고 기록이다.
 
 ### 2.3 추가 확정 선택과 적용 범위
 
@@ -97,7 +101,18 @@ HTML 시안은 합성 데이터만 사용한 독립 비교 도구다. 시안의 
 
 대역 `전체`에는 6 GHz와 미확인 행도 포함한다. SSID 선택은 일반 검색의 부분 일치와 별개인 정확값 비교이며 기존 파싱값의 대소문자·내부 공백을 유지한다. 필터 변경은 기존 관측 조회만 수행하고 SSH/수집/파싱을 새로 시작하지 않는다.
 
-구현 순서는 **Task 0 파서 → Task 1 기능 삭제 → Task 2 닫기·열람 상태 → Task 3 텍스트·접기 → Task 4 표 디자인 → Task 5 관측 필터 → Task 6 통합 검증·문서**다. 현장 자료의 외부 제출이나 추가 선택을 진행 조건으로 만들지 않는다.
+구현 순서는 **Task 0 정상 조회·BSS 경고 → Task 1 기능 삭제 → Task 2 닫기·열람 상태 → Task 3 텍스트·접기 → Task 4 표 디자인 → Task 5 관측 필터 → Task 6 서비스 메뉴 → Task 7 통합 검증·문서**다. 현장 자료의 외부 제출이나 추가 선택을 진행 조건으로 만들지 않는다.
+
+### 2.4 별도 시안 없이 구현할 디자인 세부 기준
+
+- **전체 구성:** 기존 수집 원문 dialog 안의 ① SSH 수신 원문 → ② 정규화 후 텍스트 → ③ 파싱된 표 순서와 열린 details 구조를 유지한다. ①의 콘솔 DOM·CSS·표시 문자열은 그대로 둔다. dialog 바깥 클릭 영역을 남기고 전체 페이지 가로 넘침을 만들지 않는다.
+- **② 2-A:** 본문 `#F8FAFC`, 글자 `#0F172A`, 줄번호 영역 `#F1F5F9`, 경계 `#CBD5E1`, 검색 강조 `#FEF3C7`을 시작값으로 한다. 기존 고정폭 글꼴 계열, 글자 13–14px, 줄 높이 약 1.65, 본문 최대 높이 약 36vh를 사용한다. 원래 논리 줄번호를 별도 gutter에 둔다.
+- **② 도구줄:** 검색 입력, 현재/전체 일치 수, 이전·다음, 줄바꿈 토글, 모두 펼치기·확인된 반복 구간 접기를 제공한다. 기본 wrap OFF, ON은 soft wrap이며 원래 줄번호·문자열을 바꾸지 않는다. 접기 마커는 원래 줄 범위와 접힌 줄 수를 보여 준다.
+- **③ 3-A:** 블록별 종류/반환 행 수를 알리는 제목, sticky 열 머리글, 절제된 줄무늬 행, 명확한 셀 경계, 블록 안 가로 스크롤을 사용한다. 긴 셀은 스크롤로 읽고 필드 값·순서·공백을 재작성하지 않는다. 정렬·필터·셀 편집은 추가하지 않는다. 고정 첫 열은 겹침 없이 실제 읽기에 도움이 될 때만 사용한다.
+- **③ 상태:** selected/repeated/separate/rejected/preview 종류를 문자로 구분한다. preview는 관측 저장 성공과 다르며, table.truncated는 일부 표시임을 알린다. CPU는 반환된 1열·1행 표를 그대로 표시한다.
+- **접근성·반응형:** 컨트롤 이름·키보드 포커스가 보이고 360/768/1280px와 Windows 100/125/150/200% 확대에서 사용할 수 있어야 한다. 표/텍스트 내부 스크롤과 바깥 클릭 닫기가 충돌하지 않아야 한다. 색상 세부 조정은 대비 검증 범위에서 허용한다.
+
+HTML 시안이나 보조 명세를 열 수 없어도 이 절과 Task 2–5의 동작 규칙으로 구현한다. 기본안과 다른 테마·비교 화면을 새로 설계하지 않는다.
 
 ## 3. 현재 구현과 직접 수정할 위치
 
@@ -110,9 +125,11 @@ HTML 시안은 합성 데이터만 사용한 독립 비교 도구다. 시안의 
 | `awqm/static/devices.js` | 관측 선택·검색·페이지·갱신 | 기억한 선택과 표별 실효 필터 구분, SSID 선택기, 지연 응답 방어 |
 | `awqm/device_monitor.py` | 관측값을 표시 tuple로 투영 | 표시 문자열 변환 전 필터용 값·상태를 행과 함께 생성·게시 |
 | `awqm/local_observation_filters.py` (신규) | 실시간 관측용 순수 필터 helper | 허용값 검증·정확 비교·전체 범위 SSID 옵션, 수집 I/O 없음 |
-| `awqm/cli_tables.py`, `awqm/cli_legend_notes.py` | 표 연결·명령별 범례 | 각 구간 ruler 인정, 검증된 연결 조건과 명령별 설명문 경계 보존 |
-| `awqm/cli_response.py`, `awqm/cli_structure.py`, `awqm/static/cli-structure.js` | 공개 구조 진단 | 허용된 고정 세부 사유를 직렬화·재정제·표시까지 전달 |
-| `awqm/local_capture.py` | 최근 snapshot·legacy lease 보관 | 기본은 계약 보존. 죽은 전용 구현 정리는 호출 관계를 증명한 범위만 |
+| `awqm/client.py`, `awqm/diagnostic.py`, `awqm/cli_response.py` | BSS 합계 비교·수집 context·경고 이름 | 성공 판정 보존, private 비교값 전달, 경고 문구 명확화 |
+| `awqm/cli_tables.py`, `awqm/cli_legend_notes.py` | 표 연결·명령별 범례 | 기존 정책 보존·회귀 확인. 과거 일괄 확대 미실행 |
+| `awqm/cli_structure.py`, `awqm/static/cli-structure.js` | 공개 구조 진단 | 공개 계약 보존. BSS 비교 숫자나 새 표 오류 enum을 자동 추가하지 않음 |
+| `awqm/desktop_app.py` | 기존 트레이·서비스 관리 창 | 기존 메뉴 명칭/안내 정리, SCM·소유권·UAC 동작 유지 |
+| `awqm/local_capture.py` | 최근 snapshot·legacy lease 보관 | private BSS 비교값을 같은 snapshot/grant 수명에 추가, 기존 한도·복사·폐기 보존 |
 | `tools/browser_device_validation.py` | 원문 UI·권한·스냅샷·스타일 시험 | 삭제 기능을 전제로 한 준비 절차를 routine 수집으로 교체, 새 동작 검증 |
 | `tools/aos810_replay_validation.py` | AOS fixture 재생 + UI 검증 | 삭제 버튼 의존 제거, 기존 파싱 기대값 유지 |
 | `tools/device_settings_validation.py` | 설치본 원문/표 검증 | legacy start/view 대신 routine snapshot 경로로 전환 |
@@ -120,168 +137,132 @@ HTML 시안은 합성 데이터만 사용한 독립 비교 도구다. 시안의 
 | `tests/test_recent_capture.py` | 최근 보관·grant·폐기 계약 | 기존 회귀 유지 |
 | `tests/test_desktop_alerts.py` | 수집 실패/알림 fixture | 삭제 API에 의존하는 시험 준비만 변경 |
 
-`window.localCapture.open/clear/update/checkLease` 인터페이스와 별도 **진단 정보 복사** 기능을 유지한다. `cli-structure.js`는 Task 0의 허용된 세부 사유 표시만 보완하고 기존 진단 의미를 바꾸지 않는다. 필터용 메타데이터는 표시 tuple로부터 추측하지 않으며 원문·정규화·capture API에 싣지 않는다.
+`window.localCapture.open/clear/update/checkLease` 인터페이스와 별도 **진단 정보 복사** 기능을 유지한다. `cli-structure.js`의 공개 구조 계약은 보존한다. BSS의 새 비교 숫자는 Task 0의 private capture 경로에만 둔다. 필터용 메타데이터는 표시 tuple로부터 추측하지 않으며 원문·정규화·capture API에 싣지 않는다.
 
 ## 4. Review Focus — 반드시 증명할 다섯 경계
 
-1. **유효한 폭 변경과 손상된 열 경계의 혼동:** 같은 열의 구간별 일관된 폭 변경은 읽고, 구분선만 이동한 손상·완료된 별개 응답·불일치 합계는 거절한다. → Task 0.
+1. **성공과 부가 합계 경고의 혼동:** 기존 정상 파싱·행별 값·저장을 보존하고, 같은 전체 응답의 두 연결 수와 차이를 private snapshot에서만 설명한다. → Task 0.
 2. **닫기·열람·필터의 늦은 응답:** 옛 요청·finally가 새 dialog/grant/선택/페이지를 덮어쓰지 않는다. → Task 2·5.
 3. **정리로 인한 증거 손실:** 접힌 내용·반복 데이터·실패 지점·원래 줄번호를 보존하고 검색으로 접근한다. ③에는 필터가 없으며 preview는 저장 성공이 아니다. → Task 3·4.
 4. **필터의 표시값 충돌과 페이지 누락:** 100행 밖의 SSID, 빈 SSID와 실제 이름 '미확인', 6 GHz·대역 미확인, 0건 선택을 정확히 처리한다. → Task 5.
-5. **기능 삭제와 수집 수명주기:** 잔여 DOM 참조·유효 API의 인증 검증 손실·설치본의 일회 SSH 자동 종료 기대를 정리한다. → Task 1·6.
+5. **기능 삭제와 수집 수명주기:** 잔여 DOM 참조·유효 API의 인증 검증 손실·설치본의 일회 SSH 자동 종료 기대를 정리한다. → Task 1·7.
 
-## 5. Task 0 — 반복 표의 열 너비 차이로 인한 파싱 오거절 수정
+## 5. Task 0 — 정상 조회 보존과 BSS 연결 수 합계 안내 개선
 
-**확정 목표:** ① SSH 원문과 파서 입력인 정규화 본문을 보존하면서, 같은 명령 응답의 반복 표가 열 너비·들여쓰기만 달라졌다는 이유로 거절되는 경로를 개선한다.
-**실행 담당:** Codex. 이 Task는 구현 지시이며, 이번 문서 작성으로 제품 코드·파서·시험을 수정하거나 제품 구현을 완료한 것은 아니다.
-**선행 관계:** Task 1–6과 같은 작업 브랜치에서 진행하되, 표시 개선·대역 필터로 파싱 실패가 해결됐다고 판정하지 않는다.
+**현재 상태:** 사용자는 최신 공개 릴리스에서 모든 관측 항목의 `조회 성공`을 확인했다. 남은 안내는 SSID/BSSID의 `부가 단말 합계 불일치`다. 확인한 최신 정식 릴리스는 **v1.0.16**, tag/source SHA는 `62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43`이다. 분석 main `85cf2f3feed573dcb3faa00686472d38b2c40daa`과의 GitHub compare는 변경 파일 0개로 제품 트리가 같다. 사용자 현장 관측과 개발 환경의 합성 시험 결과는 각각 기록한다.
 
-### 0.1 기준과 이미 확인한 사실
+**이번 목표:** 정상 조회·관측 채택·행별 값을 유지하면서, 경고가 비교하는 대상과 실제 숫자를 설명한다. 현재 성공 중인 다섯 표 명령의 연결 정책을 일괄 확장하지 않는다. 과거 `AMBIGUOUS_TABLE_BLOCKS` 보강 설계는 이 Task의 필수 구현에서 제외한다.
 
-- 분석한 제품 소스는 main `85cf2f3feed573dcb3faa00686472d38b2c40daa`, tree `8251d39af5ddb7e2ba8c9032fa605134b0ed2ce9`이다.
-- 해당 기준에서 `ArubaTableParser`의 동일성에는 열 이름·순서와 구분선 시작 위치가 모두 포함된다.
-- 기본 표 명령 다섯 개 모두 페이지 및 무페이지 반복 헤더 정책을 사용하지만, 다른 폭을 허용하는 `resized_radio` 분기는 `RADIO_SUMMARY_POLICY` 객체에만 적용된다.
-- `show cpuload`는 이 표 파서의 대상이 아니다. CPU 성공을 나머지 표의 연결 검증 성공으로 해석하지 않는다.
-- 저장소 fixture를 이용한 5명령 × 6조건, 총 30조건의 읽기 전용 합성 재현에서 아래 차이를 확인했다. 임시 재현 파일은 작업지시서의 실행 전제나 배포물로 삼지 않는다.
+### 0.1 실제 비교식과 현재 동작
 
-| 합성 조건 | 기준 Radio | 기준 나머지 네 명령 | 개선 후 기대 |
-|---|---|---|---|
-| 단일 원래 표 | 성공 | 성공 | 동일 레코드·수치 유지 |
-| 같은 배치 반복, pager 없음 | 성공 | 성공 | 동일 레코드·수치 유지 |
-| 후속 헤더·구분선·행 모두 3칸 이동, pager 없음 | 성공 | `AMBIGUOUS_TABLE_BLOCKS` | 다섯 명령 성공 |
-| 같은 배치 반복, 합성 수신증거의 pager 경계 제공 | 성공 | 성공 | 동일 레코드·수치 유지 |
-| 후속 구간 모두 3칸 이동, 합성 수신증거의 pager 경계 제공 | 성공 | `TABLE_HEADER_MISMATCH` | 다섯 명령 성공 |
-| 각각 완결된 응답 두 개 연결 | 거절 | 거절 | 계속 거절 |
+`awqm/client.py::bss_table()`은 **같은 WLC의 같은 `show ap bss-table` 응답 전체**에서 아래 두 수를 비교한다.
 
-- 기존 `PYTHONPATH=.:tests python -m unittest test_cli_table_selection test_cli_stage_blocks test_counted_table_legends`는 36개 통과 기록이 있다. 이는 수정 전 기준 코드의 관찰이다.
-- 30조건 재현과 기존 36개 통과는 **합성 검증**이다. 새 구현의 통과 증거나 실제 WLC에서의 원인 확정·현장 인수를 대신하지 않는다.
-- 같은 오류 코드는 별개 섹션 미완료, 종료된 표 재개, 미확인 범례, 최종 합계 부재에서도 발생한다. 열 너비 문제를 모든 현장 오류의 원인으로 단정하지 않는다.
-- 실제 원문·캡처·로그는 현장 PC에 보관한다. 외부 제출 요청을 개발 착수나 완료의 blocking gate로 두지 않는다. 현장 확인 전에는 `FIELD_UNVERIFIED`, `field_validated=false`를 유지한다.
+```text
+row_sum       = 모든 BSS 행의 cur-cl 합계
+reported_total = 같은 응답 끝의 Num Associations
+difference    = row_sum - reported_total
+```
 
-### 0.2 파일과 인터페이스
+- `Num APs`는 이 명령에서 **BSS 행 수**를 대조하는 주 합계다. 물리 AP 대수나 단말 수로 바꾸지 않는다.
+- `Num Associations`는 부가 합계다. 다른 명령인 `show ap association`의 활성 연결 수와 비교하는 경고가 아니다.
+- 모든 행이 변환되고 단말 수가 모두 정수인 경우만 `matched`/`mismatched`로 비교한다. 행 탈락·미측정은 `not_comparable`, 부가 합계 없음은 `not_present`다.
+- 불일치는 `BSS_SECONDARY_TOTAL_MISMATCH` 경고이며, 그것만으로 `parsed`를 `partial`/`parse_error`로 바꾸지 않는다. 현재 성공 시각·정상 캐시 갱신·BSSID 매핑을 보존한다.
+- 행별 `cur-cl`을 장비 총계에 맞춰 고치지 않으며, 차이를 특정 SSID/AP에 배분하지 않는다. 여러 WLC의 합계를 합쳐 유일 단말 수라고 표시하지 않는다.
+- 로밍·집계 갱신 시점·집계 범위·파서 해석은 조사 가능한 원인 후보다. 현재 문구만으로 그중 하나를 원인으로 확정하지 않는다.
 
-| 구분 | 정확한 파일 | 책임 |
+공식 BSS 명령 설명은 `cur-cl`과 버전별 표·부가 합계 예시를 제공하지만, 이번 사용자 환경의 불일치 원인을 확정하는 자료는 아니다. 원문·캡처·운영 로그 제출을 요구하지 않는다.
+
+### 0.2 구현 기본안과 선택하지 않은 확장
+
+| 안 | 내용 | 이번 실행 |
 |---|---|---|
-| 수정 | `awqm/cli_tables.py` | `TablePolicy`에 허용 여부 추가, `parse_cli_table()`의 radio 전용 분기를 정책으로 교체 |
-| 수정 | `awqm/cli_response.py` | `ParseDiagnostics`, `ALLOWED_DIAGNOSTIC_KEYS`, 직렬화·재정제에 고정 세부 사유 추가 |
-| 수정 | `awqm/cli_structure.py` | `public_structure()`에서 동일 세부 사유를 허용 목록으로만 공개 |
-| 수정 | `awqm/static/cli-structure.js` | `cliStructureLines()`에 고정 한국어 세부 사유 표시 |
-| 생성 | `tests/test_resized_counted_headers.py` | 다섯 명령의 기준/개선/거절 행렬과 opt-in 범위 검증 |
-| 수정 | `tests/test_local_row_preview.py` | 새로 채택되는 정상 반복 표와 계속 미확정인 표의 기대값 분리 |
-| 수정 | `tests/test_cli_parse_diagnostics.py`, `tests/test_table_v2_structure.py` | 세부 사유의 공개·재정제·구버전 호환과 비식별성 |
-| 확장 | `tests/test_counted_table_legends.py`, `tests/test_aos810_observation.py` | 명령별 알려진 범례와 typed partial/이전 성공값 보존 |
-| 확장 | `tools/aos810_replay_validation.py` | 정상적인 폭 변경을 다섯 명령으로 확장해 수신→변환→API/화면 경로 대조 |
-| 수정 | `docs/CLI_PARSER_CONTRACTS.md`, `docs/DIAGNOSTIC.md` | 새 반복 헤더 계약·진단 설명·현장 미검증 경계 |
-| 수정 | `docs/agent-harness/FEATURE_MAP.md`, `docs/agent-harness/IMPACT_MATRIX.md` | 새 회귀 명령과 downstream 불변식 연결 |
+| 최소안 | 조회 성공과 합계 경고의 문구·설명만 구분 | 아래 기본안에 포함 |
+| **권장 기본안** | 문구 개선 + 같은 수집 결과의 두 비교값·차이를 로컬 원문 보기에서 표시 | **이번 MD의 실행 기본값** |
+| 추후 확장 | 다음 정기 수집에서 반복 여부·차이 추세를 기록 | 이번 범위 제외. 새 이력 DB·경고 임계값·추가 SSH 재시도는 만들지 않음 |
 
-**추가 인터페이스:** `TablePolicy.allow_resized_counted_headers: bool = False`.
-다섯 정책 `RADIO_SUMMARY_POLICY`, `ACTIVE_DETAILS_POLICY`, `DATABASE_LONG_POLICY`, `ASSOCIATION_POLICY`, `BSS_TABLE_POLICY`에만 명시적으로 `True`를 설정한다.
-기본값·다른 정책·Client/Neighbors에는 자동 확장하지 않으며, 정책 복사에도 객체 identity 대신 해당 필드가 적용되어야 한다.
-파서의 기존 호출 시그니처·반환 타입과 정상 레코드 스키마를 유지한다.
-`aos8.py`, `client.py`, `cli_schema.py`, `diagnostic.py`, `local_capture.py`, `cli_preview.py`, `ssh_shell.py`, `cli_sanitize.py`는 연결 계약 확인 대상이다. 이 개선만을 이유로 입력·변환·저장 경로를 재설계하지 않는다.
+이 기본값은 사용자가 요청한 개선 방향에 대한 제안이며, 기존 사용자 선택 2-A·3-A/추가 4개 A안과 구분한다. **이 MD를 Codex에 작업 지시로 전달할 때는 권장 기본안으로 진행하도록 문서를 완결한다.** 추가 선택지나 별도 디자인 자료를 기다리지 않는다.
 
-### 0.3 Step 1 — 기준 코드에서 먼저 재현하고 실패 회귀를 만든다
+### 0.3 화면 규칙
 
-- [ ] 실제 Git checkout에서 HEAD·작업 트리와 기준 SHA의 제품 diff를 기록한다. 후속 제품 변경이 있으면 분리된 기준 checkout에서 비교하며, 기존 작업을 reset/덮어쓰지 않는다.
-- [ ] 저장소 루트에서 아래 기준 명령을 실행한다. 계획 작성 시점의 36개 기록과 실행자의 결과를 별도 증거로 남긴다.
+- [ ] 경고 코드 `BSS_SECONDARY_TOTAL_MISMATCH`는 유지하고 한국어 이름을 **`BSS 연결 수 합계 차이`**로 통일한다. Python `WARNING_REASON_LABELS`, `devices.js`, `diagnostic.js`의 동일 코드 설명을 맞춘다.
+- [ ] 주 상태는 기존 **`조회 성공`**으로 유지하고 경고를 분리해 표시한다. 경고만 있는 상태를 빨간 조회 실패·AP Down·단말 누락 확정으로 표현하지 않는다.
+- [ ] 로컬 원문 보기의 선택 snapshot 진단에 `연결 수 합계 확인` 영역을 추가한다. ① 콘솔의 DOM·CSS·문자열은 그대로 둔다.
+- [ ] 비교 가능할 때 `BSS 행별 연결 수 합계`, `장비 보고 합계 (Num Associations)`, `차이 (행별 합계 − 장비 보고)`를 표시한다. 양수에는 +, 음수에는 −, 일치는 0을 표시한다.
+- [ ] 예시 합성 데이터 1+2와 footer 9는 `3 / 9 / −6`이다. 이 값은 현장 관측값이 아니다.
+- [ ] BSS 행 수 검증과 연결 수 합계를 분리해 설명한다. 예: `BSS 행 수 2 / Num APs 2 · 일치`와 `연결 수 합계 3 / Num Associations 9 · 차이 −6`은 동시에 성립한다.
+- [ ] `not_comparable`은 `미측정 또는 불완전한 행이 있어 합계 비교 불가`, `not_present`는 `장비가 부가 합계를 제공하지 않음`으로 표시한다. 이를 0·일치·불일치로 바꾸지 않는다.
+- [ ] 숫자 없는 이전 snapshot은 `비교값 미보관`으로 설명한다. ③의 일부 행이나 현재 관측 페이지에서 합계를 재구성하지 않는다.
+- [ ] `status=parsed`이면서 `consistency=mismatched`일 때만 `BSS 목록은 정상 조회되었습니다. 연결 수 합계가 달라 확인이 필요하며, 행별 관측값은 그대로 표시합니다.`를 사용한다. 일치·비교 불가·부가 합계 없음·비교값 미보관은 상태별 설명을 쓰고 partial/오류/이전 성공을 정상 조회 문구로 덮어쓰지 않는다. 이 문구는 모든 연결 수가 정확하다는 보증이 아니다.
+- [ ] 경고 상세를 열거나 다시 열어도 SSH·수집·재파싱을 추가 실행하지 않는다. 반복 여부는 기존 정기 수집 결과로 확인할 수 있게 하고 자동 재조회 루프를 추가하지 않는다.
 
-~~~bash
-git rev-parse HEAD
-git status --short
-git diff 85cf2f3feed573dcb3faa00686472d38b2c40daa -- awqm tests tools
-python -m unittest discover -s tests -p 'test_cli_table_selection.py' -v
-python -m unittest discover -s tests -p 'test_cli_stage_blocks.py' -v
-python -m unittest discover -s tests -p 'test_counted_table_legends.py' -v
-~~~
+### 0.4 비교값은 로컬 capture 전용으로 전달한다
 
-- [ ] `tests/test_resized_counted_headers.py`에 다음 다섯 fixture와 기존 실제 parser 함수를 직접 사용한다. 원래 파일은 수정하지 않고 파생 입력을 메모리에서 만든다.
+**주요 파일:** `awqm/client.py`, `awqm/cli_response.py`의 `ParseContext`, `awqm/diagnostic.py`, `awqm/local_capture.py`, `awqm/static/local-capture.js`, `awqm/static/devices.js`, `awqm/static/diagnostic.js`, 필요한 scoped CSS.
 
-| 명령 / parser | `tests/fixtures/aruba_cli/` 아래 fixture | 정상 행 수 / 주 합계 |
-|---|---|---|
-| `show ap radio-summary` / `aos8.radio_summary` | `radio_doc_01.txt` | 3 / Total Radios |
-| `show ap active details` / `aos8.active_details` | `active_6ghz_sparse_01.txt` | 2 / Num APs |
-| `show ap database long` / `aos8.inventory` | `db_long_normal_01.txt` | 3 / Total APs |
-| `show ap association` / `aos8.associations` | `assoc_normal_01.txt` | 2 / Num Clients |
-| `show ap bss-table` / `client.bss_table` | `bss_89_810_01.txt` | 2 / Num APs (BSS 행 수) |
+**최소 인터페이스:** `ParseContext.local_bss_totals = None`과 로컬 capture payload의 선택 필드 `bss_client_totals`를 추가한다. 값은 아래와 같은 고정 키 객체 또는 `null`이다. 이것은 공통 `ParseDiagnostics`의 새 공개 필드가 아니다.
 
-- [ ] 각 fixture의 실제 다중 열 구분선을 찾아 첫 행 뒤에 반복 헤더·구분선을 삽입한다. 두 번째 구간의 헤더·구분선·남은 행을 함께 0칸/3칸 이동하고, 전·후 범례와 주·부가 합계는 보존한다.
-- [ ] `synthetic_context(command)`와 두 번째 구간 시작 문자 위치를 넣은 `pager_break_offsets` 조건을 분리한다. 단일 표, 두 완결 응답 연결을 포함해 위 30조건을 만든다.
-- [ ] 정상 반복 입력은 단일 표의 전체 반환값과 같아야 한다. 폭 변경뿐 아니라 열을 한 칸 더 넓히고 좁힌 일관된 ruler/행 조합도 추가한다.
-- [ ] 새 회귀를 수정 전 코드에서 실행해 네 명령의 무페이지·pager 폭 변경 기대가 실패하고 정상 대조군이 성공하는지 확인한다. 기대 실패를 일반 통과 기록으로 쓰지 않는다.
+```json
+{
+  "consistency": "mismatched",
+  "row_sum": "3",
+  "reported_total": "9",
+  "difference": "-6"
+}
+```
 
-~~~bash
-python -m unittest discover -s tests -p 'test_resized_counted_headers.py' -v
-~~~
+- [ ] `consistency`는 기존 `matched`, `mismatched`, `not_comparable`, `not_present`만 허용한다. count는 0 이상의 정규 십진 문자열 또는 null, difference는 부호 있는 정규 십진 문자열 또는 null이다. 숫자 본문은 최대 64자리이며 선행 0·+기호·-0·boolean·임의 문자열·추가 키는 받지 않는다. Python 정수로 계산한 뒤 문자열로 만들고 UI에서 Number로 변환하거나 다시 계산하지 않는다. 기존 20자리 count 허용 범위를 줄이거나 clamp하지 않는다.
+- [ ] 파싱 완료 시 **필터 전 전체 typed BSS 결과**와 같은 `TableParseResult.secondary_totals`로 값을 만든다. 현재 비교 로직·성공 판정을 바꾸지 않는다.
+- [ ] 완전한 행별 합계를 계산할 수 없으면 row_sum/difference는 null이다. footer가 없으면 reported_total/difference는 null이다. 0은 유효한 관측값이며 null과 다르다.
+- [ ] BSS 외 명령이나 수신/파싱 단계에서 비교값을 확정하지 못한 시도에는 null을 사용한다. 이전 명령·이전 성공의 숫자를 새 실패 시도에 재사용하지 않는다.
+- [ ] `diagnostic.collect_readings()`의 `record()`에 명시적인 선택 인자를 전달한다. 기본값은 null이며, 반복문의 이전 `ctx`를 참조해 수신 실패에 숫자가 섞이지 않게 한다.
+- [ ] 최근/기존 capture writer의 `finish()` 선택 인자, `_complete_entry()`, `_prepare_snapshot()`, `_RecentSnapshot.to_payload()`와 해당 로컬 열람 경로까지 연결한다. Task 1에서 전용 경로를 정리하더라도 살아 있는 내부 경로의 호환 기본값은 유지한다.
+- [ ] `_complete_entry()`에서 bounded 새 객체를 만들고 보관·payload·유지되는 legacy `CaptureStore.read()`의 복사 경로까지 확인한다. 호출자가 반환 객체를 바꿔도 내부 snapshot이 바뀌지 않아야 한다. `finalize_diagnostics()`는 공통 진단만 갱신하고 이 private 값을 이동·덮어쓰지 않는다.
+- [ ] 부가정보의 검증·생성 실패는 그 부가정보만 생략한다. non-passive `record()`와 recent writer의 예외 처리에서 기존 parsed·관측값·원문 보관 전체를 실패시키지 않게 한다. 다른 명령·수신 실패·본문 불일치·payload 미제공은 기존 값을 명시적으로 지운다.
+- [ ] 동일 owner·identity epoch·command·run·snapshot에 고정하고, 원문과 같은 폐기·TTL·계정 변경·예산 퇴거 경계를 적용한다. 새 객체의 보관 크기를 기존 메모리 예산에 포함하며 한도를 확대하지 않는다.
+- [ ] private view grant 응답에만 숫자를 제공한다. 공통 diagnostics 직렬화/재정제, `public_structure()`, 일반 read/search snapshot, 진단 정보 복사, SQLite·파일·로그·원격 보고서에 새 숫자를 넣지 않는다.
+- [ ] 원문/표가 표시 한도로 잘려도, 전체 정상 응답에서 계산해 보관한 합계는 같은 snapshot의 값으로 표시할 수 있다. 부분 화면의 행을 다시 더하지 않으며 표시 제한 안내를 유지한다.
+- [ ] 로컬 `truncated/incomplete`만으로 전체 파싱의 완결성을 판단하지 않는다. 같은 수신의 전체 typed 결과가 완전할 때는 `전체 응답 기준 · 현재 표는 일부만 표시`를 안내한다. 완전 보관 본문은 기존 same_reply를, 정규화 앞부분만 보관된 경우는 같은 수신/run 귀속과 해당 prefix 일치를 확인해 다른 본문으로 대체된 경우와 구분한다. preview의 무절단 조건을 그대로 복제하지 않는다.
+- [ ] 대역·SSID·검색·페이지 변경은 이 합계에 영향을 주지 않는다. 메인 표의 필터 결과 수와 해당 수집 명령 전체의 비교값은 별도로 표시한다.
+- [ ] HTML은 안전한 text node로 만들고 새 복사·다운로드 기능은 추가하지 않는다. 이 필드를 위해 공통 공개 diagnostics의 허용 목록을 넓히지 않는다.
 
-### 0.4 Step 2 — 정책 확장과 기존 연결 검증을 함께 유지한다
+### 0.5 회귀와 완료 기준
 
-- [ ] radio 전용 identity 조건을 새 정책 필드로 교체한다. 열 이름·순서는 기존 alias 정규화 후 정확히 같아야 하며, 필수 열 검증을 완화하지 않는다.
-- [ ] 각 반복 구간의 헤더와 대시 구분선에서 자신의 열 위치를 읽는다. 첫 구간의 위치를 재사용하거나 정규화 본문에서 반복 헤더·구분선·데이터 행을 삭제하지 않는다.
-- [ ] 정확한 명령 귀속, SSH/synthetic 출처, 확인된 종결 프롬프트, 다른 명령/프롬프트 혼입 거절을 유지한다. offline/no-context 출력에 새 예외를 부여하지 않는다.
-- [ ] 무페이지 응답과 실제 pager 경계 경로를 구분한다. 수신 횟수나 `page_transition_count > 0`만으로 임의 헤더를 이어 붙이지 않는다.
-- [ ] 반복되는 각 구간에 행이 있고 하나의 최종 **주 합계**가 전체 변환 전 대상 행 수와 맞아야 채택한다. 이미 완료된 표·별개 섹션·빈 반복 구간은 합치지 않는다.
-- [ ] 정상 단일 표의 0행/주 합계 0은 계속 성공한다. Association의 대역별 부가 통계와 BSS의 Num Associations는 주 합계를 대체하지 않는다.
-- [ ] 알려진 범례는 유효한 다음 헤더 앞에서만 연결 보조로 사용한다. 알 수 없는 문구, terminal legend 뒤 재개, 범례 일부만 맞는 경우를 무조건 건너뛰지 않는다.
-- [ ] 숫자·단위·필수 필드·중복 신원과 기존 typed 변환을 유지한다. 유효 행이 일부 있어도 dropped row가 있으면 `partial`/`batch_complete=false`이며 정상 관측·성공 시각으로 승격하지 않는다.
+- [ ] 현재 후보 SHA에서 기존 정상 BSS 및 경고/누락/비교 불가 시험을 먼저 실행한다. 이미 통과하는 정상 파싱 경로를 보존한다.
+- [ ] 기존 `test_client.ClientTests.test_bss_manifest_profiles_and_secondary_total_diagnostics`와 manifest를 재사용한다. `bss_secondary_mismatch_warn_01.txt`는 BSS 2행, clients 1·2, footer 9이며 **parsed + warning**이 기존 정답이다.
+- [ ] 새 숫자 전달에 대해 matched, mismatch, 정상 0건, 부가 합계 없음, cur-cl 미측정, 행 탈락/partial을 검증한다. 부가 합계 중복·비숫자의 기존 오류는 유지한다.
+- [ ] JavaScript 안전 정수보다 큰 유효 count도 십진 문자열 그대로 표시하고 부호·null 조합을 보존하는지 검증한다. 잘못된 부가정보·외부 객체 변경은 기존 parsed/snapshot에 영향을 주지 않아야 한다.
+- [ ] warning-only의 parsed, 마지막 성공 시각, 행별 clients, 정상 캐시 갱신이 유지되는지 확인한다. BSS 경고가 Radio.clients나 association 기반 활성 연결 수를 덮어쓰지 않아야 한다.
+- [ ] 100행 이후·표 보관 한도 밖·반복 헤더를 포함해 전체 응답 합계가 유지되고, 필터/페이지/검색이 숫자를 바꾸지 않음을 확인한다.
+- [ ] 다른 WLC·이전 snapshot·최근 새 수집·원문 폐기 후 재열기에서 숫자가 섞이지 않음을 확인한다. private grant 밖과 진단 복사에는 숫자가 없어야 한다.
+- [ ] 별도 `standby_bss_table()`의 엄격한 검증은 그대로 유지한다. 일반 BSS 경고 개선을 standby 계약 완화로 확장하지 않는다.
+- [ ] 실제 parser 결함이 재현될 경우 그 원인과 필요한 경로만 최소 수정한다. 과거 폭 변경 보강안의 새 정책/enum을 자동 도입하지 않는다. 검증 환경 차단은 `BLOCKED`로 남기며 정상·미재현으로 기록하지 않는다.
 
-### 0.5 Step 3 — 고정된 세부 사유만 공개한다
-
-- [ ] 기존 `reason_code`를 유지하고 `ParseDiagnostics.table_block_reason: str | None = None`을 추가한다. 아래 고정 enum 또는 `None`만 허용한다.
-- [ ] `to_dict()`의 최상위 같은 키, `public_structure()`의 같은 키, `sanitize_diagnostics()`의 복원 경로를 함께 연결한다. 구버전에서 필드가 없으면 `None`이다.
-
-| 고정 값 | 실제 실패 조건 |
-|---|---|
-| `HEADER_LAYOUT_CHANGED` | 해당 정책·경계에서 허용되지 않는 반복 열 배치 변경 |
-| `CONTINUATION_AFTER_FOOTER` | 완료된 대상 표 뒤 다시 헤더 등장 |
-| `CONTINUATION_AFTER_LEGEND` | terminal legend 뒤 대상 표 재개 |
-| `CONTINUATION_EVIDENCE_MISSING` | 동일 명령·구간을 연결할 허용된 증거 부족 |
-| `SEPARATE_SECTION_UNCONFIRMED` | 별개 섹션의 합계·종결·전환을 확정할 수 없음 |
-| `TARGET_TITLE_UNCONFIRMED` | 요청 제목 이전의 일치 헤더 등 대상 선택 불확실 |
-| `CLOSING_TOTAL_MISSING` | 합계 확인을 기다리는 반복 표에 마지막 주 합계 없음 |
-| `EMPTY_CONTINUATION_BLOCK` | 반복 표의 마지막 구간이 비어 있음 |
-
-- [ ] 실제 거절 분기에 해당하는 값만 넣는다. footer/legend/별개 섹션 때문에 거절된 입력을 단지 폭도 다르다는 이유로 `HEADER_LAYOUT_CHANGED`로 보고하지 않는다.
-- [ ] 공개 세부 사유는 표 연결 오류에만 사용한다. 원문·예외 메시지·헤더 자유문구·열 offset·셀 내용/길이·장비명·IP·경로를 추가하지 않는다.
-- [ ] 임의 문자열·악성 snapshot의 값을 allowlist에서 제거하고 JSON 크기 제한, 허용 키 검사, 구버전 재정제를 검증한다. UI도 고정 사전에 있는 설명만 표시한다.
-
-### 0.6 Step 4 — 정책 변경 기대값과 손상 입력 거절을 구분한다
-
-- [ ] `test_local_row_preview.py::test_reprinted_columns_use_each_groups_ruler_for_all_five_commands`의 radio만 verified인 기대를 갱신한다. 다섯 명령 모두 **known_notes + 정상 ruler/행 + 일치 합계**면 parsed, selected/repeated가 되어야 한다.
-- [ ] 같은 시험의 `Unrecognized vendor message.`는 parse_error와 preview를 유지한다. 미리보기의 행 존재를 정식 관측 채택의 근거로 쓰지 않는다.
-- [ ] `test_counted_table_legends.py`의 “changed columns”는 헤더·행을 두고 구분선만 옮긴 손상 입력이다. 정상 구간 폭 변경과 구분하고 기존 거절 기대를 유지한다.
-- [ ] 열 재배열·중복 열·필수 열 누락, 두 완결 응답, wrong command/echo, lost prompt, offline 반복, 실제 경계 밖 pager, 빈 중간/마지막 구간, 미확인 범례, 합계 누락/불일치가 계속 거절되는지 검증한다.
-- [ ] BSS의 `bss_pre89_phy_01.txt`, `bss_811_812_01.txt`에서도 각 형식 내 폭 변경을 검증하되, 서로 다른 열 형식을 하나로 병합하지 않는다.
-- [ ] 최신 실패/partial이 이전 정상값을 0·AP Down·새 성공 시각으로 덮어쓰지 않는지 확인한다. routine capture는 원래 canonical 본문과 실패 상태를 유지하고, 실패한 신규 관측의 저장이 없어야 한다.
-- [ ] 합계·수치 검증은 화면의 행 제한이나 필터 후 행 수가 아니라 전체 대상 데이터로 수행한다. 전체 반환값·변환/탈락 개수·accepted repeat 개수를 함께 대조한다.
-
-### 0.7 Step 5 — 필요한 회귀와 통합 검증을 실행하고 계약을 갱신한다
-
-- [ ] 아래 명령은 저장소 루트, 해당 후보의 의존성이 준비된 Python에서 실행한다. import/브라우저 의존성 실패는 `BLOCKED`로 기록하고 통과로 세지 않는다.
-
-~~~bash
-python -m unittest discover -s tests -p 'test_resized_counted_headers.py' -v
-python -m unittest discover -s tests -p 'test_cli_tables.py' -v
-python -m unittest discover -s tests -p 'test_cli_table_selection.py' -v
-python -m unittest discover -s tests -p 'test_cli_stage_blocks.py' -v
-python -m unittest discover -s tests -p 'test_counted_table_legends.py' -v
-python -m unittest discover -s tests -p 'test_cli_schema_stages.py' -v
-python -m unittest discover -s tests -p 'test_cli_response.py' -v
+```bash
+PYTHONPATH=.:tests python -m unittest test_client.ClientTests.test_bss_manifest_profiles_and_secondary_total_diagnostics -v
 python -m unittest discover -s tests -p 'test_cli_parse_diagnostics.py' -v
-python -m unittest discover -s tests -p 'test_table_v2_structure.py' -v
-python -m unittest discover -s tests -p 'test_local_row_preview.py' -v
-python -m unittest discover -s tests -p 'test_aos810_observation.py' -v
+python -m unittest discover -s tests -p 'test_local_capture.py' -v
 python -m unittest discover -s tests -p 'test_recent_capture.py' -v
-python -m tools.aos810_replay_validation
-~~~
+python -m tools.browser_device_validation --output ../awqm-cli-viewer-evidence/browser-device.json
+```
 
-- [ ] 합성 replay에서 다섯 명령의 정상 resized 구간, 기존 명령별 범례, 값/행 수, 미확정 preview, 실패 시 신규 저장 없음과 이전 정상값 보존을 확인한다. 삭제 UI/API에 의존하는 준비 절차는 Task 1·6의 routine start→wait→view 경로로 함께 이행한다.
-- [ ] `CLI_PARSER_CONTRACTS.md` §3.2의 radio만 폭 변화 허용 문구와 §4의 공개 진단 계약을 구현에 맞게 수정한다. 현장 미검증 안내와 정식 결과/preview 구분은 유지한다.
-- [ ] 진단·기능 맵·영향 매트릭스에 새 명령과 고정 세부 사유를 반영한다. 체크표/원문 외부 제출·삭제된 1회 실행을 새 절차로 되살리지 않는다.
-- [ ] 같은 최종 후보 SHA에서 Task 6의 전체 unit/browser/Windows 후보 게이트를 수행한다. 기존 합성 통과를 그 후보의 설치·현장 검증으로 전용하지 않는다.
-- [ ] Task 0 변경과 근거를 검토한 뒤 작업 브랜치에 커밋한다. main 병합·태그·릴리스·메일은 이 지시서의 실행 범위가 아니다.
+Windows PowerShell에서 첫 명령은 `$env:PYTHONPATH = ".;tests"`를 설정하고 `python -m unittest test_client.ClientTests.test_bss_manifest_profiles_and_secondary_total_diagnostics -v`로 실행한다. 다른 명령도 해당 후보의 의존성이 준비된 Python을 사용한다.
 
-**완료 판정:** 다섯 명령의 검증된 폭/들여쓰기 변형이 단일 표와 같은 typed 결과를 만들고, 손상·불완전·혼합 응답은 계속 거절된다. ① 원문·canonical 본문·공용 수집·미확정/이전 정상값 경계가 유지되며, 공개 정보만으로 거절 유형을 구분할 수 있다. 현장 원문 제공 없이 합성 검증과 구현을 완료하고, 현장 인수 상태는 별도로 보고한다.
+**완료 기준:** 기존 정상 조회와 값이 유지되고, 경고의 두 비교 대상·값·차이를 같은 로컬 snapshot에서 이해할 수 있다. 코드를 고치지 않은 과거 parser 확장안을 미완료 필수 작업으로 보고하지 않는다.
 
+### 0.6 과거 합성 재현 이력 — 현재 필수 수정과 분리
+
+아래는 `85cf2f3feed573dcb3faa00686472d38b2c40daa`에서 당시 수행한 합성 30조건의 기록이다. 사용자가 확인한 현재 명령 성공 상태를 이 표의 일부 조건 실패로 덮어쓰지 않는다.
+
+| 당시 합성 조건 | Radio | 나머지 네 표 명령 |
+|---|---|---|
+| 단일 원래 표 | 성공 | 성공 |
+| 같은 배치 반복, pager 없음 | 성공 | 성공 |
+| 후속 헤더·구분선·행 모두 3칸 이동, pager 없음 | 성공 | AMBIGUOUS_TABLE_BLOCKS |
+| 같은 배치 반복, 합성 pager 경계 제공 | 성공 | 성공 |
+| 후속 구간 모두 3칸 이동, 합성 pager 경계 제공 | 성공 | TABLE_HEADER_MISMATCH |
+| 각각 완결된 응답 두 개 연결 | 거절 | 거절 |
+
+기존 table selection/stage blocks/counted legends unit 36개 통과 기록도 같은 기준의 이력이다. 다섯 명령의 폭 변경 정책 일괄 확대·새 `table_block_reason` 도입 등은 [이전 문서의 제안 기록](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/f9545407fdb5de0afc96cd654d59da37820e882c/docs/superpowers/plans/2026-12-03-cli-viewer-ux-cleanup.md)에만 남긴다. 현재 후보의 실제 결함과 수정 필요성이 확인될 때 참고할 수 있으며, 이 링크를 읽거나 그 제안을 구현하는 것은 이번 기본 작업의 선행 조건이 아니다.
 
 ## 6. Task 1 — 두 기능과 전용 진입점 제거
 
@@ -496,7 +477,65 @@ python -m tools.browser_device_validation --output ../awqm-cli-viewer-evidence/b
 
 **완료 기준:** 원래 관측의 의미·출처·시각을 유지하면서 현재 scope 안의 메모리 행만 정확히 좁혀 보이며, 선택지·합계·페이지·trace가 같은 필터 조건을 설명한다.
 
-## 11. Task 6 — 운영 지침과 통합 검증 경로 정리
+## 11. Task 6 — Windows 서비스 관리 진입점 정리
+
+**기준과 결정:** 일반 로컬 점검은 데스크톱의 `DeviceWeb → DeviceMonitor`가 직접 수집하므로 Windows 서비스 등록이 필수는 아니다. 서비스는 앱과 독립적인 운영 수집·보호된 이력 저장·선택적 HTTPS 운영 화면을 위한 별도 모드다. **서비스 코어는 유지하고, 이미 있는 트레이 메뉴를 관리 진입점으로 사용한다.**
+
+### 6.1 최신 릴리스에서 확인한 UI
+
+- `devices.html #operations`에는 서비스 시작/중지 버튼이 없다. 마지막에 트레이 서비스 관리 창을 사용하라는 안내 문장만 있다.
+- `DesktopWindow.tray_menu()`에는 `SHOW` 명령의 **서비스 관리 창**이 이미 있다. 새 메뉴나 별도 서비스 관리자 프로그램을 만들 필요가 없다.
+- 실제 관리 창은 시작·중지·등록 안내/등록을 제공한다. 현재 독립적인 재시작 버튼이 없으므로 새 문서에서 있다고 안내하지 않는다.
+- `#overview`의 준비 상태 확인·전환 준비·로컬 조회 허용·운영 관제 화면 열기는 수집 소유권 전환 절차다. Windows SCM 조작 버튼과 구분한다.
+
+### 6.2 이번 기본 구현 범위
+
+**주요 파일:** `awqm/static/devices.html`, `awqm/desktop_app.py`, 필요한 현재 사용자 안내. 서비스 실행/설치 코어는 회귀 확인 대상이다.
+
+- [ ] `#operations`의 마지막 Windows 서비스 관리 유도 문장을 제거한다. 수집 주기·트레이 오류 알림·현재 데이터/백업 안내는 보존한다.
+- [ ] 기존 트레이 `SHOW` 항목의 표시명을 **`Windows 서비스 관리 (고급)`**으로 명확하게 하고 같은 관리 창을 연다. 시작·중지·등록 버튼을 트레이 최상위에 복제하거나 새 하위 메뉴를 만들지 않는다.
+- [ ] 관리 창에 `일반 로컬 점검에는 Windows 서비스가 필요하지 않습니다. 앱과 독립적인 운영 수집이 필요한 경우 관리자가 설정합니다.`라는 짧은 설명을 둔다. 이 설명이 서비스 자동 등록·시작을 유발하지 않게 한다.
+- [ ] 관리 창 진입·상태 조회는 수집·서비스·자격 증명을 변경하지 않는다. 정상 트레이가 등록된 상태에서 관리 창 X는 기존대로 트레이로 숨긴다. 트레이를 사용할 수 없을 때는 기존 창 접근·종료 대체 경로를 유지한다. 기존 버튼의 명시적 조작을 유지한다.
+- [ ] 서비스 미등록에서도 관리 메뉴에 접근할 수 있게 하되 기존 등록 준비·권한 검증을 유지한다. 실행 파일 존재·트레이 유무로 서비스 등록 상태를 추정하지 않는다.
+- [ ] `#overview`의 `prepare_handoff`, `enable_local`, 승인 운영 대시보드 열기와 상태 표시는 이번 변경에서 유지한다. 이 기능까지 네이티브 창으로 옮기는 것은 별도 확장이다. 기존 관리 진입점 정리를 이유로 복귀 경로를 삭제하지 않는다.
+- [ ] 현재 README/안내에서 일반 사용자가 먼저 Windows 서비스를 등록해야 한다고 오해할 문구를 정리한다. 단일 `AWQM.exe` 설치·실행 정책은 유지한다.
+
+### 6.3 유지할 수집·권한·종료 경계
+
+| 항목 | 보존 규칙 |
+|---|---|
+| 서비스 상태 | SCM 조회로 확인. 서비스 없음/중지/실행/전환 중/조회 불가를 구분 |
+| 로컬 수집 시작 | 서비스 missing/stopped 및 collection lease 획득 조건 유지 |
+| 소유권 | `Global\AWQM.CollectionOwner.v1`, 로컬 drain, 종료 확인·handoff latch 유지 |
+| `idle` | 로컬 SSH 종료 확인이며 SCM 서비스 중지 증거가 아님 |
+| 관리자 실행 | 설치 경로·쓰기 권한 검증과 기존 `--manager` UAC 경로 유지 |
+| 계정 | 데스크톱 저장 비밀번호를 서비스 전용 계정으로 자동 이관하지 않음 |
+| 브라우저 닫기 / 관리 창 X | 브라우저 닫기는 로컬 수집 유지. 정상 트레이에서 관리 창 X는 숨김, 트레이 불가 시 기존 종료 대체 경로 유지 |
+| AWQM 종료 | 데스크톱과 로컬 수집 종료. 별도 Windows 서비스는 자동 중지하지 않음 |
+| Windows 서비스 중지 | 관리 창의 명시적 중지 조작과 기존 확인 절차 사용 |
+
+`collection_owner.py`, `DeviceMonitor`의 중지/소유권 처리, `DeviceWeb`의 handoff API, `manager.py`, `winservice.py`, `service_runtime.py`, `desktop_endpoint.py`를 UI 삭제 대상으로 삼지 않는다. 서비스 상태를 모르는 경우를 서비스 미등록으로 처리하지 않는다. 원격 HTTPS 이동의 인증·허용 주소 및 로컬 정보 미전달 경계도 보존한다.
+
+### 6.4 검증과 완료 기준
+
+- [ ] 서비스 미등록 PC에서 로컬 점검·수집 주기·원문 열람이 정상 동작함을 확인한다.
+- [ ] 정상 트레이에서 기존 관리 창을 반복해서 열고 X로 숨겨도 중복 창·추가 수집·서비스 상태 변경이 없어야 한다. 트레이 실패 시 기존 창 접근·종료 대체 경로는 별도로 보존한다.
+- [ ] 기존 시작·중지·등록, UAC 취소·권한 부족·미등록·SCM unknown 안내가 유지되어야 한다.
+- [ ] 서비스 전환 준비·로컬 복귀·SSH 종료 확인·이중 수집 차단 시험을 유지한다. 웹 전환 기능의 검증을 삭제하지 않는다.
+- [ ] 관리 창 X, AWQM 종료, 서비스 중지를 구분한다. Explorer 재시작·트레이 실패 시 기존 접근 복구 동작을 보존한다.
+- [ ] 메뉴 라벨·짧은 안내에 맞춘 기존 검증을 보완한다. 단순 문구를 그대로 반복하는 새 단위 시험은 만들지 않는다.
+
+```bash
+python -m unittest discover -s tests -p 'test_local_handoff.py' -v
+python -m unittest discover -s tests -p 'test_collection_owner.py' -v
+python -m unittest discover -s tests -p 'test_desktop_startup.py' -v
+python -m unittest discover -s tests -p 'test_tray_icon.py' -v
+python -m tools.tray_validation --output ../awqm-cli-viewer-evidence/tray.json
+```
+
+기존 테스트가 실제 변경을 충분히 검증하면 중복 시험은 추가하지 않는다. 네이티브 트레이·서비스·UAC·설치본은 Windows 후보 환경에서 검증하고 실행하지 못한 범위는 구분한다. **완료 기준:** 일반 로컬 점검 사용자는 서비스 설정 없이 기존대로 수집하며, 관리자는 기존 트레이의 명확한 메뉴에서 서비스 관리에 접근한다.
+
+## 12. Task 7 — 운영 지침과 통합 검증 경로 정리
 
 **Files:** `AGENTS.md`, `README.md`, `docs/DIAGNOSTIC.md`, `docs/CLI_PARSER_CONTRACTS.md`, `docs/agent-harness/{DECISIONS,FEATURE_MAP,IMPACT_MATRIX,HANDOFF}.md`, `.agents/skills/awqm-debug/SKILL.md`, `.agents/skills/awqm-verify/SKILL.md`, `.agents/skills/awqm-verify/references/features/local-diagnostics.md`, 필요한 관련 시험.
 
@@ -507,7 +546,7 @@ python -m tools.browser_device_validation --output ../awqm-cli-viewer-evidence/b
 - [ ] 선택 장비 1회 관측·정밀 checkbox를 쓰는 현재 절차를 일반 점검의 최근 원문 보기로 갱신한다. 별도 승인 CLI 일회 수집 절차는 유지한다.
 - [ ] 과거 `COMPATIBILITY.md`, `HANDOFF_ROUTINE_RAW_VIEWER.md`의 당시 기록은 지우지 말고 이번 변경으로 대체된 부분을 표시한다. 인계는 현재 브랜치의 `HANDOFF.md` 한 건을 갱신한다.
 - [ ] 원문 API·렌더링·스크롤/배율·snapshot 경계에 맞는 기능 맵과 검증 결과를 기록한다. 테스트를 새 코드에 맞추기 위해 기대값을 무조건 삭제하지 않는다.
-- [ ] Task 0의 명령별 폭 변경 정책·고정 세부 사유, Task 3의 canonical 보존·접기·검색, Task 5의 정확 필터·페이지 순서를 계약에 기록한다. 확정된 적용 범위 A를 인계하고 ③ 필터나 비교 화면을 남은 필수 작업으로 등록하지 않는다.
+- [ ] Task 0의 정상 조회 보존·BSS 경고와 private 숫자, Task 3의 canonical 보존·접기·검색, Task 5의 정확 필터·페이지 순서, Task 6의 기존 서비스 관리 메뉴와 수집 모드 구분을 계약에 기록한다. 파서 정책을 바꾸지 않았으면 이를 명시하고 과거 보강 후보를 미완료 필수 항목으로 등록하지 않는다. 확정된 적용 범위 A를 인계하고 ③ 필터나 비교 화면을 남은 필수 작업으로 등록하지 않는다.
 - [ ] 아래 검증을 관련 범위부터 실행하고, 후보 전체 게이트가 필요한 시점에 같은 SHA의 full CI로 확인한다.
 
 ```bash
@@ -522,9 +561,9 @@ python -m tools.aos810_replay_validation
 
 증거 디렉터리는 저장소 밖의 작업별 새 경로를 쓰고 원문·민감값을 커밋하지 않는다. 위 `../awqm-cli-viewer-evidence`가 이미 있으면 새 이름을 사용한다. 브라우저 의존성과 실행 환경은 기존 `requirements-browser.txt` 및 `docs/VALIDATION.md`를 따른다. 설치본 검증은 해당 후보 EXE에 대해 기존 `tools/device_settings_validation` 경로를 실행한다. 최종 후보 게이트는 `docs/CI_WORKFLOW.md`와 `.github/workflows/windows-build.yml`을 기준으로 한다.
 
-계획 작성 환경에서는 제품 변경이 없으며 전체 제품 시험을 완료하지 않았다. 기존 기준의 recent-capture unit 12개, 반복 표 관련 기존 unit 36개 통과 및 합성 파서 30조건의 현상 재현을 제한적으로 확인했다. 별도 local-capture/관측 검색 unit의 전체 모듈 실행은 기본 Python의 `paramiko` 누락으로 import 단계에서 차단된 기록이 있다. 이 기록을 새 구현의 통과 증거로 사용하지 않는다. 실제 Windows 설치본·브라우저·현장 WLC 및 72시간 인수는 Codex의 해당 후보 검증 및 사용자 인수 기록으로 구분한다.
+계획 작성 환경에서는 제품 변경이 없으며 전체 제품 시험을 완료하지 않았다. 기존 기준의 recent-capture unit 12개, 반복 표 관련 기존 unit 36개 통과 및 합성 파서 30조건의 현상 재현을 제한적으로 확인했다. 이번 상태 정정에서는 릴리스와 동일한 제품 트리에서 기존 BSS 합계 진단 시험 1개(여러 manifest fixture·누락·미측정 사례 포함)의 통과를 추가로 확인했다. 별도 local-capture/관측 검색 unit의 전체 모듈 실행은 기본 Python의 `paramiko` 누락으로 import 단계에서 차단된 기록이 있다. 이 기록을 새 구현의 통과 증거로 사용하지 않는다. 실제 Windows 설치본·브라우저·현장 WLC 및 72시간 인수는 Codex의 해당 후보 검증 및 사용자 인수 기록으로 구분한다.
 
-## 12. 최종 인수 체크표
+## 13. 최종 인수 체크표
 
 아래 표는 개발 인수 항목이며 삭제 요청한 제품의 ‘현장 결과 공유용 체크표’를 다시 만드는 기능이 아니다.
 
@@ -544,8 +583,8 @@ python -m tools.aos810_replay_validation
 | AC-12 | 화면/접근성 | 360/768/1280px 및 Windows 확대 배율에서 읽기·조작 가능, 표 안 외 가로 넘침 없음 |
 | AC-13 | 주변 기능 | 일반 수집·연결 시험·진단 정보 복사·트레이·결과 표시 유지 |
 | AC-14 | 문서 | 현재 지침에 삭제 기능 사용 권유 없음, 과거 기록은 당시 SHA와 구분 |
-| AC-15 | 반복 표 폭 변경 | 다섯 기본 표 명령의 유효한 들여쓰기·폭 변경은 단일 표와 같은 typed 결과; 손상·혼합·불완전 응답은 거절 |
-| AC-16 | 파싱 상태 | 폭 변경 수용과 field 검증은 별개, partial/preview/이전 정상값/성공 시각을 혼동하지 않음; 세부 사유는 허용 enum만 |
+| AC-15 | 현재 성공 경로 | 사용자 확인 전 항목 성공을 기준으로 기존 정상 fixture·필드·행 수·수집 상태를 보존. 과거 폭 변경 정책 일괄 수정 없음 |
+| AC-16 | BSS 경고와 성공 | 합계 불일치만으로 parsed/성공 시각/행별 clients를 바꾸지 않음. partial/preview/이전 성공은 별도 상태로 유지 |
 | AC-17 | 반복 구간 접기 | 동일한 확인된 구조만 접고 데이터·합계·폭 변경·오류 응답을 가리지 않음; 원래 줄번호·검색 자동 펼침·전체 복원 정상 |
 | AC-18 | 대역 A | 전체에는 6 GHz·미확인 포함; 2.4/5는 정확 일치; Radio/BSS 관측표 외 적용 없음 |
 | AC-19 | SSID A | 정확값 단일 선택; 대소문자·공백·빈 값·실제 '미확인' 이름 구분; 현재 페이지 밖의 SSID 선택 가능 |
@@ -553,61 +592,65 @@ python -m tools.aos810_replay_validation
 | AC-21 | 범위 A | ①②③·CPU·AP·명령 상태는 메인 필터로 변하지 않음; 미지원 control의 이유·선택 복원 정상 |
 | AC-22 | 열람 상태·복구 | 로딩/일시 열람 실패/원문 없음/필터 0건 구분; retry·필터·접기로 추가 SSH 0 |
 | AC-23 | 시험 이관 | recent 유효 요청의 인증 검증 유지; close 후 routine 연결 유지·명시적 stop 뒤 종료 확인 |
+| AC-24 | BSS 비교 근거 | 같은 WLC·명령·run/snapshot 전체의 합계·footer·부호 있는 차이를 표시. 필터·페이지·표 잘림으로 값 변경 없음 |
+| AC-25 | BSS private 경계 | 숫자는 grant 열람에만 존재하며 공개 diagnostics/진단 복사/일반 snapshot/DB/로그에 없음. 복사·폐기·보관 예산 유지 |
+| AC-26 | BSS 숫자와 누락 | 20자리 count도 정확한 십진 문자열 표시. null/0/부가 합계 없음/행 탈락/비교값 미보관 구분. 부가정보 실패가 조회 성공을 깨지 않음 |
+| AC-27 | 서비스 미등록 | 일반 로컬 점검에 서비스 등록 불필요. 운영 설정의 중복 관리 안내 정리와 기존 주기·알림 보존 |
+| AC-28 | 트레이 서비스 관리 | 기존 메뉴/관리 창 재사용, 정상 트레이에서 열기/X 숨김 무부작용·실패 시 기존 대체 경로 유지. 소유권·UAC·전환·복귀·AWQM 종료와 서비스 중지 경계 유지 |
+| AC-29 | 단일 MD 인계 | 추가 설명·HTML·별도 디자인 첨부 없이 저장소 접근 후 Task 0–7과 2-A/3-A·네 A안을 실행 가능 |
 
-## 13. Codex 최종 보고 형식
+## 14. Codex 최종 보고 형식
 
 1. 작업 브랜치와 최종 commit SHA, 기준 main과의 차이.
 2. 사용자 확정 조합 **2-A + 3-A + 정리 A + 대역 A + SSID A + 적용 범위 A**의 구현 결과와 일치 여부.
 3. 변경 파일과 각각의 이유, 삭제한 UI/API 형식, 보존한 일반 수집 경로.
-4. 같은 합성 입력의 ① 보존·② 접기/검색·③ 전체 표시, 관측 대역/SSID 조건·0건/페이지 및 바깥 클릭 시연.
+4. 같은 합성 입력의 ① 보존·② 접기/검색·③ 전체 표시, BSS 합계 경고/비교값, 관측 대역/SSID 조건·0건/페이지 및 바깥 클릭 시연.
 5. 위 인수 항목별 결과 및 실제 실행한 테스트 명령·환경·SHA·증거 경로.
-6. 다섯 명령의 파서 폭 변경 지원·거절 행렬과 세부 사유, 미실행/차단/현장 미검증을 분리한 상태와 남은 작업.
-7. 후속 배포가 요청되면 기존 단일 `AWQM.exe` 정책과 후보 SHA 검증을 따름. 이번 지시서 자체로 main 병합·태그·신규 릴리스·발송을 실행하지 않음.
+6. 현재 정상 조회의 보존 결과, BSS 합계 상태·같은 snapshot 근거·공개/비공개 경계, 실제 parser 변경 유무와 이유, 미실행/차단/현장 미검증을 분리한 상태와 남은 작업.
+7. 서비스 미등록 로컬 점검, 트레이 관리 메뉴, 소유권·종료 경계의 보존 결과.
+8. 후속 배포가 요청되면 기존 단일 `AWQM.exe` 정책과 후보 SHA 검증을 따름. 이번 지시서 자체로 main 병합·태그·신규 릴리스·발송을 실행하지 않음.
 
-## 14. Codex에 그대로 전달할 시작 프롬프트
+## 15. Codex에 그대로 전달할 시작 프롬프트
 
 ```text
+이 MD 한 파일을 기준으로 아래 저장소의 구현·검증·커밋을 진행해줘.
 저장소: https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor
 작업 브랜치: feature/cli-viewer-ux-cleanup-20261203
-작업지시서: docs/superpowers/plans/2026-12-03-cli-viewer-ux-cleanup.md
-디자인 명세: docs/superpowers/specs/2026-12-03-cli-viewer-ux-cleanup-design.md
-디자인 시안: docs/design-previews/2026-12-03-cli-viewer-options.html
+저장소 내 지시서 경로: docs/superpowers/plans/2026-12-03-cli-viewer-ux-cleanup.md
 
-Codex에서 위 브랜치를 이어서 구현·검증·커밋해 줘.
-먼저 AGENTS.md와 docs/agent-harness/HANDOFF.md, 작업지시서·디자인 명세를 읽고
-현재 브랜치·작업 트리·후속 변경을 확인해. 기존 작업은 보존하고,
-이번 사용자 요구인 체크표 및 선택 장비 1회 관측 삭제를 최신 요구로 반영해.
+AGENTS.md와 docs/agent-harness/HANDOFF.md, 현재 작업 트리를 확인하고 기존 작업을 보존해.
+이 MD에 디자인·동작·검증 기준을 모두 담았으니 별도 HTML이나 채팅 지시를 요구하지 마.
+기존 보조 문서보다 이 MD의 최신 사용자 정정과 작업 범위를 우선해.
 
-① SSH 수신 원문은 현재 구현 그대로 보존해.
-②는 2-A 라인 에디터형 + 정리 A(확인된 반복 구간 접기),
-③은 3-A 데이터 그리드형으로 확정했어.
-사용자는 추가 네 가지 모두 A안을 선택했어.
-대역은 전체/2.4 GHz/5 GHz 단일 선택, SSID는 검색 가능한 정확값 단일 선택이고,
-적용 범위는 실시간 관측표만이야. Radio는 대역만, SSID/BSSID는 두 조건을 적용해.
-③에는 필터를 추가하지 말고 ①②③의 전체 응답을 보존해.
-선택을 다시 기다리지 말고 Task 0–6의 파서 개선·삭제·닫기·디자인·접기·관측 필터를 구현해.
+최신 v1.0.16에서 사용자는 모든 관측 항목의 조회 성공을 확인했어.
+SSID/BSSID에는 부가 단말 합계 불일치 경고가 있어.
+기존 파서의 일괄 보강은 필수 작업에서 제외하고 정상 조회·값·저장을 보존해.
+Task 0은 BSS 경고의 의미와 같은 수집 결과의 합계·footer·차이를 설명하는 작업이야.
+경고 코드는 유지하고 새 비교 숫자는 로컬 capture grant 상세에만 제공해.
+실제 결함이 재현되면 그 경로만 최소 수정하고 과거 합성 조건을 현장 원인으로 단정하지 마.
 
-AMBIGUOUS_TABLE_BLOCKS는 반복 구간 폭 변경에서 Radio만 허용되는 차이가 합성 재현됐어.
-다섯 기본 표 명령의 정책을 보강하되 명령 경계·각 구간 ruler·하나의 최종 합계·필드 검증을
-유지하고, 손상/혼합/불완전 응답은 계속 검출해. 합성 재현을 현장 원인 확정으로 보고하지 마.
-②의 접기는 표시 모델이며 실제 normalized 문자열·파서 입력·pager offset을 삭제/변경하지 마.
-관측 필터는 전체 메모리 관측에서 적용한 뒤 total과 페이지를 계산하고 새 SSH를 실행하지 마.
+① SSH 원문은 현재 구현 그대로 보존해.
+② 2-A 라인 에디터 + 확인된 반복 구간 접기, ③ 3-A 데이터 그리드로 확정했어.
+정리 A·대역 A·SSID A·적용 범위 A도 확정이야.
+Radio에는 대역만, SSID/BSSID에는 대역과 정확값 SSID 단일 선택을 적용해.
+①②③은 전체 응답을 유지하고 ③에 필터를 추가하지 마.
+원문 창 바깥 클릭 닫기, 공유용 체크표와 선택 장비 1회 관측 삭제도 진행해.
+일반 수집과 recent snapshot 열람·수명은 유지해.
 
-현장 결과 공유용 체크표와 선택 장비 1회 관측의 UI·전용 코드·전용 API 형식을
-제거하고, 일반 수집 및 최근 snapshot의 open/view/check/close는 보존해.
-API 전체 삭제나 내부 수집 코어 once 일괄 삭제는 하지 마. 파싱 변경 범위는 Task 0을 따라.
-바깥 클릭은 기존 closeViewer() cleanup으로 연결하고 지연 응답·재열기까지 검증해.
-현재 문서의 사라진 기능 안내를 갱신하고, 실제 사내 원문 제출은 요구하지 마.
+Windows 서비스는 일반 로컬 점검에 필수가 아니고 관리 메뉴가 이미 트레이에 있어.
+Task 6대로 운영 설정의 중복 안내를 정리하고 기존 트레이 관리 창을 재사용해.
+서비스 코어·handoff/로컬 복귀·이중 수집 방지·권한 경계는 보존해.
 
-작업지시서의 인수 기준에 따라 같은 후보 SHA의 실제 검증 결과를 보고해.
-작업 단위로 해당 브랜치에 커밋하고, HANDOFF.md에 완료·잔여 항목과 검증 결과를 갱신해.
-도구나 환경 때문에 실행하지 못한 검증은 통과로 표시하지 말고 구체적인 차단 사유를 기록해.
-이번 작업에서는 main 병합·릴리스 게시·메일 발송을 실행하지 마.
+Task 0–7을 순서대로 진행하고 인수 기준 AC-01–29를 확인해.
+작업 단위로 브랜치에 커밋하고 HANDOFF.md에 완료/잔여 항목과 검증·SHA를 기록해.
+실행 못한 시험은 차단 사유와 함께 구분하고 실행 가능한 작업은 계속 진행해.
+실제 사내 원문·캡처·운영 로그 제출을 요구하지 마.
+이번 범위는 구현·검증·커밋과 결과 보고까지이며 main 병합·릴리스·메일은 포함하지 않아.
 ```
 
-## 15. 확인한 주요 소스
+## 16. 확인한 주요 소스
 
-모든 아래 링크는 분석 기준 SHA에 고정되어 있다. 구현 전에는 작업 브랜치의 최신 파일도 확인한다.
+소스 링크는 분석 main 또는 동일 제품 트리인 v1.0.16의 source SHA를 사용한다. 릴리스·공식 문서는 각 링크를 참고하며 구현 전에는 작업 브랜치의 최신 파일도 확인한다.
 
 - [화면 DOM](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/85cf2f3feed573dcb3faa00686472d38b2c40daa/awqm/static/devices.html)
 - [원문 보기·닫기·체크표·정밀 실행](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/85cf2f3feed573dcb3faa00686472d38b2c40daa/awqm/static/local-capture.js)
@@ -623,3 +666,10 @@ API 전체 삭제나 내부 수집 코어 once 일괄 삭제는 하지 마. 파�
 - [관측 tuple과 SSID/대역 투영](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/85cf2f3feed573dcb3faa00686472d38b2c40daa/awqm/device_monitor.py)
 - [기존 폭 변경·preview 회귀](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/85cf2f3feed573dcb3faa00686472d38b2c40daa/tests/test_local_row_preview.py)
 - [제조사 AOS 8 BSS 명령·버전별 출력](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-bss-table.htm)
+
+- [확인한 최신 정식 릴리스 v1.0.16](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.16)
+- [릴리스의 BSS 비교 구현](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43/awqm/client.py)
+- [릴리스의 BSS 경고·미측정 회귀](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43/tests/test_client.py)
+- [릴리스의 기존 트레이·서비스 관리 창](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43/awqm/desktop_app.py)
+- [릴리스의 수집 소유권](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43/awqm/collection_owner.py)
+- [릴리스의 기본 설치 동작](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/62ecaf1b1fd85e9ad5feaecb5043ac30eff33c43/tools/windows-installer.iss)
