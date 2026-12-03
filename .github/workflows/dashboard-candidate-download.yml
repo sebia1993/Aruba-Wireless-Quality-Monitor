@@ -1,0 +1,29 @@
+name: AWQM 1.0.17 standalone candidate download
+on:
+  push:
+    branches: [delivery/local-dashboard-1.0.17]
+    paths: [.github/workflows/dashboard-candidate-download.yml]
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve the qualified Windows installer and verify its original bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 47064416339 --repo "$GITHUB_REPOSITORY" --name AWQM-unified-installer --dir candidate
+          echo '0670a05608be278807cfe6b180f8970361c5ff310861e8089e495e1a61af3b7e  candidate/AWQM.exe' | sha256sum --check
+      - name: Provide the EXE as a single download
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: candidate/AWQM.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 90
