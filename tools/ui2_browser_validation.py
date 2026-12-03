@@ -110,6 +110,48 @@ def states_and_exports(browser, url):
         context.close()
 
 
+def context_and_scope(browser, url, devices):
+    hosts=["192.0.2.11","192.0.2.12"]
+    devices.profiles.configure_shared("fixture", "fixture-only-password", False, hosts)
+    context=browser.new_context(viewport={"width": 1366,"height": 768})
+    try:
+        page=context.new_page()
+        page.goto(url)
+        expect(page.locator("#content .history-chart")).to_be_visible()
+        card=page.get_by_role("button",name="WLC-1 관측 조회",exact=True)
+        card.focus()
+        with page.expect_response(lambda response: scope_request(response)):
+            page.locator("#refresh").evaluate("button => button.click()")
+        expect(page.locator("#content")).to_have_attribute("aria-busy","false")
+        expect(card).to_be_focused()
+        page.get_by_role("button", name="3시간", exact=True).click()
+        expect(page.locator("#content .history-chart")).to_be_visible()
+        page.evaluate("window.scrollTo(0,900)")
+        original=page.evaluate("window.scrollY")
+        assert original>300
+        page.locator('#nav [data-view="noc"]').click()
+        expect(page.get_by_role("button",name="3시간",exact=True)).to_have_attribute("aria-pressed","true")
+        page.locator('#nav [data-view="overview"]').click()
+        page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
+        page.locator("#global-wlc").fill("WLC-2")
+        page.locator("#global-band").select_option("5GHz")
+        page.locator("#apply-scope").click()
+        page.locator("#scope-ssid").click()
+        expect(page.locator("#table")).to_have_value("SSID / BSSID")
+        expect(page.locator("#observed-slot")).to_have_value("WLC-2")
+        expect(page.locator('#band-choices [data-band="5GHz"]')).to_have_attribute("aria-pressed","true")
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, hosts[:1])
+        expect(page.locator("#observations")).to_be_hidden(timeout=10000)
+        expect(page.locator("#scope-note")).to_contain_text("사라졌습니다")
+        page.locator("#global-wlc").fill("WLC-2")
+        page.locator("#apply-scope").click()
+        page.locator("#scope-ssid").click()
+        expect(page.locator("#scope-note")).to_contain_text("범위에 없습니다.")
+        expect(page.locator("#observations")).to_be_hidden()
+    finally:
+        context.close()
+
+
 def verify(output):
     output.mkdir(parents=True, exist_ok=True)
     with ExitStack() as resources:
@@ -138,6 +180,7 @@ def verify(output):
                    for size in ((1366, 768), (1920, 1080))
                    for scale in (1.25, 1.5) for theme in ("light", "dark")]
         states_and_exports(browser, url)
+        context_and_scope(browser, url, devices)
         original_clock = view.clock
         with patch.object(view, "clock", lambda: original_clock() + 90):
             context = browser.new_context()
@@ -148,7 +191,7 @@ def verify(output):
             context.close()
         assert not devices.monitor.requests, "viewing triggered device access"
         result = {"displays": results, "browser": browser.version, "device_connections": 0,
-                  "empty_stale_denied_offline_pending_retry": "pass", "keyboard": "pass",
+                  "empty_stale_denied_offline_pending_retry": "pass", "keyboard": "pass", "controller_band_and_scroll_context": "pass",
                   "authenticated_desktop_csv": "pass", "evidence_not_retained": "pass"}
         (output / "browser.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")
         return result

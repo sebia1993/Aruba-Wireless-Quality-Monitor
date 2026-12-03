@@ -12,9 +12,10 @@ window.AwqmUnified = (() => {
     if (className) result.className = className;
     return result;
   }
-  function button(label, action) {
+  function button(label, action, focusKey) {
     const b = node("button", label);
     b.type = "button";
+    if(focusKey)b.dataset.focusKey=focusKey;
     b.addEventListener("click", action);
     return b;
   }
@@ -95,7 +96,7 @@ window.AwqmUnified = (() => {
     const box = panel("WLC 클러스터 관측"), grid = node("div",null,"controller-grid");
     for (const row of data.controllers || []) {
       const card=node("article",null,"controller-card");
-      const name=button(row.id,() => onSelect(row.id));
+      const name=button(row.id,() => onSelect(row.id),"wlc-"+row.id);
       name.setAttribute("aria-label",row.id + " 관측 조회");
       const heading=node("h4"); heading.append(name);
       const details=node("dl"); definition(details,"CPU",measure(row.cpu,"%")); definition(details,"메모리",measure(row.memory,"%"));
@@ -157,10 +158,10 @@ window.AwqmUnified = (() => {
     const body=t.createTBody();
     for(const r of rows) {
       const tr=body.insertRow();
-      tr.insertCell().append(button(r.ap_name || "Radio",()=>actions.radio(r.id)));
+      tr.insertCell().append(button(r.ap_name || "Radio",()=>actions.radio(r.id),"radio-"+r.id));
       for(const x of [r.controller,r.band,risks[r.risk_status] || "미확인",time(r.observed_at)]) tr.insertCell().textContent=x??"미확인";
       const last=tr.insertCell();
-      if(r.incident_id) last.append(button("장애 근거",()=>actions.incident(r.incident_id)));
+      if(r.incident_id) last.append(button("장애 근거",()=>actions.incident(r.incident_id),"incident-"+r.incident_id));
       else last.textContent="연결 이력 없음";
     }
     wrap.append(t);box.append(wrap);return box;
@@ -185,9 +186,9 @@ window.AwqmUnified = (() => {
           if(document.fullscreenElement) await document.exitFullscreen();
           else await document.querySelector(".workspace-body").requestFullscreen();
         } catch {actions.notify("이 창에서는 전체 화면을 사용할 수 없습니다.");}
-      });
-      right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause),b);
-    } else right.append(button("NOC 상황판 열기",()=>actions.navigate("noc")));
+      },"fullscreen");
+      right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
+    } else right.append(button("NOC 상황판 열기",()=>actions.navigate("noc"),"noc"));
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
@@ -202,7 +203,7 @@ window.AwqmUnified = (() => {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
       const active=actions.hours(), choices=[[0.25,"15분"],[1,"1시간"],[3,"3시간"]];
       for(const [period,caption] of choices) {
-        const b=button(caption,()=>actions.setHours(period));b.setAttribute("aria-pressed",String(active===period));selector.append(b);
+        const b=button(caption,()=>actions.setHours(period),"period-"+period);b.setAttribute("aria-pressed",String(active===period));selector.append(b);
       }
       display.append(node("p","저장 이력 조회 중"));trend.append(label,selector,display);
       actions.trend(target,active,display);

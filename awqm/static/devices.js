@@ -4,7 +4,7 @@ const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 const unifiedShell = document.body.dataset.host === "desktop";
 let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const observationFilters = createObservationFilters(() => { page = 0; refresh(); });
-let scopeKey = null, displayedRequest = null, observationMessage = "";
+let scopeKey = null, displayedRequest = null, observationMessage = "", bssOwner = null;
 const searchSources = {
   AP: ["show ap database long", "show ap active details"],
   Radio: ["show ap radio-summary", "show ap active details"],
@@ -105,6 +105,7 @@ function fill() {
 }
 function resetSearch() {searchQuery="";$("observation-query").value="";page=0;}
 function select(id) {
+  bssOwner=null;
   if(id !== selected) window.localCapture?.clear();
   resetSearch();selected=id;render();refresh();
 }
@@ -507,6 +508,7 @@ function discardSession() {
   window.awqmDeviceScopeChanged?.(true);
   resetObservationScope();
   scopeKey = null;
+  bssOwner = null;
   snapshot = null;
   selected = null;
   displayedConfig = "";
@@ -531,6 +533,16 @@ async function refresh() {
       window.localCapture?.checkLease()
     ]);
     if(order!==sequence)return;
+    if(bssOwner && table==="SSID / BSSID" && (data.table.scope!=="slot" || data.table.id!==bssOwner)) {
+      bssOwner=null;
+      selected=null;
+      resetObservationScope();
+      if(view==="observations"){
+        show("overview");
+        $("scope-note").textContent="선택한 WLC가 등록 범위에서 사라졌습니다. WLC를 다시 선택하세요.";
+      }
+      return refresh();
+    }
     const nextScope = JSON.stringify([data.observation_scope_revision, data.handoff_pending, data.account,
       data.slots.map(slot => [slot.id, slot.profile.host])]);
     if (scopeKey !== null && scopeKey !== nextScope) {
@@ -675,21 +687,33 @@ function configure(start) {
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
   window.awqmDevicePanel = showDevicePanel;
-  window.awqmShowBss = () => {
+  window.awqmShowBss = ({controller,band,q,risk_status,freshness}) => {
+    if(controller && !snapshot?.slots.some(slot=>slot.id===controller)){
+      bssOwner=null;observationFilters.reset();
+      return "선택한 WLC가 현재 장비 등록 범위에 없습니다. WLC를 다시 선택하세요.";
+    }
+    if(controller && q)return "SSID 검색어는 전체 WLC 검색에 적용됩니다. 선택한 WLC의 SSID 목록을 보려면 검색어를 지우세요.";
+    if(risk_status || freshness)return "SSID 표에는 Radio 정책·관측 상태가 연결되지 않습니다. 해당 범위를 해제한 뒤 조회하세요.";
+    if(!observationFilters.applyBand(band || "all"))return "SSID 표에는 선택한 대역의 관측 필터가 없습니다.";
+    bssOwner=controller || null;
+    if(bssOwner)selected=bssOwner;
     $("table").value="SSID / BSSID";
-    page=0;resetSearch();show("observations");
+    resetSearch();
+    if(q){searchQuery=q;$("observation-query").value=q;}
+    show("observations");
+    return "";
   };
 }
 
 $("slot").addEventListener("change",()=>select($("slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
-$("table").addEventListener("change",()=>{if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
+$("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
 $("observation-search").addEventListener("submit",e=>{
   e.preventDefault();
   const query=$("observation-query").value.trim();
   if(!query){status("검색어를 입력하세요.");return;}
   if(!searchable.includes($("table").value))$("table").value="AP";
-  searchQuery=query;page=0;refresh();
+  bssOwner=null;searchQuery=query;page=0;refresh();
 });
 $("clear-search").addEventListener("click",()=>{resetSearch();refresh();});
 $("previous").addEventListener("click",()=>{page=Math.max(0,page-1);refresh();});

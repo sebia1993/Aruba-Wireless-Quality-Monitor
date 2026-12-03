@@ -1985,6 +1985,7 @@ async function drawTrend(target,hours,out) {
 }
 function applyScope(fields) {
   boardFilters=fields;
+  if(boardView(view)||view==="radios")$("scope-note").textContent="";
   overviewData=null;
   overviewError="";
   clearDetail();
@@ -2005,6 +2006,15 @@ function renderBoard(c) {
   });
 }
 function render(){
+  const focusKey=document.activeElement?.dataset.focusKey;
+  const action=renderContent();
+  if(focusKey && document.activeElement===document.body){
+    const target=Array.from($("content").querySelectorAll("[data-focus-key]")).find(control=>control.dataset.focusKey===focusKey);
+    target?.focus({preventScroll:true});
+  }
+  return action;
+}
+function renderContent(){
   if(expired)return;
   const c=$("content");c.replaceChildren();$("heading").textContent=names[view];
   if(unified && boardView(view)){renderBoard(c);return;}
@@ -2044,8 +2054,8 @@ function render(){
     return;
   }
   if(view==="interest"){interestPanel(c);return;}
-  if(view==="clients"){loadClients();return;}
-  if(listView(view)){loadIncidents();return;}
+  if(view==="clients")return loadClients();
+  if(listView(view))return loadIncidents();
   if(view==="admin"){
     if($("role").textContent.trim()!=="권한: admin"){
       c.append(el("p","운영자는 내 예약 이력을 조회할 수 있습니다. 수집 제어와 정책 조회에는 관리자 계정이 필요합니다."),jobsPanel());return;
@@ -2069,7 +2079,7 @@ function render(){
   if(!snapshot){c.append(el("p","자료 확인 중"));return;}
   if(view==="observations"){c.append(clusterPanel(snapshot.cluster));}
   if(view==="overview"){const k=el("div",null,"kpis");k.append(metric("관측 WLC",snapshot.coherent_controllers==null?null:snapshot.coherent_controllers+" / "+snapshot.expected_controllers),metric("저장된 Radio",snapshot.inventory_radios),metric("현재 매핑 Radio",snapshot.mapped_radios),metric("활성 단말 관측",snapshot.active_clients));c.append(k,el("p","최근 게시: "+kst(snapshot.published_at)+" · "+(snapshot.available?"관측 자료 제공":"현재 관측 확인 불가")),clusterPanel(snapshot.cluster));}
-  c.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","품질 점수","위험 관측","관측 시각 KST","수집 상태"],snapshot.rows.map(r=>{const b=el("button",r.ap_name);b.addEventListener("click",()=>openHistory(r));const cell=el("div");cell.append(b);if(r.incident_id){const i=el("button","위험 이력");i.addEventListener("click",()=>openIncident(r.incident_id));cell.append(i);}return [cell,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,r.quality_score==null?"미검증":r.quality_score,r.risk_status==="UNKNOWN"?"미확인":r.risk_status,kst(r.observed_at),r.freshness==="observed"?(r.quality==="local_operator_attested"?"최근 관측 · 현장 승인 지표":"최근 관측 · 미검증"):"오래됨 / 확인 불가"];})));
+  c.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","품질 점수","위험 관측","관측 시각 KST","수집 상태"],snapshot.rows.map(r=>{const b=el("button",r.ap_name);b.dataset.focusKey="radio-"+r.id;b.addEventListener("click",()=>openHistory(r));const cell=el("div");cell.append(b);if(r.incident_id){const i=el("button","위험 이력");i.addEventListener("click",()=>openIncident(r.incident_id));cell.append(i);}return [cell,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,r.quality_score==null?"미검증":r.quality_score,r.risk_status==="UNKNOWN"?"미확인":r.risk_status,kst(r.observed_at),r.freshness==="observed"?(r.quality==="local_operator_attested"?"최근 관측 · 현장 승인 지표":"최근 관측 · 미검증"):"오래됨 / 확인 불가"];})));
   if(!snapshot.rows.length)c.append(el("p","저장 자료 또는 검색 결과 없음"));
   const pager=el("div",null,"pager"),prev=el("button","이전"),next=el("button","다음");
   prev.disabled=page<=1;next.disabled=page*snapshot.size>=snapshot.total;
@@ -2141,18 +2151,25 @@ function navigate(v){
   if($("last-published"))$("last-published").textContent="";
   setLocation(v);
   snapshot=null;overviewData=null;overviewError="";
-  render();
+  let action=render();
   if(boardView(v)||v==="radios"||(!desktopHost&&v==="observations")){
-    const visit=revision+1;
-    refresh(true).then(()=>{
-      if(revision!==visit||view!==v||!previous)return;
-      c.querySelectorAll(".table-wrap").forEach((n,i)=>{const offset=previous.tableScroll[i];if(offset){n.scrollLeft=offset[0];n.scrollTop=offset[1];}});
-    });
+    action=refresh(true);
   } else if(desktopHost&&v==="operations"){
     request("/api/operations/overview").then(data=>{if(view===v&&!expired)unified.storage(data.storage);})
       .catch(()=>{if(view===v&&!expired)unified.storage(null);});
   }
-  if(unified)window.scrollTo(0,previous?.scroll||0);
+  if(unified){
+    window.scrollTo(0,0);
+    const visit=revision;
+    if(previous)Promise.resolve(action).then(()=>{
+      if(revision!==visit||view!==v)return;
+      c.querySelectorAll(".table-wrap").forEach((n,i)=>{
+        const offset=previous.tableScroll[i];
+        if(offset){n.scrollLeft=offset[0];n.scrollTop=offset[1];}
+      });
+      window.scrollTo(0,previous.scroll);
+    });
+  }
 }
 if(unified)window.awqmNavigate=navigate;
 if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
@@ -2214,7 +2231,8 @@ if(unified){
   });
   $("scope-ssid").addEventListener("click",()=>{
     if(!desktopHost){$("scope-note").textContent="이 서비스의 공개 관측에는 SSID 원문 매핑이 없습니다. 관리자 승인 범위의 단말 이력은 운영 관리에서 조회하세요.";return;}
-    window.awqmShowBss?.();
+    const message=window.awqmShowBss?.(boardFilters);
+    if(message)$("scope-note").textContent=message;
   });
   $("apply-scope").addEventListener("click",()=>{
     const controller=$("global-wlc").value.trim();

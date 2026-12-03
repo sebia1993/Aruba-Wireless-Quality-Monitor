@@ -134,5 +134,10 @@ function createObservationFilters(change) {
     options = [];
     close();
   }
-  return {effective, render, reset};
+  function applyBand(value) {
+    if(!bands.some(button=>button.dataset.band===value))return false;
+    band=value;
+    return true;
+  }
+  return {effective, render, reset, applyBand};
 }
