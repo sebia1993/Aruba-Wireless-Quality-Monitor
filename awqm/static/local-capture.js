@@ -20,7 +20,7 @@
   const dialog = $("capture-view");
   let viewer = null, grantTimer = null;
   let requestOrder = 0;
-  let shownSnapshot = null;
+  let shownSnapshot = null, openerIdentity = null, outsidePointer = null;
 
   function randomKey() {
     return Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
@@ -34,11 +34,18 @@
     }
   }
   async function request(body, keepalive = false) {
-    const response = await fetch("/api/desktop/local-capture", {method:"POST", cache:"no-store", keepalive,
-      headers:{"Content-Type":"application/json","X-AWQM-Settings":token}, body:JSON.stringify(body)});
-    const data = await response.json();
-    if (!response.ok) throw Error(data.error || "로컬 진단 요청을 처리할 수 없습니다.");
-    return data;
+    let response;
+    try {
+      response = await fetch("/api/desktop/local-capture", {method:"POST", cache:"no-store", keepalive,
+        headers:{"Content-Type":"application/json","X-AWQM-Settings":token}, body:JSON.stringify(body)});
+      if (response.ok) return await response.json();
+    } catch (_) {
+      throw Object.assign(new Error("저장된 수집 결과를 읽지 못했습니다."), {retryable:true});
+    }
+    const data = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || "로컬 진단 요청을 처리할 수 없습니다."), {
+      status:response.status, retryable:response.status >= 500
+    });
   }
   function releaseGrantKey(key) {
     if (!key) return;
@@ -50,6 +57,7 @@
     if (viewer?.grantKey) {
       const key = viewer.grantKey;
       viewer.grantKey = null;
+      viewer.grantExpires = 0;
       releaseGrantKey(key);
     }
   }
@@ -60,7 +68,9 @@
   function clearDialog() {
     ++requestOrder;
     releaseViewerGrant();
-    shownSnapshot = viewer = null;
+    shownSnapshot = viewer = openerIdentity = outsidePointer = null;
+    $("capture-retry").hidden = true;
+    $("capture-data").setAttribute("aria-busy", "false");
     $("capture-data").replaceChildren();
     $("capture-command").replaceChildren();
     $("capture-meta").textContent = "";
@@ -70,12 +80,53 @@
     if (dialog.open) dialog.close();
   }
   function closeViewer() {
+    const trigger = openerIdentity;
     clearDialog();
+    // Routine refresh replaces the table rows, including the button that opened this dialog.
+    if (trigger) {
+      const row = Array.from($("source-results").rows).find(item =>
+        item.dataset.slot === trigger.slotId && item.dataset.command === trigger.command);
+      row?.querySelector(".raw-open")?.focus({preventScroll:true});
+    }
   }
+  function outsideDialog(event) {
+    const box = dialog.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX >= box.right ||
+      event.clientY < box.top || event.clientY >= box.bottom;
+  }
+  function movedOutsideTolerance(event) {
+    return Math.hypot(event.clientX - outsidePointer.x, event.clientY - outsidePointer.y) > 8;
+  }
+  dialog.addEventListener("pointerdown", event => {
+    outsidePointer = event.isPrimary && event.button === 0 && outsideDialog(event)
+      ? {id:event.pointerId, x:event.clientX, y:event.clientY, ended:false} : null;
+  });
+  dialog.addEventListener("pointermove", event => {
+    if (outsidePointer?.id === event.pointerId && movedOutsideTolerance(event)) outsidePointer = null;
+  });
+  dialog.addEventListener("pointercancel", () => { outsidePointer = null; });
+  dialog.addEventListener("pointerup", event => {
+    if (outsidePointer?.id === event.pointerId && event.button === 0 &&
+        outsideDialog(event) && !movedOutsideTolerance(event)) {
+      outsidePointer.ended = true;
+    } else {
+      outsidePointer = null;
+    }
+  });
+  dialog.addEventListener("click", event => {
+    const dismiss = outsidePointer?.ended && outsidePointer.id === event.pointerId &&
+      outsideDialog(event) && !event.defaultPrevented;
+    outsidePointer = null;
+    if (dismiss) closeViewer();
+  });
   function expireRecentGrant(grantKey) {
-    if (!viewer || viewer.grantKey !== grantKey) return;
+    if (!grantKey || viewer?.grantKey !== grantKey) return;
     releaseViewerGrant();
     ++requestOrder;
+    viewer.loading = false;
+    viewer.retryable = false;
+    $("capture-retry").hidden = true;
+    $("capture-data").setAttribute("aria-busy", "false");
     shownSnapshot = null;
     $("capture-data").replaceChildren();
     $("capture-notice").dataset.incomplete = "false";
@@ -155,12 +206,12 @@
     }
   }
   async function checkLease() {
-    if (!viewer?.grantKey || !viewer.runId || !viewer.snapshotId) return;
+    if (!viewer?.grantKey || !viewer.grantExpires || !viewer.runId || !viewer.snapshotId) return;
     const owner = viewer, grantKey = owner.grantKey;
     try {
       const result = await request({action:"check", id:owner.slotId, run_id:owner.runId,
         snapshot_id:owner.snapshotId, view:grantKey});
-      if (!result.active && viewer === owner && owner.grantKey === grantKey) clearDialog();
+      if (result.active !== true && viewer === owner && owner.grantKey === grantKey) clearDialog();
     } catch (_) {
       if (viewer === owner && owner.grantKey === grantKey) clearDialog();
     }
@@ -359,10 +410,12 @@
     renderPageContext();
     section(panel, "③ 파싱된 표", wrap);
   }
-  async function load(explicitSnapshotId = null) {
+  async function load(explicitSnapshotId = null, retryContext = null) {
     const order = ++requestOrder;
     releaseViewerGrant();
-    shownSnapshot = null;
+    viewer = shownSnapshot = null;
+    $("capture-data").setAttribute("aria-busy", "false");
+    $("capture-retry").hidden = true;
     hideUpdateBanner();
     const menu = $("capture-command");
     const slotId = menu.dataset.slot;
@@ -390,18 +443,22 @@
     }
 
     const grantKey = randomKey();
-    const metaContext = {
+    const metaContext = retryContext || {
       availability: cap?.availability || "available",
       relation: cap?.relation || "same_attempt",
       captureMode: cap?.mode || "routine",
       capturedAt: cap?.captured_at ?? null
     };
-    viewer = {mode:"recent", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
+    const owner = {mode:"recent", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
       command, snapshotId:targetSnapshotId, runId:cap?.run_id || null, grantKey, grantExpires:0,
-      ...metaContext};
+      ...metaContext, loading:true, retryable:false};
+    viewer = owner;
+    const current = () => order === requestOrder && dialog.open && viewer === owner;
+    $("capture-notice").textContent = "저장된 수집 결과를 여는 중…";
+    $("capture-data").setAttribute("aria-busy", "true");
     try {
       const opened = await request({action:"open", id:ownerSlot.id, snapshot_id:targetSnapshotId, view:grantKey});
-      if (order !== requestOrder || !dialog.open || viewer?.grantKey !== grantKey) {
+      if (!current()) {
         if (opened?.granted) releaseGrantKey(grantKey);
         return;
       }
@@ -426,12 +483,9 @@
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, opened.expires_in_ms));
       const {capture} = await request({action:"view", id:ownerSlot.id, command:opened.command,
         run_id:opened.run_id, snapshot_id:opened.snapshot_id, view:grantKey});
-      if (order !== requestOrder || !dialog.open || viewer?.grantKey !== grantKey) return;
+      if (!current()) return;
       if (!capture || !capture.expires_in_ms) {
-        releaseViewerGrant();
-        viewer.mode = "empty";
-        viewer.snapshotId = null;
-        $("capture-notice").textContent = "선택한 시점의 원문을 읽을 수 없습니다. 최신 상태를 다시 확인합니다.";
+        expireRecentGrant(grantKey);
         refresh();
         return;
       }
@@ -440,13 +494,26 @@
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, viewer.grantExpires - Date.now()));
       showData(capture, ownerSlot, ownerSource, viewer);
     } catch (e) {
-      if (viewer?.grantKey === grantKey) releaseViewerGrant();
-      if (order === requestOrder) $("capture-notice").textContent = e.message;
+      if (!current()) return;
+      releaseViewerGrant();
+      owner.retryable = e.retryable === true;
+      shownSnapshot = null;
+      $("capture-data").replaceChildren();
+      $("capture-retry").hidden = !owner.retryable;
+      $("capture-notice").textContent = owner.retryable
+        ? "저장된 수집 결과를 읽지 못했습니다. 같은 결과를 다시 불러올 수 있습니다."
+        : e.status === 403 ? "열람 권한을 확인할 수 없습니다. 로컬 장비 설정 화면을 다시 여세요."
+        : e.status ? e.message : "수집 결과를 표시할 수 없습니다.";
+    } finally {
+      if (current()) {
+        owner.loading = false;
+        $("capture-data").setAttribute("aria-busy", "false");
+        update();
+      }
     }
   }
   function open(slot, source) {
-    releaseViewerGrant();
-    ++requestOrder;
+    openerIdentity = {slotId:slot.id, command:source.command};
     const menu = $("capture-command");
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;
@@ -470,7 +537,13 @@
     const latestId = ownerSource?.capture?.snapshot_id || null;
     if (latestId) load(latestId);
   }
+  function retryRead() {
+    if (!viewer?.retryable || viewer.loading || !viewer.snapshotId) return;
+    const {snapshotId, availability, relation, captureMode, capturedAt} = viewer;
+    load(snapshotId, {availability, relation, captureMode, capturedAt});
+  }
   window.localCapture = {open, clear:clearDialog, update, checkLease};
+  $("capture-retry").addEventListener("click", retryRead);
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());
   $("capture-latest").addEventListener("click", openLatest);

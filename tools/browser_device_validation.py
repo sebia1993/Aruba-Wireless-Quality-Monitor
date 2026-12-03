@@ -415,12 +415,199 @@ def verify_capture(browser):
             ctx.close()
 
 
+def verify_capture_interaction(browser):
+    with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
+        context = browser.new_context(viewport={"width": 360, "height": 780}, has_touch=True)
+        try:
+            page = context.new_page()
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(base + "devices#settings=" + token)
+            page.locator("#start").click()
+            command = "show ap radio-summary"
+            opener = page.locator(f'#source-results tr[data-command="{command}"] .raw-open')
+            dialog = page.locator("#capture-view")
+            panel = page.locator("#capture-data")
+            raw = panel.locator(".cli-raw-output")
+            retry = page.get_by_role("button", name="다시 불러오기")
+            expect(opener).to_be_visible()
+            monitor_calls = devices.monitor.requests.copy()
+            assert monitor_calls == [("WLC-1", False)]
+            wide_rows = [[f"fixture-{row}-{col}" for col in range(12)] for row in range(35)]
+            run_id, _, diag = devices.monitor.publish_recent("WLC-1", command, marker="RADIO-V1", blocks=[
+                {"kind": "selected", "columns": [f"column-{i}" for i in range(12)], "rows": wide_rows}
+            ])
+            devices.monitor.states["WLC-1"]["sources"][0].update(run_id=run_id, diagnostics=diag)
+            page.evaluate("() => refresh()")
+            opener.click()
+            expect(raw).to_contain_text("RADIO-V1")
+            rect = dialog.bounding_box()
+            assert rect["x"] >= 8 and rect["x"] + rect["width"] <= 352
+            outside = (2, rect["y"] + 10)
+            inside = (rect["x"] + 5, rect["y"] + 5)
+            page.mouse.click(*inside)
+            page.mouse.move(*inside)
+            page.mouse.down()
+            page.mouse.move(*outside, steps=5)
+            page.mouse.up()
+            page.mouse.click(*outside, button="right")
+            page.mouse.move(*outside)
+            page.mouse.down()
+            page.mouse.move(outside[0], outside[1] + 30, steps=4)
+            page.mouse.up()
+            raw.hover()
+            page.mouse.wheel(0, 180)
+            scrolled = panel.locator("table").evaluate("""table => {
+                let box = table.parentElement;
+                while (box && !['auto','scroll'].includes(getComputedStyle(box).overflowX))
+                    box = box.parentElement;
+                if (!box) return false;
+                box.scrollLeft = 100;
+                return box.scrollLeft > 0;
+            }""")
+            assert scrolled
+            expect(dialog).to_be_visible()
+            page.evaluate("() => refresh()")  # replaces the original opener in the live table
+            page.touchscreen.tap(*outside)
+            expect(dialog).to_be_hidden()
+            expect(panel).to_be_empty()
+            expect(opener).to_be_focused()
+
+            held = []
+            pending = []
+            requests = []
+
+            def intercept(route):
+                data = route.request.post_data_json
+                requests.append(data)
+                if pending and data["action"] == pending[0]:
+                    pending.pop(0)
+                    held.append((route, route.fetch()))
+                else:
+                    route.continue_()
+
+            def wait_held():
+                until = time.monotonic() + 5
+                while not held and time.monotonic() < until:
+                    page.wait_for_timeout(10)
+                assert len(held) == 1
+                return held.pop()
+
+            def settle():
+                page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+            page.route("**/api/desktop/local-capture", intercept)
+            # A late successful open is closed, even when a new viewer is already active.
+            pending.append("open")
+            opener.click()
+            old_open, old_response = wait_held()
+            assert old_response.json()["granted"]
+            expect(panel).to_have_attribute("aria-busy", "true")
+            expect(page.locator("#capture-notice")).to_have_text("저장된 수집 결과를 여는 중…")
+            page.keyboard.press("Escape")
+            expect(dialog).to_be_hidden()
+            expect(panel).to_have_attribute("aria-busy", "false")
+            pending.append("view")
+            opener.click()
+            new_view, new_response = wait_held()
+            old_key = old_open.request.post_data_json["view"]
+            with page.expect_request(lambda r: r.url.endswith("/api/desktop/local-capture") and
+                                     r.post_data_json == {"action": "close", "view": old_key}):
+                old_open.fulfill(response=old_response)
+            settle()
+            expect(panel).to_have_attribute("aria-busy", "true")
+            expect(panel).to_be_empty()
+            new_view.fulfill(response=new_response)
+            expect(raw).to_contain_text("RADIO-V1")
+            expect(panel).to_have_attribute("aria-busy", "false")
+
+            # Closing while view is pending must never reinsert private DOM.
+            pending.append("view")
+            page.locator("#capture-command").select_option("show cpuload")
+            late_view, late_response = wait_held()
+            page.mouse.click(*outside)
+            expect(dialog).to_be_hidden()
+            late_view.fulfill(response=late_response)
+            settle()
+            expect(panel).to_be_empty()
+            expect(panel).to_have_attribute("aria-busy", "false")
+
+            # A delayed failure from the old command cannot affect the current command.
+            pending.append("view")
+            opener.click()
+            failed_view, _ = wait_held()
+            page.locator("#capture-command").select_option("show cpuload")
+            expect(raw).to_contain_text("CPU-V1")
+            failed_view.fulfill(status=503, json={"error": "일시적인 읽기 실패"})
+            settle()
+            expect(retry).to_be_hidden()
+            expect(raw).to_contain_text("CPU-V1")
+
+            # Hold a second grant so the pinned V1 survives the fixture's V2 publication.
+            snapshot_id = devices.captures.recent_metadata("WLC-1", command).snapshot_id
+            pin = "f" * 64
+            devices.captures.open_recent("WLC-1", pin, snapshot_id)
+            pending.append("view")
+            page.locator("#capture-command").select_option(command)
+            failed_view, _ = wait_held()
+            failed_view.fulfill(status=503, json={"error": "일시적인 읽기 실패"})
+            expect(retry).to_be_visible()
+            expect(panel).to_be_empty()
+            run, _, diag = devices.monitor.publish_recent("WLC-1", command, marker="RADIO-V2")
+            devices.monitor.states["WLC-1"]["sources"][0].update(run_id=run, diagnostics=diag)
+            page.evaluate("() => refresh()")
+            expect(page.locator("#capture-update")).to_be_visible()
+            previous_opens = [r for r in requests if r["action"] == "open"]
+            pending.append("open")
+            retry.click()
+            retry_open, retry_response = wait_held()
+            page.evaluate("() => document.querySelector('#capture-retry').click()")
+            settle()
+            current_opens = [r for r in requests if r["action"] == "open"]
+            assert len(current_opens) == len(previous_opens) + 1
+            assert current_opens[-1]["snapshot_id"] == snapshot_id
+            assert current_opens[-1]["view"] != previous_opens[-1]["view"]
+            retry_open.fulfill(response=retry_response)
+            expect(raw).to_contain_text("RADIO-V1")
+            expect(retry).to_be_hidden()
+            page.locator("#capture-latest").click()
+            expect(raw).to_contain_text("RADIO-V2")
+            devices.captures.discard(pin)
+            page.locator("#capture-close").click()
+            expect(opener).to_be_focused()
+            # Authentication failures are terminal; an expired grant can reopen the retained snapshot.
+            pending.append("open")
+            opener.click()
+            denied, _ = wait_held()
+            denied.fulfill(status=403, json={"error": "권한 없음"})
+            expect(page.locator("#capture-notice")).to_contain_text("열람 권한")
+            expect(retry).to_be_hidden()
+            page.keyboard.press("Escape")
+            devices.captures.ttl = 0.8
+            opener.click()
+            expect(raw).to_contain_text("RADIO-V2")
+            expect(page.locator("#capture-notice")).to_contain_text("만료")
+            expect(panel).to_be_empty()
+            expect(retry).to_be_hidden()
+            devices.captures.ttl = 300
+            page.locator("#capture-latest").click()
+            expect(raw).to_contain_text("RADIO-V2")
+            page.keyboard.press("Escape")
+            assert devices.monitor.requests == monitor_calls and devices.monitor.state("WLC-1")["running"]
+            assert not errors
+        finally:
+            context.close()
+
+
 def verify(output):
     from tools.browser_bss_totals import verify_bss_totals
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
             verify_bss_totals(browser, server)
+            verify_capture_interaction(browser)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
@@ -697,6 +884,7 @@ def verify(output):
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
                       "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
                       "removed_capture_controls_absent":True,"routine_raw_viewer_lifecycle":True,
+                      "backdrop_focus_and_pointer_guards":True,"pinned_retry_and_late_responses":True,
                       "raw_console_style_pane1_only":True}
             result["private_bss_totals_precision_stale_and_copy"] = True
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
