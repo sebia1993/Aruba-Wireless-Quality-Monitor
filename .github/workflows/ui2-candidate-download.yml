@@ -1,0 +1,29 @@
+name: AWQM UI 2.0 (1.0.19) standalone candidate download
+on:
+  push:
+    branches: [delivery/ui2-1.0.19]
+    paths: [.github/workflows/ui2-candidate-download.yml]
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve the qualified Windows installer and verify its original bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 47107113020 --repo "$GITHUB_REPOSITORY" --name AWQM-unified-installer --dir candidate
+          echo 'a8f25f3d1f15a17bd2e1424c4488347a221a32b42489bdc0c8ac752fa404e088  candidate/AWQM.exe' | sha256sum --check
+      - name: Provide the EXE as a single download
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: candidate/AWQM.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
