@@ -1,4 +1,6 @@
 """Exercise the presentation of pinned synthetic captures in the actual local browser assets."""
+from pathlib import Path
+
 from playwright.sync_api import expect
 
 
@@ -56,6 +58,23 @@ def verify_normalized(browser, url):
                              heading+"\n"+ruler+"\n"+data+"\n<img", "Name     Band    Mode\n----     ----    ----\n"+data+"\n<img")}):
             mount(dict(result, **override))
             assert markers.count() == 0
+        fixtures = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "aruba_cli"
+        for command, file, title, prefix, footer in (
+                ("show ap association", "assoc_normal_01", "Association Table", "The phy", "Association Table"),
+                ("show ap active details", "active_empty_doc_01", "Active AP Table", "Flags:", "Num APs:"),
+                ("show ap database long", "db_long_normal_01", "AP Database", "Flags:", "Total APs:"),
+                ("show ap bss-table", "bss_89_810_01", "Aruba AP BSS Table", "Channel followed", "Num APs:")):
+            source = (fixtures / (file + ".txt")).read_text(encoding="utf8").splitlines()
+            start = next(i for i,line in enumerate(source) if line.startswith(prefix))
+            stop = next(i for i,line in enumerate(source[start+1:],start+1) if line.startswith(footer))
+            legend = source[start:stop]
+            canonical = "\n".join([title, *legend, heading, ruler, data, *legend, heading, ruler, data])
+            mount(dict(result, normalized=canonical, command=command))
+            expect(markers).to_have_count(2)
+            expect(markers.first).to_contain_text(f"{len(legend)}줄 접힘")
+            page.get_by_role("button", name="모두 펼치기").click()
+            assert body_text() == canonical
+
         huge = "x" * 130990 + " [끝]\n\n"
         page.evaluate("captureEditor.reset()")
         mount(dict(result, normalized=huge))

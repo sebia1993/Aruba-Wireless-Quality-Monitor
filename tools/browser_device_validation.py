@@ -217,6 +217,11 @@ def verify_capture(browser):
             raw_console = page.locator("#capture-data details").nth(0).locator(".capture-raw-console")
             expect(raw_console).to_have_count(1)
             expect(raw_console.locator("pre.capture-raw-console__text")).to_have_class(re.compile(r"\bcli-raw-output\b"))
+            raw_style = raw_console.locator("pre").evaluate("""node => {
+                const style = getComputedStyle(node);
+                return [style.whiteSpace, style.overflowX, style.fontWeight, style.color, style.backgroundColor];
+            }""")
+            assert raw_style == ["pre", "auto", "700", "rgb(255, 255, 255)", "rgb(21, 35, 54)"]
             expect(raw_console.locator(".capture-raw-console__title")).to_have_text("CLI OUTPUT")
             expect(raw_console.locator(".capture-raw-console__value")).to_have_text("show ap radio-summary")
             expect(page.locator("#capture-data pre").first).to_have_class(re.compile(r"\bcli-raw-output\b"))

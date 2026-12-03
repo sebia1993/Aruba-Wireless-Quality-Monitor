@@ -231,7 +231,7 @@ def verify(browser):
                 blocks = page.locator("#capture-data table")
                 expect(blocks).to_have_count(2)
                 expect(blocks.first.locator("tr")).to_have_count(2)
-                expect(blocks.last.locator("caption")).to_have_text("반복 머리글")
+                expect(blocks.last.locator("caption")).to_have_text(f"반복 머리글 · 표시 {total - 1}행")
                 expect(blocks.last.locator("tr")).to_have_count(total)
                 expect(blocks.last.locator("tr").nth(1).get_by_role("cell", name=first_cell_after_repeat, exact=True)).to_be_visible()
             page.locator("#capture-close").click()

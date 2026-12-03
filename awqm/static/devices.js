@@ -489,6 +489,7 @@ function observationPending(message) {
   observationFilters.render($("table").value, null);
 }
 function resetObservationScope() {
+  window.localCapture?.clear();
   ++sequence;
   displayedRequest = null;
   page = 0;
@@ -507,7 +508,6 @@ function discardSession() {
   $("remember").checked = false;
   for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot",
                     "credential-note","service-setup-result"]) $(id).replaceChildren();
-  window.localCapture?.clear();
   renderControls();
 }
 function readRequest(table) {

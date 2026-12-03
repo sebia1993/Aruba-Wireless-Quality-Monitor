@@ -31,14 +31,15 @@ def _publish(devices, text, *, keep_totals=True):
                bss_client_totals=ctx.local_bss_totals if keep_totals else None)
     store.publish_recent(run)
     state = devices.monitor.states[owner]
-    state["sources"] = [s for s in state["sources"] if s["command"] != BSS] + [
+    sources = [s for s in state["sources"] if s["command"] != BSS] + [
         dict(command=BSS, label="SSID / BSSID", status=status, rows=len(rows), run_id=run.run_id,
              diagnostics=diag, last_success_at=1700000000)
     ]
-    state["tables"]["SSID / BSSID"] = (
-        ("AP 이름", "SSID", "BSSID"),
-        [(item["ap_name"], item["ssid"], item["bssid"]) for item in rows],
-    )
+    name = "SSID / BSSID"
+    table_data = (("AP 이름", "SSID", "BSSID"), [(r["ap_name"], r["ssid"], r["bssid"]) for r in rows])
+    keys = tuple({"band": r["band"], "ssid": r["ssid"]} for r in rows)
+    devices.monitor.states[owner] = dict(state, sources=sources, tables={**state["tables"], name: table_data},
+                                          row_filter_keys={**state["row_filter_keys"], name: keys})
 
 
 def verify_bss_totals(browser, server):
@@ -92,7 +93,30 @@ def verify_bss_totals(browser, server):
                 assert "bss_client_totals" not in json.dumps(public)
                 assert "12345678901234567890" not in json.dumps(public)
                 expect(box.locator("dd")).to_have_text([HUGE, "1", "+12345678901234567890"])
+            snapshot = page.locator("#capture-command option:checked").get_attribute("data-snapshot")
+            assert snapshot
             page.locator("#capture-close").click()
+
+            # Operate the main controls. The only nonzero count belongs to LAB-299,
+            # which the exact LAB-0 selection removes from the displayed rows.
+            page.locator("#table").select_option("SSID / BSSID")
+            page.locator('[data-band="5GHz"]').click()
+            page.locator("#ssid-choice").click()
+            page.locator("#ssid-query").fill("LAB-0")
+            page.locator("#ssid-query").press("Enter")
+            expect(page.locator("#readings tbody tr")).to_have_count(1)
+            expect(page.locator("#readings tbody td").nth(1)).to_have_text("LAB-0")
+            for search in ("", "LAB-299"):
+                if search:
+                    page.locator("#observation-query").fill(search)
+                    page.locator("#observation-search button[type=submit]").click()
+                    expect(page.locator("#page")).to_contain_text("0행")
+                source.locator(".raw-open").click()
+                expect(page.locator("#capture-command option:checked")).to_have_attribute("data-snapshot", snapshot)
+                expect(box.locator("dd")).to_have_text([HUGE, "1", "+12345678901234567890"])
+                page.locator("#capture-close").click()
+            page.locator("#clear-search").click()
+            page.locator("#table").select_option("장비")
             source.locator("summary").click()
             source.get_by_role("button", name="진단 정보 복사").click()
             copied = page.evaluate("navigator.clipboard.readText()")

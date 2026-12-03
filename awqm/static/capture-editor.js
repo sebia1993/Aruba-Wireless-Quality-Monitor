@@ -35,25 +35,68 @@ const captureEditor = (() => {
     return found.length === blocks.length ? found : [];
   }
 
-  // Entire, known legend paragraphs only. Never classify a data row by a repeated prefix.
+  // Recognize complete, command-specific notes. The original bytes, including
+  // spacing and case, still have to match the earlier paragraph before folding.
+  const channel = 'channel followed by "*" indicates channel selected due to unsupported configured channel';
+  const spectrum = '"spectrum" followed by "^" indicates local spectrum override in effect';
+  const activeNotes = new Set([channel, spectrum,
+    "channel flags: +/- = 40 mhz, e = 80 mhz, s = 160 mhz, e+e = 80 + 80 mhz (i.e. 36e+149e)",
+    "cluster role: u = uac, a = aac, su = standby uac , sa = standby aac"]);
+  const bssNotes = new Set([channel, spectrum,
+    "fm (forward mode): t-tunnel, s-split, d-decrypt tunnel, b-bridge (s-standard, p-persistent, b-backup, a-always), n-anyspot",
+    "cluster (cluster role): u-uac, a-aac, su-standby uac, sa-standby aac"]);
+  const equalFlag = /^[a-z0-9][+-]?\s*=\s*[a-z0-9][a-z0-9 ./()+,%_-]*$/;
+  const colonFlag = /^[a-z0-9]\s*:\s*[a-z0-9][a-z0-9 ./()+%_-]*$/;
+  const phyType = /^(ht\s*:\s*high throughput|vht\s*:\s*very high throughput|he\s*:\s*high efficiency|eht\s*:\s*extremely high throughput)$/;
+  const phyOption = /^(\d+(?:p\d+)?\s*:\s*\d+\s*mhz(?:\s*\+\s*\d+\s*mhz)?|t\s*:\s*turbo-rates\s*\(256-qam\))$/;
+
   function legendEnd(command, lines, start) {
-    const first = tidy(lines[start]).replace(/\\r$/, "").replace(/\.$/, "");
-    if (command === "show ap radio-summary") {
-      const second = tidy(lines[start+1] || "").replace(/\\r$/, "").replace(/\.$/, "");
-      if (/^ap followed by "\^" indicates that spe?ctrum monitoring is enabled? on the radio in ap mode$/.test(first) &&
-          /^ap followed by "\?" indicates that spe?ctrum monitoring is enabled? on a radio that does not support it$/.test(second)) return start+1;
+    let next = start, last = start-1;
+    const line = () => (lines[next]?.length <= 4096 ? tidy(lines[next]).replace(/\\r$/, "") : "");
+    const sentence = () => line().replace(/\.$/, "");
+    function consume() {
+      last = next++;
+      while (next < lines.length && !lines[next].trim()) next++;
     }
-    if (["show ap bss-table", "show ap active details"].includes(command) &&
-        first === 'channel followed by "*" indicates channel selected due to unsupported configured channel') return start;
-    if (command === "show ap association" && first === "the phy column shows client's operational capabilities for current association") return start;
-    if (!["show ap active details", "show ap database long", "show ap bss-table"].includes(command)) return -1;
-    const flag = /^flags\s*:?\s*(.*)$/.exec(first);
-    if (!flag) return -1;
-    const definitions = s => s.replace(/;$/, "").split(";").every(part => /^\s*[a-z0-9][+-]?\s*=\s*[a-z0-9][a-z0-9 ./()+,%_-]*$/i.test(part));
-    if (flag[1] && !definitions(flag[1])) return -1;
-    let end = start;
-    while (end+1 < lines.length && definitions(lines[end+1].trim())) end++;
-    return end > start || flag[1] ? end : -1;
+    function readFlags(delimiter, pattern) {
+      const flag = /^flags(?:\s*:\s*(.*))?$/.exec(line());
+      if (!flag) return;
+      const valid = s => (s.endsWith(delimiter) ? s.slice(0,-1) : s)
+        .split(delimiter).every(part => pattern.test(part.trim()));
+      if (flag[1] && !valid(flag[1])) return;
+      const before = [next,last];
+      consume();
+      const definitionsStart = next;
+      while (valid(line())) consume();
+      if (!flag[1] && next === definitionsStart) [next,last] = before;
+    }
+    if (command === "show ap radio-summary") {
+      if (!/^ap followed by "\^" indicates that spe?ctrum monitoring is enabled? on the radio in ap mode$/.test(sentence())) return -1;
+      consume();
+      if (!/^ap followed by "\?" indicates that spe?ctrum monitoring is enabled? on a radio that does not support it$/.test(sentence())) return -1;
+      consume();
+    } else if (command === "show ap association") {
+      if (sentence() !== "the phy column shows client's operational capabilities for current association") return -1;
+      consume();
+      readFlags(",",colonFlag);
+      const phyDef = value => {
+        const [type,...options] = value.replace(/;$/, "").split(";").map(s => s.trim());
+        return phyType.test(type) && options.every(s => phyOption.test(s));
+      };
+      const heading = /^phy details\s*:\s*(.*)$/.exec(line());
+      if (heading && phyDef(heading[1])) {
+        consume();
+        while (phyDef(line())) consume();
+        if (/^<n>ss\s*:\s*<n> spatial streams$/.test(line())) consume();
+      }
+    } else if (command === "show ap bss-table") {
+      while (bssNotes.has(sentence())) consume();
+      readFlags(";",equalFlag);
+    } else if (command === "show ap active details" || command === "show ap database long") {
+      readFlags(";",equalFlag);
+      if (command === "show ap active details") while (activeNotes.has(sentence())) consume();
+    }
+    return last;
   }
 
   function buildNormalizedSegments(result) {
