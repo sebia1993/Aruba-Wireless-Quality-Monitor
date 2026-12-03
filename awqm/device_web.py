@@ -8,7 +8,6 @@ import time
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from . import __version__
 from .collection_owner import CollectionBusy
-from .collector import AP
 from .device_monitor import DeviceMonitor, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
@@ -64,9 +63,6 @@ class _LoginBatch:
     remaining: deque
     probe: bool
     current: str = ""
-    once: bool = False
-    capture: object = None
-    detail: tuple | None = None
 
 
 class DeviceWeb:
@@ -160,8 +156,6 @@ class DeviceWeb:
             if self.batch is not None:
                 if self.batch.probe:
                     batch_oneshot = "probe"
-                elif self.batch.once:
-                    batch_oneshot = "observe_once"
                 else:
                     pending_monitor_ids = tuple(
                         p.id for p in self.batch.remaining if p.id not in self.monitored
@@ -369,23 +363,13 @@ class DeviceWeb:
         username, password, _ = self.profiles.shared_credentials()
         if not password or username != profile.username:
             raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
-        options = {}
-        if batch.once:
-            options["once"] = True
-            if batch.capture is not None:
-                options["capture"] = batch.capture
-            if batch.detail is not None:
-                options["detail"] = batch.detail
-        login = self.monitor.start(profile, password, probe=batch.probe, **options)
+        login = self.monitor.start(profile, password, probe=batch.probe)
         self.checks[profile.id] = "testing"
         self.unsaved_names.discard(profile.id)
         self.alert_conditions.pop(profile.id, None)
         if batch.probe:
             self.monitored.discard(profile.id)
             self._oneshot_kinds[profile.id] = "probe"
-        elif batch.once:
-            self.monitored.discard(profile.id)
-            self._oneshot_kinds[profile.id] = "observe_once"
         else:
             self.monitored.add(profile.id)
             self._oneshot_kinds.pop(profile.id, None)
@@ -435,13 +419,13 @@ class DeviceWeb:
         except (ValueError, RuntimeError, OSError):
             self.unsaved_names.add(id)
 
-    def _begin_sequence(self, action, id, *, capture=None, detail=None):
+    def _begin_sequence(self, action, id):
         if self.batch is not None:
             if action == "start_all" and not self.batch.probe:
                 return {"ok": True}
             raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
         saved = self._saved()
-        single = action in ("test_one", "observe_once")
+        single = action == "test_one"
         if single and id not in saved:
             raise ValueError("등록된 WLC를 선택하세요.")
         targets = [saved[id]] if single else list(saved.values())
@@ -452,7 +436,7 @@ class DeviceWeb:
                 return {"ok": True}
             raise ValueError("연결할 장비를 등록하거나 진행 중인 점검을 중지하세요.")
         self.monitor.reset_login_block()
-        batch = _LoginBatch(deque(targets), probe, once=action == "observe_once", capture=capture, detail=detail)
+        batch = _LoginBatch(deque(targets), probe)
         login = self._next_login(batch)
         for p in batch.remaining:
             self.checks[p.id] = "pending"
@@ -523,17 +507,11 @@ class DeviceWeb:
                     }
                 return view_meta.to_dict()
             if action == "check" and valid_key:
-                if set(data) == {"action", "view", "id", "run_id"} and isinstance(data["run_id"], str):
-                    return {"active": self.captures.active(owner, key, data["run_id"])}
                 if (set(data) == {"action", "view", "id", "run_id", "snapshot_id"}
                         and isinstance(data["run_id"], str) and isinstance(data["snapshot_id"], str)):
                     return {"active": self.captures.active_recent(owner, key, data["snapshot_id"], data["run_id"])}
                 raise ValueError("로컬 진단 요청을 확인하세요.")
             if action == "view" and valid_key:
-                if set(data) == {"action", "view", "id", "command", "run_id"}:
-                    if not isinstance(data["run_id"], str) or not isinstance(data["command"], str):
-                        raise ValueError("실행과 명령을 확인하세요.")
-                    return {"capture": self.captures.read(owner, key, data["run_id"], data["command"])}
                 if set(data) == {"action", "view", "id", "command", "run_id", "snapshot_id"}:
                     if (not isinstance(data["run_id"], str) or not isinstance(data["command"], str)
                             or not isinstance(data["snapshot_id"], str)):
@@ -542,28 +520,7 @@ class DeviceWeb:
                         owner, key, data["snapshot_id"], data["run_id"], data["command"],
                     )}
                 raise ValueError("로컬 진단 요청을 확인하세요.")
-            rows = self.monitor.state(owner).get("tables", {}).get("AP", ((), ()))[1]
-            if action == "targets" and set(data) == {"action", "id"}:
-                return {"targets": sorted({row[0] for row in rows if row and isinstance(row[0], str)
-                                          and AP.fullmatch(row[0])})}
-            if action != "start" or set(data) != {"action", "id", "view", "detail", "target"}:
-                raise ValueError("로컬 진단 요청을 확인하세요.")
-            detail = None
-            if data["detail"] is not None or data["target"] is not None:
-                target = data["target"]
-                if (not valid_key or data["detail"] not in ("show ap debug client-table", "show ap arm neighbors")
-                        or not isinstance(target, str) or not AP.fullmatch(target)
-                        or not any(row and row[0] == target for row in rows)):
-                    raise ValueError("선택 장비에서 관측한 AP를 선택하세요.")
-                detail = (data["detail"], target)
-            run = self.captures.start(owner, key) if key is not None else None
-            try:
-                self._begin_sequence("observe_once", owner, capture=run, detail=detail)
-            except Exception:
-                if run is not None:
-                    self.captures.discard(key)
-                raise
-            return {"ok": True, "run_id": run.run_id if run else None, "expires_in_ms": int(self.captures.ttl * 1000)}
+            raise ValueError("로컬 진단 요청을 확인하세요.")
 
     def dispatch(self, data):
         if type(data) is not dict or not isinstance(data.get("action"), str):

@@ -188,41 +188,28 @@ class LocalCaptureHTTPTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_dedicated_post_is_authenticated_and_raw_never_enters_snapshot_or_unrelated_view(self):
-        start = {"action":"start","id":"WLC-1","view":KEY,"detail":None,"target":None}
-        for wrong in ({"Origin":"https://outside.invalid"},{"Host":"outside.invalid"},{"X-AWQM-Settings":"wrong"}):
-            self.assertEqual(self.request(start,headers=wrong)[0],403)
-        self.assertEqual(self.request({},method="GET")[0],404)
+    def test_removed_actions_are_rejected_before_collection_or_grant_creation(self):
+        common = {"id": "WLC-1", "view": KEY}
+        requests = [
+            {"action": "start", **common, "detail": None, "target": None},
+            {"action": "start", **common, "view": None, "detail": None, "target": None},
+            {"action": "start", **common, "detail": "show ap arm neighbors", "target": "AP-1"},
+            {"action": "targets", "id": "WLC-1"},
+            {"action": "check", **common, "run_id": "1" * 32},
+            {"action": "view", **common, "run_id": "1" * 32, "command": RADIO},
+        ]
+        with patch.object(self.devices.captures, "start", side_effect=AssertionError("legacy lease")), \
+                patch.object(self.devices.captures, "open_recent", side_effect=AssertionError("new grant")), \
+                patch.object(self.devices, "_begin_sequence", side_effect=AssertionError("collection")), \
+                patch("awqm.device_profiles.open_session", side_effect=AssertionError("SSH")):
+            for request in requests:
+                with self.subTest(action=request["action"]):
+                    self.assertEqual(self.request(request)[0], 400)
         self.assertEqual(self.monitor.calls, [])
-        code, cache, raw = self.request(start)
-        self.assertEqual((code,cache),(200,"no-store"))
-        run = json.loads(raw)["run_id"]
-        self.assertNotIn(MARKER,raw)
-        before = self.monitor.calls.copy()
-        ordinary = self.request({"action":"read","id":"WLC-1","table":"명령 결과","page":0},path="/api/desktop/devices")[2]
-        self.assertNotIn(MARKER,ordinary)
-        query = {"action":"view","id":"WLC-1","view":KEY,"command":RADIO,"run_id":run}
-        self.assertEqual(json.loads(self.request(query | {"view":"d"*64})[2]), {"capture":None})
-        code, cache, raw = self.request(query)
-        self.assertEqual((code,cache),(200,"no-store"))
-        self.assertEqual(json.loads(raw)["capture"]["run_id"],run)
-        self.assertIn(MARKER,raw)
-        self.assertEqual(self.request({"action":"close","view":KEY})[0],200)
-        self.assertEqual(json.loads(self.request(query)[2]), {"capture":None})
-        self.assertEqual(self.monitor.calls,before)
-
-    def test_normal_run_populates_recent_cache_without_allocating_detail_view_and_detail_requires_target(self):
-        start = {"action":"start","id":"WLC-1","view":None,"detail":None,"target":None}
-        self.assertEqual(self.request(start)[0],200)
-        self.assertFalse(self.monitor.calls[-1][3])
-        # Explicit detail views are NOT allocated automatically; routine recent cache IS populated.
         self.assertFalse(self.devices.captures._views)
-        self.assertIsNotNone(self.devices.captures.recent_metadata("WLC-1", RADIO))
-        self.assertEqual(json.loads(self.request({"action":"targets","id":"WLC-1"})[2])["targets"],["AP-1"])
-        detail = start | {"view":KEY,"detail":"show ap debug client-table","target":"unknown"}
-        self.assertEqual(self.request(detail)[0],400)
-        self.assertEqual(self.request(detail | {"target":"AP-1"})[0],200)
-        self.assertEqual(self.monitor.calls[-1],("WLC-1",True,False,True,("show ap debug client-table","AP-1")))
+        self.assertFalse(self.devices.captures._grants)
+        self.assertIsNone(self.devices.captures.recent_metadata("WLC-1", RADIO))
+        self.assertEqual(self.request({}, method="GET")[0], 404)
 
     def test_recent_open_view_check_close_trigger_no_collection_and_enforce_owner_epoch_isolation(self):
         # Routine start_all collects without precision mode.
@@ -259,6 +246,10 @@ class LocalCaptureHTTPTests(unittest.TestCase):
 
             # Valid open for WLC-1 creates a grant with no-store and no raw marker.
             gkey = "2" * 64
+            open_request = {"action": "open", "id": "WLC-1", "snapshot_id": snap_id, "view": gkey}
+            check_request = open_request | {"action": "check", "run_id": run_id}
+            view_request = check_request | {"action": "view", "command": RADIO}
+            close_request = {"action": "close", "view": gkey}
             code, cache, opened_body = self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap_id, "view": gkey})
             self.assertEqual((code, cache), (200, "no-store"))
             self.assertNotIn(MARKER, opened_body)
@@ -266,10 +257,19 @@ class LocalCaptureHTTPTests(unittest.TestCase):
             self.assertTrue(opened["granted"])
             self.assertEqual((opened["snapshot_id"], opened["run_id"], opened["command"]), (snap_id, run_id, RADIO))
 
+            for wrong in ({"Origin": "https://outside.invalid"}, {"Host": "outside.invalid"},
+                          {"X-AWQM-Settings": "wrong"}):
+                for request in (open_request, check_request, view_request, close_request):
+                    with self.subTest(request=request["action"], header=next(iter(wrong))):
+                        code, _, body = self.request(request, headers=wrong)
+                        self.assertEqual(code, 403)
+                        self.assertNotIn(MARKER, body)
+
             # Check grant without reading raw.
             with patch.object(self.devices.captures, "read_recent", side_effect=AssertionError("raw access")):
                 chk = {"action": "check", "id": "WLC-1", "view": gkey, "run_id": run_id, "snapshot_id": snap_id}
-                self.assertEqual(json.loads(self.request(chk)[2]), {"active": True})
+                code, cache, checked = self.request(chk)
+                self.assertEqual((code, cache, json.loads(checked)), (200, "no-store", {"active": True}))
                 self.assertEqual(json.loads(self.request(chk | {"id": "WLC-2"})[2]), {"active": False})
                 self.assertEqual(json.loads(self.request(chk | {"view": "3" * 64})[2]), {"active": False})
 
@@ -283,7 +283,7 @@ class LocalCaptureHTTPTests(unittest.TestCase):
             self.assertEqual(json.loads(viewed_body)["capture"]["snapshot_id"], snap_id)
 
             # Close releases grant ONLY; recent snapshot remains reopenable with a new key!
-            self.assertEqual(self.request({"action": "close", "view": gkey})[0], 200)
+            self.assertEqual(self.request(close_request)[:2], (200, "no-store"))
             self.assertEqual(json.loads(self.request(vreq)[2]), {"capture": None})
             gkey2 = "5" * 64
             reopened = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap_id, "view": gkey2})[2])
@@ -347,16 +347,6 @@ class LocalCaptureHTTPTests(unittest.TestCase):
         # App close revokes and returns 503.
         self.devices.close()
         self.assertEqual(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_c, "view": "a" * 63 + "7"})[0], 503)
-
-    def test_lease_check_returns_only_authorization_and_never_reads_capture(self):
-        start = {"action":"start","id":"WLC-1","view":KEY,"detail":None,"target":None}
-        run = json.loads(self.request(start)[2])["run_id"]
-        check = {"action":"check", "id":"WLC-1", "view":KEY, "run_id":run}
-        with patch.object(self.devices.captures, "read", side_effect=AssertionError("raw access")):
-            self.assertEqual(json.loads(self.request(check)[2]), {"active":True})
-            self.assertEqual(json.loads(self.request(check | {"run_id":"b"*32})[2]), {"active":False})
-            self.devices.captures.discard_device("WLC-1")
-            self.assertEqual(json.loads(self.request(check)[2]), {"active":False})
 
     def test_unexpected_capture_exception_text_never_reaches_the_browser(self):
         with patch.object(self.devices,"capture_request",side_effect=ValueError(MARKER)):

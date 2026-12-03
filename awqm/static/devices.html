@@ -44,13 +44,7 @@
     <button type="button" id="remove">등록 삭제</button>
   </div>
 </section>
-<section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div><fieldset id="capture-controls"><legend>선택 장비 1회 관측</legend>
-  <div class="actions"><label class="check"><input type="checkbox" id="capture-enable" autocomplete="off">정밀 진단</label>
-  <label id="capture-detail-label" hidden>추가 명령<select id="capture-detail"><option value="">기본 관측만</option><option value="show ap debug client-table">Client</option><option value="show ap arm neighbors">Neighbors</option></select></label>
-  <label id="capture-target-label" hidden>관측된 AP<select id="capture-target"></select></label>
-  <button type="button" id="capture-start" disabled>선택 장비 1회 실행</button></div>
-  <p id="capture-hint">일반 점검에서 수집된 기본 명령 원문은 명령 결과의 수집 원문 보기에서 바로 확인할 수 있습니다. 정밀 진단은 AP 대상 추가 명령(Client/Neighbors) 1회 실행에 사용합니다.</p>
-</fieldset>
+<section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
 <p id="observed" role="status"></p><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
 <section id="operations" hidden><h3>수집 설정</h3><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div><h3>데이터 및 백업</h3><p>로컬 관측은 현재 실행 중의 최신 결과만 표시합니다. 장기 이력·보존·백업은 승인된 운영 서비스에서 관리합니다. 이 화면은 보존 데이터를 삭제하거나 백업 정책을 변경하지 않습니다.</p><p>Windows 서비스 등록, 재시작 및 업데이트는 트레이의 서비스 관리 창을 사용하세요.</p></section>
 <dialog id="capture-view" aria-labelledby="capture-title">
@@ -60,13 +54,6 @@
   <div id="capture-update" class="capture-update" hidden><span id="capture-update-text" role="status"></span><button type="button" id="capture-latest">최근 원문 열기</button></div>
   <p id="capture-notice" role="status"></p>
   <div id="capture-data"></div>
-  <fieldset><legend>현장 결과 공유용 체크표</legend>
-    <label>첫 불일치 패턴<select id="capture-pattern">
-      <option value="U">U · 미확정</option><option value="A">A · SSH 수신·페이징·종료</option>
-      <option value="B">B · 전처리·줄바꿈</option><option value="C">C · 표 선택·블록 분리</option>
-      <option value="D">D · 열 경계·타입·단위</option><option value="E">E · 저장·조회·화면 표시</option>
-    </select></label><button type="button" id="capture-copy">체크표 복사</button><span id="capture-copy-status" role="status"></span>
-  </fieldset>
-  <p>일반 점검 원문은 창을 닫아도 앱 실행 중 메모리 보관 한도 내에서 다시 열 수 있습니다. 정밀 진단 추가 실행 원문은 닫거나 만료되면 지워집니다.</p>
+  <p>창을 닫아도 보관 중인 일반 점검 원문은 추가 연결 없이 다시 열 수 있습니다.</p>
 </dialog>
 </main><script src="/cli-structure.js" defer></script><script src="/devices.js" defer></script><script src="/local-capture.js" defer></script></body></html>

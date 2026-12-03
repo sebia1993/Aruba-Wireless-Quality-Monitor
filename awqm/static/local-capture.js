@@ -6,24 +6,21 @@
     ["show ap debug client-table", "client"], ["show ap arm neighbors", "neighbors"]
   ]);
   const detailCommands = new Set(["show ap debug client-table", "show ap arm neighbors"]);
-  const phases = {A:"SSH 수신·페이징·종료", B:"전처리·줄바꿈", C:"표 선택·블록 분리",
-    D:"열 경계·필드 매핑·타입·단위", E:"저장·조회·화면 표시", U:"미확정"};
   const transport = {complete:"수신 완료", timeout:"타임아웃", disconnected:"연결 종료", cancelled:"수집 취소",
     byte_limit:"수신 한도", capture_limit:"캡처 한도", pager_incomplete:"페이지 수신 미완료",
     terminal_uncertain:"터미널 복원 미확인", unavailable:"수신 확인 불가"};
   const parseStatuses = {parsed:"파싱 성공", partial:"부분 조회", parse_error:"파싱 실패",
     transport_error:"수신 실패", permission_denied:"권한 부족", unsupported:"명령 미지원",
     budget_deferred:"시간 한도 보류"};
-  const modeLabels = {routine:"일반 점검", once:"1회 실행", detail:"정밀 진단"};
+  const modeLabels = {routine:"일반 점검", once:"1회 실행"};
   const kinds = new Map([
     ["selected","선택 표"], ["repeated","반복 머리글"], ["separate","별개 표"], ["rejected","미선택 표"],
     ["preview","진단용 미확정 표"]
   ]);
   const dialog = $("capture-view");
-  let detailLease = null, detailTimer = null;
   let viewer = null, grantTimer = null;
-  let requestOrder = 0, starting = false, targetOrder = 0;
-  let checklist = null, shownSnapshot = null;
+  let requestOrder = 0;
+  let shownSnapshot = null;
 
   function randomKey() {
     return Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
@@ -56,13 +53,6 @@
       releaseGrantKey(key);
     }
   }
-  function releaseDetailLease() {
-    clearTimeout(detailTimer);
-    detailTimer = null;
-    const prev = detailLease;
-    detailLease = null;
-    if (prev?.key) releaseGrantKey(prev.key);
-  }
   function hideUpdateBanner() {
     $("capture-update").hidden = true;
     $("capture-update-text").textContent = "";
@@ -70,31 +60,17 @@
   function clearDialog() {
     ++requestOrder;
     releaseViewerGrant();
-    checklist = shownSnapshot = viewer = null;
+    shownSnapshot = viewer = null;
     $("capture-data").replaceChildren();
     $("capture-command").replaceChildren();
     $("capture-meta").textContent = "";
-    $("capture-copy-status").textContent = $("capture-notice").textContent = "";
+    $("capture-notice").textContent = "";
     $("capture-notice").dataset.incomplete = "false";
     hideUpdateBanner();
     if (dialog.open) dialog.close();
   }
-  function clear() {
-    clearDialog();
-    releaseDetailLease();
-  }
   function closeViewer() {
-    const wasDetail = viewer?.mode === "detail";
     clearDialog();
-    if (wasDetail) releaseDetailLease();
-  }
-  function reset() {
-    clear();
-    ++targetOrder;
-    $("capture-enable").checked = false;
-    $("capture-detail").value = "";
-    $("capture-target").replaceChildren();
-    update();
   }
   function expireRecentGrant(grantKey) {
     if (!viewer || viewer.grantKey !== grantKey) return;
@@ -151,15 +127,6 @@
   }
   function update() {
     const currentUser = snapshot?.account?.username || "";
-    if (detailLease) {
-      const leaseSlot = snapshot?.slots.find(s => s.id === detailLease.id);
-      if (snapshot?.handoff_pending || !leaseSlot || leaseSlot.profile.host !== detailLease.host ||
-          leaseSlot.hostname_status === "key_changed" || currentUser !== detailLease.username) {
-        const viewingDetail = viewer?.mode === "detail";
-        releaseDetailLease();
-        if (viewingDetail) clearDialog();
-      }
-    }
     if (viewer && dialog.open) {
       const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
       const ownerSource = ownerSlot?.sources.find(s => s.command === viewer.command);
@@ -181,113 +148,25 @@
         } else if (viewer.mode === "empty" && latestId) {
           $("capture-update-text").textContent = "새 수집 결과가 도착했습니다.";
           $("capture-update").hidden = false;
-        } else if (viewer.grantKey || viewer.mode === "detail") {
+        } else if (viewer.grantKey) {
           hideUpdateBanner();
         }
       }
     }
-    const precise = $("capture-enable").checked;
-    const detail = precise && !!$("capture-detail").value;
-    $("capture-detail-label").hidden = !precise;
-    $("capture-target-label").hidden = !detail;
-    $("capture-start").disabled = starting || busy || !!snapshot?.handoff_pending || !!snapshot?.testing ||
-      !active()?.can_start || !!(detail && !$("capture-target").value);
-    $("capture-hint").textContent = active()?.running
-      ? "점검 중에도 명령 결과의 수집 원문 보기에서 기본 명령 원문을 바로 열 수 있습니다. 1회 정밀 실행을 하려면 진행 중인 점검을 먼저 중지하세요."
-      : "일반 점검에서 수집된 기본 명령 원문은 명령 결과의 수집 원문 보기에서 바로 확인할 수 있습니다. 정밀 진단은 AP 대상 추가 명령(Client/Neighbors) 1회 실행에 사용합니다.";
   }
   async function checkLease() {
-    const checks = [];
-    if (detailLease?.run) {
-      const owner = detailLease;
-      checks.push(
-        request({action:"check", id:owner.id, run_id:owner.run, view:owner.key})
-          .then(result => {
-            if (result.active !== true && detailLease === owner) {
-              const viewingDetail = viewer?.mode === "detail";
-              releaseDetailLease();
-              if (viewingDetail) clearDialog();
-            }
-          })
-          .catch(() => {
-            if (detailLease === owner) {
-              const viewingDetail = viewer?.mode === "detail";
-              releaseDetailLease();
-              if (viewingDetail) clearDialog();
-            }
-          })
-      );
-    }
-    if (viewer?.mode === "recent" && viewer.grantKey && viewer.snapshotId && viewer.runId) {
-      const activeViewer = viewer;
-      const grantKey = activeViewer.grantKey;
-      checks.push(
-        request({action:"check", id:activeViewer.slotId, run_id:activeViewer.runId,
-                 snapshot_id:activeViewer.snapshotId, view:grantKey})
-          .then(result => {
-            if (result.active !== true && viewer === activeViewer && viewer.grantKey === grantKey) {
-              clearDialog();
-            }
-          })
-          .catch(() => {
-            if (viewer === activeViewer && viewer.grantKey === grantKey) clearDialog();
-          })
-      );
-    }
-    if (checks.length) await Promise.all(checks);
-  }
-  async function targets() {
-    const order = ++targetOrder;
-    const wanted = $("capture-enable").checked && $("capture-detail").value;
-    $("capture-target").replaceChildren();
-    update();
-    if (!wanted || !selected) return;
+    if (!viewer?.grantKey || !viewer.runId || !viewer.snapshotId) return;
+    const owner = viewer, grantKey = owner.grantKey;
     try {
-      const result = await request({action:"targets", id:selected});
-      if (order !== targetOrder) return;
-      for (const name of result.targets) $("capture-target").add(new Option(name, name));
-      if (!result.targets.length) status("기본 관측을 먼저 실행해 이 장비의 AP 목록을 확인하세요.");
-    } catch (e) { if (order === targetOrder) status(e.message); }
-    update();
-  }
-  async function start() {
-    if ($("capture-start").disabled) return;
-    clearDialog();
-    releaseDetailLease();
-    const precise = $("capture-enable").checked;
-    const detail = precise ? $("capture-detail").value || null : null;
-    const key = precise ? randomKey() : null;
-    const owner = selected;
-    const currentSlot = active();
-    if (key && currentSlot) {
-      detailLease = {key, id:owner, host:currentSlot.profile.host,
-        username:snapshot?.account?.username || "", run:null, expires:0};
+      const result = await request({action:"check", id:owner.slotId, run_id:owner.runId,
+        snapshot_id:owner.snapshotId, view:grantKey});
+      if (!result.active && viewer === owner && owner.grantKey === grantKey) clearDialog();
+    } catch (_) {
+      if (viewer === owner && owner.grantKey === grantKey) clearDialog();
     }
-    starting = true; update();
-    try {
-      const result = await request({action:"start", id:owner, view:key, detail, target:detail ? $("capture-target").value : null});
-      if (key && detailLease?.key !== key) {
-        releaseGrantKey(key);
-        return;
-      }
-      if (detailLease) {
-        detailLease.run = result.run_id;
-        detailLease.expires = Date.now() + result.expires_in_ms;
-        detailTimer = setTimeout(() => {
-          const viewingDetail = viewer?.mode === "detail";
-          releaseDetailLease();
-          if (viewingDetail) clearDialog();
-        }, result.expires_in_ms);
-      }
-      $("capture-enable").checked = false;
-      $("capture-detail").value = "";
-      $("capture-target").replaceChildren();
-      status("선택한 장비의 1회 관측을 요청했습니다.");
-      await refresh();
-    } catch (e) { if (detailLease?.key === key) releaseDetailLease(); status(e.message); }
-    finally { starting = false; update(); }
   }
-  function emptyNotice(command, cap) {
+  function emptyNotice(slot, source) {
+    const cap = source?.capture;
     const availability = cap?.availability || "not_collected";
     if (availability === "unattributable") {
       return "해당 명령의 응답인지 확인할 수 없어 이 시도의 원문은 제공되지 않습니다.";
@@ -304,29 +183,25 @@
     if (availability === "collecting") {
       return "현재 이 명령을 수집 중입니다. 수집 완료 후 원문을 열 수 있습니다.";
     }
-    if (detailCommands.has(command)) {
-      return "이 실행의 원문 없음 · 정밀 진단을 켜고 관측된 AP를 선택해 1회 실행하세요.";
+    if (detailCommands.has(source?.command) || !commands.has(source?.command)) {
+      return "이 명령은 일반 점검의 원문 수집 대상이 아닙니다.";
     }
-    return "아직 수집된 원문이 없습니다. 일반 점검의 다음 수집을 기다려 주세요.";
+    if (source?.status === "permission_denied") return "조회 권한이 없어 보관된 원문이 없습니다.";
+    if (source?.status === "unsupported") return "이 장비가 지원하지 않는 명령입니다.";
+    if (source?.status === "cpu_protection") return "CPU 보호로 이번 주기의 명령 실행을 보류했습니다.";
+    if (source?.status === "budget_deferred") return "수집 시간 한도로 이번 주기의 명령 실행을 보류했습니다.";
+    if (slot.running && !slot.retry_at && source?.next_due_at) {
+      return "아직 수집된 원문이 없습니다. 일반 점검의 다음 수집을 기다려 주세요.";
+    }
+    if (slot.status === "중지됨") return "점검이 중지되었습니다. 아직 수집된 원문이 없습니다.";
+    if (!slot.running) return "현재 점검이 실행 중이지 않습니다. 아직 수집된 원문이 없습니다.";
+    return "아직 수집된 원문이 없습니다. 이 명령의 다음 수집 시각은 정해지지 않았습니다.";
   }
   function section(parent, title, content) {
     const details = el("details");
     details.open = true;
     details.append(el("summary", title), content);
     parent.append(details);
-  }
-  function populateChecklist(capture) {
-    checklist.prompt = capture.prompt_seen ? "확인" : "미확인";
-    checklist.pages = capture.page_transitions > 0 ? "전환 있음" : "없음";
-    checklist.limits = capture.truncated || ["timeout","byte_limit","capture_limit","pager_incomplete"].includes(capture.transport) ? "있음" : "없음";
-    const code = capture.diagnostics?.reason_code ?? capture.diagnostics?.structure?.reason_code;
-    if (typeof code === "string" && (Object.hasOwn(parseReasonLabels, code) || Object.hasOwn(structureReasons, code))) {
-      checklist.reason = code;
-    } else if (code == null && capture.status === "parsed") {
-      checklist.reason = "없음";
-    }
-    checklist.blocks = capture.table.blocks.map(block =>
-      (kinds.get(block.kind) || "표") + (block.rows.length ? " 행 있음" : " 행 없음")).join(", ") || "표 없음";
   }
   function renderRawConsole(result) {
     const consoleBox = el("div");
@@ -429,14 +304,12 @@
       lead = "이번 주기 미실행 · 아래 원문은 이전 실행";
     } else if (result.status === "parse_error" && ownerSource?.last_success_at) {
       lead = "최근 시도는 파싱 실패 · 관측 표는 마지막 정상값을 표시 중";
-    } else if (isStopped && result.mode !== "detail") {
+    } else if (isStopped) {
       lead = "점검 중지 · 마지막 수집 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
-    } else if (result.mode === "routine") {
-      lead = "일반 점검에서 수집한 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     } else if (result.mode === "once") {
       lead = "1회 실행에서 수집한 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     } else {
-      lead = "정밀 진단에서 수집한 원문";
+      lead = "일반 점검에서 수집한 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     }
 
     message.dataset.incomplete = String(result.incomplete);
@@ -498,52 +371,21 @@
     const ownerSource = ownerSlot?.sources.find(s => s.command === command);
     $("capture-data").replaceChildren();
     $("capture-meta").textContent = ownerSlot ? deviceName(ownerSlot) + " · " + command : command;
-    $("capture-copy-status").textContent = $("capture-notice").textContent = "";
+    $("capture-notice").textContent = "";
     $("capture-notice").dataset.incomplete = "false";
-    $("capture-pattern").value = "U";
-    checklist = {command:commands.get(command) || "모름", prompt:"모름", pages:"모름", limits:"모름",
-      reason:"모름", blocks:"모름"};
     if (!ownerSlot || !command) {
       $("capture-notice").textContent = "선택 장비 정보를 확인할 수 없습니다.";
       return;
     }
 
     const currentUser = snapshot?.account?.username || "";
-    const detailMatches = explicitSnapshotId === null && detailLease &&
-      detailLease.id === ownerSlot.id && detailLease.run &&
-      detailLease.run === ownerSource?.run_id && Date.now() < detailLease.expires;
-    if (detailMatches) {
-      const lease = detailLease;
-      viewer = {mode:"detail", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
-        command, snapshotId:null, runId:lease.run, grantKey:null, grantExpires:lease.expires,
-        availability:"available", relation:"same_attempt", captureMode:"detail", capturedAt:null};
-      try {
-        const {capture} = await request({action:"view", id:lease.id, command, run_id:lease.run, view:lease.key});
-        if (order !== requestOrder || !dialog.open || viewer?.mode !== "detail") return;
-        if (!capture || !capture.expires_in_ms) {
-          $("capture-notice").textContent = emptyNotice(command, ownerSource?.capture);
-          return;
-        }
-        clearTimeout(detailTimer);
-        lease.expires = Math.min(lease.expires, Date.now() + capture.expires_in_ms);
-        detailTimer = setTimeout(() => {
-          const viewingDetail = viewer?.mode === "detail";
-          releaseDetailLease();
-          if (viewingDetail) clearDialog();
-        }, Math.max(0, lease.expires - Date.now()));
-        populateChecklist(capture);
-        showData(capture, ownerSlot, ownerSource, viewer);
-      } catch (e) { if (order === requestOrder) $("capture-notice").textContent = e.message; }
-      return;
-    }
-
     const cap = ownerSource?.capture || null;
     const targetSnapshotId = explicitSnapshotId || cap?.snapshot_id || null;
     if (!targetSnapshotId) {
       viewer = {mode:"empty", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
         command, snapshotId:null, runId:ownerSource?.run_id || null, grantKey:null, grantExpires:0,
         availability:cap?.availability || "not_collected", relation:cap?.relation || "same_attempt"};
-      $("capture-notice").textContent = emptyNotice(command, cap);
+      $("capture-notice").textContent = emptyNotice(ownerSlot, ownerSource);
       return;
     }
 
@@ -596,7 +438,6 @@
       clearTimeout(grantTimer);
       viewer.grantExpires = Math.min(viewer.grantExpires, Date.now() + capture.expires_in_ms);
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, viewer.grantExpires - Date.now()));
-      populateChecklist(capture);
       showData(capture, ownerSlot, ownerSource, viewer);
     } catch (e) {
       if (viewer?.grantKey === grantKey) releaseViewerGrant();
@@ -629,35 +470,14 @@
     const latestId = ownerSource?.capture?.snapshot_id || null;
     if (latestId) load(latestId);
   }
-  async function copyChecklist() {
-    if (!checklist) return;
-    const pattern = $("capture-pattern").value;
-    if (!Object.hasOwn(phases, pattern)) return;
-    const version = /^\d+\.\d+\.\d+$/.test(snapshot?.collector_version) ? snapshot.collector_version : "모름";
-    const text = ["수집기 버전 " + version, "명령 키 " + checklist.command, "종료 프롬프트 " + checklist.prompt,
-      "페이지 " + checklist.pages, "제한·타임아웃 " + checklist.limits, "첫 불일치 " + phases[pattern], "패턴 " + pattern,
-      "파싱 코드 " + checklist.reason, "③ 표시 행 " + checklist.blocks].join(" / ");
-    try { await navigator.clipboard.writeText(text); $("capture-copy-status").textContent = "체크표를 복사했습니다."; }
-    catch (_) { $("capture-copy-status").textContent = "체크표 복사 권한을 확인하세요."; }
-  }
-  window.localCapture = {open, clear:reset, update, checkLease};
-  $("capture-start").addEventListener("click", start);
-  $("capture-enable").addEventListener("change", targets);
-  $("capture-detail").addEventListener("change", targets);
-  $("capture-target").addEventListener("change", update);
+  window.localCapture = {open, clear:clearDialog, update, checkLease};
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());
   $("capture-latest").addEventListener("click", openLatest);
-  $("capture-copy").addEventListener("click", copyChecklist);
   dialog.addEventListener("cancel", e => {e.preventDefault(); closeViewer();});
   for (const name of ["copy", "cut", "dragstart", "contextmenu"]) $("capture-data").addEventListener(name, e => e.preventDefault());
-  window.addEventListener("pagehide", reset);
+  window.addEventListener("pagehide", clearDialog);
   document.addEventListener("visibilitychange", () => {
-    if (detailLease?.expires && Date.now() >= detailLease.expires) {
-      const viewingDetail = viewer?.mode === "detail";
-      releaseDetailLease();
-      if (viewingDetail) clearDialog();
-    }
     if (viewer?.mode === "recent" && viewer.grantExpires && Date.now() >= viewer.grantExpires) {
       expireRecentGrant(viewer.grantKey);
     }

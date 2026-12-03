@@ -89,32 +89,17 @@ class DesktopAlertsTests(unittest.TestCase):
 
         wlc1_gate = Event()
         wlc2_gate = Event()
-        once_gate = Event()
-        once_entered = Event()
         connect_calls = []
-
-        class GatedSession(FixtureSession):
-            def __init__(self, index, gate=None, entered=None):
-                super().__init__(index)
-                self._gate = gate
-                self._entered = entered
-
-            def run(self, name, **kwargs):
-                if self._entered is not None and name == "show cpuload":
-                    self._entered.set()
-                if self._gate is not None and name == "show cpuload":
-                    self._gate.wait(3)
-                return super().run(name, **kwargs)
 
         def factory(profile, password, *, stopped):
             connect_calls.append(profile.id)
             if profile.id == "WLC-1":
                 wlc1_gate.wait(3)
-                return GatedSession(1)
+                return FixtureSession(1)
             if profile.id == "WLC-2":
                 wlc2_gate.wait(3)
-                return GatedSession(2)
-            return GatedSession(3, gate=once_gate, entered=once_entered)
+                return FixtureSession(2)
+            return FixtureSession(3)
 
         with TemporaryDirectory() as root:
             profiles = Profiles(root)
@@ -170,25 +155,6 @@ class DesktopAlertsTests(unittest.TestCase):
                 Event().wait(0.01)
             self.assertIsNone(web.tray_snapshot().oneshot_activity)
             self.assertEqual(web.tray_snapshot().monitored_ids, ())
-
-            # One-shot diagnostic remains classified as 'observe_once' even after login batch completes while _poll runs.
-            web.capture_request({"action": "start", "id": "WLC-3", "view": "a" * 64, "detail": None, "target": None})
-            self.assertTrue(once_entered.wait(3))
-            # Wait until login batch clears while _poll is still blocked on once_gate.
-            for _ in range(100):
-                with web.lock:
-                    if web.batch is None:
-                        break
-                Event().wait(0.01)
-            once_snap = available_snapshot()
-            self.assertEqual(once_snap.oneshot_activity, "observe_once")
-            self.assertEqual(once_snap.monitored_ids, ())
-            once_gate.set()
-            for _ in range(200):
-                if web.tray_snapshot().oneshot_activity is None and web.tray_snapshot().ownership == "idle":
-                    break
-                Event().wait(0.01)
-            self.assertIsNone(web.tray_snapshot().oneshot_activity)
 
             # Continuous monitoring batch: WLC-1 started, WLC-2 & WLC-3 pending in batch.
             wlc1_gate.clear()

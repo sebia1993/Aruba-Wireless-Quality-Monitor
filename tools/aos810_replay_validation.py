@@ -100,7 +100,7 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
     events = {}
     def observe(session, **kwargs):
         data, times, results = collect_readings(session, **kwargs)
-        if kwargs["capture"] is not None:
+        if isinstance(session, ShellSession) and kwargs["capture"] is not None:
             events.update(run_id=kwargs["capture"].run_id, cpu=data[CPU],
                           result=_controller_result("WLC-1", dict(data), times, results))
         return data, times, results
@@ -116,20 +116,24 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
             devices.close()
 
 
+def wait_for_routine(page):
+    page.wait_for_function("""() => {
+        const sources = snapshot?.slots[0]?.sources;
+        return !busy && sources?.length && sources.every(s => s.run_id &&
+            s.capture?.snapshot_id && s.capture.run_id === s.run_id);
+    }""")
+
+
 def verify(browser):
     with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_radio=True) as (url, events, wire):
         page = browser.new_page()
         page.set_default_timeout(12000)
         try:
             page.goto(url)
-            page.locator("#device-nav [data-view=observations]").click()
-            page.locator("#observed-slot").select_option("WLC-2")
-            page.locator("#capture-start").click()
-            expect(page.locator('#source-results tr[data-command="show ap radio-summary"]')).to_contain_text("조회 성공")
-            page.locator("#observed-slot").select_option("WLC-1")
-            page.locator("#capture-enable").check()
-            page.locator("#capture-start").click()
-            page.wait_for_function("() => !document.querySelector('#source-results').textContent.includes('첫 관측 대기') && document.querySelector('#source-results').textContent.includes('조회 성공')")
+            page.locator("#start").click()
+            wait_for_routine(page)
+            page.wait_for_function("""() => snapshot?.slots[1]?.sources.some(
+                s => s.command === 'show ap radio-summary' && s.status === 'parsed')""")
             with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/devices") and
                                       (resp.request.post_data_json or {}).get("table") == "Radio") as result:
                 page.locator("#table").select_option("Radio")
@@ -291,9 +295,8 @@ def verify_private_preview(browser, *, mismatched_total=False):
         page = browser.new_page()
         try:
             page.goto(url)
-            page.locator("#device-nav [data-view=observations]").click()
-            page.locator("#capture-enable").check()
-            page.locator("#capture-start").click()
+            page.locator("#start").click()
+            wait_for_routine(page)
             source = page.locator(f'#source-results tr[data-slot="WLC-1"][data-command="{RADIO}"]')
             expect(source).to_contain_text("해석 실패")
             with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and

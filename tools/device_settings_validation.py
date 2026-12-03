@@ -254,7 +254,8 @@ def configure(call, password, *, remember=False, start=False):
                  "hosts": HOSTS})
 
 
-def check_packaged_radio_blocks(call, capture, device_id, controller_state, *, scenario):
+def check_packaged_radio_blocks(call, capture, device_id, controller, *, scenario):
+    sessions, _, controller_state = controller
     private = browser_api(capture, endpoint="local-capture")
     key = secrets.token_hex(32)
     original = controller_state["replies"][RADIO_COMMAND]
@@ -273,15 +274,41 @@ def check_packaged_radio_blocks(call, capture, device_id, controller_state, *, s
         total = "Total Radios:3"
         second = second.replace(last_noise, "-85/ 67/ 9")
         last_noise = "-85/ 67/ 9"
+    def radio_report(public):
+        source = next(item for item in public["slots"] if item["id"] == device_id)
+        return next((item for item in source["sources"] if item["command"] == RADIO_COMMAND), {})
+
+    call({"action": "stop", "id": device_id})
+    wait_for("Previous fixture session did not close",
+             lambda: all(session.disconnected.is_set() for session in sessions))
+    previous = radio_report(read(call, device_id, "Radio")).get("run_id")
+    index = len(sessions)
     controller_state["replies"][RADIO_COMMAND] = "\n".join(
         (title, underline, header, rule, first, *notes, repeat_header, repeat_rule, second, total))
-    started = private({"action": "start", "id": device_id, "view": key, "detail": None, "target": None})
     try:
-        request = {"action": "view", "id": device_id, "view": key, "run_id": started["run_id"], "command": RADIO_COMMAND}
-        data = wait_for("Packaged field view did not receive the radio observation",
-                        lambda: private(request)["capture"])
-        blocks = data["table"]["blocks"]
+        call({"action": "start_all"})
+        session = collected(sessions, index, "Routine radio collection did not run")
         expected_status = "parsed" if counted else "parse_error"
+
+        def completed_state():
+            public = read(call, device_id, "Radio")
+            report = radio_report(public)
+            run_id = report.get("run_id")
+            meta = report.get("capture", {})
+            if (run_id and run_id != previous and report["status"] == expected_status
+                    and meta.get("snapshot_id") and meta.get("run_id") == run_id):
+                return public, report
+
+        public, report = wait_for("Packaged dashboard did not publish the new routine radio capture", completed_state)
+        grant = {"id": device_id, "snapshot_id": report["capture"]["snapshot_id"], "view": key}
+        opened = private({"action": "open", **grant})
+        if not opened["granted"] or opened["run_id"] != report["run_id"]:
+            raise RuntimeError("Packaged view did not open this radio snapshot")
+        identity = {**grant, "run_id": report["run_id"]}
+        data = private({"action": "view", **identity, "command": RADIO_COMMAND})["capture"]
+        if not data or data["run_id"] != report["run_id"] or not private({"action": "check", **identity})["active"]:
+            raise RuntimeError("Packaged view did not read the freshly collected radio response")
+        blocks = data["table"]["blocks"]
         kinds = ["selected", "repeated"] if counted else ["preview", "preview"]
         if (data["status"] != expected_status or data["truncated"] or not data["prompt_seen"] or data["page_transitions"]
                 or any(note not in data["normalized"] or note not in data["raw"] for note in notes)
@@ -290,14 +317,6 @@ def check_packaged_radio_blocks(call, capture, device_id, controller_state, *, s
         radio_fields = ("band", "mode", "nf/u/i")
         rows = [tuple(block["rows"][0][block["columns"].index(field)] for field in radio_fields) for block in blocks]
 
-        def completed_state():
-            public = read(call, device_id, "Radio")
-            source = next(item for item in public["slots"] if item["id"] == device_id)
-            report = next((item for item in source["sources"] if item["command"] == RADIO_COMMAND), None)
-            if report and report["run_id"] == started["run_id"] and report["status"] == expected_status:
-                return public, report
-
-        public, report = wait_for("Packaged public dashboard did not report this radio collection", completed_state)
         if (rows != [("5", "AP:44+", "-94/ 24/ 5"), ("2.4", "AP:6", last_noise)]
                 or any(note in json.dumps(blocks) or note in json.dumps(public) for note in notes)):
             raise RuntimeError("Packaged radio cells or public note isolation differed")
@@ -313,9 +332,19 @@ def check_packaged_radio_blocks(call, capture, device_id, controller_state, *, s
             if (report["reason_code"] != "TABLE_ROW_COUNT_MISMATCH" or "-85" in published
                     or (trace["expected_rows"], trace["separated_rows"], trace["stored_rows"]) != (3, 2, None)):
                 raise RuntimeError("A mismatched Total Radios published a new measurement or lost its count evidence")
-    finally:
-        controller_state["replies"][RADIO_COMMAND] = original
         private({"action": "close", "view": key})
+        if private({"action": "check", **identity})["active"] or not slot(call, device_id)["running"]:
+            raise RuntimeError("Closing the viewer did not release only its grant")
+        if session.disconnected.is_set() or len(sessions) != index + 1:
+            raise RuntimeError("Reading a routine snapshot changed its SSH session")
+    finally:
+        try:
+            private({"action": "close", "view": key})
+        finally:
+            call({"action": "stop", "id": device_id})
+            wait_for("Stopped fixture session did not close",
+                     lambda: all(session.disconnected.is_set() for session in sessions))
+            controller_state["replies"][RADIO_COMMAND] = original
 
 
 def verify(entry, report, wait_for_refresh=False):
@@ -467,11 +496,8 @@ def verify(entry, report, wait_for_refresh=False):
                 probed(attempts, len(attempts) - 1)
             if [len(attempts) for attempts, _, _ in devices] != [4, 2, 2 + int(wait_for_refresh), 2, 3, 3]:
                 raise RuntimeError("Unexpected SSH connection")
-            for session_index, scenario in enumerate(("unknown_note", "matching_total", "mismatched_total"), start=2):
-                check_packaged_radio_blocks(call, capture, ids[3], devices[3][2], scenario=scenario)
-                session = collected(devices[3][0], session_index, "Private view did not complete one collection")
-                if not session.disconnected.wait(5):
-                    raise RuntimeError("Private field view retained its fixture SSH connection")
+            for scenario in ("unknown_note", "matching_total", "mismatched_total"):
+                check_packaged_radio_blocks(call, capture, ids[3], devices[3], scenario=scenario)
         database = profile / "AWQM" / "desktop" / "devices.sqlite3"
         with closing(sqlite3.connect(database.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             credentials = db.execute("SELECT id, credential IS NOT NULL FROM profiles ORDER BY id").fetchall()
