@@ -325,15 +325,15 @@ def verify_migrated_storage(db_path, identity):
 
 
 def verify_previous_rc_upgrade(previous, installer, application, db_path, candidate_version, progress):
-    """Use normal user launches on both releases, with settings written by the prior RC."""
+    """Use normal user launches on both releases, with settings written by the prior release."""
     if db_path.exists():
-        raise RuntimeError("RC upgrade requires a fresh standard-user database")
+        raise RuntimeError("Release upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
-    if prior_digest != "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1":
-        raise RuntimeError("Previous field RC installer digest differs")
-    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 12):
-        raise RuntimeError("Candidate must be newer than the field RC")
+    if prior_digest != "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c":
+        raise RuntimeError("Previous release installer digest differs")
+    if tuple(map(int, candidate_version.split("."))) <= (1, 0, 13):
+        raise RuntimeError("Candidate must be newer than the previous release")
 
     def check_settings(opener, base, token, expected, *, seed=False):
         api = desktop_api(opener, base, token)
@@ -343,17 +343,17 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
             api({"action": "interval", "seconds": 137})
             api({"action": "alerts", "enabled": True})
         state = api({"action": "read", "id": expected["id"], "table": "AP", "page": 0})
-        if (state["collector_version"] != ("1.0.12" if seed else candidate_version)
+        if (state["collector_version"] != ("1.0.13" if seed else candidate_version)
                 or state["interval"] != 137 or state["alerts_enabled"] is not True
                 or state["account"] != {"username": "fixture-rc-upgrade", "remember": True, "has_password": True}
                 or len(state["slots"]) != 1 or state["slots"][0]["profile"]["host"] != expected["host"]
                 or state["slots"][0]["running"]):
             raise RuntimeError("Installed release identity or saved user settings differ")
 
-    progress("opening prior field RC and saving settings")
+    progress("opening previous release and saving settings")
     validate(previous, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=lambda *args: check_settings(*args, seed=True))
-    # Only seed the simulated peer pin. The public prior RC creates its own schema,
+    # Only seed the simulated peer pin. The previous public release creates its own schema,
     # device row, preferences, and current-user encrypted shared credentials.
     with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)) as db, db:
         db.execute("INSERT INTO ssh_host_keys(host,port,fingerprint) VALUES(?,22,?)",
@@ -364,17 +364,17 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute("SELECT revision, credential FROM shared_account WHERE id=1").fetchone()
             if row is None or not all(row):
-                raise RuntimeError("Previous field RC did not save a protected account")
+                raise RuntimeError("Previous release did not save a protected account")
             return row
 
     original_account = saved_account()
-    progress("updating prior field RC from the downloaded candidate")
+    progress("updating previous release from the downloaded candidate")
     validate(installer, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=check_settings)
     if (legacy_rows(db_path) != identity or saved_account() != original_account
             or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
-        raise RuntimeError("Field RC upgrade changed device trust or installed an unexpected version")
-    return {"from_version": "1.0.12", "to_version": candidate_version, "baseline_sha256": prior_digest,
+        raise RuntimeError("Release upgrade changed device trust or installed an unexpected version")
+    return {"from_version": "1.0.13", "to_version": candidate_version, "baseline_sha256": prior_digest,
             "settings_preserved": True, "host_keys_preserved": True}
 
 
