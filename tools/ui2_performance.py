@@ -242,7 +242,10 @@ def main():
         elif args.trial == "browser":
             measurements = browser(root)
         elif args.trial == "local":
-            from ui2_local_scale import trial
+            if __package__:
+                from .ui2_local_scale import trial
+            else:
+                from ui2_local_scale import trial
             measurements = trial(distribution, time_call, disk_footprint)
         elif args.trial == "cadence":
             from tools.cadence_validation import cadence_test
