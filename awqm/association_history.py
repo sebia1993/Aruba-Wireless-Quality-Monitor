@@ -102,9 +102,11 @@ def load_key(cfg,decrypt=unprotect):
     return raw[len(prefix):]
 
 class AssociationHistory:
-    def __init__(self,store,site,key,approvals):
+    def __init__(self,store,site,key,approvals,*,initialize=True):
         if store.mode!="diagnostic" or not isinstance(key,bytes) or len(key)!=32:raise ValueError("diagnostic store and protected key required")
         self.store=store;self.site=site;self.key=key;self.approvals=dict(approvals);self.signature=None
+        if not initialize:
+            return
         with store.lock,store._db(store.root/"association.db") as c:
             c.executescript("""CREATE TABLE IF NOT EXISTS association_segments(
                 id TEXT NOT NULL,first_at INTEGER NOT NULL,last_at INTEGER NOT NULL,

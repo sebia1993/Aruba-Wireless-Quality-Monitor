@@ -82,6 +82,11 @@ class Engine:
             # failure or slow frame must not discard the accepted historical receipt.
             receipt_sink(w.controller,r.selected_receipt)
             r=replace(r,selected_receipt=None)
+        return Engine.observation_frame(w,r)
+
+    @staticmethod
+    def observation_frame(w, r):
+        """One source frame, whether SSH was scheduled by the service or desktop."""
         snapshot=w.snapshot()
         b=w.latest.get("show ap bss-table")
         a=w.latest.get("show ap association")
@@ -327,7 +332,31 @@ class Engine:
         except (sqlite3.Error,OSError,ValueError,TypeError) as exc:
             self.error=type(exc).__name__
 
-    def pulse(self):
+    def _accept_frame(self, name, observation):
+        reading,snapshot,bss,assoc,frame,user_frame=observation
+        if self.selected_history and reading and reading.selected_receipt is not None:
+            receipt=reading.selected_receipt
+            previous=self.selected_pending.get(name)
+            if previous is not None and previous != receipt:
+                self.error="selected_history_conflict"
+                raise RuntimeError("conflicting pending selected receipt")
+            self.selected_pending[name]=receipt
+        if self.association_history:self.association_frames[name]=(snapshot,bss,user_frame)
+        if frame is not None:self.cluster_frames[name]=frame
+        if self.live_neighbors:
+            self.neighbor_frames[name]=(snapshot,bss)
+            if reading and reading.command==NEIGHBOR and reading.target:
+                self.neighbor_pending[name]=(reading,snapshot)
+        self.snapshots[name]=snapshot
+        if snapshot is not None and assoc is not None:
+            self.inventory_associations[name]=assoc
+        else:
+            self.inventory_associations.pop(name,None)
+        if self.live_clients and reading and reading.target and reading.command!=NEIGHBOR and (reading.status=="success" or reading.command in ("show ap debug client-stats","show ap debug client-table")):
+            self.live_details[name]=(reading,snapshot,bss,assoc)
+        if reading:self.outcomes[name]={"command":reading.command,"status":reading.status,"observed_at":reading.observed_at}
+
+    def pulse(self, *, external_frames=None):
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
 
         Failed storage freezes new collection dispatch rather than accumulating
@@ -342,28 +371,7 @@ class Engine:
                 if not f.done():continue
                 del self.inflight[name]
                 try:
-                    reading,snapshot,bss,assoc,frame,user_frame=f.result()
-                    if self.selected_history and reading and reading.selected_receipt is not None:
-                        receipt=reading.selected_receipt
-                        previous=self.selected_pending.get(name)
-                        if previous is not None and previous != receipt:
-                            self.error="selected_history_conflict"
-                            raise RuntimeError("conflicting pending selected receipt")
-                        self.selected_pending[name]=receipt
-                    if self.association_history:self.association_frames[name]=(snapshot,bss,user_frame)
-                    if frame is not None:self.cluster_frames[name]=frame
-                    if self.live_neighbors:
-                        self.neighbor_frames[name]=(snapshot,bss)
-                        if reading and reading.command==NEIGHBOR and reading.target:
-                            self.neighbor_pending[name]=(reading,snapshot)
-                    self.snapshots[name]=snapshot
-                    if snapshot is not None and assoc is not None:
-                        self.inventory_associations[name]=assoc
-                    else:
-                        self.inventory_associations.pop(name,None)
-                    if self.live_clients and reading and reading.target and reading.command!=NEIGHBOR and (reading.status=="success" or reading.command in ("show ap debug client-stats","show ap debug client-table")):
-                        self.live_details[name]=(reading,snapshot,bss,assoc)
-                    if reading:self.outcomes[name]={"command":reading.command,"status":reading.status,"observed_at":reading.observed_at}
+                    self._accept_frame(name, f.result())
                 except Exception as exc:
                     self.snapshots[name]=None
                     self.inventory_associations.pop(name,None)
@@ -375,6 +383,9 @@ class Engine:
                     self.next_tick[name]=now+15
                     if isinstance(exc, (sqlite3.Error,OSError)):
                         worker_storage_error=type(exc).__name__
+            if external_frames is not None:
+                for name, frame in external_frames.items():
+                    self._accept_frame(name, frame)
             # Harvest even when the worker is still assembling its snapshot,
             # or that assembly failed. A future removed above has already
             # offered its receipt; no later dispatch can overtake this transfer.
@@ -536,11 +547,12 @@ class Engine:
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
+                "association_coverage":len(inventory_tables),
                 "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts),
                 "storage_error":self.error,"paused":self.paused or len(maintenance_blocked)==len(self.workers),"cluster":self.cluster_view,
                 "operations":self.operation_status() if self.operation_requested else None,
                 "controllers":{k:self.outcomes.get(k,{"status":"waiting"}) for k in self.workers}}
-            if not self.error and not self.paused:
+            if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
                     if name not in maintenance_blocked and name not in self.inflight and now>=self.next_tick.get(name,0):
                         cluster_load=bool(self.cluster_monitor and name==self.cluster_monitor.representative)

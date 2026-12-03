@@ -41,9 +41,11 @@ def evidence_for(r,state,score):
             "candidates":candidates,"service_impact":"unverified"}
 
 class Incidents:
-    def __init__(self,store,clock=time.time):
+    def __init__(self,store,clock=time.time,*,initialize=True):
         if store.mode!="diagnostic":raise ValueError("diagnostic store required")
         self.store=store;self.clock=clock
+        if not initialize:
+            return
         with store.lock,store._db(store.root/"core.db") as c:
             c.executescript("""
             CREATE TABLE IF NOT EXISTS rf_incidents(

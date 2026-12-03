@@ -372,11 +372,13 @@ class SelectedHistoryFull(RuntimeError):
 
 
 class SelectedHistory:
-    def __init__(self, store, pending_limit=DEFAULT_PENDING_LIMIT):
+    def __init__(self, store, pending_limit=DEFAULT_PENDING_LIMIT, *, initialize=True):
         if store.mode != "diagnostic":
             raise ValueError("diagnostic store required")
         self.store = store
         self.pending_limit = pending_limit
+        if not initialize:
+            return
         with store.lock, store._db(store.root / "core.db") as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS selected_detail_receipts(

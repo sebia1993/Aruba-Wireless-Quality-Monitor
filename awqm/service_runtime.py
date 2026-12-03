@@ -1,4 +1,5 @@
 """Read-only diagnostic service with protected local configuration and optional HTTPS."""
+from dataclasses import dataclass
 from threading import Lock
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -232,70 +233,93 @@ def configure_detail_jobs(cfg,workers,store,now,stop=None):
     for queue in queues:queue.peers=tuple(queues)
 
 
+@dataclass(frozen=True)
+class DiagnosticRuntime:
+    engine: Engine
+    maintenance: BackgroundMaintenance
+    quality: QualityLedger
+    history: object
+    disclosure_days: int
+    manual_enabled: bool
+    retention_enabled: bool
+    archive_days: object
+
+
+def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None):
+    """Both owners use the same approved workers, analysis, ledger and maintenance."""
+    profile=load_profile(cfg)
+    manual_enabled=load_manual_policy(cfg)
+    retention_enabled=load_retention(cfg)
+    cl02_retention_enabled=load_cl02_retention(cfg)
+    selected_history,selected_disclosure_days=load_selected_history_policy(cfg)
+    archive_days = load_archive_retention(cfg)
+    approvals=load_approvals(cfg)
+    resource_approvals=load_resource_approvals(cfg,approvals)
+    anchor_approvals=load_anchor_approvals(cfg,approvals)
+    port_approvals=load_port_approvals(cfg,approvals)
+    rf_approvals=load_rf_approvals(cfg,approvals)
+    arm_approvals=load_arm_approvals(cfg,approvals)
+    stats_approvals=load_stats_approvals(cfg,approvals)
+    monitor_approvals=load_monitor_approvals(cfg,approvals)
+    cluster_peer_approvals=load_cluster_peer_approvals(cfg,approvals)
+    client_trail_approvals=load_client_trail_approvals(cfg,approvals)
+    client_approvals=load_client_approvals(cfg,approvals)
+    station_approvals=load_station_approvals(cfg,client_approvals)
+    correlation_approvals=load_correlation_approvals(cfg,station_approvals,retention_enabled=retention_enabled)
+    neighbor_approvals=load_neighbor_approvals(cfg,approvals)
+    history_approvals=load_history_approvals(cfg,approvals,retention_enabled)
+    history_key=load_key(cfg) if history_approvals else None
+    # Preflight optional cause-input manifest fail-closed before touching credentials/sessions.
+    load_cause_input_approvals(cfg,approvals)
+    if before_store:
+        before_store()
+    store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic")
+    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
+    configure_detail_jobs(cfg,workers,store,time.time(),stop)
+    # Always open the local history ledger so old incidents remain
+    # inspectable after an attestation is revoked or expires.
+    quality=QualityLedger(store)
+    history=AssociationHistory(store,cfg.site,history_key,history_approvals) if history_key else None
+    live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
+    live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
+    cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors)
+    engine=Engine(workers,store,site=cfg.site,
+                  quality_ledger=quality,live_clients=live_clients,
+                  cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
+                  live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
+                  normalized_cause_inputs=cause_input_provider)
+    resources.callback(engine.close)
+    backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
+    maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
+        retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
+        audit_path=audit_path,archive_days=archive_days,
+        retire_cl02=bool(retention_enabled and cl02_retention_enabled)))
+    resources.callback(maintenance.close)
+    return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
+                             manual_enabled, retention_enabled, archive_days)
+
+
 def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
     check_identity(cfg.account);check_layout(cfg)
     status_path = safe_path(cfg.root,"logs/service-status.json")
     with exclusive(cfg.root), collection_lease(), service_lifetime(stop, status_path, time.time) as resources:
         web=load_web_config(cfg)
-        profile=load_profile(cfg)
-        manual_enabled=load_manual_policy(cfg)
-        retention_enabled=load_retention(cfg)
-        cl02_retention_enabled=load_cl02_retention(cfg)
-        selected_history,selected_disclosure_days=load_selected_history_policy(cfg)
-        archive_days = load_archive_retention(cfg)
-        approvals=load_approvals(cfg)
-        resource_approvals=load_resource_approvals(cfg,approvals)
-        anchor_approvals=load_anchor_approvals(cfg,approvals)
-        port_approvals=load_port_approvals(cfg,approvals)
-        rf_approvals=load_rf_approvals(cfg,approvals)
-        arm_approvals=load_arm_approvals(cfg,approvals)
-        stats_approvals=load_stats_approvals(cfg,approvals)
-        monitor_approvals=load_monitor_approvals(cfg,approvals)
-        cluster_peer_approvals=load_cluster_peer_approvals(cfg,approvals)
-        client_trail_approvals=load_client_trail_approvals(cfg,approvals)
-        client_approvals=load_client_approvals(cfg,approvals)
-        station_approvals=load_station_approvals(cfg,client_approvals)
-        correlation_approvals=load_correlation_approvals(cfg,station_approvals,retention_enabled=retention_enabled)
-        neighbor_approvals=load_neighbor_approvals(cfg,approvals)
-        history_approvals=load_history_approvals(cfg,approvals,retention_enabled)
-        history_key=load_key(cfg) if history_approvals else None
-        # Preflight optional cause-input manifest fail-closed before touching credentials/sessions.
-        load_cause_input_approvals(cfg,approvals)
-        # Preflight all blobs and known host entries before creating any session.
-        import paramiko
-        keys=paramiko.HostKeys(str(cfg.known_hosts))
-        for t in cfg.targets:
-            if keys.lookup(t.ip) is None:raise ValueError("unapproved host key")
-            secret(t)
+        def verify_credentials():
+            # Preflight all blobs and known host entries before creating any session.
+            import paramiko
+            keys=paramiko.HostKeys(str(cfg.known_hosts))
+            for t in cfg.targets:
+                if keys.lookup(t.ip) is None:raise ValueError("unapproved host key")
+                secret(t)
         operations=configured_ops(cfg)
-        store=Store(safe_path(cfg.root,"data"),mode="diagnostic")
         gate=ConnectionGate(cfg.known_hosts,stop=stop)
-        workers=[ControllerWorker(t.id,lambda t=t:gate.connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
-        configure_detail_jobs(cfg,workers,store,time.time(),stop)
-        # Always open the local history ledger so old incidents remain
-        # inspectable after an attestation is revoked or expires.
-        quality=QualityLedger(store)
-        history=AssociationHistory(store,cfg.site,history_key,history_approvals) if history_key else None
-        live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
-        live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
-        cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors)
-        engine=Engine(workers,store,site=cfg.site,
-                      quality_ledger=quality,live_clients=live_clients,
-                      cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
-                      live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
-                      normalized_cause_inputs=cause_input_provider)
-        resources.callback(engine.close)
-        backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
-        maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
-            retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
-            audit_path=audit_path,archive_days=archive_days,
-            retire_cl02=bool(retention_enabled and cl02_retention_enabled)))
-        resources.callback(maintenance.close)
-        view=DiagnosticView(store,time.time,incidents=quality.incidents,association_history=history,
-                            selected_history=engine.selected_history,
-                            selected_controllers=(t.id for t in cfg.targets),
-                            selected_disclosure_days=selected_disclosure_days) if web else None
+        runtime=build_diagnostic_runtime(cfg,resources,gate.connect,stop,before_store=verify_credentials)
+        engine,maintenance=runtime.engine,runtime.maintenance
+        manual_enabled,retention_enabled,archive_days=runtime.manual_enabled,runtime.retention_enabled,runtime.archive_days
+        view=DiagnosticView(engine.store,time.time,incidents=runtime.quality.incidents,association_history=runtime.history,
+                            selected_history=engine.selected_history,selected_controllers=(t.id for t in cfg.targets),
+                            selected_disclosure_days=runtime.disclosure_days) if web else None
         if web:
             server=create_listener(web,cfg,engine.workers,gate,view,stop,manual_enabled=manual_enabled,
                 operations=operations,maintenance_status=lambda: maintenance.web_status(retention_enabled,archive_days))

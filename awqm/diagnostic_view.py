@@ -118,6 +118,7 @@ class DiagnosticView:
                 "expected_controllers":result.get("expected_controllers"),
                 "mapped_radios":result.get("mapped_radios"),
                 "active_clients":result.get("active_clients"),
+                "association_coverage":result.get("association_coverage"),
                 "unresolved_radios":result.get("unresolved_radios"),
                 "client_conflicts":result.get("client_conflicts"),
                 "storage_error":result.get("storage_error"),"cluster":result.get("cluster") if available else None,

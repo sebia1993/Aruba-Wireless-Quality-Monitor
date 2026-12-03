@@ -172,8 +172,8 @@ class ControllerWorker:
         """Explicit administrator action only."""
         with self.lock:
             self.blocked=None;self.failures=0;self.next_connect=self.clock()
-    def _record(self,name,status,data=None,reason="",diagnostics=None):
-        r=Reading(name,status,int(self.wall()),data,reason,self.generation,
+    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None):
+        r=Reading(name,status,int(self.wall()) if observed_at is None else observed_at,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
         self.outcomes[name]=r
         if status=="success":

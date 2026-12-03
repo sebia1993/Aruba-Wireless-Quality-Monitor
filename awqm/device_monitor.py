@@ -311,8 +311,9 @@ class _Slot:
 
 class DeviceMonitor:
     """One persistent CLI per device, with serialized logins and cancellable recovery."""
-    def __init__(self, session_factory=open_session, interval=60, *, owner_factory=None, captures=None):
+    def __init__(self, session_factory=open_session, interval=60, *, owner_factory=None, captures=None, diagnostics=None):
         self._factory = session_factory
+        self.diagnostics = diagnostics
         # Injected sessions are fixtures; the shipped live factory always uses
         # the shared machine guard unless an explicit test lease is injected.
         self._owner_factory = owner_factory if owner_factory is not None else (
@@ -358,6 +359,12 @@ class DeviceMonitor:
                 lease = self._owner_factory()
                 lease.__enter__()
                 self._owner = lease
+            if self.diagnostics is not None and not probe:
+                try:
+                    self.diagnostics.open_writer(profile)
+                except Exception:
+                    self._release_idle_owner()
+                    raise
             previous = self._states.get(profile.id)
             initial = _initial(profile)
             if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
@@ -394,9 +401,11 @@ class DeviceMonitor:
         # Called under _lock, only after all pending logins and session closes
         # have drained. A close failure retains the guard until process exit.
         if not self._slots and self._owner is not None and not self._owner_failed:
-            owner, self._owner = self._owner, None
             try:
-                owner.__exit__(None, None, None)
+                if self.diagnostics is not None:
+                    self.diagnostics.close_writer()
+                self._owner.__exit__(None, None, None)
+                self._owner = None
             except Exception:
                 # Never report a safe handoff after a failed kernel close.
                 self._owner_failed = True
@@ -547,6 +556,11 @@ class DeviceMonitor:
                 self._stop_locked(id)
         if self.captures is not None:
             self.captures.close()
+        if self.diagnostics is not None:
+            with self._changed:
+                self._changed.wait_for(lambda: not self._slots)
+                if self._owner_failed:
+                    raise RuntimeError("수집 또는 저장소 종료 확인 실패")
 
     def _publish(self, id, stopped, **fields):
         with self._lock:
@@ -610,6 +624,7 @@ class DeviceMonitor:
                 if slot.pending is None:
                     del self._slots[id]
                     self._release_idle_owner()
+                    self._changed.notify_all()
                     return
                 request, slot.pending = slot.pending, None
                 slot.active_host = request[0].host
@@ -634,6 +649,8 @@ class DeviceMonitor:
             session, retry = None, False
             result, final = "failed", {}
             try:
+                if self.diagnostics is not None and not probe:
+                    self.diagnostics.check_ready()
                 session = self._connect(profile, password, stopped, generation)
                 with self._lock:
                     slot.session = session
@@ -706,6 +723,8 @@ class DeviceMonitor:
             finally:
                 if session is not None:
                     self._close_session(id, slot, session)
+                    if self.diagnostics is not None:
+                        self.diagnostics.disconnect(id, session)
 
             if stopped.is_set():
                 break
@@ -754,6 +773,8 @@ class DeviceMonitor:
             self._publish(profile.id, stopped, current_command=command, next_poll_at=None)
 
         while not stopped.is_set():
+            if self.diagnostics is not None:
+                self.diagnostics.check_ready()
             now = time.monotonic()
             commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
                 now >= due.get(entry[0], 0) and
@@ -784,6 +805,7 @@ class DeviceMonitor:
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
                 break
+            diagnostic_readings = readings.copy() if self.diagnostics is not None else None
             if ASSOCIATION in readings:
                 readings[ASSOCIATION] = _association_counts(readings[ASSOCIATION])
             for result in attempted:
@@ -909,6 +931,14 @@ class DeviceMonitor:
                         )
                     except Exception:
                         pass
+            if self.diagnostics is not None:
+                lost = self.diagnostics.accept(profile.id, session, diagnostic_readings, at, attempted, sources,
+                                               self.captures, identity_epoch, started=now, stopped=stopped,
+                                               supplemental=not (once or failed_transport or gated))
+                if lost:
+                    terminal = True
+                    next_poll = None
+                    cli = "기본 조회 완료 · 추가 진단 중 연결 종료"
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),
@@ -916,7 +946,8 @@ class DeviceMonitor:
                           tables=tables, row_filter_keys=row_filter_keys)
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
-                fields["retryable_disconnect"] = any(r.get("retryable_disconnect", False) for r in attempted)
+                fields["retryable_disconnect"] = ((self.diagnostics is not None and bool(lost)) or
+                                                   any(r.get("retryable_disconnect", False) for r in attempted))
                 return fields
             self._publish(profile.id, stopped, **fields)
             stopped.wait(self._interval)
