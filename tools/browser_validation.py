@@ -357,9 +357,11 @@ def cross_menu_search(page):
         interests.get_by_role("button", name="정밀 분석 예약", exact=True).click()
     expect(page.locator("#detailBody .manual-jobs-panel")).to_be_visible()
     expect(page.locator("#detailBody").get_by_role("button", name="관심 해제", exact=True)).to_have_attribute("aria-pressed", "true")
+    page.locator("#close").click()
     with page.expect_response(lambda reply: "/api/radio?" in reply.url):
         interests.get_by_role("button", name="현재 관측 조회").first.click()
     expect(page.locator("#detailBody").get_by_role("button", name="이력 조회", exact=True)).to_be_visible()
+    page.locator("#close").click()
     with page.expect_response(lambda reply: "/api/interests/add" in reply.url and reply.status == 200):
         interests.get_by_role("button", name="서버 저장", exact=True).click()
     expect(interests.get_by_text("계정 저장 · 관측 중", exact=True)).to_be_visible()
@@ -394,8 +396,10 @@ def cross_menu_search(page):
     expect(radios.get_by_role("button", name="관심 추가", exact=True)).to_be_visible()
     radios.get_by_role("button", name="상세 보기").click()
     expect(page.locator("#detailBody").get_by_role("button", name="이력 조회", exact=True)).to_be_visible()
+    page.locator("#close").click()
     page.get_by_role("region", name="장애 이력").get_by_role("button", name="상세 보기").click()
     expect(page.locator("#detailBody").get_by_role("link", name="CSV 보고서")).to_be_visible()
+    page.locator("#close").click()
     clients = page.get_by_role("region", name="사용자 단말")
     clients.get_by_role("button", name="상세 보기").click()
     expect(page.locator("#detailBody").get_by_text("72%")).to_be_visible()
@@ -409,6 +413,7 @@ def cross_menu_search(page):
         expect(detail.locator("body")).not_to_contain_text("internal-client-fixture")
     finally:
         detail.close()
+    page.locator("#close").click()
     page.locator("#global-band").select_option("2.4GHz")
     search.get_by_role("button", name="검색", exact=True).click()
     for heading in ("AP / Radio", "사용자 단말", "장애 이력"):
@@ -537,6 +542,7 @@ def browser_test(output, display_channels=()):
                             page.get_by_role("button",name="동일 물리 AP Radio 조회",exact=True).click()
                             # Renamed sibling resolves to the same opaque physical group.
                             expect(page.get_by_role("button",name="물리 AP 관심 해제",exact=True)).to_be_visible()
+                            page.locator("#close").click()
                             page.get_by_role("button",name="관심 대상",exact=True).click()
                             interests=page.get_by_role("region",name="관심 대상 목록")
                             expect(interests.get_by_text("1 / 20건",exact=True)).to_be_visible()
@@ -552,6 +558,7 @@ def browser_test(output, display_channels=()):
                             with page.expect_response(lambda reply:"/api/ap-radios?" in reply.url):
                                 interests.get_by_role("button",name="현재 관측 조회",exact=True).click()
                             expect(page.locator(".physical-ap-panel tbody tr")).to_have_count(2)
+                            page.locator("#close").click()
                             with page.expect_response(lambda r: "/api/interests/remove" in r.url and r.status == 200):
                                 interests.get_by_role("button",name="계정 저장 삭제",exact=True).click()
                             expect(interests.get_by_text("등록된 관심 대상 없음",exact=True)).to_be_visible()
@@ -598,13 +605,16 @@ def browser_test(output, display_channels=()):
                             validate_csv(actual_csv)
                             require(actual_csv==expected_csv,"native CSV bytes differ from HTTPS response")
                             result["scenarios"][f"{width}x{height}-{theme}-csv"]="pass"
+                            page.locator("#close").click()
                             page.locator('[data-view="clients"]').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
                             expect(page.get_by_text("현장 승인된 AP 정밀 조회의 임시 단말 관측",exact=False)).to_be_visible()
                             page.locator("#search").fill("DEMO-BROWSER-0102")
                             page.locator('[data-view="radios"]').click()
+                            expect(page.locator("#search")).to_have_value("DEMO-BROWSER-0001")
                             expect(table).to_have_count(1)
+                            page.locator("#search").fill("DEMO-BROWSER-0102")
                             expect(page.get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             page.locator('[data-view="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
@@ -640,6 +650,7 @@ def browser_test(output, display_channels=()):
                             finally:
                                 incident_page.close()
                             result["scenarios"][f"{width}x{height}-{theme}-detail-pages"]="pass"
+                            page.locator("#close").click()
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
                             page.locator('[data-view="admin"]').click()
@@ -684,7 +695,7 @@ def browser_test(output, display_channels=()):
                             # Closing live WebSocket must not break HTTP fallback queries.
                             page.evaluate("if(updateSocket)updateSocket.close()")
                             with page.expect_response(lambda reply: "/api/radios?" in reply.url and reply.status == 200):
-                                page.get_by_role("button", name="AP 품질 관측", exact=True).click()
+                                page.locator("#refresh").click()
                             expect(page.locator("#content table tbody tr").first).to_be_visible()
                             if theme=="light":
                                 # Server-side session revocation while UI is open.

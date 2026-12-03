@@ -1,6 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
+const unifiedShell = document.body.dataset.host === "desktop";
 let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const observationFilters = createObservationFilters(() => { page = 0; refresh(); });
 let scopeKey = null, displayedRequest = null, observationMessage = "";
@@ -74,13 +75,18 @@ async function api(data) {
 }
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
 function show(name) {
+  if (unifiedShell && window.awqmNavigate) { window.awqmNavigate(name); return; }
+  showDevicePanel(name);
+}
+function showDevicePanel(name) {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
-  $("heading").textContent=headings[name];
-  for(const b of $("device-nav").querySelectorAll("[data-view]")) {
+  if (!unifiedShell) $("heading").textContent=headings[name];
+  if (!unifiedShell) for(const b of $("device-nav").querySelectorAll("[data-view]")) {
     if(b.dataset.view===name)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
+  if(name==="settings" && snapshot && !snapshot.slots.length)status("공통 조회 계정과 WLC 관리 IP를 입력하세요.");
   if(name==="observations" && !busy)refresh();
 }
 function hostLines() {
@@ -498,6 +504,7 @@ function resetObservationScope() {
   observationPending("관측 결과 조회 중");
 }
 function discardSession() {
+  window.awqmDeviceScopeChanged?.(true);
   resetObservationScope();
   scopeKey = null;
   snapshot = null;
@@ -528,6 +535,7 @@ async function refresh() {
       data.slots.map(slot => [slot.id, slot.profile.host])]);
     if (scopeKey !== null && scopeKey !== nextScope) {
       scopeKey = nextScope;
+      window.awqmDeviceScopeChanged?.(false);
       resetObservationScope();
       return refresh();
     }
@@ -546,10 +554,10 @@ async function refresh() {
     }
     if (initial) {
       const first = data.slots.find(s => s.profile);
-      show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
+      if (!unifiedShell) show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
     }
     render();
-    if (initial || loading) {
+    if ((initial || loading) && (!unifiedShell || ["settings","observations","operations"].includes(view))) {
       const registered = data.slots.filter(slot => slot.profile);
       if (!registered.length) status("공통 조회 계정과 WLC 관리 IP를 입력하세요.");
       else if (!data.account.has_password) status("등록된 WLC에 사용할 공통 비밀번호를 입력하세요.");
@@ -664,7 +672,14 @@ function configure(start) {
       start ? openObservations : null);
   } catch (error) { status(error.message); }
 }
-$("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
+if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
+if (unifiedShell) {
+  window.awqmDevicePanel = showDevicePanel;
+  window.awqmShowBss = () => {
+    $("table").value="SSID / BSSID";
+    page=0;resetSearch();show("observations");
+  };
+}
 
 $("slot").addEventListener("change",()=>select($("slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
@@ -679,7 +694,8 @@ $("observation-search").addEventListener("submit",e=>{
 $("clear-search").addEventListener("click",()=>{resetSearch();refresh();});
 $("previous").addEventListener("click",()=>{page=Math.max(0,page-1);refresh();});
 $("next").addEventListener("click",()=>{page++;refresh();});
-$("refresh").addEventListener("click",refresh);
+if (!unifiedShell) $("refresh").addEventListener("click",refresh);
+if (unifiedShell) window.awqmRefreshDevices = refresh;
 $("prepare-handoff").addEventListener("click",()=>act({action:"prepare_handoff"},"서비스 전환 준비를 요청했습니다. SSH 종료 상태를 확인하세요."));
 $("enable-local").addEventListener("click",()=>act({action:"enable_local"},"로컬 조회 요청을 허용했습니다. 자동 접속은 하지 않습니다."));
 $("open-service-dashboard").addEventListener("click",openServiceDashboard);

@@ -1,12 +1,32 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AWQM · 진단 관측</title><link rel="stylesheet" href="/diagnostic.css"></head>
-<body><aside><h1>AWQM <small>DIAGNOSTIC</small></h1><p>Wireless Quality Monitor</p><nav id="nav"><button data-view="overview" aria-current="page">종합 현황</button><button data-view="radios">AP 품질 관측</button><button data-view="clients">사용자 분석</button><button data-view="history">장애 및 이력</button><button data-view="admin">운영 관리</button></nav><p id="role">권한: {{ROLE}}</p><p id="ws-status" role="status" aria-live="polite">실시간 갱신: 대기</p><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 시스템</button><form action="/auth/logout" method="post"><input type="hidden" name="csrf" value="{{CSRF}}"><button>로그아웃</button></form></aside>
-<main><header><div><h2 id="heading">종합 현황</h2><p>실제 진단 관측 · 필드 검증 전 · 조회 전용</p></div>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AWQM · 무선 품질 관제</title>
+<link rel="icon" href="/app.ico"><link rel="stylesheet" href="/diagnostic.css">{{DEVICE_STYLES}}<link rel="stylesheet" href="/unified.css"></head>
+<body data-host="{{HOST_KIND}}">
+<a class="skip-link" href="#workspace">본문으로 이동</a>
+<aside class="sidebar"><div class="brand"><img src="/app.ico" width="37" height="37" alt=""><div><h1>AWQM</h1><p>Wireless Operations</p></div></div>
+<div id="device-nav"><nav id="nav" aria-label="관제 화면"><button type="button" data-view="overview" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>종합 현황</button>
+<button type="button" data-view="noc"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4 M6 11h3l2-4 3 7 2-3h2"/></svg>NOC 상황판</button>
+<button type="button" data-view="observations"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12c5-7 15-7 20 0 M5 15c4-5 10-5 14 0 M9 18c2-2 4-2 6 0 M12 21v-1"/></svg>실시간 관측</button>
+<button type="button" data-view="radios"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 15h18v5H3z M7 15V9 M17 15V6 M6 17.5h2 M15 17.5h3"/></svg>AP 품질 관측</button>
+<button type="button" data-view="clients"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-3a7 7 0 0 1 14 0v3 M18 6a3 3 0 0 1 0 6 M19 15q3 1 3 6"/></svg>사용자 분석</button>
+<button type="button" data-view="rf"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 19h20 M4 15v2 M9 10v7 M14 7v10 M19 3v14"/></svg>RF 분석</button>
+<button type="button" data-view="workbench"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6 M6 10h2l1-2 2 4 1-2h2"/></svg>장애 분석</button>
+<button type="button" data-view="history"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7a9 9 0 1 1-1 8 M4 3v5h5 M12 7v5l3 2"/></svg>장애 및 이력</button>
+<button type="button" data-view="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v7H3z M3 14h18v7H3z M6 6h2 M6 17h2"/></svg>장비 설정</button>
+<button type="button" data-view="operations"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18 M3 12h18 M3 19h18 M8 3v4 M16 10v4 M10 17v4"/></svg>운영 설정</button>
+<button type="button" data-view="admin"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-4 8-8 11-4-3-8-6-8-11V5z"/></svg>운영 관리</button></nav></div>
+<div class="session-tools"><p id="role">권한: {{ROLE}}</p><p id="ws-status" role="status" aria-live="polite">갱신 대기</p><form class="service-signout" action="/auth/logout" method="post"><input type="hidden" name="csrf" value="{{CSRF}}"><button>로그아웃</button></form></div></aside>
+<main id="workspace" tabindex="-1"><header class="topbar"><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 시스템</button></header>
+<div class="workspace-body"><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
 <form id="global-search" role="search" aria-label="통합 검색">
-  <label for="global-query">통합 검색</label>
-  <div><input id="global-query" type="search" maxlength="128" autocomplete="off" placeholder="AP · WLC · 단말 또는 장애 ID"><button type="submit">검색</button><button id="interest-open" type="button">관심 대상</button></div>
+  <label class="visually-hidden" for="global-query">통합 검색</label>
+  <div class="search-actions"><input id="global-query" type="search" maxlength="128" autocomplete="off" placeholder="AP · WLC · 단말 · 장애 ID 검색"><button type="submit">검색</button><button id="interest-open" type="button">관심 대상</button></div>
   <div class="global-filters"><label>WLC (정확한 ID)<input id="global-wlc" type="text" maxlength="64" autocomplete="off" placeholder="전체"></label><label>대역<select id="global-band"><option value="">전체</option><option value="2.4GHz">2.4 GHz</option><option value="5GHz">5 GHz</option><option value="6GHz">6 GHz</option></select></label><label>Radio 관측 상태<select id="global-radio-freshness"><option value="">전체</option><option value="observed">최근 관측</option><option value="stale_or_unconfirmed">오래됨 / 확인 불가</option></select></label><label>Radio 정책 상태<select id="global-radio-risk"><option value="">전체</option><option value="NORMAL">정책 정상 범위</option><option value="WATCH">주의 관측</option><option value="DETECTED">최초 위험</option><option value="PERSISTENT">지속 위험</option><option value="RECOVERING">회복 관측 중</option><option value="RESOLVED">RF 정책 정상화</option><option value="UNKNOWN">미확인</option></select></label><label>위험 이력 상태<select id="global-incident-status"><option value="">전체</option><option value="open">미종료</option><option value="closed">종료 기록</option></select></label></div>
-</form></header>
-<div class="notice" id="notice" role="status">현장 검증 기록이 유효한 Radio만 정책 점수를 제공합니다. 원인이나 실제 서비스 장애는 확정하지 않습니다.</div>
+  <div id="board-filters" class="panel-tools"><button type="button" id="apply-scope">관측 범위 적용</button><button type="button" id="reset-scope">범위 초기화</button><button type="button" id="scope-ssid">SSID별 관측</button><span id="scope-note" role="status"></span></div>
+</form>
+<div class="notice" id="notice" role="status">저장된 관측을 확인하고 있습니다.</div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
-<div id="content"></div><section id="detail" hidden><h3>상세 관측 (KST)</h3><div id="detailBody"></div><button id="close">닫기</button></section></main><script src="/cli-structure.js" defer></script><script src="/diagnostic.js" defer></script></body></html>
+<div id="content"></div>
+{{DEVICE_WORKSPACE}}
+<section id="detail" hidden aria-label="상세 관측"><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
+</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>

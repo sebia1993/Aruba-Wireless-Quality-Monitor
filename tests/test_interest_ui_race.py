@@ -84,6 +84,9 @@ assert(startIdx > 0 && endIdx > startIdx, "failed to slice interestPanel from di
 
 let fetchHandler = null;
 const sandbox = {
+  unified: null, desktopHost: false, sessionGeneration: 0,
+  hostFetch: (...args) => sandbox.fetch(...args),
+  listView: name => name === "history" || name === "workbench",
   console,
   URLSearchParams,
   document: doc,
@@ -486,6 +489,9 @@ const start = src.indexOf("const radioPolicyLabels=");
 const end = src.indexOf("let clientPage=1");
 assert(start > 0 && end > start, "slice openIncident");
 const sandbox = {
+  unified: null, desktopHost: false, sessionGeneration: 0,
+  hostFetch: (...args) => sandbox.fetch(...args),
+  listView: name => name === "history" || name === "workbench",
   console, URLSearchParams, document: doc,
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
@@ -682,6 +688,9 @@ make("detail"); make("detailBody");
 const start = src.indexOf("const radioPolicyLabels=");
 const end = src.indexOf("let clientPage=1");
 const sandbox = {
+  unified: null, desktopHost: false, sessionGeneration: 0,
+  hostFetch: (...args) => sandbox.fetch(...args),
+  listView: name => name === "history" || name === "workbench",
   console, URLSearchParams, document: doc,
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
@@ -877,6 +886,9 @@ make("detail"); make("detailBody");
 const start = src.indexOf("const radioPolicyLabels=");
 const end = src.indexOf("let clientPage=1");
 const sandbox = {
+  unified: null, desktopHost: false, sessionGeneration: 0,
+  hostFetch: (...args) => sandbox.fetch(...args),
+  listView: name => name === "history" || name === "workbench",
   console, URLSearchParams, document: doc,
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
