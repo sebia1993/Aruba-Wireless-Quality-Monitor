@@ -875,8 +875,6 @@ class DeviceMonitor:
                     if name not in attempted_names:
                         visible_outcomes[name] = {"status": "not_run"}
             observed_at = max(times.values(), default=None)
-            finished, wall = time.monotonic(), time.time()
-            next_poll = None if terminal else wall + self._interval
             tables, row_filter_keys = _tables(profile, history, visible_outcomes)
             sources = []
             labels = dict(SOURCE_LABELS)
@@ -891,9 +889,6 @@ class DeviceMonitor:
                 diag = None
                 if status not in ("not_run", "cpu_protection", "budget_deferred"):
                     diag = sanitize_diagnostics(history.diagnostics.get(cmd) or outcome.get("diagnostics"))
-                next_due = None
-                if next_poll is not None and outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
-                    next_due = max(next_poll, wall + due.get(cmd, finished) - finished)
                 if diag is not None:
                     trace = diag["structure"]["trace"]
                     if status == "parsed" and cmd not in LOCAL_DETAIL:
@@ -915,7 +910,7 @@ class DeviceMonitor:
                                     run_id=outcome.get("run_id"),
                                     reason_code=reason_code, diagnostics=diag,
                                     last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
-                                    next_due_at=next_due))
+                                    next_due_at=None))
             if recent_run is not None and self.captures is not None:
                 if stopped.is_set():
                     self.captures.cancel_run(recent_run)
@@ -936,12 +931,17 @@ class DeviceMonitor:
                         )
                     except Exception:
                         pass
+            # Preserve the legacy quiet period after native capture/projection.
+            # Local database work may occupy that period; any later wire read resets it.
+            quiet_from = time.monotonic()
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
-                    lost = self.diagnostics.accept(profile.id, session, diagnostic_readings, at, attempted, sources,
-                                                   self.captures, identity_epoch, started=now, stopped=stopped,
-                                                   supplemental=not (once or failed_transport or gated))
+                    lost, last_reply = self.diagnostics.accept(
+                        profile.id, session, diagnostic_readings, at, attempted, sources, self.captures,
+                        identity_epoch, started=now, stopped=stopped, supplemental=not (once or failed_transport or gated))
+                    if last_reply is not None:
+                        quiet_from = max(quiet_from, last_reply)
                 except RuntimeError:
                     if not self.diagnostics.status()["storage_error"]:
                         raise
@@ -950,10 +950,16 @@ class DeviceMonitor:
                     storage_failed = True
                 if storage_failed or lost:
                     terminal = True
-                    next_poll = None
                     cli = "진단 저장 실패 · 수집 중지" if storage_failed else "기본 조회 완료 · 추가 진단 중 연결 종료"
-                    for source in sources:
-                        source["next_due_at"] = None
+            next_poll = None
+            if not terminal:
+                published_at, wall = time.monotonic(), time.time()
+                deadline = max(published_at, quiet_from + self._interval)
+                next_poll = wall + (deadline - published_at)
+                for source in sources:
+                    command = source["command"]
+                    if outcomes.get(command, {}).get("status") not in ("permission_denied", "unsupported"):
+                        source["next_due_at"] = wall + (max(deadline, due.get(command, deadline)) - published_at)
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
                            _observation_status(visible_outcomes, cpu, failed_transport))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
@@ -966,5 +972,5 @@ class DeviceMonitor:
                     bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted))
                 return fields
             self._publish(profile.id, stopped, **fields)
-            stopped.wait(self._interval)
+            stopped.wait(max(0, deadline - time.monotonic()))
         return {}

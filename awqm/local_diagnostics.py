@@ -89,6 +89,7 @@ class _BorrowedShell:
     def __init__(self, session):
         self.source = session
         self.deadline = 0
+        self.last_reply_at = None
         self.stopped = None
 
     @property
@@ -99,8 +100,11 @@ class _BorrowedShell:
         remaining = min(timeout, self.deadline-time.monotonic())
         if self.stopped.is_set() or remaining < 1:
             raise TimeoutError("desktop collection budget exhausted")
-        return receive_reply(self.source, name, target=target, timeout=remaining,
-                             idle_timeout=min(remaining,idle_timeout))
+        try:
+            return receive_reply(self.source, name, target=target, timeout=remaining,
+                                 idle_timeout=min(remaining,idle_timeout))
+        finally:
+            self.last_reply_at = time.monotonic()
 
     def run(self, name, target=None, timeout=30, idle_timeout=10):
         return self.run_response(name,target=target,timeout=timeout,idle_timeout=idle_timeout).text
@@ -255,10 +259,11 @@ class LocalDiagnostics:
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
                *, started, stopped, supplemental):
+        """Return connection loss and the last supplemental SSH completion in this round."""
         with self._lock:
             self.check_ready()
             if stopped.is_set():
-                return
+                return False, None
             engine = self._runtime.engine
             worker = engine.workers[slot_id]
             shell = worker.session
@@ -286,22 +291,21 @@ class LocalDiagnostics:
             if (not supplemental or stopped.is_set() or worker.schedule.protection.effective(worker.clock()) != "normal"
                     or not 0 <= (readings.get(CPU) if CPU in readings else 100) < 70
                     or time.monotonic() + 1 >= started + 30):
-                return
-            shell.deadline, shell.stopped = started + 30, stopped
+                return False, None
+            shell.deadline, shell.stopped, shell.last_reply_at = started + 30, stopped, None
             representative = slot_id == engine.cluster_monitor.representative
         # Only the device's existing slot thread executes supplementary, protected commands.
         # Never hold the coordinator lock across network I/O.
         reading = worker.tick(cluster_load=representative, prefer_manual=True)
         with self._lock:
             if self._runtime is None or self._runtime.engine is not engine or stopped.is_set():
-                return
+                return False, shell.last_reply_at
             self.check_ready()
             if reading is not None:
                 self._pulse({slot_id:engine.observation_frame(worker,reading)})
                 if radio and RADIO in at and radio["status"] == "parsed":
                     self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
-            if reading and reading.status == "transport_error":
-                return True
+            return bool(reading and reading.status == "transport_error"), shell.last_reply_at
 
     def _bind(self, engine, slot, source, captures, epoch, at, committed):
         # A different run can share the same Radio ID, second and connection.
