@@ -1,0 +1,150 @@
+import json
+import tempfile
+import threading
+import unittest
+from dataclasses import replace
+from http.client import HTTPConnection
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from awqm.aos8 import ControllerSnapshot
+from awqm.desktop_operations import DesktopOperations
+from awqm.desktop_web import desktop_server
+from awqm.diagnostic_view import DiagnosticView
+from awqm.model import Radio
+from awqm.operations_overview import _confirmed_links, summarize
+from awqm.quality_ledger import QualityLedger
+from awqm.storage import Store
+
+
+class UnifiedOperationsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / "data", mode="diagnostic")
+        self.ledger = QualityLedger(self.store)
+        self.now = 2000
+        self.radio = Radio("site:02:00:00:00:00:01:0", "site:02:00:00:00:00:01",
+                           "fixture", "WLC-1", "5GHz", 44, self.now, 90, 5, -94,
+                           source="aos8-cli-unvalidated")
+        self.view = DiagnosticView(self.store, lambda: self.now, key=b"fixture", incidents=self.ledger.incidents)
+        self.monitor = Mock(spec=["tray_metadata"])
+        self.monitor.tray_metadata.return_value = ()
+        self.devices = SimpleNamespace(profiles=SimpleNamespace(root=self.root), monitor=self.monitor,
+                                       lock=threading.RLock(), _registered_ids=("WLC-1",), closed=False,
+                                       handoff_pending=False, captures=Mock(spec=["evidence_status"]))
+        self.diagnostics = Mock(spec=["view", "status", "capture_evidence"])
+        self.diagnostics.view.return_value = self.view
+        self.diagnostics.status.return_value = {}
+        self.ops = self.devices.operations = DesktopOperations(self.devices, self.diagnostics)
+
+    def populate(self):
+        r = self.radio
+        for at in (self.now - 360, self.now - 180, self.now):
+            r = replace(r, observed_at=at)
+            self.store.save(r)
+            snap = ControllerSnapshot(r.controller, at, [], [], [], field_tag="fixture",
+                                      field_until=self.now+1000, field_connection="test", field_profile="safe")
+            quality = self.ledger.evaluate([r], [snap], at, {r.radio_id: at})
+        self.view.publish({"coherent_controllers":1, "expected_controllers":1, "mapped_radios":1},
+                          [(r.radio_id, r.observed_at)], quality=quality)
+        return r
+
+    def test_aggregation_masks_unobserved_and_expired_values(self):
+        self.view.publish({"coherent_controllers":0, "mapped_radios":0, "expected_controllers":1})
+        empty = self.ops.overview(self.view, {})
+        self.assertIsNone(empty["kpis"]["radios"])
+        self.assertIsNone(empty["kpis"]["clients"])
+        self.populate()
+        full = self.ops.overview(self.view, {})
+        self.assertEqual(full["kpis"]["radios"], 1)
+        self.assertEqual(full["kpis"]["aps"], 1)
+        self.assertEqual(full["rf"]["channels"], [{"band":"5GHz", "channel":44, "count":1}])
+        self.assertEqual(self.ops.overview(self.view, {"band":"2.4GHz"})["rf"]["bands"], [])
+        self.now += 21
+        stale = self.ops.overview(self.view, {})
+        self.assertIsNone(stale["kpis"]["radios"])
+        self.assertEqual(stale["attention"], [])
+        self.assertIsNone(stale["trend_radio"])
+
+    def test_links_require_fresh_aligned_reciprocal_evidence(self):
+        nodes = [{"controller":i, "state":"connected_observed", "observed_at":100} for i in ("a", "b")]
+        fwd = {"from":"a", "to":"b", "state":"CONNECTED", "observed_at":100}
+        rev = {**fwd, "from":"b", "to":"a"}
+        def links(edges, at=120):
+            return _confirmed_links({"nodes":nodes, "links":edges}, at, {"a","b"})
+        self.assertEqual(links([fwd]), [])
+        self.assertEqual(len(links([fwd, rev])), 1)
+        self.assertEqual(links([fwd, {**rev, "observed_at":65}]), [])
+        self.assertEqual(links([fwd, rev], 221), [])
+        self.assertEqual(links([fwd, {**rev, "state":"DISCONNECTED"}]), [])
+
+    def test_incident_evidence_rechecks_the_selected_revision_identity_and_memory(self):
+        r = self.populate()
+        ident = self.view.incident_list(1, "all", 0, self.now+1)["rows"][0]["incident_id"]
+        detail = self.view.incident_detail(ident)
+        observed = detail["evidence"]["observed_at"]
+        scope = self.ledger.incidents.capture_scope(ident, detail["revision"])
+        binding = {"scope":"radio", "slot_id":r.controller, "command":"show ap radio-summary",
+                   "run_id":"fixture-run", "snapshot_id":"fixture-shot", "captured_at":observed,
+                   "radio_id":r.radio_id, "epoch":r.epoch, "identity_epoch":3, "observed_at":observed,
+                   "context":scope["context"]}
+        source = "/api/incident/evidence?id=" + ident
+        self.devices.captures.evidence_status.return_value = "available"
+        self.diagnostics.capture_evidence.return_value = binding
+        status, receipt = self.ops.dispatch({"source":source})
+        self.assertEqual(status, 200)
+        self.assertTrue(receipt["available"])
+        self.assertNotIn(r.radio_id, json.dumps(receipt))
+        for change in ({"slot_id":"WLC-2"}, {"observed_at":observed-1}, {"scope":"ap"},
+                       {"command":"show ap active details"}, {"radio_id":"wrong"}, {"context":"other"},
+                       {"epoch":"other"}):
+            self.diagnostics.capture_evidence.return_value = {**binding, **change}
+            self.assertFalse(self.ops.dispatch({"source":source})[1]["available"])
+        self.diagnostics.capture_evidence.return_value = binding
+        self.devices.captures.evidence_status.return_value = "capture_replaced"
+        self.assertEqual(self.ops.dispatch({"source":source})[1]["reason"], "capture_replaced")
+        self.assertFalse(self.ops.dispatch({"source":source+"&revision=900"})[1]["available"])
+        older = self.view.incident_detail(ident)["timeline"][0]
+        if older["evidence"]["observed_at"] != observed:
+            self.assertFalse(self.ops.dispatch({"source":source+"&revision="+str(older["revision"])})[1]["available"])
+
+    def test_desktop_http_origin_token_role_exports_and_no_navigation_collection(self):
+        r = self.populate()
+        token = self.view.token(r.radio_id)
+        source = f"/api/history.csv?id={token}&start=1000&end=2001"
+        with desktop_server(0, settings_token="fixture-session", devices=self.devices) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                def request(path, body=None, **headers):
+                    client = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                    try:
+                        client.request("GET" if body is None else "POST", path,
+                                       None if body is None else json.dumps(body), headers)
+                        response = client.getresponse()
+                        return response.status, response.getheaders(), response.read()
+                    finally:
+                        client.close()
+                path = "/api/desktop/analysis"
+                body = {"source":source}
+                headers = {"Content-Type":"application/json", "Origin":base, "X-AWQM-Settings":"fixture-session"}
+                self.assertEqual(request(path, body, **{**headers,"Origin":"https://example.invalid"})[0], 403)
+                self.assertEqual(request(path, body, **{**headers,"X-AWQM-Settings":"invalid"})[0], 403)
+                self.assertEqual(request("/api/history.csv")[0], 404)
+                self.assertEqual(request(path, {"source":"/api/admin/collection"}, **headers)[0], 403)
+                self.assertEqual(request(path, {"source":"https://example.invalid/"}, **headers)[0], 400)
+                for suffix in ("csv", "html"):
+                    status, received, content = request(path, {"source":source.replace(".csv", "."+suffix)}, **headers)
+                    self.assertEqual(status, 200)
+                    self.assertIn("attachment;", dict(received)["Content-Disposition"])
+                    self.assertIn(b"fixture", content)
+                    self.assertNotIn(r.radio_id.encode(), content)
+                self.assertEqual(request(path, {"source":"/api/operations/overview"}, **headers)[0], 200)
+                self.assertEqual(self.monitor.method_calls, [unittest.mock.call.tray_metadata(("WLC-1",))])
+            finally:
+                server.shutdown()
+                thread.join()

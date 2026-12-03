@@ -15,7 +15,9 @@ from .diagnostic_exports import ExportDenied, prepare_export
 from .report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
 from .audit import AuditLog
 from .incidents import ReviewConflict
-from .incident_reports import summary
+from .operations_queries import READ_PATHS, query_fields, read_query
+from .operations_overview import summarize
+from .operations_shell import APP_ICON, operations_shell
 from .manual_jobs import ManualReservations,ReservationRejected
 from .operations import OperationConflict,OperationRejected
 from .notifications import Notifications,Busy as NotificationBusy
@@ -189,10 +191,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if not fields<=q.keys()<=allowed or any(len(v)!=1 for v in q.values()):raise ValueError("invalid form")
             return {k:v[0] for k,v in q.items()}
         def _query(self,path,fields,optional=()):
-            allowed=set(fields)|set(optional)
-            q=parse_qs(path.query,strict_parsing=True,max_num_fields=len(allowed),keep_blank_values=True)
-            if not set(fields)<=set(q)<=allowed or any(len(v)!=1 for v in q.values()):raise ValueError("invalid query")
-            return {k:v[0] for k,v in q.items()}
+            return query_fields(path, fields, optional)
         def _notifications(self):
             token=self._token()
             try:
@@ -228,33 +227,25 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 return
             try:
                 if self.path=="/":
-                    page=(STATIC/"diagnostic.html").read_text(encoding="utf-8")
-                    page=page.replace("{{ROLE}}",html.escape(s.role)).replace("{{CSRF}}",html.escape(s.csrf,quote=True))
-                    self._send(200,page.encode("utf-8"),"text/html; charset=utf-8")
+                    page = operations_shell(desktop=False, role=s.role, csrf=s.csrf)
+                    self._send(200,page,"text/html; charset=utf-8")
+                elif self.path == "/app.ico":
+                    self._send(200, APP_ICON.read_bytes(), "image/x-icon")
+                elif self.path in ("/unified.css", "/unified.js"):
+                    mime = "text/css" if self.path.endswith(".css") else "text/javascript"
+                    self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
                 elif self.path=="/diagnostic.js":
                     self._send(200,(STATIC/"diagnostic.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
-                elif self.path=="/api/publication":
-                    self._json(200,view.notification())
-                elif path.path=="/api/radios":
-                    q=self._query(path,{"q","page"},optional=("size","controller","band","freshness","risk_status"))
-                    self._json(200,view.page(q["q"],int(q["page"]),int(q.get("size",100)),
-                                             controller=q.get("controller",""),band=q.get("band",""),
-                                             freshness=q.get("freshness",""),risk_status=q.get("risk_status","")))
-                elif path.path=="/api/radio":
-                    q=self._query(path,{"id"})
-                    if not re.fullmatch(r"[0-9a-f]{32}",q["id"]):
-                        raise ValueError("invalid Radio")
-                    rows=view.page(size=1,token=q["id"])["rows"]
-                    if rows:self._json(200,rows[0])
-                    else:self._json(404,{"error":"unknown_radio"})
-                elif path.path=="/api/ap-radios":
-                    q=self._query(path,{"id","page"})
-                    result=view.ap_radios(q["id"],int(q["page"]),
-                                          ap_fingerprint=interests.ap_fingerprint if interests else None)
-                    audit.record(s.username,"ap_radio_view",q["id"])
-                    self._json(200,result)
+                elif path.path in READ_PATHS:
+                    def overview(active_view, filters):
+                        store = active_view.store
+                        return summarize(active_view, filters, source="service",
+                                         storage={"scope": "service", "path": str(store.root) if s.role == "admin" else None})
+                    status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
+                                              interests=interests, overview=overview)
+                    self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]
                     owner=self._report_owner(s)
@@ -273,11 +264,6 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     event,target,render=prepare_export(self.path,s.role,view,self._query)
                     audit.record(s.username,event,target)
                     self._attachment(render())
-                elif path.path=="/api/history":
-                    q=self._query(path,{"id","start","end"},optional=("resolution",))
-                    report=view.history(q["id"],int(q["start"]),int(q["end"]),q.get("resolution","raw"))
-                    audit.record(s.username,"history",q["id"])
-                    self._json(200,report)
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
                 elif self.path=="/api/interests":
@@ -285,46 +271,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     result=interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
                     audit.record(s.username,"interest_list","self")
                     self._json(200,result)
-                elif path.path=="/api/neighbors":
-                    q=self._query(path,{"id"})
-                    result=view.neighbors(q["id"])
-                    audit.record(s.username,"neighbor_view",q["id"])
-                    self._json(200,result)
                 elif path.path=="/api/association-history":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     q=self._query(path,{"id","page"})
                     audit.record(s.username,"association_history")
                     self._json(200,view.association_page(q["id"],int(q["page"])))
-                elif path.path=="/api/clients":
-                    q=self._query(path,{"q","page"},optional=("size","controller","band"))
-                    # Log detailed-client view access without raw client identifiers.
-                    audit.record(s.username,"client_view")
-                    self._json(200,view.clients_page(q["q"],int(q["page"]),int(q.get("size",100)),
-                                                     controller=q.get("controller",""),band=q.get("band","")))
-                elif path.path=="/api/client":
-                    q=self._query(path,{"id"})
-                    if not re.fullmatch(r"[0-9a-f]{32}",q["id"]):
-                        raise ValueError("invalid client ID")
-                    audit.record(s.username,"client_view")
-                    result=view.clients_page(size=1,token=q["id"])
-                    if result["rows"]:self._json(200,{**result["rows"][0],"refresh_after":result["refresh_after"]})
-                    else:self._json(404,{"error":"client_unavailable"})
-                elif path.path=="/api/incidents":
-                    q=self._query(path,{"page","status","start","end"},optional=("q","size","controller","band"))
-                    self._json(200,view.incident_list(int(q["page"]),q["status"],int(q["start"]),int(q["end"]),
-                                                     query=q.get("q",""),size=int(q.get("size",50)),
-                                                     controller=q.get("controller",""),band=q.get("band","")))
-                elif path.path=="/api/incidents/as-of":
-                    q=self._query(path,{"at","page","status"},optional=("size",))
-                    audit.record(s.username,"incident_as_of")
-                    self._json(200,view.incidents_as_of(int(q["at"]),int(q["page"]),q["status"],int(q.get("size",50))))
-                elif path.path in ("/api/incident","/api/incident/summary"):
-                    q=self._query(path,{"id"})
-                    detail=view.incident_detail(q["id"])
-                    event="incident_detail" if path.path=="/api/incident" else "incident_summary"
-                    audit.record(s.username,event,q["id"])
-                    if event=="incident_detail":self._json(200,detail)
-                    else:self._json(200,{"text":summary(detail),"service_impact":"unverified"})
                 elif self.path=="/api/admin/collection":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     if operations is None:self._json(200,{"enabled":False});return

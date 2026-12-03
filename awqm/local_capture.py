@@ -1066,6 +1066,20 @@ class CaptureStore:
                 owner=owner,
             )
 
+    def evidence_status(self, owner, command, run_id, snapshot_id, identity_epoch, captured_at):
+        """Check an exact pinned reference without issuing a grant or exposing the payload."""
+        with self._lock:
+            current_epoch = max(self._min_epoch, self._owner_epochs.get(owner, 0))
+            if self._closed or current_epoch != identity_epoch:
+                return "capture_scope_changed"
+            snap = self._snapshots.get(snapshot_id)
+            if snap is None:
+                return "capture_not_retained"
+            if (snap.owner, snap.command, snap.run_id, snap.identity_epoch, snap.captured_at) != (
+                    owner, command, run_id, identity_epoch, captured_at):
+                return "identity_unconfirmed"
+            return "available"
+
     def unavailable_reason(self, owner, snapshot_id):
         with self._lock:
             current_epoch = max(self._min_epoch, self._owner_epochs.get(owner, 0))

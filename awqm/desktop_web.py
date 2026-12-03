@@ -9,6 +9,10 @@ from time import monotonic
 
 from .collection_owner import CollectionBusy
 from .local_observation_filters import ObservationIntegrityError
+from .operations_shell import APP_ICON, operations_shell
+from .diagnostic_exports import ExportDenied
+from .incidents import ReviewConflict
+from .user_interests import InterestRejected
 
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -21,6 +25,10 @@ _ROUTES = {
     "/local-capture.js": ("local-capture.js", "text/javascript"),
     "/capture-editor.js": ("capture-editor.js", "text/javascript"),
     "/cli-structure.js": ("cli-structure.js", "text/javascript"),
+    "/diagnostic.css": ("diagnostic.css", "text/css"),
+    "/diagnostic.js": ("diagnostic.js", "text/javascript"),
+    "/unified.css": ("unified.css", "text/css"),
+    "/unified.js": ("unified.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -31,9 +39,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
         return (self.headers.get_all("Host") == [host] and
                 host in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"))
 
-    def _send(self, status, content_type, body):
+    def _send(self, status, content_type, body, *, filename=None):
         self.send_response(status)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        mime = content_type if ";" in content_type or content_type.startswith("image/") else content_type + "; charset=utf-8"
+        self.send_header("Content-Type", mime)
+        if filename:
+            self.send_header("Content-Disposition", 'attachment; filename="' + filename + '"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -72,13 +83,15 @@ class DesktopHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local_host():
             return self._json(403, {"error": "로컬 주소를 확인하세요."})
+        if self.path == "/app.ico":
+            return self._send(200, "image/x-icon", APP_ICON.read_bytes())
         route = _ROUTES.get(self.path)
         if route is None:
             return self._json(404, {"error": "페이지가 없습니다."})
         name, content_type = route
         try:
-            body = (_STATIC / name).read_bytes()
-        except OSError:
+            body = operations_shell(desktop=True, role="operator") if name == "devices.html" else (_STATIC / name).read_bytes()
+        except (ValueError, OSError):
             return self._json(503, {"error": "설치된 화면 파일을 읽을 수 없습니다."})
         self._send(200, content_type, body)
 
@@ -105,7 +118,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         capture_route = self.path == "/api/desktop/local-capture"
-        if not capture_route and self.path != "/api/desktop/devices":
+        analysis_route = self.path == "/api/desktop/analysis"
+        if not analysis_route and not capture_route and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
@@ -120,7 +134,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             length = int(lengths[0])
             self.connection.settimeout(5)
             media = self.headers.get_content_type()
-            if not capture_route and media == "application/x-ndjson" and length > 0:
+            if self.path == "/api/desktop/devices" and media == "application/x-ndjson" and length > 0:
                 request = self._read_inventory(length)
             elif media == "application/json" and 1 <= length <= 32768:
                 raw = self.rfile.read(length)
@@ -132,6 +146,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError):
             return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
         try:
+            if analysis_route:
+                status, data = self.server.devices.operations.dispatch(request)
+                if isinstance(data, tuple):
+                    mime, filename, content = data
+                    return self._send(status, mime, content, filename=filename)
+                return self._json(status, data)
             value = (self.server.devices.capture_request(request) if capture_route
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
@@ -139,7 +159,15 @@ class DesktopHandler(BaseHTTPRequestHandler):
                        if exc.reason == "handoff_pending" else
                        "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요.")
             return self._json(409, {"reason": exc.reason, "error": message})
+        except InterestRejected as error:
+            return self._json(error.status, {"error": error.reason})
+        except ExportDenied:
+            return self._json(403, {"error": "access_denied"})
+        except ReviewConflict:
+            return self._json(409, {"error": "evidence_revision_changed"})
         except ValueError as error:
+            if analysis_route:
+                return self._json(400, {"error": "invalid_analysis_request"})
             if capture_route:
                 return self._json(400, {"error": "로컬 진단 요청을 처리할 수 없습니다. 선택 장비와 실행 상태를 확인하세요."})
             return self._json(400, {"error": str(error)[:160] if type(error) is ValueError else "장비 설정 요청을 확인하세요."})

@@ -1,0 +1,111 @@
+"""Shared bounded, read-only queries for the desktop and authenticated service."""
+import re
+from urllib.parse import parse_qs, urlsplit
+
+from .incident_reports import summary
+
+
+READ_PATHS = frozenset({
+    "/api/publication", "/api/operations/overview", "/api/radios", "/api/radio", "/api/ap-radios",
+    "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
+    "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
+})
+
+
+def query_fields(path, required, optional=()):
+    allowed = set(required) | set(optional)
+    query = parse_qs(path.query, strict_parsing=True, keep_blank_values=True, max_num_fields=len(allowed))
+    if not set(required) <= query.keys() <= allowed or any(len(values) != 1 for values in query.values()):
+        raise ValueError("Unexpected query fields")
+    return {key: values[0] for key, values in query.items()}
+
+
+def local_path(source):
+    if (not isinstance(source, str) or len(source) > 8192 or not source.startswith("/api/")
+            or any(ord(c) < 32 for c in source) or "#" in source):
+        raise ValueError("Invalid operations query")
+    path = urlsplit(source)
+    if path.scheme or path.netloc or path.fragment:
+        raise ValueError("Invalid operations origin")
+    return path
+
+
+def target_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError("Invalid target")
+    return value
+
+
+def read_query(path, view, record, *, interests=None, evidence=None, overview=None):
+    """The caller authenticates the session and supplies its fail-closed audit callback."""
+    route = path.path
+    if route == "/api/publication":
+        query_fields(path, ())
+        return 200, view.notification()
+    if route == "/api/operations/overview":
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status"))
+        return 200, overview(view, query)
+    if route == "/api/radios":
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status"))
+        return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
+                              controller=q.get("controller", ""), band=q.get("band", ""),
+                              freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""))
+    if route == "/api/clients":
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band"))
+        record("client_view")
+        return 200, view.clients_page(q["q"], int(q["page"]), int(q.get("size", 100)),
+                                      controller=q.get("controller", ""), band=q.get("band", ""))
+    if route in {"/api/radio", "/api/client", "/api/neighbors", "/api/incident",
+                 "/api/incident/summary", "/api/incident/evidence"}:
+        query = query_fields(path, {"id"}, ("revision",) if route.endswith("/evidence") else ())
+        ident = target_id(query["id"])
+        revision = None
+        if "revision" in query:
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", query["revision"]):
+                raise ValueError("Invalid evidence revision")
+            revision = int(query["revision"])
+        if route == "/api/radio":
+            rows = view.page(size=1, token=ident)["rows"]
+            return (200, rows[0]) if rows else (404, {"error": "unknown_radio"})
+        if route == "/api/client":
+            record("client_view")
+            result = view.clients_page(size=1, token=ident)
+            if result["rows"]:
+                return 200, {**result["rows"][0], "refresh_after": result["refresh_after"]}
+            return 404, {"error": "client_unavailable"}
+        if route == "/api/neighbors":
+            record("neighbor_view", ident)
+            return 200, view.neighbors(ident)
+        record("incident_summary" if route.endswith("/summary") else "incident_detail", ident)
+        detail = view.incident_detail(ident)
+        if route.endswith("/evidence"):
+            if revision is not None and revision != detail["revision"]:
+                event = next((x for x in detail["timeline"] if x["revision"] == revision), None)
+                if event is None:
+                    return 200, {"available": False, "reason": "revision_unavailable"}
+                detail = {**detail, "revision": revision, "evidence": event["evidence"]}
+            return 200, (evidence(view, detail) if evidence else
+                         {"available": False, "reason": "service_capture_not_available"})
+        if route.endswith("/summary"):
+            return 200, {"text": summary(detail), "service_impact": "unverified"}
+        return 200, detail
+    if route == "/api/ap-radios":
+        q = query_fields(path, {"id", "page"})
+        ident = target_id(q["id"])
+        record("ap_radio_view", ident)
+        return 200, view.ap_radios(ident, int(q["page"]), ap_fingerprint=interests.ap_fingerprint if interests else None)
+    if route == "/api/history":
+        q = query_fields(path, {"id", "start", "end"}, ("resolution",))
+        ident = target_id(q["id"])
+        record("history", ident)
+        return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"))
+    if route == "/api/incidents":
+        q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band"))
+        return 200, view.incident_list(int(q["page"]), q["status"], int(q["start"]), int(q["end"]),
+                                       query=q.get("q", ""), size=int(q.get("size", 50)),
+                                       controller=q.get("controller", ""), band=q.get("band", ""))
+    if route == "/api/incidents/as-of":
+        q = query_fields(path, {"at", "page", "status"}, ("size",))
+        record("incident_as_of")
+        return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)))
+    return 404, {"error": "unknown_query"}

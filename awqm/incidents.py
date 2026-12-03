@@ -758,6 +758,22 @@ class Incidents:
             raise ValueError("invalid recorded repeat observation")
         return True,repeat
 
+    def capture_scope(self, ident, revision):
+        """Return a private correlation key only for the evidence revision requested."""
+        if not isinstance(ident, str) or not IDENT.fullmatch(ident) or type(revision) is not int:
+            raise ValueError("invalid incident reference")
+        with self.transaction() as c:
+            row = c.execute("""SELECT i.radio_id,i.context,i.controller,e.evidence FROM rf_incidents AS i
+                JOIN rf_incident_events AS e ON e.incident_id=i.incident_id
+                WHERE i.incident_id=? AND e.revision=?""", (ident, revision)).fetchone()
+        if row is None:
+            return None
+        evidence = json.loads(row[3])
+        observed_at = evidence.get("observed_at")
+        if type(observed_at) is not int:
+            return None
+        return {"radio_id": row[0], "context": row[1], "controller": row[2], "observed_at": observed_at}
+
     def detail(self,ident):
         if not isinstance(ident,str) or not IDENT.fullmatch(ident):raise ValueError("invalid incident ID")
         with self.transaction() as c:

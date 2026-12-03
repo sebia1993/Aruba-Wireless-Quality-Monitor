@@ -834,17 +834,14 @@ class DesktopWindow:
                 )
             return 0
         if msg == c.WM_CLOSE:
-            if self.tray:
-                self.hide_to_tray()
-            else:
-                self.begin_shutdown()
+            # An unavailable notification area uses the existing minimize fallback.
+            self.hide_to_tray()
             return 0
         if msg == c.WM_QUERYENDSESSION:
             return 1
         if msg == c.WM_ENDSESSION:
             if wparam:
                 self._shutting_down = True
-                self.remove_tray()
                 if self.dashboard.devices is not None:
                     try:
                         self.dashboard.devices.close()

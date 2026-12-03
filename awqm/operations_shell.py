@@ -1,0 +1,30 @@
+"""Render the same offline operations shell inside each host's own trust boundary."""
+import html
+from pathlib import Path
+
+
+STATIC = Path(__file__).with_name("static")
+APP_ICON = Path(__file__).with_name("assets") / "app.ico"
+DESKTOP_SCRIPTS = ("observation-filters.js", "devices.js", "capture-editor.js", "local-capture.js")
+
+
+def operations_shell(*, desktop, role, csrf=""):
+    page = (STATIC / "diagnostic.html").read_text(encoding="utf8")
+    workspace = ""
+    styles = ""
+    scripts = ""
+    if desktop:
+        device_page = (STATIC / "devices.html").read_text(encoding="utf8")
+        start, end = "<!-- DEVICE WORKSPACE -->", "<!-- END DEVICE WORKSPACE -->"
+        if device_page.count(start) != 1 or device_page.count(end) != 1:
+            raise ValueError("Missing device workspace in packaged shell")
+        workspace = device_page.split(start, 1)[1].split(end, 1)[0]
+        styles = '<link rel="stylesheet" href="/devices.css">'
+        scripts = "".join(f'<script src="/{name}" defer></script>' for name in DESKTOP_SCRIPTS)
+    substitutions = {"ROLE": html.escape(role), "CSRF": html.escape(csrf, quote=True),
+                     "HOST_KIND": "desktop" if desktop else "service", "DEVICE_STYLES": styles,
+                     "DEVICE_WORKSPACE": workspace, "DEVICE_SCRIPTS": scripts,
+                     "DIAGNOSTIC_SCRIPT_TYPE": 'type="module"' if desktop else ""}
+    for key, value in substitutions.items():
+        page = page.replace("{{" + key + "}}", value)
+    return page.encode("utf8")

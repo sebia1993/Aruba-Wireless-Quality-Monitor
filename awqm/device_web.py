@@ -73,13 +73,19 @@ class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
     def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None):
         self.profiles = profiles if profiles is not None else Profiles()
+        from .desktop_operations import DesktopOperations
+        from .local_diagnostics import LocalDiagnostics
+        diagnostics = getattr(monitor, "diagnostics", None)
+        if diagnostics is None:
+            diagnostics = LocalDiagnostics(self.profiles.root / "data", profiles=self.profiles.list)
         if monitor is None:
             self.captures = CaptureStore()
-            self.monitor = DeviceMonitor(captures=self.captures)
+            self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics)
         else:
             self.monitor = monitor
             existing = getattr(monitor, "captures", None)
             self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
+        self.operations = DesktopOperations(self, diagnostics)
         self.lock = RLock()
         self.closed = False
         self.handoff_pending = False
