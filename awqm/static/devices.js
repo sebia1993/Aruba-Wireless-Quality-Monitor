@@ -1,15 +1,16 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
-let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
+let snapshot = null, selected = null, page = 0, view = null, busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const searchSources = {
   AP: ["show ap database long", "show ap active details"],
   Radio: ["show ap radio-summary", "show ap active details"],
   "SSID / BSSID": ["show ap bss-table", "show ap association"]
 };
 const searchable = Object.keys(searchSources);
-const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
+const headings = {overview:"운영 대시보드",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", pollTimer;
+let snapshotQuery = "";
 const testLabels = {
   untested: "미연결", pending: "연결 대기", testing: "연결 확인 중", success: "연결 성공",
   unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경", failed: "연결 실패",
@@ -70,7 +71,7 @@ async function api(data) {
   return value;
 }
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
-function show(name) {
+function show(name, readObservations = true) {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
@@ -78,7 +79,7 @@ function show(name) {
   for(const b of $("device-nav").querySelectorAll("[data-view]")) {
     if(b.dataset.view===name)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
-  if(name==="observations" && !busy)refresh();
+  if(name==="observations" && readObservations)refresh();
 }
 function hostLines() {
   return $("hosts").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -337,7 +338,7 @@ function diagnosticsCell(slotId, source) {
   return cell;
 }
 function timestamp(value) {
-  return value ? new Date(value * 1000).toLocaleString("ko-KR") : "—";
+  return value == null ? "—" : new Date(value * 1000).toLocaleString("ko-KR");
 }
 function connectionText(slot) {
   if (slot.retry_at) return "연결 끊김 · 재접속 예정 " + timestamp(slot.retry_at);
@@ -404,6 +405,82 @@ function emptyMessage(slot, table) {
     return slot.stale || !slot.running ? "이전 관측 0건" : "0건 확인";
   return "미측정 · 항목별 수집 상태를 확인하세요.";
 }
+function dashboardMetric(key, label, metric, unit) {
+  const block = el("div");
+  block.className = "metric";
+  block.dataset.metric = key;
+  const measured = Number.isFinite(metric?.value) && Number.isFinite(metric.observed_at)
+    && ["current", "previous"].includes(metric.status);
+  const reading = el("dd");
+  const value = el("span", measured ? String(metric.value) + unit : "미측정");
+  value.className = "metric-value";
+  reading.append(value);
+  block.append(el("dt", label), reading);
+  if (measured) {
+    const time = el("span", (metric.status === "previous" ? "이전 값 · " : "") + timestamp(metric.observed_at));
+    time.className = metric.status === "previous" ? "metric-time previous" : "metric-time";
+    reading.append(time);
+  }
+  return block;
+}
+function createDashboardCard(id) {
+  const card = el("article");
+  card.className = "kpi";
+  card.dataset.slotId = id;
+  const links = el("div");
+  links.className = "dashboard-links";
+  for (const table of [...searchable, "명령 결과"]) {
+    const button = el("button", table);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      if (selected !== id) window.localCapture?.clear();
+      selected = id;
+      resetSearch();
+      $("table").value = table;
+      render();
+      show("observations");
+      $("heading").focus();
+    });
+    links.append(button);
+  }
+  card.append(el("div"), links);
+  return card;
+}
+function renderDashboard(slots) {
+  const cards = $("cards");
+  $("register-device").hidden = slots.length !== 0;
+  $("overview-start").hidden = slots.length === 0;
+  if (!slots.length) {
+    cards.replaceChildren(el("p", "등록된 WLC가 없습니다."));
+    return;
+  }
+  // Keep the detail buttons in place as new measurements arrive.
+  const existing = new Map(Array.from(cards.children, card => [card.dataset.slotId, card]));
+  for (const [index, slot] of slots.entries()) {
+    const card = existing.get(slot.id) || createDashboardCard(slot.id);
+    existing.delete(slot.id);
+    const metrics = el("dl");
+    metrics.className = "dashboard-metrics";
+    metrics.append(dashboardMetric("cpu", "CPU 이용률", slot.summary?.cpu, "%"),
+                   dashboardMetric("active_connections", "활성 연결 수", slot.summary?.active_connections, ""));
+    card.firstElementChild.replaceChildren(el("h4", deviceName(slot)), el("p", identityStatus(slot)),
+      el("p", connectionText(slot)), el("p", observationText(slot)),
+      el("p", "장비 마지막 성공 · " + timestamp(slot.observed_at)), metrics);
+    if (cards.children[index] !== card) cards.insertBefore(card, cards.children[index] || null);
+  }
+  for (const obsolete of existing.values()) obsolete.remove();
+}
+function renderAlerts(container, alerts, enabled) {
+  container.replaceChildren();
+  if (!enabled) container.append(el("p", "수집 오류 알림 꺼짐"));
+  if (alerts.length) {
+    const list = el("ul");
+    for (const alert of alerts) list.append(el("li", timestamp(alert.at) + " · " + alert.id + " · " + alert.status));
+    container.append(list);
+  } else if (enabled) {
+    container.append(el("p", "현재 실행 중 기록된 수집 오류 없음"));
+  }
+}
 function render() {
   if(!snapshot)return;
   const ownershipLabels={idle:"로컬 SSH 종료 확인 · 운영 서비스 상태는 별도 확인",
@@ -419,39 +496,36 @@ function render() {
   $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   renderControls();
   renderTestResults();
-  const cards=$("cards");cards.replaceChildren();
-  if (!snapshot.slots.length) cards.append(el("p", "등록된 WLC가 없습니다."));
-  for(const s of snapshot.slots) {
-    const card=el("div");card.className="kpi";
-    card.append(el("strong",deviceName(s)),el("p",identityStatus(s)),el("p",connectionText(s)),el("p",observationText(s)));
-    const b=el("button","관측 보기");b.type="button";b.addEventListener("click",()=>{select(s.id);show("observations");});card.append(b);
-    cards.append(card);
-  }
+  renderDashboard(snapshot.slots);
   syncDeviceMenus();
   if(!intervalEdited)$("interval").value=snapshot.interval;
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
-  const history=$("alert-history");
-  history.replaceChildren();
-  if(!snapshot.alerts?.length)history.append(el("p","현재 실행 중 기록된 수집 오류 없음"));
-  else {
-    const list=el("ul");
-    for(const alert of snapshot.alerts)list.append(el("li",new Date(alert.at*1000).toLocaleString("ko-KR")+" · "+alert.id+" · "+alert.status));
-    history.append(list);
-  }
-  const s=active();
-
-  const data=snapshot.table;
-  $("observed").textContent=data.scope==="all"?"전체 WLC 검색 · 출처별 관측 (통합/장애 확정 아님)":s
+  const alerts = snapshot.alerts || [];
+  renderAlerts($("alert-history"), alerts, snapshot.alerts_enabled);
+  renderAlerts($("dashboard-alerts"), alerts.slice(0, 5), snapshot.alerts_enabled);
+  renderObservations();
+}
+function tableMatchesSelection() {
+  const data = snapshot.table;
+  return data.name === $("table").value && data.page === page && snapshotQuery === searchQuery
+    && (searchQuery ? data.scope === "all" : data.scope === "slot" && data.id === selected);
+}
+function renderObservations() {
+  const s = active();
+  const data = snapshot.table;
+  $("observed").textContent=searchQuery?"전체 WLC 검색 · 출처별 관측 (통합/장애 확정 아님)":s
     ? [deviceName(s),connectionText(s),observationText(s),
       s.next_poll_at && s.running && !s.retry_at ? "다음 점검 " + timestamp(s.next_poll_at) : ""].filter(Boolean).join(" · ")
     : "등록된 WLC가 없습니다.";
-  renderSources(s, data);
   const table=$("readings");table.replaceChildren();
-  if (data.scope !== "all" && data.id !== selected) {
+  if (!tableMatchesSelection()) {
+    $("source-results").replaceChildren();
+    $("source-summary").hidden = true;
     $("page").textContent = "관측 결과 조회 중";
     $("previous").disabled = true; $("next").disabled = true;
     return;
   }
+  renderSources(s, data);
   const thead=el("thead"), h=el("tr");for(const title of data.headers)h.append(el("th",title));thead.append(h);table.append(thead);
   const tbody=el("tbody");for(const row of data.rows){const tr=el("tr");for(const value of row)tr.append(el("td",value));tbody.append(tr);}table.append(tbody);
   if (!data.rows.length) {
@@ -463,15 +537,17 @@ function render() {
   $("previous").disabled=page===0;$("next").disabled=(page+1)*data.page_size>=data.total;
 }
 async function refresh() {
-  const id=selected, table=$("table").value, p=page, order=++sequence;
+  const id=selected, table=$("table").value, p=page, query=searchQuery, order=++sequence;
+  if (snapshot && view === "observations" && !tableMatchesSelection()) renderObservations();
   try {
     const [data] = await Promise.all([
-      api(searchQuery?{action:"search",table,query:searchQuery,page:p}:{action:"read",id,table,page:p}),
+      api(query?{action:"search",table,query,page:p}:{action:"read",id,table,page:p}),
       window.localCapture?.checkLease()
     ]);
     if(order!==sequence)return;
     const initial = snapshot === null;
     snapshot = data;
+    snapshotQuery = query;
     selected = data.table.scope === "slot" ? data.table.id :
       (data.slots.some(s => s.id === selected) ? selected : data.slots[0]?.id || null);
     const configKey = JSON.stringify([data.account, data.slots.map(s => s.profile.host)]);
@@ -479,7 +555,7 @@ async function refresh() {
       fill();
       displayedConfig = configKey;
     }
-    if (initial) {
+    if (initial && view === null) {
       const first = data.slots.find(s => s.profile);
       show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
     }
@@ -534,7 +610,7 @@ async function checkServiceSetup() {
     const states = {missing:"미등록", stopped:"중지", starting:"시작 중", running:"실행 중", stopping:"중지 중", other:"전환 중"};
     const address = {
       handoff_required:"승인 주소는 로컬 수집 종료와 전환 준비가 끝나면 확인할 수 있습니다.",
-      approved:"승인 주소를 확인했습니다. 운영 관제 화면을 열어 인증서와 로그인을 확인하세요.",
+      approved:"승인 주소를 확인했습니다. 서버 운영 관제 화면을 열어 인증서와 로그인을 확인하세요.",
       unavailable:"승인 주소 미확인. 트레이에서 서비스 상태를 확인하거나 관리자에게 HTTPS 주소 구성을 요청하세요."
     };
     output.textContent = "마지막 확인 " + new Date().toLocaleTimeString("ko-KR") +
@@ -572,7 +648,8 @@ function openObservations() {
   const first = snapshot.slots.find(s => s.can_start);
   selected = first?.id || selected;
   resetSearch();
-  show("observations");
+  // The start action refreshes after this callback returns.
+  show("observations", false);
 }
 function configure(start) {
   if (busy || !snapshot) return;
@@ -592,6 +669,7 @@ function configure(start) {
 }
 $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 
+$("register-device").addEventListener("click", () => { show("settings"); $("username").focus(); });
 $("slot").addEventListener("change",()=>select($("slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
