@@ -1,18 +1,22 @@
 """Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
 from contextlib import contextmanager
 from concurrent.futures import Future
+from collections import Counter
 import json
 from pathlib import Path
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright, expect
+from awqm.device_monitor import ASSOCIATION, CPU, DeviceMonitor
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.desktop_web import desktop_server
 from awqm.cli_response import ParseContext, legacy_reply
 from awqm.aos8 import ParseError, radio_summary
+from tools.fixtures.fixture_session import FixtureSession
 
 
 class Monitor:
@@ -103,9 +107,9 @@ class Monitor:
 
 
 @contextmanager
-def server(root):
+def server(root, monitor=None):
     profiles = Profiles(root)
-    devices = DeviceWeb(profiles, Monitor(profiles))
+    devices = DeviceWeb(profiles, monitor if monitor is not None else Monitor(profiles))
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
         worker = threading.Thread(target=http.serve_forever, daemon=True)
@@ -234,10 +238,220 @@ def verify_capture(browser):
             ctx.close()
 
 
+TABLES = ("AP", "Radio", "SSID / BSSID", "명령 결과")
+
+
+def check_dashboard_entry(page):
+    first_menu = page.locator("#device-nav button").first
+    expect(first_menu).to_have_text("운영 대시보드", timeout=2000)
+    first_menu.click()
+    expect(page.locator("#heading")).to_have_text("운영 대시보드")
+    expect(page.locator("#overview")).to_be_visible()
+    expect(page.locator("#prepare-handoff")).not_to_be_visible()
+
+
+def card_for(page, slot):
+    return page.locator(f"#cards article.kpi[data-slot-id='{slot}']")
+
+
+def open_card(page, slot, table):
+    card_for(page, slot).get_by_role("button", name=table, exact=True).click()
+    expect(page.locator("#heading")).to_have_text("실시간 관측")
+    expect(page.locator("#observed-slot")).to_have_value(slot)
+    expect(page.locator("#table")).to_have_value(table)
+
+
+@contextmanager
+def hold_response(page, matches):
+    """Hold the actual response for one request while subsequent reads finish."""
+    path = "**/api/desktop/devices"
+    held = []
+
+    def intercept(route):
+        if not held and matches(route.request.post_data_json):
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(path, intercept)
+    try:
+        with page.expect_request(lambda req: req.url.endswith("/api/desktop/devices") and matches(req.post_data_json)):
+            yield
+        assert len(held) == 1, "Expected a matching deferred request"
+        route = held[0]
+        response = route.fetch()
+        with page.expect_event("requestfinished", predicate=lambda req: req == route.request):
+            route.fulfill(response=response)
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    finally:
+        page.unroute(path, intercept)
+
+
+def browser_time(page, epoch):
+    return page.evaluate("t => new Date(t * 1000).toLocaleString('ko-KR')", epoch)
+
+
+def check_dashboard_metrics(page, metrics):
+    for index, readings in enumerate(metrics, 1):
+        card = card_for(page, f"WLC-{index}")
+        expect(card.get_by_role("heading")).to_have_text(f"fixture-WLC-{index} (192.0.2.{20+index})")
+        expect(card).to_contain_text("이름 확인됨")
+        expect(card).to_contain_text("SSH 인증 성공")
+        expect(card).to_contain_text("장비 마지막 성공 · " + browser_time(page, 1700000000))
+        for offset, (key, unit) in enumerate((("cpu", "%"), ("active_connections", ""))):
+            value, status = readings[offset]
+            field = card.locator(f"[data-metric='{key}']")
+            expect(field.locator(".metric-value")).to_have_text("미측정" if value is None else f"{value}{unit}")
+            if value is None:
+                expect(field.locator(".metric-time")).to_have_count(0)
+            else:
+                prefix = "" if status == "parsed" else "이전 값 · "
+                time_label = browser_time(page, 1700000000 + 100 * index + offset)
+                expect(field.locator(".metric-time")).to_have_text(prefix + time_label)
+                expect(field.locator(".metric-time.previous")).to_have_count(int(status != "parsed"))
+    expect(card_for(page, "WLC-3")).to_contain_text("부분 관측")
+
+
+def check_delayed_navigation(page):
+    # A's Radio request finishes after B's AP table is already on screen.
+    with hold_response(page, lambda data: data.get("id") == "WLC-1" and data.get("table") == "Radio"):
+        open_card(page, "WLC-1", "Radio")
+        expect(page.locator("#page")).to_contain_text("조회 중")
+        check_dashboard_entry(page)
+        open_card(page, "WLC-2", "AP")
+        expect(page.locator("#readings tbody tr").first).to_have_text("WLC-2 / AP / 1")
+    expect(page.locator("#readings tbody tr").first).to_have_text("WLC-2 / AP / 1")
+    expect(page.locator("#observed-slot")).to_have_value("WLC-2")
+    expect(page.locator("#table")).to_have_value("AP")
+
+    # An old global search finishes after a card resets scope and pagination.
+    with hold_response(page, lambda data: data["action"] == "search" and data["query"] == "WLC-1"):
+        page.locator("#observation-query").fill("WLC-1")
+        page.locator("#observation-search button[type=submit]").click()
+        check_dashboard_entry(page)
+        open_card(page, "WLC-2", "AP")
+        expect(page.locator("#readings tbody tr").first).to_have_text("WLC-2 / AP / 1")
+    expect(page.locator("#observation-query")).to_have_value("")
+    expect(page.locator("#observed")).not_to_contain_text("전체 WLC 검색")
+    expect(page.locator("#readings tbody tr").first).to_have_text("WLC-2 / AP / 1")
+
+
+def verify_cached_dashboard(browser, output):
+    metrics = (
+        ((0, "parsed"), (0, "parsed")),
+        ((12.5, "parsed"), (21, "parsed")),
+        ((26, "parsed"), (8, "partial")),
+        ((None, "not_run"), (None, "not_run")),
+    )
+    with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices):
+        addresses = [f"192.0.2.{n}" for n in range(21, 25)]
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, addresses)
+        devices.dispatch({"action":"start_all"})
+        page = browser.new_page(viewport={"width":1280, "height":800})
+        page.goto(base + "devices#settings=" + token)
+        expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(4)
+        expect(page.locator("#heading")).to_have_text("장비 설정")
+        for index, readings in enumerate(metrics, 1):
+            slot = f"WLC-{index}"
+            state = devices.monitor.states[slot]
+            for offset, ((value, status), command) in enumerate(zip(readings, (CPU, ASSOCIATION))):
+                when = 1700000000 + 100 * index + offset if value is not None else None
+                state["sources"].append(dict(command=command, label=command, value=value,
+                                             last_success_at=when, status=status))
+            if index == 3:
+                state["observation"] = "부분 관측 · 단말 해석 실패"
+            state["tables"] = {table: (("관측값",), [(f"{slot} / {table} / {i}",) for i in range(1, 102)])
+                               for table in TABLES}
+        for index in range(1, 8):
+            devices.alert_history.appendleft(dict(id="WLC-1", status=f"시험 오류 <em>{index}</em>", at=1700000000+index))
+
+        actions = Counter()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda req: actions.update([req.post_data_json["action"]])
+                if req.url.endswith("/api/desktop/devices") else None)
+        try:
+            page.goto(base + "#settings=" + token)
+            expect(page.locator("#heading")).to_have_text("운영 대시보드")
+            expect(page.locator("#cards article.kpi")).to_have_count(len(metrics))
+            original_url = page.url
+            completed = 0
+            for width, height in ((1280, 800), (390, 844)):
+                page.set_viewport_size({"width":width, "height":height})
+                check_dashboard_entry(page)
+                check_dashboard_metrics(page, metrics)
+                alerts = page.locator("#dashboard-alerts")
+                expect(alerts).to_contain_text("수집 오류 알림 꺼짐")
+                expect(alerts.locator("li")).to_have_count(5)
+                expect(alerts.locator("em")).to_have_count(0)
+                for offset in range(5):
+                    expect(alerts.locator("li").nth(offset)).to_contain_text(f"시험 오류 <em>{7 - offset}</em>")
+                assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+                page.evaluate("window.scrollTo(0, 0)")
+                page.screenshot(path=output.with_name(f"{output.stem}-{width}.png"))
+                for index in range(1, 5):
+                    slot = f"WLC-{index}"
+                    for table in TABLES:
+                        open_card(page, slot, table)
+                        expect(page.locator("#heading")).to_be_focused()
+                        expect(page.locator("#readings tbody tr").first).to_have_text(f"{slot} / {table} / 1")
+                        expect(page.locator("#page")).to_have_text("101행 · 1/2")
+                        expect(page.locator("#previous")).to_be_disabled()
+                        check_dashboard_entry(page)
+                        completed += 1
+            # Navigate from a non-first global search page to a different controller.
+            open_card(page, "WLC-1", "Radio")
+            page.locator("#observation-query").fill("WLC-1")
+            page.locator("#observation-search button[type=submit]").click()
+            expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
+            page.locator("#next").click()
+            expect(page.locator("#page")).to_have_text("101행 · 2/2")
+            check_dashboard_entry(page)
+            open_card(page, "WLC-2", "Radio")
+            expect(page.locator("#observation-query")).to_have_value("")
+            expect(page.locator("#page")).to_have_text("101행 · 1/2")
+            expect(page.locator("#readings tbody tr").first).to_have_text("WLC-2 / Radio / 1")
+            check_dashboard_entry(page)
+            check_delayed_navigation(page)
+            check_dashboard_entry(page)
+            # Keep keyboard focus while a server-side metric changes under a pending refresh.
+            button = card_for(page, "WLC-2").get_by_role("button", name="AP", exact=True)
+            devices.monitor.states["WLC-2"]["sources"][-2]["value"] = 14
+            with hold_response(page, lambda data: data["action"] == "read"):
+                page.locator("#refresh").click()
+                button.focus()
+                expect(button).to_be_focused()
+            expect(card_for(page, "WLC-2").locator("[data-metric='cpu'] .metric-value")).to_have_text("14%")
+            expect(button).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(page.locator("#heading")).to_be_focused()
+            expect(page.locator("#readings tbody tr").first).to_have_text("WLC-2 / AP / 1")
+            expect(page).to_have_url(original_url)
+            page.locator("[data-view=operations]").click()
+            expect(page.locator("#operations #service-management")).to_be_visible()
+            expect(page.locator("#open-service-dashboard")).to_have_text("서버 운영 관제 화면 열기")
+            expect(page.locator("#alerts-enabled")).not_to_be_checked()
+            # A late initial read must respect an explicit menu choice before initialization.
+            with hold_response(page, lambda data: data["action"] == "read"):
+                page.reload()
+                page.locator("[data-view=operations]").click()
+            expect(page.locator("#cards article.kpi")).to_have_count(4)
+            expect(page.locator("#heading")).to_have_text("운영 설정")
+            assert not errors and not devices.handoff_pending and not devices.profiles.alerts_enabled()
+            assert set(actions) == {"read", "search"} and len(devices.monitor.requests) == 4
+            return dict(card_actions=completed, tested_viewports=["1280x800", "390x844"],
+                        dashboard_actions=dict(actions), latest_five_errors=True, focus_survives_refresh=True,
+                        search_page_reset=True, out_of_order_reads=True, out_of_order_search=True,
+                        delayed_startup_selection=True)
+        finally:
+            page.close()
+
+
 def verify(output):
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
+            dashboard = verify_cached_dashboard(browser, output)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
@@ -247,6 +461,10 @@ def verify(output):
             page.goto(base + "#settings=" + token)
             expect(page.locator("#heading")).to_have_text("장비 설정")
             expect(page.locator("#notice")).to_contain_text("WLC 관리 IP")
+            check_dashboard_entry(page)
+            expect(page.locator("#cards")).to_contain_text("등록된 WLC가 없습니다")
+            page.locator("#register-device").click()
+            expect(page.locator("#heading")).to_have_text("장비 설정")
             expect(page.locator("#start")).to_be_disabled()
             expect(page.locator("#host-inputs :is(input, textarea, select, button, summary)")).to_have_count(1)
             expect(page.locator("#host-inputs #hosts")).to_be_editable()
@@ -451,6 +669,8 @@ def verify(output):
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             page.locator("#device-nav [data-view=overview]").click()
+            expect(page.locator("#dashboard-alerts")).to_contain_text("SSH 연결 실패")
+            page.locator("#device-nav [data-view=operations]").click()
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
@@ -463,7 +683,7 @@ def verify(output):
             page.locator("#device-nav [data-view=settings]").click()
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
-            page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#device-nav [data-view=operations]").click()
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
             if devices.monitor.requests != expected:
@@ -483,7 +703,7 @@ def verify(output):
                 raise RuntimeError("Profile removal or browser execution failed")
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
-            page.locator("#device-nav [data-view=overview]").click()
+            page.locator("#device-nav [data-view=operations]").click()
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()
@@ -513,7 +733,7 @@ def verify(output):
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
                       "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
-                      "local_capture_opt_in_lifecycle":True}
+                      "local_capture_opt_in_lifecycle":True, "dashboard":dashboard}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

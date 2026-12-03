@@ -280,7 +280,7 @@ jobs:
           } else {
             Write-Warning 'Elevated runner: download relaunch requires the separate non-elevated Windows 11 validation.'
           }
-          python -m pip install -r requirements.txt pywinpty==3.1.2
+          python -m pip install -r requirements-browser.txt pywinpty==3.1.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Hosted Windows images may start OpenSSH on TCP/22, which is the
           # fixed real WLC port and must remain unchanged in the shipped EXE.
@@ -298,7 +298,7 @@ jobs:
               $listeners | Format-Table LocalAddress,LocalPort,OwningProcess | Out-String | Write-Host
               throw 'TCP/22 is occupied; no unrelated process will be terminated'
             }
-            python -m tools.device_settings_validation "$app" "device-settings-result.json" --wait-for-refresh
+            python -m tools.device_settings_validation "$app" "device-settings-result.json" --wait-for-refresh --browser-dashboard
             $fixtureExit = $LASTEXITCODE
             if ($fixtureExit -ne 0) { throw "Packaged SSH fixture failed: $fixtureExit" }
             python -m tools.collect_once_validation "$app"
@@ -321,6 +321,7 @@ jobs:
           path: |
             device-settings-result.json
             device-settings-result.error.txt
+            device-settings-result.png
           if-no-files-found: warn
           retention-days: 3
 
@@ -490,5 +491,6 @@ jobs:
             browser-validation/browser-result.json
             browser-load-validation/browser-load-result.json
             browser-device-result.json
+            browser-device-result*.png
           if-no-files-found: warn
           retention-days: 3

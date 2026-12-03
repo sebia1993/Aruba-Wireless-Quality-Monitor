@@ -318,7 +318,53 @@ def check_packaged_radio_blocks(call, capture, device_id, controller_state, *, s
         private({"action": "close", "view": key})
 
 
-def verify(entry, report, wait_for_refresh=False):
+def verify_dashboard_browser(capture, devices, ids, screenshot):
+    """Read the installed app's live cache while its six loopback sessions stay connected."""
+    from playwright.sync_api import expect, sync_playwright
+
+    def traffic():
+        sessions = [session for group, _, _ in devices for session in group]
+        return sum(len(s.attempts) for s in sessions), sum(len(s.commands) for s in sessions)
+
+    address = capture.read_text(encoding="utf-8").strip()
+    actions = []
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge") as browser:
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+
+        def record(request):
+            if request.method == "POST" and urlsplit(request.url).path == "/api/desktop/devices":
+                actions.append(request.post_data_json["action"])
+
+        page.on("request", record)
+        before = traffic()
+        try:
+            page.goto(address, wait_until="domcontentloaded")
+        except Exception:
+            raise RuntimeError("Installed local dashboard did not open") from None
+        dashboard = page.locator("#device-nav").get_by_role("button", name="운영 대시보드", exact=True)
+        for slot_id in ids:
+            dashboard.click()
+            card = page.locator(f'#cards [data-slot-id="{slot_id}"]')
+            expect(card.locator('[data-metric="cpu"] .metric-value')).to_have_text("20%")
+            expect(card.locator('[data-metric="active_connections"] .metric-value')).to_have_text("8")
+            card.get_by_role("button", name="Radio", exact=True).click()
+            expect(page.locator("#observed-slot")).to_have_value(slot_id)
+            expect(page.locator("#table")).to_have_value("Radio")
+            expect(page.locator("#readings tbody tr")).to_have_count(2)
+        dashboard.click()
+        expect(page.locator("#cards [data-slot-id]")).to_have_count(len(devices))
+        page.screenshot(path=str(screenshot))
+        after = traffic()
+        if (after != before or {action for action in actions} != {"read"}
+                or any(group[-1].disconnected.is_set() for group, _, _ in devices)
+                or urlsplit(page.url).netloc != urlsplit(address).netloc):
+            raise RuntimeError("Browsing the installed local dashboard changed collection or left the app")
+    return {"wlc_cards_opened": len(ids), "ssh_logins_before_after": [before[0], after[0]],
+            "cli_commands_before_after": [before[1], after[1]], "actions": sorted(set(actions)),
+            "start_stop_handoff_requests": 0, "active_sessions_retained": len(devices)}
+
+
+def verify(entry, report, wait_for_refresh=False, browser_dashboard=False):
     with tempfile.TemporaryDirectory(prefix="awqm-device-ui-") as temp, ExitStack() as stack:
         modes = ("allowed", "denied", "user", "allowed", "allowed", "allowed")
         devices = [stack.enter_context(controller(host, mode)) for host, mode in zip(HOSTS, modes, strict=True)]
@@ -354,6 +400,14 @@ def verify(entry, report, wait_for_refresh=False):
             monitor = monitors[0]
             for id, mode, session in zip(ids, modes, monitors, strict=True):
                 wait_for("A registered WLC did not provide observations", lambda: read(call, id)["table"]["total"] == 1)
+                current = slot(call, id)
+                sources = {item["command"]: item for item in current["sources"]}
+                for metric, command, expected in (("cpu", "show cpuload", 20),
+                                                  ("active_connections", "show ap association", 8)):
+                    observed = sources[command]["last_success_at"]
+                    if not observed or current["summary"][metric] != {
+                            "value": expected, "observed_at": observed, "status": "current"}:
+                        raise RuntimeError("Installed summary differs from the completed fixture command")
                 results = read(call, id, "명령 결과")["table"]["rows"]
                 if [(r[0], r[1]) for r in results] != [(name, "조회 성공") for name in READ_ONLY_COMMANDS]:
                     raise RuntimeError("Expected every command after the pager to succeed on the same session")
@@ -367,12 +421,15 @@ def verify(entry, report, wait_for_refresh=False):
                 wait_for("Wrong row count: " + table,
                          lambda: read(call, "WLC-1", table)["table"]["total"] == expected)
                 counts[table] = expected
+            navigation = (verify_dashboard_browser(capture, devices, ids, report.with_suffix(".png"))
+                          if browser_dashboard else None)
             if wait_for_refresh:
                 # Only the third controller drops its persistent session during the next CPU poll.
+                completed_radios = monitor.commands.count(RADIO_COMMAND)
                 devices[2][2].update(name="reconnected-third", drop_next_cpu=True)
                 # No browser requests during this wait; closing a tab cannot stop collection.
                 wait_for("Periodic radio observations did not refresh without browser polling",
-                         lambda: monitor.commands.count("show ap radio-summary") >= 2, timeout=80)
+                         lambda: monitor.commands.count(RADIO_COMMAND) > completed_radios, timeout=80)
                 if monitor.commands.count("show ap database long") != 1:
                     raise RuntimeError("Full AP inventory repeated during the first minute")
                 try:
@@ -496,6 +553,9 @@ def verify(entry, report, wait_for_refresh=False):
                   "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
                   "stored_common_password_blobs":common_count}
+        result["completed_metrics_per_controller"] = {"cpu": 20, "active_connections": 8}
+        if navigation is not None:
+            result["dashboard_navigation"] = navigation
         if entry.suffix.lower() == ".exe":
             with entry.open("rb") as application:
                 result["application_sha256"] = hashlib.file_digest(application, "sha256").hexdigest()
@@ -510,9 +570,10 @@ if __name__ == "__main__":
     parser.add_argument("application", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--wait-for-refresh", action="store_true")
+    parser.add_argument("--browser-dashboard", action="store_true", help="open the installed local dashboard in Microsoft Edge")
     args = parser.parse_args()
     try:
-        verify(args.application.resolve(strict=True), args.report, args.wait_for_refresh)
+        verify(args.application.resolve(strict=True), args.report, args.wait_for_refresh, args.browser_dashboard)
     except Exception:
         import traceback
         args.report.with_suffix(".error.txt").write_text(traceback.format_exc(), encoding="utf-8")
