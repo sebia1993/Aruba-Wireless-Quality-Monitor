@@ -11,6 +11,8 @@ from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
+from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
+                                        validate_observation_filters)
 from .local_capture import CaptureStore, SNAPSHOT_ID, VIEW_KEY
 from .service_config import ID
 from .tray_status import LocalTraySnapshot
@@ -31,7 +33,7 @@ def _search_rows(states, names, table, query):
     Preserve the individual WLC claims and their observation timestamps. This is
     not a reconciled physical inventory and never proves AP Down or recovery.
     """
-    headers, matches = (), []
+    headers, matches, origins = (), [], {}
     folded, mac = query.casefold(), _mac(query)
     for slot, state in states.items():
         observed = state.get("profile")
@@ -45,13 +47,15 @@ def _search_rows(states, names, table, query):
         source_match = any(folded in field.casefold() for field in (source, slot, host))
         freshness = ("갱신 지연 / 이전 관측" if state.get("stale") else
                      (state.get("observation") or "수집 중") if state.get("running") else "수집 중 아님")
-        for row in rows:
+        origins[slot] = (source, host, freshness)
+        for item in row_items(slot, state, rows, table):
+            row = item[1]
             identifiers = [str(row[i]) for i in SEARCH_FIELDS[table] if i < len(row)]
             bssid_match = (table == "SSID / BSSID" and len(row) > 2 and
                            mac is not None and _mac(str(row[2])) == mac)
             if source_match or bssid_match or any(folded in v.casefold() for v in identifiers):
-                matches.append((slot, (source, host, freshness, *row)))
-    return ("출처 WLC", "관측 WLC IP", "수집 상태", *headers), matches
+                matches.append(item)
+    return ("출처 WLC", "관측 WLC IP", "수집 상태", *headers), matches, origins
 # Collection failure is not evidence of AP Down or a service outage.
 FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "인증 실패", "CLI 열기 실패",
                       "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패",
@@ -79,6 +83,7 @@ class DeviceWeb:
         self.lock = RLock()
         self.closed = False
         self.handoff_pending = False
+        self.observation_scope_revision = 0
         self.service_endpoint = service_endpoint
         self.service_status = service_status
         self.interval = self.profiles.poll_interval()
@@ -238,7 +243,9 @@ class DeviceWeb:
         finally:
             self.lock.release()
 
-    def _snapshot(self, id, table, page, *, query=None):
+    def _snapshot(self, id, table, page, *, query=None, filters=None):
+        if filters is None:
+            filters = all_filters()
         saved = self._saved()
         username, password, remember = self.profiles.shared_credentials()
         entries = []
@@ -296,22 +303,24 @@ class DeviceWeb:
                 "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),
                 "next_poll_at": state.get("next_poll_at"), "sources": safe_sources,
             })
-        start = page * PAGE_SIZE
-        page_by_slot = {}
+        origins = {}
         if query is None:
             if id not in saved:
                 id = next(iter(saved), None)
             headers, rows = states.get(id, {}).get("tables", {}).get(table, ((), ()))
             if table == "장비" and rows and names.get(id):
                 rows = [("호스트네임", names[id]), *rows]
-            page_rows = rows[start:start + PAGE_SIZE]
-            page_by_slot[id] = page_rows
+            items = row_items(id, states.get(id, {}), rows, table)
         else:
-            headers, rows = _search_rows(states, names, table, query)
-            page_rows = []
-            for slot, row in rows[start:start + PAGE_SIZE]:
-                page_rows.append(row)
-                page_by_slot.setdefault(slot, []).append(row[3:])
+            headers, items, origins = _search_rows(states, names, table, query)
+        selection = select_observation_rows(items, filters, table)
+        total = selection["total"]
+        page = min(page, max(0, (total - 1) // PAGE_SIZE))
+        start = page * PAGE_SIZE
+        page_rows, page_by_slot = [], {}
+        for slot, row, _ in selection["items"][start:start + PAGE_SIZE]:
+            page_by_slot.setdefault(slot, []).append(row)
+            page_rows.append((*origins[slot], *row) if query is not None else row)
         for entry in entries:
             selected = query is not None or entry["id"] == id
             for source in entry["sources"]:
@@ -328,13 +337,16 @@ class DeviceWeb:
                     trace["displayed_rows"] = projected_row_count(source.get("command"), table,
                                                                   page_by_slot.get(entry["id"], ()))
         return {"local_ownership": self._ownership(), "collector_version": __version__,
+                "observation_scope_revision": self.observation_scope_revision,
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
                 "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
                 "rows": page_rows, "source_slots": [slot for slot, values in page_by_slot.items() if values],
-                "total": len(rows), "page": page,
+                "filters": filters, "filter_capabilities": filter_capabilities(table),
+                "ssid_options": selection["ssid_options"], "base_total": selection["base_total"],
+                "total": total, "page": page,
                 "page_size": PAGE_SIZE, "scope": "all" if query is not None else "slot"}}
 
     def _reconnect_result(self, id, result):
@@ -401,6 +413,8 @@ class DeviceWeb:
                     return
 
     def _save_identity(self, id, result):
+        if result in ("auth_failed", "auth_blocked", "key_changed"):
+            self.observation_scope_revision += 1
         state = self.monitor.state(id)
         profile = state.get("profile")
         if not profile:
@@ -456,6 +470,8 @@ class DeviceWeb:
         before = self._saved()
         account_changed = self.profiles.configure_shared(data["username"], data["password"], data["remember"], data["hosts"])
         after = self._saved()
+        if account_changed or before != after:
+            self.observation_scope_revision += 1
         if account_changed:
             self._cancel_batch()
             self.captures.clear()
@@ -530,22 +546,24 @@ class DeviceWeb:
             if self.closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
             if action == "read":
-                if set(data) != {"action", "id", "table", "page"}:
+                if set(data) - {"filters"} != {"action", "id", "table", "page"}:
                     raise ValueError("조회 요청을 확인하세요.")
                 id, table, page = data["id"], data["table"], data["page"]
                 if ((id is not None and (not isinstance(id, str) or not ID.fullmatch(id)))
                         or table not in TABLES or type(page) is not int or page < 0):
                     raise ValueError("조회 범위를 확인하세요.")
-                return self._snapshot(id, table, page)
+                filters = validate_observation_filters(data.get("filters", all_filters()), table)
+                return self._snapshot(id, table, page, filters=filters)
             if action == "search":
-                if set(data) != {"action", "table", "query", "page"}:
+                if set(data) - {"filters"} != {"action", "table", "query", "page"}:
                     raise ValueError("검색 요청을 확인하세요.")
                 table, query, page = data["table"], data["query"], data["page"]
                 if (type(table) is not str or table not in SEARCH_FIELDS or type(page) is not int or page < 0
                         or type(query) is not str or len(query) > 128 or not query.strip()
                         or any(ord(ch) < 32 or ord(ch) == 127 for ch in query)):
                     raise ValueError("검색 범위를 확인하세요.")
-                return self._snapshot(None, table, page, query=query.strip())
+                filters = validate_observation_filters(data.get("filters", all_filters()), table)
+                return self._snapshot(None, table, page, query=query.strip(), filters=filters)
             if action in ("service_setup", "service_dashboard"):
                 if set(data) != {"action"}:
                     raise ValueError("운영 화면 요청을 확인하세요.")
@@ -577,6 +595,8 @@ class DeviceWeb:
                 if action == "prepare_handoff":
                     # Serialize with every web start/save request. Set the latch
                     # before cancellation so an error cannot reopen collection.
+                    if not self.handoff_pending:
+                        self.observation_scope_revision += 1
                     self.handoff_pending = True
                     self.captures.clear()
                     self._cancel_batch()
@@ -592,6 +612,8 @@ class DeviceWeb:
                     if self._ownership() != "idle":
                         raise CollectionBusy("local collection drain unconfirmed",
                                              reason="handoff_pending")
+                    if self.handoff_pending:
+                        self.observation_scope_revision += 1
                     self.handoff_pending = False
                 return {"ok": True, "local_ownership": self._ownership(),
                         "handoff_pending": self.handoff_pending}
@@ -631,6 +653,7 @@ class DeviceWeb:
                     self.unsaved_names.discard(id)
                     self.monitor.forget(id)
                     self.profiles.remove(id)
+                    self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)
                 return {"ok": True}
             if self.handoff_pending:

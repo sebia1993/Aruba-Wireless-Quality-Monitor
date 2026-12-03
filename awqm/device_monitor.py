@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from contextlib import nullcontext
 from datetime import datetime
 import secrets
+from types import MappingProxyType
 from threading import Condition, Event, Lock, Thread
 import time
 
@@ -99,12 +100,13 @@ def _radio_rows(values, dates, partial):
     radios = values.get(RADIO, ())
     radio_keys = [(r["name"], r["ip"], r["band"], r["channel"]) for r in radios]
     key_counts = Counter(radio_keys)
-    radio_rows = []
+    radio_rows, keys = [], []
     for radio, key in zip(radios, radio_keys):
         candidates = radio_clients.get(key, ())
         match = radio_clients.pop(key)[0] if key_counts[key] == len(candidates) == 1 and not partial.intersection((ACTIVE, RADIO)) else {}
         own_count = radio.get("clients_reported", radio.get("clients") is not None)
         clients = radio.get("clients") if own_count else match.get("clients")
+        keys.append(MappingProxyType({"band": radio["band"], "ssid": None}))
         radio_rows.append((_display(radio["name"]), _display(radio["band"]), _display(radio["channel"]),
             _display(radio["mode"]), _display(radio["utilization"], UNMEASURED),
             _display(radio["interference"], UNMEASURED), _display(radio["noise"], UNMEASURED),
@@ -113,15 +115,16 @@ def _radio_rows(values, dates, partial):
     # Active details can supply radio identity, channel and count even when RF metrics fail.
     for (name, _, band, channel), radios in radio_clients.items():
         for radio in radios:
+            keys.append(MappingProxyType({"band": band, "ssid": None}))
             radio_rows.append((name, _display(band), _display(channel), "활성 목록", UNMEASURED, UNMEASURED, UNMEASURED,
                                _display(radio["clients"], UNMEASURED), _display(radio["radio_id"]), "—", dates[ACTIVE]))
-    return radio_rows
+    return radio_rows, tuple(keys)
 
 
 def _bss_rows(values, dates, bsses_at_association):
     associations, by_bss = values.get(ASSOCIATION, (None, {}))
     associated_bssids = {bssid for _, bssid, _ in by_bss}
-    bss_rows = []
+    bss_rows, keys = [], []
     known_bsses = set()
     for b in values.get(BSS, ()):
         key = b["ap_name"], b["bssid"], b["ssid"]
@@ -129,13 +132,15 @@ def _bss_rows(values, dates, bsses_at_association):
         known_empty = key in bsses_at_association and b["bssid"] not in associated_bssids
         measured = associations is not None and (key in by_bss or known_empty)
         count = by_bss.get(key, 0) if measured else None
+        keys.append(MappingProxyType({"band": b["band"], "ssid": b["ssid"]}))
         bss_rows.append((_display(b["ap_name"]), _display(b["ssid"]), _display(b["bssid"]), _display(b["band"]),
                          _display(b["channel"]), _display(b["clients"], UNMEASURED),
                          _display(count, UNMEASURED), dates[BSS], dates[ASSOCIATION] if measured else "—"))
-    for name, bssid, ssid in sorted(by_bss.keys() - known_bsses):
+    for name, bssid, ssid in sorted(by_bss.keys() - known_bsses, key=lambda k: (k[0], k[1], k[2] or "", k[2] is not None)):
+        keys.append(MappingProxyType({"band": None, "ssid": ssid}))
         bss_rows.append((name, ssid, bssid, UNKNOWN, UNKNOWN, UNMEASURED,
                          _display(by_bss[name, bssid, ssid], UNMEASURED), "—", dates[ASSOCIATION]))
-    return bss_rows
+    return bss_rows, tuple(keys)
 
 
 def _command_status_text(outcome, diag):
@@ -203,6 +208,8 @@ def _tables(profile, history, outcomes):
         command_rows.append((cmd, status,
                              _display(outcome["rows"]) if outcome.get("rows") is not None else "—",
                              last_success, _time_string(history.attempts.get(cmd))))
+    radios, radio_keys = _radio_rows(values, dates, partial)
+    bsses, bss_keys = _bss_rows(values, dates, history.bsses_at_association)
     return {
         "장비": (("항목", "관측값"), [("관리 IP", profile.host),
                 ("CPU 이용률(%)", _display(values.get(CPU), UNMEASURED) + (" · 이전 값" if CPU in previous else "")),
@@ -210,17 +217,17 @@ def _tables(profile, history, outcomes):
         "AP": (("AP 이름", "관리 IP", "그룹", "모델", "장비 보고 상태", "활성 목록",
                 "인벤토리 시각", "활성 목록 시각"), _ap_rows(values, dates, history.inventory_at_active)),
         "Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수",
-                   "Radio ID", "Radio 시각", "연결 수 시각"), _radio_rows(values, dates, partial)),
+                   "Radio ID", "Radio 시각", "연결 수 시각"), radios),
         "SSID / BSSID": (("AP 이름", "SSID", "BSSID", "대역", "채널", "BSS 연결 수", "활성 연결 수",
-                          "BSS 시각", "활성 연결 시각"), _bss_rows(values, dates, history.bsses_at_association)),
+                          "BSS 시각", "활성 연결 시각"), bsses),
         "명령 결과": (("명령", "조회 결과", "확인 행 수", "마지막 성공", "마지막 시도"), command_rows),
-    }
+    }, {"Radio": radio_keys, "SSID / BSSID": bss_keys}
 
 
 def _initial(profile=None):
     return dict(profile=profile, running=False, stale=False, observed_at=None,
                 observation="첫 관측 대기", current_command=None, next_poll_at=None, sources=[],
-                status="수집 대기", connection="미연결", cli="미실행", tables={})
+                status="수집 대기", connection="미연결", cli="미실행", tables={}, row_filter_keys={})
 
 
 @dataclass
@@ -354,7 +361,8 @@ class DeviceMonitor:
             previous = self._states.get(profile.id)
             initial = _initial(profile)
             if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
-                initial.update(tables=previous["tables"], observed_at=previous["observed_at"], stale=True,
+                initial.update(tables=previous["tables"], row_filter_keys=previous["row_filter_keys"],
+                               observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
             self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중")
             login = Future()
@@ -842,7 +850,7 @@ class DeviceMonitor:
             observed_at = max(times.values(), default=None)
             finished, wall = time.monotonic(), time.time()
             next_poll = None if terminal else wall + self._interval
-            tables = _tables(profile, history, visible_outcomes)
+            tables, row_filter_keys = _tables(profile, history, visible_outcomes)
             sources = []
             labels = dict(SOURCE_LABELS)
             if detail is not None:
@@ -905,7 +913,7 @@ class DeviceMonitor:
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),
                           current_command=None, next_poll_at=next_poll, sources=sources,
-                          tables=tables)
+                          tables=tables, row_filter_keys=row_filter_keys)
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
                 fields["retryable_disconnect"] = any(r.get("retryable_disconnect", False) for r in attempted)

@@ -2,6 +2,8 @@
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
+const observationFilters = createObservationFilters(() => { page = 0; refresh(); });
+let scopeKey = null, displayedRequest = null, observationMessage = "";
 const searchSources = {
   AP: ["show ap database long", "show ap active details"],
   Radio: ["show ap radio-summary", "show ap active details"],
@@ -56,7 +58,7 @@ function syncDeviceMenus() {
   }
 }
 async function api(data) {
-  if(!token) throw Error("Windows AWQM에서 웹 화면을 다시 여세요.");
+  if(!token) throw Object.assign(Error("Windows AWQM에서 웹 화면을 다시 여세요."), {sessionClosed:true});
   let type = "application/json", body = JSON.stringify(data);
   if (["configure", "configure_start"].includes(data.action) && new TextEncoder().encode(body).length > 32768) {
     const {hosts, ...header} = data;
@@ -66,7 +68,8 @@ async function api(data) {
   const response=await fetch("/api/desktop/devices",{method:"POST",cache:"no-store",
     headers:{"Content-Type":type,"X-AWQM-Settings":token},body});
   const value=await response.json();
-  if(!response.ok) throw Error(value.error||"조회 실패");
+  if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
+    {sessionClosed: response.status === 401 || response.status === 403 || value.reason === "session_closed"});
   return value;
 }
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
@@ -393,9 +396,9 @@ function renderSources(slot, data) {
   const searching = data.scope === "all";
   $("search-source-header").hidden = !searching;
   let slots = slot ? [slot] : [];
-  if (searching && data.source_slots.length) {
+  if (searching) {
     const slotsOnPage = new Set(data.source_slots);
-    slots = snapshot.slots.filter(origin => slotsOnPage.has(origin.id));
+    slots = snapshot.slots.filter(origin => !slotsOnPage.size || slotsOnPage.has(origin.id));
   }
   for (const origin of slots) {
     const sources = searching ? origin.sources.filter(s => searchSources[data.name].includes(s.command)) : origin.sources;
@@ -448,7 +451,9 @@ function render() {
   }
   const s=active();
 
+  if (observationMessage) return;
   const data=snapshot.table;
+  observationFilters.render(data.name, data);
   $("observed").textContent=data.scope==="all"?"전체 WLC 검색 · 출처별 관측 (통합/장애 확정 아님)":s
     ? [deviceName(s),connectionText(s),observationText(s),
       s.next_poll_at && s.running && !s.retry_at ? "다음 점검 " + timestamp(s.next_poll_at) : ""].filter(Boolean).join(" · ")
@@ -463,25 +468,77 @@ function render() {
   const thead=el("thead"), h=el("tr");for(const title of data.headers)h.append(el("th",title));thead.append(h);table.append(thead);
   const tbody=el("tbody");for(const row of data.rows){const tr=el("tr");for(const value of row)tr.append(el("td",value));tbody.append(tr);}table.append(tbody);
   if (!data.rows.length) {
-    const empty = el("td", data.scope === "all" ? "검색 결과가 없습니다." : emptyMessage(s, data.name));
+    const filtered = data.filters.band !== "all" || data.filters.ssid.kind === "exact";
+    const empty = el("td", filtered ? "필터 조건에 맞는 관측이 없습니다." :
+      data.scope === "all" ? "검색 결과가 없습니다." : emptyMessage(s, data.name));
     empty.colSpan = Math.max(1, data.headers.length);
     const tr = el("tr"); tr.append(empty); tbody.append(tr);
   }
   $("page").textContent=data.total+"행 · "+(page+1)+"/"+Math.max(1,Math.ceil(data.total/data.page_size));
   $("previous").disabled=page===0;$("next").disabled=(page+1)*data.page_size>=data.total;
 }
+function observationPending(message) {
+  observationMessage = message;
+  $("page").textContent = message;
+  $("previous").disabled = true;
+  $("next").disabled = true;
+  $("readings").replaceChildren();
+  $("source-results").replaceChildren();
+  $("source-summary").hidden = true;
+  $("observed").textContent = "";
+  observationFilters.render($("table").value, null);
+}
+function resetObservationScope() {
+  ++sequence;
+  displayedRequest = null;
+  page = 0;
+  observationFilters.reset();
+  resetSearch();
+  observationPending("관측 결과 조회 중");
+}
+function discardSession() {
+  resetObservationScope();
+  scopeKey = null;
+  snapshot = null;
+  selected = null;
+  displayedConfig = "";
+  edited = false;
+  for (const id of ["password", "username", "hosts"]) $(id).value = "";
+  $("remember").checked = false;
+  for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot",
+                    "credential-note","service-setup-result"]) $(id).replaceChildren();
+  window.localCapture?.clear();
+  renderControls();
+}
+function readRequest(table) {
+  const common = {table, page, filters:observationFilters.effective(table)};
+  return searchQuery ? {action:"search", query:searchQuery, ...common} : {action:"read", id:selected, ...common};
+}
 async function refresh() {
-  const id=selected, table=$("table").value, p=page, order=++sequence;
+  const table=$("table").value, order=++sequence;
+  const request = readRequest(table);
+  if (JSON.stringify(request) !== displayedRequest) observationPending("관측 결과 조회 중");
   try {
     const [data] = await Promise.all([
-      api(searchQuery?{action:"search",table,query:searchQuery,page:p}:{action:"read",id,table,page:p}),
+      api(request),
       window.localCapture?.checkLease()
     ]);
     if(order!==sequence)return;
+    const nextScope = JSON.stringify([data.observation_scope_revision, data.handoff_pending, data.account,
+      data.slots.map(slot => [slot.id, slot.profile.host])]);
+    if (scopeKey !== null && scopeKey !== nextScope) {
+      scopeKey = nextScope;
+      resetObservationScope();
+      return refresh();
+    }
+    scopeKey = nextScope;
+    observationMessage = "";
     const initial = snapshot === null;
     snapshot = data;
     selected = data.table.scope === "slot" ? data.table.id :
       (data.slots.some(s => s.id === selected) ? selected : data.slots[0]?.id || null);
+    page = data.table.page;
+    displayedRequest = JSON.stringify(readRequest(table));
     const configKey = JSON.stringify([data.account, data.slots.map(s => s.profile.host)]);
     if (initial || (!edited && displayedConfig !== configKey)) {
       fill();
@@ -505,7 +562,9 @@ async function refresh() {
   } catch(error) {
     if(order===sequence) {
       loading=true;
-      window.localCapture?.clear();
+      if (error.sessionClosed) discardSession();
+      displayedRequest = null;
+      observationPending("관측 결과를 조회할 수 없습니다.");
       status(error.message);
     }
   }
@@ -561,6 +620,10 @@ async function act(data, message, after) {
   try {
     await api(data);
     if (["prepare_handoff", "enable_local"].includes(data.action)) $("service-setup-result").textContent = "";
+    if (["configure", "configure_start", "prepare_handoff", "enable_local", "remove"].includes(data.action)) {
+      resetObservationScope();
+      scopeKey = null;
+    }
     if (["configure", "configure_start"].includes(data.action)) {
       $("password").value = "";
       edited = false;
@@ -568,7 +631,10 @@ async function act(data, message, after) {
     }
     if(after) await after();
     status(message);
-  } catch(error) { status(error.message); }
+  } catch(error) {
+    if (error.sessionClosed) discardSession();
+    status(error.message);
+  }
   finally {
     busy = false;
     for(const id of controls) $(id).disabled = false;
@@ -631,5 +697,6 @@ $("interval").addEventListener("input",()=>{intervalEdited=true;});
 $("alerts-enabled").addEventListener("change",()=>{alertsEdited=true;});
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
+observationFilters.render($("table").value, null);
 renderControls();
 refresh();

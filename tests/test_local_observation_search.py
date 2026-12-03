@@ -34,6 +34,7 @@ class LocalObservationSearchTests(unittest.TestCase):
             "profile": profile,
             "running": running, "stale": stale,
             "tables": {table: (columns, rows)},
+            "row_filter_keys": {table: [{"band": None, "ssid": row[1]} for row in rows]} if table == "SSID / BSSID" else {},
         }
 
     def search(self, query, table="AP", page=0):

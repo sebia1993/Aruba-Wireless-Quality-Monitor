@@ -6,6 +6,21 @@
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+.filter-controls { display: flex; flex-wrap: wrap; align-items: start; gap: 12px 24px; }
+.filter-controls > div { min-width: 0; max-width: 100%; }
+.filter-controls small:not(:empty) { display: block; color: var(--muted); margin-top: 4px; }
+#band-choices, #ssid-choice { margin-top: 4px; }
+#band-choices { display: flex; flex-wrap: wrap; gap: 4px; }
+#band-choices [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+#ssid-picker { width: min(20rem, 100%); }
+#ssid-choice { display: block; max-width: 100%; }
+#ssid-panel { margin-top: 4px; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+#ssid-query { width: 100%; box-sizing: border-box; }
+#ssid-options { list-style: none; max-height: 13rem; overflow: auto; margin: 4px 0 0; padding: 0; }
+#ssid-choice, #ssid-options li { white-space: pre-wrap; overflow-wrap: anywhere; }
+#ssid-options li { cursor: pointer; padding: 6px; }
+#ssid-options li[data-active="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+#ssid-options li[aria-selected="true"] { font-weight: 700; color: var(--accent); }
 .config-group legend { padding: 0 6px; font-weight: 600; }
 .actions label { min-width: 0; max-width: 100%; }
 #test-results td:nth-child(2) { white-space: normal; min-width: 9rem; }

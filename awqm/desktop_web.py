@@ -8,6 +8,7 @@ import sqlite3
 from time import monotonic
 
 from .collection_owner import CollectionBusy
+from .local_observation_filters import ObservationIntegrityError
 
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -15,6 +16,7 @@ _ROUTES = {
     "/": ("devices.html", "text/html"),
     "/devices": ("devices.html", "text/html"),
     "/devices.css": ("devices.css", "text/css"),
+    "/observation-filters.js": ("observation-filters.js", "text/javascript"),
     "/devices.js": ("devices.js", "text/javascript"),
     "/local-capture.js": ("local-capture.js", "text/javascript"),
     "/capture-editor.js": ("capture-editor.js", "text/javascript"),
@@ -41,7 +43,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status, value):
-        self._send(status, "application/json", json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        self._send(status, "application/json", json.dumps(value, ensure_ascii=False).encode("utf-8", errors="backslashreplace"))
 
     def _deny_settings_post(self):
         self._json(403, {"error": "현재 PC의 AWQM에서 웹 화면을 다시 여세요."})
@@ -143,7 +145,11 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(400, {"error": str(error)[:160] if type(error) is ValueError else "장비 설정 요청을 확인하세요."})
         except (TypeError, KeyError):
             return self._json(400, {"error": "장비 설정 요청을 확인하세요."})
+        except ObservationIntegrityError as error:
+            return self._json(503, {"error": str(error)})
         except (RuntimeError, OSError, sqlite3.Error):
+            if getattr(self.server.devices, "closed", False):
+                return self._json(503, {"reason": "session_closed", "error": "로컬 세션이 종료되었습니다. Windows AWQM에서 다시 여세요."})
             return self._json(503, {"error": "장비 설정 또는 조회를 처리할 수 없습니다."})
         self._json(200, value)
 

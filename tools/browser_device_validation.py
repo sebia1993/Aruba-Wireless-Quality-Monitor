@@ -9,6 +9,7 @@ import threading
 import time
 
 from playwright.sync_api import sync_playwright, expect
+from tools.browser_observation_filters import verify as verify_filters
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.desktop_web import desktop_server
@@ -96,6 +97,7 @@ class Monitor:
             observed_at=1700000000 if collecting else None,
             observation="정상 관측" if collecting else "미측정",
             sources=routine_sources,
+            row_filter_keys={"Radio": ({"band": "5GHz", "ssid": None}, {"band": "2.4GHz", "ssid": None})} if collecting else {},
             tables={"Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수", "Radio ID", "Radio 시각", "연결 수 시각"),
                               [(f"AP-{profile.id}-1", "5GHz", "36", "AP", "10", "1", "-94", "1", "r1", "2026-12-03 00:00:00", "2026-12-03 00:00:00"),
                                (f"AP-{profile.id}-2", "2.4GHz", "6", "AP", "12", "2", "-95", "2", "r2", "2026-12-03 00:00:00", "2026-12-03 00:00:00")])} if collecting else {})
@@ -611,6 +613,7 @@ def verify(output):
             from tools.capture_presentation_validation import verify_normalized, verify_grids
             verify_normalized(browser, base+"devices#settings="+token)
             verify_grids(browser, base+"devices#settings="+token)
+            verify_filters(browser, server)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
@@ -884,7 +887,7 @@ def verify(output):
                       "persisted_alert_preference":True,"deduplicated_alert_log":True,
                       "registered_controllers":len(ids),"hostname_search_and_selection":True,
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
-                      "cached_all_wlc_search":True,"explicit_local_handoff":True,
+                      "exact_observation_filters":True, "cached_all_wlc_search":True,"explicit_local_handoff":True,
                       "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
                       "removed_capture_controls_absent":True,"routine_raw_viewer_lifecycle":True,
                       "backdrop_focus_and_pointer_guards":True,"pinned_retry_and_late_responses":True,
