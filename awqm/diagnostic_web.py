@@ -16,6 +16,7 @@ from .report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
 from .audit import AuditLog
 from .incidents import ReviewConflict
 from .operations_queries import READ_PATHS, query_fields, read_query
+from .operations_capacity import Capacity
 from .operations_overview import summarize
 from .operations_shell import APP_ICON, operations_shell
 from .manual_jobs import ManualReservations,ReservationRejected
@@ -106,6 +107,7 @@ class RestrictedTLS(ThreadingHTTPServer):
 
 def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None):
     notifications=Notifications(view,auth,cfg,stop)
+    capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.0"
         def setup(self):
@@ -240,9 +242,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif path.path in READ_PATHS:
                     def overview(active_view, filters):
-                        store = active_view.store
-                        return summarize(active_view, filters, source="service",
-                                         storage={"scope": "service", "path": str(store.root) if s.role == "admin" else None})
+                        return summarize(active_view, filters, source="service", storage={"scope":"service"},
+                                         capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview)
                     self._json(status, data)

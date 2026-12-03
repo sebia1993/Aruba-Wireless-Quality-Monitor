@@ -13,7 +13,8 @@ from awqm.desktop_operations import DesktopOperations
 from awqm.desktop_web import desktop_server
 from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
-from awqm.operations_overview import _confirmed_links, summarize
+from awqm.operations_overview import _confirmed_links
+from awqm.operations_capacity import Capacity, REFERENCE_BYTES
 from awqm.quality_ledger import QualityLedger
 from awqm.storage import Store
 
@@ -68,6 +69,21 @@ class UnifiedOperationsTests(unittest.TestCase):
         self.assertIsNone(stale["kpis"]["radios"])
         self.assertEqual(stale["attention"], [])
         self.assertIsNone(stale["trend_radio"])
+
+    def test_store_capacity_respects_measurement_scope_and_incomplete_coverage(self):
+        directory = self.root / "measured"
+        directory.mkdir()
+        (directory/"core.db").write_bytes(b"fixture")
+        (directory/"backup.zip").write_bytes(b"excluded")
+        capacity = Capacity(directory)
+        self.assertIsNone(capacity.report(None, show_path=False)["path"])
+        estimate = capacity.report(4_000, show_path=True)
+        self.assertEqual(estimate["used_bytes"], 7)
+        self.assertGreater(estimate["free_bytes"], 0)
+        self.assertEqual(estimate["estimated_bytes"], REFERENCE_BYTES)
+        self.assertEqual(estimate["path"], str(directory))
+        self.view.publish({"coherent_controllers":1,"expected_controllers":2,"mapped_radios":4_000})
+        self.assertIsNone(self.ops.overview(self.view, {})["storage"]["estimated_bytes"])
 
     def test_links_require_fresh_aligned_reciprocal_evidence(self):
         nodes = [{"controller":i, "state":"connected_observed", "observed_at":100} for i in ("a", "b")]

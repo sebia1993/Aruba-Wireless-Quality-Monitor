@@ -167,6 +167,7 @@ class ClusterMonitor:
             elif peers:status="peer_only"
             else:status="unknown"
             nodes.append({"controller":target,"cpu":cpu_rows[target],"state":status,
+                          "collection_timing":(frames.get(target) or {}).get("collection_timing", {}),
                           "role":own[1][address]["role"] if own else None,
                           "self_state":self_state,"peer_observations":len(peers),
                           "aligned_peer_observations":len(aligned) if own else None,

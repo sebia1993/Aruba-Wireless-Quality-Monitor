@@ -30,7 +30,7 @@ def _confirmed_links(cluster, now, allowed):
     return links
 
 
-def summarize(view, filters, *, source, storage=None, controller_status=()):
+def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True):
     query = filters.get("q", "").casefold()
     controller, band = filters.get("controller", ""), filters.get("band", "")
     freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
@@ -90,6 +90,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=()):
     for slot in ids[:CONTROLLER_LIMIT]:
         source_node, timing = inventory.get(slot, {}), timings.get(slot, {})
         mem = source_node.get("resources", {}).get("memory", {})
+        timing = {**source_node.get("collection_timing", {}), **{k:v for k,v in timing.items() if v is not None}}
         latest = timing.get("last_success_at")
         if latest is None:
             latest = last.get(slot)
@@ -104,6 +105,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=()):
     association_coverage = meta.get("association_coverage") if available else None
     all_clients_observed = bool(association_coverage and association_coverage == expected)
     total = meta["total"]
+    storage = dict(storage or {})
+    if capacity:
+        count = meta.get("mapped_radios") if available and expected and meta.get("coherent_controllers") == expected else None
+        storage.update(capacity.report(count, show_path=show_path))
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
             "storage": storage or {}, "field_validated": False, "total": total, "paused": bool(meta.get("paused")),
             "kpis": {"wlcs": len(ids) if limited or expected is None and ids else expected,
@@ -112,6 +117,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=()):
                      "attention": len(attention) if assessed_count else None},
             "scope": "confirmed_physical_aps_and_current_radio_observations",
             "association_coverage": association_coverage, "expected_controllers": expected,
+            "coherent_controllers": meta.get("coherent_controllers"),
             "controllers": nodes, "controller_count": len(ids), "controllers_truncated": len(ids)>len(nodes),
             "topology": {"nodes": nodes, "links": _confirmed_links(cluster, now, visible_slots)},
             "load": {key: {**value, "rows": [r for r in value.get("rows", ()) if r.get("controller") in visible_slots]}

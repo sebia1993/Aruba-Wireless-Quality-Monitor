@@ -5,6 +5,7 @@ from .audit import AuditLog
 from .diagnostic_exports import ExportDenied, prepare_export
 from .local_diagnostics import _safe_user_root
 from .service_config import safe_path
+from .operations_capacity import Capacity
 from .operations_overview import summarize
 from .operations_queries import READ_PATHS, local_path, query_fields, read_query, target_id
 from .user_interests import UserInterests
@@ -16,6 +17,7 @@ class DesktopOperations:
         self.diagnostics = diagnostics
         self.root = devices.profiles.root
         self._lock = RLock()
+        self.capacity = Capacity(self.root / "data")
         self._audit = None
         self._interests = None
 
@@ -61,7 +63,7 @@ class DesktopOperations:
                            "next_due_at": item.get("next_poll_at") if item.get("running") else None,
                            "recent_error": latest_error.get("reason_code")})
         storage = self.diagnostics.status()
-        return summarize(view, filters, source="desktop", storage=storage, controller_status=status)
+        return summarize(view, filters, source="desktop", storage=storage, controller_status=status, capacity=self.capacity)
 
     def evidence(self, view, detail):
         scope = view.incidents.capture_scope(detail["incident_id"], detail["revision"])

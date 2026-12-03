@@ -407,7 +407,14 @@ class ControllerWorker:
                     and r.permits(v.data,fingerprint(self.session),now,now,v.observed_at) and a.permits(r.tag,now,now))
                 anchor_validation={"valid":valid,"approved_at":a.approved_at,
                     "until":min(a.valid_until,r.valid_until,v.observed_at+660) if valid else 0}
-            return {"connected":self.session is not None and not self.blocked,
+            successes = [r.observed_at for r in self.latest.values() if r.generation == self.generation]
+            failed = max((r for r in self.outcomes.values() if r.generation == self.generation and r.status != "success"),
+                         key=lambda r: r.observed_at, default=None)
+            due = self.schedule.due.get("show ap radio-summary") if (self.session is not None and not self.blocked
+                  and not self.maintenance_requested and not self.schedule.paused) else None
+            timing = {"last_success_at":max(successes, default=None), "recent_error":failed.status if failed else None,
+                      "next_due_at":int(self.wall() + max(0, due - self.clock())) if due is not None else None}
+            return {"connected":self.session is not None and not self.blocked, "collection_timing":timing,
                     "_field_connection":self.instance_id+":"+str(self.generation),
                     "_resource_radio_tag":self.resource_approval.radio_tag if self.resource_approval else None,
                     "readings":readings,"disabled":tuple(self.disabled),"resource_validation":validation,
