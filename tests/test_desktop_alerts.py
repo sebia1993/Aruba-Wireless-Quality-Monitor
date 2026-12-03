@@ -1,5 +1,6 @@
 import unittest
 from concurrent.futures import Future
+from contextlib import ExitStack
 from threading import Event
 from tempfile import TemporaryDirectory
 
@@ -101,11 +102,12 @@ class DesktopAlertsTests(unittest.TestCase):
                 return FixtureSession(2)
             return FixtureSession(3)
 
-        with TemporaryDirectory() as root:
+        with TemporaryDirectory() as root, ExitStack() as cleanup:
             profiles = Profiles(root)
             monitor = DeviceMonitor(session_factory=factory, interval=60)
             web = DeviceWeb(profiles, monitor)
-            self.addCleanup(web.close)
+            # On Windows, close the monitor before its user-profile DB directory is removed.
+            cleanup.callback(web.close)
             web.dispatch({
                 "action": "configure",
                 "hosts": ["192.0.2.1", "192.0.2.2", "192.0.2.3"],
