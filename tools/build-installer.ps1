@@ -32,10 +32,11 @@ if (!$Compiler) {
 $Compiler = (Resolve-Path -LiteralPath $Compiler).Path
 $out = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
 $manifestPath = (Resolve-Path -LiteralPath 'SHA256SUMS.txt').Path
+$appIcon = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../awqm/assets/app.ico')).Path
 # Embed the Inno Setup package in the single public launch-or-install executable.
 $temp = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ("awqm-build-" + [guid]::NewGuid().ToString("N")))).FullName
 try {
-    & $Compiler "/DProductVersion=$version" "/DPayload=$payloadDir" "/DServiceArchive=$archive" "/DServiceManifest=$manifestPath" "/O$temp" (Join-Path $PSScriptRoot 'windows-installer.iss')
+    & $Compiler "/DProductVersion=$version" "/DPayload=$payloadDir" "/DServiceArchive=$archive" "/DServiceManifest=$manifestPath" "/DAppIcon=$appIcon" "/O$temp" (Join-Path $PSScriptRoot 'windows-installer.iss')
     $inner = Join-Path $temp 'AWQM-Setup.exe'
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $inner -PathType Leaf)) { throw 'Windows installer build failed.' }
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -57,7 +58,7 @@ internal static class BuildInfo { internal const string Version = "$version"; }
     & $policyTests
     if ($LASTEXITCODE -ne 0) { throw 'Launcher policy tests failed.' }
     $entry = Join-Path $out 'AWQM.exe'
-    & $csc /nologo /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll "/win32manifest:$manifestFile" "/resource:$inner,AWQM.Setup" "/out:$entry" $source $metadata
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll "/win32manifest:$manifestFile" "/win32icon:$appIcon" "/resource:$inner,AWQM.Setup" "/out:$entry" $source $metadata
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $entry -PathType Leaf)) { throw 'Unified AWQM executable build failed.' }
 } finally {
     Remove-Item -LiteralPath $temp -Recurse -Force
