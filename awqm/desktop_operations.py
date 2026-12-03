@@ -3,6 +3,8 @@ from threading import RLock
 
 from .audit import AuditLog
 from .diagnostic_exports import ExportDenied, prepare_export
+from .local_diagnostics import _safe_user_root
+from .service_config import safe_path
 from .operations_overview import summarize
 from .operations_queries import READ_PATHS, local_path, query_fields, read_query, target_id
 from .user_interests import UserInterests
@@ -17,17 +19,27 @@ class DesktopOperations:
         self._audit = None
         self._interests = None
 
+    def _metadata_path(self, name):
+        root = _safe_user_root(self.root / "data").parent
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = safe_path(root, name)
+        for suffix in ("-wal", "-shm", "-journal"):
+            safe_path(root, name + suffix)
+        return path
+
     @property
     def interests(self):
         with self._lock:
+            path = self._metadata_path("interests.sqlite3")
             if self._interests is None:
-                self._interests = UserInterests(self.root / "interests.sqlite3")
+                self._interests = UserInterests(path)
             return self._interests
 
     def record(self, event, target=None):
         with self._lock:
+            path = self._metadata_path("operations-audit.sqlite3")
             if self._audit is None:
-                self._audit = AuditLog(self.root / "operations-audit.sqlite3")
+                self._audit = AuditLog(path)
             self._audit.record("desktop-user", event, target)
 
     def overview(self, view, filters):
