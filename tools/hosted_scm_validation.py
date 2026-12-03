@@ -1,5 +1,6 @@
 """Exercise the frozen AWQM service on a disposable GitHub-hosted Windows VM."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import platform
@@ -63,7 +64,7 @@ def interactive_install(argv, password, timeout=90):
         proc.close(force=True)
 
 
-def provision_account(name, password):
+def provision_account(name, password, *, service_logon=True):
     import win32net
     import win32netcon
     import win32security as security
@@ -72,11 +73,12 @@ def provision_account(name, password):
         "flags": win32netcon.UF_SCRIPT | win32netcon.UF_NORMAL_ACCOUNT,
     })
     sid = security.LookupAccountName(None, name)[0]
-    policy = security.LsaOpenPolicy(None, security.POLICY_LOOKUP_NAMES | security.POLICY_CREATE_ACCOUNT)
-    try:
-        security.LsaAddAccountRights(policy, sid, ("SeServiceLogonRight",))
-    finally:
-        security.LsaClose(policy)
+    if service_logon:
+        policy = security.LsaOpenPolicy(None, security.POLICY_LOOKUP_NAMES | security.POLICY_CREATE_ACCOUNT)
+        try:
+            security.LsaAddAccountRights(policy, sid, ("SeServiceLogonRight",))
+        finally:
+            security.LsaClose(policy)
     return security.ConvertSidToStringSid(sid)
 
 
@@ -126,14 +128,106 @@ def provision_fixture(root, principal, sid, password):
     subprocess.run(["icacls", str(root), "/setowner", "*S-1-5-32-544", "/T"], check=True)
 
 
-def run(args, report):
-    import win32net
-    import win32service as scm
-    from awqm.windows_update import require_admin
+def require_hosted():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
             os.environ.get("GITHUB_JOB") == "service-lifecycle",
             "A disposable GitHub-hosted service-lifecycle job is required")
+
+
+def verify_coexistence(service_user, service_password, stop):
+    """Exercise the real candidate service guard across two distinct Windows SIDs."""
+    import win32con
+    import win32net
+    import win32security as security
+    from awqm.collection_owner import CollectionBusy, collection_lease, local_collection_lease
+    from awqm.device_monitor import DeviceMonitor
+    from awqm.device_profiles import DeviceProfile
+
+    require_hosted()
+
+    @contextmanager
+    def impersonate(token):
+        security.ImpersonateLoggedOnUser(token)
+        try:
+            yield
+        finally:
+            security.RevertToSelf()
+
+    def expect_existing_guard(attempt):
+        try:
+            attempt()
+        except CollectionBusy as error:
+            require(error.reason in ("owner_active", "owner_unavailable"),
+                    "Refusal did not occur at the global kernel object")
+            return error.reason
+        raise AssertionError("Another account acquired the live collector's guard")
+
+    class ForbiddenWriter:
+        attempts = 0
+        def open_writer(self, profile):
+            self.attempts += 1
+            raise AssertionError("Writer reached before collection ownership")
+        def close_writer(self):
+            pass
+
+    def forbidden_ssh(*args, **kwargs):
+        raise AssertionError("SSH reached before collection ownership")
+
+    with ExitStack() as cleanup:
+        username = "AwqmDesk"+secrets.token_hex(4)
+        password = secrets.token_urlsafe(24)+"aA1!"
+        provision_account(username,password,service_logon=False)
+        cleanup.callback(win32net.NetUserDel,None,username)
+        desktop = security.LogonUser(username,".",password,win32con.LOGON32_LOGON_INTERACTIVE,
+                                     win32con.LOGON32_PROVIDER_DEFAULT)
+        cleanup.callback(desktop.Close)
+        service = security.LogonUser(service_user,".",service_password,win32con.LOGON32_LOGON_SERVICE,
+                                     win32con.LOGON32_PROVIDER_DEFAULT)
+        cleanup.callback(service.Close)
+        admin = security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid,None)
+        desktop_sid = security.GetTokenInformation(desktop,security.TokenUser)[0]
+        service_sid = security.GetTokenInformation(service,security.TokenUser)[0]
+        require(desktop_sid != service_sid,"Distinct Windows principals required")
+        with impersonate(desktop):
+            require(not security.CheckTokenMembership(None,admin),"Non-administrative desktop token required")
+            writer = ForbiddenWriter()
+            monitor = DeviceMonitor(forbidden_ssh,owner_factory=local_collection_lease,diagnostics=writer)
+            try:
+                desktop_rejection = expect_existing_guard(lambda:monitor.start(
+                    DeviceProfile("fixture","192.0.2.1","fixture-readonly"),"synthetic",once=True))
+                require(writer.attempts==0 and monitor.ownership_state()=="idle",
+                        "Denied desktop attempt left an active worker or writer")
+            finally:
+                monitor.close()
+
+        # The caller runs the candidate's frozen manager and checks a clean SCM stop.
+        stop()
+        with ExitStack() as desktop_owner:
+            with impersonate(desktop):
+                desktop_owner.enter_context(local_collection_lease())
+            # A real service-logon token uses its production guard against the retained
+            # desktop handle. This check needs no second SCM start or recovery policy edits.
+            def service_attempt():
+                with collection_lease():
+                    pass
+            with impersonate(service):
+                service_rejection = expect_existing_guard(service_attempt)
+        with impersonate(service), collection_lease():
+            pass
+
+    return {"running_frozen_service_rejected_other_desktop_before_writer_and_ssh":desktop_rejection,
+            "desktop_acquired_after_clean_service_stop":True,
+            "service_token_rejected_while_desktop_held_guard":service_rejection,
+            "service_token_acquired_after_desktop_release":True,
+            "different_windows_sids":True,"desktop_is_standard_user":True}
+
+
+def run(args, report):
+    import win32net
+    import win32service as scm
+    from awqm.windows_update import require_admin
+    require_hosted()
     require_admin()
     root = default_root()
     programs = Path(os.environ["ProgramFiles"])
@@ -251,8 +345,9 @@ def run(args, report):
         verify_registered_image("AWQM.exe", unified=True)
         manager_run("enable-auto")
         start("candidate running with collection paused")
-        stop()
-        phases.append("candidate_registered_started_stopped")
+        report["phase"] = "cross-account collection ownership"
+        report["cross_account_ownership"] = verify_coexistence(account,password,stop)
+        phases.extend(["candidate_registered_started_stopped","cross_account_collection_guard"])
         # One failed preflight exercises the real configured SCM restart action.
         report["phase"] = "failure recovery"
         field = root / "config/collection.json"
@@ -298,7 +393,7 @@ def main():
     report = {"result": "incomplete", "phase": "preflight", "verified": [],
               "build_sha": os.environ.get("AWQM_BUILD_SHA"), "build_run": os.environ.get("AWQM_BUILD_RUN"),
               "harness_sha": os.environ.get("GITHUB_SHA"),
-              "host_reboot": False, "field_equipment": False, "scope": "disposable Windows Server SCM"}
+              "host_reboot": False, "interactive_logoff": False, "field_equipment": False, "scope": "disposable Windows Server SCM"}
     try:
         run(args, report)
     except BaseException:
