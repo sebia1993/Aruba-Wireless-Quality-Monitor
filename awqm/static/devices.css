@@ -42,5 +42,35 @@
 #capture-data { user-select: none; }
 #capture-data pre, #capture-data .table-wrap { max-height: 32vh; overflow: auto; }
 #capture-data pre { white-space: pre; border: 1px solid var(--line); padding: .7rem; }
+#capture-data pre.cli-raw-output {
+  background: #0f1722;
+  color: #e6edf7;
+  border-color: #2b384e;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.48;
+  overflow: auto;
+  white-space: pre;
+  tab-size: 8;
+}
+#capture-meta { font-size: 13px; color: var(--muted); margin: 8px 0; overflow-wrap: anywhere; }
+.capture-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+#capture-page-context {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
 #capture-notice[data-incomplete="true"] { color: var(--warn); font-weight: 700; }
 @media print { #capture-view { display: none !important; } }

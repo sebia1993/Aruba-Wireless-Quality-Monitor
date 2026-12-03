@@ -15,9 +15,13 @@ from awqm.cli_response import ParseContext, legacy_reply
 from awqm.aos8 import ParseError, radio_summary
 
 
+from awqm.local_capture import CaptureStore
+
+
 class Monitor:
     def __init__(self, profiles):
         self.profiles = profiles
+        self.captures = CaptureStore()
         self.states = {}
         self.requests = []
         self.names = {}
@@ -32,6 +36,24 @@ class Monitor:
     def state(self, id):
         return self.states.get(id, {})
 
+    def publish_recent(self, owner, command, *, marker, status="parsed", transport="complete",
+                       mode="routine", diagnostics=None, blocks=None, truncated=False):
+        epoch = self.captures.identity_epoch(owner)
+        run = self.captures.begin_recent(owner, epoch, f"tok-{owner}", mode=mode)
+        raw_bytes = (marker + "\x1b[2C<script>fixture()</script>\r\n").encode()
+        run.receive(command, raw=raw_bytes, normalized=marker, status=transport,
+                    page_transitions=0, prompt_seen=transport == "complete", truncated=truncated)
+        diag = {"command_key": command, "structure": {"trace": {
+            "run_id": run.run_id, "storage_kind": "memory", "stored_rows": 2, "projected_rows": 2,
+            "separated_rows": 2, "converted_rows": 2, "expected_rows": 2,
+        }}}
+        if diagnostics:
+            diag.update(diagnostics)
+        table_blocks = blocks if blocks is not None else [{"kind": "selected", "columns": ["Name"], "rows": [[marker]]}]
+        run.finish(command, marker, {"blocks": table_blocks}, diag, status=status)
+        meta = self.captures.publish_recent(run)[command]
+        return run.run_id, meta, diag
+
     def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
         self.requests.append((profile.id, probe))
         authenticated = profile.username == "fixture" and password == "fixture-only-password"
@@ -45,6 +67,20 @@ class Monitor:
         has_name = success and profile.id != "WLC-6"
         collecting = success and not probe and not once
         lookup = "confirmed" if has_name else "permission_denied" if success else "unknown"
+        routine_sources = []
+        if collecting:
+            radio_run, _, radio_diag = self.publish_recent(
+                profile.id, "show ap radio-summary", marker=f"ROUTINE-{profile.id}-RADIO-V1", mode="routine",
+            )
+            cpu_run, _, cpu_diag = self.publish_recent(
+                profile.id, "show cpuload", marker=f"ROUTINE-{profile.id}-CPU-V1", mode="routine",
+            )
+            routine_sources = [
+                dict(command="show ap radio-summary", label="Radio", status="parsed", rows=2,
+                     run_id=radio_run, diagnostics=radio_diag, last_success_at=1700000000, next_due_at=1700000060),
+                dict(command="show cpuload", label="CPU", status="parsed", rows=None,
+                     run_id=cpu_run, diagnostics=cpu_diag, last_success_at=1700000000, next_due_at=1700000060),
+            ]
         self.states[profile.id] = dict(profile=profile, running=collecting,
             status=("조회 완료" if collecting else "연결 성공") if success else
                    ("CLI 열기 실패" if authenticated else "인증 실패"),
@@ -54,31 +90,41 @@ class Monitor:
             connection="SSH 인증 성공" if authenticated else "SSH 인증 실패", cli="조회 완료" if collecting else "미실행",
             observed_at=1700000000 if collecting else None,
             observation="정상 관측" if collecting else "미측정",
-            sources=[dict(command="show ap radio-summary", label="Radio", status="parsed",
-                          rows=2, last_success_at=1700000000, next_due_at=1700000060)] if collecting else [],
-            tables={"Radio": (("채널",), [("36",), ("40",)])} if collecting else {})
+            sources=routine_sources,
+            tables={"Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수", "Radio ID", "Radio 시각", "연결 수 시각"),
+                              [(f"AP-{profile.id}-1", "5GHz", "36", "AP", "10", "1", "-94", "1", "r1", "2026-12-03 00:00:00", "2026-12-03 00:00:00"),
+                               (f"AP-{profile.id}-2", "2.4GHz", "6", "AP", "12", "2", "-95", "2", "r2", "2026-12-03 00:00:00", "2026-12-03 00:00:00")])} if collecting else {})
         if success and once:
             sources = []
             entries = [
-                    ("show ap radio-summary", "Radio", "parse_error", "pager_incomplete"),
-                    ("show cpuload", "CPU", "parsed", "complete")]
+                ("show ap radio-summary", "Radio", "parse_error", "pager_incomplete"),
+                ("show cpuload", "CPU", "parsed", "complete"),
+            ]
             if detail:
                 entries.append((detail[0], "AP 상세", "parsed", "complete"))
+            recent = None
+            if capture is None:
+                recent = self.captures.begin_recent(
+                    profile.id, self.captures.identity_epoch(profile.id), f"once-{profile.id}", mode="once",
+                )
+            sink = capture if capture is not None else recent
             for name, label, parsed, reception in entries:
                 source = {"command": name, "label": label, "status": parsed}
-                if capture is not None:
+                if sink is not None:
                     marker = "LOCAL-CAPTURE-FIXTURE"
-                    capture.receive(name, raw=(marker+"\x1b[2C<script>fixture()</script>").encode(),
-                                    normalized=marker, status=reception,
-                                    page_transitions=0, prompt_seen=reception=="complete")
+                    sink.receive(name, raw=(marker+"\x1b[2C<script>fixture()</script>").encode(),
+                                 normalized=marker, status=reception,
+                                 page_transitions=0, prompt_seen=reception=="complete")
                     blocks = [{"kind": "selected", "columns": ["Name"], "rows": [[marker]]}]
                     diagnostics = {"command_key": name}
                     if parsed == "parse_error":
                         blocks.append({"kind": "repeated", "columns": ["Name"], "rows": []})
                         diagnostics["reason_code"] = "AMBIGUOUS_TABLE_BLOCKS"
-                    capture.finish(name, marker, {"blocks": blocks}, diagnostics, status=parsed)
-                    source["run_id"] = capture.run_id
+                    sink.finish(name, marker, {"blocks": blocks}, diagnostics, status=parsed)
+                    source["run_id"] = sink.run_id
                 sources.append(source)
+            if recent is not None:
+                self.captures.publish_recent(recent)
             self.states[profile.id].update(sources=sources, tables={"AP": (("AP 이름",), [("AP-1",)])})
         future = Future()
         future.set_result("success" if success else "failed" if authenticated else "auth_failed")
@@ -99,7 +145,7 @@ class Monitor:
         self.states.pop(id, None)
 
     def close(self):
-        pass
+        self.captures.close()
 
 
 @contextmanager
@@ -125,36 +171,179 @@ def verify_capture(browser):
         return page.evaluate("navigator.clipboard.readText()")
 
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
-        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
         ctx = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width":1150,"height":800})
         try:
             page = ctx.new_page()
             events = []
+            open_keys = []
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.on("request", lambda req: events.append(req.post_data_json["action"])
-                    if req.url.endswith("/api/desktop/local-capture") else None)
-            page.goto(base+"devices#settings="+token)
-            page.locator("#device-nav [data-view=observations]").click()
+            def track_request(req):
+                if req.url.endswith("/api/desktop/local-capture"):
+                    body = req.post_data_json
+                    events.append(body["action"])
+                    if body["action"] == "open":
+                        open_keys.append((page, body["view"]))
+            page.on("request", track_request)
+            page.goto(base + "devices#settings=" + token)
+
+            # 1) Routine start_all WITHOUT precision checkbox -> open -> close -> reopen -> reload -> reopen (0 extra SSH).
+            page.locator("#start").click()
+            expect(page.locator("#heading")).to_have_text("실시간 관측")
             expect(page.locator("#capture-enable")).not_to_be_checked()
-            page.locator("#capture-start").click()
-            opener = page.locator('#source-results tr[data-command="show ap radio-summary"] .raw-open')
+            requests_after_start = len(devices.monitor.requests)
+            assert requests_after_start == 2
+            # Raw marker must NOT appear in main page before opening modal.
+            expect(page.locator("body")).not_to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+
+            opener = page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open')
             opener.click()
-            expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            expect(page.locator("#capture-notice")).to_contain_text("일반 점검에서 수집한 원문")
+            expect(page.locator("#capture-data pre.cli-raw-output")).to_have_count(1)
+            expect(page.locator("#capture-data pre").first).to_have_class("cli-raw-output")
+            expect(page.locator("#capture-data pre").last).not_to_have_class("cli-raw-output")
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1\\x1b")
+            expect(page.locator("#capture-data pre").last).to_have_text("ROUTINE-WLC-1-RADIO-V1")
+            expect(page.locator("#capture-data script")).to_have_count(0)
+            # Close and reopen -> still readable, zero collector calls.
+            page.locator("#capture-close").click()
+            expect(page.locator("#capture-view")).not_to_be_visible()
+            opener.click()
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+            # Reload tab and reopen -> still readable without precision mode or SSH.
+            page.reload()
+            page.locator("#device-nav [data-view=observations]").click()
+            opener.click()
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+            assert len(devices.monitor.requests) == requests_after_start
+
+            # 2) While modal is open, publish newer routine snapshot -> open dialog stays pinned to V1 and offers explicit switch.
+            v2_run, _, v2_diag = devices.monitor.publish_recent(
+                "WLC-1", "show ap radio-summary", marker="ROUTINE-WLC-1-RADIO-V2", mode="routine",
+            )
+            devices.monitor.states["WLC-1"]["sources"][0].update(run_id=v2_run, diagnostics=v2_diag)
+            page.evaluate("() => refresh()")
+            expect(page.locator("#capture-update")).to_be_visible()
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+            page.locator("#capture-latest").click()
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
+            expect(page.locator("#capture-update")).to_be_hidden()
+
+            # 3) Changing main table / search / page must NOT alter fixed snapshot diagnostics; page context stays separate.
+            fixed_before = page.locator("#capture-snapshot-diagnostics").inner_text()
+            page.evaluate("() => { document.getElementById('table').value = 'Radio'; return refresh(); }")
+            expect(page.locator("#capture-page-context")).to_contain_text("현재 페이지 행 2")
+            page.evaluate("() => { document.getElementById('table').value = '장비'; return refresh(); }")
+            expect(page.locator("#capture-page-context")).to_contain_text("현재 페이지 행 미확인")
+            assert page.locator("#capture-snapshot-diagnostics").inner_text() == fixed_before
+            page.locator("#capture-close").click()
+
+            # 4) Whole-WLC search: while WLC-1 is selected, open WLC-2 raw viewer and keep WLC-2 across async refresh.
+            page.locator("#table").select_option("Radio")
+            page.locator("#observation-query").fill("AP-WLC-2-1")
+            page.locator("#observation-search button[type=submit]").click()
+            expect(page.locator("#search-source-header")).to_be_visible()
+            wlc2_opener = page.locator('#source-results tr[data-slot="WLC-2"][data-command="show ap radio-summary"] .raw-open')
+            wlc2_opener.click()
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-2-RADIO-V1")
+            page.evaluate("() => refresh()")
+            expect(page.locator("#capture-view")).to_be_visible()
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-2-RADIO-V1")
+            page.locator("#capture-close").click()
+            page.locator("#clear-search").click()
+
+            # 5) Second tab gets its OWN fresh grant key for the same allowed recent snapshot (never reuses tab 1's key).
+            second = ctx.new_page()
+            second_open_keys = []
+            second.on("request", lambda req: second_open_keys.append(req.post_data_json["view"])
+                      if req.url.endswith("/api/desktop/local-capture") and req.post_data_json["action"] == "open" else None)
+            second.goto(base + "devices#settings=" + token)
+            second.locator("#device-nav [data-view=observations]").click()
+            second.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open').click()
+            expect(second.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
+            assert second_open_keys and second_open_keys[-1] not in [k for _, k in open_keys]
+            second.locator("#capture-close").click()
+            assert len(devices.monitor.requests) == requests_after_start
+
+            # 6) Normal stop preserves recent snapshot with stopped notice; situational notices (CPU gate, parse_error, evicted, not_collected).
+            second.locator("#device-nav [data-view=settings]").click()
+            second.locator("#slot").select_option("WLC-1")
+            second.locator("#stop").click()
+            expect(second.locator("#stop")).to_be_disabled()
+            page.locator("#refresh").click()
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("점검 중지 · 마지막 수집 원문")
+            expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
+            page.locator("#capture-close").click()
+
+            # Situational notices: CPU gate (previous_attempt), parse_error with previous good observation, evicted, not_collected.
+            devices.monitor.states["WLC-1"]["sources"][0]["status"] = "cpu_protection"
+            page.locator("#refresh").click()
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("이번 주기 미실행 · 아래 원문은 이전 실행")
+            page.locator("#capture-close").click()
+
+            err_run, _, err_diag = devices.monitor.publish_recent(
+                "WLC-1", "show ap radio-summary", marker="ROUTINE-WLC-1-ERR", status="parse_error",
+                diagnostics={"reason_code": "TABLE_ROW_COUNT_MISMATCH"}, truncated=True,
+            )
+            devices.monitor.states["WLC-1"]["sources"][0].update(
+                status="parse_error", run_id=err_run, diagnostics=err_diag, last_success_at=1700000000,
+            )
+            page.locator("#refresh").click()
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("최근 시도는 파싱 실패 · 관측 표는 마지막 정상값을 표시 중")
+            expect(page.locator("#capture-notice")).to_contain_text("원문 보관 한도 도달")
+            page.locator("#capture-close").click()
+
+            # Evicted notice when a snapshot was evicted by memory budget.
+            from awqm.local_capture import CaptureMetadata
+            with devices.captures._lock:
+                devices.captures._latest.pop(("WLC-1", "show ap database long"), None)
+                devices.captures._latest_meta[("WLC-1", "show ap database long")] = CaptureMetadata(
+                    snapshot_id=None, run_id="1" * 32, captured_at=1700000000,
+                    availability="evicted", relation="previous_attempt", mode="routine",
+                    command="show ap database long",
+                )
+            devices.monitor.states["WLC-1"]["sources"].append(
+                dict(command="show ap database long", label="AP 목록", status="parsed", last_success_at=1700000000)
+            )
+            page.locator("#refresh").click()
+            page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap database long"] .raw-open').click()
+            expect(page.locator("#capture-notice")).to_contain_text("보관 한도로 원문이 제거되었습니다")
+            page.locator("#capture-close").click()
+
+            # Not collected notice for a command with no snapshot yet.
+            devices.monitor.states["WLC-1"]["sources"].append(
+                dict(command="show ap active details", label="활성 AP", status="not_run")
+            )
+            page.locator("#refresh").click()
+            page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap active details"] .raw-open').click()
+            expect(page.locator("#capture-notice")).to_contain_text("아직 수집된 원문이 없습니다")
             assert copy_checklist(page).endswith("파싱 코드 모름 / ③ 표시 행 모름")
             page.locator("#capture-close").click()
+
+            # 7) Normal 1-shot run (checkbox unchecked) populates recent cache without allocating detail _views;
+            #    explicit precision run with detail command (show ap arm neighbors) keeps AP target check & detail lease.
+            page.locator("#capture-start").click()
+            expect(page.locator("#source-results tr[data-command='show ap radio-summary']")).to_be_visible()
+            assert not devices.captures._views
+            opener.click()
+            expect(page.locator("#capture-notice")).to_contain_text("부분 수집")
+            expect(page.locator("#capture-data pre").first).to_contain_text("LOCAL-CAPTURE-FIXTURE\\x1b")
+            page.locator("#capture-close").click()
+
             page.locator("#capture-enable").check()
             page.locator("#capture-detail").select_option("show ap arm neighbors")
             expect(page.locator("#capture-target")).to_have_value("AP-1")
             page.locator("#capture-start").click()
             expect(page.locator("#capture-enable")).not_to_be_checked()
-            if [action for action in events if action != "check"] != ["start","targets","start"] or len(devices.monitor.requests) != 2:
-                raise RuntimeError("Unexpected capture prefetch or collector run")
             marker = "LOCAL-CAPTURE-FIXTURE"
             expect(page.locator("body")).not_to_contain_text(marker)
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("부분 수집")
-            expect(page.locator("#capture-data pre").first).to_contain_text(marker+"\\x1b")
+            expect(page.locator("#capture-data pre").first).to_contain_text(marker + "\\x1b")
             expect(page.locator("#capture-data pre").last).to_have_text(marker)
             expect(page.locator("#capture-data td")).to_have_text(marker)
             expect(page.locator("#capture-data script")).to_have_count(0)
@@ -172,13 +361,8 @@ def verify_capture(browser):
             page.locator("#capture-command").select_option("show ap arm neighbors")
             expect(page.locator("#capture-notice")).to_contain_text("show ap arm neighbors")
             expect(page.locator("#capture-data td")).to_have_text(marker)
-            second = ctx.new_page()
-            second.goto(base+"devices#settings="+token)
-            second.locator("#device-nav [data-view=observations]").click()
-            second.locator(".raw-open").first.click()
-            expect(second.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
-            second.locator("#capture-close").click()
-            second.locator("#device-nav [data-view=settings]").click()
+
+            # 8) Account change in second tab closes open viewer and blocks delayed open/view responses + cleans up late grants.
             reads = events.count("view")
             second.locator("#password").fill("fixture-new-password")
             second.locator("#save").click()
@@ -188,48 +372,51 @@ def verify_capture(browser):
             second.locator("#password").fill("fixture-only-password")
             second.locator("#save").click()
             expect(second.locator("#save")).to_be_disabled()
+            # After account change, old recent captures were revoked.
+            page.locator("#refresh").click()
             opener.click()
-            expect(page.locator("#capture-notice")).to_contain_text("이 실행의 원문 없음")
+            expect(page.locator("#capture-notice")).to_contain_text("폐기")
             page.locator("#capture-close").click()
-            page.locator("#capture-enable").check()
+
+            # Re-populate routine capture, hold an in-flight 'open' response, then change account in second tab.
             page.locator("#capture-start").click()
-            expect(page.locator("#capture-enable")).not_to_be_checked()
-            opener.click()
-            expect(page.locator("#capture-data pre").first).to_contain_text(marker)
+            expect(page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"]')).to_be_visible()
             delayed = []
-            def hold_view(route):
-                if route.request.post_data_json["action"] == "view":
+            def hold_open(route):
+                if route.request.post_data_json["action"] == "open":
                     delayed.append((route, route.fetch()))
                 else:
                     route.continue_()
-            page.route("**/api/desktop/local-capture", hold_view)
-            page.locator("#capture-command").select_option("show cpuload")
+            page.route("**/api/desktop/local-capture", hold_open)
+            opener.click()
             deadline = time.monotonic() + 5
             while not delayed and time.monotonic() < deadline:
                 page.wait_for_timeout(10)
             assert delayed
-            second.locator("#start").click()
-            second.locator("#device-nav [data-view=settings]").click()
-            second.locator("#stop").click()
+            second.locator("#password").fill("fixture-third-password")
+            second.locator("#save").click()
             expect(page.locator("#capture-view")).not_to_be_visible(timeout=8000)
             with page.expect_event("requestfinished", predicate=lambda req: req.url.endswith("/api/desktop/local-capture")
-                                   and req.post_data_json["action"] == "view"):
+                                   and req.post_data_json["action"] == "open"):
                 delayed[0][0].fulfill(response=delayed[0][1])
             page.bring_to_front()
             page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             expect(page.locator("#capture-data")).to_be_empty()
-            assert events.count("view") == reads + 2
             second.close()
             page.unroute("**/api/desktop/local-capture")
+
+            # 9) Page unload releases active detail view / grants cleanly.
+            devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
+            page.locator("#refresh").click()
             page.locator("#capture-enable").check()
             page.locator("#capture-start").click()
             expect(page.locator("#capture-enable")).not_to_be_checked()
             page.goto("about:blank")
             deadline = time.monotonic() + 5
-            while devices.captures._views and time.monotonic() < deadline:
+            while (devices.captures._views or devices.captures._grants) and time.monotonic() < deadline:
                 time.sleep(.02)
-            if devices.captures._views or len(devices.monitor.requests) != 5 or errors:
-                raise RuntimeError("Capture lifecycle or view-only operation failed")
+            if devices.captures._views or devices.captures._grants or errors:
+                raise RuntimeError(f"Capture lifecycle or view-only operation failed: {errors}")
         finally:
             ctx.close()
 
@@ -513,7 +700,8 @@ def verify(output):
                       "cli_and_hostname_failures_distinct":True,"renamed_hostname_reopened":True,
                       "cached_all_wlc_search":True,"explicit_local_handoff":True,
                       "approved_service_navigation":True,"parse_diagnostics_and_copy":True,
-                      "local_capture_opt_in_lifecycle":True}
+                      "local_capture_opt_in_lifecycle":True,"routine_raw_viewer_lifecycle":True,
+                      "raw_console_style_pane1_only":True}
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

@@ -2,12 +2,14 @@
 
 ## Current Windows candidate gate
 
-Use the [full workflow](../.github/workflows/windows-build.yml) at the intended candidate commit. Record its full SHA before dispatch. For `feature/awqm-agent-harness`, publish the authorized candidate branch and dispatch `windows-build.yml` with that branch as the ref. The push trigger covers only `develop/awqm-foundation`, `release/awqm-0.44.0` and `feature/unified-launcher`. On those refs the full build and browser jobs also require `[awqm-full]` in the head commit message; that marker alone cannot trigger this workflow on other branches.
+Use the [full workflow](../.github/workflows/windows-build.yml) at the intended candidate commit. Record its full SHA before dispatch. For feature branches such as `feature/awqm-agent-harness` or `feature/routine-raw-viewer`, publish the authorized candidate branch and dispatch `windows-build.yml` with that branch as the ref. The push trigger covers only `develop/awqm-foundation`, `release/awqm-0.44.0` and `feature/unified-launcher`. On those refs the full build and browser jobs also require `[awqm-full]` in the head commit message; that marker alone cannot trigger this workflow on other branches.
+
+For explicit pre-release publication from `feature/routine-raw-viewer`, [qualified-release.yml](../.github/workflows/qualified-release.yml) allows `workflow_dispatch` only (general pushes to `feature/routine-raw-viewer` do not trigger release publication). The workflow enforces exact branch/ref match, 40-character source SHA lineage, `VERSION.txt` match (`vX.Y.Z`), all six required jobs passing in the same run attempt, single `AWQM.exe` artifact SHA-256 verification, draft-and-public SHA-256 checks, and `draft=false`, `prerelease=true`, `make_latest=false`.
 
 | Job | Evidence for the candidate |
 |---|---|
 | `windows` | Unit counts and skips, synthetic capacity and timing, packaged runtime, installer and candidate receipt |
-| `standard-user-launch` | Default launch and upgrade from the pinned baseline under a disposable standard-user profile |
+| `standard-user-launch` | Default launch and upgrade from the pinned baselines (`v0.47.0` and `v1.0.13`) under a disposable standard-user profile |
 | `installed-app` | Installed desktop UI and loopback collection, including writes to the synthetic SQLite database |
 | `service-lifecycle` | Service registration, restart, upgrade and rollback on the hosted Windows runner |
 | `dependency-audit` | Exact candidate dependency inventory and advisory check |

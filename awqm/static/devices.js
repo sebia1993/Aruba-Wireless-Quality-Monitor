@@ -343,6 +343,26 @@ function observationText(slot) {
   if (slot.stale && slot.observed_at) text.push("이전 값");
   return text.join(" · ");
 }
+function captureSummaryText(source) {
+  const cap = source.capture;
+  if (!cap) return "—";
+  if (cap.availability === "collecting") {
+    return cap.captured_at ? "수집 중 · 이전 " + timestamp(cap.captured_at) : "수집 중";
+  }
+  if (cap.availability === "evicted") return "보관 한도로 제거";
+  if (cap.availability === "revoked") return "폐기됨";
+  if (cap.availability === "unattributable") {
+    return cap.captured_at ? "귀속 불명확 · 이전 " + timestamp(cap.captured_at) : "귀속 불명확";
+  }
+  if (cap.availability === "capacity_limited") {
+    return cap.captured_at ? "용량 한도 · 이전 " + timestamp(cap.captured_at) : "용량 한도로 미보관";
+  }
+  if (!cap.captured_at) return "—";
+  const parts = [timestamp(cap.captured_at)];
+  if (cap.relation === "previous_attempt") parts.push("이전 시도");
+  if (cap.truncated) parts.push("보관 제한");
+  return parts.join(" · ");
+}
 function appendSourceRows(body, slot, sources, searching) {
   for (const [index, source] of sources.entries()) {
     const row = el("tr");
@@ -355,7 +375,7 @@ function appendSourceRows(body, slot, sources, searching) {
     }
     const state = sourceStateText(slot, source);
     const next = slot.running && !slot.retry_at ? source.next_due_at : null;
-    for (const value of [source.label, state, timestamp(source.last_success_at), timestamp(next)])
+    for (const value of [source.label, state, timestamp(source.last_success_at), captureSummaryText(source), timestamp(next)])
       row.append(el("td", value));
     const diagnostic = diagnosticsCell(slot.id, source);
     const openCapture = el("button", "수집 원문 보기");

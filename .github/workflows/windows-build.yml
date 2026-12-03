@@ -220,13 +220,13 @@ jobs:
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v0.47.0/AWQM-Setup.exe' -OutFile $baseline
           if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ine '15732fb9827aa7ebae58d36f26d545ca257fa5a9e99ea6974d3ecb100afe75ec') { throw 'Pinned baseline SHA-256 mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $baseline -Output standard-user-launch.json
-      - name: Upgrade the previous public field RC under a fresh standard user
+      - name: Upgrade the previous public v1.0.13 release under a fresh standard user
         shell: pwsh
         run: |
-          $rc = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.12-rc.1.exe'
-          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.12-rc.1/AWQM.exe' -OutFile $rc
-          if ((Get-FileHash -LiteralPath $rc).Hash -ine 'd8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1') { throw 'Field RC digest mismatch' }
-          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $rc -FieldRC -Output standard-user-rc-upgrade.json
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.13.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.13/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior).Hash -ine 'dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c') { throw 'Published v1.0.13 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.13' -Output standard-user-rc-upgrade.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

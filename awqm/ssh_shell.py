@@ -77,10 +77,16 @@ class _CommandCapture:
         self.lock = threading.Lock()
         self.discarded = False
         self.emitted = False
+        self.passive = bool(getattr(receiver, "passive", False))
         self.callback = self.discard
         subscribe = getattr(receiver, "on_discard", None)
         if callable(subscribe):
-            subscribe(self.callback)
+            try:
+                subscribe(self.callback)
+            except Exception:
+                if not self.passive:
+                    raise
+                self.discarded = True
 
     def discard(self):
         with self.lock:
@@ -91,7 +97,11 @@ class _CommandCapture:
     def close(self):
         unsubscribe = getattr(self.receiver, "remove_discard_callback", None)
         if callable(unsubscribe):
-            unsubscribe(self.callback)
+            try:
+                unsubscribe(self.callback)
+            except Exception:
+                if not self.passive:
+                    raise
         self.discard()
 
     def add(self, data):
@@ -184,16 +194,20 @@ class _CommandCapture:
                 return
             self.emitted = True
             raw = bytes(self.raw)
-        clean = normalized[:_LOCAL_CAPTURE_LIMIT]
-        if status == "unavailable" or raw and not self._attributable(raw.decode("utf-8", "replace"), clean,
-                                                                     status == "complete", evidence):
-            raw, clean, status = b"", "", "unavailable"
-        elif status == "complete" and (self.clipped or len(normalized) > _LOCAL_CAPTURE_LIMIT):
-            status = "capture_limit"
-        clipped_failure = self.clipped and status not in ("complete", "capture_limit", "unavailable")
-        overflow = {"truncated": True} if clipped_failure else {}
-        self.receiver.receive(self.key, raw=raw, normalized=clean, status=status,
-                              page_transitions=pages, prompt_seen=prompt_seen, **overflow)
+        try:
+            clean = normalized[:_LOCAL_CAPTURE_LIMIT]
+            if status == "unavailable" or raw and not self._attributable(raw.decode("utf-8", "replace"), clean,
+                                                                         status == "complete", evidence):
+                raw, clean, status = b"", "", "unavailable"
+            elif status == "complete" and (self.clipped or len(normalized) > _LOCAL_CAPTURE_LIMIT):
+                status = "capture_limit"
+            clipped_failure = self.clipped and status not in ("complete", "capture_limit", "unavailable")
+            overflow = {"truncated": True} if clipped_failure else {}
+            self.receiver.receive(self.key, raw=raw, normalized=clean, status=status,
+                                  page_transitions=pages, prompt_seen=prompt_seen, **overflow)
+        except Exception:
+            if not self.passive:
+                raise
 
 
 class ShellSession:

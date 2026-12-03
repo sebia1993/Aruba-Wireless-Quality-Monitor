@@ -12,7 +12,7 @@ from .collector import AP
 from .device_monitor import DeviceMonitor, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
-from .local_capture import CaptureStore, VIEW_KEY
+from .local_capture import CaptureStore, SNAPSHOT_ID, VIEW_KEY
 from .service_config import ID
 
 PAGE_SIZE = 100
@@ -72,10 +72,15 @@ class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
     def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None):
         self.profiles = profiles if profiles is not None else Profiles()
-        self.monitor = monitor if monitor is not None else DeviceMonitor()
+        if monitor is None:
+            self.captures = CaptureStore()
+            self.monitor = DeviceMonitor(captures=self.captures)
+        else:
+            self.monitor = monitor
+            existing = getattr(monitor, "captures", None)
+            self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
         self.lock = RLock()
         self.closed = False
-        self.captures = CaptureStore()
         self.handoff_pending = False
         self.service_endpoint = service_endpoint
         self.service_status = service_status
@@ -174,6 +179,13 @@ class DeviceWeb:
                     item["diagnostics"] = sanitize_diagnostics(item["diagnostics"])
                 if "reason_code" in item and item["reason_code"] not in PARSE_REASON_LABELS:
                     item["reason_code"] = None
+                item["capture"] = self.captures.source_sidecar(
+                    slot,
+                    item.get("command"),
+                    source_run_id=item.get("run_id"),
+                    source_status=item.get("status"),
+                    current_command=state.get("current_command"),
+                )
                 safe_sources.append(item)
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
@@ -304,6 +316,7 @@ class DeviceWeb:
             return
         if result == "key_changed":
             self.invalid_names.add(profile.host)
+            self.captures.invalidate_owner(id)
         try:
             if profile.host in self.invalid_names:
                 self.profiles.discard_hostname(profile)
@@ -352,9 +365,14 @@ class DeviceWeb:
         before = self._saved()
         account_changed = self.profiles.configure_shared(data["username"], data["password"], data["remember"], data["hosts"])
         after = self._saved()
-        if account_changed or before != after:
+        if account_changed:
             self._cancel_batch()
             self.captures.clear()
+        elif before != after:
+            self._cancel_batch()
+            for id in set(before) | set(after):
+                if before.get(id) != after.get(id):
+                    self.captures.invalidate_owner(id)
         for id, old in before.items():
             current = after.get(id)
             if current != old or account_changed:
@@ -384,12 +402,38 @@ class DeviceWeb:
                 raise CollectionBusy("local handoff", reason="handoff_pending")
             if not isinstance(owner, str) or owner not in self._saved():
                 raise ValueError("등록된 WLC를 선택하세요.")
-            if action == "check" and set(data) == {"action", "view", "id", "run_id"} and valid_key:
-                return {"active": self.captures.active(owner, key, data["run_id"])}
-            if action == "view" and set(data) == {"action", "view", "id", "command", "run_id"} and valid_key:
-                if not isinstance(data["run_id"], str) or not isinstance(data["command"], str):
-                    raise ValueError("실행과 명령을 확인하세요.")
-                return {"capture": self.captures.read(owner, key, data["run_id"], data["command"])}
+            if action == "open" and set(data) == {"action", "id", "snapshot_id", "view"} and valid_key:
+                snapshot_id = data["snapshot_id"]
+                if not isinstance(snapshot_id, str) or not SNAPSHOT_ID.fullmatch(snapshot_id):
+                    raise ValueError("원문 식별자를 확인하세요.")
+                view_meta = self.captures.open_recent(owner, key, snapshot_id)
+                if view_meta is None:
+                    return {
+                        "granted": False,
+                        "snapshot_id": None,
+                        "reason": self.captures.unavailable_reason(owner, snapshot_id),
+                    }
+                return view_meta.to_dict()
+            if action == "check" and valid_key:
+                if set(data) == {"action", "view", "id", "run_id"} and isinstance(data["run_id"], str):
+                    return {"active": self.captures.active(owner, key, data["run_id"])}
+                if (set(data) == {"action", "view", "id", "run_id", "snapshot_id"}
+                        and isinstance(data["run_id"], str) and isinstance(data["snapshot_id"], str)):
+                    return {"active": self.captures.active_recent(owner, key, data["snapshot_id"], data["run_id"])}
+                raise ValueError("로컬 진단 요청을 확인하세요.")
+            if action == "view" and valid_key:
+                if set(data) == {"action", "view", "id", "command", "run_id"}:
+                    if not isinstance(data["run_id"], str) or not isinstance(data["command"], str):
+                        raise ValueError("실행과 명령을 확인하세요.")
+                    return {"capture": self.captures.read(owner, key, data["run_id"], data["command"])}
+                if set(data) == {"action", "view", "id", "command", "run_id", "snapshot_id"}:
+                    if (not isinstance(data["run_id"], str) or not isinstance(data["command"], str)
+                            or not isinstance(data["snapshot_id"], str)):
+                        raise ValueError("실행과 명령을 확인하세요.")
+                    return {"capture": self.captures.read_recent(
+                        owner, key, data["snapshot_id"], data["run_id"], data["command"],
+                    )}
+                raise ValueError("로컬 진단 요청을 확인하세요.")
             rows = self.monitor.state(owner).get("tables", {}).get("AP", ((), ()))[1]
             if action == "targets" and set(data) == {"action", "id"}:
                 return {"targets": sorted({row[0] for row in rows if row and isinstance(row[0], str)
@@ -511,10 +555,11 @@ class DeviceWeb:
                         self.checks.pop(id, None)
                 self.monitored.discard(id)
                 self.alert_conditions.pop(id, None)
-                self.captures.discard_device(id)
                 if action == "stop":
+                    self.captures.stop_device(id)
                     self.monitor.stop(id)
                 else:
+                    self.captures.invalidate_owner(id)
                     self.checks.pop(id, None)
                     self.unsaved_names.discard(id)
                     self.monitor.forget(id)

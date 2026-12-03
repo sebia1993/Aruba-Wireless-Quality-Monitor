@@ -29,7 +29,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      ${{ github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: ')) }}
+      ${{ (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/routine-raw-viewer' && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -49,13 +49,15 @@ jobs:
           run_id="${BASH_REMATCH[2]}"
           sha="${BASH_REMATCH[3]}"
           repo="$GITHUB_REPOSITORY"
+          branch="$GITHUB_REF_NAME"
+          [[ "$branch" == "feature/unified-launcher" || "$branch" == "feature/routine-raw-viewer" ]]
           gh api "repos/$repo/compare/$sha...$GITHUB_SHA" > compare.json
           jq -e --arg sha "$sha" '.merge_base_commit.sha == $sha' compare.json >/dev/null
           version="$(gh api "repos/$repo/contents/VERSION.txt?ref=$sha" --jq '.content' | base64 -d | tr -d '\r\n')"
           [[ "$tag" == "v$version" ]]
           # Check provenance before waiting; never dispatch or retry an unqualified run.
           check_run_identity() {
-            jq -e --arg sha "$sha" --arg repo "$repo" '.head_sha == $sha and .head_branch == "feature/unified-launcher" and .head_repository.full_name == $repo and .path == ".github/workflows/windows-build.yml"' run.json >/dev/null
+            jq -e --arg sha "$sha" --arg repo "$repo" --arg branch "$branch" '.head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and .path == ".github/workflows/windows-build.yml"' run.json >/dev/null
           }
           for attempt_wait in $(seq 1 25); do
             gh api "repos/$repo/actions/runs/$run_id" > run.json
@@ -116,17 +118,46 @@ jobs:
             exit 1
           fi
           digest="$(cut -d ' ' -f1 SHA256SUMS.txt)"
-          printf '## Windows x64 검증용 릴리즈\n\n단일 AWQM.exe: 최초 설치, 재실행 및 업데이트 통합.\n\n소스 커밋: %s\n\n전체 GitHub Actions 검증(6개 작업 통과): https://github.com/%s/actions/runs/%s\n\nSHA-256: %s\n\n실제 사내 WLC/AAA, 대상 Windows 11 환경과 72시간 연속 운영은 별도 현장 검증 대상입니다. v1.0.0 전체 명세 완료나 운영 적합성을 보증하지 않습니다.\n' "$SOURCE_SHA" "$repo" "$QUALIFIED_RUN" "$digest" > release-notes.md
-          gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "AWQM $TAG - Windows x64" --notes-file release-notes.md --draft --prerelease --latest=false
-          gh release view "$TAG" --repo "$repo" --json isDraft,assets,tagName > draft.json
-          jq -e --arg tag "$TAG" '.isDraft == true and .tagName == $tag and ([.assets[].name] == ["AWQM.exe"])' draft.json >/dev/null
+          cat <<EOF > release-notes.md
+          ## Windows x64 검증용 프리릴리스 ($TAG)
+
+          단일 \`AWQM.exe\`: 최초 설치, 재실행 및 업데이트 통합.
+
+          ### 변경 기능
+          - 정밀 진단을 켜지 않아도 일반 점검(연속 점검 · 일반 1회 실행)에서 수집한 기본 6개 명령의 최근 원문을 **명령 결과 → 수집 원문 보기**에서 바로 열고 다시 열 수 있습니다.
+          - 원문 열기·닫기·재열람·명령 전환·새로고침 후 재열람은 추가 SSH 명령이나 재로그인을 발생시키지 않습니다.
+          - 일반 점검 중지 후에도 같은 앱 실행 세션에서 마지막 확정 원문을 점검 중지 상태·수집 시각과 함께 다시 볼 수 있습니다.
+          - 열어 둔 원문 창은 선택한 스냅샷과 고정 진단 정보를 유지하며, 새 수집 결과가 도착하면 **최근 원문 열기**로 명시 전환합니다.
+          - **① SSH 수신 원문** 영역에 전용 콘솔 스타일(\`.cli-raw-output\`)을 적용했습니다(② 정규화 텍스트·③ 파싱 표·주변 화면은 기존 스타일 유지).
+          - 정밀 진단(Client/Neighbors)은 기존과 같이 AP 대상 추가 명령 1회 실행 전용으로 유지합니다.
+
+          ### 기본 원문 보관 범위와 경계
+          - 프로세스 로컬 메모리에만 유한 보관하며 파일·SQLite·로그·일반 snapshot·공유 HTTPS API·보고서·공유용 체크표에 저장하지 않습니다.
+          - 한도: 명령당 원문 128 KiB, 정규화 131,072자, 표 65,536자 단위 / 전체 일반 보관 논리 예산 32 MiB · 최대 128개 snapshot · 동시 staging 8개 · 동시 열람 grant 4개(300초, 만료 시 SSH 재조회 없이 재발급).
+          - 계정·비밀번호·관리 IP·신뢰 키 변경, 장비 삭제, SSH 키 불일치, 운영 서비스 전환 준비, 앱 종료 시 해당 범위의 최근 원문과 열람 권한을 즉시 폐기합니다.
+
+          ### 잘림 · 이전 시도 · 상태 표시
+          - 원문이 128 KiB를 넘어 일부만 보관돼도 파서는 전체 응답을 판정하며 화면에 **원문 보관 한도 도달**을 구분 표시합니다.
+          - 최신 파싱 실패 시 마지막 정상 관측값과 구분해 표시하며, CPU 보호·예산 보류·응답 귀속 불명확·보관 한도 제거·최초 수집 전 상태를 각각 안내합니다.
+
+          ### 검증 근거
+          - 소스 커밋: \`$SOURCE_SHA\`
+          - 전체 Windows full CI (6개 작업 통과: \`windows\`, \`browser-ui\`, \`dependency-audit\`, \`service-lifecycle\`, \`installed-app\`, \`standard-user-launch\`): https://github.com/$repo/actions/runs/$QUALIFIED_RUN
+          - \`AWQM.exe\` SHA-256: \`$digest\`
+
+          ### 미검증(현장 인수 대상)
+          - 실제 사내 WLC/AAA, 대상 Windows 11 현장 설치·재부팅 및 72시간 연속 운영은 별도 사용자 현장 검증 대상(\`FIELD_UNVERIFIED\`)입니다.
+          EOF
+          gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "AWQM $TAG - Windows x64 (Pre-release)" --notes-file release-notes.md --draft --prerelease --latest=false
+          gh release view "$TAG" --repo "$repo" --json isDraft,isPrerelease,assets,tagName > draft.json
+          jq -e --arg tag "$TAG" '.isDraft == true and .isPrerelease == true and .tagName == $tag and ([.assets[].name] == ["AWQM.exe"])' draft.json >/dev/null
           mkdir verified-draft
           gh release download "$TAG" --repo "$repo" --pattern AWQM.exe --dir verified-draft
           (cd verified-draft && sha256sum --check --strict ../SHA256SUMS.txt)
           gh release edit "$TAG" --repo "$repo" --draft=false --prerelease --latest=false
           gh api "repos/$repo/git/ref/tags/$TAG" | jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
           gh api "repos/$repo/releases/tags/$TAG" > published.json
-          jq -e --arg tag "$TAG" --arg digest "sha256:$digest" '.draft == false and .tag_name == $tag and (.assets | length == 1) and all(.assets[]; .name == "AWQM.exe" and .state == "uploaded" and .digest == $digest)' published.json >/dev/null
+          jq -e --arg tag "$TAG" --arg digest "sha256:$digest" '.draft == false and .prerelease == true and .tag_name == $tag and (.assets | length == 1) and all(.assets[]; .name == "AWQM.exe" and .state == "uploaded" and .digest == $digest)' published.json >/dev/null
           url="$(jq -r '.assets[0].browser_download_url' published.json)"
           [[ "$url" == "https://github.com/$repo/releases/download/$TAG/AWQM.exe" ]]
           mkdir verified-public

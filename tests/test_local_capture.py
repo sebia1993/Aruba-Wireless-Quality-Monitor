@@ -108,6 +108,7 @@ class FixtureMonitor:
     def __init__(self):
         self.calls = []
         self.states = {}
+        self.captures = CaptureStore()
 
     def state(self, owner):
         return self.states.get(owner, {})
@@ -115,22 +116,43 @@ class FixtureMonitor:
     def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
         self.calls.append((profile.id, once, probe, bool(capture), detail))
         sources = []
+        recent = None
+        if capture is None and not probe:
+            recent = self.captures.begin_recent(
+                profile.id, self.captures.identity_epoch(profile.id), "fixture-token",
+                mode="once" if once else "routine",
+            )
+        sink = capture if capture is not None else recent
         for command, status, receive in ((RADIO, "partial", "timeout"), ("show cpuload", "parsed", "complete")):
             src = {"command": command, "label": "Radio" if command == RADIO else "CPU", "status": status}
-            if capture:
-                capture.receive(command, raw=(MARKER+"\r\n\x1b[2C<script>alert(1)</script>").encode(),
-                                normalized=MARKER, status=receive, prompt_seen=receive=="complete", page_transitions=1)
-                capture.finish(command, MARKER, {"blocks":[{"columns":["Channel"],"rows":[[MARKER]]}]},
-                               {}, status=status)
-                src.update(run_id=capture.run_id, raw=MARKER)
+            if sink is not None:
+                sink.receive(command, raw=(MARKER+"\r\n\x1b[2C<script>alert(1)</script>").encode(),
+                             normalized=MARKER, status=receive, prompt_seen=receive=="complete", page_transitions=1)
+                sink.finish(command, MARKER, {"blocks":[{"columns":["Channel"],"rows":[[MARKER]]}]},
+                            {"command_key": command}, status=status)
+                src.update(run_id=sink.run_id, raw=MARKER)
             sources.append(src)
-        self.states[profile.id] = {"profile":profile, "sources":sources, "tables":{"AP":(("AP 이름",),[("AP-1",)])}}
+        if recent is not None:
+            self.captures.publish_recent(recent)
+        self.states[profile.id] = {"profile":profile, "running": not once and not probe,
+                                   "sources":sources, "tables":{"AP":(("AP 이름",),[("AP-1",)])}}
         done = Future()
         done.set_result("success")
         return done
 
+    def stop(self, owner):
+        if owner in self.states:
+            self.states[owner]["running"] = False
+
+    def stop_all(self):
+        for owner in self.states:
+            self.stop(owner)
+
+    def forget(self, owner):
+        self.states.pop(owner, None)
+
     def close(self):
-        pass
+        self.captures.close()
 
     def reset_login_block(self):
         pass
@@ -142,7 +164,7 @@ class LocalCaptureHTTPTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.monitor = FixtureMonitor()
         profiles = Profiles(tmp.name)
-        profiles.configure_shared("fixture", "fixture-password", False, ["192.0.2.1"])
+        profiles.configure_shared("fixture", "fixture-password", False, ["192.0.2.1", "192.0.2.2"])
         self.devices = DeviceWeb(profiles, self.monitor)
         self.addCleanup(self.devices.close)
         ctx = desktop_server(0, settings_token="desktop-fixture", devices=self.devices)
@@ -189,16 +211,142 @@ class LocalCaptureHTTPTests(unittest.TestCase):
         self.assertEqual(json.loads(self.request(query)[2]), {"capture":None})
         self.assertEqual(self.monitor.calls,before)
 
-    def test_normal_run_allocates_no_capture_and_detail_requires_observed_target(self):
+    def test_normal_run_populates_recent_cache_without_allocating_detail_view_and_detail_requires_target(self):
         start = {"action":"start","id":"WLC-1","view":None,"detail":None,"target":None}
         self.assertEqual(self.request(start)[0],200)
         self.assertFalse(self.monitor.calls[-1][3])
+        # Explicit detail views are NOT allocated automatically; routine recent cache IS populated.
         self.assertFalse(self.devices.captures._views)
+        self.assertIsNotNone(self.devices.captures.recent_metadata("WLC-1", RADIO))
         self.assertEqual(json.loads(self.request({"action":"targets","id":"WLC-1"})[2])["targets"],["AP-1"])
         detail = start | {"view":KEY,"detail":"show ap debug client-table","target":"unknown"}
         self.assertEqual(self.request(detail)[0],400)
         self.assertEqual(self.request(detail | {"target":"AP-1"})[0],200)
         self.assertEqual(self.monitor.calls[-1],("WLC-1",True,False,True,("show ap debug client-table","AP-1")))
+
+    def test_recent_open_view_check_close_trigger_no_collection_and_enforce_owner_epoch_isolation(self):
+        # Routine start_all collects without precision mode.
+        code, _, _ = self.request({"action": "start_all"}, path="/api/desktop/devices")
+        self.assertEqual(code, 200)
+        # Wait briefly for sequence thread to finish both slots.
+        deadline = threading.Event()
+        for _ in range(100):
+            if "WLC-1" in self.monitor.states and "WLC-2" in self.monitor.states and self.devices.batch is None:
+                break
+            deadline.wait(.01)
+        code, cache, snap_body = self.request({"action": "read", "id": "WLC-1", "table": "명령 결과", "page": 0},
+                                              path="/api/desktop/devices")
+        self.assertEqual((code, cache), (200, "no-store"))
+        self.assertNotIn(MARKER, snap_body)
+        snap = json.loads(snap_body)
+        wlc1 = next(s for s in snap["slots"] if s["id"] == "WLC-1")
+        radio_src = next(s for s in wlc1["sources"] if s["command"] == RADIO)
+        sidecar = radio_src["capture"]
+        self.assertEqual((sidecar["availability"], sidecar["relation"], sidecar["mode"]),
+                         ("available", "same_attempt", "routine"))
+        snap_id = sidecar["snapshot_id"]
+        run_id = sidecar["run_id"]
+        self.assertTrue(snap_id and run_id)
+
+        # Monitor start / _begin_sequence / open_session must NEVER be called by open/view/check/close.
+        with patch.object(self.monitor, "start", side_effect=AssertionError("unexpected monitor.start")), \
+             patch.object(self.devices, "_begin_sequence", side_effect=AssertionError("unexpected _begin_sequence")), \
+             patch("awqm.device_profiles.open_session", side_effect=AssertionError("unexpected SSH")):
+            # Cross-device open for WLC-1's snapshot_id using WLC-2 is denied.
+            code, _, wrong_owner = self.request({"action": "open", "id": "WLC-2", "snapshot_id": snap_id, "view": "1" * 64})
+            self.assertEqual(code, 200)
+            self.assertFalse(json.loads(wrong_owner)["granted"])
+
+            # Valid open for WLC-1 creates a grant with no-store and no raw marker.
+            gkey = "2" * 64
+            code, cache, opened_body = self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap_id, "view": gkey})
+            self.assertEqual((code, cache), (200, "no-store"))
+            self.assertNotIn(MARKER, opened_body)
+            opened = json.loads(opened_body)
+            self.assertTrue(opened["granted"])
+            self.assertEqual((opened["snapshot_id"], opened["run_id"], opened["command"]), (snap_id, run_id, RADIO))
+
+            # Check grant without reading raw.
+            with patch.object(self.devices.captures, "read_recent", side_effect=AssertionError("raw access")):
+                chk = {"action": "check", "id": "WLC-1", "view": gkey, "run_id": run_id, "snapshot_id": snap_id}
+                self.assertEqual(json.loads(self.request(chk)[2]), {"active": True})
+                self.assertEqual(json.loads(self.request(chk | {"id": "WLC-2"})[2]), {"active": False})
+                self.assertEqual(json.loads(self.request(chk | {"view": "3" * 64})[2]), {"active": False})
+
+            # View succeeds ONLY with exact owner + grant key + snapshot_id + run_id + command.
+            vreq = {"action": "view", "id": "WLC-1", "view": gkey, "command": RADIO, "run_id": run_id, "snapshot_id": snap_id}
+            for bad in ({"id": "WLC-2"}, {"view": "4" * 64}, {"command": "show cpuload"}, {"run_id": "0" * 32}):
+                self.assertEqual(json.loads(self.request(vreq | bad)[2]), {"capture": None})
+            code, cache, viewed_body = self.request(vreq)
+            self.assertEqual((code, cache), (200, "no-store"))
+            self.assertIn(MARKER, viewed_body)
+            self.assertEqual(json.loads(viewed_body)["capture"]["snapshot_id"], snap_id)
+
+            # Close releases grant ONLY; recent snapshot remains reopenable with a new key!
+            self.assertEqual(self.request({"action": "close", "view": gkey})[0], 200)
+            self.assertEqual(json.loads(self.request(vreq)[2]), {"capture": None})
+            gkey2 = "5" * 64
+            reopened = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap_id, "view": gkey2})[2])
+            self.assertTrue(reopened["granted"])
+            self.assertIn(MARKER, self.request(vreq | {"view": gkey2})[2])
+            self.assertEqual(self.request({"action": "close", "view": gkey2})[0], 200)
+
+    def test_recent_survives_normal_stop_but_is_revoked_by_remove_account_key_change_handoff_and_close(self):
+        # Populate WLC-1 and WLC-2 via start_all.
+        self.assertEqual(self.request({"action": "start_all"}, path="/api/desktop/devices")[0], 200)
+        for _ in range(100):
+            if "WLC-1" in self.monitor.states and "WLC-2" in self.monitor.states and self.devices.batch is None:
+                break
+            threading.Event().wait(.01)
+
+        snap1 = self.devices.captures.recent_metadata("WLC-1", RADIO).snapshot_id
+        snap2 = self.devices.captures.recent_metadata("WLC-2", RADIO).snapshot_id
+
+        # 1) Normal stop preserves WLC-1 recent snapshot for reopen!
+        self.assertEqual(self.request({"action": "stop", "id": "WLC-1"}, path="/api/desktop/devices")[0], 200)
+        res = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1, "view": "a" * 63 + "1"})[2])
+        self.assertTrue(res["granted"])
+
+        # 2) key_changed revokes WLC-1 only; WLC-2 remains openable.
+        self.devices._save_identity("WLC-1", "key_changed")
+        res_after_key = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1, "view": "a" * 63 + "2"})[2])
+        self.assertFalse(res_after_key["granted"])
+        res_wlc2 = json.loads(self.request({"action": "open", "id": "WLC-2", "snapshot_id": snap2, "view": "a" * 63 + "3"})[2])
+        self.assertTrue(res_wlc2["granted"])
+        self.request({"action": "close", "view": "a" * 63 + "3"})
+
+        # 3) Remove revokes WLC-2.
+        self.assertEqual(self.request({"action": "remove", "id": "WLC-2"}, path="/api/desktop/devices")[0], 200)
+        self.assertEqual(self.request({"action": "open", "id": "WLC-2", "snapshot_id": snap2, "view": "a" * 63 + "4"})[0], 400)
+
+        # Re-populate WLC-1 and verify account change revokes it.
+        self.assertEqual(self.request({"action": "start_all"}, path="/api/desktop/devices")[0], 200)
+        for _ in range(100):
+            if self.devices.captures.recent_metadata("WLC-1", RADIO) and self.devices.batch is None:
+                break
+            threading.Event().wait(.01)
+        snap1_b = self.devices.captures.recent_metadata("WLC-1", RADIO).snapshot_id
+        self.assertEqual(self.request({
+            "action": "configure", "username": "fixture", "password": "new-password",
+            "remember": False, "hosts": ["192.0.2.1"],
+        }, path="/api/desktop/devices")[0], 200)
+        res_acct = json.loads(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_b, "view": "a" * 63 + "5"})[2])
+        self.assertFalse(res_acct["granted"])
+
+        # Re-populate and verify prepare_handoff revokes and blocks capture requests (409).
+        self.assertEqual(self.request({"action": "start_all"}, path="/api/desktop/devices")[0], 200)
+        for _ in range(100):
+            if self.devices.captures.recent_metadata("WLC-1", RADIO) and self.devices.batch is None:
+                break
+            threading.Event().wait(.01)
+        snap1_c = self.devices.captures.recent_metadata("WLC-1", RADIO).snapshot_id
+        self.assertEqual(self.request({"action": "prepare_handoff"}, path="/api/desktop/devices")[0], 200)
+        self.assertEqual(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_c, "view": "a" * 63 + "6"})[0], 409)
+        self.assertIsNone(self.devices.captures.recent_metadata("WLC-1", RADIO))
+
+        # App close revokes and returns 503.
+        self.devices.close()
+        self.assertEqual(self.request({"action": "open", "id": "WLC-1", "snapshot_id": snap1_c, "view": "a" * 63 + "7"})[0], 503)
 
     def test_lease_check_returns_only_authorization_and_never_reads_capture(self):
         start = {"action":"start","id":"WLC-1","view":KEY,"detail":None,"target":None}
