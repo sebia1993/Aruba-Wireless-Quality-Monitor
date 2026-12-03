@@ -5,6 +5,7 @@ provided by tests; a future approved service will inject the pinned SSH session.
 Only commands with a parser are enabled in this increment.
 """
 from dataclasses import dataclass, replace
+from math import isfinite
 from threading import Lock
 from typing import NamedTuple
 import time
@@ -413,7 +414,7 @@ class ControllerWorker:
             due = self.schedule.due.get("show ap radio-summary") if (self.session is not None and not self.blocked
                   and not self.maintenance_requested and not self.schedule.paused) else None
             timing = {"last_success_at":max(successes, default=None), "recent_error":failed.status if failed else None,
-                      "next_due_at":int(self.wall() + max(0, due - self.clock())) if due is not None else None}
+                      "next_due_at":int(self.wall() + max(0, due - self.clock())) if due is not None and isfinite(due) else None}
             return {"connected":self.session is not None and not self.blocked, "collection_timing":timing,
                     "_field_connection":self.instance_id+":"+str(self.generation),
                     "_resource_radio_tag":self.resource_approval.radio_tag if self.resource_approval else None,
