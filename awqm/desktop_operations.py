@@ -37,12 +37,21 @@ class DesktopOperations:
                 self._interests = UserInterests(path)
             return self._interests
 
-    def record(self, event, target=None):
+    def audit_log(self):
         with self._lock:
             path = self._metadata_path("logs/web-audit.db")
             if self._audit is None:
                 self._audit = AuditLog(path)
-            self._audit.record("desktop-user", event, target)
+            return self._audit
+
+    def record(self, event, target=None):
+        self.audit_log().record("desktop-user", event, target)
+
+    def _manual(self, action, fields):
+        with self.devices.lock:
+            collecting = (not self.devices.closed and not self.devices.handoff_pending and
+                          self.devices._ownership() == "active")
+            return 200, self.diagnostics.manual_jobs(action, fields, self.audit_log, collecting=collecting)
 
     def overview(self, view, filters):
         with self.devices.lock:
@@ -102,7 +111,7 @@ class DesktopOperations:
                 raise ValueError("Invalid form")
             return self._change(path.path, request["fields"])
         if path.path == "/api/manual-jobs" and not path.query:
-            return 200, {"enabled": False, "epoch": None, "rows": [], "total": 0}
+            return self._manual("list", {})
         view = self.diagnostics.view()
         if path.path == "/api/interests" and not path.query:
             self.record("interest_list", "self")
@@ -119,6 +128,12 @@ class DesktopOperations:
     def _change(self, route, fields):
         if not isinstance(fields, dict) or not all(isinstance(v, str) for v in fields.values()):
             raise ValueError("Invalid form")
+        if route in {"/api/manual-jobs/reserve", "/api/manual-jobs/cancel"}:
+            action = route.rsplit("/",1)[-1]
+            expected = {"epoch","request_id","id"} if action == "reserve" else {"epoch","receipt_id"}
+            if set(fields) != expected:
+                raise ValueError("Invalid reservation")
+            return self._manual(action, fields)
         if route == "/api/incident/review":
             if set(fields) != {"id", "revision", "request_id", "verdict", "reason", "candidate"}:
                 raise ValueError("Invalid review")

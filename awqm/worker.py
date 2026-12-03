@@ -189,7 +189,7 @@ class ControllerWorker:
                     if status=="success" else None)
             self.identity_frame=(inv,active)
         return r
-    def tick(self,cluster_load=False):
+    def tick(self,cluster_load=False,*,prefer_manual=False):
         """At most one command. No backlog replay or concurrent CLI."""
         if not self.lock.acquire(blocking=False):return None
         try:
@@ -214,9 +214,15 @@ class ControllerWorker:
                 for cmd in LOAD_COMMANDS:
                     if cmd in self.disabled or not cluster_load:self.schedule.due[cmd]=float("inf")
                     elif self.schedule.due[cmd]==float("inf"):self.schedule.due[cmd]=self.clock()
-            p=self.schedule.next(self.clock())
+            # The desktop has already completed its CPU-first base round on this
+            # session. Share its single remaining slot with explicitly queued work.
+            priority = prefer_manual and self.manual_detail and any(
+                job.request_id.startswith("manual-") for job in self.jobs.pending(self.wall()))
+            reading = self._detail_tick() if priority else None
+            p = self.schedule.next(self.clock()) if reading is None else None
             if p is None:
-                reading=self._detail_tick()
+                if not priority:
+                    reading=self._detail_tick()
                 # Existing detail reservations take priority over selected investigations.
                 if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list or self.cluster_peer_obs or self.client_trail_obs) and not self.jobs.pending(self.wall()):
                     reading=self._selected_detail_tick()

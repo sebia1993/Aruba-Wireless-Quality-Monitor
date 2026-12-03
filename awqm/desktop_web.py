@@ -12,6 +12,7 @@ from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
 from .incidents import ReviewConflict
+from .manual_jobs import ReservationRejected
 from .user_interests import InterestRejected
 
 
@@ -163,6 +164,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(error.status, {"error": error.reason})
         except ExportDenied:
             return self._json(403, {"error": "access_denied"})
+        except ReservationRejected as error:
+            return self._json(409, {"error": str(error)})
         except ReviewConflict:
             return self._json(409, {"error": "evidence_revision_changed"})
         except ValueError as error:

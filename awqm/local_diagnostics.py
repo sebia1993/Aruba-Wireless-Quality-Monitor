@@ -14,6 +14,7 @@ from .cli_response import receive_reply
 from .diagnostic_view import DiagnosticView
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
+from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
 from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path
 from .service_runtime import DashboardPublication, build_diagnostic_runtime
@@ -101,6 +102,9 @@ class _BorrowedShell:
         return receive_reply(self.source, name, target=target, timeout=remaining,
                              idle_timeout=min(remaining,idle_timeout))
 
+    def run(self, name, target=None, timeout=30, idle_timeout=10):
+        return self.run_response(name,target=target,timeout=timeout,idle_timeout=idle_timeout).text
+
     def close(self):
         # DeviceMonitor exclusively owns the real transport and its confirmed close.
         pass
@@ -119,6 +123,7 @@ class LocalDiagnostics:
         self._key = secrets.token_bytes(32)
         self._runtime = self._resources = self._heartbeat = self._stop = None
         self._targets = {}
+        self._manual = self._config = None
         self._reader = _ReadStore(self.root)
         self._view = DiagnosticView(self._reader, time.time, key=self._key)
         self._publication = DashboardPublication(self._view)
@@ -183,6 +188,7 @@ class LocalDiagnostics:
                     self._resources = self._runtime = None
                 self._error = None
                 self._targets = wanted
+                self._manual = None
                 root = self.root.parent
                 targets = tuple(Target(name, host, user, root / "unused")
                                 for name, (host,user) in wanted.items())
@@ -206,6 +212,7 @@ class LocalDiagnostics:
                     self._view.association_history = AssociationHistory(self._reader,h.site,h.key,h.approvals,initialize=False) if h else None
                     self._publication = DashboardPublication(self._view)
                     self._runtime = runtime
+                    self._config = cfg
                     self._resources = setup.pop_all()
                 if self._heartbeat is None:
                     self._heartbeat = threading.Thread(target=self._refresh, args=(self._stop,), daemon=True,
@@ -284,7 +291,7 @@ class LocalDiagnostics:
             representative = slot_id == engine.cluster_monitor.representative
         # Only the device's existing slot thread executes supplementary, protected commands.
         # Never hold the coordinator lock across network I/O.
-        reading = worker.tick(cluster_load=representative)
+        reading = worker.tick(cluster_load=representative, prefer_manual=True)
         with self._lock:
             if self._runtime is None or self._runtime.engine is not engine or stopped.is_set():
                 return
@@ -339,6 +346,33 @@ class LocalDiagnostics:
                     return dict(binding, radio_id=physical_radio_id, epoch=context.rsplit("|",1)[-1],context=context)
             return None
 
+    def manual_jobs(self, action, fields, audit_log, *, collecting):
+        """Only the current owned engine may admit a desktop user's scoped reservation."""
+        with self._lock:
+            runtime = self._runtime
+            enabled = bool(collecting and runtime and runtime.manual_enabled and not self._error
+                           and not self._stop.is_set())
+            if enabled:
+                try:
+                    enabled = load_manual_policy(self._config)
+                except (OSError, ValueError, TypeError):
+                    enabled = False
+            if not enabled:
+                if action == "list":
+                    return {"enabled":False, "epoch":None, "rows":[], "total":0}
+                raise ReservationRejected("manual_detail_disabled")
+            self.check_ready()
+            audit = audit_log()
+            if self._manual is None:
+                self._manual = ManualReservations(self._view,runtime.engine.workers,audit,self._stop)
+            if action == "list":
+                return self._manual.list("desktop-user")
+            if action == "reserve":
+                return self._manual.reserve("desktop-user",fields["epoch"],fields["request_id"],fields["id"])
+            if action == "cancel":
+                return self._manual.cancel("desktop-user",fields["epoch"],fields["receipt_id"])
+            raise ValueError("invalid reservation action")
+
     def review(self, ident, revision, request_id, actor, verdict, reason, candidate):
         with self._lock:
             self.check_ready()
@@ -382,4 +416,5 @@ class LocalDiagnostics:
                 raise
             finally:
                 self._runtime = self._resources = self._stop = self._heartbeat = None
+                self._config = self._manual = None
                 self._view.publish({"paused":True, "storage_error":self._error}, available=False)
