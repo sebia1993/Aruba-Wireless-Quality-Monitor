@@ -173,6 +173,19 @@ const captureEditor = (() => {
     preferences.wrap = false;
   }
 
+  // Group short lines in the same text node. Budget wide/fallback glyphs generously
+  // and expand tabs to the same 8-column stops as the editor. Longer lines wrap alone.
+  function fitsShortRun(line) {
+    if (line.length > 12) return false;
+    let columns = 0;
+    for (const ch of line) {
+      if (ch === "\t") columns += 8 - columns % 8;
+      else columns += ch.codePointAt(0) <= 127 ? 1 : 4;
+      if (columns > 12) return false;
+    }
+    return true;
+  }
+
   function renderNormalizedText(result) {
     const root=el("div"); root.className="capture-normalized";
     const toolbar=el("div"); toolbar.className="normalized-tools";
@@ -245,15 +258,22 @@ const captureEditor = (() => {
           toggle.dataset.start=String(s.startLine); toggle.setAttribute("aria-expanded",String(!hidden)); frag.append(toggle);
           if(hidden) continue;
         }
-        const stride=preferences.wrap ? 1 : 64;
-        for(let lo=s.startLine-1;lo<s.endLine;lo+=stride) {
-          const hi=Math.min(lo+stride,s.endLine), row=el("div"); row.className="normalized-lines";
+        for(let lo=s.startLine-1;lo<s.endLine;) {
+          const limit=Math.min(lo+64,s.endLine);
+          let hi=limit;
+          if(preferences.wrap) {
+            hi=lo+1;
+            if(fitsShortRun(lines[lo])) while(hi<limit && fitsShortRun(lines[hi])) hi++;
+          }
+          const row=el("div"); row.className="normalized-lines";
+          if(preferences.wrap && hi-lo>1) row.classList.add("normalized-short-run");
           const gutter=el("span",Array.from({length:hi-lo},(_,i)=>String(lo+i+1)).join("\n"));
           gutter.className="normalized-gutter"; gutter.setAttribute("aria-hidden","true");
           const body=el("span"); body.className="normalized-body";
           const offset=starts[lo], end=Math.min(starts[hi],result.normalized.length);
           const node=document.createTextNode(result.normalized.slice(offset,end));
           body.append(node); row.append(gutter,body); frag.append(row); chunks.push({offset,end,node});
+          lo=hi;
         }
       }
       viewport.replaceChildren(frag);

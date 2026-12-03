@@ -530,6 +530,13 @@
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());
   $("capture-latest").addEventListener("click", openLatest);
+  // A populated search input consumes Escape before the dialog's native cancel event.
+  dialog.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && e.target.matches(".normalized-tools input")) {
+      e.preventDefault();
+      closeViewer();
+    }
+  });
   dialog.addEventListener("cancel", e => {e.preventDefault(); closeViewer();});
   for (const name of ["copy", "cut", "dragstart", "contextmenu"]) $("capture-data").addEventListener(name, e => {
     if (!e.target.closest(".normalized-tools input")) e.preventDefault();

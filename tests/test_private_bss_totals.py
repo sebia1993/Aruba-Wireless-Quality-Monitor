@@ -213,4 +213,3 @@ class PrivateBssTests(unittest.TestCase):
             for view in (self.grant("other", other, "8" * 64), self.store.read("other", "f" * 64, writer.run_id, BSS)):
                 self.assertIsNone(view["bss_client_totals"])
                 self.assertEqual(view["normalized"], fixture)
-

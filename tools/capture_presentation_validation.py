@@ -86,6 +86,38 @@ def verify_normalized(browser, url):
         assert page.evaluate("CSS.highlights.has('normalized-current')")
         page.evaluate("captureEditor.reset()")
         assert not page.evaluate("CSS.highlights.has('normalized-current')")
+
+        # The text budget also permits tens of thousands of short logical lines.
+        page.set_viewport_size({"width":360, "height":720})
+        long_line = "소프트랩" * 100
+        prefix = "a\n\n\t한\n" * 12000
+        filled = prefix + long_line + "\n다음줄\n"
+        remaining = 131072 - len(filled)
+        mixed = filled + "x\n" * (remaining // 2) + "x" * (remaining % 2)
+        assert len(mixed) == 131072
+        mount(dict(result, normalized=mixed))
+        page.get_by_role("button", name="줄바꿈").click()
+        assert page.locator(".normalized-viewport *").count() < 5000
+        assert body_text() == mixed
+        geometry = page.locator(".normalized-viewport").evaluate("""view => {
+          const rows=Array.from(view.querySelectorAll('.normalized-lines'));
+          const step=parseFloat(getComputedStyle(view).lineHeight);
+          let next=1;
+          for(const row of rows) {
+            const numbers=row.firstChild.textContent.split('\\n');
+            if(numbers.some(n=>+n!==next++)) return {gutter:false};
+            if(numbers.length>1 && Math.abs(row.offsetHeight-numbers.length*step)>2) return {gutter:false};
+          }
+          const long=rows.find(row=>row.lastChild.textContent.startsWith('소프트랩'));
+          return {gutter:true, lines:next-1, wraps:long.offsetHeight>3*step,
+            aligned:long.nextElementSibling.firstChild.getBoundingClientRect().top >= long.getBoundingClientRect().bottom-1};
+        }""")
+        assert geometry == dict(gutter=True, lines=len(mixed.split("\n")), wraps=True, aligned=True), geometry
+        search.fill("다음줄")
+        expect(page.locator(".normalized-tools output")).to_have_text("1 / 1")
+        assert page.evaluate("CSS.highlights.has('normalized-current')")
+        search.press("Escape")
+        expect(page.locator("#capture-view")).not_to_be_visible()
     finally:
         page.close()
 
@@ -181,4 +213,3 @@ def verify_capture_contrast(browser, url):
                 assert ratio >= (3.0 if label == "focus" else 4.5), (theme, label, ratio)
         finally:
             context.close()
-
