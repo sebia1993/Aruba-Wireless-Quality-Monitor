@@ -14,7 +14,7 @@
   4. `show ap database long`
   5. `show ap association`
   6. `show ap bss-table`
-- AP 범위를 선택한 상세 명령은 `show ap debug client-table ap-name <AP>`와 `show ap arm neighbors ap-name <AP>`이다. 운영자가 선택한 로컬 정밀 진단에서 해당 장비에 이미 관측된 AP를 지정한다.
+- AP 범위의 상세 명령 `show ap debug client-table ap-name <AP>`와 `show ap arm neighbors ap-name <AP>`는 별도 승인·대상 검증이 있는 수집 경로에서 사용한다. 로컬 웹의 일반 점검과 원문 열람은 위 기본 6개 명령을 대상으로 한다.
 - **보존 정책:** CLI 허용 목록, 읽기 전용 권한, 수집 주기, CPU 보호(≥70%), 응답 크기 상한(16,000,000바이트), pager 상한(1,000회), 기존 파서 반환 타입(`list`/`float`), `ParseError` import 경로, 기본 `ShellSession.run() -> str` 계약을 유지한다.
 - **표현 구분:** 정상 0건, 미측정(`None`), 수집 실패(`parse_error`/`transport_error`), 이전 성공값은 엄격히 구분한다. 수집 실패를 AP Down, 단말 0대, RF 정상으로 변환하지 않는다.
 
@@ -39,9 +39,11 @@
 - **Association ([O4]):** 주 합계 `Num Clients:0`과 정상 머리글이 있는 경우에만 정상 0건이다. 빈 문자열은 `RESPONSE_EMPTY` 실패이다. 주 합계 뒤 대역별 통계는 데이터 행이나 두 번째 주 합계로 세지 않는다.
 - **BSS table ([O5]):**
   - 형식 선택은 수신한 머리글과 필수 열 구조(`phy` vs `band/ht-mode/bandwidth`)를 우선한다. 8.9 이전, 8.9/8.10 문서 기반, 8.11/8.12 문서 기반 형식을 구분 관리한다.
-  - `Num Associations`는 BSS 행 수가 아니다. 모든 행의 `cur-cl`이 정수이면 합계와 대조해 `secondary_consistency`를 `matched` 또는 `mismatched`로 기록한다. 불일치 시 주 표를 유지하고 `BSS_SECONDARY_TOTAL_MISMATCH` 경고를 남기며 원시 `cur-cl` 값을 수정하지 않는다.
+  - 모든 BSS 행이 변환되고 각 `cur-cl`이 정수이면 전체 행의 연결 수를 더해 같은 응답의 `Num Associations`와 대조한다. `matched`/`mismatched` 상태를 기록한다. 불일치 경고 `BSS_SECONDARY_TOTAL_MISMATCH`만으로 조회 성공, 마지막 성공 시각, 행별 연결 수를 바꾸지 않는다. 미측정 또는 행 탈락으로 비교할 수 없으면 `not_comparable`로 표시한다.
   - `Num Associations`가 없으면 실패시키지 않고 `secondary_totals_present=false`, `secondary_consistency="not_present"`로 기록한다.
   - `Num Associations`가 중복되거나 정수가 아니면 구획 오류(`TABLE_FOOTER_AMBIGUOUS` 또는 `UNEXPECTED_TRAILING_DATA`)로 실패한다.
+  - 로컬 원문 스냅샷의 비공개 필드 `bss_client_totals`에는 `consistency`, `row_sum`, `reported_total`, `difference`를 둔다. 차이는 행별 합계에서 장비 보고 합계를 뺀 값이다. 수치는 최대 64자리의 정규 십진 문자열, 알 수 없는 값은 `null`이며, 0과 구분한다. 같은 owner·명령·실행의 확인된 응답과 일치할 때만 수집 원문 열람 권한으로 읽는다. 원문 보관 한도까지 앞부분만 남아도 전체 파싱을 마치고 같은 수신에 귀속되면 전체 합계를 표시한다. 공통 진단·DB·로그·진단 정보 복사에는 이 필드를 추가하지 않는다.
+  - 일반 표의 응답 선택·반복 구간 연결·필드 변환 및 standby BSS의 엄격한 검증 정책은 유지한다. ②에서 반복 구조를 접거나 검색해도 정규화 문자열·파서 입력·페이지 경계는 같다. ③의 표와 합계는 해당 스냅샷 전체에 고정한다.
 
 ## 3. 수신 경계와 반복 머리글 허용 조건
 
@@ -69,7 +71,7 @@
 
 공용 구조 정보는 허용된 명령 키, 버전, 실행 ID, 표준 헤더 ID, `UNKNOWN_HEADER` 표시와 개수, 사유 코드, 실제로 확인된 집계만 내보낸다. 열 오프셋과 개별 셀의 내용·길이, 장비 프롬프트, 로컬 경로, 예외 메시지는 공용 출력에서 제외한다. 1단계는 표 선택과 분리, 2단계는 변환 성공·탈락·선택 필드 미측정을 기록한다. 필수 행 오류가 있으면 배치가 불완전하며 마지막 정상 관측의 값과 시각을 보존한다.
 
-구조 진단의 최종 코드는 `CAPTURE_INCOMPLETE`, `AMBIGUOUS_TABLE_BLOCKS`, `AMBIGUOUS_COLUMN_BOUNDARY`, `NO_DASH_LINE_FOUND`, `HEADER_MISMATCH`, `LINE_WRAP_SUSPECTED`, `PROMPT_TRUNCATION_SUSPECTED`, `ZERO_DATA_ROWS`, `SCHEMA_VALIDATION_FAILED`이다. 세부 수신·파서 사유와 경고를 함께 기록할 수 있다. 현장 대조 순서, 제한, 공유 체크표는 [현장 진단](DIAGNOSTIC.md)을 따른다.
+구조 진단의 최종 코드는 `CAPTURE_INCOMPLETE`, `AMBIGUOUS_TABLE_BLOCKS`, `AMBIGUOUS_COLUMN_BOUNDARY`, `NO_DASH_LINE_FOUND`, `HEADER_MISMATCH`, `LINE_WRAP_SUSPECTED`, `PROMPT_TRUNCATION_SUSPECTED`, `ZERO_DATA_ROWS`, `SCHEMA_VALIDATION_FAILED`이다. 세부 수신·파서 사유와 경고를 함께 기록할 수 있다. 현장 대조 순서와 보관 한도는 [현장 진단](DIAGNOSTIC.md)을 따른다.
 
 | 코드 | 분류 | 한국어 표시 |
 |---|---|---|
@@ -91,7 +93,7 @@
 | `CLI_RESPONSE_MIXED` | 수신 실패 | 다른 명령 응답 혼입 감지 |
 | `CLI_BOUNDARY_UNCONFIRMED` | 수신 실패 | 명령 응답 경계 미확인 |
 | `FIELD_INVALID` | 파싱 실패 | 필드 값 또는 단위를 해석할 수 없음 |
-| `BSS_SECONDARY_TOTAL_MISMATCH` | 경고 | 부가 단말 합계 불일치 |
+| `BSS_SECONDARY_TOTAL_MISMATCH` | 경고 | BSS 연결 수 합계 차이 |
 
 ## 5. 공식 출처 목록
 
