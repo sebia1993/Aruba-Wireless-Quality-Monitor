@@ -351,12 +351,14 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers.get(slot_id)
             if worker and worker.session and worker.session.source is session:
-                worker.quiesce_collection(False)
-                if not self._error:
-                    try:
+                try:
+                    worker.quiesce_collection(False)
+                    if not self._error:
                         self._pulse({slot_id:engine.observation_frame(worker,None)})
-                    except Exception as exc:
-                        self._fail(self._error or type(exc).__name__)
+                except Exception as exc:
+                    # The slot already closed the real transport. Preserve any journal error
+                    # while allowing its writer/lease cleanup to complete.
+                    self._fail(self._error or type(exc).__name__)
 
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""

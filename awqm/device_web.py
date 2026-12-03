@@ -113,7 +113,11 @@ class DeviceWeb:
             self.captures.close()
             self._cancel_batch()
             self._oneshot_kinds.clear()
+        # A reconnect callback can be waiting for this lock on the very slot
+        # whose SSH transport and diagnostic writer the monitor must drain.
+        try:
             self.monitor.close()
+        finally:
             self.profiles.forget_session()
 
     def poll_alerts(self):

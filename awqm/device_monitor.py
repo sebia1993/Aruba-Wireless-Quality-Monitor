@@ -936,23 +936,34 @@ class DeviceMonitor:
                         )
                     except Exception:
                         pass
+            storage_failed = lost = False
             if self.diagnostics is not None:
-                lost = self.diagnostics.accept(profile.id, session, diagnostic_readings, at, attempted, sources,
-                                               self.captures, identity_epoch, started=now, stopped=stopped,
-                                               supplemental=not (once or failed_transport or gated))
-                if lost:
+                try:
+                    lost = self.diagnostics.accept(profile.id, session, diagnostic_readings, at, attempted, sources,
+                                                   self.captures, identity_epoch, started=now, stopped=stopped,
+                                                   supplemental=not (once or failed_transport or gated))
+                except RuntimeError:
+                    if not self.diagnostics.status()["storage_error"]:
+                        raise
+                    # Retain the completed, memory-only command tables and source diagnostics.
+                    # They cannot be published as durable Radio history or current quality.
+                    storage_failed = True
+                if storage_failed or lost:
                     terminal = True
                     next_poll = None
-                    cli = "기본 조회 완료 · 추가 진단 중 연결 종료"
+                    cli = "진단 저장 실패 · 수집 중지" if storage_failed else "기본 조회 완료 · 추가 진단 중 연결 종료"
+                    for source in sources:
+                        source["next_due_at"] = None
+            observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
+                           _observation_status(visible_outcomes, cpu, failed_transport))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
-                          stale=(failed_transport or not at) and observed_at is not None,
-                          observation=_observation_status(visible_outcomes, cpu, failed_transport),
-                          current_command=None, next_poll_at=next_poll, sources=sources,
+                          stale=(storage_failed or failed_transport or not at) and observed_at is not None,
+                          observation=observation, current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)
             if terminal:
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
-                fields["retryable_disconnect"] = ((self.diagnostics is not None and bool(lost)) or
-                                                   any(r.get("retryable_disconnect", False) for r in attempted))
+                fields["retryable_disconnect"] = not storage_failed and (
+                    bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted))
                 return fields
             self._publish(profile.id, stopped, **fields)
             stopped.wait(self._interval)

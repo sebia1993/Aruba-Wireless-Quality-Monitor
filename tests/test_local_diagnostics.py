@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -8,11 +9,14 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.field_validation import CHECKS
+from awqm.device_profiles import Profiles
+from awqm.device_web import DeviceWeb
 from awqm.device_monitor import DeviceMonitor
-from awqm.local_diagnostics import LocalDiagnostics
+from awqm.local_diagnostics import LocalDiagnostics, _LocalStore
 from tests.test_device_monitor import Session, profile, until
 
 
@@ -137,3 +141,69 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertTrue(shell.closed)
         with self.assertRaises(RuntimeError):
             self.diag.review("fake",1,"request","actor","unknown","",None)
+
+    def test_failed_first_commit_preserves_compatibility_tables_without_durable_claim(self):
+        shell = Session()
+        monitor = DeviceMonitor(lambda *args,**kwargs:shell,diagnostics=self.diag)
+        self.addCleanup(monitor.close)
+        with patch.object(_LocalStore,"save_batch",side_effect=sqlite3.OperationalError("synthetic write error")):
+            monitor.start(profile(),"fixture",once=True)
+            until(lambda:monitor.ownership_state()=="idle")
+        state = monitor.state(profile().id)
+        self.assertTrue(state["tables"]["Radio"][1])
+        self.assertTrue(state["stale"])
+        self.assertIn("저장 실패",state["observation"])
+        self.assertEqual(next(s for s in state["sources"] if s["command"]=="show ap radio-summary")["status"],"parsed")
+        self.assertEqual(self.diag.view().page()["total"],0)
+        self.assertEqual(self.diag.status()["storage_error"],"OperationalError")
+        self.assertFalse(self.diag.status()["writer_active"])
+
+    def test_disconnect_job_journal_error_is_reported_and_drain_continues(self):
+        shell = Session()
+        shell.responses["show lc-cluster group-membership"] = "Invalid input"
+        monitor = DeviceMonitor(lambda *args,**kwargs:shell,diagnostics=self.diag)
+        self.addCleanup(monitor.close)
+        monitor.start(profile(),"fixture")
+        until(lambda:monitor.state(profile().id)["observed_at"] is not None)
+        worker = self.diag._runtime.engine.workers[profile().id]
+        with patch.object(worker,"quiesce_collection",side_effect=sqlite3.OperationalError("synthetic journal error")):
+            self.diag.disconnect(profile().id,shell)
+        monitor.stop(profile().id)
+        until(lambda:monitor.ownership_state()=="idle")
+        self.assertEqual(self.diag.status()["storage_error"],"OperationalError")
+
+    def test_explicit_close_drains_reconnect_callback_without_holding_web_lock(self):
+        entering_close, callback_done = threading.Event(), threading.Event()
+        class DrainingMonitor:
+            def close(self):
+                entering_close.set()
+                # A real monitor joins the slot which is finishing its callback here.
+                if not callback_done.wait(1):
+                    raise AssertionError("reconnect callback cannot take web lock during shutdown")
+        monitor = DrainingMonitor()
+        web = DeviceWeb(Profiles(self.root.parent),monitor=monitor)
+        def completing_reconnect():
+            if entering_close.wait(2):
+                monitor.on_connection_result(profile().id,"success")
+                callback_done.set()
+        thread = threading.Thread(target=completing_reconnect)
+        thread.start()
+        try:
+            web.close()
+        finally:
+            thread.join(2)
+        self.assertTrue(callback_done.is_set())
+        self.assertFalse(thread.is_alive())
+
+    def test_cpu_gate_precedes_native_and_supplemental_cli_in_the_owned_runtime(self):
+        shell = Session()
+        shell.responses["show cpuload"] = "user 70%, system 10%, idle 20%"
+        monitor = DeviceMonitor(lambda *args,**kwargs:shell,diagnostics=self.diag)
+        self.addCleanup(monitor.close)
+        monitor.start(profile(),"fixture")
+        until(lambda:monitor.state(profile().id)["observed_at"] is not None)
+        monitor.stop(profile().id)
+        until(lambda:monitor.ownership_state()=="idle")
+        self.assertEqual(shell.calls,["show hostname","show cpuload"])
+        self.assertEqual(self.diag.view().page()["total"],0)
+        self.assertFalse(self.diag.status()["writer_active"])
