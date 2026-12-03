@@ -92,6 +92,7 @@ def verify_live_inventory(modules, resources):
     expected = (
         {"awqm/static/" + name for name in WEB_ASSETS}
         | {"awqm/assets/tray/" + name for name in TRAY_ASSETS}
+        | {"awqm/assets/app.ico"}
     )
     packaged = {name for name in resources if name.startswith("awqm/")}
     if packaged != expected:

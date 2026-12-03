@@ -10,7 +10,7 @@ import webbrowser
 
 from .desktop_endpoint import approved_endpoint
 from .desktop_web import desktop_server
-from .tray_icon import TrayIcon
+from .tray_icon import TrayIcon, tray_asset_dir
 from .tray_status import LocalTraySnapshot, TrayInput, TrayPresentation, derive_tray_presentation
 
 
@@ -426,10 +426,12 @@ class DesktopWindow:
         self.hwnd = None
         self.tray_icon = None
         self._tray_sync = None
+        self._window_icons = []
         try:
             self.hwnd = g.CreateWindowEx(c.WS_EX_CONTROLPARENT, self.class_name, TITLE,
                 c.WS_CAPTION | c.WS_SYSMENU | c.WS_MINIMIZEBOX, c.CW_USEDEFAULT, c.CW_USEDEFAULT,
                 560, 294, 0, 0, self.instance, None)
+            self._apply_window_app_icons()
             self.tray_icon = TrayIcon(
                 self.hwnd,
                 self.TRAY_MESSAGE,
@@ -466,6 +468,29 @@ class DesktopWindow:
             self.close()
             raise
 
+    def _apply_window_app_icons(self):
+        """Set the native window/taskbar icon without altering status tray icons."""
+        import pywintypes
+        import win32api
+        import win32con as c
+        import win32gui as g
+        path = tray_asset_dir().parent / "app.ico"
+        # A missing icon is cosmetic: retain Windows defaults rather than block launch.
+        if not path.is_file():
+            return
+        for kind, mx, my, fallback in ((1, c.SM_CXICON, c.SM_CYICON, 32),
+                                      (0, c.SM_CXSMICON, c.SM_CYSMICON, 16)):
+            try:
+                handle = g.LoadImage(0, str(path), c.IMAGE_ICON,
+                                     win32api.GetSystemMetrics(mx) or fallback,
+                                     win32api.GetSystemMetrics(my) or fallback,
+                                     c.LR_LOADFROMFILE)
+                if handle:
+                    self._window_icons.append(handle)
+                    g.SendMessage(self.hwnd, c.WM_SETICON, kind, handle)
+            except (OSError, pywintypes.error):
+                pass
+
     @property
     def tray(self):
         return bool(self.tray_icon and self.tray_icon.registered)
@@ -483,6 +508,12 @@ class DesktopWindow:
             self.manager = None
         if self.hwnd and g.IsWindow(self.hwnd):
             g.DestroyWindow(self.hwnd)
+        for handle in set(self._window_icons):
+            try:
+                g.DestroyIcon(handle)
+            except OSError:
+                pass
+        self._window_icons.clear()
         try:
             g.UnregisterClass(self.class_name, self.instance)
         except Exception:

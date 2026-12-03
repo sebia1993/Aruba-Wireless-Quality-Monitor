@@ -18,12 +18,16 @@ class WindowsRuntimeTests(unittest.TestCase):
             for item in base.rglob("*")
             if item.is_file()
         }
+        asset = root / "awqm/assets/app.ico"
+        self.assertTrue(asset.is_file())
+        assets.add(asset.relative_to(root).as_posix())
         runtime.verify_live_inventory({"awqm.desktop_web"}, assets)
 
     def test_frozen_inventory_rejects_fixtures_and_seed_data(self):
         assets = (
             {"awqm/static/" + name for name in runtime.WEB_ASSETS}
             | {"awqm/assets/tray/" + name for name in runtime.TRAY_ASSETS}
+            | {"awqm/assets/app.ico"}
         )
         modules = {"awqm.desktop_web", "awqm.engine", "awqm.live_clients", "awqm.tray_status", "awqm.tray_icon"}
         runtime.verify_live_inventory(modules, assets)
@@ -39,6 +43,8 @@ class WindowsRuntimeTests(unittest.TestCase):
                 runtime.verify_live_inventory(modules, assets | {unexpected})
         with self.assertRaisesRegex(ValueError, "resources"):
             runtime.verify_live_inventory(modules, assets - {"awqm/static/devices.html"})
+        with self.assertRaisesRegex(ValueError, "resources"):
+            runtime.verify_live_inventory(modules, assets - {"awqm/assets/app.ico"})
         for icon in sorted(runtime.TRAY_ASSETS):
             with self.subTest(missing_icon=icon), self.assertRaisesRegex(ValueError, "resources"):
                 runtime.verify_live_inventory(modules, assets - {"awqm/assets/tray/" + icon})

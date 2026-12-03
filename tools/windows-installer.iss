@@ -19,6 +19,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 OutputBaseFilename=AWQM-Setup
+SetupIconFile={#AppIcon}
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no

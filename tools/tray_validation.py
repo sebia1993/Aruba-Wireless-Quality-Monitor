@@ -236,6 +236,12 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
                     raise RuntimeError(f"Expected fixed HWND {hwnd}, found {found}")
                 checks["fixed_window_identity"] = True
 
+                big = g.SendMessage(hwnd, c.WM_GETICON, 1, 0)
+                small = g.SendMessage(hwnd, c.WM_GETICON, 0, 0)
+                if not big or not small or big == small:
+                    raise RuntimeError("Missing distinct native large and small application icons")
+                checks["native_window_app_icons"] = True
+
                 # 1. Startup registration via real Shell_NotifyIcon(NIM_ADD).
                 if not window.tray:
                     raise RuntimeError(
