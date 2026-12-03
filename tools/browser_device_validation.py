@@ -193,8 +193,17 @@ def verify_capture(browser):
             page.locator("#start").click()
             expect(page.locator("#heading")).to_have_text("실시간 관측")
             expect(page.locator("#capture-enable")).not_to_be_checked()
+            # Navigation follows the start acknowledgement; later WLC logins run
+            # on the sequential worker. Wait for the UI to observe the finished
+            # intended batch before recording the exact no-extra-SSH baseline.
+            expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 2 / 2대", timeout=10000)
+            for owner in ("WLC-1", "WLC-2"):
+                started = page.locator(f'#test-results tr[data-id="{owner}"]')
+                expect(started).to_have_attribute("data-test-status", "success")
+                expect(started).to_have_attribute("data-connected", "true")
+                expect(started).to_have_attribute("data-observation", "ok")
             requests_after_start = len(devices.monitor.requests)
-            assert requests_after_start == 2
+            assert requests_after_start == 2, devices.monitor.requests
             # Raw marker must NOT appear in main page before opening modal.
             expect(page.locator("body")).not_to_contain_text("ROUTINE-WLC-1-RADIO-V1")
 
