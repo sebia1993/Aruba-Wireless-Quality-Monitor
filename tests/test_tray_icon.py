@@ -195,7 +195,7 @@ class TrayIconTests(unittest.TestCase):
             with patch.object(sys, "frozen", True, create=True), \
                     patch.object(sys, "_MEIPASS", str(root / "meipass"), create=True), \
                     patch.object(sys, "executable", str(exe)):
-                self.assertEqual(tray_asset_dir(), meipass_tray)
+                self.assertEqual(tray_asset_dir().resolve(), meipass_tray.resolve())
 
             # Frozen onedir fallback via _internal when _MEIPASS absent
             internal_tray = root / "app" / "_internal" / "awqm" / "assets" / "tray"
@@ -203,7 +203,7 @@ class TrayIconTests(unittest.TestCase):
             with patch.object(sys, "frozen", True, create=True), \
                     patch.object(sys, "_MEIPASS", "", create=True), \
                     patch.object(sys, "executable", str(exe)):
-                self.assertEqual(tray_asset_dir(), internal_tray)
+                self.assertEqual(tray_asset_dir().resolve(), internal_tray.resolve())
 
 
 if __name__ == "__main__":
