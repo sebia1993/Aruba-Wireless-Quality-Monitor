@@ -17,6 +17,7 @@ _ROUTES = {
     "/devices.css": ("devices.css", "text/css"),
     "/devices.js": ("devices.js", "text/javascript"),
     "/local-capture.js": ("local-capture.js", "text/javascript"),
+    "/capture-editor.js": ("capture-editor.js", "text/javascript"),
     "/cli-structure.js": ("cli-structure.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }

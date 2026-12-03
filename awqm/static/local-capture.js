@@ -66,6 +66,7 @@
     $("capture-update-text").textContent = "";
   }
   function clearDialog() {
+    captureEditor.reset();
     ++requestOrder;
     releaseViewerGrant();
     shownSnapshot = viewer = openerIdentity = outsidePointer = null;
@@ -128,6 +129,7 @@
     $("capture-retry").hidden = true;
     $("capture-data").setAttribute("aria-busy", "false");
     shownSnapshot = null;
+    captureEditor.clearHighlights();
     $("capture-data").replaceChildren();
     $("capture-notice").dataset.incomplete = "false";
     $("capture-notice").textContent = "열람 권한이 만료되었습니다. 최근 원문 열기를 누르거나 다시 열어 확인하세요.";
@@ -377,7 +379,7 @@
     ].filter(Boolean).join(" · ");
 
     section(panel, "① SSH 수신 원문", renderRawConsole(result));
-    section(panel, "② 정규화 후 텍스트", el("pre", result.normalized));
+    section(panel, "② 정규화 후 텍스트", captureEditor.renderNormalizedText(result));
     const wrap = el("div"); wrap.className = "table-wrap";
     if (result.table.blocks.some(block => block.kind === "preview")) {
       wrap.append(el("p", "열을 구분할 수 있는 행을 표시합니다. 이 미리보기는 관측값으로 저장하지 않습니다."));
@@ -411,6 +413,7 @@
     section(panel, "③ 파싱된 표", wrap);
   }
   async function load(explicitSnapshotId = null, retryContext = null) {
+    captureEditor.clearHighlights();
     const order = ++requestOrder;
     releaseViewerGrant();
     viewer = shownSnapshot = null;
@@ -498,6 +501,7 @@
       releaseViewerGrant();
       owner.retryable = e.retryable === true;
       shownSnapshot = null;
+      captureEditor.clearHighlights();
       $("capture-data").replaceChildren();
       $("capture-retry").hidden = !owner.retryable;
       $("capture-notice").textContent = owner.retryable
@@ -548,7 +552,9 @@
   $("capture-command").addEventListener("change", () => load());
   $("capture-latest").addEventListener("click", openLatest);
   dialog.addEventListener("cancel", e => {e.preventDefault(); closeViewer();});
-  for (const name of ["copy", "cut", "dragstart", "contextmenu"]) $("capture-data").addEventListener(name, e => e.preventDefault());
+  for (const name of ["copy", "cut", "dragstart", "contextmenu"]) $("capture-data").addEventListener(name, e => {
+    if (!e.target.closest(".normalized-tools input")) e.preventDefault();
+  });
   window.addEventListener("pagehide", clearDialog);
   document.addEventListener("visibilitychange", () => {
     if (viewer?.mode === "recent" && viewer.grantExpires && Date.now() >= viewer.grantExpires) {

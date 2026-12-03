@@ -608,6 +608,8 @@ def verify(output):
         try:
             verify_bss_totals(browser, server)
             verify_capture_interaction(browser)
+            from tools.capture_presentation_validation import verify_normalized
+            verify_normalized(browser, base+"devices#settings="+token)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []
