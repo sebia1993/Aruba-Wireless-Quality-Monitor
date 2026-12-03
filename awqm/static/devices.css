@@ -224,6 +224,7 @@
 .normalized-tools input { flex: 1 1 17rem; min-width: 0; max-width: 100%; user-select: text; }
 .normalized-tools output { font-variant-numeric: tabular-nums; }
 .normalized-tools button[aria-pressed="true"] { border-color: #334155; background: #e2e8f0; color: #0f172a; }
+.capture-normalized :focus-visible { outline: 2px solid #2459a5; outline-offset: 2px; }
 .normalized-viewport { max-height: 36vh; overflow: auto; font: 14px/1.65 Consolas, "Courier New", monospace; tab-size: 8; }
 .normalized-lines { display: grid; grid-template-columns: 7ch max-content; width: max-content; min-width: 100%; min-height: 1lh; }
 .normalized-body, .normalized-gutter { white-space: pre; }
@@ -241,5 +242,8 @@
 .capture-parsed caption { text-align: left; padding: .45rem .65rem; font-weight: 600; }
 .capture-parsed th, .capture-parsed td { padding: .35rem .65rem; white-space: pre; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
 .capture-parsed th { position: sticky; top: 0; z-index: 1; background: #e2e8f0; color: #0f172a; }
-.capture-parsed tbody tr:nth-child(even) { background: #f1f5f9; }
+.capture-parsed tbody tr:nth-child(even) { color: #172338; background: #f1f5f9; }
+@media (prefers-color-scheme: dark) {
+  .capture-parsed tbody tr:nth-child(even) { color: var(--fg); background: #273648; }
+}
 .capture-parsed .parsed-preview caption { color: #854d0e; background: #fef3c7; }

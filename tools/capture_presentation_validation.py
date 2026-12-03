@@ -90,6 +90,7 @@ def verify_normalized(browser, url):
         page.close()
 
 def verify_grids(browser, url):
+    verify_capture_contrast(browser, url)
     fields = ["Name", "observed value"]
     samples = [["01", "  padded  "], ["-", ""], ["192.0.2.7", "dBm"], ["02:00:00:00:00:07"]]
     kinds = ("selected", "repeated", "separate", "rejected", "preview")
@@ -127,6 +128,57 @@ def verify_grids(browser, url):
                 assert page.locator(".capture-parsed input, .capture-parsed select, .capture-parsed button").count() == 0
             page.evaluate("""() => document.querySelector('#capture-data').replaceChildren(renderParsedTables({table:{blocks:[]}}))""")
             expect(page.locator(".capture-parsed")).to_have_text("확인된 표 블록 없음")
+        finally:
+            context.close()
+
+
+def verify_capture_contrast(browser, url):
+    """Use the real inherited foreground and nearest painted background on both desktop themes."""
+    for theme in ("light", "dark"):
+        context = browser.new_context(color_scheme=theme)
+        try:
+            page = context.new_page()
+            page.goto(url)
+            page.wait_for_function("typeof captureEditor !== 'undefined'")
+            ratios = page.evaluate("""() => {
+              const dialog=document.querySelector('#capture-view'), panel=document.querySelector('#capture-data');
+              dialog.showModal();
+              const result={normalized:"first\\nsecond",command:"show cpuload",status:"parsed",
+                table:{blocks:[{kind:"preview",columns:["Column"],rows:[["odd"],["even"]]}]}};
+              panel.replaceChildren(captureEditor.renderNormalizedText(result),renderParsedTables(result));
+              const rgb = color => color.match(/[0-9.]+/g).slice(0,3).map(Number);
+              const lum = color => {
+                const [r,g,b]=rgb(color).map(c=>c/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+                return .2126*r+.7152*g+.0722*b;
+              };
+              function contrast(color, background) {
+                const a=lum(color), b=lum(background);
+                return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+              }
+              function background(node) {
+                while(node) {
+                  const color=getComputedStyle(node).backgroundColor;
+                  if(color!=="rgba(0, 0, 0, 0)" && color!=="transparent") return color;
+                  node=node.parentElement;
+                }
+                throw Error("Missing painted background");
+              }
+              const ratios={};
+              for(const selector of [".parsed-scroll tbody tr:nth-child(1) td",".parsed-scroll tbody tr:nth-child(2) td",
+                   ".parsed-scroll th",".parsed-preview caption",".normalized-gutter",".normalized-body",
+                   ".normalized-tools output",".normalized-tools input",".normalized-tools button[aria-pressed]"]) {
+                const node=panel.querySelector(selector);
+                ratios[selector]=contrast(getComputedStyle(node).color,background(node));
+              }
+              const wrap=panel.querySelector('.normalized-tools button[aria-pressed]');
+              wrap.click();
+              ratios.wrapOn=contrast(getComputedStyle(wrap).color,background(wrap));
+              wrap.focus();
+              ratios.focus=contrast(getComputedStyle(wrap).outlineColor,background(wrap.parentElement));
+              return ratios;
+            }""")
+            for label, ratio in ratios.items():
+                assert ratio >= (3.0 if label == "focus" else 4.5), (theme, label, ratio)
         finally:
             context.close()
 
