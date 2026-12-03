@@ -38,8 +38,6 @@ ROUNDS = 5
 # between the full dashboard and a different exact AP query.
 MATCHES = """query => {
   if (document.hidden) return false;
-  const cardValues = [...document.querySelectorAll('#content .kpi strong')].map(c => c.textContent);
-  if (cardValues.join('|') !== '4 / 4|4000|4000|20000') return false;
   const rows = [...document.querySelectorAll('#content > .table-wrap tbody tr')];
   if (rows.length !== (query ? 2 : 100)) return false;
   const pager = document.querySelector('#content > .pager span');
@@ -107,7 +105,9 @@ def fixture_server(root):
     current = [(r["radio_id"], r["observed_at"]) for r in data["radios"]]
     require(len(current) == 4000 and data["pending_writes"] == 0, "unexpected stored inventory")
     view = DiagnosticView(store, time.time)
-    meta = {"coherent_controllers": 4, "expected_controllers": 4, "mapped_radios": len(current),
+    # scale_test completes only once every controller contributes the expected client population.
+    meta = {"coherent_controllers": 4, "expected_controllers": 4, "association_coverage": capacity["controllers"],
+            "mapped_radios": len(current),
             "active_clients": capacity["client_count"]}
     def publish():
         view.publish(meta, current)
@@ -149,7 +149,14 @@ async def login(context, url, number, signal, report):
     response = await pending.value
     require(response.status == 303 and await response.request.header_value("origin") == url,
             "native login rejected")
-    report["login_stage"] = "dashboard_dom"
+    report["login_stage"] = "overview_dom"
+    await page.wait_for_function("""() => {
+        const cards = [...document.querySelectorAll('#content .ui-kpi strong')];
+        const counts = cards.slice(0,4).map(node => node.textContent.replaceAll(',',''));
+        return counts.join('|') === '4|2000|4000|20000';
+    }""")
+    await page.locator('#nav [data-view="radios"]').click()
+    report["login_stage"] = "radio_table_dom"
     await page.wait_for_function(MATCHES, arg="")
     report["login_stage"] = "initial_publication_wss"
     await asyncio.wait_for(signal.ready.wait(), 8)
