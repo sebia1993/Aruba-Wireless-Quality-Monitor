@@ -1,0 +1,534 @@
+{
+  "candidate_source": "a2e65501a413576bd845a22d88a9c1a2ea79dfd5",
+  "installer_bytes": 44184576,
+  "github_run": "https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47107113020",
+  "local_unittest": {
+    "source": "c4e1241a8b068a3ac4f16808e1b1522835546fc4",
+    "run": 1043,
+    "passed": 1042,
+    "skipped": 1,
+    "skipped_reason": "test_dpapi.DPAPITests.test_non_windows: non-Windows only",
+    "log_sha256": "9e38fef511c053815d211a7c5d45c324d83f1628493ca52c4778ee57abcb6225"
+  },
+  "receipts": {
+    "build": {
+      "sha256": "5e34daf0013ad2ed6b8116171f466a3931ef186d70d63fab80567d24a3e6b6c8",
+      "record": {
+        "source_sha": "a2e65501a413576bd845a22d88a9c1a2ea79dfd5",
+        "version": "1.0.19",
+        "installer": "AWQM.exe",
+        "installer_sha256": "a8f25f3d1f15a17bd2e1424c4488347a221a32b42489bdc0c8ac752fa404e088",
+        "build_dependencies_sha256": "7cc3891416a2ad6754abda69afce9d2810aa06155fd8d4c3f7026d0ee4ed9bd9",
+        "native_runtime_sha256": "1ca9926c6e81fd720268059771300010bdb5a4e78dc3a2fd32a77c7075b3af26",
+        "build_sbom_sha256": "c5bd4b1178fea4a441534105c5a4bffb2582209134b6d12dddf6bd80d48b1df3"
+      }
+    },
+    "standard_user": {
+      "sha256": "5f11ab43aee01d4c7124ea7c6b9495912662678c13a87794125da7ca48ea3e61",
+      "record": {
+        "passed": true,
+        "profile_from_token": true,
+        "shell_folders_initialized": true,
+        "previous_rc_upgrade": {
+          "from_version": "1.0.18",
+          "to_version": "1.0.19",
+          "baseline_sha256": "5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b",
+          "settings_preserved": true,
+          "host_keys_preserved": true
+        },
+        "unified_operations": {
+          "standard_user_binary_rollback_and_reupgrade": true,
+          "service_missing": true,
+          "actual_registered_controller": 1,
+          "observed_radios": 2,
+          "persisted_samples": 2,
+          "restart_unchanged": true,
+          "incident_timeline": true,
+          "exact_recent_capture": true,
+          "restart_capture_unavailable": true,
+          "history_and_incident_csv_html": true,
+          "policy": "synthetic loopback key only"
+        },
+        "installer_sha256": "a8f25f3d1f15a17bd2e1424c4488347a221a32b42489bdc0c8ac752fa404e088",
+        "synthetic_ssh_sessions": 1,
+        "synthetic_ssh_commands": 12
+      }
+    },
+    "service_ownership_and_recovery": {
+      "sha256": "d373b9d14238455abd74e1d6d62639d96a4a325ad2143e74f6ae0ed230372949",
+      "record": {
+        "build_run": "47107113020",
+        "build_sha": "a2e65501a413576bd845a22d88a9c1a2ea79dfd5",
+        "candidate_version": "1.0.19",
+        "candidate_zip_sha256": "d970a71a3164d3cf25331b16ed49bd67fe39a50410bc16d19bfbaaa8e0ff622a",
+        "cross_account_ownership": {
+          "desktop_acquired_after_clean_service_stop": true,
+          "desktop_is_standard_user": true,
+          "different_windows_sids": true,
+          "running_frozen_service_rejected_other_desktop_before_writer_and_ssh": "owner_unavailable",
+          "service_token_acquired_after_desktop_release": true,
+          "service_token_rejected_while_desktop_held_guard": "owner_unavailable"
+        },
+        "field_equipment": false,
+        "harness_sha": "a2e65501a413576bd845a22d88a9c1a2ea79dfd5",
+        "host_reboot": false,
+        "interactive_logoff": false,
+        "observed_recovery_seconds": 30.844,
+        "phase": "complete",
+        "platform": "Windows-2025Server-10.0.26100-SP0",
+        "previous_version": "0.42.0-dev",
+        "result": "pass",
+        "scope": "disposable Windows Server SCM",
+        "verified": [
+          "baseline_registered_started_stopped",
+          "offline_upgrade",
+          "upgraded_existing_service_started_stopped",
+          "candidate_registered_started_stopped",
+          "cross_account_collection_guard",
+          "automatic_failure_recovery",
+          "post_start_rollback",
+          "restored_service_started_stopped_removed"
+        ]
+      }
+    },
+    "installed_synthetic_controllers": {
+      "sha256": "b8efd0e8378ecd4acca11379547a764dbfcf566adbc081ca95399b433164f959",
+      "record": {
+        "fixture": "six loopback SSH controllers",
+        "registered_and_queried": 6,
+        "single_click_single_login": true,
+        "only_disconnected_controller_reconnected": true,
+        "bare_star_prompt": true,
+        "hostname_retained_after_restart": true,
+        "renamed_hostname_refreshed": true,
+        "cli_rejection_and_hostname_denial_distinguished": true,
+        "changed_key_hides_old_name": true,
+        "application": "AWQM.exe",
+        "sessions_disabling_paging": 4,
+        "pager_after_denied_setup": true,
+        "user_mode_pager_without_setup": true,
+        "radio_rows_across_page_boundary": 2,
+        "tables": {
+          "AP": 1,
+          "Radio": 2,
+          "SSID / BSSID": 4
+        },
+        "web_direct_settings": true,
+        "same_key_after_restart": true,
+        "common_account_and_profiles_persisted": true,
+        "interval_persisted": true,
+        "session_password_forgotten": true,
+        "auth_failure_halts_remaining_logins": true,
+        "unchanged_devices_queried_after_key_change": 5,
+        "changed_key_status": "SSH 키 불일치",
+        "changed_key_authentication_attempts": 0,
+        "changed_key_device_commands": 0,
+        "private_table_preview_verified": true,
+        "counted_radio_blocks_verified": true,
+        "radio_total_mismatch_verified": true,
+        "stop_closed_connection": true,
+        "local_owner_drain_verified": true,
+        "periodic_refresh_without_browser_polling": true,
+        "stored_common_password_blobs": 1,
+        "application_sha256": "6122934550a7e9751b47d4e0c431ec20d5a0db1d51ec1fa6293b0db96c11f7bd"
+      }
+    },
+    "resilience": {
+      "sha256": "b999fae59920f7291a2ab7c522ce77084a9658de8e8ed9fd26b0f42fb93d0c87",
+      "record": {
+        "core_files": 1,
+        "duplicate_replayed_samples": 0,
+        "existing_restore_target_rejected": true,
+        "explicit_restart_after_space_recovery": true,
+        "kernel_lease_reacquired": true,
+        "monthly_aggregate_files": 2,
+        "native_contender_rejected": true,
+        "ntfs_create_denied_before_ssh": true,
+        "preserved_committed_radios": 2,
+        "process_terminated_during_staged_cycle": true,
+        "raw_daily_files": 2,
+        "reopened_after_acl_restore": true,
+        "replayed_before_ssh": 2,
+        "restored_queries_equal": true,
+        "service_root_rejected": true,
+        "simulated_critical_space_stopped_further_cli": true,
+        "sqlite_busy_before_ssh": true,
+        "verified_files": 5
+      }
+    },
+    "known_dependency_advisories": {
+      "sha256": "90c752ce8e2741b511a8700f2561d80a24770c57d98b8de674183b01b67b6c28",
+      "record": {
+        "result": "pass",
+        "frozen_count": 17,
+        "reported_count": 17,
+        "scanner_exit": 0,
+        "issues": [],
+        "missing": [],
+        "unexpected": [],
+        "version_mismatch": [],
+        "skipped": [],
+        "vulnerabilities": [],
+        "scope": "Python build-environment distributions, known advisories only",
+        "binary_native_os_or_runtime_security_validated": false
+      }
+    },
+    "chromium_shell": {
+      "sha256": "05b8e4a4b131c124ae92afc94d023e9e859715ee2a159e3315e501fcaf852590",
+      "record": {
+        "displays": [
+          {
+            "physical": [
+              1366,
+              768
+            ],
+            "css_viewport": {
+              "width": 1093,
+              "height": 615
+            },
+            "scale": 1.25,
+            "theme": "light"
+          },
+          {
+            "physical": [
+              1366,
+              768
+            ],
+            "css_viewport": {
+              "width": 1093,
+              "height": 615
+            },
+            "scale": 1.25,
+            "theme": "dark"
+          },
+          {
+            "physical": [
+              1366,
+              768
+            ],
+            "css_viewport": {
+              "width": 911,
+              "height": 512
+            },
+            "scale": 1.5,
+            "theme": "light"
+          },
+          {
+            "physical": [
+              1366,
+              768
+            ],
+            "css_viewport": {
+              "width": 911,
+              "height": 512
+            },
+            "scale": 1.5,
+            "theme": "dark"
+          },
+          {
+            "physical": [
+              1920,
+              1080
+            ],
+            "css_viewport": {
+              "width": 1536,
+              "height": 864
+            },
+            "scale": 1.25,
+            "theme": "light"
+          },
+          {
+            "physical": [
+              1920,
+              1080
+            ],
+            "css_viewport": {
+              "width": 1536,
+              "height": 864
+            },
+            "scale": 1.25,
+            "theme": "dark"
+          },
+          {
+            "physical": [
+              1920,
+              1080
+            ],
+            "css_viewport": {
+              "width": 1280,
+              "height": 720
+            },
+            "scale": 1.5,
+            "theme": "light"
+          },
+          {
+            "physical": [
+              1920,
+              1080
+            ],
+            "css_viewport": {
+              "width": 1280,
+              "height": 720
+            },
+            "scale": 1.5,
+            "theme": "dark"
+          }
+        ],
+        "browser": "159.0.8154.6",
+        "device_connections": 0,
+        "empty_stale_denied_offline_pending_retry": "pass",
+        "keyboard": "pass",
+        "controller_band_and_scroll_context": "pass",
+        "authenticated_desktop_csv": "pass",
+        "evidence_not_retained": "pass"
+      }
+    },
+    "win11_final_cadence": {
+      "sha256": "afc1d6c1d413c3f44b40c10b686f09402ca0b1a8ef42d4f9a5fa62444d58c1a3",
+      "record": {
+        "checkout_sha": "fd728c2f237027eab10f544640151fe2ebc0db33",
+        "tracked_changes": [],
+        "kind": "three_real_60_second_local_cycles_synthetic_wire",
+        "result": "pass",
+        "device_io_timing": [
+          {
+            "slot": "WLC-1",
+            "previous_response": "show lc-cluster group-membership",
+            "last_response_to_next_cpu": 60.005214,
+            "advertised_due_to_next_cpu": 0.005212
+          },
+          {
+            "slot": "WLC-1",
+            "previous_response": "show lc-cluster load distribution ap",
+            "last_response_to_next_cpu": 60.305704,
+            "advertised_due_to_next_cpu": 0.305702
+          },
+          {
+            "slot": "WLC-2",
+            "previous_response": "show lc-cluster group-membership",
+            "last_response_to_next_cpu": 60.135631,
+            "advertised_due_to_next_cpu": 0.135629
+          },
+          {
+            "slot": "WLC-2",
+            "previous_response": "show ap radio-summary",
+            "last_response_to_next_cpu": 60.226283,
+            "advertised_due_to_next_cpu": 0.005609
+          },
+          {
+            "slot": "WLC-3",
+            "previous_response": "show lc-cluster group-membership",
+            "last_response_to_next_cpu": 60.008924,
+            "advertised_due_to_next_cpu": 0.008922
+          },
+          {
+            "slot": "WLC-3",
+            "previous_response": "show ap radio-summary",
+            "last_response_to_next_cpu": 60.199687,
+            "advertised_due_to_next_cpu": 0.01028
+          },
+          {
+            "slot": "WLC-4",
+            "previous_response": "show lc-cluster group-membership",
+            "last_response_to_next_cpu": 60.30856,
+            "advertised_due_to_next_cpu": 0.308558
+          },
+          {
+            "slot": "WLC-4",
+            "previous_response": "show ap radio-summary",
+            "last_response_to_next_cpu": 60.250247,
+            "advertised_due_to_next_cpu": 0.058597
+          }
+        ],
+        "radio_search_http": {
+          "samples": 20,
+          "p50_seconds": 0.017829,
+          "p95_seconds": 0.035879
+        },
+        "overview_http": {
+          "samples": 25,
+          "p50_seconds": 0.028128,
+          "p95_seconds": 0.034452
+        },
+        "expected_slots": 12000,
+        "observed_slots": 12000,
+        "radio_interval_seconds_by_wlc": {
+          "WLC-1": [
+            62,
+            61
+          ],
+          "WLC-2": [
+            62,
+            60
+          ],
+          "WLC-3": [
+            62,
+            60
+          ],
+          "WLC-4": [
+            62,
+            60
+          ]
+        },
+        "radio_interval_seconds": {
+          "samples": 8,
+          "p50_seconds": 61.5,
+          "p95_seconds": 62
+        },
+        "elapsed_to_three_visible_cycles_seconds": 127.318,
+        "on_time_slots_at_65s": 8000,
+        "eligible_timed_slots": 8000,
+        "cadence_target_seconds": 60,
+        "max_interval_tolerance_seconds": 65,
+        "wire_before_close": {
+          "sessions": 4,
+          "commands": 58
+        },
+        "persisted_raw_rows": 12000,
+        "profile_footprint": {
+          "files": 8,
+          "file_length_bytes": 9601775,
+          "allocated_bytes": 9601784
+        },
+        "stage_calls": {
+          "snapshot": {
+            "samples": 37,
+            "p50_seconds": 0.068794,
+            "p95_seconds": 0.110762,
+            "total_seconds": 2.670224
+          },
+          "_save_observations": {
+            "samples": 12,
+            "p50_seconds": 0.141817,
+            "p95_seconds": 0.805702,
+            "total_seconds": 2.389332
+          },
+          "publish": {
+            "samples": 40,
+            "p50_seconds": 0.110488,
+            "p95_seconds": 0.131703,
+            "total_seconds": 4.169483
+          }
+        },
+        "process_tree": {
+          "processes": 5,
+          "cpu_seconds": 15.375,
+          "peak_committed_bytes": 120696832,
+          "io_read_bytes": 145276000,
+          "io_write_bytes": 50783379
+        }
+      }
+    },
+    "large_database_generation": {
+      "sha256": "35b36aba8a809e7965876fa4f67f27bc782c48781a78c15be05928d83093cddd",
+      "record": {
+        "backup_retention_validated": false,
+        "browser_rendering_validated": false,
+        "concurrent_writer_validated": false,
+        "data_bytes": 38589693952,
+        "fixture_rows": {
+          "1h": 35040000,
+          "5m": 34560000,
+          "raw": 40320000
+        },
+        "full_cardinality": true,
+        "full_scale_read_benchmark_passed": true,
+        "generation_seconds": 1152.413631,
+        "ingest_aggregation_validated": false,
+        "kind": "synthetic_retained_history_read_benchmark",
+        "planned_rows": {
+          "1h": 35040000,
+          "5m": 34560000,
+          "raw": 40320000
+        },
+        "queries": {
+          "1h": {
+            "max_seconds": 0.385239,
+            "p95_seconds": 0.385239,
+            "pass": true,
+            "requests": 5,
+            "rows_per_request": 8760,
+            "threshold_seconds": 5
+          },
+          "5m": {
+            "max_seconds": 0.379439,
+            "p95_seconds": 0.379439,
+            "pass": true,
+            "requests": 5,
+            "rows_per_request": 8640,
+            "threshold_seconds": 5
+          },
+          "raw": {
+            "max_seconds": 0.02725,
+            "p95_seconds": 0.02725,
+            "pass": true,
+            "requests": 5,
+            "rows_per_request": 1440,
+            "threshold_seconds": 3
+          }
+        },
+        "radio_count": 4000,
+        "real_device_validated": false,
+        "result": "pass",
+        "scm_validated": false,
+        "soak_validated": false,
+        "version": "1.0.18"
+      }
+    },
+    "frozen_icon_assets": {
+      "sha256": "6248807f833d28c0309aeb9e92db675c10fa83273da3598dc89b371bdce710ce",
+      "record": {
+        "result": "pass",
+        "candidate": "a2e65501a413576bd845a22d88a9c1a2ea79dfd5",
+        "checked_exes": [
+          "installer/AWQM.exe",
+          "payload/AWQM/AWQM.exe"
+        ],
+        "assets": [
+          {
+            "asset": "app.ico",
+            "sha256": "146698d4abef30842a3041ecf805d87b23961606173d573ac1b4ebc258a5ca0e"
+          },
+          {
+            "asset": "tray/error.ico",
+            "sha256": "86aede578f4298345d8435d8123e459353fac4526b014bd019cbbced4141caad"
+          },
+          {
+            "asset": "tray/idle.ico",
+            "sha256": "96ba10d88c65ab396709708fa756790f68b1b38adf8f409508a149ac6fc699b6"
+          },
+          {
+            "asset": "tray/info.ico",
+            "sha256": "2c1218b6711fee8d2f77a4e11f62a8af670e40f6031576ceccfe54a6535f1f52"
+          },
+          {
+            "asset": "tray/ok.ico",
+            "sha256": "731e6f14d270690da16f200ae65ca565c4a0c98bfb07f695a705bd1b68d5e917"
+          },
+          {
+            "asset": "tray/warning.ico",
+            "sha256": "2021aa8e6fac10d04d7b92a5bb24bf1bf205446c51f9bd5ca4b51d19d19831a6"
+          }
+        ]
+      }
+    },
+    "win11_frozen_payload": {
+      "sha256": "5079ac797e91a6c96a3b2ca791c67522c3a07d0d9135216d3ffe5956a963da8d",
+      "record": {
+        "standard_user_binary_rollback_and_reupgrade": false,
+        "service_missing": true,
+        "actual_registered_controller": 1,
+        "observed_radios": 2,
+        "persisted_samples": 1,
+        "restart_unchanged": true,
+        "incident_timeline": true,
+        "exact_recent_capture": true,
+        "restart_capture_unavailable": true,
+        "history_and_incident_csv_html": true,
+        "policy": "synthetic loopback key only",
+        "ssh_sessions": 1,
+        "ssh_commands": 9
+      }
+    }
+  }
+}

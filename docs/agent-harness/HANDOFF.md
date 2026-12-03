@@ -1,4 +1,8 @@
-# AWQM 원문 보기·실시간 관측 필터 인계
+# AWQM UI 2.0 후보 인계
+
+현재 후보는 `feature/ui-2.0-unified-operations`의 1.0.19다. Windows 빌드 SHA, EXE 해시, 실제 검증 결과 및 현장 인수 항목을 [후보 검증 보고서](../UI_2_VALIDATION.md)에 기록했다. 화면·운영 절차·변경 사항은 [운영 문서](../UI_2_OPERATIONS.md)에서 확인한다.
+
+## 이전 원문 보기·실시간 관측 필터 인계
 
 작업 브랜치는 `feature/cli-viewer-ux-cleanup-20261203`이다. 기준 main은 `85cf2f3feed573dcb3faa00686472d38b2c40daa`(v1.0.16), 작업 시작 브랜치는 `78252304d8f71db01fcc3632218fab5f7984badb`이다. 시작 시점에 추가된 3개 기획 파일을 보존했다. 제품 버전 표기는 1.0.16이다. 구현과 시험 기준은 [통합 확정 v4 작업지시서](../superpowers/plans/2026-12-03-cli-viewer-ux-cleanup.md)다. 승인된 Google 문서와 이 파일의 비어 있지 않은 모든 문장을 대조했다. [이전 v1.0.16 릴리스 인계 원본](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/78252304d8f71db01fcc3632218fab5f7984badb/docs/agent-harness/HANDOFF.md)
 
