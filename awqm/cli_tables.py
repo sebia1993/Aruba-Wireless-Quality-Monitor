@@ -533,12 +533,10 @@ def parse_cli_table(
         fail("command boundary unconfirmed", reason)
 
     lines = clean.split("\n")
-    # Some controllers reprint the radio header inside a single nonpaged reply.
-    # Copied transcripts cannot establish that all the rows came from one command.
-    allow_counted_repeat = (policy.allow_unpaged_counted_headers and context is not None
-                            and context.evidence.command_key == policy.command_key
-                            and context.evidence.source in ("ssh", "synthetic")
-                            and not context.evidence.pager_break_offsets)
+    # A closing count can corroborate a repeated header only in an attributable reply.
+    counted_reply = (policy.allow_unpaged_counted_headers and context is not None
+                     and context.evidence.command_key in accepted_commands
+                     and context.evidence.source in ("ssh", "synthetic"))
     pager_offsets = set()
     if context is not None and context.evidence.source in ("ssh", "synthetic") and clean == text:
         pager_offsets = set(context.evidence.pager_break_offsets)
@@ -762,13 +760,10 @@ def parse_cli_table(
                     fail("interrupted client completion legend", "TABLE_FOOTER_MISSING")
                 paged = location in page_starts
                 same_layout = new_layout == layout
-                # A radio controller can recalculate widths for each group. Its own
-                # ruler decodes the rows; only the closing total can confirm the join.
-                resized_radio = (policy is RADIO_SUMMARY_POLICY and not same_layout
-                                 and new_layout.columns == layout.columns
-                                 and context is not None and context.evidence.command_key == policy.command_key)
-                counted = (len(rows) > block_row_start and (same_layout or resized_radio)
-                           and (allow_counted_repeat or (paged and resized_radio)))
+                # Counted AP tables may resize columns for each group. Decode with
+                # the new ruler only when the ordered column names are unchanged.
+                counted = (counted_reply and (paged or not context.evidence.pager_break_offsets)
+                           and len(rows) > block_row_start and new_layout.columns == layout.columns)
                 if left_section or footer_seen or legend or not policy.allow_paged_headers or not (paged or counted):
                     if local is not None:
                         local.start_block(new_layout.columns, kind="rejected")

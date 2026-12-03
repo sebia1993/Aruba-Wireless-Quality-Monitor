@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 from threading import Thread
@@ -49,7 +50,7 @@ HEADER_NOTES = {
 
 
 @contextmanager
-def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=False, radio_total=2):
+def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resize_blocks=True, radio_total=2):
     fixture_ap, responses = fixtures(1)
     responses = {key: value.replace(fixture_ap, ap.ljust(len(fixture_ap))) for key, value in responses.items()}
     responses[INVENTORY] = table("AP Database",
@@ -66,18 +67,15 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
         [[ap, "GROUP", "192.0.2.11", "5GHz", "AP^:44+", "18/24", "-94/ 73/ 7", "13"],
          ["PAGED-12", "GROUP", "192.0.2.12", "2.4GHz", "AP?:11", "12/20", "-96/ 36/ 2", "7"]],
         f"Total Radios:{radio_total}")
-    for cmd, notes in HEADER_NOTES.items():
-        lines = responses[cmd].splitlines()
-        # Each synthetic response has one title, its underline, the headers and rule,
-        # then one genuine row before the controller reprints its notes and headers.
-        repeat = lines[2:4]
-        if cmd == RADIO and resized_radio:
-            # Only the second Name column width changes; its cells follow its own ruler.
-            group = lines[2].index("Group")
-            repeat = [line[:group] + " " * 6 + line[group:] for line in repeat]
-            lines[5] = lines[5][:group] + " " * 6 + lines[5][group:]
-        lines[5:5] = [*(radio_notes if cmd == RADIO else notes), *repeat]
-        responses[cmd] = "\n".join(lines)
+    for cmd, known_notes in HEADER_NOTES.items():
+        title, underline, header, rule, first, *remaining, total = responses[cmd].splitlines()
+        second_block = [header, rule, *remaining]
+        if resize_blocks:
+            # The controller recomputes column widths for each printed block.
+            second_column = list(re.finditer(r"-+", rule))[1].start()
+            second_block = [line[:second_column] + " " * 6 + line[second_column:] for line in second_block]
+        notes = radio_notes if cmd == RADIO else known_notes
+        responses[cmd] = "\n".join([title, underline, header, rule, first, *notes, *second_block, total])
     host = b"(REPLAY) [md] # "
     replies = {cmd + "\n": [(cmd + "\r\n" + value.replace("\n", "\r\n") + "\r\n").encode() + host]
                for cmd, value in responses.items()}
@@ -117,7 +115,7 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
 
 
 def verify(browser):
-    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_radio=True) as (url, events, wire):
+    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles") as (url, events, wire):
         page = browser.new_page()
         page.set_default_timeout(12000)
         try:
@@ -138,7 +136,10 @@ def verify(browser):
             trace = source["diagnostics"]["structure"]["trace"]
             assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (2, 2, 2)
             assert (trace["expected_rows"], trace["separated_rows"], trace["converted_rows"]) == (2, 2, 2)
-            expect(page.locator(f'#source-results tr[data-command="{RADIO}"]')).to_contain_text("Total Radios 일치")
+            for command, footer in ((RADIO, "Total Radios"), (ACTIVE, "Num APs"), (INVENTORY, "Total APs"),
+                                    (ASSOCIATION, "Num Clients"), (BSS, "Num APs")):
+                row = page.locator(f'#source-results tr[data-slot="WLC-1"][data-command="{command}"]')
+                expect(row.locator("td").nth(1)).to_contain_text(f"{footer} 일치")
             assert source["status"] == "parsed" and source["rows"] == 2
             assert source["diagnostics"]["page_transition_count"] == 0
             assert source["diagnostics"]["repeated_headers_accepted"] == 1
@@ -203,14 +204,14 @@ def verify(browser):
             for radio, values in zip(radios, (expected, second_expected)):
                 saved, = store.history(radio.radio_id, snapshot.observed_at, snapshot.observed_at + 1)
                 assert tuple(saved[k] for k in fields) == values
-            for cmd, total, first_cell_after_repeat in (
-                    (ACTIVE, 3, "LAB #2"),
-                    (INVENTORY, 101, "PAGED-2"),
-                    (ASSOCIATION, 8, "02:00:00:01:00:02"),
-                    (BSS, 4, "02:ff:00:01:00:02")):
+            for cmd, total, expected_cells in (
+                    (ACTIVE, 3, {"name": "LAB #2", "ip address": "192.0.2.150", "cluster role": "A"}),
+                    (INVENTORY, 101, {"name": "PAGED-2", "ip address": "192.0.2.2", "serial #": "TEST-2"}),
+                    (ASSOCIATION, 8, {"mac": "02:00:00:01:00:02", "bssid": "02:ff:00:01:00:02", "essid": "DEMO-STAFF"}),
+                    (BSS, 4, {"bss": "02:ff:00:01:00:02", "ess": "DEMO-STAFF", "cur-cl": "3"})):
                 command_source = next(item for item in api["slots"][0]["sources"] if item["command"] == cmd)
                 diag = command_source["diagnostics"]
-                assert command_source["rows"] == diag["declared_row_count"] == total
+                assert command_source["status"] == "parsed" and command_source["rows"] == diag["declared_row_count"] == total
                 assert diag["structure"]["trace"]["converted_rows"] == total
                 assert (diag["page_transition_count"], diag["repeated_headers_accepted"]) == (0, 1)
                 page.locator("#capture-command").select_option(cmd)
@@ -225,7 +226,12 @@ def verify(browser):
                 expect(blocks.first.locator("tr")).to_have_count(2)
                 expect(blocks.last.locator("caption")).to_have_text("반복 머리글")
                 expect(blocks.last.locator("tr")).to_have_count(total)
-                expect(blocks.last.locator("tr").nth(1).get_by_role("cell", name=first_cell_after_repeat, exact=True)).to_be_visible()
+                columns = blocks.last.locator("th").all_text_contents()
+                for field, value in expected_cells.items():
+                    expect(blocks.last.locator("tr").nth(1).locator("td").nth(columns.index(field))).to_have_text(value)
+                if cmd == INVENTORY:
+                    for field, value in (("name", "PAGED-101"), ("ip address", "192.0.2.101"), ("serial #", "TEST-101")):
+                        expect(blocks.last.locator("tr").last.locator("td").nth(columns.index(field))).to_have_text(value)
             page.locator("#capture-close").click()
             expect(page.locator("#observation-query")).to_have_value("LAB #1")
             expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
@@ -268,7 +274,7 @@ def verify(browser):
                               "converted": trace["converted_rows"], "sqlite": len(radios),
                               "projected": trace["projected_rows"], "displayed": trace["displayed_rows"],
                               "api": "matched", "browser": "matched", "inventory_pagination": "matched",
-                              "counted_radio_blocks": "matched",
+                              "counted_radio_blocks": "matched", "independently_sized_tables": len(HEADER_NOTES),
                               "search_source_counts": "matched", "unpaged_radio_repeat": "matched",
                               "spectrum_legend_repeat": "matched", "command_legend_repeats": "matched", "cpu": "matched",
                               "first_mismatch": None, "field_verified": False}))
@@ -282,7 +288,7 @@ def verify_private_preview(browser, *, mismatched_total=False):
     notes = SPECTRUM_LEGEND if mismatched_total else ("Unrecognized vendor explanation: rows continue on the following page.",
              "Example only: AP-UNRELATED at 192.0.2.250")
     with tempfile.TemporaryDirectory() as temp, replay(
-            Path(temp), ap="LAB-01", radio_notes=notes, resized_radio=mismatched_total,
+            Path(temp), ap="LAB-01", radio_notes=notes, resize_blocks=mismatched_total,
             radio_total=3 if mismatched_total else 2) as (url, events, wire):
         page = browser.new_page()
         try:

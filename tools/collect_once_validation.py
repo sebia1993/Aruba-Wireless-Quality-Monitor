@@ -129,10 +129,9 @@ def field_repeated_replies(replies):
             total = total.rsplit(":", 1)[0] + ":2"
         middle = len(rows) // 2
         second_block = [header, rule, *rows[middle:]]
-        if command == "show ap radio-summary":
-            # The controller sizes each printed block separately, even with the same columns.
-            next_column = list(re.finditer(r"-+", rule))[1].start()
-            second_block = [line[:next_column] + "      " + line[next_column:] for line in second_block]
+        # Preserve every cell while increasing the first column's width in this block.
+        next_column = list(re.finditer(r"-+", rule))[1].start()
+        second_block = [line[:next_column] + " " * 6 + line[next_column:] for line in second_block]
         result[command] = "\n".join((title, underline, header, rule, *rows[:middle], *legend, *second_block, total))
     return result
 
@@ -214,7 +213,7 @@ def verify(executable):
                     or result["merged_radios"] != 0 or result["written"] != 0 or result["merged_clients"] != 8
                     or verify_stored_observations(root / "data") != baseline):
                 raise RuntimeError("Incomplete peer's observed identity conflict did not protect existing SQLite rows")
-    print("All five table commands retained the rows following their field legend and repeated header.")
+    print("All five table commands retained the rows after their legend and independently sized repeated header.")
     print("Unpaged repeated radio header accepted; zero page advances and two stored radio observations.")
     print("Frozen --collect-once verified two radios in SQLite latest and history, including RF units.")
     print("Frozen independently sized radio blocks matched Total Radios; both rows reached SQLite latest and history.")

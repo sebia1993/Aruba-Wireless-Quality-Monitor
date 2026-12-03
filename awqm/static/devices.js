@@ -189,6 +189,16 @@ const warningLabels = {
 const secondaryLabels = {
   matched:"일치", mismatched:"불일치", not_comparable:"비교 불가", not_present:"부가 합계 미확인"
 };
+const primaryFooterLabels = new Map([
+  ["show ap radio-summary", "Total Radios"],
+  ["show ap database long", "Total APs"],
+  ["show ap association", "Num Clients"],
+  ["show ap bss-table", "Num APs"]
+]);
+const activeFooterLabels = new Map([
+  ["aos8_active_details_v2", "Num APs"],
+  ["aos8_active_details_total_alias_v2", "Total APs"]
+]);
 const diagAllowlist = [
   "parser_contract","command_key","reason_code","warning_codes","title_count","title_line_numbers",
   "header_count","header_column_count","page_transition_count","repeated_headers_accepted",
@@ -244,9 +254,11 @@ function sourceStateText(slot, source) {
       state = source.rows != null
         ? "조회 성공 · " + source.rows + "건 확인 · 반복 머리글 처리 " + repeated + "회"
         : "조회 성공 · 반복 머리글 처리 " + repeated + "회";
-      if (source.command === "show ap radio-summary" && diag.primary_footer_count === 1 &&
-          Number.isInteger(source.rows) && source.rows === diag.received_row_count && source.rows === diag.declared_row_count) {
-        state += " · Total Radios 일치";
+      if (diag.primary_footer_count === 1 && Number.isInteger(source.rows) && source.rows > 0 &&
+          source.rows === diag.received_row_count && source.rows === diag.declared_row_count) {
+        const footer = source.command === "show ap active details"
+          ? activeFooterLabels.get(diag.parser_contract) : primaryFooterLabels.get(source.command);
+        if (footer) state += " · " + footer + " 일치";
       }
     } else if (source.rows === 0) {
       state = "조회 성공 · 0건 확인";
