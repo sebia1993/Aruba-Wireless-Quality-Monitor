@@ -171,6 +171,65 @@ def verify_capture(browser):
         expect(page.locator("#capture-copy-status")).to_have_text("체크표를 복사했습니다.")
         return page.evaluate("navigator.clipboard.readText()")
 
+    def action_response(response, endpoint, action):
+        request = response.request
+        return (request.method == "POST" and request.url.endswith(endpoint)
+                and request.post_data_json.get("action") == action)
+
+    def save_password(page, password):
+        page.locator("#password").fill(password)
+        with page.expect_response(lambda response: action_response(response, "/api/desktop/devices", "configure")) as pending:
+            page.locator("#save").click()
+        response = pending.value
+        assert response.status == 200 and response.json().get("ok") is True
+        # A disabled Save button also describes the in-flight busy state. Observe
+        # the finished action and its refresh before depending on new credentials.
+        page.wait_for_function("() => !busy && !edited && snapshot?.account?.has_password", timeout=10000)
+        expect(page.locator("#password")).to_have_value("")
+        expect(page.locator("#save")).to_be_disabled()
+        assert devices.profiles.shared_credentials()[1] == password
+
+    def start_capture(page):
+        previous = page.evaluate("""() => {
+          const slot = snapshot?.slots.find(item => item.id === selected);
+          const source = slot?.sources.find(item => item.command === 'show ap radio-summary');
+          return {owner: selected, run: source?.run_id || null,
+                  precise: document.getElementById('capture-enable').checked};
+        }""")
+        with page.expect_response(lambda response: action_response(response, "/api/desktop/local-capture", "start")) as pending:
+            page.locator("#capture-start").click()
+        response = pending.value
+        assert response.status == 200
+        result = response.json()
+        assert result.get("ok") is True
+        # The deterministic monitor publishes each fixture run before returning
+        # its completed Future. Bind the UI to THIS run, never an old visible row.
+        source = next(item for item in devices.monitor.state(previous["owner"])["sources"]
+                      if item["command"] == "show ap radio-summary")
+        run_id = source["run_id"]
+        assert run_id and run_id != previous["run"]
+        capture = devices.captures.source_sidecar(previous["owner"], source["command"],
+                    source_run_id=run_id, source_status=source["status"])
+        expected_snapshot = None
+        if previous["precise"]:
+            assert result.get("run_id") == run_id
+        else:
+            assert result.get("run_id") is None
+            assert capture["availability"] == "available" and capture["snapshot_id"]
+            expected_snapshot = capture["snapshot_id"]
+        page.wait_for_function("""expected => {
+          const slot = snapshot?.slots.find(item => item.id === expected.owner);
+          const source = slot?.sources.find(item => item.command === 'show ap radio-summary');
+          return !busy && !snapshot?.testing && source?.run_id === expected.run &&
+            (expected.precise || (source.capture?.availability === 'available' &&
+                                  source.capture?.snapshot_id === expected.snapshot));
+        }""", arg={"owner": previous["owner"], "run": run_id, "precise": previous["precise"],
+                   "snapshot": expected_snapshot}, timeout=10000)
+        # This is set only by start() after response processing and its awaited
+        # refresh; keeping it explicit also covers the final page-unload trial.
+        expect(page.locator("#capture-start")).to_be_enabled(timeout=10000)
+        expect(page.locator("#capture-enable")).not_to_be_checked()
+
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
         ctx = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width":1150,"height":800})
@@ -344,7 +403,7 @@ def verify_capture(browser):
 
             # 7) Normal 1-shot run (checkbox unchecked) populates recent cache without allocating detail _views;
             #    explicit precision run with detail command (show ap arm neighbors) keeps AP target check & detail lease.
-            page.locator("#capture-start").click()
+            start_capture(page)
             expect(page.locator("#source-results tr[data-command='show ap radio-summary']")).to_be_visible()
             assert not devices.captures._views
             opener.click()
@@ -355,7 +414,7 @@ def verify_capture(browser):
             page.locator("#capture-enable").check()
             page.locator("#capture-detail").select_option("show ap arm neighbors")
             expect(page.locator("#capture-target")).to_have_value("AP-1")
-            page.locator("#capture-start").click()
+            start_capture(page)
             expect(page.locator("#capture-enable")).not_to_be_checked()
             marker = "LOCAL-CAPTURE-FIXTURE"
             expect(page.locator("body")).not_to_contain_text(marker)
@@ -382,13 +441,11 @@ def verify_capture(browser):
 
             # 8) Account change in second tab closes open viewer and blocks delayed open/view responses + cleans up late grants.
             reads = events.count("view")
-            second.locator("#password").fill("fixture-new-password")
-            second.locator("#save").click()
+            save_password(second, "fixture-new-password")
             expect(page.locator("#capture-view")).not_to_be_visible(timeout=8000)
             expect(page.locator("#capture-data")).to_be_empty()
             assert events.count("view") == reads
-            second.locator("#password").fill("fixture-only-password")
-            second.locator("#save").click()
+            save_password(second, "fixture-only-password")
             expect(second.locator("#save")).to_be_disabled()
             # After account change, old recent captures were revoked.
             page.locator("#refresh").click()
@@ -397,7 +454,7 @@ def verify_capture(browser):
             page.locator("#capture-close").click()
 
             # Re-populate routine capture, hold an in-flight 'open' response, then change account in second tab.
-            page.locator("#capture-start").click()
+            start_capture(page)
             expect(page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"]')).to_be_visible()
             delayed = []
             def hold_open(route):
@@ -410,9 +467,9 @@ def verify_capture(browser):
             deadline = time.monotonic() + 5
             while not delayed and time.monotonic() < deadline:
                 page.wait_for_timeout(10)
-            assert delayed
-            second.locator("#password").fill("fixture-third-password")
-            second.locator("#save").click()
+            assert len(delayed) == 1
+            assert delayed[0][1].status == 200 and delayed[0][1].json().get("granted") is True
+            save_password(second, "fixture-third-password")
             expect(page.locator("#capture-view")).not_to_be_visible(timeout=8000)
             with page.expect_event("requestfinished", predicate=lambda req: req.url.endswith("/api/desktop/local-capture")
                                    and req.post_data_json["action"] == "open"):
@@ -427,7 +484,7 @@ def verify_capture(browser):
             devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
             page.locator("#refresh").click()
             page.locator("#capture-enable").check()
-            page.locator("#capture-start").click()
+            start_capture(page)
             expect(page.locator("#capture-enable")).not_to_be_checked()
             page.goto("about:blank")
             deadline = time.monotonic() + 5
