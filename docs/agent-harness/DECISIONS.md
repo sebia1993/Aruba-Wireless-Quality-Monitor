@@ -7,5 +7,5 @@
 | D01 | Windows 사용자 배포물은 단일 AWQM.exe. 설치·실행·업데이트·서비스 경로는 같은 제품 정책을 따른다. | [운영 지침](../../AGENTS.md), [Windows 서비스](../WINDOWS_SERVICE.md) | 기존 제품 정책 유지 | 없음 |
 | D02 | 합성 후보 시험과 사내 Windows 11·WLC·AAA·72시간 인수는 분리한다. | [검증 범위](../VALIDATION.md), [현장 기준](../FIELD_VALIDATION.md) | 소유자가 현장 인수 담당 | 없음 |
 | D03 | Radio 합계/측정값/장비 식별 검증 후 정식 관측을 반영한다. 실패·충돌·partial·0을 구분하고 기존 정상 이력을 보호한다. | [CLI 계약](../CLI_PARSER_CONTRACTS.md), [SQLite 회귀](../../tools/collect_once_validation.py) | 기존 제품 동작 유지 | 없음 |
-| D04 | 로컬 원문은 opt-in·동일 세션·5분 제한. 공유에는 비식별 체크표를 쓴다. | [진단 절차](../DIAGNOSTIC.md), [로컬 캡처](../../awqm/local_capture.py) | 기존 보안 정책 유지 | 없음 |
+| D04 | 일반 점검 기본 명령의 최근 원문은 유한 로컬 메모리(32 MiB/128 snapshot)에 보관하고 탭별 300초 grant로 열람한다. 정밀 진단 추가 명령(Client/Neighbors)은 명시적 1회 실행을 유지하며 공유에는 비식별 체크표를 쓴다. | [진단 절차](../DIAGNOSTIC.md), [로컬 캡처](../../awqm/local_capture.py) | 1.0.15 일반 점검 원문 상시 열람 반영 | 기존 opt-in 전용 정책 대체 |
 | D05 | 이번 작업은 기능 브랜치, 후보 검증 및 PR 초안 보고까지다. main 병합·태그·릴리스 게시·메일은 각각 별도 승인이 필요하다. | [저장소 지침](../../AGENTS.md), [작업 인계](HANDOFF.md) | 이번 요청에서 후보 검증 승인, 배포 미승인 | 과거 릴리스 승인은 해당 작업에 한정 |

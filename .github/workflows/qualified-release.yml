@@ -3,10 +3,11 @@ on:
   push:
     branches:
       - feature/unified-launcher
+      - main
   workflow_dispatch:
     inputs:
       version:
-        description: Version tag, e.g. v0.50.0
+        description: Preview tag, e.g. v1.0.16-rc.1 or v1.0.16
         required: true
         type: string
       run_id:
@@ -29,7 +30,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      ${{ github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: ')) }}
+      ${{ (github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'AWQM stable release request: ')) || (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/awqm-tray-status' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/routine-raw-viewer' && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -44,22 +45,166 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_REQUEST" =~ ^AWQM\ release\ request:\ (v[0-9]+\.[0-9]+\.[0-9]+)\ ([0-9]+)\ ([0-9a-f]{40})$ ]]
-          tag="${BASH_REMATCH[1]}"
-          run_id="${BASH_REMATCH[2]}"
-          sha="${BASH_REMATCH[3]}"
+          cat > release-policy.py <<'POLICY'
+          # BEGIN RELEASE POLICY
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          REPOSITORY = "sebia1993/Aruba-Wireless-Quality-Monitor"
+          PREVIEW_BRANCHES = {"feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer"}
+          STABLE_CI_BRANCHES = {"main", "release/awqm-1.0.16"}
+          REQUIRED_JOBS = {"windows", "browser-ui", "dependency-audit", "service-lifecycle", "installed-app", "standard-user-launch"}
+
+          def require(condition, message):
+              if not condition:
+                  raise ValueError(message)
+
+          def parse_request(env):
+              repo = env.get("GITHUB_REPOSITORY")
+              branch = env.get("GITHUB_REF_NAME", "")
+              event = env.get("GITHUB_EVENT_NAME")
+              request_sha = env.get("GITHUB_SHA", "")
+              require(repo == REPOSITORY, "Untrusted publication repository")
+              require(env.get("GITHUB_REF") == "refs/heads/" + branch, "Publication must use a branch ref")
+              require(re.fullmatch(r"[0-9a-f]{40}", request_sha), "Invalid publication commit")
+              if branch == "main":
+                  require(event == "push", "Stable publication requires an explicit main push request")
+                  pattern = r"AWQM stable release request: (v([0-9]+\.[0-9]+\.[0-9]+)) ([1-9][0-9]*) ([0-9a-f]{40})"
+                  mode = "stable"
+              else:
+                  require(branch in PREVIEW_BRANCHES, "Unapproved preview branch")
+                  require(event == "workflow_dispatch" or (branch == "feature/unified-launcher" and event == "push"), "Unapproved preview event")
+                  pattern = r"AWQM release request: (v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc\.[1-9][0-9]*)?) ([1-9][0-9]*) ([0-9a-f]{40})"
+                  mode = "preview"
+              match = re.fullmatch(pattern, env.get("RELEASE_REQUEST", ""))
+              require(match is not None, "Malformed explicit release request")
+              tag, version, run_id, sha = match.groups()
+              return {"mode": mode, "tag": tag, "version": version, "run_id": int(run_id), "sha": sha,
+                      "repository": repo, "branch": branch, "request_sha": request_sha}
+
+          def validate_lineage(request, comparison):
+              require(comparison.get("base_commit", {}).get("sha") == request["sha"], "Comparison has wrong source")
+              require(comparison.get("merge_base_commit", {}).get("sha") == request["sha"], "Qualified source is not an ancestor")
+              if request["mode"] == "stable":
+                  require(comparison.get("files") == [], "Stable request must not change the qualified source tree")
+
+          def validate_version(request, version):
+              require(version.strip() == request["version"], "Tag does not match qualified VERSION.txt")
+
+          def validate_main(request, reference):
+              if request["mode"] == "stable":
+                  require(reference.get("object", {}).get("type") == "commit" and
+                          reference.get("object", {}).get("sha") == request["request_sha"],
+                          "Main moved after the explicit stable request")
+
+          def validate_run(request, run):
+              require(run.get("id") == request["run_id"], "Wrong qualification run")
+              require(run.get("head_sha") == request["sha"], "Run source SHA mismatch")
+              require(run.get("repository", {}).get("full_name") == REPOSITORY and
+                      run.get("head_repository", {}).get("full_name") == REPOSITORY, "Untrusted qualification repository")
+              require(run.get("path") == ".github/workflows/windows-build.yml", "Wrong qualification workflow")
+              require(run.get("event") in {"push", "workflow_dispatch"}, "Unapproved qualification event")
+              allowed = STABLE_CI_BRANCHES if request["mode"] == "stable" else {request["branch"]}
+              require(run.get("head_branch") in allowed, "Qualification branch mismatch")
+
+          def validate_completed(request, run, jobs):
+              validate_run(request, run)
+              require(run.get("status") == "completed" and run.get("conclusion") == "success", "Qualification is not successful")
+              attempt = run.get("run_attempt")
+              require(type(attempt) is int and attempt > 0, "Invalid run attempt")
+              entries = jobs.get("jobs", [])
+              require(jobs.get("total_count") == 6 and len(entries) == 6 and
+                      {job.get("name") for job in entries} == REQUIRED_JOBS, "Missing, duplicate or unexpected qualification jobs")
+              require(all(job.get("head_sha") == request["sha"] and job.get("run_attempt") == attempt and
+                          job.get("status") == "completed" and job.get("conclusion") == "success" for job in entries),
+                      "Every required job must succeed at the same SHA and run attempt")
+
+          def select_artifact(request, artifacts):
+              matches = [item for item in artifacts.get("artifacts", []) if item.get("name") == "AWQM-unified-installer"]
+              require(len(matches) == 1, "Expected exactly one installer artifact")
+              item = matches[0]
+              require(item.get("expired") is False and type(item.get("id")) is int and item["id"] > 0, "Invalid or expired artifact")
+              require(item.get("workflow_run", {}).get("id") == request["run_id"] and
+                      item.get("workflow_run", {}).get("head_sha") == request["sha"], "Artifact provenance mismatch")
+              require(re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest", "")), "Missing artifact digest")
+              return item
+
+          def validate_release(request, release, digest, draft):
+              require(re.fullmatch(r"[0-9a-f]{64}", digest), "Invalid installer digest")
+              require(type(release.get("id")) is int and release["id"] > 0, "Invalid release identity")
+              require(release.get("tag_name") == request["tag"] and release.get("target_commitish") == request["sha"], "Release source mismatch")
+              require(release.get("draft") is draft and release.get("prerelease") is (request["mode"] == "preview"), "Release publication mode mismatch")
+              assets = release.get("assets", [])
+              require(len(assets) == 1, "Expected exactly one public asset")
+              asset = assets[0]
+              url = f"https://github.com/{REPOSITORY}/releases/download/{request['tag']}/AWQM.exe"
+              require(asset.get("name") == "AWQM.exe" and asset.get("state") == "uploaded", "Unexpected release asset")
+              if draft:
+                  # GitHub may use an untagged draft URL; the downloaded bytes are checked next.
+                  require(asset.get("digest") in {None, "sha256:" + digest}, "Draft asset digest mismatch")
+              else:
+                  require(asset.get("digest") == "sha256:" + digest and asset.get("browser_download_url") == url,
+                          "Public asset or digest mismatch")
+              return asset.get("browser_download_url", "")
+
+          def validate_latest(request, published, latest):
+              require(request["mode"] == "stable" and latest.get("id") == published.get("id") and
+                      latest.get("tag_name") == request["tag"] and latest.get("draft") is False and
+                      latest.get("prerelease") is False, "Latest stable release is not the verified publication")
+
+          def read_json(path):
+              return json.loads(Path(path).read_text(encoding="utf-8"))
+
+          def main():
+              command = sys.argv[1]
+              if command == "request":
+                  print(json.dumps(parse_request(os.environ)))
+                  return
+              request = read_json("release-request.json")
+              if command == "lineage":
+                  validate_lineage(request, read_json("compare.json"))
+              elif command == "version":
+                  validate_version(request, Path("source-version.txt").read_text(encoding="utf-8"))
+              elif command == "main":
+                  validate_main(request, read_json("main-ref.json"))
+              elif command == "run":
+                  validate_run(request, read_json("run.json"))
+              elif command == "completed":
+                  validate_completed(request, read_json("run.json"), read_json("jobs.json"))
+              elif command == "artifact":
+                  print(json.dumps(select_artifact(request, read_json("artifacts.json"))))
+              elif command == "release":
+                  print(validate_release(request, read_json(sys.argv[2]), sys.argv[3], sys.argv[4] == "true"))
+              elif command == "latest":
+                  validate_latest(request, read_json("published.json"), read_json("latest.json"))
+              else:
+                  raise ValueError("Unknown publication gate")
+
+          if __name__ == "__main__":
+              main()
+          # END RELEASE POLICY
+          POLICY
+          python3 release-policy.py request > release-request.json
           repo="$GITHUB_REPOSITORY"
+          tag="$(jq -r '.tag' release-request.json)"
+          sha="$(jq -r '.sha' release-request.json)"
+          run_id="$(jq -r '.run_id' release-request.json)"
+          mode="$(jq -r '.mode' release-request.json)"
           gh api "repos/$repo/compare/$sha...$GITHUB_SHA" > compare.json
-          jq -e --arg sha "$sha" '.merge_base_commit.sha == $sha' compare.json >/dev/null
-          version="$(gh api "repos/$repo/contents/VERSION.txt?ref=$sha" --jq '.content' | base64 -d | tr -d '\r\n')"
-          [[ "$tag" == "v$version" ]]
-          # Check provenance before waiting; never dispatch or retry an unqualified run.
-          check_run_identity() {
-            jq -e --arg sha "$sha" --arg repo "$repo" '.head_sha == $sha and .head_branch == "feature/unified-launcher" and .head_repository.full_name == $repo and .path == ".github/workflows/windows-build.yml"' run.json >/dev/null
-          }
+          python3 release-policy.py lineage
+          gh api "repos/$repo/contents/VERSION.txt?ref=$sha" --jq '.content' | base64 --decode > source-version.txt
+          python3 release-policy.py version
+          if [[ "$mode" == stable ]]; then
+            gh api "repos/$repo/git/ref/heads/main" > main-ref.json
+            python3 release-policy.py main
+          fi
+          # Identity is checked before waiting; no run is dispatched or retried here.
           for attempt_wait in $(seq 1 25); do
             gh api "repos/$repo/actions/runs/$run_id" > run.json
-            check_run_identity
+            python3 release-policy.py run
             if [[ "$(jq -r '.status' run.json)" == completed ]]; then
               break
             fi
@@ -69,21 +214,14 @@ jobs:
             fi
             sleep 30
           done
-          jq -e '.status == "completed" and .conclusion == "success"' run.json >/dev/null
           attempt="$(jq -r '.run_attempt' run.json)"
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$repo/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" > jobs.json
-          jq -e --arg sha "$sha" --argjson attempt "$attempt" '
-            .total_count == 6 and
-            ([.jobs[].name] | sort) == (["windows","browser-ui","dependency-audit","service-lifecycle","installed-app","standard-user-launch"] | sort) and
-            all(.jobs[]; .head_sha == $sha and .run_attempt == $attempt and .status == "completed" and .conclusion == "success")
-          ' jobs.json >/dev/null
+          python3 release-policy.py completed
           gh api "repos/$repo/actions/runs/$run_id/artifacts?per_page=100" > artifacts.json
-          jq -e --arg sha "$sha" --argjson rid "$run_id" '
-            [.artifacts[] | select(.name == "AWQM-unified-installer")] |
-            length == 1 and all(.[]; .expired == false and .workflow_run.id == $rid and .workflow_run.head_sha == $sha and (.digest | test("^sha256:[0-9a-f]{64}$")))
-          ' artifacts.json >/dev/null
-          artifact_id="$(jq -r '.artifacts[] | select(.name == "AWQM-unified-installer") | .id' artifacts.json)"
-          artifact_digest="$(jq -r '.artifacts[] | select(.name == "AWQM-unified-installer") | .digest | sub("^sha256:";"")' artifacts.json)"
+          python3 release-policy.py artifact > installer-artifact.json
+          artifact_id="$(jq -r '.id' installer-artifact.json)"
+          artifact_digest="$(jq -r '.digest | sub("^sha256:";"")' installer-artifact.json)"
           gh api "repos/$repo/actions/artifacts/$artifact_id/zip" > installer.zip
           printf '%s  installer.zip\n' "$artifact_digest" | sha256sum --check --strict
           python3 - <<'PY'
@@ -101,6 +239,7 @@ jobs:
             printf 'TAG=%s\n' "$tag"
             printf 'SOURCE_SHA=%s\n' "$sha"
             printf 'QUALIFIED_RUN=%s\n' "$run_id"
+            printf 'RELEASE_MODE=%s\n' "$mode"
           } >> "$GITHUB_ENV"
 
       - name: Create draft, verify asset, publish and verify public download
@@ -116,20 +255,53 @@ jobs:
             exit 1
           fi
           digest="$(cut -d ' ' -f1 SHA256SUMS.txt)"
-          printf '## Windows x64 검증용 릴리즈\n\n단일 AWQM.exe: 최초 설치, 재실행 및 업데이트 통합.\n\n소스 커밋: %s\n\n전체 GitHub Actions 검증(6개 작업 통과): https://github.com/%s/actions/runs/%s\n\nSHA-256: %s\n\n실제 사내 WLC/AAA, 대상 Windows 11 환경과 72시간 연속 운영은 별도 현장 검증 대상입니다. v1.0.0 전체 명세 완료나 운영 적합성을 보증하지 않습니다.\n' "$SOURCE_SHA" "$repo" "$QUALIFIED_RUN" "$digest" > release-notes.md
-          gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "AWQM $TAG - Windows x64" --notes-file release-notes.md --draft --prerelease --latest=false
-          gh release view "$TAG" --repo "$repo" --json isDraft,assets,tagName > draft.json
-          jq -e --arg tag "$TAG" '.isDraft == true and .tagName == $tag and ([.assets[].name] == ["AWQM.exe"])' draft.json >/dev/null
+          if [[ "$RELEASE_MODE" == stable ]]; then
+            gh api "repos/$repo/git/ref/heads/main" > main-ref.json
+            python3 release-policy.py main
+            # Read the owner's reviewed notes from the exact qualified source.
+            gh api "repos/$repo/contents/docs/releases/$TAG.md?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > release-notes.md
+            [[ -s release-notes.md ]]
+            title="AWQM $TAG · Windows x64 정식 릴리스"
+          else
+            printf '## Windows x64 검증용 프리릴리스 (%s)\n\n단일 AWQM.exe: 최초 설치, 재실행 및 업데이트 통합.\n\n검증 브랜치: %s\n' "$TAG" "$GITHUB_REF_NAME" > release-notes.md
+            case "$GITHUB_REF_NAME" in
+              feature/awqm-tray-status)
+                printf '\n실행·수집 상태별 전용 트레이 아이콘, 창 숨김 및 복원, Explorer 메시지 복구와 비차단 종료를 포함합니다.\n' >> release-notes.md ;;
+              feature/routine-raw-viewer)
+                printf '\n일반 점검의 최근 CLI 원문을 유한한 프로세스 메모리에 보관하며 추가 SSH 없이 다시 열 수 있습니다.\n' >> release-notes.md ;;
+            esac
+            title="AWQM $TAG - Windows x64 (Pre-release)"
+          fi
+          printf '\n## 게시 시 검증 근거\n\n- 정확한 소스 커밋: `%s`\n- 전체 Windows CI 6개 작업 통과: https://github.com/%s/actions/runs/%s\n- AWQM.exe SHA-256: `%s`\n\n실제 Windows 11 배율·테마·Explorer 재시작 시각 확인은 WINDOWS_TRAY_UNVERIFIED, 사내 WLC/AAA 및 72시간 연속 운영은 FIELD_UNVERIFIED로 남습니다.\n' "$SOURCE_SHA" "$repo" "$QUALIFIED_RUN" "$digest" >> release-notes.md
+          if [[ "$RELEASE_MODE" == stable ]]; then
+            gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "$title" --notes-file release-notes.md --draft --prerelease=false --latest=false
+          else
+            gh release create "$TAG" AWQM.exe --repo "$repo" --target "$SOURCE_SHA" --title "$title" --notes-file release-notes.md --draft --prerelease --latest=false
+          fi
+          gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" > draft-id.txt
+          [[ "$(wc -l < draft-id.txt)" -eq 1 ]]
+          draft_id="$(cat draft-id.txt)"
+          [[ "$draft_id" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$repo/releases/$draft_id" > draft.json
+          python3 release-policy.py release draft.json "$digest" true
           mkdir verified-draft
           gh release download "$TAG" --repo "$repo" --pattern AWQM.exe --dir verified-draft
           (cd verified-draft && sha256sum --check --strict ../SHA256SUMS.txt)
-          gh release edit "$TAG" --repo "$repo" --draft=false --prerelease --latest=false
+          if [[ "$RELEASE_MODE" == stable ]]; then
+            gh api "repos/$repo/git/ref/heads/main" > main-ref.json
+            python3 release-policy.py main
+            gh release edit "$TAG" --repo "$repo" --draft=false --prerelease=false --latest
+          else
+            gh release edit "$TAG" --repo "$repo" --draft=false --prerelease --latest=false
+          fi
           gh api "repos/$repo/git/ref/tags/$TAG" | jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
           gh api "repos/$repo/releases/tags/$TAG" > published.json
-          jq -e --arg tag "$TAG" --arg digest "sha256:$digest" '.draft == false and .tag_name == $tag and (.assets | length == 1) and all(.assets[]; .name == "AWQM.exe" and .state == "uploaded" and .digest == $digest)' published.json >/dev/null
-          url="$(jq -r '.assets[0].browser_download_url' published.json)"
-          [[ "$url" == "https://github.com/$repo/releases/download/$TAG/AWQM.exe" ]]
+          url="$(python3 release-policy.py release published.json "$digest" false)"
           mkdir verified-public
           curl --fail --silent --show-error --location --retry 3 --max-time 180 "$url" -o verified-public/AWQM.exe
           (cd verified-public && sha256sum --check --strict ../SHA256SUMS.txt)
-          printf '## Published and verified\n\n- Download: %s\n- SHA-256: %s\n- Qualified source: %s\n' "$url" "$digest" "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RELEASE_MODE" == stable ]]; then
+            gh api "repos/$repo/releases/latest" > latest.json
+            python3 release-policy.py latest
+          fi
+          printf '## Published and verified\n\n- Mode: %s\n- Download: %s\n- SHA-256: %s\n- Qualified source: %s\n' "$RELEASE_MODE" "$url" "$digest" "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"

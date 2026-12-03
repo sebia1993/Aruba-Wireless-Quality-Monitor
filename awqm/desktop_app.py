@@ -5,14 +5,34 @@ from pathlib import Path
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 
 from .desktop_endpoint import approved_endpoint
 from .desktop_web import desktop_server
+from .tray_icon import TrayIcon
+from .tray_status import LocalTraySnapshot, TrayInput, TrayPresentation, derive_tray_presentation
 
 
 TITLE = "Aruba Wireless Quality Monitor"
 WINDOW_CLASS = "AWQM.Desktop"
+TRAY_RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
+SNAPSHOT_UNAVAILABLE_LIMIT = 5.0
+SCM_CACHE_TTL = 5.0
+TRAY_HELP_TEXT = (
+    "시계 옆 ∧에서 AWQM 아이콘을 바깥으로 끌어 놓으세요.\n"
+    "또는 Windows 설정 → 개인 설정 → 작업 표시줄 → 다른 시스템 트레이 아이콘에서 "
+    "AWQM 표시를 켜세요. 표시 이름은 설치된 앱에 따라 확인하세요.\n\n"
+    "아이콘 상태 안내\n"
+    "• 초록(✓): 이번 로컬 점검의 기본 관측 정상 갱신\n"
+    "• 노랑(!): 일부 명령 실패·갱신 지연·CPU 보호·상태 미확인\n"
+    "• 빨강(×): 전체 대상 수집 실패 또는 로컬 기능 오류\n"
+    "• 파랑(i): 첫 관측 대기 또는 운영 대시보드·서비스 상태만 확인\n"
+    "• 회색(■): 실행 중 · 점검 중지 또는 종료 중\n\n"
+    "창 닫기(X)와 브라우저 닫기는 로컬 수집을 유지합니다.\n"
+    "AWQM 종료를 선택하면 데스크톱 앱과 로컬 수집이 종료되고 트레이 아이콘이 제거됩니다. "
+    "별도 Windows 서비스는 자동 중지되지 않습니다."
+)
 
 
 class Dashboard:
@@ -21,27 +41,54 @@ class Dashboard:
         self.local_port = None
         self.settings_token = secrets.token_urlsafe(32)
         self.devices = None
+        self.server_thread = None
+        self.local_web_error = None
+        self._closed = False
+        self._close_lock = threading.Lock()
 
     def __enter__(self):
         return self
 
+    def close(self):
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self.resources.close()
+            self.server_thread = None
+
     def __exit__(self, *exc):
-        self.resources.close()
+        self.close()
+
+    def local_web_alive(self):
+        if self.local_web_error is not None:
+            return False
+        if self.local_port is None:
+            return True
+        if self._closed:
+            return False
+        return self.server_thread is not None and self.server_thread.is_alive()
 
     def select(self, approved_url):
         if approved_url:
             return approved_url
         if self.local_port is None:
-            from .device_web import DeviceWeb
-            self.devices = DeviceWeb(service_endpoint=resolve_service_dashboard, service_status=service_state)
-            self.resources.callback(self.devices.close)
-            server = self.resources.enter_context(desktop_server(
-                0, settings_token=self.settings_token, devices=self.devices))
-            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
-            thread.start()
-            self.resources.callback(thread.join)
-            self.resources.callback(server.shutdown)
-            self.local_port = server.server_port
+            try:
+                from .device_web import DeviceWeb
+                self.devices = DeviceWeb(service_endpoint=resolve_service_dashboard, service_status=service_state)
+                self.resources.callback(self.devices.close)
+                server = self.resources.enter_context(desktop_server(
+                    0, settings_token=self.settings_token, devices=self.devices))
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+                thread.start()
+                self.server_thread = thread
+                self.resources.callback(thread.join)
+                self.resources.callback(server.shutdown)
+                self.local_port = server.server_port
+                self.local_web_error = None
+            except Exception:
+                self.local_web_error = "local_web_start_failed"
+                raise
         return f"http://127.0.0.1:{self.local_port}/"
 
     def browser_url(self, url):
@@ -128,15 +175,230 @@ def hide_own_console():
         ctypes.windll.user32.ShowWindow(wintypes.HWND(hwnd), 0)
 
 
+class _TraySyncController:
+    """Platform-independent coordinator for tray status sync, SCM caching, and bounded recovery."""
+
+    def __init__(
+        self,
+        tray_icon: TrayIcon,
+        *,
+        scm_query=service_state,
+        monotonic=time.monotonic,
+        wall=time.time,
+        retry_delays=TRAY_RETRY_DELAYS,
+        unavailable_limit=SNAPSHOT_UNAVAILABLE_LIMIT,
+        scm_ttl=SCM_CACHE_TTL,
+    ):
+        self.tray_icon = tray_icon
+        self.scm_query = scm_query
+        self.monotonic = monotonic
+        self.wall = wall
+        self.retry_delays = tuple(retry_delays)
+        self.unavailable_limit = float(unavailable_limit)
+        self.scm_ttl = float(scm_ttl)
+        self.presentation: TrayPresentation = derive_tray_presentation(TrayInput(now=wall()))
+        self.last_local_snapshot: LocalTraySnapshot | None = None
+        self.unavailable_since: float | None = None
+        self.retry_index = 0
+        self.next_retry_at: float | None = None
+        self.fallback_window_shown = False
+        self.last_all_healthy_at: float | None = None
+        self._scm_lock = threading.Lock()
+        self._scm_state = "unknown"
+        self._scm_updated_at: float | None = None
+        self._scm_inflight = False
+        self._scm_changed = False
+
+    def set_scm_state(self, state: str) -> None:
+        with self._scm_lock:
+            self._scm_state = state
+            self._scm_updated_at = self.monotonic()
+            self._scm_changed = False
+
+    def poll_scm_async(self, *, smoke: bool, shutting_down: bool) -> tuple[str, bool]:
+        if smoke:
+            return ("missing", False)
+        now_mono = self.monotonic()
+        should_start = False
+        with self._scm_lock:
+            current = self._scm_state
+            changed = self._scm_changed
+            self._scm_changed = False
+            if (not shutting_down and not self._scm_inflight
+                    and (self._scm_updated_at is None or now_mono - self._scm_updated_at >= self.scm_ttl)):
+                self._scm_inflight = True
+                should_start = True
+        if should_start:
+            def worker():
+                try:
+                    value = self.scm_query()
+                except Exception:
+                    value = "unknown"
+                finished = self.monotonic()
+                with self._scm_lock:
+                    if value != self._scm_state:
+                        self._scm_state = value
+                        self._scm_changed = True
+                    self._scm_updated_at = finished
+                    self._scm_inflight = False
+
+            threading.Thread(target=worker, daemon=True, name="AWQM-scm-status").start()
+        return (current, changed)
+
+    def evaluate(
+        self,
+        dashboard,
+        *,
+        live_url: str | None,
+        service_status: str,
+        app_stopping: bool,
+        local_web_failed: bool,
+    ) -> TrayPresentation:
+        devices = getattr(dashboard, "devices", None) if dashboard is not None else None
+        raw_snapshot = devices.tray_snapshot(blocking=False) if devices is not None else None
+        # Capture wall time AFTER taking the snapshot so legitimate last_success_at <= now.
+        now_wall = self.wall()
+        now_mono = self.monotonic()
+
+        if raw_snapshot is not None and not raw_snapshot.available:
+            if self.unavailable_since is None:
+                self.unavailable_since = now_mono
+            if (now_mono - self.unavailable_since < self.unavailable_limit
+                    and self.last_local_snapshot is not None):
+                effective_local = self.last_local_snapshot
+                snapshot_stale = False
+            else:
+                effective_local = self.last_local_snapshot
+                snapshot_stale = True
+        else:
+            self.unavailable_since = None
+            self.last_local_snapshot = raw_snapshot
+            effective_local = raw_snapshot
+            snapshot_stale = False
+
+        if live_url:
+            mode = "windows_service" if service_status == "running" else "remote_dashboard"
+        elif service_status == "running":
+            mode = "windows_service"
+        else:
+            mode = "local"
+
+        alive = dashboard.local_web_alive() if dashboard is not None and hasattr(dashboard, "local_web_alive") else True
+        web_err = getattr(dashboard, "local_web_error", None) if dashboard is not None else None
+        if local_web_failed or not alive:
+            local_web_ready = False
+            local_web_error = web_err or (
+                "local_web_stopped" if (dashboard is not None and getattr(dashboard, "local_port", None) is not None)
+                else "local_web_start_failed"
+            )
+        else:
+            local_web_ready = True
+            local_web_error = None
+
+        pres = derive_tray_presentation(TrayInput(
+            mode=mode,
+            app_stopping=app_stopping,
+            local_web_ready=local_web_ready,
+            local_web_error=local_web_error,
+            local=effective_local,
+            snapshot_stale=snapshot_stale,
+            service_status=service_status,
+            approved_url_present=bool(live_url),
+            now=now_wall,
+        ))
+        self.presentation = pres
+        if pres.all_healthy_at is not None:
+            self.last_all_healthy_at = pres.all_healthy_at
+        return pres
+
+    def schedule_retry(self) -> float:
+        delay = self.retry_delays[min(self.retry_index, len(self.retry_delays) - 1)]
+        self.retry_index = min(self.retry_index + 1, len(self.retry_delays) - 1)
+        self.next_retry_at = self.monotonic() + delay
+        return delay
+
+    def reset_retry(self) -> None:
+        self.retry_index = 0
+        self.next_retry_at = None
+        self.fallback_window_shown = False
+
+    def initial_register(self, presentation: TrayPresentation) -> bool:
+        self.presentation = presentation
+        if self.tray_icon.add(presentation):
+            self.reset_retry()
+            return True
+        self.schedule_retry()
+        return False
+
+    def sync(
+        self,
+        presentation: TrayPresentation,
+        *,
+        smoke: bool,
+        shutting_down: bool,
+        is_window_visible,
+        ensure_window_accessible,
+    ) -> None:
+        self.presentation = presentation
+        if smoke:
+            return
+        if self.tray_icon.registered:
+            if not self.tray_icon.update(presentation):
+                self.schedule_retry()
+                if not shutting_down:
+                    activate = not self.fallback_window_shown
+                    if not is_window_visible() or activate:
+                        ensure_window_accessible(activate=activate)
+                        self.fallback_window_shown = True
+            return
+        if shutting_down:
+            return
+        if self.next_retry_at is not None and self.monotonic() >= self.next_retry_at:
+            if self.tray_icon.add(presentation):
+                # Background recovery must never hide or minimize an open management window.
+                self.reset_retry()
+            else:
+                self.schedule_retry()
+                if not is_window_visible():
+                    ensure_window_accessible(activate=False)
+
+    def handle_taskbar_created(
+        self,
+        presentation: TrayPresentation,
+        *,
+        smoke: bool,
+        shutting_down: bool,
+        is_window_visible,
+        ensure_window_accessible,
+    ) -> bool:
+        self.presentation = presentation
+        if smoke:
+            return False
+        self.tray_icon.reset_registration()
+        if shutting_down:
+            return False
+        if self.tray_icon.add(presentation):
+            self.reset_retry()
+            return True
+        self.schedule_retry()
+        if not is_window_visible():
+            activate = not self.fallback_window_shown
+            ensure_window_accessible(activate=activate)
+            self.fallback_window_shown = True
+        return False
+
+
 class DesktopWindow:
     OPEN, REFRESH, START, STOP, INSTALL, CLOSE = range(100, 106)
     SETTINGS, HIDE, UPDATE, SHOW = range(106, 110)
     TRAY_MESSAGE = 0x8000 + 42
+    SHUTDOWN_DONE_MESSAGE = 0x8000 + 43
     STATUS, MODE, ADDRESS, NOTICE = range(110, 114)
+    TRAY_HELP, TRAY_SUMMARY = 114, 115
     states = {"missing": "미등록", "stopped": "중지됨", "running": "실행 중", "starting": "시작 중",
               "stopping": "중지 중", "other": "전환 중", "unknown": "확인할 수 없음"}
 
-    def __init__(self, dashboard, *, installed, smoke=False):
+    def __init__(self, dashboard, *, installed, smoke=False, tray_backend=None, tray_asset_dir=None, scm_query=None):
         import win32api
         import win32con as c
         import win32gui as g
@@ -144,9 +406,13 @@ class DesktopWindow:
         self.installed = installed
         self.smoke = smoke
         self.manager = None
-        self.tray = False
         self.taskbar_message = g.RegisterWindowMessage("TaskbarCreated")
         self.state = "unknown"
+        self.live = None
+        self.url = None
+        self._local_web_failed = False
+        self._shutting_down = False
+        self._loop_running = False
         self.controls = {}
         self.instance = win32api.GetModuleHandle(None)
         self.class_name = WINDOW_CLASS + (".Smoke" if smoke else "")
@@ -158,10 +424,24 @@ class DesktopWindow:
         wc.hbrBackground = c.COLOR_BTNFACE + 1
         g.RegisterClass(wc)
         self.hwnd = None
+        self.tray_icon = None
+        self._tray_sync = None
         try:
             self.hwnd = g.CreateWindowEx(c.WS_EX_CONTROLPARENT, self.class_name, TITLE,
                 c.WS_CAPTION | c.WS_SYSMENU | c.WS_MINIMIZEBOX, c.CW_USEDEFAULT, c.CW_USEDEFAULT,
                 560, 267, 0, 0, self.instance, None)
+            self.tray_icon = TrayIcon(
+                self.hwnd,
+                self.TRAY_MESSAGE,
+                icon_id=1,
+                backend=tray_backend,
+                asset_dir=tray_asset_dir,
+            )
+            self._tray_sync = _TraySyncController(
+                self.tray_icon,
+                scm_query=scm_query if scm_query is not None else service_state,
+            )
+
             def child(kind, control, text, x, y, w, h, style=0):
                 handle = g.CreateWindowEx(0, kind, text, c.WS_CHILD | c.WS_VISIBLE | style,
                     x, y, w, h, self.hwnd, control, self.instance, None)
@@ -184,40 +464,72 @@ class DesktopWindow:
             self.close()
             raise
 
+    @property
+    def tray(self):
+        return bool(self.tray_icon and self.tray_icon.registered)
+
+    @property
+    def presentation(self):
+        return self._tray_sync.presentation if self._tray_sync is not None else None
+
     def close(self):
         import win32gui as g
-        self.remove_tray()
+        if self.tray_icon is not None:
+            self.tray_icon.close()
         if self.manager is not None:
             self.manager.Close()
             self.manager = None
         if self.hwnd and g.IsWindow(self.hwnd):
             g.DestroyWindow(self.hwnd)
-        g.UnregisterClass(self.class_name, self.instance)
+        try:
+            g.UnregisterClass(self.class_name, self.instance)
+        except Exception:
+            pass
 
-    def add_tray(self):
-        import pywintypes
+    def _is_window_visible(self):
+        import win32gui as g
+        return bool(self.hwnd and g.IsWindow(self.hwnd) and g.IsWindowVisible(self.hwnd))
+
+    def _ensure_window_accessible(self, *, activate=False):
         import win32con as c
         import win32gui as g
-        if not self.hwnd or self.smoke:
+        if not self.hwnd or not g.IsWindow(self.hwnd):
+            return
+        if activate:
+            g.ShowWindow(self.hwnd, c.SW_SHOWNORMAL)
+        else:
+            g.ShowWindow(self.hwnd, c.SW_SHOWNOACTIVATE)
+
+    def _evaluate_tray(self):
+        return self._tray_sync.evaluate(
+            self.dashboard,
+            live_url=self.live,
+            service_status=self.state,
+            app_stopping=self._shutting_down,
+            local_web_failed=self._local_web_failed,
+        )
+
+    def _sync_tray(self):
+        if self._tray_sync is None:
+            return
+        pres = self._evaluate_tray()
+        self._tray_sync.sync(
+            pres,
+            smoke=self.smoke,
+            shutting_down=self._shutting_down,
+            is_window_visible=self._is_window_visible,
+            ensure_window_accessible=self._ensure_window_accessible,
+        )
+
+    def add_tray(self):
+        if not self.hwnd or self.smoke or self._tray_sync is None:
             return False
-        try:
-            icon = g.LoadIcon(0, c.IDI_APPLICATION)
-            g.Shell_NotifyIcon(g.NIM_ADD, (self.hwnd, 1,
-                g.NIF_ICON | g.NIF_MESSAGE | g.NIF_TIP, self.TRAY_MESSAGE, icon, TITLE))
-            self.tray = True
-        except (pywintypes.error, OSError):
-            self.tray = False
-        return self.tray
+        pres = self._evaluate_tray()
+        return self._tray_sync.initial_register(pres)
 
     def remove_tray(self):
-        import pywintypes
-        import win32gui as g
-        if self.tray and self.hwnd:
-            try:
-                g.Shell_NotifyIcon(g.NIM_DELETE, (self.hwnd, 1))
-            except (pywintypes.error, OSError):
-                pass
-        self.tray = False
+        if self.tray_icon is not None:
+            self.tray_icon.remove()
 
     def hide_to_tray(self):
         import win32con as c
@@ -236,22 +548,36 @@ class DesktopWindow:
         except Exception:
             g.FlashWindow(self.hwnd, True)
 
+    def show_tray_help(self):
+        import win32con as c
+        import win32gui as g
+        g.MessageBox(self.hwnd, TRAY_HELP_TEXT, "AWQM 트레이 표시 안내", c.MB_ICONINFORMATION)
+
     def tray_menu(self):
         import win32con as c
         import win32gui as g
+        pres = self._evaluate_tray()
         menu = g.CreatePopupMenu()
         try:
-            for action, label in ((self.OPEN, "웹 대시보드 열기"), (self.SETTINGS, "로컬 웹 설정"),
-                                  (self.SHOW, "서비스 관리 창"), (self.UPDATE, "업데이트 확인"),
-                                  (self.CLOSE, "AWQM 종료")):
+            g.AppendMenu(menu, c.MF_STRING | c.MF_GRAYED, self.TRAY_SUMMARY, pres.summary)
+            g.AppendMenu(menu, c.MF_SEPARATOR, 0, "")
+            for action, label in (
+                (self.OPEN, "웹 대시보드 열기"),
+                (self.SETTINGS, "로컬 웹 설정"),
+                (self.SHOW, "서비스 관리 창"),
+                (self.TRAY_HELP, "트레이 표시 안내"),
+                (self.UPDATE, "업데이트 확인"),
+            ):
                 g.AppendMenu(menu, c.MF_STRING, action, label)
+            g.AppendMenu(menu, c.MF_SEPARATOR, 0, "")
+            g.AppendMenu(menu, c.MF_STRING, self.CLOSE, "AWQM 종료")
             x, y = g.GetCursorPos()
             try:
                 g.SetForegroundWindow(self.hwnd)
             except Exception:
                 pass
             action = g.TrackPopupMenu(menu, c.TPM_RETURNCMD | c.TPM_RIGHTBUTTON, x, y, 0, self.hwnd, None)
-            if action:
+            if action and action != self.TRAY_SUMMARY:
                 g.PostMessage(self.hwnd, c.WM_COMMAND, action, 0)
             g.PostMessage(self.hwnd, c.WM_NULL, 0, 0)
         finally:
@@ -261,26 +587,40 @@ class DesktopWindow:
         import win32gui as g
         try:
             url = self.dashboard.local_devices()
+            self._local_web_failed = False
             if not webbrowser.open(self.dashboard.browser_url(url)):
                 g.SetWindowText(self.controls[self.NOTICE], "브라우저를 열 수 없습니다. 대시보드 주소를 확인하세요.")
         except (OSError, RuntimeError, ValueError, webbrowser.Error):
+            self._local_web_failed = not self.dashboard.local_web_alive()
             g.SetWindowText(self.controls[self.NOTICE], "로컬 웹 설정을 열 수 없습니다.")
+        self._sync_tray()
 
     def refresh(self):
         import win32gui as g
-        self.state = "missing" if self.smoke else service_state()
+        if self.smoke:
+            self.state = "missing"
+        else:
+            try:
+                self.state = self._tray_sync.scm_query()
+            except Exception:
+                self.state = "unknown"
+        if self._tray_sync is not None:
+            self._tray_sync.set_scm_state(self.state)
         self.live = None if self.smoke else approved_endpoint(self.state)
         if self.live:
             self.url = self.live
+            self._local_web_failed = False
             mode = "운영 대시보드 · 승인된 HTTPS 주소"
         else:
             try:
                 local = self.dashboard.select(None)
                 registered = bool(self.dashboard.devices.profiles.list()) if not self.smoke else False
                 self.url = local
+                self._local_web_failed = False
                 mode = "실제 장비 · 로컬 웹 관제" if registered else "로컬 웹 설정 · WLC 등록 필요"
             except (OSError, RuntimeError, ValueError):
                 self.url = None
+                self._local_web_failed = True
                 mode = "로컬 웹 서버를 열 수 없습니다."
         g.SetWindowText(self.controls[self.MODE], mode)
         g.SetWindowText(self.controls[self.ADDRESS], self.dashboard.browser_url(self.url) if self.url else "")
@@ -291,6 +631,7 @@ class DesktopWindow:
         g.EnableWindow(self.controls[self.INSTALL], self.state == "missing" and self.manager is None)
         g.SetWindowText(self.controls[self.INSTALL], "서비스 등록" if self.installed and self.state == "missing"
                         and prepared_service() else "등록 안내")
+        self._sync_tray()
 
     def open(self):
         import win32gui as g
@@ -339,23 +680,52 @@ class DesktopWindow:
             g.SetWindowText(self.controls[self.NOTICE], notice)
 
     def show_alert(self, event):
-        import pywintypes
-        import win32gui as g
-        if not self.tray:
+        if self.tray_icon is None or not self.tray:
             return
-        try:
-            # NIF_INFO with an informational/warning balloon. Windows may suppress
-            # it during focus assist; the local web log retains the event.
-            text = event["id"] + " · " + event["status"] + " (수집 상태)"
-            g.Shell_NotifyIcon(g.NIM_MODIFY, (self.hwnd, 1, 0x10, 0, 0, "", text,
-                              10000, "AWQM 수집 알림", 2))
-        except (pywintypes.error, OSError):
-            pass
+        # NIF_INFO with an informational/warning balloon. Windows may suppress
+        # it during focus assist; the local web log retains the event.
+        text = event["id"] + " · " + event["status"] + " (수집 상태)"
+        self.tray_icon.show_alert("AWQM 수집 알림", text, timeout_ms=10000, info_flags=2)
+
+    def begin_shutdown(self):
+        """Unified, idempotent explicit AWQM exit path (keeps UI responsive while closing)."""
+        import win32gui as g
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        if self._tray_sync is not None:
+            self._tray_sync.next_retry_at = None
+            stopping = self._evaluate_tray()
+            if self.tray_icon is not None and self.tray_icon.registered:
+                self.tray_icon.update(stopping)
+        if self.smoke or not self._loop_running:
+            try:
+                self.dashboard.close()
+            finally:
+                if self.hwnd and g.IsWindow(self.hwnd):
+                    g.DestroyWindow(self.hwnd)
+            return
+
+        hwnd = self.hwnd
+
+        def cleanup():
+            try:
+                self.dashboard.close()
+            finally:
+                try:
+                    if hwnd and g.IsWindow(hwnd):
+                        g.PostMessage(hwnd, self.SHUTDOWN_DONE_MESSAGE, 0, 0)
+                except Exception:
+                    pass
+
+        threading.Thread(target=cleanup, daemon=True, name="AWQM-shutdown").start()
 
     def tick(self):
         import win32event
         import win32gui as g
         import win32process
+        if self._shutting_down:
+            return
         if self.dashboard.devices is not None:
             for event in self.dashboard.devices.poll_alerts():
                 self.show_alert(event)
@@ -366,8 +736,21 @@ class DesktopWindow:
             self.refresh()
             text = "서비스 요청을 완료했습니다." if code == 0 else "요청을 완료하지 못했습니다. 서비스 계정, 권한과 설정을 확인하세요."
             g.SetWindowText(self.controls[self.NOTICE], text)
-        elif self.state in ("starting", "stopping"):
-            self.refresh()
+            return
+        if self._tray_sync is not None:
+            cached_scm, scm_changed = self._tray_sync.poll_scm_async(
+                smoke=self.smoke,
+                shutting_down=self._shutting_down,
+            )
+            if scm_changed:
+                self.state = cached_scm
+                if self.state in ("running", "stopped", "missing", "starting", "stopping"):
+                    self.refresh()
+                    return
+            elif self.state in ("starting", "stopping"):
+                self.refresh()
+                return
+        self._sync_tray()
 
     def message(self, hwnd, msg, wparam, lparam):
         import win32con as c
@@ -383,6 +766,8 @@ class DesktopWindow:
             elif control == self.SHOW:
                 self.refresh()
                 self.show_window()
+            elif control == self.TRAY_HELP:
+                self.show_tray_help()
             elif control == self.UPDATE:
                 webbrowser.open("https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest")
             elif control == self.REFRESH:
@@ -390,9 +775,13 @@ class DesktopWindow:
             elif control in (self.START, self.STOP, self.INSTALL):
                 self.manage({self.START: "start", self.STOP: "stop", self.INSTALL: "install"}[control])
             elif control == self.CLOSE:
-                g.DestroyWindow(hwnd)
+                self.begin_shutdown()
             elif control == c.IDCANCEL:
                 self.hide_to_tray()
+            return 0
+        if msg == self.SHUTDOWN_DONE_MESSAGE:
+            if hwnd and g.IsWindow(hwnd):
+                g.DestroyWindow(hwnd)
             return 0
         if msg == self.TRAY_MESSAGE:
             if lparam == c.WM_LBUTTONDBLCLK:
@@ -401,12 +790,35 @@ class DesktopWindow:
                 self.tray_menu()
             return 0
         if msg == self.taskbar_message:
-            self.tray = False
-            if not self.add_tray() and self.hwnd:
-                self.show_window()
+            if self._tray_sync is not None:
+                pres = self._evaluate_tray()
+                self._tray_sync.handle_taskbar_created(
+                    pres,
+                    smoke=self.smoke,
+                    shutting_down=self._shutting_down,
+                    is_window_visible=self._is_window_visible,
+                    ensure_window_accessible=self._ensure_window_accessible,
+                )
             return 0
-        if msg == c.WM_CLOSE and self.tray:
-            self.hide_to_tray()
+        if msg == c.WM_CLOSE:
+            if self.tray:
+                self.hide_to_tray()
+            else:
+                self.begin_shutdown()
+            return 0
+        if msg == c.WM_QUERYENDSESSION:
+            return 1
+        if msg == c.WM_ENDSESSION:
+            if wparam:
+                self._shutting_down = True
+                self.remove_tray()
+                if self.dashboard.devices is not None:
+                    try:
+                        self.dashboard.devices.close()
+                    except Exception:
+                        pass
+                if hwnd and g.IsWindow(hwnd):
+                    g.DestroyWindow(hwnd)
             return 0
         if msg == c.WM_TIMER:
             self.tick()
@@ -427,15 +839,25 @@ class DesktopWindow:
             g.ShowWindow(self.hwnd, c.SW_HIDE)
         else:
             g.ShowWindow(self.hwnd, c.SW_SHOWNORMAL)
+            if self._tray_sync is not None:
+                self._tray_sync.fallback_window_shown = True
         self.open()
         user32 = ctypes.windll.user32
         hwnd = wintypes.HWND(self.hwnd)
         user32.SetTimer(hwnd, 1, 1000, None)
         message = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-            if not user32.IsDialogMessageW(hwnd, ctypes.byref(message)):
-                user32.TranslateMessage(ctypes.byref(message))
-                user32.DispatchMessageW(ctypes.byref(message))
+        self._loop_running = True
+        try:
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if not user32.IsDialogMessageW(hwnd, ctypes.byref(message)):
+                    user32.TranslateMessage(ctypes.byref(message))
+                    user32.DispatchMessageW(ctypes.byref(message))
+        finally:
+            self._loop_running = False
+            try:
+                user32.KillTimer(hwnd, 1)
+            except Exception:
+                pass
 
 
 def run_desktop(portable):

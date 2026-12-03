@@ -510,3 +510,348 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertIn("이전 값", str(state["tables"]["Radio"][1]))
         self.assertIn("다른 명령 응답 혼입 감지", str(state["tables"]["명령 결과"]))
         self.assertNotIn("private", str(state))
+
+    def test_tray_metadata_is_lightweight_isolated_and_nonblocking(self):
+        session = Session()
+        monitor = self.monitor(lambda device, password, *, stopped: session, interval=60)
+        monitor.start(profile(), "super-secret-password")
+        until(lambda: bool(monitor.state("WLC-1").get("sources")))
+        calls_before = list(session.calls)
+
+        meta = monitor.tray_metadata(("WLC-1",))
+        mstate = monitor.tray_state(("WLC-1",))
+        self.assertEqual(session.calls, calls_before)
+        self.assertEqual(len(meta), 1)
+        item = meta[0]
+        self.assertEqual(item["id"], "WLC-1")
+        self.assertTrue(item["running"])
+        self.assertEqual(len(item["sources"]), 6)
+        # No tables, profiles, raw CLI, captures, or credentials in lightweight metadata.
+        for forbidden in ("tables", "profile", "diagnostics", "host_key_fingerprint"):
+            self.assertNotIn(forbidden, item)
+        serialized = str(meta) + str(mstate)
+        for secret in ("super-secret-password", "192.0.2.1", "DEMO-AP-001", "DEMO-GUEST"):
+            self.assertNotIn(secret, serialized)
+        self.assertEqual(mstate["ownership"], "active")
+        self.assertEqual(mstate["interval"], 60)
+        self.assertFalse(mstate["closed"])
+
+        # Mutating returned copies must never mutate DeviceMonitor internal state.
+        item["status"] = "MUTATED"
+        item["sources"][0]["status"] = "MUTATED"
+        fresh = monitor.tray_metadata(("WLC-1",))[0]
+        self.assertNotEqual(fresh["status"], "MUTATED")
+        self.assertNotEqual(fresh["sources"][0]["status"], "MUTATED")
+
+        # Non-blocking acquisition returns None immediately while _lock is held.
+        held = threading.Event()
+        release = threading.Event()
+
+        def hold_lock():
+            with monitor._lock:
+                held.set()
+                release.wait(2)
+
+        holder = threading.Thread(target=hold_lock, daemon=True)
+        holder.start()
+        try:
+            self.assertTrue(held.wait(2))
+            self.assertIsNone(monitor.tray_metadata(("WLC-1",), blocking=False))
+            self.assertIsNone(monitor.tray_state(("WLC-1",), blocking=False))
+        finally:
+            release.set()
+            holder.join(timeout=2)
+
+
+class RoutineRecentCaptureMonitorTests(unittest.TestCase):
+    def _shell_factory(self, response_map, *, host_prompt=b"(SYNTH) [md] # ", key="SHA256:TESTKEY1"):
+        from test_cli_response import InteractiveChannel
+        from test_scheduler import Clock, Transport
+
+        sent_commands = []
+        sessions = []
+
+        def factory(device, password, *, stopped):
+            class RecordingChannel(InteractiveChannel):
+                def sendall(self, data):
+                    text = data.decode() if isinstance(data, bytes) else data
+                    sent_commands.append(text.strip())
+                    super().sendall(data)
+
+            script = {"no paging\n": [b"no paging\r\n" + host_prompt]}
+            for cmd, body in response_map.items():
+                if callable(body):
+                    def make_action(c, fn):
+                        def action(_ch):
+                            val = fn()
+                            if isinstance(val, bytes):
+                                return [val]
+                            return [(c + "\r\n" + val.replace("\n", "\r\n") + "\r\n").encode() + host_prompt]
+                        return action
+                    script[cmd + "\n"] = make_action(cmd, body)
+                else:
+                    script[cmd + "\n"] = [(cmd + "\r\n" + body.replace("\n", "\r\n") + "\r\n").encode() + host_prompt]
+
+            channel = RecordingChannel([host_prompt], script)
+            clock = Clock()
+            shell = ShellSession(Transport(channel), clock.now, clock.sleep)
+            shell.host_key_fingerprint = key
+            shell.open()
+            sessions.append(shell)
+            return shell
+
+        return factory, sent_commands, sessions
+
+    def _base_responses(self):
+        return dict(FixtureSession(1).responses)
+
+    def test_web_stop_retains_raw_snapshot_and_clears_tray_target_then_remove_revokes(self):
+        from tempfile import TemporaryDirectory
+        from awqm.device_profiles import Profiles
+        from awqm.device_web import DeviceWeb
+
+        factory, sent, _ = self._shell_factory(self._base_responses())
+        with TemporaryDirectory() as root:
+            monitor = DeviceMonitor(session_factory=factory, interval=600)
+            web = DeviceWeb(Profiles(root), monitor)
+            try:
+                self.assertIs(web.captures, monitor.captures)
+                web.dispatch({"action": "configure", "hosts": ["192.0.2.1"],
+                              "username": "readonly", "password": "fixture-only", "remember": False})
+                web.dispatch({"action": "start_all"})
+                command = "show ap radio-summary"
+                until(lambda: any(source.get("capture", {}).get("snapshot_id")
+                                  for source in monitor.state("WLC-1").get("sources", [])
+                                  if source["command"] == command))
+                meta = web.captures.recent_metadata("WLC-1", command)
+                active_tray = web.tray_snapshot()
+                self.assertEqual(active_tray.monitored_ids, ("WLC-1",))
+                self.assertEqual(active_tray.registered_count, 1)
+                for source in active_tray.devices[0]["sources"]:
+                    self.assertNotIn("capture", source)
+                    self.assertNotIn("diagnostics", source)
+
+                web.dispatch({"action": "stop", "id": "WLC-1"})
+                stopped_tray = web.tray_snapshot()
+                self.assertEqual(stopped_tray.monitored_ids, ())
+                self.assertIsNone(stopped_tray.oneshot_activity)
+                self.assertEqual(stopped_tray.registered_count, 1)
+                sent_after_stop = list(sent)
+                key = "d" * 64
+                opened = web.capture_request({"action": "open", "id": "WLC-1",
+                                              "snapshot_id": meta.snapshot_id, "view": key})
+                self.assertTrue(opened["granted"])
+                capture = web.capture_request({"action": "view", "id": "WLC-1", "command": command,
+                                               "run_id": opened["run_id"], "snapshot_id": meta.snapshot_id,
+                                               "view": key})["capture"]
+                self.assertEqual(capture["run_id"], meta.run_id)
+                self.assertIn(command, capture["raw"])
+                self.assertEqual(sent, sent_after_stop)
+
+                web.dispatch({"action": "remove", "id": "WLC-1"})
+                self.assertEqual(web.tray_snapshot().registered_count, 0)
+                self.assertIsNone(web.captures.read_recent("WLC-1", key, meta.snapshot_id, meta.run_id, command))
+                self.assertFalse(web.captures.active_recent("WLC-1", key, meta.snapshot_id, meta.run_id))
+            finally:
+                web.close()
+
+    def test_routine_and_once_capture_all_six_commands_without_detail_or_extra_ssh(self):
+        from awqm.diagnostic import COMMANDS, LOCAL_DETAIL
+
+        responses = self._base_responses()
+        factory, sent, _ = self._shell_factory(responses)
+        monitor = DeviceMonitor(session_factory=factory, interval=600)
+        self.addCleanup(monitor.close)
+
+        # Normal one-shot run (no capture=, no detail=).
+        self.assertEqual(monitor.start(profile(), "pw", once=True).result(3), "success")
+        until(lambda: not monitor.state("WLC-1")["running"])
+        sent_before_open = list(sent)
+        expected_cmds = [cmd for cmd, _, _ in COMMANDS]
+        self.assertFalse(any(detail_cmd in sent_before_open for detail_cmd in LOCAL_DETAIL))
+
+        state = monitor.state("WLC-1")
+        for idx, cmd in enumerate(expected_cmds):
+            source = next(s for s in state["sources"] if s["command"] == cmd)
+            sidecar = source["capture"]
+            self.assertEqual((sidecar["availability"], sidecar["relation"], sidecar["mode"]),
+                             ("available", "same_attempt", "once"))
+            key = f"{idx:064x}"
+            grant = monitor.captures.open_recent("WLC-1", key, sidecar["snapshot_id"])
+            self.assertIsNotNone(grant)
+            payload = monitor.captures.read_recent("WLC-1", key, grant.snapshot_id, grant.run_id, cmd)
+            self.assertIsNotNone(payload)
+            self.assertEqual(payload["status"], "parsed")
+            self.assertEqual(payload["transport"], "complete")
+            self.assertIn(cmd, payload["raw"])
+            monitor.captures.discard(key)
+        # Opening and reading all 6 commands caused zero additional SSH commands.
+        self.assertEqual(sent, sent_before_open)
+
+    def test_periodic_schedule_preserves_distinct_command_run_ids_and_timestamps(self):
+        responses = self._base_responses()
+        radio_calls = [0]
+        base_radio = responses["show ap radio-summary"]
+
+        def next_radio():
+            radio_calls[0] += 1
+            return base_radio.replace("-94/ 94/ 5", f"-94/ {90 + radio_calls[0]}/ 5")
+
+        responses["show ap radio-summary"] = next_radio
+        factory, sent, _ = self._shell_factory(responses)
+        monitor = DeviceMonitor(session_factory=factory, interval=.02)
+        self.addCleanup(monitor.close)
+
+        monitor.start(profile(), "pw")
+        until(lambda: radio_calls[0] >= 2 and any(
+            s["command"] == "show ap radio-summary" and s.get("capture", {}).get("snapshot_id")
+            for s in monitor.state("WLC-1").get("sources", [])
+        ))
+        # Wait until round 2 has published radio with a new run_id while inventory stayed on round 1.
+        until(lambda: (
+            monitor.captures.recent_metadata("WLC-1", "show ap radio-summary") is not None
+            and monitor.captures.recent_metadata("WLC-1", "show ap database long") is not None
+            and monitor.captures.recent_metadata("WLC-1", "show ap radio-summary").run_id
+                != monitor.captures.recent_metadata("WLC-1", "show ap database long").run_id
+        ))
+        monitor.stop("WLC-1")
+        until(lambda: not monitor.state("WLC-1")["running"])
+
+        inv_meta = monitor.captures.recent_metadata("WLC-1", "show ap database long")
+        radio_meta = monitor.captures.recent_metadata("WLC-1", "show ap radio-summary")
+        self.assertEqual(inv_meta.mode, "routine")
+        self.assertEqual(radio_meta.mode, "routine")
+        self.assertNotEqual(inv_meta.run_id, radio_meta.run_id)
+        self.assertEqual(sent.count("show ap database long"), 1)
+        # After normal stop, both snapshots remain readable with zero extra SSH.
+        sent_after_stop = list(sent)
+        for idx, meta in enumerate((inv_meta, radio_meta)):
+            key = f"{idx + 10:064x}"
+            grant = monitor.captures.open_recent("WLC-1", key, meta.snapshot_id)
+            self.assertIsNotNone(grant)
+            payload = monitor.captures.read_recent("WLC-1", key, grant.snapshot_id, grant.run_id, meta.command)
+            self.assertIsNotNone(payload)
+            monitor.captures.discard(key)
+        self.assertEqual(sent, sent_after_stop)
+
+    def test_parse_failure_cpu_gate_and_unattributable_preserve_previous_observations_and_relations(self):
+        responses = self._base_responses()
+        round_no = [0]
+        base_cpu = responses["show cpuload"]
+        base_radio = responses["show ap radio-summary"]
+
+        def dynamic_cpu():
+            round_no[0] += 1
+            return "user 75%, system 5%, idle 20%" if round_no[0] == 3 else base_cpu
+
+        def dynamic_radio():
+            if round_no[0] == 2:
+                return base_radio.replace("Total Radios:2", "Total Radios:3")
+            if round_no[0] == 4:
+                return b"show ap radio-summary\r\nPassword: secret\r\n" + base_radio.replace("\n", "\r\n").encode() + b"\r\n(SYNTH) [md] # "
+            return base_radio
+
+        responses["show cpuload"] = dynamic_cpu
+        responses["show ap radio-summary"] = dynamic_radio
+        factory, _, _ = self._shell_factory(responses)
+        monitor = DeviceMonitor(session_factory=factory, interval=600)
+        self.addCleanup(monitor.close)
+        history = _ObservationHistory()
+        session = factory(profile(), "pw", stopped=threading.Event())
+        self.addCleanup(session.close)
+
+        with patch.object(monitor, "_publish"):
+            # Round 1: normal parsed success.
+            state1 = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+            radio1 = next(s for s in state1["sources"] if s["command"] == "show ap radio-summary")
+            self.assertEqual(radio1["status"], "parsed")
+            self.assertEqual((radio1["capture"]["availability"], radio1["capture"]["relation"]), ("available", "same_attempt"))
+
+            # Round 2: radio parse_error -> failure capture published while last good Radio rows remain.
+            state2 = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+            radio2 = next(s for s in state2["sources"] if s["command"] == "show ap radio-summary")
+            self.assertEqual(radio2["status"], "parse_error")
+            self.assertEqual(radio2["capture"]["availability"], "available")
+            self.assertEqual(radio2["capture"]["relation"], "same_attempt")
+            self.assertNotEqual(radio2["capture"]["snapshot_id"], radio1["capture"]["snapshot_id"])
+            self.assertIsNotNone(radio2["last_success_at"])
+            self.assertIn("이전 값", str(state2["tables"]["Radio"][1]))
+            key = "a" * 64
+            grant = monitor.captures.open_recent("WLC-1", key, radio2["capture"]["snapshot_id"])
+            payload = monitor.captures.read_recent("WLC-1", key, grant.snapshot_id, grant.run_id, "show ap radio-summary")
+            self.assertEqual(payload["status"], "parse_error")
+            self.assertIn("Total Radios:3", payload["raw"])
+            monitor.captures.discard(key)
+
+            # Round 3: CPU >= 70% gates wireless -> radio keeps round 2 snapshot as previous_attempt.
+            state3 = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+            radio3 = next(s for s in state3["sources"] if s["command"] == "show ap radio-summary")
+            self.assertEqual(radio3["status"], "cpu_protection")
+            self.assertEqual(radio3["capture"]["snapshot_id"], radio2["capture"]["snapshot_id"])
+            self.assertEqual(radio3["capture"]["relation"], "previous_attempt")
+
+            # Round 4: unattributable raw response (sensitive line in raw) preserves previous snapshot with unattributable.
+            state4 = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+            radio4 = next(s for s in state4["sources"] if s["command"] == "show ap radio-summary")
+            self.assertEqual(radio4["capture"]["availability"], "unattributable")
+            self.assertEqual(radio4["capture"]["relation"], "previous_attempt")
+            self.assertEqual(radio4["capture"]["snapshot_id"], radio2["capture"]["snapshot_id"])
+
+    def test_capture_exceptions_budget_exhaustion_and_large_reply_do_not_break_collection(self):
+        from awqm.local_capture import CaptureStore, RAW_LIMIT
+
+        # Build a valid > 128 KiB AP Database response so capture truncates while parser parses every row.
+        rows = [[f"BIG-AP-{i:04d}", "GROUP", "535", f"192.0.{i // 250}.{i % 250 + 1}", "Up 1d",
+                 "198.51.100.1", "198.51.100.9", f"02:00:00:{i // 256:02x}:{i % 256:02x}:01", f"SER-{i:04d}"]
+                for i in range(1, 1301)]
+        big_inventory = table("AP Database",
+            ["Name", "Group", "AP Type", "IP Address", "Status", "Switch IP", "Standby IP", "Wired MAC Address", "Serial #"],
+            rows, f"Total APs:{len(rows)}")
+        self.assertGreater(len(big_inventory.encode("utf-8")), RAW_LIMIT)
+
+        responses = self._base_responses()
+        responses["show ap database long"] = big_inventory
+        factory, _, sessions = self._shell_factory(responses)
+        monitor = DeviceMonitor(session_factory=factory, interval=600)
+        self.addCleanup(monitor.close)
+        self.assertEqual(monitor.start(profile(), "pw", once=True).result(5), "success")
+        until(lambda: not monitor.state("WLC-1")["running"])
+        inv_source = next(s for s in monitor.state("WLC-1")["sources"] if s["command"] == "show ap database long")
+        # Parser received the full untruncated reply and parsed all 1300 APs.
+        self.assertEqual((inv_source["status"], inv_source["rows"]), ("parsed", 1300))
+        self.assertTrue(inv_source["capture"]["truncated"])
+        self.assertEqual(inv_source["capture"]["availability"], "available")
+
+        # Tiny byte budget -> capacity_limited capture metadata, normal parsing still succeeds.
+        tiny_store = CaptureStore(recent_max_bytes=64)
+        self.addCleanup(tiny_store.close)
+        factory2, _, _ = self._shell_factory(self._base_responses())
+        monitor2 = DeviceMonitor(session_factory=factory2, interval=600, captures=tiny_store)
+        self.addCleanup(monitor2.close)
+        self.assertEqual(monitor2.start(profile(), "pw", once=True).result(3), "success")
+        until(lambda: not monitor2.state("WLC-1")["running"])
+        radio_src = next(s for s in monitor2.state("WLC-1")["sources"] if s["command"] == "show ap radio-summary")
+        self.assertEqual((radio_src["status"], radio_src["rows"]), ("parsed", 2))
+        self.assertEqual(radio_src["capture"]["availability"], "capacity_limited")
+
+        # Injected exception in receive/finish/publish_recent must not close SSH or fail parsing.
+        factory3, _, sessions3 = self._shell_factory(self._base_responses())
+        monitor3 = DeviceMonitor(session_factory=factory3, interval=600)
+        self.addCleanup(monitor3.close)
+        real_begin = monitor3.captures.begin_recent
+
+        def exploding_begin(*args, **kwargs):
+            run = real_begin(*args, **kwargs)
+            run.receive = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("injected receive"))
+            run.finish = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("injected finish"))
+            return run
+
+        with patch.object(monitor3, "_publish"), \
+             patch.object(monitor3.captures, "begin_recent", exploding_begin), \
+             patch.object(monitor3.captures, "publish_recent", side_effect=RuntimeError("injected publish")):
+            session = factory3(profile(), "pw", stopped=threading.Event())
+            self.addCleanup(session.close)
+            state = monitor3._poll(profile(), session, threading.Event(), once=True)
+            self.assertIsNotNone(session.channel)
+            radio_ok = next(s for s in state["sources"] if s["command"] == "show ap radio-summary")
+            self.assertEqual((radio_ok["status"], radio_ok["rows"]), ("parsed", 2))

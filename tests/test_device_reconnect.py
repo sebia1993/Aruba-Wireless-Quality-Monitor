@@ -108,6 +108,14 @@ class DeviceReconnectTests(unittest.TestCase):
             calls.append(device.id)
             return Dropped() if device.id == "WLC-1" else Session(2)
         monitor = self.monitor(factory)
+        # Seed recent captures for both WLC-1 and WLC-2; key_changed on WLC-1 must invalidate only WLC-1.
+        for owner in ("WLC-1", "WLC-2"):
+            r = monitor.captures.begin_recent(owner, monitor.captures.identity_epoch(owner), f"seed-{owner}")
+            r.receive("show cpuload", raw=b"CPU-RAW", normalized="CPU-RAW", status="complete", page_transitions=0, prompt_seen=True)
+            r.finish("show cpuload", "CPU-RAW", {"blocks": []}, {"command_key": "show cpuload"}, status="parsed")
+            monitor.captures.publish_recent(r)
+        epoch1 = monitor.captures.identity_epoch("WLC-1")
+        epoch2 = monitor.captures.identity_epoch("WLC-2")
         monitor.start(profile(), "synthetic")
         monitor.start(profile(2), "synthetic")
         until(lambda: monitor.state("WLC-1")["status"] == "SSH 키 불일치")
@@ -115,6 +123,10 @@ class DeviceReconnectTests(unittest.TestCase):
         self.assertFalse(monitor.state("WLC-1")["tables"])
         self.assertTrue(monitor.state("WLC-2")["running"])
         self.assertEqual(calls.count("WLC-2"), 1)
+        self.assertGreater(monitor.captures.identity_epoch("WLC-1"), epoch1)
+        self.assertIsNone(monitor.captures.recent_metadata("WLC-1", "show cpuload"))
+        self.assertEqual(monitor.captures.identity_epoch("WLC-2"), epoch2)
+        self.assertIsNotNone(monitor.captures.recent_metadata("WLC-2", "show cpuload"))
     def test_background_rejection_cancels_other_backoffs_without_touching_healthy_session(self):
         recover = threading.Event()
         attempts = []
