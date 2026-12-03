@@ -243,6 +243,12 @@ def verify_capture(browser):
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
             assert len(devices.monitor.requests) == requests_after_start
 
+            historic_binding = page.evaluate("""() => {
+                const slot=snapshot.slots.find(slot=>slot.id==="WLC-1");
+                const source=slot.sources.find(item=>item.command==="show ap radio-summary");
+                return {owner:slot.id,command:source.command,snapshot_id:source.capture.snapshot_id,
+                        run_id:source.capture.run_id,captured_at:source.capture.captured_at};
+            }""")
             # 2) While modal is open, publish newer routine snapshot -> open dialog stays pinned to V1 and offers explicit switch.
             v2_run, _, v2_diag = devices.monitor.publish_recent(
                 "WLC-1", "show ap radio-summary", marker="ROUTINE-WLC-1-RADIO-V2", mode="routine",
@@ -251,6 +257,25 @@ def verify_capture(browser):
             page.evaluate("() => refresh()")
             expect(page.locator("#capture-update")).to_be_visible()
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+            # Open the retained first run in a second tab while a newer run is current.
+            # This exercises the presentation side of the server-validated Incident binding.
+            evidence_page=ctx.new_page()
+            try:
+                evidence_page.goto(base + "#settings=" + token)
+                evidence_page.wait_for_function("() => snapshot?.slots[0]?.sources?.length > 0")
+                assert evidence_page.evaluate("binding => localCapture.openEvidence(binding)", historic_binding)
+                expect(evidence_page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+                expect(evidence_page.locator("#capture-data")).not_to_contain_text("ROUTINE-WLC-1-RADIO-V2")
+                expect(evidence_page.locator("#capture-command")).to_be_disabled()
+                expect(evidence_page.locator("#capture-update")).to_be_hidden()
+                evidence_page.locator("#capture-close").click()
+                mismatch={**historic_binding, "captured_at":historic_binding["captured_at"]-1}
+                evidence_page.evaluate("binding => localCapture.openEvidence(binding)", mismatch)
+                expect(evidence_page.locator("#capture-notice")).to_contain_text("일치하지 않습니다.")
+                expect(evidence_page.locator("#capture-data")).to_be_empty()
+                assert len(devices.monitor.requests)==requests_after_start
+            finally:
+                evidence_page.close()
             page.locator("#capture-latest").click()
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
             expect(page.locator("#capture-update")).to_be_hidden()

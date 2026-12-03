@@ -84,7 +84,7 @@ assert(startIdx > 0 && endIdx > startIdx, "failed to slice interestPanel from di
 
 let fetchHandler = null;
 const sandbox = {
-  unified: null, desktopHost: false, sessionGeneration: 0,
+  unified: null, desktopHost: false,
   hostFetch: (...args) => sandbox.fetch(...args),
   listView: name => name === "history" || name === "workbench",
   console,

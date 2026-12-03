@@ -1561,9 +1561,10 @@ function interestPanel(parent){
     b.onclick=()=>{if(!expired){activeKind=k;draw();}};
     filters.append(b);return [k,b];
   });
-  panel.append(el("p","물리 AP와 Radio는 계정당 총 20건까지 저장할 수 있습니다. 단말 임시 ID는 현재 탭에서만 유지됩니다. 새로고침 후 계정 목록은 ‘서버 저장 목록 불러오기’로 조회하세요."),filters,body);
+  const loadLabel=desktopHost?"이 PC의 저장 목록 불러오기":"서버 저장 목록 불러오기";
+  panel.append(el("p","물리 AP와 Radio는 계정당 총 20건까지 저장할 수 있습니다. 단말 임시 ID는 현재 탭에서만 유지됩니다. 새로고침 후 ‘"+loadLabel+"’에서 다시 조회하세요."),filters,body);
   const controls=el("div",null,"pager");
-  const loadSaved=el("button","서버 저장 목록 불러오기");
+  const loadSaved=el("button",loadLabel);
   const clear=el("button","관심 전체 해제");
   clear.title="현재 탭의 표시 목록만 비웁니다. 계정 저장 목록은 삭제하지 않습니다.";
   const clearSaved=el("button","계정 저장 전체 삭제");
@@ -1630,7 +1631,7 @@ function interestPanel(parent){
       }
       if(item.kind==="radios"||item.kind==="aps"){
         if(!item.saved){
-          const saveServer=el("button","서버 저장");
+          const saveServer=el("button",desktopHost?"이 PC에 저장":"서버 저장");
           saveServer.onclick=async()=>{
             if(expired||!interestTargets.has(key))return;
             const gen=sessionGeneration;

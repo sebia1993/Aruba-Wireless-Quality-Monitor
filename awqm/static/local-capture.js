@@ -15,7 +15,7 @@
   const modeLabels = {routine:"일반 점검", once:"1회 실행"};
   const dialog = $("capture-view");
   let viewer = null, grantTimer = null;
-  let requestOrder = 0;
+  let requestOrder = 0, evidenceIdentity = null;
   let shownSnapshot = null, openerIdentity = null, outsidePointer = null;
 
   function randomKey() {
@@ -65,7 +65,7 @@
     captureEditor.reset();
     ++requestOrder;
     releaseViewerGrant();
-    shownSnapshot = viewer = openerIdentity = outsidePointer = null;
+    shownSnapshot = viewer = openerIdentity = outsidePointer = evidenceIdentity = null;
     $("capture-retry").hidden = true;
     $("capture-data").setAttribute("aria-busy", "false");
     $("capture-data").replaceChildren();
@@ -80,7 +80,8 @@
     const trigger = openerIdentity;
     clearDialog();
     // Routine refresh replaces the table rows, including the button that opened this dialog.
-    if (trigger) {
+    if (trigger?.element?.isConnected) trigger.element.focus({preventScroll:true});
+    else if (trigger) {
       const row = Array.from($("source-results").rows).find(item =>
         item.dataset.slot === trigger.slotId && item.dataset.command === trigger.command);
       row?.querySelector(".raw-open")?.focus({preventScroll:true});
@@ -129,6 +130,10 @@
     $("capture-data").replaceChildren();
     $("capture-notice").dataset.incomplete = "false";
     $("capture-notice").textContent = "열람 권한이 만료되었습니다. 최근 원문 열기를 누르거나 다시 열어 확인하세요.";
+    if (evidenceIdentity) {
+      $("capture-notice").textContent = "이 시점의 원문 열람이 만료되었습니다. 장애 근거에서 다시 여세요.";
+      return;
+    }
     const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
     const ownerSource = ownerSlot?.sources.find(s => s.command === viewer.command);
     if (ownerSource?.capture?.snapshot_id) {
@@ -138,6 +143,7 @@
   }
   function renderPageContext() {
     if (!shownSnapshot?.contextNode) return;
+    if(evidenceIdentity){shownSnapshot.contextNode.hidden=true;return;}
     const {slotId, command, runId, contextNode} = shownSnapshot;
     const owner = snapshot?.slots.find(slot => slot.id === slotId);
     const current = owner?.sources.find(s => s.command === command);
@@ -188,6 +194,7 @@
           ownerSlot.hostname_status === "key_changed" || currentUser !== viewer.username || revoked) {
         clearDialog();
       } else {
+        if(evidenceIdentity){hideUpdateBanner();return;}
         updateCommandMenuLabels(ownerSlot);
         renderPageContext();
         const latestId = ownerSource?.capture?.snapshot_id || null;
@@ -345,7 +352,9 @@
     ].filter(Boolean).join(" · ");
 
     let lead = "";
-    if (metaContext?.availability === "unattributable" && isPrev) {
+    if (evidenceIdentity) {
+      lead = "선택한 장애 근거의 수집 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
+    } else if (metaContext?.availability === "unattributable" && isPrev) {
       lead = "해당 명령의 응답인지 확인할 수 없어 이 시도의 원문은 제공되지 않습니다. 아래 원문은 이전 실행입니다.";
     } else if (metaContext?.availability === "capacity_limited" && isPrev) {
       lead = "보관 용량 한도로 이번 시도의 원문을 저장하지 못했습니다. 아래 원문은 이전 실행입니다.";
@@ -415,7 +424,7 @@
 
     const currentUser = snapshot?.account?.username || "";
     const cap = ownerSource?.capture || null;
-    const targetSnapshotId = explicitSnapshotId || cap?.snapshot_id || null;
+    const targetSnapshotId = evidenceIdentity?.snapshot_id || explicitSnapshotId || cap?.snapshot_id || null;
     if (!targetSnapshotId) {
       viewer = {mode:"empty", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
         command, snapshotId:null, runId:ownerSource?.run_id || null, grantKey:null, grantExpires:0,
@@ -458,6 +467,12 @@
         refresh();
         return;
       }
+      if(evidenceIdentity && (opened.snapshot_id!==evidenceIdentity.snapshot_id || opened.run_id!==evidenceIdentity.run_id ||
+          opened.command!==evidenceIdentity.command || opened.captured_at!==evidenceIdentity.captured_at)){
+        releaseViewerGrant();
+        $("capture-notice").textContent="선택한 장애 근거와 원문의 장비·명령·시각이 일치하지 않습니다.";
+        return;
+      }
       viewer.runId = opened.run_id;
       viewer.capturedAt = opened.captured_at;
       viewer.captureMode = opened.mode;
@@ -474,7 +489,15 @@
       clearTimeout(grantTimer);
       viewer.grantExpires = Math.min(viewer.grantExpires, Date.now() + capture.expires_in_ms);
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, viewer.grantExpires - Date.now()));
-      showData(capture, ownerSlot, ownerSource, viewer);
+      if(evidenceIdentity && (capture.run_id!==evidenceIdentity.run_id || capture.command!==evidenceIdentity.command ||
+          capture.captured_at!==evidenceIdentity.captured_at)){
+        releaseViewerGrant();
+        $("capture-notice").textContent="원문의 실행 정보가 선택한 근거와 일치하지 않습니다.";
+        return;
+      }
+      const sourceAtCapture=evidenceIdentity && ownerSource?.run_id!==capture.run_id ? null : ownerSource;
+      showData(capture, ownerSlot, sourceAtCapture, viewer);
+      if(evidenceIdentity) $("capture-meta").prepend("선택한 장애 근거 시점 · ");
     } catch (e) {
       if (!current()) return;
       releaseViewerGrant();
@@ -495,15 +518,18 @@
       }
     }
   }
-  function open(slot, source) {
-    openerIdentity = {slotId:slot.id, command:source.command};
+  function open(slot, source, binding = null) {
+    evidenceIdentity=binding;
+    openerIdentity = {slotId:slot.id, command:source.command,element:binding?document.activeElement:null};
     const menu = $("capture-command");
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;
     menu.replaceChildren();
-    const candidates = (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
+    menu.disabled=Boolean(binding);
+    const candidates = binding ? [source] : (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
     for (const item of candidates) {
-      const capAt = item.capture?.captured_at ? formatKst(item.capture.captured_at) : null;
+      const stamp=binding?.captured_at ?? item.capture?.captured_at;
+      const capAt = stamp ? formatKst(stamp) : null;
       const option = new Option(item.label + " · " + item.command + (capAt ? " (" + capAt + ")" : ""), item.command);
       option.dataset.run = item.run_id || "";
       option.dataset.snapshot = item.capture?.snapshot_id || "";
@@ -511,10 +537,10 @@
     }
     menu.value = source.command;
     if (!dialog.open) dialog.showModal();
-    load();
+    load(binding?.snapshot_id);
   }
   function openLatest() {
-    if (!viewer) return;
+    if (!viewer || evidenceIdentity) return;
     const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
     const ownerSource = ownerSlot?.sources.find(s => s.command === viewer.command);
     const latestId = ownerSource?.capture?.snapshot_id || null;
@@ -525,7 +551,14 @@
     const {snapshotId, availability, relation, captureMode, capturedAt} = viewer;
     load(snapshotId, {availability, relation, captureMode, capturedAt});
   }
-  window.localCapture = {open, clear:clearDialog, update, checkLease};
+  function openEvidence(binding) {
+    const slot = snapshot?.slots.find(item => item.id === binding.owner);
+    const source = slot?.sources.find(item => item.command === binding.command);
+    if (!source || !binding.snapshot_id || !binding.run_id || !Number.isSafeInteger(binding.captured_at)) return false;
+    open(slot, source, binding);
+    return true;
+  }
+  window.localCapture = {open, openEvidence, clear:clearDialog, update, checkLease};
   $("capture-retry").addEventListener("click", retryRead);
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());
