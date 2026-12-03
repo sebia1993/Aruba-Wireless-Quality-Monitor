@@ -137,6 +137,43 @@
     const selectedStructure = matched ? safe.structure : structure;
     node.replaceChildren(...cliStructureLines(selectedStructure).map(text => el("p", text)));
   }
+  function renderRawConsole(result) {
+    const consoleBox = el("div");
+    consoleBox.className = "capture-raw-console";
+
+    const bar = el("div");
+    bar.className = "capture-raw-console__bar";
+    const barTitle = el("span");
+    barTitle.className = "capture-raw-console__bar-title";
+    const glyph = el("span", ">_");
+    glyph.className = "capture-raw-console__glyph";
+    glyph.setAttribute("aria-hidden", "true");
+    const title = el("span", "CLI OUTPUT");
+    title.className = "capture-raw-console__title";
+    barTitle.append(glyph, title);
+    const badge = el("span", "읽기 전용");
+    badge.className = "capture-raw-console__badge";
+    bar.append(barTitle, badge);
+
+    const commandRow = el("div");
+    commandRow.className = "capture-raw-console__command";
+    const label = el("span", "명령");
+    label.className = "capture-raw-console__label";
+    const value = el("span", result.command);
+    value.className = "capture-raw-console__value";
+    commandRow.append(label, value);
+
+    const pre = el("pre", result.raw);
+    pre.className = "capture-raw-console__text";
+    pre.tabIndex = 0;
+    pre.setAttribute("aria-label", "SSH 수신 원문 출력");
+
+    const footer = el("div", "로컬 캡처 · 읽기 전용");
+    footer.className = "capture-raw-console__footer";
+
+    consoleBox.append(bar, commandRow, pre, footer);
+    return consoleBox;
+  }
   function showData(result) {
     const message = $("capture-notice"), panel = $("capture-data");
     message.dataset.incomplete = String(result.incomplete);
@@ -144,7 +181,7 @@
       transport[result.transport] || "수신 확인 불가", "페이지 전환 " + result.page_transitions + "회",
       result.prompt_seen ? "종료 프롬프트 확인됨" : "종료 프롬프트 미확인",
       result.truncated ? "캡처 한도 초과" : "", "실행 ID " + result.run_id, result.command].filter(Boolean).join(" · ");
-    section(panel, "① SSH 수신 원문", el("pre", result.raw));
+    section(panel, "① SSH 수신 원문", renderRawConsole(result));
     section(panel, "② 정규화 후 텍스트", el("pre", result.normalized));
     const wrap = el("div"); wrap.className = "table-wrap";
     if (result.table.blocks.some(block => block.kind === "preview")) {
