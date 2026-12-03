@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -108,6 +109,27 @@ class LocalDiagnosticsTests(unittest.TestCase):
             self.assertEqual(evidence["slot_id"],controller.id)
             self.assertEqual(evidence["command"],"show ap radio-summary")
             self.assertIsNone(self.diag.capture_evidence(rid,binding["observed_at"]-1))
+            # Replace the raw capture with a new run in exactly the same observation second.
+            # The engine already committed this Radio; the new snapshot is not its provenance.
+            captures = monitor.captures
+            epoch = captures.identity_epoch(controller.id)
+            cmd = evidence["command"]
+            run = captures.begin_recent(controller.id,epoch,"synthetic-second-run")
+            raw = shell.responses[cmd]
+            diag = {"source_kind":"ssh","prompt_status":"matched","command_key":cmd}
+            run.receive(cmd,raw=raw.encode(),normalized=raw,status="complete",page_transitions=0,prompt_seen=True)
+            run.finish(cmd,raw,{"blocks":[]},diag,status="parsed")
+            captures.publish_recent(run)
+            source = dict(command=cmd,status="parsed",run_id=run.run_id,diagnostics=diag,
+                          capture=captures.source_sidecar(controller.id,cmd,source_run_id=run.run_id,source_status="parsed"))
+            self.assertEqual(source["capture"]["availability"],"available")
+            self.assertNotEqual(source["capture"]["snapshot_id"],binding["snapshot_id"])
+            worker = self.diag._runtime.engine.workers[controller.id]
+            self.diag.accept(controller.id,shell,{cmd:worker.latest[cmd].data},{cmd:binding["observed_at"]},
+                             [source],[source],captures,epoch,started=time.monotonic(),stopped=threading.Event(),
+                             supplemental=False)
+            self.assertEqual(self.diag._bindings[controller.id][0]["snapshot_id"],binding["snapshot_id"])
+            self.assertIsNone(self.diag.capture_evidence(rid,binding["observed_at"]))
             monitor.captures.invalidate_owner(controller.id)
             self.assertIsNone(self.diag.capture_evidence(rid,binding["observed_at"]))
         monitor.stop(controller.id)

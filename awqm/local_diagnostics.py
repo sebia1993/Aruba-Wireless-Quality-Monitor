@@ -37,6 +37,12 @@ def _safe_user_root(root):
 
 
 class _LocalStore(Store):
+    def _save_observations(self, rows, max_items):
+        return super()._save_observations(rows,max_items,on_commit=self._commit_keys)
+
+    def _commit_keys(self, keys):
+        self.new_sample_keys = frozenset(keys)
+
     @contextmanager
     def _db(self, path):
         path = safe_path(self.root, Path(path).name)
@@ -222,13 +228,14 @@ class LocalDiagnostics:
 
     def _pulse(self, frames):
         try:
-            self._publish_frames(frames)
+            return self._publish_frames(frames)
         except Exception as exc:
             self._fail(self._error or type(exc).__name__)
             raise RuntimeError("진단 이력을 저장하거나 읽을 수 없습니다.") from exc
 
     def _publish_frames(self, frames):
         engine = self._runtime.engine
+        engine.store.new_sample_keys = frozenset()
         result = engine.pulse(external_frames=frames)
         if engine.error:
             self._fail(engine.error)
@@ -237,6 +244,7 @@ class LocalDiagnostics:
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
+        return engine.store.new_sample_keys
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
                *, started, stopped, supplemental):
@@ -264,10 +272,10 @@ class LocalDiagnostics:
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
             worker.schedule.protection.account(started,worker.clock())
-            self._pulse({slot_id:engine.observation_frame(worker,last)})
+            committed = self._pulse({slot_id:engine.observation_frame(worker,last)})
             radio = next((s for s in sources if s["command"] == RADIO),None)
             if radio and RADIO in at and radio["status"] == "parsed":
-                self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO])
+                self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
             if (not supplemental or stopped.is_set() or worker.schedule.protection.effective(worker.clock()) != "normal"
                     or not 0 <= (readings.get(CPU) if CPU in readings else 100) < 70
                     or time.monotonic() + 1 >= started + 30):
@@ -284,11 +292,15 @@ class LocalDiagnostics:
             if reading is not None:
                 self._pulse({slot_id:engine.observation_frame(worker,reading)})
                 if radio and RADIO in at and radio["status"] == "parsed":
-                    self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO])
+                    self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
             if reading and reading.status == "transport_error":
                 return True
 
-    def _bind(self, engine, slot, source, captures, epoch, at):
+    def _bind(self, engine, slot, source, captures, epoch, at, committed):
+        # A different run can share the same Radio ID, second and connection.
+        # Bind only raw keys actually staged and committed by this cycle.
+        if not committed:
+            return
         side = source.get("capture") or {}
         run = source.get("run_id")
         meta = captures.recent_metadata(slot,RADIO) if captures else None
@@ -309,7 +321,7 @@ class LocalDiagnostics:
             return
         prefix = snapshot.field_tag+"|"+snapshot.field_connection+"|"
         rows = {rid:context for rid,(context,q) in engine.quality_ledger.cache.items()
-                if q["observed_at"] == at and context.startswith(prefix)}
+                if (rid,at) in committed and q["observed_at"] == at and context.startswith(prefix)}
         if rows:
             self._bindings[slot] = (binding,rows)
             if len(self._bindings) > RECENT_MAX_SNAPSHOTS:

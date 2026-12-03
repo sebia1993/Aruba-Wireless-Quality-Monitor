@@ -400,12 +400,13 @@ class DeviceMonitor:
     def _release_idle_owner(self):
         # Called under _lock, only after all pending logins and session closes
         # have drained. A close failure retains the guard until process exit.
-        if not self._slots and self._owner is not None and not self._owner_failed:
+        if not self._slots and self._owner is not None:
             try:
                 if self.diagnostics is not None:
                     self.diagnostics.close_writer()
-                self._owner.__exit__(None, None, None)
-                self._owner = None
+                if not self._owner_failed:
+                    self._owner.__exit__(None, None, None)
+                    self._owner = None
             except Exception:
                 # Never report a safe handoff after a failed kernel close.
                 self._owner_failed = True
@@ -711,7 +712,11 @@ class DeviceMonitor:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
             except Exception as exc:
-                if session is None:
+                if self.diagnostics is not None and not probe and self.diagnostics.status()["storage_error"]:
+                    result = "storage_error"
+                    final = dict(status="진단 저장 실패 · 수집 중지", cli="저장 공간과 접근 권한 확인",
+                                 connection="연결 종료" if session is not None else "연결 대기")
+                elif session is None:
                     status, connection, cli = _login_failure(exc)
                     final = dict(status=status, connection=connection, cli=cli)
                     result = {"인증 실패": "auth_failed", "SSH 키 불일치": "key_changed",

@@ -159,7 +159,7 @@ class Store:
         """
         return self._save_observations(rows,6000)
 
-    def _save_observations(self,rows,max_items):
+    def _save_observations(self,rows,max_items,*,on_commit=None):
         items={}
         for row in rows:
             x=self._encode(row)
@@ -197,7 +197,10 @@ class Store:
                 for day in {x[3] for x in staged}:
                     c.execute("""INSERT INTO aggregate_manifest(day,revision) VALUES(?,1)
                       ON CONFLICT(day) DO UPDATE SET revision=revision+1""",(day,))
-            return self.recover()
+            advanced = self.recover()
+            if on_commit is not None:
+                on_commit((rid,stamp) for rid,stamp,_,_ in staged)
+            return advanced
 
     def recover(self):
         """Replay uncommitted stages. Raw insertion and latest update are idempotent."""
