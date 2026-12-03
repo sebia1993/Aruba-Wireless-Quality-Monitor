@@ -9,7 +9,7 @@ from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from . import __version__
 from .collection_owner import CollectionBusy
 from .collector import AP
-from .device_monitor import DeviceMonitor, projected_row_count
+from .device_monitor import ASSOCIATION, CPU, DeviceMonitor, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
 from .local_capture import CaptureStore, VIEW_KEY
@@ -18,11 +18,20 @@ from .service_config import ID
 PAGE_SIZE = 100
 TABLES = ("장비", "AP", "Radio", "SSID / BSSID", "명령 결과")
 SEARCH_FIELDS = {"AP": (0, 1, 2), "Radio": (0,), "SSID / BSSID": (0, 1, 2)}
+DASHBOARD_COMMANDS = {"cpu": CPU, "active_connections": ASSOCIATION}
 MAC_QUERY = re.compile(r"(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4})", re.I)
 
 
 def _mac(value):
     return re.sub(r"[:.\-]", "", value).casefold() if MAC_QUERY.fullmatch(value) else None
+
+
+def _dashboard_metric(source, live):
+    value, stamp = source.get("value"), source.get("last_success_at")
+    if value is None or stamp is None:
+        return {"value": None, "observed_at": None, "status": "unmeasured"}
+    current = live and source.get("status") == "parsed" and not source.get("stale")
+    return {"value": value, "observed_at": stamp, "status": "current" if current else "previous"}
 
 
 def _search_rows(states, names, table, query):
@@ -162,11 +171,23 @@ class DeviceWeb:
             names[slot] = hostname
             raw_sources = state.get("sources", [])
             safe_sources = []
+            metric_sources = {}
             for src in raw_sources:
                 if not isinstance(src, dict):
                     continue
                 item = {k: src[k] for k in ("command", "label", "status", "rows", "reason_code",
                         "diagnostics", "stale", "last_success_at", "last_attempt_at", "next_due_at") if k in src}
+                command = item.get("command")
+                if command in (CPU, ASSOCIATION):
+                    value = src.get("value")
+                    if ((command == CPU and type(value) in (int, float) and 0 <= value <= 100)
+                            or (command == ASSOCIATION and type(value) is int and value >= 0)):
+                        item["value"] = value
+                    stamp = item.get("last_success_at")
+                    # The browser represents Unix timestamps up to 10^8 days from the epoch.
+                    if type(stamp) not in (int, float) or not 0 <= stamp <= 8_640_000_000_000:
+                        item["last_success_at"] = None
+                    metric_sources[command] = item
                 run_id = src.get("run_id")
                 if isinstance(run_id, str) and re.fullmatch(r"[a-f0-9]{32}", run_id):
                     item["run_id"] = run_id
@@ -175,6 +196,7 @@ class DeviceWeb:
                 if "reason_code" in item and item["reason_code"] not in PARSE_REASON_LABELS:
                     item["reason_code"] = None
                 safe_sources.append(item)
+            live = state.get("running", False) and not state.get("stale", False)
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
                 "hostname": hostname, "hostname_checked_at": checked_at,
@@ -184,6 +206,8 @@ class DeviceWeb:
                 "observed_host": observed.host if observed else None,
                 "status": state.get("status", "대기"), "running": state.get("running", False),
                 "stale": state.get("stale", False), "observed_at": state.get("observed_at"),
+                "summary": {name: _dashboard_metric(metric_sources.get(command, {}), live)
+                            for name, command in DASHBOARD_COMMANDS.items()},
                 "connection": state.get("connection", "미연결"), "cli": state.get("cli", "미실행"),
                 "observation": state.get("observation") or "미측정",
                 "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import paramiko
 
-from awqm.device_monitor import DeviceMonitor, _ObservationHistory, _time_string
+from awqm.device_monitor import ASSOCIATION, CPU, DeviceMonitor, _ObservationHistory, _time_string
 from awqm.diagnostic import collect_readings
 from awqm.device_profiles import DeviceProfile, DeviceShellUnavailable, HostKeyMismatch
 from awqm.collector import HostKeyUnapproved
@@ -48,6 +48,62 @@ class DeviceMonitorTests(unittest.TestCase):
         until(lambda: not monitor.state("WLC-1")["running"])
         self.assertTrue(session.closed)
         return monitor.state("WLC-1")
+
+    def test_dashboard_metrics_keep_last_complete_values(self):
+        session = Session()
+        monitor = self.monitor(lambda *args, **kwargs: session)
+        history = _ObservationHistory()
+        complete_at = 1_700_000_000
+        fields = ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"]
+        clients = [["DEMO-AP-001", "02:ff:00:01:00:01", f"02:00:00:01:00:{n:02x}",
+                    "y", "y", "DEMO-GUEST", "A"] for n in range(1, 5)]
+        session.responses[CPU] = "user 10%, system 7%, idle 83%"
+        session.responses[ASSOCIATION] = table("Association Table", fields, clients, "Num Clients:4")
+
+        def poll(epoch):
+            def collect_at(session, **kwargs):
+                return collect_readings(session, wall=lambda: epoch, **kwargs)
+            with patch.object(monitor, "_publish"), patch("awqm.device_monitor.collect_readings", collect_at):
+                state = monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+            return {s["command"]: s for s in state["sources"]}
+
+        first = poll(complete_at)
+        self.assertEqual((first[CPU].get("value"), first[ASSOCIATION].get("value")), (17, 4))
+        self.assertTrue(all("value" not in s for cmd, s in first.items() if cmd not in (CPU, ASSOCIATION)))
+        clients[-1][2] = "invalid"
+        session.responses[ASSOCIATION] = table("Association Table", fields, clients, "Num Clients:4")
+        second = poll(complete_at + 60)
+        self.assertEqual((second[ASSOCIATION]["status"], second[ASSOCIATION]["rows"],
+                          second[ASSOCIATION]["value"], second[ASSOCIATION]["last_success_at"]),
+                         ("partial", 3, 4, complete_at))
+        session.responses[CPU] = "% Permission denied"
+        third = poll(complete_at + 120)
+        self.assertEqual((third[CPU]["status"], third[CPU]["value"], third[CPU]["last_success_at"]),
+                         ("permission_denied", 17, complete_at + 60))
+        self.assertEqual((third[ASSOCIATION]["status"], third[ASSOCIATION]["value"],
+                          third[ASSOCIATION]["last_success_at"]), ("cpu_protection", 4, complete_at))
+
+    def test_restarting_the_same_slot_keeps_measured_values_while_reauthentication_is_pending(self):
+        reconnect = threading.Event()
+        first = Session()
+        def connect(p, password, *, stopped):
+            if first.closed:
+                reconnect.wait(timeout=2)
+                raise HostKeyMismatch()
+            return first
+        monitor = self.monitor(connect)
+        self.addCleanup(reconnect.set)
+        monitor.start(profile(), "session-only", once=True)
+        until(lambda: not monitor.state("WLC-1")["running"])
+        monitor.start(profile(), "session-only")
+        pending = monitor.state("WLC-1")
+        self.assertTrue(pending["stale"])
+        metrics = {s["command"]: (s.get("value"), s.get("run_id")) for s in pending["sources"]}
+        self.assertEqual(metrics.get(CPU), (20, None))
+        self.assertEqual(metrics.get(ASSOCIATION), (8, None))
+        reconnect.set()
+        until(lambda: not monitor.state("WLC-1")["running"])
+        self.assertFalse(monitor.state("WLC-1")["sources"])
 
     def test_partial_associations_keep_positive_rows_but_do_not_imply_a_complete_count(self):
         session = Session()

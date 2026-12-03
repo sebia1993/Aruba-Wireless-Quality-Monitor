@@ -350,6 +350,13 @@ class DeviceMonitor:
             if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
                 initial.update(tables=previous["tables"], observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
+                # Carry the last complete metrics while the same slot reauthenticates.
+                # New runs acquire their own command diagnostics and capture IDs.
+                initial["sources"] = [
+                    dict(command=s["command"], label=s["label"], status="not_run",
+                         value=s["value"], last_success_at=s["last_success_at"])
+                    for s in previous["sources"] if s.get("value") is not None
+                    and s["command"] in (CPU, ASSOCIATION)]
             self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중")
             login = Future()
             request = (profile, password, once, probe, self._login_generation, capture, detail, login)
@@ -731,11 +738,15 @@ class DeviceMonitor:
                             trace["projected_rows"] = projected_row_count(cmd, table, tables[table][1])
                     if capture is not None and outcome.get("run_id") == capture.run_id:
                         capture.finalize_diagnostics(cmd, diag)
-                sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
-                                    run_id=outcome.get("run_id"),
-                                    reason_code=reason_code, diagnostics=diag,
-                                    last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
-                                    next_due_at=next_due))
+                source = dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
+                              run_id=outcome.get("run_id"), reason_code=reason_code, diagnostics=diag,
+                              last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
+                              next_due_at=next_due)
+                if cmd == CPU:
+                    source["value"] = values.get(CPU)
+                elif cmd == ASSOCIATION:
+                    source["value"] = values[ASSOCIATION][0] if ASSOCIATION in values else None
+                sources.append(source)
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           stale=(failed_transport or not at) and observed_at is not None,
                           observation=_observation_status(visible_outcomes, cpu, failed_transport),

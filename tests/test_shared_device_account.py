@@ -1,5 +1,6 @@
 """Common WLC login, migration and sequential admission without network access."""
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -11,10 +12,10 @@ from unittest.mock import patch
 
 import paramiko
 
-from awqm.device_monitor import DeviceMonitor
+from awqm.device_monitor import ASSOCIATION, CPU, DeviceMonitor
 from awqm.device_profiles import DeviceProfile, DeviceShellUnavailable, HostKeyMismatch, Profiles
 from awqm.device_web import DeviceWeb
-from tools.fixtures.fixture_session import FixtureSession
+from tools.fixtures.fixture_session import FixtureSession, table
 
 
 READ = {"action":"read", "id":"WLC-1", "table":"AP", "page":0}
@@ -33,6 +34,84 @@ class SharedAccountTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())) / "desktop"
         self.store = Profiles(self.root)
+
+    def test_dashboard_read_preserves_zero_and_missing_without_starting_collection(self):
+        session = FixtureSession(1)
+        session.responses[CPU] = "user 0%, system 0%, idle 100%"
+        session.responses[ASSOCIATION] = table("Association Table",
+            ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"], [], "Num Clients:0")
+        connections = []
+        def connect(profile, password, *, stopped):
+            connections.append(profile.id)
+            return session
+
+        monitor = DeviceMonitor(connect, interval=600)
+        web = DeviceWeb(self.store, monitor)
+        self.addCleanup(web.close)
+        self.store.configure_shared("common", "session-only", False, HOSTS[:2])
+        with patch.object(session, "run", wraps=session.run) as commands:
+            monitor.start(self.store.list()[0], "session-only")
+            until(lambda: monitor.state("WLC-1").get("observed_at") is not None)
+            command_count = commands.call_count
+            for request in (READ, {"action":"search", "query":"DEMO", "table":"Radio", "page":0}):
+                snapshot = web.dispatch(request)
+                first, second = snapshot["slots"]
+                self.assertIn("summary", first)
+                stamps = {s["command"]: s["last_success_at"] for s in first["sources"]}
+                for name, command in (("cpu", CPU), ("active_connections", ASSOCIATION)):
+                    self.assertGreater(stamps[command], 0)
+                    self.assertEqual(first["summary"][name], {"value":0, "observed_at":stamps[command], "status":"current"})
+                    self.assertEqual(second["summary"][name], {"value":None, "observed_at":None, "status":"unmeasured"})
+                self.assertFalse(snapshot["handoff_pending"])
+            self.assertEqual(connections, ["WLC-1"])
+            self.assertEqual(commands.call_count, command_count)
+            self.assertTrue(monitor.state("WLC-1")["running"])
+            self.assertFalse(session.closed)
+            monitor.stop("WLC-1")
+            stopped = web.dispatch(READ)["slots"][0]["summary"]
+            self.assertEqual(stopped["cpu"], {"value":0, "observed_at":stamps[CPU], "status":"previous"})
+            self.assertEqual(stopped["active_connections"], {"value":0, "observed_at":stamps[ASSOCIATION], "status":"previous"})
+
+    def test_dashboard_summary_survives_safe_source_projection(self):
+        self.store.configure_shared("common", "session-only", False, HOSTS[:1])
+        web = DeviceWeb(self.store, DeviceMonitor())
+        self.addCleanup(web.close)
+        state = dict(running=True, stale=False, observed_at=300, sources=[
+            dict(command=CPU, status="parsed", value=17.5, last_success_at=100, run_id="a"*32,
+                 diagnostics={"command_key":CPU, "unexpected":"raw-marker"}, extra="raw-marker"),
+            dict(command=ASSOCIATION, status="partial", value=4, last_success_at=90, rows=2,
+                 run_id="bad-run-marker"),
+            dict(command="show ap radio-summary", status="parsed", value="raw-marker", last_success_at=300)])
+        with patch.object(web.monitor, "state", return_value=state):
+            slot = web.dispatch(READ)["slots"][0]
+            self.assertEqual(slot.get("summary"), {
+                "cpu":{"value":17.5, "observed_at":100, "status":"current"},
+                "active_connections":{"value":4, "observed_at":90, "status":"previous"}})
+            self.assertEqual(slot["sources"][0]["run_id"], "a"*32)
+            self.assertNotIn("raw-marker", str(slot))
+            self.assertNotIn("bad-run-marker", str(slot))
+            state["sources"][0]["stale"] = True
+            self.assertEqual(web.dispatch(READ)["slots"][0]["summary"]["cpu"]["status"], "previous")
+            state.update(stale=True)
+            state["sources"][0]["stale"] = False
+            self.assertEqual(web.dispatch(READ)["slots"][0]["summary"]["cpu"]["status"], "previous")
+
+    def test_dashboard_metrics_reject_invalid_values_and_times(self):
+        self.store.configure_shared("common", "session-only", False, HOSTS[:1])
+        web = DeviceWeb(self.store, DeviceMonitor())
+        self.addCleanup(web.close)
+        invalid = (None, True, "4", float("nan"), float("inf"), -1)
+        commands = ((CPU, "cpu", (*invalid, 101)), (ASSOCIATION, "active_connections", (*invalid, 1.5)))
+        for command, name, bad_values in commands:
+            cases = [(value, 100) for value in bad_values] + [(1, stamp) for stamp in (*invalid, 10**16)]
+            for value, stamp in cases:
+                source = dict(command=command, value=value, last_success_at=stamp, status="parsed")
+                with self.subTest(command=command, value=value, stamp=stamp), patch.object(
+                        web.monitor, "state", return_value=dict(running=True, sources=[source])):
+                    slot = web.dispatch(READ)["slots"][0]
+                    self.assertIn("summary", slot)
+                    self.assertEqual(slot["summary"][name], {"value":None, "observed_at":None, "status":"unmeasured"})
+                    json.dumps(slot, allow_nan=False)
 
     def test_legacy_credentials_stay_unused_and_trust_follows_the_same_host(self):
         self.assertEqual(self.store.shared_credentials(), ("", "", False))
