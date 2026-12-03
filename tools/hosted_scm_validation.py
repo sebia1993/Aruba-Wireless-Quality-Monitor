@@ -135,12 +135,13 @@ def require_hosted():
             "A disposable GitHub-hosted service-lifecycle job is required")
 
 
-def verify_coexistence(service_user, service_password, stop):
+def verify_coexistence(service_user, service_password, expected_service_sid, stop):
     """Exercise the real candidate service guard across two distinct Windows SIDs."""
     import win32con
     import win32net
     import win32security as security
     from awqm.collection_owner import CollectionBusy, collection_lease, local_collection_lease
+    from awqm.desktop_app import service_state
     from awqm.device_monitor import DeviceMonitor
     from awqm.device_profiles import DeviceProfile
 
@@ -177,7 +178,7 @@ def verify_coexistence(service_user, service_password, stop):
     with ExitStack() as cleanup:
         username = "AwqmDesk"+secrets.token_hex(4)
         password = secrets.token_urlsafe(24)+"aA1!"
-        provision_account(username,password,service_logon=False)
+        expected_desktop_sid = provision_account(username,password,service_logon=False)
         cleanup.callback(win32net.NetUserDel,None,username)
         desktop = security.LogonUser(username,".",password,win32con.LOGON32_LOGON_INTERACTIVE,
                                      win32con.LOGON32_PROVIDER_DEFAULT)
@@ -186,11 +187,15 @@ def verify_coexistence(service_user, service_password, stop):
                                      win32con.LOGON32_PROVIDER_DEFAULT)
         cleanup.callback(service.Close)
         admin = security.CreateWellKnownSid(security.WinBuiltinAdministratorsSid,None)
-        desktop_sid = security.GetTokenInformation(desktop,security.TokenUser)[0]
-        service_sid = security.GetTokenInformation(service,security.TokenUser)[0]
-        require(desktop_sid != service_sid,"Distinct Windows principals required")
+        desktop_sid = security.ConvertSidToStringSid(security.GetTokenInformation(desktop,security.TokenUser)[0])
+        service_sid = security.ConvertSidToStringSid(security.GetTokenInformation(service,security.TokenUser)[0])
+        require(desktop_sid == expected_desktop_sid and service_sid == expected_service_sid and desktop_sid != service_sid,
+                "Distinct provisioned Windows principals required")
+        # Query the already-open logon token. Even a disabled or deny-only
+        # Administrators SID disqualifies this standard-user fixture.
+        groups = security.GetTokenInformation(desktop,security.TokenGroups)
+        require(groups and all(sid != admin for sid, _attributes in groups),"Non-administrative desktop token required")
         with impersonate(desktop):
-            require(not security.CheckTokenMembership(None,admin),"Non-administrative desktop token required")
             writer = ForbiddenWriter()
             monitor = DeviceMonitor(forbidden_ssh,owner_factory=local_collection_lease,diagnostics=writer)
             try:
@@ -205,6 +210,7 @@ def verify_coexistence(service_user, service_password, stop):
         stop()
         with ExitStack() as desktop_owner:
             with impersonate(desktop):
+                require(service_state() == "stopped", "Standard user could not verify the clean SCM stop")
                 desktop_owner.enter_context(local_collection_lease())
             # A real service-logon token uses its production guard against the retained
             # desktop handle. This check needs no second SCM start or recovery policy edits.
@@ -346,7 +352,7 @@ def run(args, report):
         manager_run("enable-auto")
         start("candidate running with collection paused")
         report["phase"] = "cross-account collection ownership"
-        report["cross_account_ownership"] = verify_coexistence(account,password,stop)
+        report["cross_account_ownership"] = verify_coexistence(account,password,sid,stop)
         phases.extend(["candidate_registered_started_stopped","cross_account_collection_guard"])
         # One failed preflight exercises the real configured SCM restart action.
         report["phase"] = "failure recovery"
