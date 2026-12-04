@@ -1,4 +1,8 @@
-# AWQM 바탕화면 바로가기 수정 후보 1.0.21
+# AWQM v1.0.21 정식 배포
+
+소유자가 1.0.21의 main 병합, 정식 릴리스 및 단일 EXE 링크 발송을 승인했다. 정식 배포 파일과 해당 파일의 빌드 SHA·SHA-256·전체 Windows 검증 기록은 버전별 릴리스 페이지에서 확인한다. 아래 후보의 파일 해시 및 다운로드 만료 시각은 후보 빌드에 해당한다. [v1.0.21 정식 릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.21) · [릴리스 노트](../releases/v1.0.21.md)
+
+## AWQM 바탕화면 바로가기 수정 후보 1.0.21
 
 작업 브랜치는 `fix/ui2-desktop-shortcut-icon`이다. 빌드 소스는 `5a003cdc3767ba5c1ec93c4f91f3f4c934741649`, 설치 검증 도구의 커밋은 `4f68fbd63561aaa4f74e79c791ffc700de1d8861`이다. 설치 프로그램이 만드는 바탕화면 바로가기에 실행 아이콘과 같은 `_internal\awqm\assets\app.ico`를 지정했다. 기존 1.0.20의 반복 표 수정도 포함한다.
 
