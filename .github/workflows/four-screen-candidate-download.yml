@@ -1,0 +1,65 @@
+name: AWQM 1.0.22 standard-user upgrade and single EXE download
+on:
+  push:
+    branches: [delivery/four-screen-1.0.22]
+    paths: [.github/workflows/four-screen-candidate-download.yml]
+permissions:
+  actions: read
+  contents: read
+env:
+  QUALIFICATION_RUN: '47264451473'
+  QUALIFICATION_SOURCE: 3375100bc5f3f46d9aa6e3f24ac6fa6cae177571
+  PREVIOUS_VERSION: '1.0.21'
+  PREVIOUS_SHA256: 7d26a4412541709fe40a38ecc398b5ffbd22011cf79e81159cca441e0dc5e3c3
+
+jobs:
+  upgrade-and-deliver:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Check the qualified source and both installer digests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:QUALIFICATION_RUN" | ConvertFrom-Json
+          if ($run.head_sha -cne $env:QUALIFICATION_SOURCE -or $run.conclusion -cne 'success' -or $run.path -cne '.github/workflows/windows-build.yml') {
+            throw 'The selected Windows qualification has not passed for the expected source'
+          }
+          gh run download $env:QUALIFICATION_RUN --repo $env:GITHUB_REPOSITORY --name AWQM-unified-installer --dir candidate
+          gh run download $env:QUALIFICATION_RUN --repo $env:GITHUB_REPOSITORY --name AWQM-candidate-evidence --dir receipt
+          gh release download "v$env:PREVIOUS_VERSION" --repo $env:GITHUB_REPOSITORY --pattern AWQM.exe --dir previous
+          $record = Get-Content -Raw receipt/candidate.json | ConvertFrom-Json
+          $version = (Get-Content VERSION.txt -Raw).Trim()
+          if ($version -cne '1.0.22' -or $record.version -cne $version -or $record.source_sha -cne $env:QUALIFICATION_SOURCE) {
+            throw 'Candidate identity mismatch'
+          }
+          if ((Get-FileHash -LiteralPath candidate/AWQM.exe).Hash -ine $record.installer_sha256) { throw 'Candidate installer digest mismatch' }
+          if ((Get-FileHash -LiteralPath previous/AWQM.exe).Hash -ine $env:PREVIOUS_SHA256) { throw 'Previous release installer digest mismatch' }
+      - name: Upgrade the official v1.0.21 installation as a standard user
+        shell: pwsh
+        run: ./tools/hosted_standard_user_validation.ps1 -Installer candidate/AWQM.exe -Previous previous/AWQM.exe -FieldRC -PreviousVersion $env:PREVIOUS_VERSION -Output upgrade-1.0.21.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AWQM-standard-user-upgrade-evidence
+          path: |
+            upgrade-1.0.21.json
+            receipt/candidate.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Provide the verified EXE without a ZIP wrapper
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: candidate/AWQM.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
