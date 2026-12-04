@@ -9,6 +9,41 @@ from unittest.mock import patch
 from tools.installed_app_validation import verified_uninstaller
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows shortcut verifier")
+class DesktopShortcutTests(unittest.TestCase):
+    def test_shell_resolves_only_the_explicit_matching_ico(self):
+        import shutil
+        from win32com.client import Dispatch
+        from tools.installed_app_validation import verify_desktop_shortcut
+
+        icon = Path(__file__).resolve().parents[1] / "awqm/assets/app.ico"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            desktop = root / "redirected 한글 Desktop"
+            desktop.mkdir()
+            app = root / "program" / "AWQM.exe"
+            asset = app.parent / "_internal/awqm/assets/app.ico"
+            asset.parent.mkdir(parents=True)
+            app.touch()
+            shutil.copyfile(icon, asset)
+            link = desktop / "Aruba Wireless Quality Monitor.lnk"
+            shell_link = Dispatch("WScript.Shell").CreateShortcut(str(link))
+            shell_link.TargetPath = str(app)
+            shell_link.WorkingDirectory = str(app.parent)
+            shell_link.Save()
+            with self.assertRaisesRegex(RuntimeError, "icon location"):
+                verify_desktop_shortcut(desktop, app, icon)
+            shell_link.IconLocation = f"{asset},0"
+            shell_link.Save()
+            evidence = verify_desktop_shortcut(desktop, app, icon)
+            self.assertEqual(evidence["icon_sha256"], hashlib.sha256(icon.read_bytes()).hexdigest())
+            self.assertEqual(evidence["frame_sizes"], [16, 20, 24, 32, 48, 64, 128, 256])
+            self.assertTrue(evidence["source_icon_verified"])
+            shutil.copyfile(link, desktop / "Aruba Wireless Quality Monitor (2).lnk")
+            with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                verify_desktop_shortcut(desktop, app, icon)
+
+
 class RegisteredUninstallerTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows 11 verifier")
     def test_v0507_digest_and_clean_profile_gates_precede_install(self):

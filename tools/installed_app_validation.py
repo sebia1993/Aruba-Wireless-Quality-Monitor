@@ -11,6 +11,7 @@ import subprocess
 import re
 import sqlite3
 import secrets
+import struct
 import uuid
 import sys
 import tempfile
@@ -263,6 +264,43 @@ def known_folder(identifier, known_id):
             ole.CoTaskMemFree(result)
 
 
+def verify_desktop_shortcut(desktop, app, source_icon):
+    """Read the actual Shell Link made by Inno under the installed user's token."""
+    link = desktop / "Aruba Wireless Quality Monitor.lnk"
+    if set(desktop.glob(link.stem + "*.lnk")) != {link} or not link.is_file():
+        raise RuntimeError("Expected exactly one installed desktop shortcut")
+
+    # The disposable user has stock Windows PowerShell and no pywin32 install.
+    inspect = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AWQM_VERIFY_SHORTCUT)
+[pscustomobject]@{target=$link.TargetPath; working=$link.WorkingDirectory; icon=$link.IconLocation} | ConvertTo-Json -Compress
+"""
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    read = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", inspect],
+                          env={**os.environ, "AWQM_VERIFY_SHORTCUT": str(link)}, capture_output=True,
+                          encoding="utf-8-sig", timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    if read.returncode:
+        raise RuntimeError("Windows Shell could not read the installed desktop shortcut")
+    fields = json.loads(read.stdout)
+    if (not Path(fields["target"]).samefile(app)
+            or not Path(fields["working"]).samefile(app.parent)):
+        raise RuntimeError("Desktop shortcut target or working directory differs from the installed app")
+    icon_path, separator, index = fields["icon"].rpartition(",")
+    installed = app.parent / "_internal/awqm/assets/app.ico"
+    icon = Path(icon_path.strip().strip('"'))
+    if not separator or index.strip() != "0" or not icon.is_file() or not icon.samefile(installed):
+        raise RuntimeError("Desktop shortcut icon location is not the installed application ICO at index 0")
+    data = icon.read_bytes()
+    if data != source_icon.read_bytes():
+        raise RuntimeError("Desktop shortcut icon does not match the source used to build the application")
+    _, _, count = struct.unpack_from("<HHH", data)
+    sizes = [data[6 + i * 16] or 256 for i in range(count)]
+    return {"single_link": True, "target_and_working_dir_match": True, "icon_index": 0,
+            "icon_sha256": hashlib.sha256(data).hexdigest(), "frame_sizes": sizes, "source_icon_verified": True}
+
+
 def verified_uninstaller(registered, uninstaller, app, local):
     """Allow Inno Setup's numbered uninstaller only in the expected user directory."""
     expected_dir = local / "Programs" / "AWQM Setup" / "Uninstall"
@@ -347,7 +385,7 @@ def verify_migrated_storage(db_path, identity):
             raise RuntimeError("A superseded per-device credential remains after configuring the common account")
 
 
-def verify_previous_rc_upgrade(previous, installer, application, db_path, candidate_version, progress):
+def verify_previous_rc_upgrade(previous, installer, application, db_path, candidate_version, progress, desktop):
     """Use normal user launches on both releases, with settings written by the prior RC."""
     if db_path.exists():
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
@@ -356,6 +394,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1": "1.0.12",
         "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c": "1.0.13",
         "5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b": "1.0.18",
+        "91a4bf2706131982444d78a8dea4350085d2b1cdb1086d8839e84cd5165ffc2e": "1.0.20",
     }
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     prior_version = pinned_releases.get(prior_digest)
@@ -382,6 +421,8 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     progress(f"opening prior release {prior_version} and saving settings")
     validate(previous, application, installer=True, expected_profile=profile, progress=progress,
              check_dashboard=lambda *args: check_settings(*args, seed=True))
+    if prior_version == "1.0.20" and not (desktop / "Aruba Wireless Quality Monitor.lnk").is_file():
+        raise RuntimeError("Previous candidate did not create the expected desktop shortcut before upgrade")
     # Only seed the simulated peer pin. The public prior release creates its own schema,
     # device row, preferences, and current-user encrypted shared credentials.
     with closing(sqlite3.connect(db_path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)) as db, db:
@@ -447,9 +488,13 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
         if app.exists():
             raise RuntimeError("Existing current-user application detected")
         progress("standard-user identity and fresh application directory verified")
+        if prior_rc is not None or full:
+            desktop = known_folder(0x10, "B4BFCC3A-DB2C-424C-B029-7FE99A87C641")
+            source_icon = Path(__file__).with_name("expected-app.ico")
         if prior_rc is not None:
             record["previous_rc_upgrade"] = verify_previous_rc_upgrade(
-                prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress)
+                prior_rc, installer, app, local / "AWQM/desktop/devices.sqlite3", candidate_version, progress, desktop)
+            record["desktop_shortcut_icon"] = verify_desktop_shortcut(desktop, app, source_icon)
             if operations_manifest:
                 from unified_installed_trial import verify
                 def rollback(check_previous):
@@ -470,6 +515,9 @@ def standard_user_trial(installer, receipt, username, *, full=False, previous=No
             validate(installer.resolve(strict=True), app, installer=True, repeat=True, progress=progress)
             record["same_download_no_reinstall"] = True
             record["duplicate_window_restored"] = True
+            record["desktop_shortcut_icon"] = verify_desktop_shortcut(desktop, app, source_icon)
+            validate(desktop / "Aruba Wireless Quality Monitor.lnk", app, progress=progress)
+            record["desktop_shortcut_relaunch"] = True
             shortcut = programs / "Aruba Wireless Quality Monitor.lnk"
             if not shortcut.is_file():
                 raise RuntimeError("Current-user Start menu entry missing")

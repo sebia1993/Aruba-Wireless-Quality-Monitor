@@ -109,6 +109,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Fixture read ACL failed' }
     & icacls.exe $receiptDir /grant ("*" + $sid + ':(OI)(CI)M') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture result ACL failed' }
+    $sourceIcon = Join-Path (Split-Path $PSScriptRoot -Parent) 'awqm/assets/app.ico'
+    Copy-Item -LiteralPath $sourceIcon -Destination (Join-Path $root 'expected-app.ico')
     $mode = if ($FieldRC) { '--hosted-rc-upgrade' } else { '--hosted-standard-user' }
     $args = '"{0}" {1} "{2}" "{3}" "{4}" "{5}"' -f (Join-Path $root 'installed_app_validation.py'),$mode,(Join-Path $root 'AWQM.exe'),$receipt,$name,(Join-Path $root 'AWQM-Setup.exe')
     $version = (Get-Content (Join-Path $PSScriptRoot '../VERSION.txt') -Raw).Trim()
@@ -131,6 +133,9 @@ try {
         $qualified = $result.first_install -and $result.same_download_no_reinstall -and $result.duplicate_window_restored -and
             $result.start_menu_relaunch -and $result.uninstall_verified -and $result.v047_upgrade_preserves_settings -and $result.uninstall_preserves_user_settings
     }
+    $icon = $result.desktop_shortcut_icon
+    $qualified = $qualified -and $icon.single_link -and $icon.target_and_working_dir_match -and $icon.source_icon_verified -and
+        $icon.icon_index -eq 0 -and $icon.icon_sha256 -eq (Get-FileHash -LiteralPath $sourceIcon).Hash.ToLowerInvariant()
     if ($OperationsManifest) {
         $unified = $result.unified_operations
         $qualified = $qualified -and $unified.service_missing -and $unified.restart_unchanged -and
