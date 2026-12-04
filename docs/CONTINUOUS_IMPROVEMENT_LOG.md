@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-05 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-05T00:00+09:00`, `AWQM-HISTORY-EXPORT-ROW-LIMIT-REVIEW`. 기존 합성 시험 25개 재확인. 제한 초과 내보내기 중복 시험은 추가하지 않았다.
-- 무개선 연속: 1. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-05 00:00 KST. 다음: 집계일을 무효화한 뒤 다시 만들 때 기존 정상일이 그대로 조회되는지 증거를 검토한다.
+- 마지막 완료 회차: `2026-12-05T00:30+09:00`, `AWQM-HISTORY-AGGREGATE-REBUILD-REVIEW`. 기존 합성 시험 29개 통과. 집계 무효화·복구 중 이웃 날짜 유지와 중단 시 반쪽 결과 배제를 확인했다.
+- 무개선 연속: 2. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
+- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-05 00:30 KST. 다음: 보관 한도 때문에 선택 Radio의 행이 제외되는 경우와 원문 전체 조회에서 실패 판정을 정확히 유지하는지 기존 검증을 대조한다. 중복뿐이고 무개선 3회가 되면 중지한다.
 
 ## 기준 검증
 
@@ -31,6 +31,14 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-05 00:30 회차(KST) · 집계일 무효화와 중단 후 복구 검토
+
+- 문제 ID: `AWQM-HISTORY-AGGREGATE-REBUILD-REVIEW` (P1 검토). 기준 `6d2dd87c155af2b58eea656cc49c24492f6fa17a`. 가설: 늦은 표본으로 하루를 다시 집계할 때 정상 이웃 날짜가 사라지거나 반쪽 집계를 내보낼 수 있다.
+- 기존 `test_invalidated_day_never_bridged` 및 `test_mixed_duplicate_and_late_sample_invalidates_only_new_day`는 정상 이웃 날짜 유지와 누락 날짜 복원을 다룬다. `test_cancelled_partial_rebuild_stays_hidden_and_restarts`는 5분 집계 직후 중단에서 부분 결과를 숨기고 원시 자료를 보존한 다음 두 집계를 재작성하는 경로를 검증한다.
+- [개편 브랜치 비교](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/compare/b11f2de3173e87fe24f1adc284843410e5775af2...497222095a2d8495a04ee25caae321a64e9fe196)는 S08 기록 문서만 변경. 열린 PR #2는 무관. 병합·이식 없음.
+- 판정: REJECTED (추가 수정 불채택). 기존 검증에서 새 결함이 확인되지 않았다. Linux `python -m unittest discover -s tests -p test_aggregation_concurrency.py` 4개, `-p test_diagnostic_history.py` 11개, `-p test_storage_lifecycle.py` 14개, 총 29개 및 `git diff --check` 통과. 기준 SHA Actions 없음. Windows·브라우저·실장비 미실행, 제품·릴리스 변경 없음.
+- 무개선 연속 2, 과제별 실패 없음, 동결 후보 없음.
 
 ### 2026-12-05 00:00 회차(KST) · 내보내기 행 제한 및 커버리지 검토
 
