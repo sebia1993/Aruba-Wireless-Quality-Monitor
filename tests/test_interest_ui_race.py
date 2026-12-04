@@ -486,7 +486,7 @@ const doc = {
 };
 make("detail"); make("detailBody");
 const start = src.indexOf("const radioPolicyLabels=");
-const end = src.indexOf("let clientPage=1");
+const end = src.indexOf("function clientButton(");
 assert(start > 0 && end > start, "slice openIncident");
 const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
@@ -686,7 +686,7 @@ const doc = {
 };
 make("detail"); make("detailBody");
 const start = src.indexOf("const radioPolicyLabels=");
-const end = src.indexOf("let clientPage=1");
+const end = src.indexOf("function clientButton(");
 const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
@@ -884,7 +884,7 @@ const doc = {
 };
 make("detail"); make("detailBody");
 const start = src.indexOf("const radioPolicyLabels=");
-const end = src.indexOf("let clientPage=1");
+const end = src.indexOf("function clientButton(");
 const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),

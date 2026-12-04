@@ -847,6 +847,31 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_s07_consolidated_menu_shell_and_preserved_routes(self):
+        from awqm.operations_queries import READ_PATHS
+        from awqm.operations_shell import operations_shell
+
+        for desktop, role in ((True, "operator"), (False, "operator"), (False, "admin")):
+            html = operations_shell(desktop=desktop, role=role, csrf="fixture-csrf").decode("utf-8")
+            # S07 removes exactly the 3 duplicate main menus (radios, clients, rf)
+            for removed_view in ("radios", "clients", "rf"):
+                self.assertNotIn(f'data-view="{removed_view}"', html)
+            for removed_label in ("AP 품질 관측", "사용자 분석", "RF 분석"):
+                self.assertNotIn(removed_label, html)
+            # Preserves NOC, consolidated observations, existing incident menus (until S09), and settings/admin
+            for kept_view in ("overview", "noc", "observations", "workbench", "history", "settings", "operations", "admin"):
+                self.assertIn(f'data-view="{kept_view}"', html)
+
+        # All legacy API paths and S06 observation endpoints remain intact
+        for route in (
+            "/api/operations/overview", "/api/radios", "/api/radio", "/api/ap-radios",
+            "/api/neighbors", "/api/history", "/api/clients", "/api/client",
+            "/api/incidents", "/api/incidents/as-of", "/api/incident",
+            "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
+            "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
+        ):
+            self.assertIn(route, READ_PATHS)
+
 
 if __name__ == "__main__":
     unittest.main()

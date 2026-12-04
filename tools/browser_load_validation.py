@@ -38,10 +38,10 @@ ROUNDS = 5
 # between the full dashboard and a different exact AP query.
 MATCHES = """query => {
   if (document.hidden) return false;
-  const rows = [...document.querySelectorAll('#content > .table-wrap tbody tr')];
-  if (rows.length !== (query ? 2 : 100)) return false;
-  const pager = document.querySelector('#content > .pager span');
-  if (pager?.textContent !== (query ? '1 / 1 · 2건' : '1 / 40 · 4000건')) return false;
+  const rows = [...document.querySelectorAll('#obs-hub .obs-hub-body .table-wrap tbody tr')];
+  if (rows.length !== (query ? 2 : 50)) return false;
+  const pager = document.querySelector('#obs-hub .obs-hub-body .pager span');
+  if (pager?.textContent !== (query ? '1 / 1 · 2건' : '1 / 80 · 4000건')) return false;
   return rows.every((row, i) => {
     const name = query || ('DEMO-AP-' + String(1 + Math.floor(i/2)).padStart(4,'0'));
     const band = i % 2 ? '2.4GHz' : '5GHz';
@@ -155,7 +155,9 @@ async def login(context, url, number, signal, report):
         const counts = cards.slice(0,4).map(node => node.textContent.replaceAll(',',''));
         return counts.join('|') === '4|2000|4000|20000';
     }""")
-    await page.locator('#nav [data-view="radios"]').click()
+    await page.locator('#nav [data-view="observations"]').click()
+    await page.locator('#obs-hub button[data-obs-tab="ap"]').click()
+    await page.locator('#obs-hub button[data-ap-subview="radios"]').click()
     report["login_stage"] = "radio_table_dom"
     await page.wait_for_function(MATCHES, arg="")
     report["login_stage"] = "initial_publication_wss"
@@ -170,10 +172,11 @@ async def render_read(page, url, query):
     def target(response):
         location = urlsplit(response.url)
         return (location.netloc == urlsplit(url).netloc and location.path == "/api/radios"
-                and parse_qs(location.query, keep_blank_values=True) == {"q": [query], "page": ["1"]})
+                and parse_qs(location.query, keep_blank_values=True) == {"q": [query], "page": ["1"], "size": ["50"]})
     start = time.perf_counter()
+    await page.locator("#obs-hub-query").fill(query)
     async with page.expect_response(target) as pending:
-        await page.locator("#search").fill(query)
+        await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     require((await pending.value).status == 200, "dashboard search failed")
     await page.wait_for_function(MATCHES, arg=query)
     # Include a rendering opportunity after the correct DOM was observed.

@@ -905,7 +905,7 @@ window.AwqmUnified = (() => {
     parent.replaceChildren();
     const k=data.kpis || {};
     const header = node("div",null,"panel-heading"), right=node("div",null,"panel-tools");
-    header.append(node("h3",v==="noc"?"수집 및 무선 관측":v==="rf"?"RF 채널과 대역":"관측 요약"),right);
+    header.append(node("h3",v==="noc"?"수집 및 무선 관측":"관측 요약"),right);
     if(v==="noc") {
       const b=button(document.fullscreenElement?"전체 화면 종료":"전체 화면", async()=>{
         try {
@@ -938,7 +938,7 @@ window.AwqmUnified = (() => {
     const clientBox = clientCountPanel(data.client_count);
     if (clientBox) parent.append(clientBox);
     const grid=node("div",null,"ui-panels");
-    if(v!=="rf") grid.append(controllers(data,actions.controller));
+    grid.append(controllers(data,actions.controller));
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
     if(target?.id) {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
@@ -950,7 +950,7 @@ window.AwqmUnified = (() => {
       actions.trend(target,active,display);
     } else trend.append(node("p","선택 범위에 시계열을 연결할 수 있는 최근 Radio가 없습니다."));
     grid.append(trend);
-    if(v!=="rf")grid.append(loads(data));
+    grid.append(loads(data));
     grid.append(distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band || "대역 미확인"));
     const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인"));
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
