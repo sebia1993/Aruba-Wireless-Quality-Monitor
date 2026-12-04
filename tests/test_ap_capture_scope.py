@@ -109,3 +109,15 @@ class ApCaptureScopeTests(unittest.TestCase):
     def test_old_or_partial_transport_has_no_ap_projection(self):
         meta, tokens = self.publish(status="timeout")
         self.assertEqual(self.read(meta, tokens[0])[1]["status"], "source_unavailable")
+
+    def test_same_name_on_another_management_address_is_excluded(self):
+        # A non-service Radio can appear even without a matching inventory
+        # record. Its display name must not join it to the selected hardware.
+        lines = self.text.splitlines()
+        foreign = lines[4].replace("192.0.2.11", "192.0.2.12").replace("AP:44+", "AM    ")
+        self.text = "\n".join(lines[:5] + [foreign] + lines[5:-1] + ["Total Radios:3"])
+        meta, tokens = self.publish()
+        entry, scope = self.read(meta, tokens[0])
+        self.assertEqual((scope["status"], len(scope["rows"])), ("available", 2))
+        address = scope["columns"].index("ip address")
+        self.assertTrue(all(row["cells"][address] == "192.0.2.11" for row in scope["rows"]))

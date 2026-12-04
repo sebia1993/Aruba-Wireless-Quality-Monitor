@@ -157,13 +157,13 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
     # Preview only the transport-attested text, including when a caller supplies a replacement.
     same_reply = normalized is None or normalized == entry["normalized"]
     safe_diag = diagnostics if isinstance(diagnostics, dict) else {}
+    source = parsed_table.get("_radio_source") if isinstance(parsed_table, dict) else None
     if (command == RADIO_COMMAND and status == "parsed" and safe_diag.get("source_kind") == "ssh"
             and safe_diag.get("prompt_status") == "matched" and safe_diag.get("echo_status") != "mismatch"
             and safe_diag.get("command_key") == command and entry["prompt_seen"]
             and entry["transport"] in ("complete", "capture_limit") and isinstance(normalized, str)
             and (same_reply or (entry["truncated"] and normalized.startswith(entry["normalized"])))
-            and isinstance(parsed_table, dict) and isinstance(parsed_table.get("_radio_source"), RadioSource)):
-        source = parsed_table["_radio_source"]
+            and isinstance(source, RadioSource)):
         source.prepare(entry["normalized"], entry["raw"], clipped_tail=len(normalized) > len(entry["normalized"]),
                        clipped_raw=entry["truncated"] and len(entry["raw"]) >= RAW_LIMIT, visible=_visible)
         entry["radio_source"] = source
@@ -186,7 +186,7 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
             # An optional observer must not turn a successful read into a capture failure.
             pass
     # The transport's normalized prefix is authoritative on incomplete receives.
-    if normalized and entry["transport"] == "complete" and command not in ("show ap bss-table", RADIO_COMMAND):
+    if normalized and entry["transport"] == "complete" and command != "show ap bss-table" and source is None:
         entry["normalized"] = normalized[:TEXT_LIMIT]
         entry["truncated"] |= len(normalized) > TEXT_LIMIT
     if (preview_rows is not None and same_reply and status in ("partial", "parse_error")
