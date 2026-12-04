@@ -107,6 +107,43 @@ class ReportJobsTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             queue.take("b", fresh)
 
+    def test_slow_export_renews_download_lifetime_and_releases_budget_at_boundary(self):
+        clock = [100.]
+        body = ("text/csv", "history.csv", b"1234")
+        queue = self.queue(workers=1, ttl=10, max_result_bytes=4,
+                           max_retained_bytes=4, clock=lambda: clock[0])
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def render():
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("fixture release timed out")
+            return body
+
+        slow = queue.submit("a", render)
+        self.assertTrue(started.wait(1))
+        clock[0] = 109.
+        release.set()
+        self.wait_state(queue, "a", slow, "ready")
+        # A report finished close to the work deadline must still be available
+        # for a full download window; the occupied bytes count until expiry.
+        clock[0] = 118.5
+        self.assertEqual(queue.status("a", slow), "ready")
+        blocked = queue.submit("b", lambda: body)
+        self.wait_state(queue, "b", blocked, "failed")
+        with self.assertRaises(ReportNotReady):
+            queue.take("b", blocked)
+
+        clock[0] = 119.
+        # No explicit take or status on the expired report is needed to free
+        # space for a new export.
+        fresh = queue.submit("b", lambda: body)
+        self.wait_state(queue, "b", fresh, "ready")
+        self.assertEqual(queue.take("b", fresh), body)
+        with self.assertRaises(KeyError):
+            queue.take("a", slow)
+
     def test_only_one_reader_can_take_and_worker_close_is_bounded(self):
         queue = self.queue(workers=1)
         job = queue.submit("a", lambda: REPORT)
