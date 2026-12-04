@@ -36,8 +36,14 @@ window.AwqmObservation = (() => {
     const d=node("dialog",null,"observation-drawer"), h=node("header"), name=node("h3",title);
     name.id="observation-drawer-title";d.setAttribute("aria-labelledby",name.id);
     h.append(name,button("닫기",()=>d.close()));d.append(h,node("p",subtitle,"observation-meta"));
+    const source=document.activeElement?.dataset.observationId;
     document.body.append(d);drawer=d;
-    d.addEventListener("close",()=>{if(drawer===d)drawer=null;d.remove();},{once:true});
+    d.addEventListener("close",()=>{
+      if(drawer===d)drawer=null;
+      d.remove();
+      if(source && document.activeElement===document.body)
+        surface?.querySelector('[data-observation-id="'+CSS.escape(source)+'"]')?.focus({preventScroll:true});
+    },{once:true});
     d.addEventListener("click",event=>{if(event.target!==d)return;const r=d.getBoundingClientRect();
       if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)d.close();
     });
@@ -102,9 +108,12 @@ window.AwqmObservation = (() => {
     explicitEntry=false;lastBoardScope=signature;
   }
   function open(next, filters={}){
+    const previousTab=tab;
     if(next!==null)tab=Object.hasOwn(labels,next)?next:"radio";
     scope=cleanScope(filters);
-    page=1;sort="name";closeDrawer();
+    page=1;
+    if(previousTab!==tab)sort="name";
+    closeDrawer();
     if(!container?.isConnected||document.body.dataset.screen!=="observations"){
       explicitEntry=true;window.awqmNavigate?.("observations");return;
     }
@@ -168,6 +177,7 @@ window.AwqmObservation = (() => {
       if(tab==="ap")result.append(node("p","수집 시점의 물리 식별이 확인된 AP와 대표 Radio입니다."));
       const rows=data.rows.map(r=>{
         const name=button(r.ap_name||"이름 미확인",()=>showRadio(r));name.className="observation-link";
+        name.dataset.observationId=r.id;
         return [name,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,states[r.risk_status]||"미검증",fresh(r),time(r.observed_at)];
       });
       result.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","Noise dBm","정책 상태","수집 상태","관측 시각"],rows));
