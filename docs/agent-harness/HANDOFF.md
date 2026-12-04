@@ -1,4 +1,19 @@
-# 1.0.22 후보 · 네 화면으로 구성한 운영 콘솔
+# 1.0.23 후보 · 네 화면의 시각 표현과 점검 제어
+
+작업 브랜치는 `feature/ui2-four-screen-console`, 빌드 SHA는 `55277079cdb6c224c12aff8272a1f47e9e2ce4c2`다. 기준은 1.0.22 후보와 정식 v1.0.21이다. 고객이 승인한 HTML의 네 화면을 실제 저장 관측과 연결했다. [메뉴별 사용법과 화면](../UI_2_OPERATIONS.md)
+
+| 확인한 내용 | 실행 결과 |
+|---|---|
+| 화면과 관측 | KPI 아이콘·비율, 상호 관측된 WLC 연결도, CPU·활성 AP 막대, Radio 상태 도넛과 채널 사용률 강조를 확인했다. RF 이력은 관측 당시 WLC·대역과 선택 기간을 기준으로 Radio별 평균을 집계한다. 근거가 없는 시각과 지표는 결측으로 처리한다. |
+| 실제 조회 경로 | 합성 CLI를 수집한 뒤 채널 44 → Radio 1건 → 같은 물리 AP의 Radio 2개 → 같은 회차의 원문과 파싱된 표 2행을 확인했다. 행의 원문 버튼, 0·미측정·오래된 값, 필터를 적용한 AP별 Radio 수와 장애 타임라인·CSV도 검증했다. 이 조회 경로에서 추가 장비 명령은 0건이었다. |
+| 점검과 회귀 | 로컬 헤더에서 전체 WLC 시작·중지·재시작, NOC 전체 화면, 서비스 전환 보호를 확인했다. Windows 단위 시험 1,063개 중 1,062개 통과, 플랫폼 조건 1개 제외. 통합 화면의 해상도·배율·테마 8조합과 합성 Radio 4,000개·동시 브라우저 세션 10개 조회가 통과했다. |
+| Windows 배포 | 동일 SHA의 6개 작업이 모두 첫 시도에 성공했다. 정식 v1.0.21 → 1.0.23 일반 사용자 업데이트에서 장비 설정, SSH 호스트 키, 바탕화면 바로가기 아이콘을 확인했다. 최초 검증에서 누락된 v1.0.21 기준 해시를 정식 EXE와 대조해 검증 도구에 등록했다. [전체 Windows 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47272867200) |
+
+GitHub 단일 파일을 다시 내려받아 Windows PE 형식과 검증 설치 파일의 SHA-256 일치를 확인했다. 파일 크기는 44,248,064바이트, SHA-256은 `b14b0f48c3e1cfa948d58abe040a1eaf93449476aee18b9e001e63278a5e82a7`이다. GitHub 로그인 후 2026-12-11 14:32:24 KST까지 다운로드할 수 있다. 소유자에게 동일 링크를 한 차례 메일로 전달하고 보낸편지함에서 확인했다. [AWQM.exe 후보 다운로드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47272867200/artifacts/15811868673)
+
+현장 확인은 사내 WLC·AAA에서 실제 수치·원문·장비 연결 관계 대조와 72시간 연속 운영이다. `FIELD_UNVERIFIED`. 로컬 재현은 `python -m unittest discover -s tests`, `python -m tools.ui2_browser_validation --output <증거폴더>`, `python -m tools.browser_device_validation --output <증거폴더>/devices.json`, `python -m tools.aos810_replay_validation`을 사용한다.
+
+## 1.0.22 후보 · 네 화면으로 구성한 운영 콘솔
 
 작업 브랜치는 `feature/ui2-four-screen-console`, 빌드 소스는 `3375100bc5f3f46d9aa6e3f24ac6fa6cae177571`다. v1.0.21을 기반으로 첨부 HTML의 종합 현황, 실시간 관측, NOC 상황판, 장애 분석 순서를 적용했다. 하단 설정은 기존 장비·운영 설정으로 연결하며, 등록 장비가 없는 로컬 사용자는 종합 현황에서 장비 등록을 연다. [화면 예시와 사용법](../UI_2_OPERATIONS.md)
 
