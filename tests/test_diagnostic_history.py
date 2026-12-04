@@ -197,6 +197,38 @@ class DiagnosticHistoryTests(unittest.TestCase):
                              [expected[0]]*3+[expected[1]]+[expected[0]]*6)
             self.assertNotIn("changed-epoch",json.dumps(h))
 
+    def test_channel_change_same_bucket_keeps_separate_history_and_exports(self):
+        self.store.save(replace(self.radio(self.base + 180, 0),
+                                channel=48, epoch="w1:5GHz:AP:48"))
+        self.store.save(replace(self.radio(self.base + 240, None),
+                                channel=48, epoch="w1:5GHz:AP:48"))
+        self.store.aggregate_day("20261030", self.now)
+        raw = self.view.history(self.token, self.base, self.base + 300)
+        self.assertEqual([(r["channel"], r["utilization"]) for r in raw["rows"]],
+                         [(44, 80), (44, 80), (44, 80), (48, 0), (48, None)])
+        contexts = {r["channel"]: r["context_id"] for r in raw["rows"]}
+        self.assertNotEqual(contexts[44], contexts[48])
+        for resolution in ("5m", "1h"):
+            with self.subTest(resolution=resolution):
+                report = self.view.history(self.token, self.base, self.base + 3600, resolution)
+                by_channel = {r["channel"]: r for r in report["rows"]}
+                self.assertEqual(report["count"], 2)
+                self.assertEqual({r["bucket"] for r in report["rows"]}, {self.base})
+                self.assertEqual({c: (r["observed"], r["valid"], r["utilization_avg"],
+                                      r["context_id"]) for c, r in by_channel.items()},
+                                 {44: (3, 3, 80, contexts[44]), 48: (2, 1, 0, contexts[48])})
+                self.assertEqual(report["coverage"]["observed_samples"], 5)
+                self.assertEqual(report["coverage"]["valid_samples"], 4)
+                exported = list(csv.DictReader(io.StringIO(csv_report(report).decode("utf-8-sig"))))
+                self.assertEqual([(int(r["channel"]), float(r["utilization_avg"]), r["context_id"])
+                                  for r in exported],
+                                 [(r["channel"], r["utilization_avg"], r["context_id"])
+                                  for r in report["rows"]])
+                rendered = html_report(report).decode("utf-8")
+                for token in contexts.values():
+                    self.assertIn(f"<td>{token}</td>", rendered)
+                self.assertNotIn("w1:5GHz:AP:", rendered)
+
     def test_diagnostic_export_preserves_returned_coverage_and_empty_range(self):
         for resolution in ("raw","5m","1h"):
             with self.subTest(resolution=resolution):
