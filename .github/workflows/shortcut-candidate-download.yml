@@ -1,0 +1,60 @@
+name: AWQM 1.0.21 candidate upgrade and single EXE download
+on:
+  push:
+    branches: [delivery/ui2-icon-1.0.21]
+    paths: [.github/workflows/shortcut-candidate-download.yml]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upgrade-and-deliver:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Download both Windows candidates and compare build receipts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          gh run download 47252646772 --repo $env:GITHUB_REPOSITORY --name AWQM-unified-installer --dir previous
+          gh run download 47255108665 --repo $env:GITHUB_REPOSITORY --name AWQM-unified-installer --dir candidate
+          gh run download 47255108665 --repo $env:GITHUB_REPOSITORY --name AWQM-candidate-evidence --dir receipt
+          $record = Get-Content -Raw receipt/candidate.json | ConvertFrom-Json
+          if ($record.version -cne '1.0.21' -or $record.source_sha -cne '5a003cdc3767ba5c1ec93c4f91f3f4c934741649') { throw 'Candidate identity mismatch' }
+          if ((Get-FileHash -LiteralPath candidate/AWQM.exe).Hash -ine $record.installer_sha256) { throw 'Candidate installer digest mismatch' }
+          if ((Get-FileHash -LiteralPath previous/AWQM.exe).Hash -ine '91a4bf2706131982444d78a8dea4350085d2b1cdb1086d8839e84cd5165ffc2e') { throw 'Previous installer digest mismatch' }
+      - name: Verify the actual desktop shortcut on a fresh standard-user installation
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'AWQM-Setup-v0.47.0.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v0.47.0/AWQM-Setup.exe' -OutFile $baseline
+          if ((Get-FileHash -LiteralPath $baseline).Hash -ine '15732fb9827aa7ebae58d36f26d545ca257fa5a9e99ea6974d3ecb100afe75ec') { throw 'Pinned baseline mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer candidate/AWQM.exe -Previous $baseline -Output fresh-shortcut.json
+      - name: Update the installed 1.0.20 EXE as a standard user
+        shell: pwsh
+        run: ./tools/hosted_standard_user_validation.ps1 -Installer candidate/AWQM.exe -Previous previous/AWQM.exe -FieldRC -PreviousVersion '1.0.20' -Output upgrade-1.0.20.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AWQM-desktop-shortcut-evidence
+          path: |
+            fresh-shortcut.json
+            upgrade-1.0.20.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Provide the verified EXE without a ZIP wrapper
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: candidate/AWQM.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
