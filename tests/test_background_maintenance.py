@@ -1,9 +1,12 @@
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from awqm.maintenance import BackgroundMaintenance
+from awqm.maintenance import BackgroundMaintenance, Maintenance
+from awqm.storage import Store
 
 
 class BackgroundMaintenanceTests(unittest.TestCase):
@@ -16,7 +19,7 @@ class BackgroundMaintenanceTests(unittest.TestCase):
             started.set()
             finish.wait(5)
             return {"status":"failed", "error":"RuntimeError"}
-        task = SimpleNamespace(tick=work, clock=lambda:0, next_at=300,
+        task = SimpleNamespace(tick=work, due=lambda:False,
                                stop_requested=threading.Event())
         runner = BackgroundMaintenance(task)
         try:
@@ -32,3 +35,37 @@ class BackgroundMaintenanceTests(unittest.TestCase):
             finish.set()
             runner.close()
         self.assertTrue(task.stop_requested.is_set())
+
+    def test_cooldown_uses_elapsed_time_despite_wall_clock_corrections(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            wall, elapsed = [1700000000], [0.0]
+            measurements = []
+
+            def low_disk(_):
+                measurements.append(wall[0])
+                return SimpleNamespace(free=10**9, total=100*10**9)
+
+            task = Maintenance(Store(root / "data"), root / "backup",
+                               clock=lambda: wall[0], usage=low_disk,
+                               cadence_clock=lambda: elapsed[0])
+            runner = BackgroundMaintenance(task)
+            try:
+                self.assertEqual(runner.tick()["status"], "running")
+                first = runner.finish()
+                self.assertEqual(first["status"], "disk_protection")
+                self.assertEqual(first["last_attempt"], 1700000000)
+                wall[0] += 86400
+                elapsed[0] = 299.5
+                self.assertEqual(runner.tick(), first)
+                self.assertEqual(task.tick(), first)
+                self.assertEqual(len(measurements), 2)
+                wall[0] = 1699996400
+                elapsed[0] = 300.0
+                self.assertEqual(runner.tick()["status"], "running")
+                second = runner.finish()
+                self.assertEqual(second["status"], "disk_protection")
+                self.assertEqual(second["last_attempt"], 1699996400)
+                self.assertEqual(len(measurements), 4)
+            finally:
+                runner.close()

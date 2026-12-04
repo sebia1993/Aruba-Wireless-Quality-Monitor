@@ -206,7 +206,7 @@ class BackgroundMaintenance:
             if self.pending.done():
                 return self.finish()
             return {"status":"running"}
-        if self.last is not None and self.maintenance.clock() < self.maintenance.next_at:
+        if self.last is not None and not self.maintenance.due():
             return self.last
         self.pending = self.pool.submit(self.maintenance.tick)
         return {"status":"running"}
@@ -264,7 +264,7 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None,retire_cl02=False):
+                 archive_days=None,retire_cl02=False,*,cadence_clock=time.monotonic):
         self.store=store;self.backup_root=Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
@@ -274,17 +274,22 @@ class Maintenance:
         self.clock=clock;self.usage=usage;self.retention=retention;self.audit_path=audit_path
         self.retire_cl02=bool(retire_cl02)
         self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
-        self.next_at=0
+        self.cadence_clock=cadence_clock
+        self.next_at=None
         self.stop_requested = Event()
+    def due(self):
+        # Keep the in-process cooldown independent of persisted calendar times.
+        return self.next_at is None or self.cadence_clock() >= self.next_at
+
     def tick(self,force=False):
         """One closed-day rebuild per run; daily core / weekly aggregate backup.
 
         Authorized data and archive expiration run at most once a day.
         Failures are visible and retried after cooldown.
         """
+        if not force and not self.due():return dict(self.state)
+        self.next_at=self.cadence_clock()+300
         now=int(self.clock())
-        if not force and now<self.next_at:return dict(self.state)
-        self.next_at=now+300
         self.state.update(last_attempt=now,error=None)
         try:
             data_usage=self.usage(self.store.root);backup_usage=self.usage(self.backup_root)

@@ -15,7 +15,8 @@ class MaintenanceTests(unittest.TestCase):
             t=day_start("20261101")+3600;s.save(sample(t))
             now=[day_start("20261102")]
             Usage=namedtuple("Usage","total used free")
-            m=Maintenance(s,p/"backups",lambda:now[0],lambda _:Usage(100*10**9,40*10**9,60*10**9))
+            m=Maintenance(s,p/"backups",lambda:now[0],lambda _:Usage(100*10**9,40*10**9,60*10**9),
+                          cadence_clock=lambda:now[0])
             a=m.tick()
             self.assertEqual(a["status"],"ok")
             self.assertGreater(a["database_bytes"],0)
