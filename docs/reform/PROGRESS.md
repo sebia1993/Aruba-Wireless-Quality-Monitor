@@ -4,20 +4,20 @@
 plan_version: v1.1
 branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
-current_stage: S06
-stage_status: AWAITING_APPROVAL
-current_checkpoint: S06-05
+current_stage: S07
+stage_status: IN_PROGRESS
+current_checkpoint: S07-01
 last_completed_checkpoint: S06-05
-last_approved_stage: S05
-active_agent: none
-updated_at_kst: 2026-12-04T22:43:00+09:00
+last_approved_stage: S06
+active_agent: Antigravity
+updated_at_kst: 2026-12-04T23:00:00+09:00
 last_product_commit: e8333be436b4b0a99e7998aef8360d16057382e2
 last_verified_product_commit: e8333be436b4b0a99e7998aef8360d16057382e2
 last_verified_tests:
   - "S06 full unittest on e8333be4: python -m unittest discover -s tests -v (1099 ran: 1098 passed, 0 failed, 1 skipped)"
   - "S06 clean-SHA checks on e8333be4: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S06 Chromium UI (PASS: Desktop+Service operator/admin, 0 page errors, 0 extra SSH)"
   - "S06 browser gates on e8333be4: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "사용자 S06 결과 검토 및 승인 대기 (S07 RE-006 실시간 관측 및 분석 메인 메뉴 통합은 명시적 'S06 결과 승인, S07 시작 승인' 후 착수)"
+next_action: "S07-02~S07-04: RE-006 AP 품질 관측·사용자 분석·RF 분석 기능 이관 완료 후 3개 중복 메인 메뉴 제거 및 브라우저·단위 회귀 검증"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -25,7 +25,7 @@ next_stage_authorized: false
 
 ## 단계별 현황표
 
-> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 6/9 (RE-004, RE-001, RE-002, RE-003, RE-005, RE-009) · 단계 검증 완료: 7/11 (S00~S05 승인 · S06 검증 완료/승인 대기) · 사용자 결과 승인: 6/11 (S00, S01, S02, S03, S04, S05)
+> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 6/9 (RE-004, RE-001, RE-002, RE-003, RE-005, RE-009) · 단계 검증 완료: 7/11 (S00~S06 승인) · 사용자 결과 승인: 7/11 (S00, S01, S02, S03, S04, S05, S06)
 
 | 단계 | 요구사항 | 상태 | 사용자 단계 승인 | 검증 증거 |
 |---|---|---|---|---|
@@ -35,19 +35,18 @@ next_stage_authorized: false
 | S03 | RE-002 | APPROVED | 결과 승인 (2026-12-04) | [S03.md](evidence/S03.md) |
 | S04 | RE-003 | APPROVED | 결과 승인 (2026-12-04) | [S04.md](evidence/S04.md) |
 | S05 | RE-005 | APPROVED | 결과 승인 (2026-12-04) | [S05.md](evidence/S05.md) |
-| S06 | RE-009 | AWAITING_APPROVAL | 시작 승인 (2026-12-04, 결과 승인 대기) | [S06.md](evidence/S06.md) (검증 완료) |
-| S07 | RE-006 | NOT_STARTED | 미승인 | 없음 |
+| S06 | RE-009 | APPROVED | 결과 승인 (2026-12-04) | [S06.md](evidence/S06.md) |
+| S07 | RE-006 | IN_PROGRESS | 시작 승인 (2026-12-04, 결과 승인 대기) | [S07.md](evidence/S07.md) (진행 중) |
 | S08 | RE-007 | NOT_STARTED | 미승인 | 없음 |
 | S09 | RE-008 | NOT_STARTED | 미승인 | 없음 |
 | S10 | 전체 통합 검증 | NOT_STARTED | 미승인 | 없음 |
 
-## 현재 단계 체크포인트 (S06 — RE-009 실시간 관측 하위 메뉴 재구성 (B))
+## 현재 단계 체크포인트 (S07 — RE-006 실시간 관측 및 분석 메인 메뉴 통합 (B, RE-009 반영))
 
-- [x] `S06-01`: 기존 WLC, AP 인벤토리, Radio, SSID/BSSID, 단말, 명령 결과의 기능/필드/권한/이력/API 대응표 작성. 최종 3탭 및 상세 조회 동선 설계.
-- [x] `S06-02`: WLC 탭 구성(등록/수집/멤버십/부하). AP 탭은 물리 AP 중심 목록과 상세 화면(인벤토리, Radio·RF, SSID/BSSID, 연결 단말, 이력). 원본 AP 관측과 물리 식별이 불명확한 출처별 관측을 분리.
-- [x] `S06-03`: 단말 탭 및 상세 구성. 일반 연결/Association 관측과 승인된 Health/SNR/Retry/Airtime 상세의 권한·보유 범위를 표시. 수집/저장하지 않은 정보는 제공 가능하다고 주장하지 않음.
-- [x] `S06-04`: AP 화면에서 전체 Radio 비교, SSID 전체 집계, BSSID 검색을 보조 보기/필터로 유지. 수집 진단은 상단 수집 상태/대상 상세로 접근하는 공통 진단 화면으로 준비. 현재는 기존 원문 접근을 끊지 않는다.
-- [x] `S06-05`: AP/WLC/단말 검색·상세·페이지 이동·이력·복귀·필터·권한·데이터 미측정·대량 합성 행 테스트. 중복 개발 또는 기능 누락 방지.
+- [x] `S07-01`: S06의 기능 대응표를 기준으로 AP 품질 관측의 이력/품질/동일 물리 AP/장애 연결, 사용자 분석의 단말 품질·정밀 조사·이동 이력, RF 분석의 RF Neighbor/채널 분포 기능을 옮길 경로 확인.
+- [ ] `S07-02`: AP 품질 관측 → AP 상세/Radio 보조 보기, 사용자 분석 → 단말, RF 분석 → 종합 현황 및 AP 상세로 이동. 기존 API 및 권한·이력·관심 대상·통합 검색·직접 상세 URL과 보고서의 접근을 유지하거나 안전하게 새 경로로 연결.
+- [ ] `S07-03`: 새 경로가 검증된 뒤 `AP 품질 관측`, `사용자 분석`, `RF 분석` 메인 메뉴 제거. 중복 렌더링 제거, 기존 엔진 유지. NOC 및 설정 관련 별도 메뉴는 건드리지 않음.
+- [ ] `S07-04`: 기존 메뉴의 모든 기능 대응표 확인, 화면 전환/새로고침/관심 대상/검색 결과/장애 링크/직접 상세 진입, 로컬·서비스 권한 및 추가 SSH 0회 브라우저 검증.
 
 ## 사용자 승인 이력
 
@@ -60,10 +59,11 @@ next_stage_authorized: false
 | 2026-12-04 | S03 / S04 | S03 결과 승인 · S04 시작 승인 | `S03 결과 승인, S04 시작 승인` | S03 제품 SHA `114d642ece78e491b5b02e9f2e0335eed0788353` (원격 HEAD `b501f328713e3d1173e1c06b3ec14c6c027f5dcd`) · [S03.md](evidence/S03.md) | `S04`만 시작 허용 (`S05` 미승인, `next_stage_authorized: false`) |
 | 2026-12-04 | S04 / S05 | S04 결과 승인 · S05 시작 승인 | `S04 결과 승인, S05 시작 승인` | S04 제품 SHA `a6cd00ac2e31cd62fb0895fd0798f76635b55a57` (원격 HEAD `a4782ca575082df8f9946d9301e669e811c7196d`) · [S04.md](evidence/S04.md) | `S05`만 시작 허용 (`S06` 미승인, `next_stage_authorized: false`) |
 | 2026-12-04 | S05 / S06 | S05 결과 승인 · S06 시작 승인 | `S05 결과 승인, S06 시작 승인` | S05 제품 SHA `d3c59149829eb5b71ef552f82a41b9e96d80c630` (원격 HEAD `124240e91355504a847c5a5e2095d0c70f3b25e8`) · [S05.md](evidence/S05.md) | `S06`만 시작 허용 (`S07` 미승인, `next_stage_authorized: false`) |
+| 2026-12-04 | S06 / S07 | S06 결과 승인 · S07 시작 승인 | `결과 승인, s07 시작 승인.` | S06 제품 SHA `e8333be436b4b0a99e7998aef8360d16057382e2` (원격 HEAD `834b52e572892959e0fb80983314c2913e62da7a`) · [S06.md](evidence/S06.md) | `S07`만 시작 허용 (`S08` 미승인, `next_stage_authorized: false`) |
 
 ## 참조 문서
 
 - 작업지시서 원본: [WORK_ORDER_KO.md](WORK_ORDER_KO.md) (`v1.1`, SHA-256: `A984A2357C3894C2B45557BA2BB0D0BE16644CE8EA0C7A34B9079AAB3FC688EF`)
 - 인계 문서: [HANDOFF.md](HANDOFF.md)
-- 단계별 증거: [evidence/S00.md](evidence/S00.md) · [evidence/S01.md](evidence/S01.md) · [evidence/S02.md](evidence/S02.md) · [evidence/S03.md](evidence/S03.md) · [evidence/S04.md](evidence/S04.md) · [evidence/S05.md](evidence/S05.md) · [evidence/S06.md](evidence/S06.md)
+- 단계별 증거: [evidence/S00.md](evidence/S00.md) · [evidence/S01.md](evidence/S01.md) · [evidence/S02.md](evidence/S02.md) · [evidence/S03.md](evidence/S03.md) · [evidence/S04.md](evidence/S04.md) · [evidence/S05.md](evidence/S05.md) · [evidence/S06.md](evidence/S06.md) · [evidence/S07.md](evidence/S07.md)
 - 기존 저장소 지침·인계: [AGENTS.md](../../AGENTS.md) · [기존 인계](../agent-harness/HANDOFF.md) · [기능 맵](../agent-harness/FEATURE_MAP.md) · [영향 매트릭스](../agent-harness/IMPACT_MATRIX.md) · [미해결 항목](../agent-harness/KNOWN_ISSUES.md) · [CI 절차](../CI_WORKFLOW.md)
