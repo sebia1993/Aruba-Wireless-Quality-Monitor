@@ -54,6 +54,8 @@ class DiagnosticView:
         self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
         self.last_cluster_links={}
         self.last_cluster_timing={}
+        self.last_cluster_load={"ap":None,"client":None}
+        self.active_ap_fallback=None
         if selected_history is not None and selected_history.store is not store:
             raise ValueError("selected history store mismatch")
         self.selected_history=selected_history
@@ -138,8 +140,32 @@ class DiagnosticView:
                 self.client_count_state=None
             # Preserve stable registered controller order and last confirmed cluster links
             # across stale/paused cycles without disguising them as currently confirmed.
+            self.active_ap_fallback=(
+                deepcopy(result["active_ap_fallback"])
+                if available and isinstance(result.get("active_ap_fallback"),dict)
+                else None
+            )
             cluster_in=result.get("cluster") if available else None
             if isinstance(cluster_in,dict):
+                c_load=cluster_in.get("load")
+                if isinstance(c_load,dict):
+                    for kind in ("ap","client"):
+                        l_entry=c_load.get(kind)
+                        if not isinstance(l_entry,dict):continue
+                        l_status=l_entry.get("status")
+                        has_rows=bool(l_entry.get("rows")) or any(
+                            isinstance(g,dict) and g.get("rows") for g in (l_entry.get("groups") or ())
+                        )
+                        if l_status in ("single_source","crosschecked","multi_cluster") and has_rows:
+                            snap={k:deepcopy(v) for k,v in l_entry.items() if k not in ("last_valid","command_diagnostics")}
+                            self.last_cluster_load[kind]=snap
+                        elif isinstance(l_entry.get("last_valid"),dict):
+                            lv=l_entry["last_valid"]
+                            prev_lv=self.last_cluster_load.get(kind)
+                            lv_at=lv.get("observed_at")
+                            prev_at=prev_lv.get("observed_at") if isinstance(prev_lv,dict) else None
+                            if prev_lv is None or (isinstance(lv_at,(int,float)) and (prev_at is None or lv_at>=prev_at)):
+                                self.last_cluster_load[kind]={k:deepcopy(v) for k,v in lv.items() if k not in ("stale","command_diagnostics")}
                 c_nodes=cluster_in.get("nodes") or ()
                 if c_nodes:
                     ordered=tuple(dict.fromkeys(n["controller"] for n in c_nodes if isinstance(n,dict) and n.get("controller")))
@@ -213,6 +239,35 @@ class DiagnosticView:
                 {k: dict(v) for k, v in self.last_cluster_links.items()},
                 {k: dict(v) for k, v in self.last_cluster_timing.items()},
             )
+
+    def cluster_load_context(self, now):
+        """Return preserved last valid cluster loads and freshness-checked Active AP fallback."""
+        with self.lock:
+            last_loads = {k: deepcopy(v) for k, v in self.last_cluster_load.items()}
+            live = bool(
+                self.meta.get("available")
+                and not self.meta.get("paused")
+                and 0 <= now - self.meta.get("published_at", 0) <= 20
+            )
+            fallback = None
+            if live and isinstance(self.active_ap_fallback, dict) and self.active_ap_fallback.get("available"):
+                fb = deepcopy(self.active_ap_fallback)
+                fresh_rows = [
+                    r for r in (fb.get("rows") or ())
+                    if isinstance(r.get("observed_at"), (int, float)) and 0 <= now - r["observed_at"] <= 150
+                ]
+                if fresh_rows:
+                    if len(fresh_rows) != len(fb.get("rows") or ()):
+                        fb["rows"] = fresh_rows
+                        fb["coverage"] = len(fresh_rows)
+                        fb["observed_controllers"] = [r["controller"] for r in fresh_rows]
+                        fb["verified_active_total"] = None
+                        fb["total_withheld_reason"] = "incomplete_coverage"
+                        fb["active_spread"] = {"max": None, "min": None, "spread": None, "max_controllers": [], "min_controllers": []}
+                        for r in fb["rows"]:
+                            r["active_share_percent"] = None
+                    fallback = fb
+            return last_loads, fallback
     def _radio_observation_context(self, now, *, controller="", band="", query=""):
         """Evaluate publication, per-controller 9-state status, and bounded reference-only rows at read time."""
         pub_state=evaluate_publication_status(self.meta, now, pending_writes=self.pending_writes_blocked)

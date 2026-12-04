@@ -19,7 +19,10 @@ from .durable_jobs import JobJournalError
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity,fingerprint
 from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
-from .cluster import MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,group_membership,ap_load,client_load
+from .cluster import (
+    MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,CLUSTER_COMMANDS,
+    group_membership,ap_load,client_load,classify_cluster_parse_error,
+)
 from .live_neighbors import COMMAND as NEIGHBOR,width_value
 from .rf_neighbors import arm_neighbors
 from .association_history import COMMANDS as USER_TABLES,user_table
@@ -54,7 +57,7 @@ from .selected_history import capture as capture_selected_history, Receipt
 from .radio_observation_status import RADIO_COMMAND, RADIO_PIPELINE_COMMANDS
 from .client_count_aggregation import ASSOCIATION_COMMAND
 
-TRACKED_PIPELINE_COMMANDS = RADIO_PIPELINE_COMMANDS + (ASSOCIATION_COMMAND,)
+TRACKED_PIPELINE_COMMANDS = RADIO_PIPELINE_COMMANDS + (ASSOCIATION_COMMAND,) + CLUSTER_COMMANDS
 
 DIAGNOSTIC_COMMANDS = frozenset((
     "show cpuload",
@@ -388,7 +391,29 @@ class ControllerWorker:
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
         return r
-    def tick(self,cluster_load=False,*,prefer_manual=False):
+    def has_due_cluster_load(self):
+        """Return tuple of currently due cluster load commands on this worker."""
+        with self.lock:
+            if not self.enable_cluster or self.session is None or self.blocked or self.maintenance_requested or self.schedule.paused:
+                return ()
+            now=self.clock()
+            return tuple(
+                cmd for cmd in LOAD_COMMANDS
+                if cmd not in self.disabled and self.schedule.due.get(cmd,float("inf"))<=now
+            )
+
+    def record_cluster_deferred(self,commands,reason="budget_deferred",next_due_at=None):
+        """Annotate due cluster commands deferred by CPU protection or desktop time budget."""
+        with self.lock:
+            now_wall=int(self.wall())
+            for cmd in commands:
+                if cmd not in CLUSTER_COMMANDS or cmd in self.disabled:
+                    continue
+                self.protection_skips[cmd]=(now_wall,reason,self.generation)
+                if next_due_at is not None:
+                    self.desktop_schedule[cmd]={"interval":120,"next_due_at":int(next_due_at)}
+
+    def tick(self,cluster_load=False,*,prefer_manual=False,capture_cluster=None):
         """At most one command. No backlog replay or concurrent CLI."""
         if not self.lock.acquire(blocking=False):return None
         try:
@@ -410,9 +435,36 @@ class ControllerWorker:
             if self.enable_cluster:
                 # Only the coordinator-selected representative may execute
                 # cluster-wide AP/client load polls.
+                now_mono=self.clock()
+                now_wall=int(self.wall())
                 for cmd in LOAD_COMMANDS:
                     if cmd in self.disabled or not cluster_load:self.schedule.due[cmd]=float("inf")
-                    elif self.schedule.due[cmd]==float("inf"):self.schedule.due[cmd]=self.clock()
+                    elif self.schedule.due[cmd]==float("inf"):self.schedule.due[cmd]=now_mono
+                # Paired membership-before-load: if a load poll is due on a
+                # representative and latest membership is older than 15s (or
+                # missing), schedule membership immediately ahead of the load
+                # command so both satisfy the strict 30s alignment window.
+                if cluster_load and MEMBERSHIP not in self.disabled:
+                    due_loads=[
+                        self.schedule.due[cmd] for cmd in LOAD_COMMANDS
+                        if cmd not in self.disabled and self.schedule.due.get(cmd,float("inf"))<=now_mono
+                    ]
+                    if due_loads:
+                        mem_latest=self.latest.get(MEMBERSHIP)
+                        mem_out=self.outcomes.get(MEMBERSHIP)
+                        mem_fresh_for_load=bool(
+                            mem_latest is not None and mem_latest.generation==self.generation
+                            and mem_out is not None and mem_out.status=="success"
+                            and 0<=now_wall-mem_latest.observed_at<=15
+                        )
+                        mem_attempt=self.command_attempts.get(MEMBERSHIP)
+                        recent_mem_attempt=bool(
+                            mem_attempt is not None and mem_attempt[1]==self.generation
+                            and 0<=now_wall-mem_attempt[0]<=15
+                        )
+                        if not mem_fresh_for_load and not recent_mem_attempt:
+                            earliest_load=min(due_loads)
+                            self.schedule.due[MEMBERSHIP]=min(self.schedule.due.get(MEMBERSHIP,now_mono),earliest_load-1)
             # The desktop has already completed its CPU-first base round on this
             # session. Share its single remaining slot with explicitly queued work.
             priority = prefer_manual and self.manual_detail and any(
@@ -476,9 +528,11 @@ class ControllerWorker:
                         self.schedule.protection.cpu(None,self.clock())
                     diag_dict=(
                         ParseContext.from_reply(reply,attempt_at=attempt_at,last_success_at=prev_success_at).diagnostics.to_dict()
-                        if p.name in DIAGNOSTIC_COMMANDS else None
+                        if (p.name in DIAGNOSTIC_COMMANDS or p.name in CLUSTER_COMMANDS) else None
                     )
                     r=self._record(p.name,status,diagnostics=diag_dict)
+                    if capture_cluster is not None and p.name in CLUSTER_COMMANDS:
+                        capture_cluster(p.name,reply,status=status,parsed=None,diagnostics=r.diagnostics)
                 elif p.name in DIAGNOSTIC_COMMANDS:
                     ctx=ParseContext.from_reply(reply,attempt_at=attempt_at,last_success_at=prev_success_at)
                     try:
@@ -500,6 +554,22 @@ class ControllerWorker:
                         diag.attempt_at=attempt_at
                         diag.last_success_at=prev_success_at
                         r=self._record(p.name,"parse_error",reason=code,diagnostics=diag.to_dict())
+                elif p.name in CLUSTER_COMMANDS:
+                    ctx=ParseContext.from_reply(reply,attempt_at=attempt_at,last_success_at=prev_success_at)
+                    try:
+                        result=PARSERS[p.name](raw)
+                        ctx.diagnostics.last_success_at=int(self.wall())
+                        ctx.diagnostics.received_row_count=len(result)
+                        r=self._record(p.name,"success",result,diagnostics=ctx.diagnostics.to_dict())
+                        self.failures=0
+                        if capture_cluster is not None:
+                            capture_cluster(p.name,reply,status="parsed",parsed=result,diagnostics=r.diagnostics)
+                    except (ParseError,ValueError,TypeError) as exc:
+                        cluster_reason,diag_code=classify_cluster_parse_error(exc)
+                        ctx.diagnostics.reason_code=diag_code if diag_code in PARSE_REASON_LABELS else "FIELD_INVALID"
+                        r=self._record(p.name,"parse_error",reason=cluster_reason,diagnostics=ctx.diagnostics.to_dict())
+                        if capture_cluster is not None:
+                            capture_cluster(p.name,reply,status="parse_error",parsed=None,diagnostics=r.diagnostics)
                 else:
                     try:
                         result=PARSERS[p.name](raw)
@@ -631,13 +701,46 @@ class ControllerWorker:
                          key=lambda r: r.observed_at, default=None)
             due = self.schedule.due.get("show ap radio-summary") if (self.session is not None and not self.blocked
                   and not self.maintenance_requested and not self.schedule.paused) else None
+            now_mono = self.clock()
+            now_wall = int(self.wall())
             timing = {"last_success_at":max(successes, default=None), "recent_error":failed.status if failed else None,
-                      "next_due_at":int(self.wall() + max(0, due - self.clock())) if due is not None and isfinite(due) else None}
+                      "next_due_at":int(now_wall + max(0, due - now_mono)) if due is not None and isfinite(due) else None}
+            command_status = {}
+            for cmd in CLUSTER_COMMANDS:
+                out = self.outcomes.get(cmd)
+                if out is not None and out.generation != self.generation:
+                    out = None
+                lat = self.latest.get(cmd)
+                att = self.command_attempts.get(cmd)
+                skip = self.protection_skips.get(cmd)
+                skip_reason = skip[1] if skip and skip[2] == self.generation else None
+                skip_at = skip[0] if skip and skip[2] == self.generation else None
+                d_sched = self.desktop_schedule.get(cmd)
+                due_mono = self.schedule.due.get(cmd)
+                if d_sched is not None and d_sched.get("next_due_at") is not None:
+                    cmd_next_due = d_sched["next_due_at"]
+                elif (self.session is not None and not self.blocked and not self.maintenance_requested
+                      and not self.schedule.paused and due_mono is not None and isfinite(due_mono)):
+                    cmd_next_due = int(now_wall + max(0, due_mono - now_mono))
+                else:
+                    cmd_next_due = None
+                command_status[cmd] = {
+                    "status": out.status if out is not None else ("disabled" if cmd in self.disabled else "not_run"),
+                    "reason": (out.reason or (out.diagnostics or {}).get("reason_code") or "") if out is not None else "",
+                    "observed_at": out.observed_at if out is not None else None,
+                    "last_success_at": lat.observed_at if lat is not None else None,
+                    "attempt_at": att[0] if att is not None else (out.observed_at if out is not None else None),
+                    "next_due_at": cmd_next_due,
+                    "protection_skip_reason": skip_reason,
+                    "protection_skip_at": skip_at,
+                    "disabled": cmd in self.disabled,
+                    "diagnostics": out.diagnostics if out is not None else None,
+                }
             return {"connected":self.session is not None and not self.blocked, "collection_timing":timing,
                     "_field_connection":self.instance_id+":"+str(self.generation),
                     "_resource_radio_tag":self.resource_approval.radio_tag if self.resource_approval else None,
                     "readings":readings,"disabled":tuple(self.disabled),"resource_validation":validation,
-                    "anchor_validation":anchor_validation}
+                    "anchor_validation":anchor_validation,"command_status":command_status}
     def submit_detail(self,request_id,name,target,ttl=300,binding=None,context=None):
         # Separate queue lock allows reservation even while the worker awaits SSH.
         return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding,context=context)

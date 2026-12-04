@@ -167,6 +167,28 @@ window.AwqmUnified = (() => {
     time_unaligned: "시각 불일치 (>30초 · 보류)",
     unidirectional_only: "단방향 관측만 확인 (상호 확인 대기)",
     membership_stale_or_unconfirmed: "멤버십 유효기간(120초) 경과 또는 미확인",
+    multi_cluster_separated: "다중 클러스터 분리 표시 (강제 합산 안 함)",
+    partial_cluster_registration: "미등록 Peer 포함 (등록 소계와 클러스터 표 합계 분리)",
+    conflicting_observations: "클러스터 출처 간 부하 수치 상충 (30초 공통 창)",
+    total_mismatch: "부하 표 Total 합계와 행 합계 불일치",
+    footer_missing: "부하 표 끝 Total 행 누락",
+    table_missing: "클러스터 표 제목 누락 또는 중복",
+    header_invalid: "클러스터 표 머리글/열 형식 미지원",
+    member_ambiguous: "클러스터 self/peer 구성 또는 중복 IP 모호",
+    row_invalid: "클러스터 데이터 행 형식 오류",
+    member_set_mismatch: "부하 표와 멤버십 표의 WLC 구성 불일치",
+    membership_missing: "멤버십 관측 미수집 (30초 정합 기준 없음)",
+    membership_not_connected: "대표 WLC 자체 멤버십 미연결(CONNECTED 아님)",
+    not_representative: "비대표 WLC (대표 WLC만 클러스터 부하 수집)",
+    stale_or_expired: "부하 관측 유효기간(150초) 경과",
+    not_connected: "SSH 미연결",
+    filter_not_supported_for_cluster_load: "대역·검색·Radio 상태 필터에서는 클러스터 전체 AP/단말 부하를 분리 집계할 수 없음",
+    verified_active_ap_owner_only: "검증된 Active 소유 AP만 중복 없이 보조 집계",
+    incomplete_coverage: "일부 WLC의 최신 활성 AP 관측 누락으로 합계 보류",
+    time_unaligned_sources: "WLC 간 활성 AP 관측 시각차 30초 초과로 합계 보류",
+    single_controller_filter: "선택 WLC 필터 적용 (전체 합계 아님)",
+    no_fresh_active_ap_observations: "유효한 show ap active details 관측 없음",
+    publication_unavailable: "게시 갱신 지연 또는 중단",
   };
   const crossCheckLabels = {
     confirmed: "상호 확인",
@@ -513,19 +535,221 @@ window.AwqmUnified = (() => {
     }
     return box;
   }
+  function pct(value) {
+    return typeof value === "number" && Number.isFinite(value) ? number.format(value) + "%" : "미확인";
+  }
+  function countOrUnknown(value) {
+    return typeof value === "number" && Number.isFinite(value) ? number.format(value) : "미확인";
+  }
+  function spreadText(spread, label) {
+    if (!spread || !Number.isFinite(spread.spread)) return label + " 최대·최소 편차: 미확인";
+    const hi = (spread.max_controllers || []).join(", ");
+    const lo = (spread.min_controllers || []).join(", ");
+    return label + " 편차 " + number.format(spread.spread) + " (최대 " + number.format(spread.max) +
+      (hi ? " · " + hi : "") + " / 최소 " + number.format(spread.min) + (lo ? " · " + lo : "") + ")";
+  }
+  function loadTable(rows, {isFallback = false} = {}) {
+    const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+    const cols = isFallback
+      ? ["WLC", "Active 소유 AP", "비율", "Standby", "관측 시각 KST"]
+      : ["WLC", "Active", "Active 비율", "Standby", "Standby 비율"];
+    for (const h of cols) {
+      const th = node("th", h); th.scope = "col"; head.append(th);
+    }
+    const body = t.createTBody();
+    for (const row of rows || []) {
+      const tr = body.insertRow();
+      tr.insertCell().textContent = row.controller || "미확인";
+      tr.insertCell().textContent = countOrUnknown(row.active);
+      tr.insertCell().textContent = pct(row.active_share_percent);
+      if (isFallback) {
+        tr.insertCell().textContent = "미확인 (미추정)";
+        tr.insertCell().textContent = time(row.observed_at);
+      } else {
+        tr.insertCell().textContent = countOrUnknown(row.standby);
+        tr.insertCell().textContent = pct(row.standby_share_percent);
+      }
+    }
+    wrap.append(t);
+    return wrap;
+  }
+  function loadBlockMeta(entry, unitLabel) {
+    const scopeLabels = {
+      complete: "단일 클러스터 전체",
+      partial_cluster_registration: "부분 등록 (미등록 Peer 포함)",
+      multi_cluster: "다중 클러스터 분리",
+      filtered_unsupported: "필터 범위 미지원",
+      unknown: "범위 미확인",
+    };
+    const parts = [];
+    if (entry.registration_scope) parts.push("범위: " + (scopeLabels[entry.registration_scope] || entry.registration_scope));
+    if (entry.filter_scope === "single_controller" && entry.filter_controller) {
+      parts.push("필터: " + entry.filter_controller + " (전체 클러스터 기준 비율)");
+    }
+    if (entry.source) parts.push("출처 WLC: " + entry.source);
+    if (Number.isFinite(entry.observed_at)) parts.push("부하 관측: " + time(entry.observed_at));
+    if (Number.isFinite(entry.membership_at)) parts.push("멤버십 정합: " + time(entry.membership_at));
+    const totals = [];
+    if (entry.registration_scope === "partial_cluster_registration") {
+      totals.push("등록 WLC 소계 Active " + countOrUnknown(entry.registered_active_subtotal) + " / Standby " + countOrUnknown(entry.registered_standby_subtotal));
+      totals.push("클러스터 표 전체 Total Active " + countOrUnknown(entry.cluster_total_active) + " / Standby " + countOrUnknown(entry.cluster_total_standby) +
+        " (미등록 Peer " + number.format(entry.unregistered_member_count || 0) + "대 포함)");
+    } else if (entry.filter_scope === "single_controller") {
+      totals.push("선택 WLC Active " + countOrUnknown(entry.registered_active_subtotal) + " / Standby " + countOrUnknown(entry.registered_standby_subtotal));
+      totals.push("클러스터 기준 합계 Active " + countOrUnknown(entry.cluster_total_active) + " / Standby " + countOrUnknown(entry.cluster_total_standby));
+    } else if (entry.active_total != null || entry.standby_total != null) {
+      totals.push("공식 Cluster Total (" + unitLabel + "): Active " + countOrUnknown(entry.active_total) + " / Standby " + countOrUnknown(entry.standby_total));
+    }
+    return {metaLine: parts.join(" · "), totalLine: totals.join(" | ")};
+  }
+  function loadDiagnosticsDetails(diags, unitLabel) {
+    if (!Array.isArray(diags) || !diags.length) return null;
+    const details = node("details", null, "load-diag-details");
+    details.append(node("summary", unitLabel + " 클러스터 수집 진단 및 재시도 계획 (" + diags.length + "대)"));
+    const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+    const cols = desktop ? ["WLC", "역할", "상태", "사유", "마지막 성공", "다음 예정", "원문"] : ["WLC", "역할", "상태", "사유", "마지막 성공", "다음 예정"];
+    for (const h of cols) {
+      const th = node("th", h); th.scope = "col"; head.append(th);
+    }
+    const body = t.createTBody();
+    for (const d of diags) {
+      const tr = body.insertRow();
+      tr.insertCell().textContent = d.controller || "미확인";
+      tr.insertCell().textContent = d.representative ? "대표" : "일반";
+      tr.insertCell().append(stateMark(d.status === "success" ? "observed" : (d.status || "not_run")));
+      tr.insertCell().textContent = radioReasonLabel(d.reason);
+      tr.insertCell().textContent = time(d.last_success_at);
+      tr.insertCell().textContent = time(d.next_due_at);
+      if (desktop) {
+        const cell = tr.insertCell();
+        const cap = d.capture;
+        if (cap && cap.availability === "available" && cap.snapshot_id && cap.run_id && Number.isSafeInteger(cap.captured_at)) {
+          const btn = button("원문 보기", () => {
+            window.localCapture?.openRecentCapture({
+              owner: d.controller,
+              command: d.command,
+              label: unitLabel + " 클러스터 부하",
+              snapshot_id: cap.snapshot_id,
+              run_id: cap.run_id,
+              captured_at: cap.captured_at,
+            });
+          });
+          btn.className = "load-raw-open";
+          cell.append(btn);
+        } else {
+          cell.textContent = cap?.availability === "revoked" ? "폐기됨" : cap?.availability === "evicted" ? "보관 한도" : "미보관";
+        }
+      }
+    }
+    wrap.append(t);
+    details.append(wrap);
+    return details;
+  }
   function loads(data) {
-    const box=panel("WLC별 부하 분포");
-    const categories=[["ap","AP"],["client","단말"]];
-    for(const [key,label] of categories){
-      const load=data.load?.[key];
-      const rows=load?.rows || [];
-      const states={unknown:"미확인",time_unaligned:"시각 불일치",single_source:"단일 출처",crosschecked:"교차 확인",conflicting_observations:"출처 간 상충"};
-      const title=node("h4",label+" · "+(states[load?.status] || "미관측"));
-      box.append(title);
-      if(!rows.length){box.append(node("p","이 범위에 연결된 "+label+" 부하 자료가 없습니다."));continue;}
-      const list=node("dl",null,"load-distribution");
-      for(const row of rows)definition(list,row.controller,"활성 "+measure(row.active)+" / 대기 "+measure(row.standby));
-      box.append(list,node("small","관측 "+time(load.observed_at)));
+    const box = panel("WLC별 부하 분포");
+    box.classList.add("load-panel");
+    const states = {
+      unknown: "미확인",
+      paused: "수집 일시 중지",
+      time_unaligned: "시각 불일치 (>30초)",
+      single_source: "단일 출처 (공식)",
+      crosschecked: "교차 확인 (공식)",
+      multi_cluster: "다중 클러스터 분리 (공식)",
+      conflicting_observations: "출처 간 상충 (보류)",
+      scope_unsupported: "선택 필터 미지원",
+    };
+    const categories = [["ap", "AP"], ["client", "단말"]];
+    for (const [key, label] of categories) {
+      const sec = node("div", null, "load-section");
+      sec.dataset.loadKind = key;
+      const load = data.load?.[key];
+      const statusText = states[load?.status] || "미관측";
+      sec.append(node("h4", label + " 부하 분포 · " + statusText));
+      if (!load) {
+        sec.append(node("p", "이 범위에 연결된 " + label + " 부하 자료가 없습니다."));
+        box.append(sec);
+        continue;
+      }
+      if (load.data_source === "cluster_load" && load.status === "multi_cluster") {
+        sec.append(node("p", "다중 클러스터는 각 그룹별로 분리 표시하며 하나의 클러스터 합계로 강제 합산하지 않습니다.", "obs-note"));
+        for (const g of load.groups || []) {
+          const gBox = node("div", null, "load-group");
+          gBox.dataset.groupId = g.group_id || "";
+          gBox.append(node("h5", "클러스터 그룹 " + (g.group_id || "") + " (" + (g.controllers || []).join(", ") + ") · " + (states[g.status] || "미확인")));
+          if ((g.rows || []).length) {
+            const {metaLine, totalLine} = loadBlockMeta({...g, filter_scope: load.filter_scope, filter_controller: load.filter_controller}, label);
+            if (totalLine) gBox.append(node("p", totalLine, "load-total"));
+            gBox.append(loadTable(g.rows));
+            if (g.registration_scope === "complete" && !g.is_filtered_slice) {
+              gBox.append(node("p", spreadText(g.active_spread, "Active") + " · " + spreadText(g.standby_spread, "Standby"), "load-spread"));
+            }
+            if (metaLine) gBox.append(node("small", metaLine, "load-meta"));
+          } else {
+            gBox.append(node("p", "그룹 부하 미확인 · " + radioReasonLabel(g.reason), "obs-note"));
+          }
+          sec.append(gBox);
+        }
+      } else if (load.data_source === "cluster_load" && (load.rows || []).length) {
+        const {metaLine, totalLine} = loadBlockMeta(load, label);
+        if (totalLine) sec.append(node("p", totalLine, "load-total"));
+        sec.append(loadTable(load.rows));
+        if (load.registration_scope === "complete" && load.filter_scope !== "single_controller") {
+          sec.append(node("p", spreadText(load.active_spread, "Active") + " · " + spreadText(load.standby_spread, "Standby"), "load-spread"));
+        }
+        if (metaLine) sec.append(node("small", metaLine, "load-meta"));
+      } else {
+        sec.append(node("p", "공식 cluster load 미확인 · 사유: " + radioReasonLabel(load.reason), "obs-note"));
+        if (key === "ap" && load.fallback?.available && (load.fallback.rows || []).length) {
+          const fb = load.fallback;
+          const fbBox = node("div", null, "load-fallback");
+          fbBox.append(
+            node("h5", "보조 집계 · 검증된 Active 소유 AP (show ap active details)"),
+            node("p", "공식 Cluster Total이 아니며 Standby AP 및 단말 수는 추정하지 않습니다. 서로 다른 출처·시각(30초 초과)이나 일부 WLC 누락 시 합계를 임의 산출하지 않습니다.", "obs-note")
+          );
+          if (fb.verified_active_total != null) {
+            fbBox.append(node("p", "검증 Active 소유 AP 보조 합계: " + number.format(fb.verified_active_total) + "대 (" +
+              number.format(fb.coverage) + "/" + number.format(fb.expected_controllers) + " WLC · 시각차 " +
+              number.format(fb.time_span_seconds || 0) + "초 · 공식 Cluster Total 아님)", "load-total"));
+          } else {
+            fbBox.append(node("p", "보조 합계 보류 · " + radioReasonLabel(fb.total_withheld_reason) +
+              " (" + number.format(fb.coverage) + "/" + number.format(fb.expected_controllers) + " WLC)", "load-total"));
+          }
+          fbBox.append(loadTable(fb.rows, {isFallback: true}));
+          if (fb.aligned && fb.active_spread?.spread != null) {
+            fbBox.append(node("p", spreadText(fb.active_spread, "Active 소유 AP (보조)") + " · Standby 편차: 미확인", "load-spread"));
+          }
+          if (fb.excluded_ambiguous_or_conflicting > 0) {
+            fbBox.append(node("small", "소유권 충돌·식별 불가로 보조 집계에서 제외된 AP: " + number.format(fb.excluded_ambiguous_or_conflicting) + "건", "load-meta"));
+          }
+          sec.append(fbBox);
+        }
+        if (load.last_valid?.stale) {
+          const lv = load.last_valid;
+          const lvBox = node("div", null, "load-last-valid");
+          lvBox.append(
+            node("h5", "마지막 유효 공식 집계 · 갱신 지연 (이전 값 · 현재 확인 아님)"),
+            node("p", "이전 유효 시점의 cluster load 기록입니다. 현재 시점 확정값으로 표시하지 않습니다.", "obs-note")
+          );
+          if (lv.registration_scope === "multi_cluster" && (lv.groups || []).length) {
+            for (const g of lv.groups) {
+              if (!(g.rows || []).length) continue;
+              const {metaLine, totalLine} = loadBlockMeta(g, label);
+              lvBox.append(node("p", "그룹 " + (g.group_id || "") + ": " + (totalLine || ""), "load-total"));
+              lvBox.append(loadTable(g.rows));
+              if (metaLine) lvBox.append(node("small", metaLine, "load-meta"));
+            }
+          } else if ((lv.rows || []).length) {
+            const {metaLine, totalLine} = loadBlockMeta(lv, label);
+            if (totalLine) lvBox.append(node("p", totalLine, "load-total"));
+            lvBox.append(loadTable(lv.rows));
+            if (metaLine) lvBox.append(node("small", metaLine, "load-meta"));
+          }
+          sec.append(lvBox);
+        }
+      }
+      const diagNode = loadDiagnosticsDetails(load.command_diagnostics, label);
+      if (diagNode) sec.append(diagNode);
+      box.append(sec);
     }
     return box;
   }

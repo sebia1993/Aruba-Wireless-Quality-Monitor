@@ -2,6 +2,7 @@
 from collections import Counter
 from heapq import nsmallest
 
+from .cluster_load import build_overview_load
 from .diagnostic_view import _quality_visible
 from .radio_attention import evaluate_radio_observation_attention, summarize_radio_attention
 from .radio_observation_status import OBSERVATION_STATUSES, classify_radio_row
@@ -117,7 +118,7 @@ def _topology_links_summary(cluster, now, visible_slots, last_cluster_links, *, 
 
 
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
-              registered_controllers=None):
+              registered_controllers=None, capture_lookup=None):
     query = filters.get("q", "").casefold()
     controller, band = filters.get("controller", ""), filters.get("band", "")
     freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
@@ -131,6 +132,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             now, controller=controller, band=band, query=query
         )
         view_registered, last_cluster_links, last_cluster_timing = view.cluster_continuity()
+        last_cluster_load, active_ap_fallback = view.cluster_load_context(now)
         current_count = assessed_count = 0
         aps, controllers_with_rows = set(), set()
         bands, channels, last = Counter(), Counter(), {}
@@ -400,8 +402,19 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 "matching_controllers": [slot for slot in ids if slot in matching_ids],
                 "outage_inferred": False,
             },
-            "load": {key: {**value, "rows": [r for r in value.get("rows", ()) if r.get("controller") in visible_slots]}
-                     for key,value in cluster.get("load", {}).items()} if not limited else {},
+            "load": build_overview_load(
+                cluster,
+                available=available,
+                paused=paused_view,
+                pub_reason=pub_state.get("reason", "ok"),
+                visible_slots=visible_slots,
+                limited=limited,
+                population_filter=population_filter,
+                controller_filter=controller,
+                last_cluster_load=last_cluster_load,
+                active_ap_fallback=active_ap_fallback,
+                capture_lookup=capture_lookup,
+            ),
             "rf": {"bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},

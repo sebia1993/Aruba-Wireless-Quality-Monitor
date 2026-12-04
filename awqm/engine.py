@@ -30,6 +30,7 @@ from .client_count_aggregation import (
     ASSOCIATION_COMMAND,
     evaluate_association_freshness,
 )
+from .cluster_load import verified_active_ap_fallback
 import json
 
 class Engine:
@@ -493,9 +494,12 @@ class Engine:
             # Staggered WLC polls are independently freshness-checked above.
             # Conflicting ownership remains unresolved.
             coherent={s.controller for s in active}
-            identities=(s for name,w in self.workers.items() if name not in coherent and name not in maintenance_blocked
-                        and (s:=w.identity_only_snapshot(wall)) is not None)
-            radios,unresolved=merge_radios(active,self.site,max_skew=None,identity_only=identities)
+            identity_snapshots=[
+                s for name,w in self.workers.items()
+                if name not in coherent and name not in maintenance_blocked
+                and (s:=w.identity_only_snapshot(wall)) is not None
+            ]
+            radios,unresolved=merge_radios(active,self.site,max_skew=None,identity_only=identity_snapshots)
             inventory_clients,conflicts=merge_association_tables(inventory_tables)
             clients=inventory_clients
             if len(aligned_tables)!=len(inventory_tables):
@@ -619,12 +623,30 @@ class Engine:
                 wall,coherent,radios,unresolved,maintenance_blocked)
             client_count=self._build_client_count_state(
                 wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked)
+            if not self.error and not self.paused:
+                fallback_sources=list(active)+[
+                    s for s in identity_snapshots
+                    if s.anchor_at is not None and s.inventory_at is not None
+                ]
+                fallback_source_names={s.controller for s in fallback_sources}
+                fallback_peers=[s for s in identity_snapshots if s.controller not in fallback_source_names]
+                active_ap_fallback=verified_active_ap_fallback(
+                    fallback_sources,
+                    tuple(self.workers),
+                    wall,
+                    site=self.site,
+                    identity_only=fallback_peers,
+                    max_skew=30,
+                )
+            else:
+                active_ap_fallback=None
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
                 "association_coverage":len(inventory_tables),
                 "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts),
                 "storage_error":self.error,"paused":self.paused or len(maintenance_blocked)==len(self.workers),"cluster":self.cluster_view,
+                "active_ap_fallback":active_ap_fallback,
                 "operations":self.operation_status() if self.operation_requested else None,
                 "radio_observation":radio_observation,
                 "client_count":client_count,
@@ -632,7 +654,7 @@ class Engine:
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
                     if name not in maintenance_blocked and name not in self.inflight and now>=self.next_tick.get(name,0):
-                        cluster_load=bool(self.cluster_monitor and name==self.cluster_monitor.representative)
+                        cluster_load=bool(self.cluster_monitor and self.cluster_monitor.is_representative(name))
                         if self.selected_history:
                             future=self.pool.submit(self._step,w,cluster_load,self._offer_selected)
                         else:

@@ -157,7 +157,33 @@ class DashboardPublication:
                 client_obs.get("cohort_observed_at"),
                 (client_obs.get("last_full_success") or {}).get("observed_at"),
             )
-        signature = available, current if available else (), obs_sig, client_sig
+        cluster_obs = result.get("cluster")
+        cluster_sig = None
+        if isinstance(cluster_obs, dict):
+            c_load = cluster_obs.get("load") or {}
+            cluster_sig = tuple(
+                (
+                    kind,
+                    (c_load.get(kind) or {}).get("status"),
+                    (c_load.get(kind) or {}).get("reason"),
+                    (c_load.get(kind) or {}).get("observed_at"),
+                    (c_load.get(kind) or {}).get("active_total"),
+                    (c_load.get(kind) or {}).get("standby_total"),
+                    tuple(
+                        (d.get("controller"), d.get("status"), d.get("reason"), d.get("next_due_at"))
+                        for d in ((c_load.get(kind) or {}).get("command_diagnostics") or ())
+                    ),
+                )
+                for kind in ("ap", "client")
+            )
+        fb_obs = result.get("active_ap_fallback")
+        fb_sig = (
+            fb_obs.get("available"),
+            fb_obs.get("coverage"),
+            fb_obs.get("verified_active_total"),
+            fb_obs.get("observed_at"),
+        ) if isinstance(fb_obs, dict) else None
+        signature = available, current if available else (), obs_sig, client_sig, cluster_sig, fb_sig
         if signature == self.previous and now - self.last_publish < 5:
             return False
         self.view.publish(result, current, available=available,

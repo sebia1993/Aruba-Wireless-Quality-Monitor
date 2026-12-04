@@ -101,10 +101,16 @@ class DesktopOperations:
                 "recent_error": latest_error.get("reason_code"),
             })
         storage = self.diagnostics.status()
+        captures = getattr(self.devices, "captures", None)
+        capture_lookup = None
+        if captures is not None and hasattr(captures, "source_sidecar"):
+            def capture_lookup(owner, command, status):
+                return captures.source_sidecar(owner, command, source_status=status)
         return summarize(
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
+            capture_lookup=capture_lookup,
         )
 
     def evidence(self, view, detail):
