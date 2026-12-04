@@ -134,6 +134,27 @@ class DiagnosticHistoryTests(unittest.TestCase):
         self.assertEqual(h["count"],3)
         self.assertEqual(h["coverage"]["observed_samples"],10)
 
+    def test_raw_history_adjacent_windows_at_kst_month_rollover_do_not_overlap(self):
+        midnight = day_start("20261101")
+        self.store.save(self.radio(midnight - 1, None))
+        # Also store a different Radio's sample at the same midnight;
+        # it must not appear in a query for this Radio.
+        self.store.save(replace(self.radio(midnight, 99), radio_id="fixture-other:0"))
+        self.store.save(self.radio(midnight + 1, 0))
+        windows = [(midnight - 1, midnight), (midnight, midnight + 2)]
+        expected = [[(midnight - 1, None)], [(midnight, 80), (midnight + 1, 0)]]
+        for (start, end), want in zip(windows, expected):
+            with self.subTest(start=start):
+                data = self.view.history(self.token, start, end)
+                self.assertEqual([(r["observed_at"], r["utilization"]) for r in data["rows"]], want)
+                self.assertEqual((data["coverage"]["first_at"], data["coverage"]["last_at"]),
+                                 (want[0][0], want[-1][0]))
+                export = list(csv.DictReader(io.StringIO(csv_report(data).decode("utf-8-sig"))))
+                self.assertEqual([r["observed_at_kst"] for r in export],
+                                 [r["observed_at_kst"] for r in data["rows"]])
+                self.assertEqual([r["utilization"] for r in export],
+                                 ["" if value is None else str(value) for _, value in want])
+
     def test_indexed_manifest_window_preserves_day_and_revision_boundaries(self):
         # The window ends exactly at midnight after the second day; the
         # third day's valid aggregate must not be selected.
