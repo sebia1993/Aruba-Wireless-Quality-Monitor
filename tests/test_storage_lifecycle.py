@@ -227,6 +227,30 @@ class StorageLifecycle(unittest.TestCase):
             with s._db(s.root/"core.db") as c:
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM aggregate_manifest").fetchone()[0],0)
 
+    def test_approved_raw_retirement_holds_when_either_aggregate_is_unavailable(self):
+        # A completed manifest is not enough if one of its aggregate files
+        # is lost. Preserve raw evidence and allow a rebuild before retiring.
+        day = "20261101"
+        end = day_start("20261102")
+        now = day_start("20261112")
+        for resolution in ("5m", "1h"):
+            with self.subTest(resolution=resolution), tempfile.TemporaryDirectory() as root:
+                store = Store(root)
+                store.save_batch([row(T, u=0), row(T + 60, u=50)])
+                self.assertEqual(store.aggregate_day(day, end), {"5m": 2, "1h": 2})
+                raw = store.root / f"radio_{day}.db"
+                (store.root / f"radio_{resolution}_{day[:6]}.db").unlink()
+
+                self.assertEqual(store.prune_raw(now, [day]), [])
+                self.assertTrue(raw.is_file())
+                self.assertEqual([x["utilization"] for x in store.history("r:0", T, end)], [0, 50])
+                self.assertEqual(store.aggregate_day(day, end), {"5m": 2, "1h": 2})
+                self.assertEqual(store.prune_raw(now, [day]), [day])
+                self.assertFalse(raw.exists())
+                for rebuilt in ("5m", "1h"):
+                    current, = store.history("r:0", T, end, rebuilt)
+                    self.assertEqual((current["observed"], current["utilization_avg"]), (2, 25))
+
     def test_backup(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);s=Store(p/"data");s.save(row())
