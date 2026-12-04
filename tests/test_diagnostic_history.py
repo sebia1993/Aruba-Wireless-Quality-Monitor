@@ -67,6 +67,36 @@ class DiagnosticHistoryTests(unittest.TestCase):
                          [(self.base, 80), (zero_at, 0), (missing_at, None)])
         self.assertEqual(history["coverage"]["observed_samples"], 3)
 
+    def test_interrupted_storage_write_leaves_last_value_stale_until_recovery(self):
+        previous_at, next_at = self.now - 60, self.now
+        self.store.save(self.radio(previous_at, 55))
+        self.view.publish({}, [(self.rid, previous_at)])
+        before = self.view.page()
+        self.assertTrue(before["available"])
+        self.assertEqual([(r["observed_at"], r["utilization"], r["freshness"])
+                          for r in before["rows"]], [(previous_at, 55, "observed")])
+
+        # Interrupt a real SQLite save between durable staging and raw commit.
+        with patch.object(self.store, "recover", side_effect=OSError("fixture interrupted write")):
+            with self.assertRaisesRegex(OSError, "fixture interrupted write"):
+                self.store.save(self.radio(next_at, 0))
+        self.assertEqual(self.store.pending_count(), 1)
+        self.view.publish({}, [(self.rid, next_at)])
+        failed = self.view.page()
+        self.assertFalse(failed["available"])
+        self.assertEqual([(r["observed_at"], r["utilization"], r["freshness"])
+                          for r in failed["rows"]], [(previous_at, 55, "stale_or_unconfirmed")])
+        self.assertEqual(self.view.page(freshness="observed")["total"], 0)
+        self.assertFalse(self.view.notification()["available"])
+
+        self.assertEqual(self.store.recover(), 1)
+        self.assertEqual(self.store.pending_count(), 0)
+        self.view.publish({}, [(self.rid, next_at)])
+        recovered = self.view.page(freshness="observed")
+        self.assertTrue(recovered["available"])
+        self.assertEqual([(r["observed_at"], r["utilization"], r["freshness"])
+                          for r in recovered["rows"]], [(next_at, 0, "observed")])
+
     def test_invalidated_day_never_bridged(self):
         self.store.save(self.radio(self.base+86400+180,30))
         h=self.view.history(self.token,self.base,self.now,"5m")
