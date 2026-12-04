@@ -49,18 +49,37 @@ window.AwqmObservation = (() => {
     });
     d.showModal();return d;
   }
-  function localRow(headers,row,name) {
-    const d=dialog(row[headers.indexOf("AP 이름")]||name, name+" · WLC 수집 표의 관측값");
-    const dl=node("dl",null,"observation-values");
-    headers.forEach((h,i)=>dl.append(node("dt",h),node("dd",value(row[i]))));d.append(dl);
+  function detailTabs(parent, show) {
+    const bar=node("div",null,"observation-tabs"), body=node("div",null,"observation-drawer-body");
+    function select(key) {
+      for(const b of bar.children)b.setAttribute("aria-pressed",String(b.dataset.section===key));
+      body.replaceChildren();
+      show(key,body,()=>parent.open&&bar.querySelector('[aria-pressed="true"]')?.dataset.section===key);
+    }
+    for(const [key,label] of [["metrics","관측 상세"],["trend","품질 추세"],["cli","CLI 원문"]]){
+      const b=button(label,()=>select(key));b.dataset.section=key;bar.append(b);
+    }
+    parent.append(bar,body);select("metrics");
+  }
+  function localRow(headers,row,name,controller) {
+    const ap=row[headers.indexOf("AP 이름")], d=dialog(ap||name,[controller,name,"수집 표"].filter(Boolean).join(" · "));
+    detailTabs(d,(key,body)=>{
+      if(key==="metrics"){
+        const dl=node("dl",null,"observation-values");
+        headers.forEach((h,i)=>dl.append(node("dt",h),node("dd",value(row[i]))));body.append(dl);
+      }else if(key==="trend"){
+        body.append(node("p","이 수집 표에는 저장된 Radio 이력 식별자가 없습니다. AP 이름으로 관측 후보를 찾고 WLC와 대역을 대조하세요."));
+        if(ap)body.append(button("관련 Radio 검색",()=>{d.close();open("radio",{q:ap,controller});}));
+      }else{
+        body.append(node("p","명령별 수집 결과에서 시각과 출처를 대조한 뒤 보관된 원문을 열 수 있습니다."));
+        if(controller)body.append(button("이 WLC의 명령 결과 열기",()=>{d.close();open("commands",{controller});}));
+        else body.append(node("p","이 행의 WLC를 단일 등록 장비로 확인할 수 없습니다."));
+      }
+    });
   }
   function showRadio(r) {
     const d=dialog(r.ap_name||"AP / Radio", [r.controller,r.band,time(r.observed_at)].join(" · "));
-    const bar=node("div",null,"observation-tabs"), body=node("div",null,"observation-drawer-body");
-    let active;
-    function show(key){
-      active=key;body.replaceChildren();
-      for(const b of bar.children)b.setAttribute("aria-pressed",String(b.dataset.section===key));
+    detailTabs(d,(key,body,isCurrent)=>{
       if(key==="metrics"){
         const dl=node("dl",null,"observation-values");
         for(const [label,v] of [["대역",r.band],["채널",r.channel],["사용률 (%)",r.utilization],
@@ -73,18 +92,14 @@ window.AwqmObservation = (() => {
         const q=new URLSearchParams({id:r.id,resolution:"raw",start:String(Math.max(0,end-3600)),end:String(end)});
         body.append(node("p","관측 시점까지 1시간의 저장 이력 조회 중"));
         actions.request("/api/history?"+q).then(report=>{
-          if(!d.open||active!==key)return;
+          if(!isCurrent())return;
           body.replaceChildren(report.rows?.length?actions.chart(report):node("p","이 시점에 저장된 Radio 이력이 없습니다."));
-        }).catch(()=>{if(d.open&&active===key)body.replaceChildren(node("p","이력 조회에 실패했습니다."));});
+        }).catch(()=>{if(isCurrent())body.replaceChildren(node("p","이력 조회에 실패했습니다."));});
       }else{
         body.append(node("p",desktop?"현재 WLC의 명령별 수집 시각과 최근 보관 원문을 확인할 수 있습니다. 선택한 Radio의 과거 시점과 수집 시각을 대조하세요.":"서비스는 이 Radio의 CLI 원문을 보관하지 않습니다."));
         if(desktop)body.append(button("이 WLC의 명령 결과 열기",()=>{d.close();open("commands",{controller:r.controller});}));
       }
-    }
-    for(const [key,label] of [["metrics","관측 상세"],["trend","품질 추세"],["cli","CLI 원문"]]){
-      const b=button(label,()=>show(key));b.dataset.section=key;bar.append(b);
-    }
-    d.append(bar,body);show("metrics");
+    });
   }
   function localActive() {
     return desktop && (tab==="commands"||tab==="ssid"||(tab==="ap"&&

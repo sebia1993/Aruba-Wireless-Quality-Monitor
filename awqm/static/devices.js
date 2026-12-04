@@ -481,7 +481,12 @@ function render() {
       const td=el("td",value);
       if(i===apIndex&&window.AwqmObservation){
         const detail=el("button",value);detail.type="button";detail.className="observation-link";
-        detail.onclick=()=>window.AwqmObservation.localRow(data.headers,row,data.name);td.replaceChildren(detail);
+        const origins=data.scope==="slot"?[]:snapshot.slots.filter(origin=>
+          data.source_slots.includes(origin.id) && (origin.observed_host||origin.profile.host)===row[1] &&
+          (origin.hostname||origin.id)===row[0]);
+        const controller=data.scope==="slot" ? data.id : origins.length===1 ? origins[0].id : null;
+        detail.onclick=()=>window.AwqmObservation.localRow(data.headers,row,data.name,controller);
+        td.replaceChildren(detail);
       }
       tr.append(td);
     });
