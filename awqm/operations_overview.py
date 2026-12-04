@@ -3,7 +3,8 @@ from collections import Counter
 from heapq import nsmallest
 
 from .diagnostic_view import _quality_visible
-from .radio_observation_status import OBSERVATION_STATUSES
+from .radio_attention import evaluate_radio_observation_attention, summarize_radio_attention
+from .radio_observation_status import OBSERVATION_STATUSES, classify_radio_row
 from .search_filters import matches
 
 
@@ -41,22 +42,51 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         meta = view.page(query, 1, 1, controller=controller, band=band, freshness=freshness, risk_status=risk)
         now = int(view.clock())
         available = bool(meta.get("available"))
+        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(
+            now, controller=controller, band=band, query=query
+        )
         current_count = assessed_count = 0
         aps, controllers_with_rows = set(), set()
         bands, channels, last = Counter(), Counter(), {}
         newest = None
         attention = []
+        scoped_records = []
         for row in view.rows:
             if not matches(row, controller, band):
                 continue
             if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
                 continue
             current = available and row["freshness"] == "observed"
-            state = row["risk_status"] if _quality_visible(row, not available, now) else "UNKNOWN"
+            attested = _quality_visible(row, not available, now)
+            state = row["risk_status"] if attested else "UNKNOWN"
             if freshness and freshness != ("observed" if current else "stale_or_unconfirmed"):
                 continue
             if risk and state != risk:
                 continue
+            row_cls = classify_radio_row(
+                row,
+                now=now,
+                strict_fresh=current,
+                publication_state=pub_state,
+                controller_state=ctrl_map.get(row["controller"]),
+                attested=attested,
+            )
+            obs_eval = evaluate_radio_observation_attention(
+                row,
+                eligible=available and bool(row_cls.get("display_fresh")),
+                unavailable_reason=row_cls.get("observation_reason"),
+            )
+            scoped_records.append(
+                (
+                    {
+                        **row,
+                        "effective_risk_status": state,
+                        "effective_incident_id": row.get("incident_id") if attested else None,
+                    },
+                    row_cls,
+                    obs_eval,
+                )
+            )
             slot = row["controller"]
             controllers_with_rows.add(slot)
             at = row["observed_at"]
@@ -173,12 +203,23 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     if capacity:
         count = meta.get("mapped_radios") if available and expected and meta.get("coherent_controllers") == expected else None
         storage.update(capacity.report(count, show_path=show_path))
+    attested_top = nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"]))
+    radio_attention = summarize_radio_attention(
+        scoped_records,
+        available=available,
+        publication_reason=pub_state.get("reason", "ok"),
+        attested_items_all=attention,
+        attested_items_top=attested_top,
+        attested_assessed_rows=assessed_count,
+        display_limit=ATTENTION_LIMIT,
+    )
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
             "storage": storage or {}, "field_validated": False, "total": total, "paused": bool(meta.get("paused")),
             "kpis": {"wlcs": len(ids) if limited or expected is None and ids else expected,
                      "aps": len(aps) if counted else None, "radios": current_count if counted else None,
                      "clients": kpi_clients,
-                     "attention": len(attention) if assessed_count else None},
+                     "attention": len(attention) if assessed_count else None,
+                     "observation_candidates": radio_attention["observation_candidates"]["candidate_total"]},
             "scope": "confirmed_physical_aps_and_current_radio_observations",
             "association_coverage": association_coverage, "expected_controllers": expected,
             "coherent_controllers": meta.get("coherent_controllers"),
@@ -189,7 +230,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "rf": {"bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
-            "attention": nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"])),
+            "attention": attested_top,
+            "radio_attention": radio_attention,
             "trend_radio": newest,
             "radio_observation": radio_obs,
             "client_count": client_count}

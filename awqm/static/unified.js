@@ -154,7 +154,39 @@ window.AwqmUnified = (() => {
     single_controller_observed: "선택 WLC 단독 고유 활성 단말 집계",
     single_controller_unavailable: "선택 WLC의 최신 단말 관측 없음",
     filter_not_supported_for_unique_clients: "대역·검색·Radio 상태 필터에서는 WLC 고유 단말 합계를 분리 집계할 수 없음",
+    threshold_exceeded: "기준선 참고 임계치 초과",
+    threshold_exceeded_partial_metrics: "기준선 참고 임계치 초과 (일부 지표 누락)",
+    within_reference_thresholds: "유효 3개 지표 모두 기준선 이내 (현장 미검증 참고)",
+    missing_metrics_not_assumed_normal: "일부 지표 누락 · 정상으로 간주하지 않음",
+    all_metrics_missing: "사용률·간섭률·NF 유효 측정값 없음",
+    no_observations_in_scope: "선택 범위에 저장된 Radio 관측 없음",
+    field_approval_missing_or_expired: "현장 품질 승인 미구성 또는 만료로 정식 평가 보류",
   };
+  const obsAttentionLabels = {
+    danger: "기준선 위험 참고",
+    watch: "기준선 주의 참고",
+    normal_reference: "기준선 이내 (참고)",
+    incomplete: "일부 지표 누락 (정상 간주 안 함)",
+    unmeasured: "지표 미측정",
+    unavailable: "현재 관측 불가",
+  };
+  const metricFieldLabels = {utilization: "사용률", interference: "간섭률", noise: "NF"};
+  function formatMissingMetrics(fields) {
+    return (fields || []).map(f => metricFieldLabels[f] || f).join(", ");
+  }
+  function observationAttentionText(obsAtt) {
+    if (!obsAtt || typeof obsAtt !== "object") return "관측 참고 미확인";
+    const base = obsAttentionLabels[obsAtt.status] || "확인 불가";
+    const triggers = (obsAtt.triggers || []).map(t => t.summary).join(" · ");
+    const missing = formatMissingMetrics(obsAtt.missing_fields);
+    const parts = [base];
+    if (triggers) parts.push(triggers);
+    if (missing) parts.push("누락: " + missing + " (정상 간주 안 함)");
+    if (!triggers && !missing && obsAtt.reason && obsAtt.status !== "normal_reference") {
+      parts.push(radioReasonLabel(obsAtt.reason));
+    }
+    return parts.join(" · ");
+  }
   const radioObsOrder = ["observed","delayed","failed","protection_withheld","permission_denied","not_run","unidentified","storage_failed","publication_delayed"];
   function radioReasonLabel(code) {
     return radioReasonLabels[code] || code || "세부 사유 미확인";
@@ -430,21 +462,124 @@ window.AwqmUnified = (() => {
   }
   const risks={WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",
     UNKNOWN:"미검증",NORMAL:"정책 정상 범위",RESOLVED:"RF 정책 정상화"};
-  function riskTable(rows,actions) {
-    const box=panel("우선 확인 대상");
-    if (!(rows || []).length) {box.append(node("p","이 범위에서 우선 확인할 정책 관측이 없습니다."));return box;}
-    const wrap=node("div",null,"table-wrap"), t=node("table"), head=t.createTHead().insertRow();
-    for(const x of ["AP / Radio","WLC","대역","정책 관측","관측 시각 KST","이력"]) {const th=node("th",x);th.scope="col";head.append(th);}
-    const body=t.createTBody();
-    for(const r of rows) {
-      const tr=body.insertRow();
-      tr.insertCell().append(button(r.ap_name || "Radio",()=>actions.radio(r.id),"radio-"+r.id));
-      for(const x of [r.controller,r.band,risks[r.risk_status] || "미확인",time(r.observed_at)]) tr.insertCell().textContent=x??"미확인";
-      const last=tr.insertCell();
-      if(r.incident_id) last.append(button("장애 근거",()=>actions.incident(r.incident_id),"incident-"+r.incident_id));
-      else last.textContent="연결 이력 없음";
+  function attentionKpi(k, ra) {
+    const obs = ra?.observation_candidates;
+    const att = ra?.attested_policy;
+    if (!obs && !att) {
+      return kpi("확인 대상", k.attention, "정책 주의·위험", k.attention > 0 ? "warn" : "");
     }
-    wrap.append(t);box.append(wrap);return box;
+    if (att && att.assessed_rows > 0) {
+      let caption = "현장 승인 정식 평가 (" + measure(att.assessed_rows) + "/" + measure(att.scope_rows) + " 평가)";
+      if (obs && obs.candidate_total != null) {
+        caption += " · 관측 참고 후보 " + measure(obs.candidate_total) + "건";
+      }
+      return kpi("확인 대상", att.candidate_total, caption, (att.candidate_total || 0) > 0 ? "warn" : "");
+    }
+    if (obs && obs.candidate_total != null) {
+      let caption = "현장 미승인 · 기준선 참고 (" + measure(obs.evaluated_rows) + "/" + measure(obs.scope_rows) + " 평가";
+      if (obs.candidate_total > 0) {
+        caption += " · 위험 " + measure(obs.danger_count) + "/주의 " + measure(obs.watch_count);
+      } else {
+        caption += " · 임계치 초과 없음";
+      }
+      if (obs.coverage_status === "partial") caption += " · 부분 범위";
+      caption += ") · 정식 평가 미승인";
+      return kpi("확인 대상 (관측 참고)", "참고 " + measure(obs.candidate_total), caption, obs.candidate_total > 0 ? "warn" : "", true);
+    }
+    const reasonText = obs?.reason ? radioReasonLabel(obs.reason) : "정책 주의·위험";
+    return kpi("확인 대상", null, reasonText);
+  }
+  function riskTable(rows, actions, ra) {
+    const box = panel("우선 확인 대상");
+    box.classList.add("radio-attention-panel");
+    const obs = ra?.observation_candidates;
+    const att = ra?.attested_policy;
+
+    if (obs) {
+      const obsSec = node("div", null, "attention-section attention-observation");
+      obsSec.append(
+        node("h4", "관측 기반 확인 후보 (현장 미검증 기준선 참고)"),
+        node("p", "기준선 사용률 50/75% · 간섭률 10/30% · NF >-90/>-80 dBm 기준 참고 지표입니다. 정식 품질 점수·장애 이력(Incident)·원인 확정·자동 정밀 조회를 생성하지 않으며, 누락된 필드는 정상으로 간주하지 않습니다.", "obs-note")
+      );
+      let summaryText;
+      if (obs.candidate_total == null) {
+        summaryText = "확인 후보: 미측정 · " + radioReasonLabel(obs.reason) + " (범위 " + measure(obs.scope_rows) + "개 중 평가 " + measure(obs.evaluated_rows) + " · 완전 " + measure(obs.complete_metric_rows) + " · 부분 " + measure(obs.partial_metric_rows) + " · 미측정 " + measure(obs.unmeasured_rows) + " · 미확인 " + measure(obs.unavailable_rows) + ")";
+      } else {
+        summaryText = "확인 후보 합계: " + measure(obs.candidate_total) + "건" +
+          (obs.truncated ? " (최대 " + measure(obs.display_limit) + "건 표시)" : "") +
+          " · 위험 참고 " + measure(obs.danger_count) + " / 주의 참고 " + measure(obs.watch_count) +
+          " · 평가 범위 " + measure(obs.evaluated_rows) + "/" + measure(obs.scope_rows) +
+          " (완전 " + measure(obs.complete_metric_rows) + " · 부분 " + measure(obs.partial_metric_rows) +
+          (obs.unmeasured_rows ? " · 미측정 " + measure(obs.unmeasured_rows) : "") +
+          (obs.unavailable_rows ? " · 미확인 " + measure(obs.unavailable_rows) : "") + ")";
+      }
+      obsSec.append(node("p", summaryText, "attention-summary"));
+
+      if ((obs.items || []).length) {
+        const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+        for (const x of ["AP / Radio", "WLC", "대역", "참고 등급", "근거 지표", "관측 시각 KST", "정식 평가"]) {
+          const th = node("th", x); th.scope = "col"; head.append(th);
+        }
+        const body = t.createTBody();
+        for (const r of obs.items) {
+          const tr = body.insertRow();
+          tr.insertCell().append(button(r.ap_name || "Radio", () => actions.radio(r.id), "obs-radio-" + r.id));
+          tr.insertCell().textContent = r.controller ?? "미확인";
+          tr.insertCell().textContent = r.band ?? "미확인";
+          const badge = node("span", obsAttentionLabels[r.status] || r.status, "attention-badge");
+          badge.dataset.level = r.status;
+          tr.insertCell().append(badge);
+          const triggerText = (r.triggers || []).map(x => x.summary).join(" · ");
+          const missingText = r.partial_metrics ? " · 누락(" + formatMissingMetrics(r.missing_fields) + ", 정상 간주 안 함)" : "";
+          tr.insertCell().textContent = (triggerText || "미확인") + missingText;
+          tr.insertCell().textContent = time(r.observed_at);
+          tr.insertCell().textContent = r.attestation_status === "attested"
+            ? ("현장 승인 · " + (risks[r.risk_status] || r.risk_status))
+            : "현장 미승인";
+        }
+        wrap.append(t);
+        obsSec.append(wrap);
+      } else if (obs.candidate_total === 0) {
+        obsSec.append(node("p", "완전 평가된 " + measure(obs.complete_metric_rows) + "개 Radio 모두 기준선 임계치 이내입니다 (확인 후보 0건 · 현장 미검증 참고)." + (obs.coverage_status === "partial" ? " 일부 Radio는 미확인 또는 지표 누락 상태입니다." : "")));
+      } else {
+        obsSec.append(node("p", "현재 범위에서 기준선 참고 확인 후보를 산출할 수 없습니다 (" + radioReasonLabel(obs.reason) + ")."));
+      }
+      box.append(obsSec);
+    }
+
+    const attSec = node("div", null, "attention-section attention-attested");
+    if (att) {
+      attSec.append(node("h4", "현장 승인 정식 확인 대상 (정책 평가)"));
+      const attSummary = att.assessed_rows > 0
+        ? ("정식 확인 대상 합계: " + measure(att.candidate_total) + "건" +
+            (att.truncated ? " (최대 " + measure(att.display_limit) + "건 표시)" : "") +
+            " · 승인 평가 " + measure(att.assessed_rows) + "/" + measure(att.scope_rows) +
+            (att.unattested_rows ? " · 미승인 " + measure(att.unattested_rows) : ""))
+        : ("정식 평가 대상 없음 · " + radioReasonLabel(att.reason) + " (범위 " + measure(att.scope_rows) + "개 · 승인 평가 0개)");
+      attSec.append(node("p", attSummary, "attention-summary"));
+    }
+    const attestedRows = (att?.items && att.items.length) ? att.items : (rows || []);
+    if (!attestedRows.length) {
+      attSec.append(node("p", "이 범위에서 우선 확인할 현장 승인 정책 관측이 없습니다."));
+    } else {
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const x of ["AP / Radio", "WLC", "대역", "정책 관측", "관측 시각 KST", "이력"]) {
+        const th = node("th", x); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const r of attestedRows) {
+        const tr = body.insertRow();
+        tr.insertCell().append(button(r.ap_name || "Radio", () => actions.radio(r.id), "radio-" + r.id));
+        for (const x of [r.controller, r.band, risks[r.risk_status] || "미확인", time(r.observed_at)]) tr.insertCell().textContent = x ?? "미확인";
+        const last = tr.insertCell();
+        if (r.incident_id) last.append(button("장애 근거", () => actions.incident(r.incident_id), "incident-" + r.incident_id));
+        else last.textContent = "연결 이력 없음";
+      }
+      wrap.append(t);
+      attSec.append(wrap);
+    }
+    box.append(attSec);
+    return box;
   }
   function storage(info) {
     const dl=document.getElementById("desktop-storage");if(!dl) return;
@@ -475,7 +610,7 @@ window.AwqmUnified = (() => {
     const pubStatus=data.radio_observation?.publication?.status;
     const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
     kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,radioCaption),
-      clientCountKpi(k, data.client_count),kpi("확인 대상",k.attention,"정책 주의·위험",k.attention>0?"warn":""));
+      clientCountKpi(k, data.client_count),attentionKpi(k, data.radio_attention));
     parent.append(kpis);
     if(!data.available) {
       const reason = data.radio_observation?.publication?.reason;
@@ -506,7 +641,7 @@ window.AwqmUnified = (() => {
     const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인"));
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
     grid.append(channels);
-    parent.append(grid,riskTable(data.attention,actions));
+    parent.append(grid,riskTable(data.attention,actions,data.radio_attention));
     storage(data.storage);
   }
   function captureEvidence(info, callback) {
@@ -522,5 +657,5 @@ window.AwqmUnified = (() => {
     callback(box);
   }
   return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time,
-    radioObservationPanel,clientCountPanel,radioObservationText,radioAttestationText,radioReasonLabel,radioObsLabels};
+    radioObservationPanel,clientCountPanel,radioObservationText,radioAttestationText,observationAttentionText,radioReasonLabel,radioObsLabels};
 })();

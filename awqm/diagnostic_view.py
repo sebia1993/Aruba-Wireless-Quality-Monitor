@@ -20,6 +20,7 @@ from .radio_observation_status import (
     evaluate_publication_status,
 )
 from .client_count_aggregation import evaluate_client_count_view
+from .radio_attention import evaluate_radio_observation_attention
 
 # The live merger assigns site:wired-MAC and appends the physical Radio ID.
 # Never group legacy or malformed identities by display name or IP.
@@ -268,6 +269,11 @@ class DiagnosticView:
                 if not _quality_visible(r,stale,now):
                     x.update(quality="unvalidated",quality_score=None,risk_status="UNKNOWN",approval=None,approval_until=None,incident_id=None)
                 x.update(row_cls)
+                x["observation_attention"]=evaluate_radio_observation_attention(
+                    x,
+                    eligible=not stale and bool(row_cls.get("display_fresh")),
+                    unavailable_reason=row_cls.get("observation_reason"),
+                )
                 if token is not None and r["controller"] in ctrl_map:
                     x["controller_radio_status"]=dict(ctrl_map[r["controller"]])
                 data.append(x)
