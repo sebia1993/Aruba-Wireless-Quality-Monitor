@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-04 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-04T19:00+09:00`, `AWQM-CAPTURE-PARTIAL-RETENTION`. 관련 38개 합성 시험이 통과한 테스트 보강이며, 제품 변경·배포 합격은 아님.
+- 마지막 완료 회차: `2026-12-04T19:30+09:00`, `AWQM-STORAGE-LATE-RADIO-VALUES`. 합성 시험 21개 통과. 저장/조회 회귀 테스트 보강이며 제품 변경·배포 합격은 아님.
 - 무개선 연속: 0. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 다음: 저장→로컬 API→표의 같은 회차 정합성 시험에서 중복되지 않는 검증 공백과 필수 실행 요건 확인.
+- 동결 후보 없음. 다음: 수집 실패와 저장된 마지막 정상값이 혼동되지 않는지 확인.
 
 ## 기준 검증
 
@@ -31,6 +31,14 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-04 19:30 회차(KST) · 늦게 도착한 관측이 최신 표시를 덮지 않는지 검증
+
+- 문제 ID: `AWQM-STORAGE-LATE-RADIO-VALUES` (P1). 기준 `0759b8843529ce38b13df756cd3c22aedae00997`. 기준 코드의 기존 시험 6개를 먼저 실행했다. 기존 브라우저 합성 시험은 한 SSH 수집의 저장·API·표를 대조하지만, SQLite에 뒤늦게 들어온 0과 미측정 값이 조회에서 구분되고 최신값을 덮지 않는 경우는 별도 보강했다.
+- 합격 기준: 늦게 들어온 0과 미측정은 시각순 이력에 각각 남고, DB를 다시 열어도 최신 관측의 시각·80% 값은 유지되며 늦은 수집을 최신 관측으로 표시하지 않는다.
+- 판정: ACCEPTED (테스트 보강만). `tests/test_diagnostic_history.py`에 회귀 테스트 1개를 추가했다. 제품 코드·릴리스 변경 없음. [변경 커밋](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/338803368d2e629d16b3c3094d1236c9592e85f7).
+- 실제 검증: `python -m unittest discover -s tests -p test_diagnostic_history.py` 7개, `python -m unittest discover -s tests -p test_storage_lifecycle.py` 14개, 총 21개 통과. `git diff --check` 통과. `tools.aos810_replay_validation`은 현재 환경에 `paramiko`가 없어 시작하지 못했다. 해당 SHA의 Actions 실행 미발견. Windows·브라우저 E2E·실장비 미검증.
+- 연속 무개선 0, 과제별 연속 실패 없음, 후보 동결 없음. 다음: 합성 CLI 데이터의 수집 실패 상태가 저장된 마지막 정상값과 나란히 정확하게 보이는지 기존 검증과 대조한다.
 
 ### 2026-12-04 19:00 회차(KST) · 선택 Radio가 보관 한도 밖인 경우
 
