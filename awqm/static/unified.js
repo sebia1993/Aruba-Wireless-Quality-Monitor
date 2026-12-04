@@ -189,6 +189,11 @@ window.AwqmUnified = (() => {
     single_controller_filter: "선택 WLC 필터 적용 (전체 합계 아님)",
     no_fresh_active_ap_observations: "유효한 show ap active details 관측 없음",
     publication_unavailable: "게시 갱신 지연 또는 중단",
+    service_raw_ssid_bssid_not_published: "서비스 공개 관측에는 원시 SSID/BSSID가 게시되지 않음",
+    no_cached_bss_observations: "로컬 캐시된 SSID/BSSID 관측 없음",
+    no_cached_bss_for_ap: "이 AP의 캐시된 SSID/BSSID 관측 없음",
+    stored_radio_without_verified_physical_ap_id: "저장된 Radio에 검증된 물리 AP 식별자(Wired MAC) 없음",
+    desktop_cached_ap_without_verified_physical_mapping: "로컬 캐시 출처 AP 관측 (물리 AP 매핑 미확정)",
   };
   const crossCheckLabels = {
     confirmed: "상호 확인",
@@ -909,7 +914,10 @@ window.AwqmUnified = (() => {
         } catch {actions.notify("이 창에서는 전체 화면을 사용할 수 없습니다.");}
       },"fullscreen");
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
-    } else right.append(button("NOC 상황판 열기",()=>actions.navigate("noc"),"noc"));
+    } else {
+      if (actions.diagnostics) right.append(button("수집 진단", () => actions.diagnostics(), "open-diagnostics"));
+      right.append(button("NOC 상황판 열기",()=>actions.navigate("noc"),"noc"));
+    }
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
@@ -962,6 +970,10 @@ window.AwqmUnified = (() => {
     } else box.append(node("p",reasons[info?.reason] || "이 시점에 열람 가능한 원문을 확인하지 못했습니다."));
     callback(box);
   }
-  return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time,
-    radioObservationPanel,clientCountPanel,radioObservationText,radioAttestationText,observationAttentionText,radioReasonLabel,radioObsLabels};
+    return {
+      desktop, localResponse, detailHref, reportLink, renderView, storage, captureEvidence, time,
+      measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads,
+      radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText,
+      observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,
+    };
 })();

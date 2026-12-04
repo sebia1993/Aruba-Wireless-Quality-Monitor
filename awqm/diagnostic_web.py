@@ -222,7 +222,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
+                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
@@ -264,7 +264,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
-                                              interests=interests, overview=overview)
+                                              interests=interests, overview=overview,
+                                              source="service", role=s.role, desktop_cache=None)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]

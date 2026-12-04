@@ -1,4 +1,5 @@
 """Current-user adapter for the operations UI. All entry points require the loopback session."""
+from collections.abc import Mapping
 from threading import RLock
 
 from .audit import AuditLog
@@ -113,6 +114,105 @@ class DesktopOperations:
             capture_lookup=capture_lookup,
         )
 
+    def desktop_observation_cache(self):
+        """Read-only snapshot of cached desktop DeviceMonitor AP/BSS/source tables (zero SSH)."""
+        monitor = getattr(self.devices, "monitor", None)
+        if monitor is None or not hasattr(monitor, "state"):
+            return None
+        captures = getattr(self.devices, "captures", None)
+        has_sidecar = captures is not None and hasattr(captures, "source_sidecar")
+        with self.devices.lock:
+            slots_ids = tuple(self.devices._registered_ids)
+            profiles = tuple(self.devices.profiles.list()) if hasattr(self.devices.profiles, "list") else ()
+        ordered = tuple(p.id for p in profiles) if profiles else slots_ids
+        slots = {}
+        ap_rows = []
+        bss_rows = []
+
+        def _int_or_none(value):
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                s = value.strip()
+                if s.isdigit():
+                    return int(s)
+            return None
+
+        for slot in ordered:
+            state = monitor.state(slot) or {}
+            if not isinstance(state, dict):
+                continue
+            tables = state.get("tables") or {}
+            filter_keys = state.get("row_filter_keys") or {}
+            safe_sources = []
+            for src in state.get("sources") or ():
+                if not isinstance(src, dict):
+                    continue
+                item = {
+                    k: src.get(k) for k in (
+                        "command", "label", "status", "rows", "reason_code",
+                        "last_success_at", "last_attempt_at", "next_due_at", "run_id",
+                    )
+                }
+                if has_sidecar and item.get("command"):
+                    try:
+                        item["capture"] = captures.source_sidecar(
+                            slot, item["command"],
+                            source_run_id=item.get("run_id"),
+                            source_status=item.get("status"),
+                            current_command=state.get("current_command"),
+                        )
+                    except Exception:
+                        item["capture"] = None
+                safe_sources.append(item)
+            slots[slot] = {
+                "hostname": state.get("hostname"),
+                "running": bool(state.get("running")),
+                "stale": bool(state.get("stale")),
+                "observed_at": state.get("observed_at"),
+                "sources": safe_sources,
+            }
+            ap_cols, ap_data = tables.get("AP", ((), ()))
+            if ap_cols and ap_data:
+                for row in ap_data:
+                    if not isinstance(row, (list, tuple)) or len(row) < 6:
+                        continue
+                    ap_rows.append({
+                        "controller": slot,
+                        "ap_name": str(row[0]),
+                        "ap_group": None if row[2] in ("", "미확인", "—") else str(row[2]),
+                        "model": None if row[3] in ("", "미확인", "—") else str(row[3]),
+                        "status": None if row[4] in ("", "미확인", "—") else str(row[4]),
+                        "active_listed": None if row[5] in ("", "미확인", "—") else str(row[5]),
+                        "inventory_at": None if (len(row) < 7 or row[6] in ("", "—")) else str(row[6]),
+                        "active_at": None if (len(row) < 8 or row[7] in ("", "—")) else str(row[7]),
+                    })
+            bss_cols, bss_data = tables.get("SSID / BSSID", ((), ()))
+            bss_keys = filter_keys.get("SSID / BSSID") or ()
+            if bss_cols and bss_data:
+                for idx, row in enumerate(bss_data):
+                    if not isinstance(row, (list, tuple)) or len(row) < 4:
+                        continue
+                    fkey = bss_keys[idx] if idx < len(bss_keys) and isinstance(bss_keys[idx], Mapping) else {}
+                    # Exact SSID preservation (including "" and literal "미확인").
+                    exact_ssid = fkey["ssid"] if "ssid" in fkey and fkey["ssid"] is not None else (
+                        "" if row[1] == "(빈 SSID)" else str(row[1])
+                    )
+                    band_val = fkey.get("band") or (None if row[3] in ("", "미확인", "—") else str(row[3]))
+                    bss_rows.append({
+                        "controller": slot,
+                        "ap_name": str(row[0]),
+                        "ssid": exact_ssid,
+                        "bssid": str(row[2]),
+                        "band": band_val,
+                        "channel": None if (len(row) < 5 or row[4] in ("", "미확인", "—")) else str(row[4]),
+                        "bss_clients": _int_or_none(row[5]) if len(row) > 5 else None,
+                        "assoc_clients": _int_or_none(row[6]) if len(row) > 6 else None,
+                        "bss_at": None if (len(row) < 8 or row[7] in ("", "—")) else str(row[7]),
+                        "assoc_at": None if (len(row) < 9 or row[8] in ("", "—")) else str(row[8]),
+                    })
+        return {"slots": slots, "ap_rows": ap_rows, "bss_rows": bss_rows}
+
     def evidence(self, view, detail):
         scope = view.incidents.capture_scope(detail["incident_id"], detail["revision"])
         if not scope or scope["observed_at"] != detail["evidence"].get("observed_at"):
@@ -156,8 +256,12 @@ class DesktopOperations:
             self.record("interest_list", "self")
             return 200, self.interests.list("desktop-user", view)
         if path.path in READ_PATHS:
-            return read_query(path, view, self.record, overview=self.overview, evidence=self.evidence,
-                              interests=self.interests if path.path == "/api/ap-radios" else None)
+            return read_query(
+                path, view, self.record, overview=self.overview, evidence=self.evidence,
+                interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap") else None,
+                source="desktop", role="operator",
+                desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
+            )
         if path.path in {"/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html"}:
             event, target, render = prepare_export(request["source"], "operator", view, query_fields)
             self.record(event, target)
