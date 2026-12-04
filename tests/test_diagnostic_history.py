@@ -97,6 +97,34 @@ class DiagnosticHistoryTests(unittest.TestCase):
         self.assertEqual([(r["observed_at"], r["utilization"], r["freshness"])
                           for r in recovered["rows"]], [(next_at, 0, "observed")])
 
+    def test_partial_controller_publication_keeps_retained_rows_out_of_current_filter(self):
+        # Two physical APs share a name and numeric value. Only one controller
+        # supplies a current observation after the first coherent publication.
+        previous_at, next_at = self.now - 60, self.now
+        other_id = "site:02:00:00:00:00:02:0"
+        self.store.save_batch([
+            self.radio(previous_at, 0),
+            replace(self.radio(previous_at, 0), radio_id=other_id,
+                    ap_id="site:02:00:00:00:00:02", controller="w2", epoch="w2:5GHz:AP:44"),
+        ])
+        self.view.publish({"coherent_controllers": 2, "expected_controllers": 2},
+                          [(self.rid, previous_at), (other_id, previous_at)])
+        self.assertEqual(self.view.page(freshness="observed")["total"], 2)
+
+        self.store.save(self.radio(next_at, 0))
+        self.view.publish({"coherent_controllers": 1, "expected_controllers": 2},
+                          [(self.rid, next_at)])
+        state = self.view.page(query="DEMO-AP")
+        self.assertTrue(state["available"])
+        self.assertEqual((state["coherent_controllers"], state["expected_controllers"]), (1, 2))
+        self.assertEqual({r["controller"]: (r["id"], r["observed_at"], r["utilization"], r["freshness"])
+                          for r in state["rows"]},
+                         {"w1": (self.token, next_at, 0, "observed"),
+                          "w2": (self.view.token(other_id), previous_at, 0, "stale_or_unconfirmed")})
+        self.assertEqual(self.view.page(controller="w2", freshness="observed")["total"], 0)
+        retained, = self.view.page(controller="w2", freshness="stale_or_unconfirmed")["rows"]
+        self.assertEqual(retained["id"], self.view.token(other_id))
+
     def test_invalidated_day_never_bridged(self):
         self.store.save(self.radio(self.base+86400+180,30))
         h=self.view.history(self.token,self.base,self.now,"5m")
