@@ -5,19 +5,19 @@ plan_version: v1.1
 branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 current_stage: S07
-stage_status: IN_PROGRESS
-current_checkpoint: S07-01
-last_completed_checkpoint: S06-05
+stage_status: AWAITING_APPROVAL
+current_checkpoint: S07-04
+last_completed_checkpoint: S07-04
 last_approved_stage: S06
-active_agent: Antigravity
-updated_at_kst: 2026-12-04T23:00:00+09:00
-last_product_commit: e8333be436b4b0a99e7998aef8360d16057382e2
-last_verified_product_commit: e8333be436b4b0a99e7998aef8360d16057382e2
+active_agent: none
+updated_at_kst: 2026-12-04T23:20:00+09:00
+last_product_commit: 76af575d8182440850ce90c84164eb27fd8d904a
+last_verified_product_commit: 76af575d8182440850ce90c84164eb27fd8d904a
 last_verified_tests:
-  - "S06 full unittest on e8333be4: python -m unittest discover -s tests -v (1099 ran: 1098 passed, 0 failed, 1 skipped)"
-  - "S06 clean-SHA checks on e8333be4: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S06 Chromium UI (PASS: Desktop+Service operator/admin, 0 page errors, 0 extra SSH)"
-  - "S06 browser gates on e8333be4: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "S07-02~S07-04: RE-006 AP 품질 관측·사용자 분석·RF 분석 기능 이관 완료 후 3개 중복 메인 메뉴 제거 및 브라우저·단위 회귀 검증"
+  - "S07 full unittest on 76af575d: python -m unittest discover -s tests -v (1100 ran: 1099 passed, 0 failed, 1 skipped)"
+  - "S07 clean-SHA checks on 76af575d: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S07 Chromium UI (PASS: Desktop+Service operator/admin, 0 page errors, 0 extra SSH)"
+  - "S07 browser gates on 76af575d: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
+next_action: "사용자 S07 결과 검토 및 승인 대기 (S08 RE-007 관측 필터 및 CLI 원문 간소화는 명시적 'S07 결과 승인, S08 시작 승인' 후 착수)"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -25,7 +25,7 @@ next_stage_authorized: false
 
 ## 단계별 현황표
 
-> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 6/9 (RE-004, RE-001, RE-002, RE-003, RE-005, RE-009) · 단계 검증 완료: 7/11 (S00~S06 승인) · 사용자 결과 승인: 7/11 (S00, S01, S02, S03, S04, S05, S06)
+> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 7/9 (RE-004, RE-001, RE-002, RE-003, RE-005, RE-009, RE-006) · 단계 검증 완료: 8/11 (S00~S06 승인 · S07 검증 완료/승인 대기) · 사용자 결과 승인: 7/11 (S00, S01, S02, S03, S04, S05, S06)
 
 | 단계 | 요구사항 | 상태 | 사용자 단계 승인 | 검증 증거 |
 |---|---|---|---|---|
@@ -36,7 +36,7 @@ next_stage_authorized: false
 | S04 | RE-003 | APPROVED | 결과 승인 (2026-12-04) | [S04.md](evidence/S04.md) |
 | S05 | RE-005 | APPROVED | 결과 승인 (2026-12-04) | [S05.md](evidence/S05.md) |
 | S06 | RE-009 | APPROVED | 결과 승인 (2026-12-04) | [S06.md](evidence/S06.md) |
-| S07 | RE-006 | IN_PROGRESS | 시작 승인 (2026-12-04, 결과 승인 대기) | [S07.md](evidence/S07.md) (진행 중) |
+| S07 | RE-006 | AWAITING_APPROVAL | 시작 승인 (2026-12-04, 결과 승인 대기) | [S07.md](evidence/S07.md) (검증 완료) |
 | S08 | RE-007 | NOT_STARTED | 미승인 | 없음 |
 | S09 | RE-008 | NOT_STARTED | 미승인 | 없음 |
 | S10 | 전체 통합 검증 | NOT_STARTED | 미승인 | 없음 |
@@ -44,9 +44,9 @@ next_stage_authorized: false
 ## 현재 단계 체크포인트 (S07 — RE-006 실시간 관측 및 분석 메인 메뉴 통합 (B, RE-009 반영))
 
 - [x] `S07-01`: S06의 기능 대응표를 기준으로 AP 품질 관측의 이력/품질/동일 물리 AP/장애 연결, 사용자 분석의 단말 품질·정밀 조사·이동 이력, RF 분석의 RF Neighbor/채널 분포 기능을 옮길 경로 확인.
-- [ ] `S07-02`: AP 품질 관측 → AP 상세/Radio 보조 보기, 사용자 분석 → 단말, RF 분석 → 종합 현황 및 AP 상세로 이동. 기존 API 및 권한·이력·관심 대상·통합 검색·직접 상세 URL과 보고서의 접근을 유지하거나 안전하게 새 경로로 연결.
-- [ ] `S07-03`: 새 경로가 검증된 뒤 `AP 품질 관측`, `사용자 분석`, `RF 분석` 메인 메뉴 제거. 중복 렌더링 제거, 기존 엔진 유지. NOC 및 설정 관련 별도 메뉴는 건드리지 않음.
-- [ ] `S07-04`: 기존 메뉴의 모든 기능 대응표 확인, 화면 전환/새로고침/관심 대상/검색 결과/장애 링크/직접 상세 진입, 로컬·서비스 권한 및 추가 SSH 0회 브라우저 검증.
+- [x] `S07-02`: AP 품질 관측 → AP 상세/Radio 보조 보기, 사용자 분석 → 단말, RF 분석 → 종합 현황 및 AP 상세로 이동. 기존 API 및 권한·이력·관심 대상·통합 검색·직접 상세 URL과 보고서의 접근을 유지하거나 안전하게 새 경로로 연결.
+- [x] `S07-03`: 새 경로가 검증된 뒤 `AP 품질 관측`, `사용자 분석`, `RF 분석` 메인 메뉴 제거. 중복 렌더링 제거, 기존 엔진 유지. NOC 및 설정 관련 별도 메뉴는 건드리지 않음.
+- [x] `S07-04`: 기존 메뉴의 모든 기능 대응표 확인, 화면 전환/새로고침/관심 대상/검색 결과/장애 링크/직접 상세 진입, 로컬·서비스 권한 및 추가 SSH 0회 브라우저 검증.
 
 ## 사용자 승인 이력
 
