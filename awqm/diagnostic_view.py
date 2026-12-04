@@ -8,7 +8,7 @@ import hashlib,hmac,secrets,re,sqlite3,ipaddress
 from copy import deepcopy
 from threading import RLock
 from .reporting import csv_report,html_report,WINDOWS,timestamp
-from .search_filters import validate_filters, matches
+from .search_filters import ATTENTION_RISK_STATES, validate_filters, matches
 from .cluster_transition_archive import history_page as cl02_history_page
 from .selected_history import (COMMAND_IDS, MAX_DISCLOSURE_DAYS, MAX_TIMESTAMP,
                                receipt_summary, validate_disclosure_days)
@@ -130,13 +130,18 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",
+             channel="",sort="name",grain="radio",export=False):
         validate_filters(controller,band)
         if not isinstance(freshness,str) or freshness not in ("","observed","stale_or_unconfirmed"):
             raise ValueError("invalid Radio freshness filter")
-        if not isinstance(risk_status,str) or (risk_status and risk_status not in _POLICY_STATES):
+        if not isinstance(risk_status,str) or (risk_status not in ("", "attention") and risk_status not in _POLICY_STATES):
             raise ValueError("invalid Radio policy status filter")
-        if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
+        if channel and (not isinstance(channel,str) or not re.fullmatch(r"[1-9][0-9]{0,2}",channel) or int(channel)>255):
+            raise ValueError("invalid channel")
+        if sort not in ("name","utilization","interference","recent") or grain not in ("radio","ap"):
+            raise ValueError("invalid observation order or grouping")
+        if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=(5000 if export else 100):
             raise ValueError("invalid query")
         query=query.casefold()
         ip_token=self.token("inventory-ip\0"+str(ipaddress.ip_address(inventory_ip))) if inventory_ip else None
@@ -154,6 +159,8 @@ class DiagnosticView:
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
+            if channel:
+                rows=[r for r in rows if str(r["channel"])==channel]
             if ip_token or group_token:
                 eligible={token for token,(ip,group,until) in self.inventory_filters.items()
                           if not stale and now<until and (not ip_token or ip_token==ip)
@@ -168,8 +175,21 @@ class DiagnosticView:
             if risk_status:
                 # Match the same expiry-masked state as the public response,
                 # not a retained internal score or historical Incident state.
+                wanted = ATTENTION_RISK_STATES if risk_status=="attention" else {risk_status}
                 rows=[r for r in rows if
-                      (r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN")==risk_status]
+                      (r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN") in wanted]
+            if sort!="name":
+                metric="observed_at" if sort=="recent" else sort
+                rows.sort(key=lambda r: (r[metric] is None, -(r[metric] or 0)))
+            if grain=="ap":
+                # Only the physical identity recorded at collection can group Radios.
+                # The public row carries an opaque Radio anchor, never the hardware ID.
+                representatives={}
+                for row in rows:
+                    physical=self.ap_index.get(row["id"])
+                    if physical:
+                        representatives.setdefault(physical,row)
+                rows=list(representatives.values())
             data=[]
             for r in rows[(page-1)*size:page*size]:
                 x=dict(r)

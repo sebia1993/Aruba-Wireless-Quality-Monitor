@@ -4,6 +4,7 @@ import re
 
 _CONTROLLER = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
 _BANDS = frozenset(("2.4GHz", "5GHz", "6GHz"))
+ATTENTION_RISK_STATES = frozenset(("WATCH", "DETECTED", "PERSISTENT", "RECOVERING"))
 
 
 def validate_filters(controller="", band=""):

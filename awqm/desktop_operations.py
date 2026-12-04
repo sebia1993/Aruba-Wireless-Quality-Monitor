@@ -119,7 +119,8 @@ class DesktopOperations:
         if path.path in READ_PATHS:
             return read_query(path, view, self.record, overview=self.overview, evidence=self.evidence,
                               interests=self.interests if path.path == "/api/ap-radios" else None)
-        if path.path in {"/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html"}:
+        if path.path in {"/api/history.csv", "/api/history.html", "/api/observed-radios.csv",
+                         "/api/incident/report.csv", "/api/incident/report.html"}:
             event, target, render = prepare_export(request["source"], "operator", view, query_fields)
             self.record(event, target)
             return 200, render()

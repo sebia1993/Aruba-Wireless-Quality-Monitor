@@ -46,10 +46,11 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status"))
         return 200, overview(view, query)
     if route == "/api/radios":
-        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status"))
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "channel", "sort", "grain"))
         return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
                               controller=q.get("controller", ""), band=q.get("band", ""),
-                              freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""))
+                              freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""),
+                              **{key:q[key] for key in ("channel","sort","grain") if key in q})
     if route == "/api/clients":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band"))
         record("client_view")

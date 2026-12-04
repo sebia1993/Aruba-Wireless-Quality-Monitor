@@ -1,8 +1,10 @@
 """Resolve a bounded diagnostic export using the same renderer for both HTTP paths."""
+import csv
+import io
 from urllib.parse import urlsplit
 
 from .incident_reports import incident_csv, incident_html
-from .reporting import cl02_page_report, csv_report, html_report
+from .reporting import cell, cl02_page_report, csv_report, html_report, timestamp
 
 
 class ExportDenied(Exception):
@@ -27,6 +29,24 @@ def prepare_export(source, role, view, parse_query):
         def render():
             report = view.history(target, start, end, resolution)
             return csv_report(report) if fmt == "csv" else html_report(report)
+    elif route == "/api/observed-radios" and fmt == "csv":
+        query = parse_query(path, {"q"}, ("controller", "band", "freshness", "risk_status", "channel", "sort"))
+        event, filename = "export_csv", "awqm-observed-radios.csv"
+
+        def render():
+            filters = {key: value for key, value in query.items() if key != "q"}
+            result = view.page(query["q"], 1, 5000, export=True, **filters)
+            out = io.StringIO(newline="")
+            writer = csv.writer(out)
+            writer.writerow(["AP", "WLC", "대역", "채널", "사용률(%)", "간섭률(%)", "Noise(dBm)",
+                             "관측 상태", "정책 상태", "관측 시각(KST)", "전체 일치 행", "내보낸 행"])
+            counts = [result["total"], len(result["rows"])]
+            for row in result["rows"]:
+                values = [row[key] for key in ("ap_name","controller","band","channel","utilization",
+                                               "interference","noise","freshness","risk_status")]
+                when = timestamp(row["observed_at"]) if row["observed_at"] is not None else ""
+                writer.writerow([*(cell(value) for value in values), when, *counts])
+            return ("\ufeff" + out.getvalue()).encode("utf-8")
     elif route == "/api/incident/report":
         target = parse_query(path, {"id"})["id"]
         event, filename = "incident_" + fmt, "awqm-incident-report." + fmt

@@ -473,7 +473,21 @@ function render() {
     return;
   }
   const thead=el("thead"), h=el("tr");for(const title of data.headers)h.append(el("th",title));thead.append(h);table.append(thead);
-  const tbody=el("tbody");for(const row of data.rows){const tr=el("tr");for(const value of row)tr.append(el("td",value));tbody.append(tr);}table.append(tbody);
+  const tbody=el("tbody");
+  const apIndex=data.headers.indexOf("AP 이름");
+  for(const row of data.rows){
+    const tr=el("tr");
+    row.forEach((value,i)=>{
+      const td=el("td",value);
+      if(i===apIndex&&window.AwqmObservation){
+        const detail=el("button",value);detail.type="button";detail.className="observation-link";
+        detail.onclick=()=>window.AwqmObservation.localRow(data.headers,row,data.name);td.replaceChildren(detail);
+      }
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+  table.append(tbody);
   if (!data.rows.length) {
     const filtered = data.filters.band !== "all" || data.filters.ssid.kind === "exact";
     const empty = el("td", filtered ? "필터 조건에 맞는 관측이 없습니다." :
@@ -505,6 +519,7 @@ function resetObservationScope() {
   observationPending("관측 결과 조회 중");
 }
 function discardSession() {
+  if($("first-register"))$("first-register").hidden=true;
   window.awqmDeviceScopeChanged?.(true);
   resetObservationScope();
   scopeKey = null;
@@ -555,6 +570,7 @@ async function refresh() {
     observationMessage = "";
     const initial = snapshot === null;
     snapshot = data;
+    if($("first-register"))$("first-register").hidden=data.slots.some(slot=>slot.profile);
     selected = data.table.scope === "slot" ? data.table.id :
       (data.slots.some(s => s.id === selected) ? selected : data.slots[0]?.id || null);
     page = data.table.page;
@@ -582,6 +598,7 @@ async function refresh() {
   } catch(error) {
     if(order===sequence) {
       loading=true;
+      if($("first-register"))$("first-register").hidden=true;
       if (error.sessionClosed) discardSession();
       displayedRequest = null;
       observationPending("관측 결과를 조회할 수 없습니다.");
@@ -687,20 +704,39 @@ function configure(start) {
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
   window.awqmDevicePanel = showDevicePanel;
-  window.awqmShowBss = ({controller,band,q,risk_status,freshness}) => {
+  window.awqmSelectObservedTable = ({table,controller,...filters}) => {
+    if(table==="SSID / BSSID"){
+      const issue=prepareBss({controller,...filters});
+      if(!issue)refresh();
+      return issue;
+    }
+    if(controller && !snapshot?.slots.some(slot=>slot.id===controller))
+      return "선택한 WLC가 현재 장비 등록 범위에 없습니다.";
+    if(controller)selected=controller;
+    bssOwner=null;observationFilters.reset();
+    resetSearch();$("table").value=table;page=0;refresh();return "";
+  };
+  function prepareBss({controller,band,q,risk_status,freshness,channel}) {
     if(controller && !snapshot?.slots.some(slot=>slot.id===controller)){
       bssOwner=null;observationFilters.reset();
       return "선택한 WLC가 현재 장비 등록 범위에 없습니다. WLC를 다시 선택하세요.";
     }
     if(controller && q)return "SSID 검색어는 전체 WLC 검색에 적용됩니다. 선택한 WLC의 SSID 목록을 보려면 검색어를 지우세요.";
     if(risk_status || freshness)return "SSID 표에는 Radio 정책·관측 상태가 연결되지 않습니다. 해당 범위를 해제한 뒤 조회하세요.";
+    if(channel)return "SSID 표에서는 채널 범위를 해제한 뒤 조회하세요.";
     if(!observationFilters.applyBand(band || "all"))return "SSID 표에는 선택한 대역의 관측 필터가 없습니다.";
     bssOwner=controller || null;
     if(bssOwner)selected=bssOwner;
     $("table").value="SSID / BSSID";
     resetSearch();
     if(q){searchQuery=q;$("observation-query").value=q;}
-    show("observations");
+    return "";
+  }
+  window.awqmShowBss = filters => {
+    const issue=prepareBss(filters);
+    if(issue)return issue;
+    if(window.AwqmObservation)window.AwqmObservation.open("ssid",filters);
+    else show("observations");
     return "";
   };
 }
