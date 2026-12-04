@@ -131,7 +131,23 @@ class DashboardPublication:
     def publish_if_due(self, engine, result, level, now, wall):
         available = level != "critical" and not result.get("storage_error") and not result.get("paused")
         current = getattr(engine, "published_radios", ())
-        signature = available, current if available else ()
+        radio_obs = result.get("radio_observation")
+        obs_sig = None
+        if isinstance(radio_obs, dict):
+            obs_sig = tuple(
+                (
+                    ctrl,
+                    (info.get("pipeline") or {}).get("generation"),
+                    ((info.get("pipeline") or {}).get("commands") or {}).get("show ap radio-summary", {}).get("status"),
+                    ((info.get("pipeline") or {}).get("commands") or {}).get("show ap radio-summary", {}).get("last_success_at"),
+                    info.get("identified_count"),
+                    info.get("unidentified_count"),
+                    info.get("db_status"),
+                    info.get("last_db_commit_at"),
+                )
+                for ctrl, info in sorted((radio_obs.get("controllers") or {}).items())
+            )
+        signature = available, current if available else (), obs_sig
         if signature == self.previous and now - self.last_publish < 5:
             return False
         self.view.publish(result, current, available=available,

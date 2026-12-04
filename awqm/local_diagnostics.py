@@ -258,7 +258,7 @@ class LocalDiagnostics:
         return engine.store.new_sample_keys
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
-               *, started, stopped, supplemental):
+               *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None):
         """Return connection loss and the last supplemental SSH completion in this round."""
         with self._lock:
             self.check_ready()
@@ -279,10 +279,12 @@ class LocalDiagnostics:
                     continue
                 status = item["status"]
                 last = worker._record(cmd, "success" if status == "parsed" else status,
-                                      readings.get(cmd), diagnostics=item.get("diagnostics"),
+                                      readings.get(cmd), reason=item.get("reason_code") or "",
+                                      diagnostics=item.get("diagnostics"),
                                       observed_at=at.get(cmd))
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
+            worker.sync_desktop_observation(schedule=schedule, attempts=attempts, visible_outcomes=visible_outcomes)
             worker.schedule.protection.account(started,worker.clock())
             committed = self._pulse({slot_id:engine.observation_frame(worker,last)})
             radio = next((s for s in sources if s["command"] == RADIO),None)

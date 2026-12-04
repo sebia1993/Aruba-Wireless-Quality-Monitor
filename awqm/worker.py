@@ -51,6 +51,7 @@ from .cli_response import (
 )
 from .ssh_shell import ShellSession
 from .selected_history import capture as capture_selected_history, Receipt
+from .radio_observation_status import RADIO_COMMAND, RADIO_PIPELINE_COMMANDS
 
 DIAGNOSTIC_COMMANDS = frozenset((
     "show cpuload",
@@ -148,6 +149,10 @@ class ControllerWorker:
         # acquire another worker's lock while a CLI is running.
         self.identity_frame=(None,None)
         self.identity_peers=()
+        self.command_attempts={}
+        self.protection_skips={}
+        self.desktop_schedule={}
+        self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
     def _close(self):
         self.identity_frame=(None,None)
         if self.ap_ports:self.ap_ports.clear()
@@ -168,15 +173,140 @@ class ControllerWorker:
         self.schedule.reconnect(now)
         # Reconnect must not reactivate permanently denied commands.
         self.schedule.due={k:(float("inf") if k in self.disabled else v) for k,v in self.schedule.due.items()}
+        self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         return reason
     def reset_block(self):
         """Explicit administrator action only."""
         with self.lock:
             self.blocked=None;self.failures=0;self.next_connect=self.clock()
+            self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
+    def _build_radio_pipeline_locked(self):
+        """Build an immutable snapshot of Radio pipeline tracking for lock-free engine reads."""
+        now_mono=self.clock()
+        now_wall=int(self.wall())
+        commands={}
+        for cmd in RADIO_PIPELINE_COMMANDS:
+            outcome=self.outcomes.get(cmd)
+            latest=self.latest.get(cmd)
+            attempt=self.command_attempts.get(cmd)
+            attempt_at=attempt[0] if attempt is not None else (outcome.observed_at if outcome is not None else None)
+            attempt_gen=attempt[1] if attempt is not None else (outcome.generation if outcome is not None else None)
+            d_sched=self.desktop_schedule.get(cmd)
+            poll=self.schedule.polls.get(cmd)
+            if d_sched is not None:
+                sched_interval=d_sched.get("interval")
+                next_due_at=d_sched.get("next_due_at")
+            elif poll is not None:
+                sched_interval=self.schedule.interval(poll,now_mono)
+                due_mono=self.schedule.due.get(cmd)
+                if (self.session is not None and not self.blocked and not self.maintenance_requested
+                        and not self.schedule.paused and due_mono is not None and isfinite(due_mono)):
+                    next_due_at=int(now_wall + max(0, due_mono - now_mono))
+                else:
+                    next_due_at=None
+            else:
+                sched_interval=None
+                next_due_at=None
+            skip_info=self.protection_skips.get(cmd)
+            skip_at=skip_info[0] if skip_info and skip_info[2]==self.generation else None
+            skip_reason=skip_info[1] if skip_info and skip_info[2]==self.generation else None
+            reason_code=None
+            if outcome is not None:
+                if outcome.reason:
+                    reason_code=outcome.reason
+                elif isinstance(outcome.diagnostics,dict) and outcome.diagnostics.get("reason_code"):
+                    reason_code=outcome.diagnostics.get("reason_code")
+            commands[cmd]={
+                "status":outcome.status if outcome is not None else "not_run",
+                "reason_code":reason_code,
+                "attempt_at":attempt_at,
+                "attempt_generation":attempt_gen,
+                "last_success_at":latest.observed_at if latest is not None else None,
+                "last_success_generation":latest.generation if latest is not None else None,
+                "scheduled_interval":sched_interval,
+                "next_due_at":next_due_at,
+                "protection_skip_reason":skip_reason,
+                "protection_skip_at":skip_at,
+            }
+        raw_radio_at=None
+        raw_radios=()
+        latest_radio=self.latest.get(RADIO_COMMAND)
+        if (latest_radio is not None and latest_radio.status=="success"
+                and latest_radio.generation==self.generation
+                and self.outcomes.get(RADIO_COMMAND) is not None
+                and self.outcomes[RADIO_COMMAND].status=="success"
+                and isinstance(latest_radio.data,list)):
+            raw_radio_at=latest_radio.observed_at
+            raw_radios=tuple(
+                {
+                    "controller":self.controller,
+                    "ap_name":r.get("name"),
+                    "band":r.get("band"),
+                    "channel":r.get("channel"),
+                    "mode":r.get("mode"),
+                    "utilization":r.get("utilization"),
+                    "interference":r.get("interference"),
+                    "noise":r.get("noise"),
+                    "clients":r.get("clients"),
+                    "observed_at":raw_radio_at,
+                }
+                for r in latest_radio.data
+                if isinstance(r,dict) and r.get("service")
+            )
+        conn_outcome=self.outcomes.get("connection")
+        conn_error=(conn_outcome.reason or "transport_error") if conn_outcome and conn_outcome.status!="success" else None
+        return {
+            "controller":self.controller,
+            "mode":self.schedule.mode,
+            "connected":self.session is not None and not self.blocked,
+            "blocked":self.blocked,
+            "paused":bool(self.schedule.paused),
+            "maintenance":bool(self.maintenance_requested),
+            "generation":self.generation,
+            "retry_after_seconds":round(max(0,self.next_connect-now_mono),1),
+            "disabled":tuple(sorted(self.disabled)),
+            "connection_error":conn_error,
+            "commands":commands,
+            "raw_radio_at":raw_radio_at,
+            "raw_radios":raw_radios,
+        }
+    def sync_desktop_observation(self,*,schedule=None,attempts=None,visible_outcomes=None):
+        """Mirror desktop DeviceMonitor schedule and protection/hold outcomes without loosening snapshot()."""
+        with self.lock:
+            if isinstance(schedule,dict):
+                self.desktop_schedule={
+                    cmd:dict(info) for cmd,info in schedule.items()
+                    if cmd in RADIO_PIPELINE_COMMANDS and isinstance(info,dict)
+                }
+            if isinstance(attempts,dict):
+                for cmd,ts in attempts.items():
+                    if cmd in RADIO_PIPELINE_COMMANDS and isinstance(ts,(int,float)):
+                        self.command_attempts[cmd]=(int(ts),self.generation)
+            if isinstance(visible_outcomes,dict):
+                now_wall=int(self.wall())
+                for cmd in RADIO_PIPELINE_COMMANDS:
+                    item=visible_outcomes.get(cmd)
+                    if not isinstance(item,dict):
+                        continue
+                    status=item.get("status")
+                    if status in ("cpu_protection","budget_deferred"):
+                        self.outcomes[cmd]=Reading(cmd,status,now_wall,reason=status,generation=self.generation)
+                        self.protection_skips[cmd]=(now_wall,status,self.generation)
+                    elif status=="parsed":
+                        self.protection_skips.pop(cmd,None)
+            self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
     def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None):
-        r=Reading(name,status,int(self.wall()) if observed_at is None else observed_at,data,reason,self.generation,
+        wall_now=int(self.wall()) if observed_at is None else observed_at
+        r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
         self.outcomes[name]=r
+        if name in RADIO_PIPELINE_COMMANDS:
+            attempt_at=(r.diagnostics or {}).get("attempt_at") if isinstance(r.diagnostics,dict) else None
+            self.command_attempts[name]=(int(attempt_at) if attempt_at is not None else wall_now,self.generation)
+            if status in ("cpu_protection","budget_deferred","withheld"):
+                self.protection_skips[name]=(wall_now,reason or status,self.generation)
+            else:
+                self.protection_skips.pop(name,None)
         if status=="success":
             self.latest[name]=r
         inv,active=self.identity_frame
@@ -188,6 +318,7 @@ class ControllerWorker:
             active=(_IdentityFrame(r.observed_at,tuple((a["name"],a["ip"],"A" in a["roles"]) for a in data),r.generation)
                     if status=="success" else None)
             self.identity_frame=(inv,active)
+        self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         return r
     def tick(self,cluster_load=False,*,prefer_manual=False):
         """At most one command. No backlog replay or concurrent CLI."""
@@ -220,6 +351,13 @@ class ControllerWorker:
                 job.request_id.startswith("manual-") for job in self.jobs.pending(self.wall()))
             reading = self._detail_tick() if priority else None
             p = self.schedule.next(self.clock()) if reading is None else None
+            if self.schedule.last_skipped:
+                now_wall=int(self.wall())
+                for cmd,(_skip_mono,skip_reason) in list(self.schedule.last_skipped.items()):
+                    if cmd in RADIO_PIPELINE_COMMANDS:
+                        self.protection_skips[cmd]=(now_wall,skip_reason,self.generation)
+                self.schedule.last_skipped.clear()
+                self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             if p is None:
                 if not priority:
                     reading=self._detail_tick()
@@ -306,6 +444,7 @@ class ControllerWorker:
                 self.schedule.finish(self.clock())
                 if p.name in self.disabled:
                     self.schedule.due[p.name]=float("inf")
+                self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             if self.arm_history and p.name in ("show version","show ap radio-summary","show ap active details","show ap database long"):
                 self.arm_history.observe(self,fingerprint(self.session),int(self.wall()))
             return r
@@ -321,6 +460,7 @@ class ControllerWorker:
         try:
             self._close()
             self.latest.clear();self.outcomes.clear();self.detail_latest.clear();self.detail_outcomes.clear()
+            self.command_attempts.clear();self.protection_skips.clear()
             now=self.clock()
             self.schedule.reconnect(now)
             self.schedule.paused=bool(paused)
@@ -330,6 +470,7 @@ class ControllerWorker:
                 self.jobs.finish(job.job_id,"skipped","maintenance_context_changed",self.wall())
             if self.live_detail:self.jobs.purge_station(self.wall())
             self.maintenance_requested=bool(paused)
+            self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             return True
         finally:self.lock.release()
 

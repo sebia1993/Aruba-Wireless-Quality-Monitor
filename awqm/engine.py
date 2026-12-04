@@ -20,6 +20,12 @@ from .cluster_transition_archive import ClusterTransitionArchive
 from .common_incidents import CommonIncidents
 from .selected_history import DEFAULT_PENDING_LIMIT, SelectedHistory
 from .cause_candidates import AttestedCauseInputProvider,normalize_collection_inputs
+from .radio_observation_status import (
+    RADIO_COMMAND,
+    build_unidentified_references,
+    diagnose_strict_gap,
+    evaluate_display_freshness,
+)
 import json
 
 class Engine:
@@ -50,6 +56,7 @@ class Engine:
         self.inflight={};self.snapshots={};self.outcomes={};self.next_tick={}
         self.inventory_associations={}
         self.accepted={};self.last_result={};self.error=None
+        self.last_db_commit_at={};self.last_radio_success_at={}
         self.paused=False;self.closed=False;self.lock=Lock();self._wake=Event()
         self.operation_requested={};self.operation_applied={};self.operation_error=None;self.operation_revision=None
         self.published_radios=()
@@ -453,8 +460,18 @@ class Engine:
                         else:
                             self.store.save_cycle(fresh)
                         self.accepted.update({r.radio_id:r.observed_at for r in fresh})
+                        for r in fresh:
+                            prev=self.last_db_commit_at.get(r.controller)
+                            if prev is None or r.observed_at>prev:
+                                self.last_db_commit_at[r.controller]=r.observed_at
                 except Exception as exc:
                     self.error=type(exc).__name__
+            if not self.error:
+                for r in radios:
+                    if self.accepted.get(r.radio_id)==r.observed_at:
+                        prev=self.last_db_commit_at.get(r.controller)
+                        if prev is None or r.observed_at>prev:
+                            self.last_db_commit_at[r.controller]=r.observed_at
             self.field_quality={}
             if self.quality_ledger and not self.error:
                 try:self.field_quality=self.quality_ledger.evaluate(radios,active,int(self.wall()),self.accepted)
@@ -544,6 +561,8 @@ class Engine:
                 except (ValueError,TypeError,KeyError,RuntimeError,sqlite3.Error,OSError) as exc:
                     self.error=type(exc).__name__
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
+            radio_observation=self._build_radio_observation_state(
+                wall,coherent,radios,unresolved,maintenance_blocked)
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
@@ -551,6 +570,7 @@ class Engine:
                 "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts),
                 "storage_error":self.error,"paused":self.paused or len(maintenance_blocked)==len(self.workers),"cluster":self.cluster_view,
                 "operations":self.operation_status() if self.operation_requested else None,
+                "radio_observation":radio_observation,
                 "controllers":{k:self.outcomes.get(k,{"status":"waiting"}) for k in self.workers}}
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
@@ -565,6 +585,86 @@ class Engine:
                         self.next_tick[name]=now+.25
             return dict(self.last_result)
         finally:self.lock.release()
+    def _build_radio_observation_state(self,wall,coherent,radios,unresolved,maintenance_blocked):
+        """Build separated Radio collection/identification/DB state without affecting strict paths."""
+        identified_by_ctrl={}
+        for r in radios:
+            identified_by_ctrl[r.controller]=identified_by_ctrl.get(r.controller,0)+1
+        unresolved_by_ctrl={}
+        for item in unresolved:
+            ctrl=item.get("controller")
+            if ctrl:
+                unresolved_by_ctrl.setdefault(ctrl,[]).append(item)
+        controllers={}
+        all_unidentified=[]
+        for name,w in self.workers.items():
+            snap=getattr(w,"radio_pipeline_snapshot",None)
+            pipeline=dict(snap) if isinstance(snap,dict) else {"controller":name,"mode":"safe","connected":False,"generation":0,"commands":{}}
+            if name in maintenance_blocked:
+                pipeline["maintenance"]=True
+                pipeline["paused"]=True
+            raw_radios=pipeline.pop("raw_radios",())
+            raw_radio_at=pipeline.pop("raw_radio_at",None)
+            cmds=dict(pipeline.get("commands") or {})
+            radio_cmd=dict(cmds.get(RADIO_COMMAND) or {})
+            if radio_cmd.get("last_success_at") is not None:
+                prev_ok=self.last_radio_success_at.get(name)
+                if prev_ok is None or radio_cmd["last_success_at"]>prev_ok:
+                    self.last_radio_success_at[name]=radio_cmd["last_success_at"]
+            elif name in self.last_radio_success_at:
+                # Preserve last known success timestamp across desktop reconnect/quiesce.
+                radio_cmd["last_success_at"]=self.last_radio_success_at[name]
+                radio_cmd["last_success_generation"]=0
+                cmds[RADIO_COMMAND]=radio_cmd
+                pipeline["commands"]=cmds
+            outcome=self.outcomes.get(name)
+            if isinstance(outcome,dict) and outcome.get("status")=="worker_error":
+                radio_cmd["status"]="worker_error"
+                radio_cmd["reason_code"]=outcome.get("reason") or "worker_error"
+                cmds[RADIO_COMMAND]=radio_cmd
+                pipeline["commands"]=cmds
+            strict_fresh=name in coherent
+            identified_count=identified_by_ctrl.get(name,0)
+            ctrl_unidentified=list(unresolved_by_ctrl.get(name,()))
+            id_reason=ctrl_unidentified[0].get("reason") if ctrl_unidentified else None
+            last_commit=self.last_db_commit_at.get(name)
+            if not strict_fresh and raw_radio_at is not None and raw_radios and not self.error:
+                disp_fresh,_,_=evaluate_display_freshness(
+                    raw_radio_at,wall,
+                    scheduled_interval=radio_cmd.get("scheduled_interval"),
+                    mode=pipeline.get("mode","safe"),
+                    next_due_at=radio_cmd.get("next_due_at"),
+                )
+                if disp_fresh and last_commit!=raw_radio_at:
+                    gap=diagnose_strict_gap(pipeline,now=wall)
+                    id_reason=gap
+                    for raw_item in raw_radios:
+                        ctrl_unidentified.append({**raw_item,"identification_reason":gap})
+            if self.error:
+                db_status="commit_failed"
+            elif identified_count>0 and last_commit is not None and raw_radio_at==last_commit:
+                db_status="committed"
+            elif ctrl_unidentified and identified_count==0:
+                db_status="not_committed_unidentified"
+            else:
+                db_status="not_applicable"
+            controllers[name]={
+                "pipeline":pipeline,
+                "strict_fresh":strict_fresh,
+                "identified_count":identified_count,
+                "unidentified_count":len(ctrl_unidentified),
+                "raw_service_count":len(raw_radios),
+                "identification_reason":id_reason,
+                "db_status":db_status,
+                "last_db_commit_at":last_commit,
+            }
+            all_unidentified.extend(ctrl_unidentified)
+        return {
+            "captured_at":wall,
+            "controllers":controllers,
+            "unidentified_reference":build_unidentified_references(all_unidentified),
+        }
+
     def recover_storage(self):
         with self.lock:
             self.store.recover()
