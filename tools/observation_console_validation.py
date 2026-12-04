@@ -31,6 +31,35 @@ def check_observation_console(page, output, host):
     high = results.locator("tbody tr").first
     expect(high.locator(".observation-percent[data-tone=high] meter")).to_have_js_property("value",85)
     expect(high.get_by_role("button",name="원문",exact=True)).to_be_visible()
+    def is_radio_detail(request):
+        if host == "desktop":
+            return request.url.endswith("/api/desktop/analysis") and request.post_data_json["source"].startswith("/api/radio?")
+        return "/api/radio?" in request.url
+    with page.expect_response(lambda reply: is_radio_detail(reply.request)) as first_detection:
+        high.get_by_role("button",name="DEMO-BROWSER-0102",exact=True).click()
+    official = page.get_by_role("dialog").get_by_role("region",name="RF 품질과 위험 상태")
+    expect(official).to_contain_text("승인 50/100")
+    expect(official.locator(".observation-badge")).to_have_text("최초 위험")
+    expect(official).to_contain_text("연속 1회 위험 기준 충족")
+    page.get_by_role("dialog").get_by_role("button",name="닫기").click()
+    # Exercise the second DETECTED interval in the same drawer. Preserve all
+    # other data from the authenticated fixture response, including its deadline.
+    pattern = "**/api/desktop/analysis" if host == "desktop" else "**/api/radio?*"
+    second_body = first_detection.value.json()
+    second_body["rf_assessment"]["risk_evidence"]["consecutive_bad"] = 2
+    def second_detection(route):
+        if not is_radio_detail(route.request):
+            route.continue_()
+            return
+        route.fulfill(json=second_body)
+    page.route(pattern, second_detection)
+    try:
+        high.get_by_role("button",name="DEMO-BROWSER-0102",exact=True).click()
+        expect(official.locator(".observation-badge")).to_have_text("위험 감지")
+        expect(official).to_contain_text("연속 2회 위험 기준 충족 · 3회부터 지속 위험")
+        page.get_by_role("dialog").get_by_role("button",name="닫기").click()
+    finally:
+        page.unroute(pattern, second_detection)
     page.screenshot(path=output / ("observations-" + host + ".png"), animations="disabled")
     work.get_by_role("button", name="다음 페이지").click()
     expect(results).to_contain_text("2 / 3")
@@ -51,11 +80,22 @@ def check_observation_console(page, output, host):
     results.get_by_role("button", name="DEMO-BROWSER-0001").click()
     drawer = page.get_by_role("dialog", name="DEMO-BROWSER-0001")
     expect(drawer.get_by_text("사용률 (%)")).to_be_visible()
+    reference = drawer.get_by_role("region", name="RF 품질과 위험 상태")
+    expect(reference).to_contain_text("참고 100/100")
+    expect(reference).to_contain_text("판정 보류")
     peers = drawer.get_by_role("region", name="동일 AP Radio 비교")
     expect(peers.locator("tbody tr")).to_have_count(2)
     expect(peers).to_contain_text("DEMO-BROWSER-0002")
     peers.get_by_role("button", name="DEMO-BROWSER-0002").click()
     other = page.get_by_role("dialog", name="DEMO-BROWSER-0002")
+    quality = other.get_by_role("region",name="RF 품질과 위험 상태")
+    expect(quality).to_contain_text("참고 50/100")
+    expect(quality).to_contain_text("채널 사용률 78% · 위험 기준 75% 이상")
+    expect(quality).to_contain_text("판정 보류")
+    expect(quality.locator(".observation-badge")).to_have_count(0)
+    if host == "service":
+        expect(quality.get_by_role("button",name="이 WLC의 품질 승인 설정")).to_have_count(0)
+    page.screenshot(path=output / ("rf-reference-50-" + host + ".png"), animations="disabled")
     other.get_by_role("region", name="동일 AP Radio 비교").get_by_role("button", name="DEMO-BROWSER-0001").click()
     drawer.get_by_role("button", name="품질 추세").click()
     expect(drawer.locator(".history-chart svg")).to_be_visible()
@@ -129,6 +169,10 @@ def check_channel_capture(browser, output):
                     expect(result.locator(".observation-percent meter")).to_have_js_property("value",75)
                     result.get_by_role("button", name=shell.ap, exact=True).click()
                     drawer = page.get_by_role("dialog", name=shell.ap, exact=True)
+                    assessment = drawer.get_by_role("region", name="RF 품질과 위험 상태")
+                    expect(assessment).to_contain_text("참고 20/100")
+                    expect(assessment).to_contain_text("채널 사용률 75%")
+                    expect(assessment).to_contain_text("현장 승인 전")
                     expect(drawer.get_by_role("region", name="동일 AP Radio 비교").locator("tbody tr")).to_have_count(2)
                     drawer.get_by_role("button",name="닫기").click()
                     result.get_by_role("button", name="원문", exact=True).click()
@@ -148,15 +192,49 @@ def check_channel_capture(browser, output):
                     low = result.locator("tbody tr").filter(has_text="2.4GHz")
                     expect(low.locator(".observation-percent meter")).to_have_js_property("value",0)
                     expect(low.locator(".observation-percent[data-tone=unknown]")).to_have_text("미측정")
+                    low.get_by_role("button", name=shell.ap, exact=True).click()
+                    expect(assessment).to_contain_text("간섭률 누락")
+                    expect(assessment).not_to_contain_text("/100")
+                    drawer.get_by_role("button", name="닫기").click()
                     view = diagnostics.view()
+                    # Already-open assessment expires on the evidence deadline, without reopening or polling the WLC.
+                    with patch.object(view, "clock", return_value=view.meta["published_at"]+20):
+                        result.locator("tbody tr").filter(has_text="5GHz").get_by_role("button",name=shell.ap,exact=True).click()
+                        expect(assessment).to_contain_text("참고 20/100")
+                        expect(assessment).to_contain_text("조회 유효시간 경과")
+                        expect(assessment).not_to_contain_text("/100")
+                    assessment.get_by_role("button",name="판정 다시 확인").click()
+                    expect(assessment).to_contain_text("참고 20/100")
+                    drawer.get_by_role("button",name="Radio 이력 및 관련 AP").click()
+                    history_quality = page.locator("#detailBody").get_by_role("region",name="RF 품질과 위험 상태")
+                    expect(history_quality).to_contain_text("참고 20/100")
+                    with page.expect_popup() as popup:
+                        page.locator("#detailBody").get_by_role("link",name="전체 페이지에서 열기").click()
+                    standalone = popup.value
+                    standalone_quality = standalone.get_by_role("region",name="RF 품질과 위험 상태")
+                    expect(standalone_quality).to_contain_text("참고 20/100")
+                    expect(standalone_quality.get_by_role("button",name="이 WLC의 품질 승인 설정")).to_have_count(0)
+                    standalone.close()
                     with patch.object(view, "clock", return_value=view.clock()+600):
                         page.evaluate("() => window.AwqmObservation.refresh()")
                         old = result.locator("tbody tr").filter(has_text="5GHz")
                         expect(old.locator(".observation-percent[data-tone=old]")).to_have_count(2)
                         expect(old.locator(".observation-percent").first).to_contain_text("이전 75%")
+                        old.get_by_role("button", name=shell.ap, exact=True).click()
+                        expect(assessment).to_contain_text("이전 관측")
+                        expect(assessment).not_to_contain_text("/100")
+                        drawer.get_by_role("button", name="닫기").click()
+                    page.locator("[data-observation-tab=ap]").click()
+                    raw_ap = page.locator("#readings").get_by_role("button",name=shell.ap,exact=True).first
+                    raw_ap.click()
+                    expect(assessment).to_contain_text("수집 표의 행만으로는 물리 Radio를 식별할 수 없습니다.")
+                    expect(assessment).not_to_contain_text("/100")
+                    assessment.get_by_role("button",name="이 WLC의 품질 승인 설정").click()
+                    expect(page.locator("#test-results [data-approval-owner='WLC-1']")).to_be_focused()
                     assert len(shell.commands) == command_count, "Reading the source issued another device command"
                     return {"radio_rows":1, "same_ap_radios":2, "exact_raw_and_parsed_rows":2, "extra_device_commands":0,
-                            "row_source_shortcut":True, "high_zero_missing_stale_metrics":True}
+                            "row_source_shortcut":True, "high_zero_missing_stale_metrics":True,
+                            "expiry_on_open_drawer":True,"standalone_rf_quality":True,"raw_ap_exact_wlc_approval":True}
                 finally:
                     server.shutdown()
                     worker.join()

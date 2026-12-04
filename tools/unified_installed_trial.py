@@ -70,6 +70,16 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
             return analysis(f"/api/incidents?page=1&status=all&start={at-3600}&end={at}")["rows"]
         incidents = wait_for("No incident for the synthetic attested high-utilization Radio", list_incidents, timeout=240)
         ident = incidents[0]["incident_id"]
+        observed = analysis("/api/radio?id=" + radio["id"])
+        assessment = observed["rf_assessment"]
+        if restarted:
+            if (assessment["mode"] != "withheld" or assessment["score"] is not None
+                    or assessment["reason"] != "stale" or observed["quality_score"] is not None):
+                raise RuntimeError("Stopped installation presented an old Radio score as current")
+        elif (assessment["mode"] != "attested" or assessment["approval_status"] != "verified"
+              or assessment["score"] is None or assessment["score"] != observed["quality_score"]
+              or not assessment["risk_evidence"] or assessment["risk_evidence"]["state"] != observed["risk_status"]):
+            raise RuntimeError("Installed Radio detail did not match the attested policy evidence")
         detail = analysis("/api/incident?id="+ident)
         if not detail["timeline"] or detail.get("service_impact") != "unverified":
             raise RuntimeError("Missing evidence timeline or service-impact safeguard")
@@ -135,4 +145,5 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
     return {"standard_user_binary_rollback_and_reupgrade": bool(rollback), "service_missing":True,"actual_registered_controller":1,"observed_radios":2,
             "persisted_samples":len(saved["samples"]), "restart_unchanged":True,
             "incident_timeline":True,"exact_recent_capture":True,"restart_capture_unavailable":True,
-            "history_and_incident_csv_html":True,"policy":"synthetic loopback key only"}
+            "history_and_incident_csv_html":True, "attested_rf_detail":True, "stopped_rf_score_withheld":True,
+            "policy":"synthetic loopback key only"}

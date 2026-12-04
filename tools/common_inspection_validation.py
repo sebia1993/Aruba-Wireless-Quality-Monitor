@@ -32,6 +32,13 @@ def verify_global_inspection(browser, server):
             page.locator("#hosts").fill("192.0.2.11\n192.0.2.12")
             page.locator("#save").click()
             expect(control).to_be_enabled()
+            approval = page.locator("#test-results [data-approval-owner='WLC-2']")
+            expect(approval).to_have_text("현장 승인 전")
+            open_view(page, "observations")
+            assert page.evaluate("!window.awqmCanOpenApproval('WLC-3')")
+            assert page.evaluate("window.awqmOpenApproval('WLC-2')")
+            expect(approval).to_be_focused()
+            expect(approval).to_be_visible()
             for view in ("overview", "observations", "noc", "workbench"):
                 open_view(page, view)
                 expect(control).to_be_visible()

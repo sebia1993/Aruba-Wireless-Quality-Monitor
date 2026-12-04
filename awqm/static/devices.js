@@ -166,10 +166,11 @@ function renderControls() {
 }
 function renderTestResults() {
   const rows = $("test-results"), slots = snapshot.slots.filter(slot => slot.profile);
+  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.approvalOwner : null;
   rows.replaceChildren();
   if (!slots.length) {
     const row = el("tr"), cell = el("td", "등록된 WLC가 없습니다.");
-    cell.colSpan = 4;
+    cell.colSpan = 5;
     row.append(cell); rows.append(row);
   }
   for (const slot of slots) {
@@ -183,7 +184,12 @@ function renderTestResults() {
     const connection = pending ? testLabels[slot.test_status] : connectionText(slot);
     for (const value of [deviceName(slot), identityStatus(slot), connection, observationText(slot)])
       row.append(el("td",value));
+    const approval = el("td",window.AwqmUnified.approvalLabel(slot.radio_approval));
+    approval.dataset.approvalOwner = slot.id;
+    approval.tabIndex = -1;
+    row.append(approval);
     rows.append(row);
+    if (focused === slot.id) approval.focus({preventScroll:true});
   }
   let summary = slots.length ? "점검할 장비가 준비되었습니다." : "";
   if (snapshot.testing) summary = "장비를 차례로 연결하고 있습니다.";
@@ -753,6 +759,17 @@ if (unifiedShell) {
     }
   });
   window.awqmDevicePanel = showDevicePanel;
+  window.awqmCanOpenApproval = controller => Boolean(token && !loading && !document.body.classList.contains("detail-page")
+    && snapshot?.slots.some(slot => slot.profile && slot.id === controller));
+  window.awqmOpenApproval = controller => {
+    if (!window.awqmCanOpenApproval(controller)) return false;
+    const cell = Array.from($("test-results").querySelectorAll("[data-approval-owner]"))
+      .find(item => item.dataset.approvalOwner === controller);
+    if (!cell) return false;
+    show("settings");
+    cell.focus();
+    return document.activeElement === cell;
+  };
   window.awqmSelectObservedTable = ({table,controller,...filters}) => {
     if(table==="SSID / BSSID"){
       const issue=prepareBss({controller,...filters});

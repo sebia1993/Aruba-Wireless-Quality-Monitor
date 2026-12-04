@@ -24,6 +24,8 @@
 .config-group legend { padding: 0 6px; font-weight: 600; }
 .actions label { min-width: 0; max-width: 100%; }
 #test-results td:nth-child(2) { white-space: normal; min-width: 9rem; }
+#test-results td[data-approval-owner] { white-space: normal; min-width: 8rem; }
+#test-results td[data-approval-owner]:focus { outline: 2px solid var(--accent, #2459a5); outline-offset: -2px; }
 #observed { overflow-wrap: anywhere; }
 #hosts {
   display: block;

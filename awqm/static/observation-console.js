@@ -7,7 +7,7 @@ window.AwqmObservation = (() => {
   const labels = {radio:"Radio 관측", ap:"AP 인벤토리", commands:"명령 결과", ssid:"SSID / BSSID"};
   const fields = ["q","controller","band","freshness","risk_status","channel"];
   const states = {NORMAL:"정책 정상", WATCH:"주의", DETECTED:"최초 위험", PERSISTENT:"지속 위험",
-    RECOVERING:"회복 관측 중", RESOLVED:"RF 정책 정상화", UNKNOWN:"미검증", attention:"Radio 확인 대상"};
+    RECOVERING:"회복 관측 중", RESOLVED:"RF 정책 정상화", UNKNOWN:"판정 보류", attention:"Radio 확인 대상"};
   const commandStates = {success:"수집 성공",partial:"부분 수집",permission_denied:"권한 부족",
     unsupported:"명령 미지원",parse_error:"응답 해석 실패",transport_error:"통신 오류"};
   let tab="radio", scope={}, page=1, sort="risk", serial=0, container, surface, result, actions, drawer;
@@ -18,7 +18,9 @@ window.AwqmObservation = (() => {
   const value=n=>n??"미측정";
   const fresh=r=>r.freshness==="observed"?"최근 관측":"오래됨 / 미확인";
   function statusBadge(r) {
-    const badge=node("span",states[r.risk_status]||"미검증","observation-badge");
+    const label=r.risk_status==="DETECTED" && r.rf_assessment?.risk_evidence?.consecutive_bad!==1?
+      "위험 감지":states[r.risk_status]||states.UNKNOWN;
+    const badge=node("span",label,"observation-badge");
     badge.dataset.state=r.risk_status||"UNKNOWN";
     return badge;
   }
@@ -106,6 +108,9 @@ window.AwqmObservation = (() => {
     const ap=row[headers.indexOf("AP 이름")], d=dialog(ap||name,[controller,name,"수집 표"].filter(Boolean).join(" · "));
     detailTabs(d,(key,body)=>{
       if(key==="metrics"){
+        const box=assessmentRegion(body);
+        renderAssessment(box,{controller},"수집 표의 행만으로는 물리 Radio를 식별할 수 없습니다.");
+        if(ap)box.append(button("관련 Radio 검색",()=>{d.close();open("radio",{q:ap,controller});}));
         const dl=node("dl",null,"observation-values");
         headers.forEach((h,i)=>dl.append(node("dt",h),node("dd",value(row[i]))));body.append(dl);
       }else if(key==="trend"){
@@ -117,6 +122,95 @@ window.AwqmObservation = (() => {
         else body.append(node("p","이 행의 WLC를 단일 등록 장비로 확인할 수 없습니다."));
       }
     });
+  }
+  const metricLabels={utilization:"채널 사용률",interference:"간섭률",noise:"Noise Floor"};
+  function scoreText(row) {
+    const a=row.rf_assessment;
+    if(!Number.isFinite(a?.score)||!["attested","reference"].includes(a.mode))return "산정 보류";
+    return (a.mode==="attested"?"승인 ":"참고 ")+a.score+"/100";
+  }
+  function assessmentRegion(parent) {
+    const box=node("section",null,"rf-assessment");
+    box.setAttribute("aria-label","RF 품질과 위험 상태");parent.append(box);return box;
+  }
+  function measureReason(row) {
+    const a=row.rf_assessment;
+    if(!a)return "이 관측의 RF 평가 정보를 확인할 수 없습니다.";
+    const fields=(a.fields||[]).map(key=>metricLabels[key]).filter(Boolean).join(" · ");
+    if(a.reason==="metrics_missing")return (fields||"필수 RF 지표")+" 누락";
+    if(a.reason==="metrics_invalid")return (fields||"필수 RF 지표")+" 값 범위 오류";
+    if(a.reason==="stale")return "이전 관측 · 새 수집 결과를 기다리는 중";
+    if(a.reason==="identity_unconfirmed")return "저장된 물리 Radio 식별 정보 부족";
+    if(a.reason==="incomplete")return "완전한 Radio 관측을 확인할 수 없습니다.";
+    const d=a.dominant;
+    if(!d || !metricLabels[d.metric] || !Number.isFinite(row[d.metric]))return "수집된 RF 지표가 감점 기준 이내입니다.";
+    const unit=d.metric==="noise"?" dBm":"%";
+    return metricLabels[d.metric]+" "+row[d.metric]+unit+" · "+(d.level==="danger"?"위험":"주의")+
+      " 기준 "+d.threshold+unit+(d.inclusive?" 이상":" 초과")+" · "+d.points+"점 감점";
+  }
+  function riskReason(e) {
+    if(e.state==="PERSISTENT")return e.consecutive_bad>=3?"연속 "+e.consecutive_bad+"회 위험 기준 충족":"기존 지속 위험 유지";
+    if(e.state==="DETECTED" && e.consecutive_bad>0)return "연속 "+e.consecutive_bad+"회 위험 기준 충족 · 3회부터 지속 위험";
+    if(["RECOVERING","RESOLVED"].includes(e.state) && e.consecutive_good>0)return "연속 "+e.consecutive_good+"회 회복 기준 충족 · 3회부터 정상화";
+    return "현장 승인 지표와 저장된 위험 판정 이력 기준";
+  }
+  function renderAssessment(box,row,message) {
+    const a=row.rf_assessment, scored=!message && scoreText(row)!=="산정 보류";
+    const e=scored && a.mode==="attested"?a.risk_evidence:null;
+    const known=e && e.state===row.risk_status && e.state!=="UNKNOWN" && Object.hasOwn(states,e.state);
+    const quality=node("div"),risk=node("div");
+    quality.append(node("h4","RF 품질 점수"),node("strong",scored?scoreText(row):"산정 보류"),
+      node("p",message||measureReason(row)));
+    const approval=window.AwqmUnified?.approvalLabel?.(a?.approval_status)||"승인 상태 미확인";
+    let policyReason=message?"유효한 평가 근거 대기":approval;
+    if(!message && a?.approval_status==="verified" && !known)policyReason=scored?"승인 후 위험 판정 이력 대기":measureReason(row);
+    risk.append(node("h4","RF 위험 상태"),known?statusBadge(row):node("strong",states.UNKNOWN),
+      node("p",known?riskReason(e):policyReason));
+    box.replaceChildren(quality,risk);
+    if(!known && window.awqmCanOpenApproval?.(row.controller)){
+      box.append(button("이 WLC의 품질 승인 설정",()=>window.awqmOpenApproval?.(row.controller)));
+    }
+  }
+  function showAssessment(parent,selection,request,initialRead=null) {
+    const box=assessmentRegion(parent);
+    let timer, deadline;
+    const active=()=>box.isConnected && (parent.tagName!=="DIALOG"||parent.open);
+    function expire() {
+      if(!active())return;
+      renderAssessment(box,selection,"조회 유효시간 경과 · 같은 관측의 최신 판정을 확인하세요.");
+      box.append(button("판정 다시 확인",()=>load()));
+    }
+    async function load(fetched=null,started=performance.now()){
+      clearTimeout(timer);deadline=null;
+      box.replaceChildren(node("p","선택한 Radio의 RF 평가 조회 중"));
+      try{
+        const row=fetched||await request("/api/radio?"+new URLSearchParams({id:selection.id}));
+        if(!active())return;
+        if(row.id!==selection.id || row.observed_at!==selection.observed_at || row.controller!==selection.controller){
+          renderAssessment(box,selection,"관측이 변경되었습니다. 목록에서 최신 Radio를 선택하세요.");return;
+        }
+        const a=row.rf_assessment;
+        if(a && ["reference","attested"].includes(a.mode)){
+          const validMs=(a.valid_until-a.checked_at)*1000;
+          if(!Number.isFinite(a.valid_until)||!Number.isFinite(a.checked_at)||validMs<=performance.now()-started){expire();return;}
+          deadline=started+validMs;
+          timer=setTimeout(expire,Math.max(0,deadline-performance.now()));
+        }
+        renderAssessment(box,row);
+      }catch{
+        if(active())renderAssessment(box,selection,"선택한 Radio의 최신 평가를 조회할 수 없습니다.");
+      }
+    }
+    // A suspended tab can resume after its observation or approval has expired.
+    function checkDeadline(){if(deadline!=null && performance.now()>=deadline)expire();}
+    document.addEventListener("visibilitychange",checkDeadline);
+    const observer=new MutationObserver(()=>{
+      if(box.isConnected)return;
+      clearTimeout(timer);observer.disconnect();document.removeEventListener("visibilitychange",checkDeadline);
+    });
+    for(let ancestor=parent;ancestor;ancestor=ancestor.parentElement)observer.observe(ancestor,{childList:true});
+    if(initialRead===null)load();
+    else load(selection,initialRead);
   }
   function compareRadios(parent, r, isCurrent) {
     const region=node("section",null,"observation-peers"), rows=node("div");
@@ -150,15 +244,13 @@ window.AwqmObservation = (() => {
   }
   function showRadio(r, initial="metrics") {
     const d=dialog(r.ap_name||"AP / Radio", [r.controller,r.band,time(r.observed_at)].join(" · "));
-    const summary=node("div",null,"observation-detail-status");
-    summary.append(statusBadge(r),node("span",fresh(r),"observation-meta"));
-    d.append(summary);
     const metrics=node("div",null,"observation-metrics");
     for(const [label,v,unit] of [["사용률 (%)",r.utilization,"%"],["간섭률 (%)",r.interference,"%"],
-      ["Noise Floor",r.noise," dBm"],["품질 점수",r.quality_score," / 100"]]){
+      ["Noise Floor",r.noise," dBm"]]){
       const cell=node("div");cell.append(node("small",label),node("strong",Number.isFinite(v)?v+unit:"미측정"));metrics.append(cell);
     }
     d.append(metrics);
+    showAssessment(d,r,actions.request);
     detailTabs(d,(key,body,isCurrent)=>{
       if(key==="metrics"){
         body.append(node("p",r.band+" · 채널 "+value(r.channel),"observation-meta"));
@@ -296,5 +388,5 @@ window.AwqmObservation = (() => {
   }
   function leave(){++serial;closeDrawer();surface=null;container=null;actions=null;}
   function reset(){leave();tab="radio";scope={};page=1;sort="risk";explicitEntry=false;lastBoardScope=null;}
-  return {open,seed,render,refresh,leave,reset,localRow};
+  return {open,seed,render,refresh,leave,reset,localRow,showAssessment,scoreText};
 })();

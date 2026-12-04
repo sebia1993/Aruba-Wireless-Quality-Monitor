@@ -101,6 +101,8 @@ def fixture(root):
         rid=ap+":"+str(n-1) if n in (1,2) else ident
         rows.append(Radio(rid,ap,f"DEMO-BROWSER-{n:04d}","WLC-1","5GHz",44,
                           now,40,5,-94,2,source="aos8-cli-unvalidated",epoch="fixture-1"))
+    # Same physical AP, second Radio with an unapproved high utilization sample.
+    rows[1]=replace(rows[1],utilization=78,noise=-95)
     ledger=QualityLedger(store)
     # Earlier policy-resolved episode on the same private Radio/context;
     # distinct fixture display alias avoids duplicate current-name buttons.

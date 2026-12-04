@@ -39,11 +39,15 @@
 .observation-badge[data-state="NORMAL"],.observation-badge[data-state="RESOLVED"] {color:var(--good);}
 .observation-badge[data-state="WATCH"],.observation-badge[data-state="RECOVERING"] {color:var(--warn);}
 .observation-badge[data-state="DETECTED"],.observation-badge[data-state="PERSISTENT"] {color:var(--bad);}
-.observation-detail-status {display:flex;gap:.65rem;align-items:center;}
-.observation-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.4rem;margin:1rem 0;}
+.observation-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.4rem;margin:1rem 0;}
 .observation-metrics > div {display:grid;align-content:start;gap:.3rem;padding:.55rem;background:var(--field);border:1px solid var(--line);border-radius:6px;}
 .observation-metrics small {color:var(--muted);}
+.rf-assessment {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem 1rem;padding:.8rem;margin-bottom:1rem;border:1px solid var(--line);border-radius:6px;}
+.rf-assessment h4,.rf-assessment p {margin:0 0 .35rem;}
+.rf-assessment h4 {color:var(--muted);font-size:.85rem;font-weight:500;}
+.rf-assessment p {margin-top:.35rem;color:var(--muted);font-size:.86rem;line-height:1.5;}
+.rf-assessment button {grid-column:1/-1;justify-self:start;}
 .observation-peers {margin:1rem 0;}
 .observation-peers h4 {margin:0 0 .6rem;}
 .observation-peers .table-wrap {overflow:auto;}
-@media(max-width:420px){.observation-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:420px){.rf-assessment{grid-template-columns:1fr;}}

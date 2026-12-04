@@ -262,6 +262,7 @@ class DeviceWeb:
         states = {}
         names = {}
         cached = self.profiles.hostnames()
+        approvals = self.operations.diagnostics.approval_statuses(saved.values())
         for slot, p in saved.items():
             state = self.monitor.state(slot)
             states[slot] = state
@@ -301,6 +302,9 @@ class DeviceWeb:
                 safe_sources.append(item)
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
+                "radio_approval": ("host_key_mismatch" if name_status == "key_changed" and
+                                   approvals.get(slot) in ("identity_pending", "verified")
+                                   else approvals.get(slot, "unavailable")),
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),

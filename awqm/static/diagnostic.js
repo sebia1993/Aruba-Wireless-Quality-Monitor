@@ -170,12 +170,12 @@ function detailLink(kind,id){
   return link;
 }
 async function openRadio(id){
-  const ticket={kind:"radio",id},out=$("detailBody");
+  const ticket={kind:"radio",id},out=$("detailBody"),started=performance.now();
   selected=ticket;incidentPanel=null;$("detail").hidden=false;
   out.replaceChildren(el("p","Radio 관측 조회 중"));
   try{
     const row=await request("/api/radio?"+new URLSearchParams({id}));
-    if(!expired&&selected===ticket)openHistory(row);
+    if(!expired&&selected===ticket)openHistory(row,started);
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","Radio 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
   }
@@ -204,7 +204,7 @@ function physicalApPanel(r,expectedGroup=null){
         else if(detailRoute){control=el("a","Radio 상세");control.href="/#radio/"+row.id;}
         else{control=el("button","Radio 상세");control.addEventListener("click",()=>openRadio(row.id));}
         return [row.ap_name,row.controller,row.band,row.channel,kst(row.observed_at),
-          row.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가",row.quality_score??"미검증",control];
+          row.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가",window.AwqmObservation.scoreText(row),control];
       })));
       const pages=Math.max(1,Math.ceil(value.total/value.size));
       if(pages>1||page>1){
@@ -224,12 +224,13 @@ function openInterestedAP(item){
   $("detailBody").replaceChildren(el("h3",item.label+" · 물리 AP 관심 대상"),panel);
   panel.querySelector("button").click();
 }
-function openHistory(r){
+function openHistory(r,initialRead=null){
   incidentPanel=null;selected={id:r.id,name:r.ap_name,band:r.band};$("detail").hidden=false;
   const d=$("detailBody");d.replaceChildren(el("h3",r.ap_name+" · "+r.band),el("p","원본·집계 이력 · 실제 서비스 영향 및 원인 미확인"));
   const measures=el("div",null,"kpis");
   measures.append(metric("채널",r.channel),metric("사용률 %",r.utilization),metric("간섭률 %",r.interference),metric("Noise Floor dBm",r.noise));
   d.append(el("p",(r.controller || "WLC 미확인")+" · "+kst(r.observed_at)+" KST · "+(r.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가")),measures);
+  window.AwqmObservation.showAssessment(d,r,request,initialRead);
   d.append(detailLink("radio",r.id),...(detailRoute?[]:[interestButton("radios",r)]),el("p","AP 앵커 관측 (상세 화면을 연 시점의 자료, 현재 상태 보장 아님)"));
   if(r.ap_anchor?.observations?.length)d.append(table(["관측 WLC","자료 유형","보고 역할","관측 시각"],r.ap_anchor.observations.map(x=>[x.source,x.kind==="standby"?"Standby AP":"UAC AP DB",x.roles.join(", ")||"미확인",kst(x.observed_at)])));
   else d.append(el("p","현재 검증된 추가 앵커 관측 없음"));
@@ -280,7 +281,7 @@ function openHistory(r){
   const controls=el("div",null,"pager");controls.append(end,resolution,hours,button);d.append(controls,output,physicalApPanel(r),neighborPanel(r),jobsPanel(r));
 }
 
-const radioPolicyLabels={NORMAL:"정책 정상 범위",WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",RESOLVED:"RF 정책 정상화",UNKNOWN:"미확인"};
+const radioPolicyLabels={NORMAL:"정책 정상 범위",WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",RESOLVED:"RF 정책 정상화",UNKNOWN:"판정 보류"};
 const incidentLabels={DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",RESOLVED:"RF 정책 정상화",TRANSIENT:"일시 위험",UNCONFIRMED:"현재 확인 불가",CONTEXT_LOST:"관측 조건 변경 · 정상화 아님"};
 const candidateLabels={RF01:"단말 과점유/고부하",RF02:"저속 단말 영향",RF03:"재시도·동시 저하 후보(과거 근거)",RF04:"Radio 혼잡 관측",RF05:"동일 채널 경합 후보",RF06:"중첩 채널 경합 후보",RF07:"외부 RF 간섭 의심",RF08:"관리 프레임 과다",AP01:"AP Radio 이상",AP02:"AP 업링크 이상",CL01:"컨트롤러 부하",CL02:"클러스터 전환 영향",UNKNOWN:"원인 미확인"};
 const verdictLabels={supported:"근거 지지",not_supported:"근거 불충분/반대",inconclusive:"판단 보류"};
@@ -1943,7 +1944,7 @@ function searchGroup(parent,kind,title,query,end,filters){
           kind==="clients"&&!result.available?"현재 단말 관측을 확인할 수 없습니다.":"검색 결과 없음";
         body.append(el("p",message));
       }else{
-        body.append(table(["AP","WLC","대역",kind==="clients"?"임시 단말 ID":kind==="incidents"?"최근 관측 KST":"관측 시각 KST",...(kind==="clients"?[]:["관측 / 이력 상태"]),...(kind==="radios"?["Radio 정책 상태"]:[]),"상세"],
+        body.append(table(["AP","WLC","대역",kind==="clients"?"임시 단말 ID":kind==="incidents"?"최근 관측 KST":"관측 시각 KST",...(kind==="clients"?[]:["관측 / 이력 상태"]),...(kind==="radios"?["RF 위험 상태"]:[]),"상세"],
           result.rows.map(row=>{
             const open=el("button","상세 보기");
             const identifier=kind==="clients"?row.id.slice(0,16):kind==="incidents"?row.incident_id.slice(0,12):row.band;
@@ -2105,7 +2106,7 @@ function renderContent(){
     const radioStatus={observed:"최근 관측",stale_or_unconfirmed:"오래됨 / 확인 불가"};
     const historyStatus={open:"미종료",closed:"종료 기록"};
     c.append(el("p","Radio 관측 상태: "+(radioStatus[submittedFilters.radioFreshness]||"전체")+
-      " · Radio 정책 상태: "+(radioPolicyLabels[submittedFilters.radioRisk]||"전체")+
+      " · RF 위험 상태: "+(radioPolicyLabels[submittedFilters.radioRisk]||"전체")+
       " · 위험 이력 상태: "+(historyStatus[submittedFilters.incidentStatus]||"전체")+
       " · 각 상태 필터는 해당 결과 그룹에만 적용됩니다. 관측 및 이력 상태는 실제 서비스 정상/장애 판정이 아닙니다."));
     const end=Math.floor(Date.now()/1000)+1;
@@ -2149,7 +2150,7 @@ function renderContent(){
   if(!snapshot){c.append(el("p","자료 확인 중"));return;}
   if(view==="observations"){c.append(clusterPanel(snapshot.cluster));}
   if(view==="overview"){const k=el("div",null,"kpis");k.append(metric("관측 WLC",snapshot.coherent_controllers==null?null:snapshot.coherent_controllers+" / "+snapshot.expected_controllers),metric("저장된 Radio",snapshot.inventory_radios),metric("현재 매핑 Radio",snapshot.mapped_radios),metric("활성 단말 관측",snapshot.active_clients));c.append(k,el("p","최근 게시: "+kst(snapshot.published_at)+" · "+(snapshot.available?"관측 자료 제공":"현재 관측 확인 불가")),clusterPanel(snapshot.cluster));}
-  c.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","품질 점수","위험 관측","관측 시각 KST","수집 상태"],snapshot.rows.map(r=>{const b=el("button",r.ap_name);b.dataset.focusKey="radio-"+r.id;b.addEventListener("click",()=>openHistory(r));const cell=el("div");cell.append(b);if(r.incident_id){const i=el("button","위험 이력");i.addEventListener("click",()=>openIncident(r.incident_id));cell.append(i);}return [cell,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,r.quality_score==null?"미검증":r.quality_score,r.risk_status==="UNKNOWN"?"미확인":r.risk_status,kst(r.observed_at),r.freshness==="observed"?(r.quality==="local_operator_attested"?"최근 관측 · 현장 승인 지표":"최근 관측 · 미검증"):"오래됨 / 확인 불가"];})));
+  c.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","RF 품질 점수","RF 위험 상태","관측 시각 KST","수집 상태"],snapshot.rows.map(r=>{const b=el("button",r.ap_name);b.dataset.focusKey="radio-"+r.id;b.addEventListener("click",()=>openHistory(r));const cell=el("div");cell.append(b);if(r.incident_id){const i=el("button","위험 이력");i.addEventListener("click",()=>openIncident(r.incident_id));cell.append(i);}return [cell,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,window.AwqmObservation.scoreText(r),radioPolicyLabels[r.risk_status]||"판정 보류",kst(r.observed_at),r.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가"];})));
   if(!snapshot.rows.length)c.append(el("p","저장 자료 또는 검색 결과 없음"));
   const pager=el("div",null,"pager"),prev=el("button","이전"),next=el("button","다음");
   prev.disabled=page<=1;next.disabled=page*snapshot.size>=snapshot.total;

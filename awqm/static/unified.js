@@ -6,6 +6,15 @@ window.AwqmUnified = (() => {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const credential = desktop ? fragment.get("settings") : null;
   const number = new Intl.NumberFormat("ko-KR");
+  const approvalLabels = {
+    unconfigured:"현장 승인 전", verified:"승인 유효 · 장비 일치", expired:"승인 기간 만료",
+    firmware_mismatch:"펌웨어 불일치 · 재확인 필요", model_mismatch:"장비 모델 불일치 · 재확인 필요",
+    host_key_mismatch:"SSH 호스트 키 불일치 · 재확인 필요", identity_pending:"승인 기록 있음 · 장비 일치 확인 대기",
+    unavailable:"승인 상태 확인 불가"
+  };
+  function approvalLabel(code) {
+    return Object.hasOwn(approvalLabels, code) ? approvalLabels[code] : approvalLabels.unavailable;
+  }
   function node(tag, value, className) {
     const result = document.createElement(tag);
     if (value !== undefined && value !== null) result.textContent = value;
@@ -396,5 +405,5 @@ window.AwqmUnified = (() => {
     } else box.append(node("p",reasons[info?.reason] || "이 시점에 열람 가능한 원문을 확인하지 못했습니다."));
     callback(box);
   }
-  return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time};
+  return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time,approvalLabel};
 })();
