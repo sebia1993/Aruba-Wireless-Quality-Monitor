@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-04 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-04T22:00+09:00`, `AWQM-OVERVIEW-CLIENT-COVERAGE`. 합성 시험 20개 통과. 일부 WLC 집계와 실제 단말 0대를 조회 모델에서 구분했으며 제품 변경·배포 합격은 아님.
-- 무개선 연속: 0. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 22:00 KST. 다음: 수집 제한이나 중단 후 과거 성공 값 처리와 기존 검증을 대조한다.
+- 마지막 완료 회차: `2026-12-04T22:30+09:00`, `AWQM-FAILED-POLL-RETAINED-SUCCESS`. 관련 기존 합성 시험 30개 통과. 중복 테스트 및 수정 불채택.
+- 무개선 연속: 1. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
+- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 22:30 KST. 다음: 조회 이력의 시간 범위와 누락 값 처리에서 독립 문제를 검토한다.
 
 ## 기준 검증
 
@@ -31,6 +31,14 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-04 22:30 회차(KST) · 수집 중단과 이전 성공값 처리 검토
+
+- 문제 ID: `AWQM-FAILED-POLL-RETAINED-SUCCESS` (P1 검토). 기준 SHA `3eb376302c497c95c060ea0650999e3e1fd6508f`. 수집 제한·실패에서 이전 성공 시각과 이전 행을 새 성공으로 표시할 가능성을 검사했다.
+- 기존 `test_failed_update_preserves_last_success_and_exposes_safe_diagnostics`와 `test_parse_failure_cpu_gate_and_unattributable_preserve_previous_observations_and_relations`가 이미 정상 → 파싱 실패 → CPU 보호 → 출처 미확인 및 이전 캡처 유지/이전 값 표기를 다룬다. 해당 PC 모니터 시험은 `paramiko`가 필요한 범위여서 이번 회차 재실행하지 않았다. 별도로 실행한 Linux 합성 시험 `python -m unittest discover -s tests -p <파일>`: `test_recent_capture.py` 12개, `test_diagnostic.py` 8개, `test_collect_once_integrity.py` 10개, 총 30개 통과. `git diff --check` 통과.
+- 참조 브랜치: 개편 브랜치가 `49cf757fa9c35aa8c2ff880b4f61e8cce6ed5137`로 갱신. [이전과 비교](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/compare/062b6f539043bd458ad548cd10c63fbdff049d35...49cf757fa9c35aa8c2ff880b4f61e8cce6ed5137)에서 S05 부하와 S06 수집 진단 동선을 확인했다. 개편에서 진행 중인 공통 진단 화면은 중복 구현하지 않는다. 다른 브랜치에서 변경을 가져오지 않았다.
+- 판정: REJECTED (추가 수정 불채택). 현재 근거상 같은 시나리오를 다시 추가할 이유 없음. 기준 SHA Actions 실행 없음. Windows·브라우저·현장 미검증.
+- 무개선 연속 1, 과제별 실패 없음, 동결 후보 없음. 다음: 읽기 전용 이력을 정렬·조회할 때 시간 범위 경계나 값 누락을 잘못 해석하는 독립 사례가 있는지 본다.
 
 ### 2026-12-04 22:00 회차(KST) · 부분 수집·미측정과 실제 단말 0대 구분
 
