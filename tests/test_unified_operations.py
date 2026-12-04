@@ -93,6 +93,29 @@ class UnifiedOperationsTests(unittest.TestCase):
         self.now += 21
         self.assertEqual(self.ops.overview(self.view, {})["rf"]["channel_utilization"], [])
 
+    def test_radio_ap_and_attention_kpis_match_their_scoped_list_totals(self):
+        r = self.populate()
+        peer = replace(r, radio_id=r.ap_id + ":1", band="6GHz")
+        old_ap = "site:02:00:00:00:00:ff"
+        stale = replace(r, ap_id=old_ap, radio_id=old_ap + ":0")
+        self.store.save_batch([peer, stale])
+        snap = ControllerSnapshot(r.controller, self.now, [], [], [], field_tag="fixture",
+                                  field_until=self.now+1000, field_connection="test", field_profile="safe")
+        quality = self.ledger.evaluate([r], [snap], self.now, {r.radio_id:self.now})
+        self.view.publish({"coherent_controllers":1,"expected_controllers":1,"mapped_radios":2,
+                           "association_coverage":1,"active_clients":27},
+                          [(r.radio_id,self.now), (peer.radio_id,self.now)], quality=quality)
+        board = self.ops.overview(self.view, {})
+        self.assertEqual(board["kpis"], {"wlcs":1,"aps":1,"radios":2,"clients":27,"attention":1})
+        for kpi, args in (("radios",{"freshness":"observed"}),
+                          ("aps",{"grain":"ap","freshness":"observed"}),
+                          ("attention",{"risk_status":"attention"})):
+            with self.subTest(kpi=kpi):
+                self.assertEqual(self.view.page(**args)["total"], board["kpis"][kpi])
+        attention = self.ops.overview(self.view, {"risk_status":"attention"})
+        self.assertEqual(attention["kpis"]["radios"], board["kpis"]["attention"])
+        self.assertIsNone(attention["kpis"]["clients"])
+
     def test_store_capacity_respects_measurement_scope_and_incomplete_coverage(self):
         directory = self.root / "measured"
         directory.mkdir()

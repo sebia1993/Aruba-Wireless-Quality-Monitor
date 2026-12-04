@@ -176,9 +176,9 @@ window.AwqmUnified = (() => {
   }
   const risks={WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",
     UNKNOWN:"미검증",NORMAL:"정책 정상 범위",RESOLVED:"RF 정책 정상화"};
-  function riskTable(rows,actions,noc) {
+  function riskTable(rows,actions,noc,openAttention) {
     const box=panel(noc?"이상 관측 · 우선 확인":"우선 확인 대상");
-    box.append(button(noc?"분석":"전체 확인",()=>actions.navigate("workbench"),"priority"));
+    box.append(button(noc?"장애 분석":"전체 Radio 확인",noc?()=>actions.navigate("workbench"):openAttention,"priority"));
     if(!rows?.length){box.append(node("p","이 범위에서 우선 확인할 정책 관측이 없습니다."));return box;}
     const list=node("ul",null,"board-priorities");
     for(const r of rows.slice(0,noc?3:4)){
@@ -260,11 +260,20 @@ window.AwqmUnified = (() => {
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCount=actions.limited?k.wlcs:(Number.isFinite(data.expected_controllers)?measure(data.coherent_controllers)+" / "+measure(data.expected_controllers):null);
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 / 등록 장비";
+    const openCurrent=tab=>{
+      if(data.freshness_filter==="stale_or_unconfirmed")actions.notify("선택한 범위에는 최근 관측이 없습니다. 오래된 Radio는 아래 상태 분포에서 확인하세요.");
+      else actions.observe(tab,{freshness:"observed"});
+    };
+    const openAttention=()=>{
+      if(data.risk_filter && !["attention","WATCH","DETECTED","PERSISTENT","RECOVERING"].includes(data.risk_filter)){
+        actions.notify("선택한 정책 상태에는 주의·위험·회복 관측 중인 Radio가 없습니다.");
+      }else actions.observe("radio",{risk_status:data.risk_filter || "attention"});
+    };
     kpis.append(kpi(actions.limited?"조건 일치 WLC":"WLC 관측",wlcCount,wlcCaption,()=>actions.observe("commands"),"commands"),
-      kpi("AP 인벤토리",k.aps,"확인된 물리 AP",()=>actions.observe("ap"),"ap"),
-      kpi("최근 Radio 관측",k.radios,"필터 범위",()=>actions.observe("radio",{freshness:"observed"}),"radio"),
-      kpi("최근 단말 수 합계",k.clients,"확인한 수집 범위",()=>actions.navigate("clients"),"clients"),
-      kpi("Radio 확인 대상",k.attention,"정책 주의·위험",()=>actions.navigate("workbench"),"workbench",k.attention>0?"warn":""));
+      kpi("AP 인벤토리",k.aps,"최근 관측에서 확인된 물리 AP",()=>openCurrent("ap"),"ap"),
+      kpi("최근 Radio 관측",k.radios,"현재 수집에 포함된 Radio",()=>openCurrent("radio"),"radio"),
+      kpi("최근 단말 수 합계",k.clients,"전체 WLC 고유 단말 · 상세는 승인 범위",()=>actions.navigate("clients"),"clients"),
+      kpi("Radio 확인 대상",k.attention,"정책 주의·위험·회복 관측 중",openAttention,"attention",k.attention>0?"warn":""));
     parent.append(kpis);
     if(!data.available) parent.append(node("p","최근 게시를 확인할 수 없습니다. 표시된 이력의 관측 시각을 확인하세요.","notice"));
     const noc=v==="noc", grid=node("div",null,"ui-panels board-panels "+(noc?"board-noc":"board-overview"));
@@ -283,9 +292,9 @@ window.AwqmUnified = (() => {
     const tiles=channelTiles(data,actions,noc);
     if(v==="rf"){
       grid.append(trend,tiles,distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band || "대역 미확인"),
-        distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인")),riskTable(data.attention,actions,false));
+        distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인")),riskTable(data.attention,actions,false,openAttention));
     } else {
-      const topology=controllers(data,actions,noc), load=loads(data,actions), risk=riskTable(data.attention,actions,noc), states=radioStates(data,actions,noc);
+      const topology=controllers(data,actions,noc), load=loads(data,actions), risk=riskTable(data.attention,actions,noc,openAttention), states=radioStates(data,actions,noc);
       if(noc)grid.append(topology,load,trend,risk,states,tiles);
       else grid.append(topology,trend,risk,states,load,tiles);
     }

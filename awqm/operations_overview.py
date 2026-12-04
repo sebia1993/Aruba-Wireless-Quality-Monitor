@@ -4,7 +4,7 @@ from heapq import nsmallest
 
 from .diagnostic_view import _quality_visible
 from .model import number
-from .search_filters import matches
+from .search_filters import ATTENTION_RISK_STATES, matches
 
 
 ATTENTION_LIMIT = 12
@@ -56,7 +56,9 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             state = row["risk_status"] if _quality_visible(row, not available, now) else "UNKNOWN"
             if freshness and freshness != ("observed" if current else "stale_or_unconfirmed"):
                 continue
-            if risk and state != risk:
+            if risk == "attention" and state not in ATTENTION_RISK_STATES:
+                continue
+            if risk and risk != "attention" and state != risk:
                 continue
             slot = row["controller"]
             controllers_with_rows.add(slot)
@@ -127,6 +129,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                      "clients": meta.get("active_clients") if all_clients_observed and not limited else None,
                      "attention": len(attention) if assessed_count else None},
             "scope": "confirmed_physical_aps_and_current_radio_observations",
+            "freshness_filter": freshness, "risk_filter": risk,
             "association_coverage": association_coverage, "expected_controllers": expected,
             "coherent_controllers": meta.get("coherent_controllers"),
             "controllers": nodes, "controller_count": len(ids), "controllers_truncated": len(ids)>len(nodes),
