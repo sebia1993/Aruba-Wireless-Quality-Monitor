@@ -1,0 +1,486 @@
+"""RE-002 (S03) tests: separated observation-based Radio attention candidates vs. attested quality."""
+import json
+import sqlite3
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from awqm.aos8 import ControllerSnapshot
+from awqm.diagnostic_view import DiagnosticView
+from awqm.engine import Engine
+from awqm.live_clients import LiveClients
+from awqm.live_neighbors import LiveNeighbors
+from awqm.model import Radio
+from awqm.operations_overview import summarize
+from awqm.quality_ledger import QualityLedger
+from awqm.radio_attention import (
+    OBSERVATION_ATTENTION_LIMIT,
+    REFERENCE_THRESHOLDS,
+    evaluate_radio_observation_attention,
+)
+from awqm.storage import Store
+from awqm.worker import ControllerWorker
+from test_aos8 import sample, table
+
+
+class Clock:
+    def __init__(self, start=2000):
+        self.t = start
+
+    def now(self):
+        return self.t
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = dict(responses)
+        self.calls = []
+        self.closed = False
+
+    def open(self):
+        self.closed = False
+
+    def run(self, name, timeout=30):
+        self.calls.append(name)
+        return self.responses[name]
+
+    def close(self):
+        self.closed = True
+
+
+def _radio(idx, *, controller="WLC-1", band="5GHz", channel=44, observed_at=2000,
+           util=20, intf=2, noise=-95):
+    ap_id = f"site:02:00:00:00:{idx // 256:02x}:{idx % 256:02x}"
+    slot = 0 if band == "5GHz" else 1
+    return Radio(
+        radio_id=f"{ap_id}:{slot}",
+        ap_id=ap_id,
+        ap_name=f"AP-{idx:03d}",
+        controller=controller,
+        band=band,
+        channel=channel,
+        observed_at=observed_at,
+        utilization=util,
+        interference=intf,
+        noise=noise,
+        source="aos8-cli-unvalidated",
+    )
+
+
+class RadioAttentionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / "data", mode="diagnostic")
+        self.ledger = QualityLedger(self.store)
+
+    def test_exact_threshold_boundaries_and_invalid_values(self):
+        self.assertEqual(OBSERVATION_ATTENTION_LIMIT, 12)
+        self.assertEqual(REFERENCE_THRESHOLDS["utilization"]["watch"], 50)
+        self.assertEqual(REFERENCE_THRESHOLDS["utilization"]["danger"], 75)
+        self.assertEqual(REFERENCE_THRESHOLDS["interference"]["watch"], 10)
+        self.assertEqual(REFERENCE_THRESHOLDS["interference"]["danger"], 30)
+        self.assertEqual(REFERENCE_THRESHOLDS["noise"]["watch"], -90)
+        self.assertEqual(REFERENCE_THRESHOLDS["noise"]["danger"], -80)
+
+        def ev(u, i, n):
+            return evaluate_radio_observation_attention(
+                {"utilization": u, "interference": i, "noise": n, "observed_at": 2000},
+                eligible=True,
+            )
+
+        # Utilization exact boundaries (50 / 75 >=).
+        self.assertEqual(ev(49.9, 0, -95)["status"], "normal_reference")
+        self.assertEqual(ev(50, 0, -95)["status"], "watch")
+        self.assertEqual(ev(74.9, 0, -95)["status"], "watch")
+        self.assertEqual(ev(75, 0, -95)["status"], "danger")
+        self.assertEqual(ev(100, 0, -95)["status"], "danger")
+
+        # Interference exact boundaries (10 / 30 >=).
+        self.assertEqual(ev(10, 9.9, -95)["status"], "normal_reference")
+        self.assertEqual(ev(10, 10, -95)["status"], "watch")
+        self.assertEqual(ev(10, 29.9, -95)["status"], "watch")
+        self.assertEqual(ev(10, 30, -95)["status"], "danger")
+
+        # Noise Floor exact boundaries (-90 / -80 strict >).
+        self.assertEqual(ev(10, 2, -130)["status"], "normal_reference")
+        self.assertEqual(ev(10, 2, -90)["status"], "normal_reference")
+        self.assertEqual(ev(10, 2, -89.9)["status"], "watch")
+        self.assertEqual(ev(10, 2, -80)["status"], "watch")
+        self.assertEqual(ev(10, 2, -79.9)["status"], "danger")
+        self.assertEqual(ev(10, 2, 0)["status"], "danger")
+
+        # Invalid/out-of-range/bool/NaN values treated as missing (never normal, never coerced).
+        bad = ev(True, 101, float("nan"))
+        self.assertEqual(bad["status"], "unmeasured")
+        self.assertEqual(bad["reason"], "all_metrics_missing")
+        self.assertEqual(bad["missing_fields"], ["utilization", "interference", "noise"])
+        self.assertTrue(bad["reference_only"])
+        self.assertFalse(bad["field_validated"])
+
+        # Unavailable/stale row does not evaluate stale metrics as active triggers.
+        stale = evaluate_radio_observation_attention(
+            {"utilization": 99, "interference": 80, "noise": -60, "observed_at": 1500},
+            eligible=False,
+            unavailable_reason="refresh_delayed",
+        )
+        self.assertEqual(stale["status"], "unavailable")
+        self.assertEqual(stale["reason"], "refresh_delayed")
+        self.assertFalse(stale["candidate"])
+        self.assertEqual(stale["triggers"], [])
+
+    def test_missing_fields_never_assumed_normal_and_partial_trigger_reported(self):
+        now = 2000
+        view = DiagnosticView(self.store, lambda: now, key=b"s03-missing", incidents=self.ledger.incidents)
+
+        # 1) All metrics missing -> unmeasured, candidate_total is None (NEVER 0).
+        r_none = _radio(1, util=None, intf=None, noise=None, observed_at=now)
+        self.store.save(r_none)
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 1},
+            [(r_none.radio_id, now)],
+        )
+        ov_none = summarize(view, {}, source="service")
+        obs_none = ov_none["radio_attention"]["observation_candidates"]
+        self.assertIsNone(obs_none["candidate_total"])
+        self.assertEqual(obs_none["status"], "unmeasured")
+        self.assertEqual(obs_none["reason"], "all_metrics_missing")
+        self.assertEqual(obs_none["unmeasured_rows"], 1)
+        self.assertIsNone(ov_none["kpis"]["observation_candidates"])
+
+        # 2) Partial metrics below baseline (util=20, intf=2, noise=None) -> incomplete, NEVER 0/normal!
+        r_inc = _radio(1, util=20, intf=2, noise=None, observed_at=now + 1)
+        now += 1
+        self.store.save(r_inc)
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 1},
+            [(r_inc.radio_id, now)],
+        )
+        ov_inc = summarize(view, {}, source="service")
+        obs_inc = ov_inc["radio_attention"]["observation_candidates"]
+        self.assertIsNone(obs_inc["candidate_total"])
+        self.assertEqual(obs_inc["status"], "incomplete_metrics_only")
+        self.assertEqual(obs_inc["reason"], "missing_metrics_not_assumed_normal")
+        self.assertEqual(obs_inc["partial_metric_rows"], 1)
+        self.assertEqual(obs_inc["complete_metric_rows"], 0)
+        self.assertEqual(view.page()["rows"][0]["observation_attention"]["status"], "incomplete")
+        self.assertEqual(view.page()["rows"][0]["observation_attention"]["missing_fields"], ["noise"])
+
+        # 3) Partial metrics with valid exceeded field (util=82, intf=None, noise=None) -> flagged as danger candidate!
+        r_part_bad = _radio(1, util=82, intf=None, noise=None, observed_at=now + 1)
+        now += 1
+        self.store.save(r_part_bad)
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 1},
+            [(r_part_bad.radio_id, now)],
+        )
+        ov_part = summarize(view, {}, source="service")
+        obs_part = ov_part["radio_attention"]["observation_candidates"]
+        self.assertEqual(obs_part["candidate_total"], 1)
+        self.assertEqual(obs_part["danger_count"], 1)
+        self.assertEqual(obs_part["partial_metric_rows"], 1)
+        self.assertTrue(obs_part["items"][0]["partial_metrics"])
+        self.assertEqual(obs_part["items"][0]["missing_fields"], ["interference", "noise"])
+        self.assertEqual(obs_part["items"][0]["triggers"][0]["metric"], "utilization")
+
+    def test_unapproved_valid_and_expired_approval_separation(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"s03-approval", incidents=self.ledger.incidents)
+
+        # 1) Unapproved Radio with high utilization (91%) -> observation candidate visible, formal policy unassessed!
+        r = _radio(1, util=91, intf=5, noise=-94, observed_at=2000)
+        self.store.save(r)
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 1},
+            [(r.radio_id, 2000)],
+        )
+        ov_unapp = summarize(view, {}, source="service")
+        ra = ov_unapp["radio_attention"]
+        self.assertEqual(ra["observation_candidates"]["candidate_total"], 1)
+        self.assertEqual(ra["observation_candidates"]["danger_count"], 1)
+        self.assertTrue(ra["observation_candidates"]["reference_only"])
+        self.assertFalse(ra["observation_candidates"]["field_validated"])
+        self.assertEqual(ra["observation_candidates"]["items"][0]["attestation_status"], "unattested")
+        self.assertEqual(ra["observation_candidates"]["items"][0]["risk_status"], "UNKNOWN")
+        self.assertIsNone(ra["observation_candidates"]["items"][0]["incident_id"])
+        self.assertEqual(ra["attested_policy"]["assessed_rows"], 0)
+        self.assertIsNone(ra["attested_policy"]["candidate_total"])
+        self.assertEqual(ra["attested_policy"]["reason"], "field_approval_missing_or_expired")
+        self.assertIsNone(ov_unapp["kpis"]["attention"])
+        self.assertEqual(ov_unapp["kpis"]["observation_candidates"], 1)
+        self.assertEqual(ov_unapp["attention"], [])
+        row_unapp = view.page()["rows"][0]
+        self.assertEqual(row_unapp["quality"], "unvalidated")
+        self.assertIsNone(row_unapp["quality_score"])
+        self.assertEqual(row_unapp["risk_status"], "UNKNOWN")
+        self.assertEqual(row_unapp["observation_attention"]["status"], "danger")
+
+        # 2) Valid field approval across 3 samples -> formal PERSISTENT incident + observation candidate both present.
+        quality = {}
+        for at in (2000, 2060, 2120):
+            clock.t = at
+            r_step = replace(r, observed_at=at)
+            self.store.save(r_step)
+            snap = ControllerSnapshot(
+                r.controller, at, [], [], [],
+                field_tag="s03-valid-tag", field_until=2135,
+                field_connection="conn:1", field_profile="standard",
+            )
+            quality = self.ledger.evaluate([r_step], [snap], at, {r.radio_id: at})
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 1},
+            [(r.radio_id, 2120)],
+            quality=quality,
+        )
+        ov_valid = summarize(view, {}, source="service")
+        self.assertEqual(ov_valid["kpis"]["attention"], 1)
+        self.assertEqual(ov_valid["kpis"]["observation_candidates"], 1)
+        self.assertEqual(ov_valid["radio_attention"]["attested_policy"]["assessed_rows"], 1)
+        self.assertEqual(ov_valid["radio_attention"]["attested_policy"]["candidate_total"], 1)
+        self.assertEqual(ov_valid["radio_attention"]["attested_policy"]["items"][0]["risk_status"], "PERSISTENT")
+        self.assertIsNotNone(ov_valid["radio_attention"]["attested_policy"]["items"][0]["incident_id"])
+        self.assertEqual(ov_valid["radio_attention"]["observation_candidates"]["items"][0]["attestation_status"], "attested")
+
+        # 3) Approval expires at t=2135 (publication still fresh: 2135 - 2120 = 15s <= 20s):
+        #    attested policy immediately withdraws, while observation candidate stays visible with zero quality leakage!
+        clock.t = 2135
+        ov_exp = summarize(view, {}, source="service")
+        self.assertIsNone(ov_exp["kpis"]["attention"])
+        self.assertEqual(ov_exp["attention"], [])
+        self.assertEqual(ov_exp["radio_attention"]["attested_policy"]["assessed_rows"], 0)
+        self.assertIsNone(ov_exp["radio_attention"]["attested_policy"]["candidate_total"])
+        self.assertEqual(ov_exp["radio_attention"]["attested_policy"]["reason"], "field_approval_missing_or_expired")
+        self.assertEqual(ov_exp["kpis"]["observation_candidates"], 1)
+        obs_exp_item = ov_exp["radio_attention"]["observation_candidates"]["items"][0]
+        self.assertEqual(obs_exp_item["status"], "danger")
+        self.assertEqual(obs_exp_item["risk_status"], "UNKNOWN")
+        self.assertIsNone(obs_exp_item["incident_id"])
+
+    def test_empty_zero_and_mixed_candidates_and_stale_partial_filters(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"s03-filters", incidents=self.ledger.incidents)
+
+        # 1) Empty store -> unavailable (None, NEVER 0).
+        view.publish({"coherent_controllers": 0, "expected_controllers": 1, "mapped_radios": 0}, ())
+        ov_empty = summarize(view, {}, source="service")
+        self.assertIsNone(ov_empty["kpis"]["observation_candidates"])
+        self.assertEqual(ov_empty["radio_attention"]["observation_candidates"]["reason"], "no_observations_in_scope")
+
+        # 2) Valid radios all within baseline -> exact 0 candidates (NOT None).
+        r1 = _radio(1, controller="WLC-1", band="5GHz", util=25, intf=3, noise=-95, observed_at=2000)
+        r2 = _radio(2, controller="WLC-1", band="2.4GHz", util=49, intf=9, noise=-90, observed_at=2000)
+        self.store.save_batch([r1, r2])
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 2},
+            [(r1.radio_id, 2000), (r2.radio_id, 2000)],
+        )
+        ov_zero = summarize(view, {}, source="service")
+        obs_zero = ov_zero["radio_attention"]["observation_candidates"]
+        self.assertEqual(obs_zero["candidate_total"], 0)
+        self.assertEqual(obs_zero["status"], "none_exceeded")
+        self.assertEqual(obs_zero["normal_reference_count"], 2)
+        self.assertEqual(obs_zero["coverage_status"], "full")
+        self.assertEqual(ov_zero["kpis"]["observation_candidates"], 0)
+
+        # 3) Partial freshness & multi-WLC/band filters:
+        #    r1 (WLC-1 5GHz fresh danger), r2 (WLC-1 2.4GHz fresh normal), r3 (WLC-2 5GHz STALE danger!)
+        r1_bad = replace(r1, utilization=80, observed_at=2005)
+        r2_ok = replace(r2, observed_at=2005)
+        r3_stale = _radio(3, controller="WLC-2", band="5GHz", util=98, intf=50, noise=-65, observed_at=1500)
+        clock.t = 2005
+        self.store.save_batch([r1_bad, r2_ok, r3_stale])
+        # Only r1_bad and r2_ok are in current (r3_stale is stale_or_unconfirmed!).
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 2, "mapped_radios": 2},
+            [(r1_bad.radio_id, 2005), (r2_ok.radio_id, 2005)],
+        )
+        ov_part = summarize(view, {}, source="service")
+        obs_part = ov_part["radio_attention"]["observation_candidates"]
+        self.assertEqual(obs_part["scope_rows"], 3)
+        self.assertEqual(obs_part["eligible_rows"], 2)
+        self.assertEqual(obs_part["unavailable_rows"], 1)
+        self.assertEqual(obs_part["coverage_status"], "partial")
+        self.assertEqual(obs_part["candidate_total"], 1)
+        self.assertEqual([item["ap_name"] for item in obs_part["items"]], ["AP-001"])
+
+        # Band filter: 2.4GHz has 1 normal fresh radio -> candidate_total == 0.
+        ov_24 = summarize(view, {"band": "2.4GHz"}, source="service")
+        self.assertEqual(ov_24["radio_attention"]["observation_candidates"]["candidate_total"], 0)
+        self.assertEqual(ov_24["radio_attention"]["observation_candidates"]["scope_rows"], 1)
+
+        # Controller filter: WLC-2 has only stale radio -> candidate_total is None.
+        ov_w2 = summarize(view, {"controller": "WLC-2"}, source="service")
+        self.assertIsNone(ov_w2["radio_attention"]["observation_candidates"]["candidate_total"])
+        self.assertEqual(ov_w2["radio_attention"]["observation_candidates"]["unavailable_rows"], 1)
+
+        # Policy risk_status filter semantics MUST stay preserved!
+        # Unapproved high-util AP-001 has risk_status == "UNKNOWN", NOT "PERSISTENT".
+        ov_pers = summarize(view, {"risk_status": "PERSISTENT"}, source="service")
+        self.assertEqual(ov_pers["radio_attention"]["observation_candidates"]["scope_rows"], 0)
+        self.assertIsNone(ov_pers["radio_attention"]["observation_candidates"]["candidate_total"])
+        ov_unk = summarize(view, {"risk_status": "UNKNOWN"}, source="service")
+        self.assertEqual(ov_unk["radio_attention"]["observation_candidates"]["candidate_total"], 1)
+
+        # Publication expiry (>20s) withdraws both observation candidates and attested attention.
+        clock.t = 2026
+        ov_stale_pub = summarize(view, {}, source="service")
+        self.assertIsNone(ov_stale_pub["kpis"]["observation_candidates"])
+        self.assertEqual(ov_stale_pub["radio_attention"]["observation_candidates"]["status"], "unavailable")
+        self.assertEqual(ov_stale_pub["radio_attention"]["observation_candidates"]["reason"], "publication_expired")
+        self.assertEqual(ov_stale_pub["radio_attention"]["observation_candidates"]["items"], [])
+        self.assertEqual(ov_stale_pub["attention"], [])
+
+    def test_over_12_candidates_separates_total_from_top12_display(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"s03-cap12", incidents=self.ledger.incidents)
+
+        radios = []
+        # 8 danger radios (utilization 76..90), 7 watch radios (utilization 51..63), 3 normal radios.
+        for i in range(1, 9):
+            radios.append(_radio(i, util=74 + i * 2, intf=5, noise=-95, observed_at=2000))
+        for i in range(9, 16):
+            radios.append(_radio(i, util=50 + (i - 8) * 2, intf=5, noise=-95, observed_at=2000))
+        for i in range(16, 19):
+            radios.append(_radio(i, util=20, intf=2, noise=-95, observed_at=2000))
+
+        self.store.save_batch(radios)
+        current = [(r.radio_id, 2000) for r in radios]
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": len(radios)},
+            current,
+        )
+        ov = summarize(view, {}, source="service")
+        obs = ov["radio_attention"]["observation_candidates"]
+        self.assertEqual(obs["scope_rows"], 18)
+        self.assertEqual(obs["candidate_total"], 15)
+        self.assertEqual(obs["danger_count"], 8)
+        self.assertEqual(obs["watch_count"], 7)
+        self.assertEqual(obs["normal_reference_count"], 3)
+        self.assertEqual(obs["display_limit"], 12)
+        self.assertEqual(obs["displayed_count"], 12)
+        self.assertTrue(obs["truncated"])
+        self.assertEqual(len(obs["items"]), 12)
+        # First 8 items must be all 8 danger radios (highest util first), next 4 highest watch radios.
+        self.assertEqual([item["status"] for item in obs["items"][:8]], ["danger"] * 8)
+        self.assertEqual([item["status"] for item in obs["items"][8:]], ["watch"] * 4)
+        self.assertEqual(obs["items"][0]["utilization"], 90)
+        self.assertEqual(obs["items"][7]["utilization"], 76)
+        self.assertEqual(obs["items"][8]["utilization"], 64)
+
+        # Also verify attested_policy separates candidate_total (15) from top-12 items when approved!
+        quality = {}
+        for at in (2000, 2060, 2120):
+            clock.t = at
+            step_radios = [replace(r, observed_at=at) for r in radios]
+            self.store.save_batch(step_radios)
+            snap = ControllerSnapshot(
+                "WLC-1", at, [], [], [],
+                field_tag="s03-cap-tag", field_until=2500,
+                field_connection="conn:1", field_profile="standard",
+            )
+            quality = self.ledger.evaluate(step_radios, [snap], at, {r.radio_id: at for r in step_radios})
+        view.publish(
+            {"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": len(radios)},
+            [(r.radio_id, 2120) for r in radios],
+            quality=quality,
+        )
+        ov_att = summarize(view, {}, source="service")
+        att = ov_att["radio_attention"]["attested_policy"]
+        self.assertEqual(att["assessed_rows"], 18)
+        self.assertEqual(att["candidate_total"], 15)
+        self.assertEqual(att["display_limit"], 12)
+        self.assertEqual(att["displayed_count"], 12)
+        self.assertTrue(att["truncated"])
+        self.assertEqual(len(ov_att["attention"]), 12)
+        self.assertEqual(ov_att["kpis"]["attention"], 15)
+
+    def test_observation_candidates_never_create_incidents_causes_or_auto_detail_jobs(self):
+        clock = Clock(2000)
+        inv_text, act_text, rf_text, assoc_text = sample()
+        # Extreme danger RF on BOTH radios (util=95%, intf=40%, noise=-70).
+        extreme_rf = table(
+            "APs Radios information",
+            ["Name", "Group", "AP Type", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "TD", "TM", "TC"],
+            [
+                ["DEMO-AP", "demo", "535", "192.0.2.10", "5", "AP:44+", "18/24", "-70/ 95/ 40", "1/2/3/4/5/6", "0/0/0/0/0/0", "0/0/0/0/0/0"],
+                ["DEMO-AP", "demo", "535", "192.0.2.10", "2.4", "AP:6", "12/20", "-72/ 88/ 35", "1/2/3/4/5/6", "0/0/0/0/0/0", "0/0/0/0/0/0"],
+            ],
+            "Total Radios:2",
+        )
+        responses = {
+            "show cpuload": "user 10%, system 10%, idle 80%",
+            "show ap radio-summary": extreme_rf,
+            "show ap database long": inv_text,
+            "show ap active details": act_text,
+            "show ap association": assoc_text,
+            "show version": "ArubaOS (MODEL: Fixture), Version 8.10.0.0",
+        }
+        session = FakeSession(responses)
+        # NO field_approval! Attach LiveClients and LiveNeighbors to prove reference candidates never trigger them.
+        worker = ControllerWorker("WLC-1", lambda: session, clock.now, clock.now, mode="standard")
+        live_clients = LiveClients({})
+        live_neighbors = LiveNeighbors({}, incidents=self.ledger.incidents)
+        engine = Engine(
+            [worker],
+            self.store,
+            clock=clock.now,
+            wall=clock.now,
+            quality_ledger=self.ledger,
+            live_clients=live_clients,
+            live_neighbors=live_neighbors,
+        )
+        self.addCleanup(engine.close)
+        view = DiagnosticView(self.store, clock.now, key=b"s03-no-side-effect", incidents=self.ledger.incidents)
+
+        # Run 3 consecutive cycles (enough to open PERSISTENT incident IF approval existed).
+        for t in (2000, 2060, 2120):
+            clock.t = t
+            last = None
+            for _ in range(6):
+                r = worker.tick()
+                if r is not None:
+                    last = r
+            res = engine.pulse(external_frames={"WLC-1": engine.observation_frame(worker, last)})
+            view.publish(res, engine.published_radios, available=True, quality=engine.field_quality)
+
+        calls_before_read = list(session.calls)
+        page = view.page()
+        ov = summarize(view, {}, source="service")
+
+        # Observation candidates MUST be visible without approval.
+        obs = ov["radio_attention"]["observation_candidates"]
+        self.assertEqual(obs["candidate_total"], 2)
+        self.assertEqual(obs["danger_count"], 2)
+        self.assertEqual(len(obs["items"]), 2)
+        self.assertTrue(all(item["reference_only"] and not item["field_validated"] for item in obs["items"]))
+
+        # ZERO formal Incidents, ZERO quality ledger writes, ZERO automatic detail/neighbor jobs, ZERO extra SSH!
+        self.assertEqual(view.incident_list(1, "all", 0, 5000)["total"], 0)
+        conn = sqlite3.connect(self.store.root / "core.db")
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM radio_quality_latest").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM radio_quality_events").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM rf_incidents").fetchone()[0], 0)
+        finally:
+            conn.close()
+        self.assertEqual(worker.jobs.list(clock.now()), [])
+        self.assertEqual(session.calls, calls_before_read)
+        for detail_cmd in ("show ap debug client-table", "show ap debug client-stats", "show ap arm rf-summary"):
+            self.assertNotIn(detail_cmd, session.calls)
+
+        # Privacy check: zero wired MAC, client MAC, BSSID, SSID, or AP IP in radio_attention / observation_attention.
+        serialized = json.dumps(
+            {
+                "radio_attention": ov["radio_attention"],
+                "rows": [r["observation_attention"] for r in page["rows"]],
+            },
+            ensure_ascii=False,
+        )
+        for secret in ("02:00:00:00:00:10", "02:00:00:00:00:11", "02:00:00:00:01:01", "Demo SSID", "192.0.2.10"):
+            self.assertNotIn(secret, serialized)
+
+
+if __name__ == "__main__":
+    unittest.main()
