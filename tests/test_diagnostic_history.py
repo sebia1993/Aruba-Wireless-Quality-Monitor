@@ -46,6 +46,27 @@ class DiagnosticHistoryTests(unittest.TestCase):
         for resolution,days in (("raw",8),("5m",31),("1h",366)):
             with self.assertRaises(ValueError):self.view.history(self.token,self.base,self.base+days*86400,resolution)
         with self.assertRaises(ValueError):self.view.history(self.token,self.base,self.now,"invalid")
+    def test_late_samples_keep_latest_value_and_distinguish_zero_from_missing(self):
+        # An older replay must be queryable, but must not replace the most
+        # recent observation presented by the same diagnostic view.
+        zero_at, missing_at = self.base + 10, self.base + 20
+        latest_at = self.base + 2 * 86400 + 120
+        self.assertEqual(self.store.save_cycle([
+            self.radio(missing_at, None), self.radio(zero_at, 0)]), 0)
+
+        reopened = Store(self.store.root, mode="diagnostic")
+        self.assertEqual(reopened.pending_count(), 0)
+        view = DiagnosticView(reopened, lambda: self.now, key=b"fixture")
+        view.publish({}, [(self.rid, zero_at), (self.rid, missing_at)])
+        latest, = view.page()["rows"]
+        self.assertEqual((latest["observed_at"], latest["utilization"], latest["freshness"]),
+                         (latest_at, 80, "stale_or_unconfirmed"))
+
+        history = view.history(self.token, self.base, self.base + 60)
+        self.assertEqual([(r["observed_at"], r["utilization"]) for r in history["rows"]],
+                         [(self.base, 80), (zero_at, 0), (missing_at, None)])
+        self.assertEqual(history["coverage"]["observed_samples"], 3)
+
     def test_invalidated_day_never_bridged(self):
         self.store.save(self.radio(self.base+86400+180,30))
         h=self.view.history(self.token,self.base,self.now,"5m")
