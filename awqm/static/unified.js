@@ -76,16 +76,209 @@ window.AwqmUnified = (() => {
     item.append(node("small",label),node("strong",measure(value)),node("div",caption,"basis"));
     return item;
   }
+  const radioObsLabels = {
+    observed: "최근 관측",
+    delayed: "갱신 지연",
+    failed: "수집 실패",
+    protection_withheld: "보호 보류",
+    permission_denied: "권한 부족",
+    not_run: "미실행",
+    unidentified: "식별 불가",
+    storage_failed: "저장 실패",
+    publication_delayed: "게시 지연",
+  };
+  const radioAttestLabels = {
+    attested: "현장 승인 평가",
+    unattested: "현장 미승인",
+    not_evaluated: "평가 보류",
+  };
+  const radioReasonLabels = {
+    ok: "정상 수집·식별·저장",
+    within_scheduled_interval: "예정 주기 이내 (엄격 분석 창 경과)",
+    awaiting_first_collection: "첫 Radio 수집 대기",
+    connecting: "장비 연결 대기",
+    paused: "수집 일시 중지",
+    disconnected: "장비 연결 종료",
+    reconnecting: "장비 재접속 대기",
+    session_reconnected: "재접속 후 새 Radio 관측 대기",
+    refresh_delayed: "예정 수집 주기 초과",
+    clock_skew: "시스템 시각 역전 또는 미래 시각 감지",
+    not_in_latest_cycle: "최근 수집 회차 미관측",
+    newer_unidentified_observation_pending: "최신 원본 Radio 식별 불가 (이전 저장값 유지)",
+    parse_error: "응답 해석 실패",
+    partial: "일부 행 제외로 미확정",
+    transport_error: "CLI 통신 실패",
+    worker_error: "수집 워커 처리 오류",
+    auth_blocked: "인증 또는 호스트 키 확인 필요",
+    cpu_protection: "CPU 보호 정책으로 보류",
+    budget_deferred: "CLI 시간 예산으로 보류",
+    withheld: "보호 정책 또는 권한 조건으로 보류",
+    permission_denied: "Radio 명령 권한 부족",
+    unsupported: "Radio 명령 미지원",
+    active_ap_missing: "활성 AP 목록 미수집",
+    active_ap_failed: "활성 AP 조회 실패",
+    active_ap_stale: "활성 AP 기준 시각 만료",
+    active_ap_permission_denied: "활성 AP 명령 권한 부족/미지원",
+    inventory_missing: "AP DB(Wired MAC) 미수집",
+    inventory_failed: "AP DB 조회 실패",
+    inventory_stale: "AP DB 기준 시각 만료",
+    inventory_permission_denied: "AP DB 명령 권한 부족/미지원",
+    radio_strict_window_exceeded: "엄격 분석 시간창 초과",
+    inventory_identity_ambiguous: "AP DB Wired MAC 누락 또는 중복",
+    aac_unknown_or_conflicting: "활성 AAC 소유권 미확인 또는 충돌",
+    local_ap_identity_missing: "로컬 AP 이름/IP 누락",
+    local_ap_identity_ambiguous: "중복 AP 이름/IP 또는 로컬 식별 불일치",
+    cross_controller_identity_conflict: "WLC 간 AP 물리 식별 충돌",
+    physical_radio_identity_ambiguous: "물리 Radio 슬롯 식별 불가",
+    duplicate_physical_radio: "동일 물리 Radio 중복 보고",
+    partial_unidentified: "일부 Radio 물리 식별 불가",
+    storage_error: "진단 DB 저장 실패",
+    pending_writes: "진단 DB 쓰기 미완료",
+    disk_protection: "디스크 공간 부족으로 저장 중지",
+    db_commit_failed: "진단 DB 커밋 실패",
+    publication_expired: "대시보드 게시 주기(20초) 초과",
+    never_published: "초기 게시 대기",
+    stale_or_unconfirmed: "이전 저장 관측 (현재 갱신 미확인)",
+    field_approval_missing: "현장 품질 승인 미구성",
+    field_approval_expired: "현장 품질 승인 만료",
+    strict_window_elapsed: "엄격 분석 시간창 경과",
+    approved: "현장 승인 유효",
+    TABLE_ROW_COUNT_MISMATCH: "합계와 수신 행 수 불일치",
+    CLI_RESPONSE_MIXED: "다른 명령 응답 혼입",
+    CAPTURE_INCOMPLETE: "수신 경계 미확인",
+    AMBIGUOUS_TABLE_BLOCKS: "반복 표 연속성 미확인",
+    TABLE_FOOTER_MISSING: "표 끝 합계 없음",
+    TABLE_HEADER_UNRECOGNIZED: "필수 열 누락 또는 머리글 줄바꿈",
+  };
+  const radioObsOrder = ["observed","delayed","failed","protection_withheld","permission_denied","not_run","unidentified","storage_failed","publication_delayed"];
+  function radioReasonLabel(code) {
+    return radioReasonLabels[code] || code || "세부 사유 미확인";
+  }
+  function radioObservationText(row) {
+    const status = row?.observation_status || (row?.freshness === "observed" ? "observed" : "delayed");
+    const base = radioObsLabels[status] || "확인 불가";
+    const reason = row?.observation_reason;
+    if (status === "observed" && reason === "within_scheduled_interval") return base + " · 예정 주기 이내";
+    if (status !== "observed" && reason && reason !== status && reason !== "stale_or_unconfirmed") {
+      return base + " · " + radioReasonLabel(reason);
+    }
+    return base;
+  }
+  function radioAttestationText(row) {
+    const status = row?.attestation_status || (row?.quality === "local_operator_attested" ? "attested" : "unattested");
+    const base = radioAttestLabels[status] || "현장 미승인";
+    const reason = row?.attestation_reason;
+    if (status === "unattested" && reason === "field_approval_expired") return base + " · 승인 만료";
+    if (status === "unattested" && reason === "strict_window_elapsed") return base + " · 엄격 창 경과";
+    return base;
+  }
+  function radioObservationPanel(obs) {
+    if (!obs || typeof obs !== "object") return null;
+    const box = panel("Radio 관측 및 검증 상태");
+    box.classList.add("radio-obs-panel");
+    const pub = obs.publication || {};
+    const pubText = pub.status === "ok"
+      ? "게시 정상 · 마지막 게시 " + time(pub.published_at)
+      : (radioObsLabels[pub.status] || "게시 지연") + " · " + radioReasonLabel(pub.reason) + " · 마지막 게시 " + time(pub.published_at);
+    box.append(node("p", pubText, "obs-pub-line"));
+    box.append(node("p", "관측 성공과 현장 품질 미승인은 별도 집계입니다. 화면 표시·수집·게시 지연은 실제 무선 또는 장비 장애 판정이 아닙니다.", "obs-note"));
+
+    const breakdown = node("dl", null, "obs-breakdown");
+    const ctrls = obs.controllers || {};
+    const cCounts = ctrls.by_observation_status || {};
+    const cBasis = ctrls.basis === "filtered_controllers" ? "필터 WLC" : "등록 WLC";
+    const cParts = radioObsOrder
+      .filter(k => k === "observed" || (cCounts[k] || 0) > 0)
+      .map(k => (radioObsLabels[k] || k) + " " + measure(cCounts[k] || 0));
+    definition(
+      breakdown,
+      "WLC Radio 수집 (분모: " + cBasis + " " + measure(ctrls.denominator) + "대)",
+      (cParts.length ? cParts.join(" · ") : "집계 없음") + " | 마지막 성공 " + time(obs.last_success_at) + " · DB 커밋 " + time(obs.last_db_commit_at)
+    );
+
+    const rObs = obs.radios?.observation || {};
+    const rObsCounts = rObs.by_status || {};
+    const rObsParts = radioObsOrder
+      .filter(k => k === "observed" || (rObsCounts[k] || 0) > 0)
+      .map(k => (radioObsLabels[k] || k) + " " + measure(rObsCounts[k] || 0));
+    const freshNote = Number.isFinite(rObs.display_fresh) && Number.isFinite(rObs.strict_fresh) && rObs.display_fresh !== rObs.strict_fresh
+      ? " (표시 신선 " + measure(rObs.display_fresh) + " / 엄격 분석 " + measure(rObs.strict_fresh) + ")"
+      : "";
+    definition(
+      breakdown,
+      "물리 Radio 관측 상태 (분모: 저장 확인 물리 Radio " + measure(rObs.denominator) + "개)",
+      (rObsParts.length ? rObsParts.join(" · ") : "저장 Radio 없음") + freshNote
+    );
+
+    const rAtt = obs.radios?.attestation || {};
+    const rAttCounts = rAtt.by_status || {};
+    definition(
+      breakdown,
+      "현장 품질 검증 상태 (별도 집계 · 동일 분모 " + measure(rAtt.denominator) + "개)",
+      "현장 승인 평가 " + measure(rAttCounts.attested || 0) + " · 현장 미승인 " + measure(rAttCounts.unattested || 0) + " · 평가 보류 " + measure(rAttCounts.not_evaluated || 0)
+    );
+    box.append(breakdown);
+
+    const items = ctrls.items || [];
+    if (items.length) {
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const h of ["WLC", "Radio 관측 상태", "사유", "식별/미식별", "마지막 성공", "DB 커밋", "다음 예정"]) {
+        const th = node("th", h); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const c of items) {
+        const tr = body.insertRow();
+        tr.insertCell().textContent = c.controller || "미확인";
+        tr.insertCell().append(stateMark(c.observation_status));
+        tr.insertCell().textContent = radioReasonLabel(c.reason);
+        tr.insertCell().textContent = measure(c.identified_radios || 0) + " / " + measure(c.unidentified_radios || 0);
+        tr.insertCell().textContent = time(c.last_radio_success_at);
+        tr.insertCell().textContent = c.db_status === "commit_failed" ? "저장 실패" : time(c.last_db_commit_at);
+        tr.insertCell().textContent = time(c.next_radio_due_at);
+      }
+      wrap.append(t);
+      box.append(wrap);
+    }
+
+    const unid = obs.radios?.unidentified_reference;
+    if (unid && unid.count > 0) {
+      const refBox = node("div", null, "obs-ref-panel");
+      refBox.append(
+        node("h4", "미식별 원본 Radio 참고 관측 (" + measure(unid.count) + "건" + (unid.truncated ? " · 일부 표시" : "") + ")"),
+        node("p", "원본 show ap radio-summary 관측 참고값입니다. 확인된 물리 AP/Radio 집계·정식 이력·위험 판정에는 포함되지 않습니다.", "obs-note")
+      );
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const h of ["출처 WLC", "보고 AP명", "대역", "채널", "사용률 %", "간섭률 %", "NF dBm", "관측 시각 KST", "식별 불가 사유"]) {
+        const th = node("th", h); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const r of unid.rows || []) {
+        const tr = body.insertRow();
+        for (const v of [
+          r.controller || "미확인", r.ap_name || "미확인", r.band || "미확인", r.channel ?? "미측정",
+          measure(r.utilization), measure(r.interference), measure(r.noise),
+          time(r.observed_at), radioReasonLabel(r.identification_reason),
+        ]) {
+          tr.insertCell().textContent = v;
+        }
+      }
+      wrap.append(t);
+      refBox.append(wrap);
+      box.append(refBox);
+    }
+    return box;
+  }
   function stateLabel(state) {
     const local=["수집 대기","연결 중","조회 중","연결 성공","정상 관측","점검 중지","미연결","조회 실패","SSH 연결 실패","SSH 종료 확인 실패","부분 관측"];
     if(local.includes(state))return state;
+    if(radioObsLabels[state])return radioObsLabels[state];
     return ({self_only:"자체 관측",peer_only:"Peer 관측",peer_disagreement:"Peer 관측 상충",time_unaligned:"시각 불일치",peer_issue_observed:"Peer 상태 확인 필요",self_issue_observed:"자체 상태 확인 필요",connected_observed:"멤버십 관측",running:"점검 중",observed:"최근 관측",fresh:"최근 관측",stale:"갱신 지연",partial:"부분 관측",error:"수집 오류",offline:"연결 중단",
       unavailable:"미관측",unknown:"미확인",pending:"첫 수집 대기",stopped:"점검 중지",collecting:"갱신 중",
       unobserved:"미관측",unverified:"미검증",stale_or_unconfirmed:"오래됨 / 확인 불가"})[state] || "확인 불가";
   }
   function stateMark(state) {
     const span=node("span",stateLabel(state),"observation-state");
-    span.dataset.tone=["observed","fresh","connected_observed","연결 성공","정상 관측"].includes(state) ? "good" : ["partial","error","stale","offline","조회 실패","SSH 연결 실패","SSH 종료 확인 실패","부분 관측"].includes(state) ? "warn":"";
+    span.dataset.tone=["observed","fresh","connected_observed","연결 성공","정상 관측"].includes(state) ? "good" : ["partial","error","stale","offline","delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed","조회 실패","SSH 연결 실패","SSH 종료 확인 실패","부분 관측"].includes(state) ? "warn":"";
     return span;
   }
   function panel(title) {
@@ -192,10 +385,20 @@ window.AwqmUnified = (() => {
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
-    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,"필터 범위"),
+    const pubStatus=data.radio_observation?.publication?.status;
+    const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
+    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,radioCaption),
       kpi("활성 단말",k.clients,"확인한 수집 범위"),kpi("확인 대상",k.attention,"정책 주의·위험",k.attention>0?"warn":""));
     parent.append(kpis);
-    if(!data.available) parent.append(node("p","최근 게시를 확인할 수 없습니다. 표시된 이력의 관측 시각을 확인하세요.","notice"));
+    if(!data.available) {
+      const reason = data.radio_observation?.publication?.reason;
+      const statusText = pubStatus === "storage_failed"
+        ? "진단 DB 저장 실패로 최신 게시를 제공할 수 없습니다. 이전 저장 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)"
+        : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
+      parent.append(node("p",statusText,"notice"));
+    }
+    const radioObsBox = radioObservationPanel(data.radio_observation);
+    if (radioObsBox) parent.append(radioObsBox);
     const grid=node("div",null,"ui-panels");
     if(v!=="rf") grid.append(controllers(data,actions.controller));
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
@@ -229,5 +432,6 @@ window.AwqmUnified = (() => {
     } else box.append(node("p",reasons[info?.reason] || "이 시점에 열람 가능한 원문을 확인하지 못했습니다."));
     callback(box);
   }
-  return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time};
+  return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time,
+    radioObservationPanel,radioObservationText,radioAttestationText,radioReasonLabel,radioObsLabels};
 })();

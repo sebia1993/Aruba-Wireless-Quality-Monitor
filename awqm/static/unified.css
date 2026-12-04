@@ -116,3 +116,11 @@ body[data-screen="noc"] .workspace-body:fullscreen { overflow:auto; background:v
 .logical-links { list-style:none;padding:0;margin:.4rem 0; }
 .logical-links li { display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.35rem 0; }
 .logical-links .member { font-weight:600;background:var(--accent-tint);border:1px solid var(--line);color:var(--accent);padding:.2rem .5rem;border-radius:5px; }
+.radio-obs-panel { margin:.75rem 0; }
+.radio-obs-panel .obs-pub-line { font-weight:600; color:var(--fg); margin:.25rem 0; }
+.radio-obs-panel .obs-note { font-size:.82rem; color:var(--muted); margin:.25rem 0 .6rem; }
+.obs-breakdown { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.3rem .8rem; margin:.5rem 0 .75rem; align-items:baseline; }
+.obs-breakdown dt { color:var(--muted); font-size:.82rem; font-weight:600; }
+.obs-breakdown dd { margin:0; color:var(--fg); font-size:.86rem; overflow-wrap:anywhere; }
+.obs-ref-panel { margin-top:.85rem; padding-top:.65rem; border-top:1px solid var(--line); }
+@media (max-width:740px) { .obs-breakdown { grid-template-columns:1fr; } }

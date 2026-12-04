@@ -518,6 +518,15 @@ def classify_radio_row(row, *, now, strict_fresh, publication_state, controller_
         obs_status, obs_reason, display_fresh = "storage_failed", pub_reason, False
     elif pub_status == "publication_delayed":
         obs_status, obs_reason, display_fresh = "publication_delayed", pub_reason, False
+    elif controller_state is not None and controller_state["observation_status"] in (
+        "storage_failed",
+        "failed",
+        "protection_withheld",
+        "permission_denied",
+    ):
+        obs_status = controller_state["observation_status"]
+        obs_reason = controller_state["reason"]
+        display_fresh = False
     elif strict_fresh:
         obs_status, obs_reason, display_fresh = "observed", "ok", True
     elif controller_state is not None:
