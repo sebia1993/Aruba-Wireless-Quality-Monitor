@@ -411,7 +411,8 @@ def verify_capture(browser):
             save_password(second, "fixture-only-password")
             expect(second.locator("#save")).to_be_disabled()
             # After account change, old recent captures were revoked.
-            page.locator("#refresh").click()
+            page.evaluate("refresh()")
+            page.locator('[data-observation-tab="commands"]').click()
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("폐기")
             page.locator("#capture-close").click()
