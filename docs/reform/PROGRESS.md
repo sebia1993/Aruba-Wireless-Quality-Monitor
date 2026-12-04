@@ -5,19 +5,19 @@ plan_version: v1.1
 branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 current_stage: S04
-stage_status: IN_PROGRESS
-current_checkpoint: S04-01
-last_completed_checkpoint: S03-04
+stage_status: AWAITING_APPROVAL
+current_checkpoint: S04-04
+last_completed_checkpoint: S04-04
 last_approved_stage: S03
-active_agent: Antigravity
-updated_at_kst: 2026-12-04T19:21:00+09:00
-last_product_commit: 114d642ece78e491b5b02e9f2e0335eed0788353
-last_verified_product_commit: 114d642ece78e491b5b02e9f2e0335eed0788353
+active_agent: none
+updated_at_kst: 2026-12-04T19:42:00+09:00
+last_product_commit: a6cd00ac2e31cd62fb0895fd0798f76635b55a57
+last_verified_product_commit: a6cd00ac2e31cd62fb0895fd0798f76635b55a57
 last_verified_tests:
-  - "S03 full unittest on 114d642e: python -m unittest discover -s tests -v (1078 ran: 1077 passed, 0 failed, 1 skipped)"
-  - "S03 clean-SHA checks on 114d642e: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S03 Chromium UI (PASS, 0 page errors)"
-  - "S03 browser gates on 114d642e: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "S04-01~S04-04: RE-003 WLC 클러스터 관측 고정 표시 (B) — 등록 인벤토리 기반 고정 카드 유지, SSH/자원/멤버십/교차확인 분리, 마지막 확인 링크(현재 미확인 구분) 유지 및 회귀 검증"
+  - "S04 full unittest on a6cd00ac: python -m unittest discover -s tests -v (1083 ran: 1082 passed, 0 failed, 1 skipped)"
+  - "S04 clean-SHA checks on a6cd00ac: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S04 Chromium UI (PASS, 0 page errors)"
+  - "S04 browser gates on a6cd00ac: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
+next_action: "사용자 S04 결과 승인 및 S05 시작 승인 대기 (승인 전 S05 착수 금지)"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -25,7 +25,7 @@ next_stage_authorized: false
 
 ## 단계별 현황표
 
-> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 3/9 (RE-004, RE-001, RE-002) · 단계 검증 완료: 4/11 (S00·S01·S02·S03 승인) · 사용자 결과 승인: 4/11 (S00, S01, S02, S03)
+> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 4/9 (RE-004, RE-001, RE-002, RE-003) · 단계 검증 완료: 5/11 (S00·S01·S02·S03 승인, S04 승인 대기) · 사용자 결과 승인: 4/11 (S00, S01, S02, S03)
 
 | 단계 | 요구사항 | 상태 | 사용자 단계 승인 | 검증 증거 |
 |---|---|---|---|---|
@@ -33,7 +33,7 @@ next_stage_authorized: false
 | S01 | RE-004 | APPROVED | 결과 승인 (2026-12-04) | [S01.md](evidence/S01.md) |
 | S02 | RE-001 | APPROVED | 결과 승인 (2026-12-04) | [S02.md](evidence/S02.md) |
 | S03 | RE-002 | APPROVED | 결과 승인 (2026-12-04) | [S03.md](evidence/S03.md) |
-| S04 | RE-003 | IN_PROGRESS | 시작 승인 (2026-12-04, 결과 승인 대기) | [S04.md](evidence/S04.md) (진행 중) |
+| S04 | RE-003 | AWAITING_APPROVAL | 시작 승인 (2026-12-04, 결과 승인 대기) | [S04.md](evidence/S04.md) |
 | S05 | RE-005 | NOT_STARTED | 미승인 | 없음 |
 | S06 | RE-009 | NOT_STARTED | 미승인 | 없음 |
 | S07 | RE-006 | NOT_STARTED | 미승인 | 없음 |
@@ -43,10 +43,10 @@ next_stage_authorized: false
 
 ## 현재 단계 체크포인트 (S04 — RE-003 WLC 클러스터 관측 고정 표시 (B))
 
-- [ ] `S04-01`: 등록 4대 중 카드 소실 및 논리 연결 소실을 각각 재현. 등록 ID/표시명과 관측 필터/게시 만료의 영향 분석.
-- [ ] `S04-02`: 등록 인벤토리를 카드의 고정 기준으로 사용. 등록 삭제/권한 변경 외에는 카드 제거 금지. 안정된 순서, 호스트네임과 허용 범위의 관리 IP 표시. 선택 범위는 필터 강조 또는 별도 목록으로 표현하며 전체 등록 카드 자체를 관측 신선도로 숨기지 않음.
-- [ ] `S04-03`: SSH 연결·CPU/메모리 수집·클러스터 멤버십·교차 확인·마지막 성공/다음 예정 분리. 최근 확인된 링크는 시각 및 `마지막 확인/현재 미확인` 표현으로 유지할 수 있으나 현재 연결 확정으로 위장 금지. 정합성이 없으면 보류. 등록되지 않은 peer는 임의 등록하지 않음.
-- [ ] `S04-04`: 4대 등록 상태에서 4→일부/전체 stale→복구, 필터, 시작 대기, 수집 실패, explicit peer disagreement, 등록 삭제, 세션 만료 테스트. 실제 Down으로 오분류 금지.
+- [x] `S04-01`: 등록 4대 중 카드 소실 및 논리 연결 소실을 각각 재현. 등록 ID/표시명과 관측 필터/게시 만료의 영향 분석.
+- [x] `S04-02`: 등록 인벤토리를 카드의 고정 기준으로 사용. 등록 삭제/권한 변경 외에는 카드 제거 금지. 안정된 순서, 호스트네임과 허용 범위의 관리 IP 표시. 선택 범위는 필터 강조 또는 별도 목록으로 표현하며 전체 등록 카드 자체를 관측 신선도로 숨기지 않음.
+- [x] `S04-03`: SSH 연결·CPU/메모리 수집·클러스터 멤버십·교차 확인·마지막 성공/다음 예정 분리. 최근 확인된 링크는 시각 및 `마지막 확인/현재 미확인` 표현으로 유지할 수 있으나 현재 연결 확정으로 위장 금지. 정합성이 없으면 보류. 등록되지 않은 peer는 임의 등록하지 않음.
+- [x] `S04-04`: 4대 등록 상태에서 4→일부/전체 stale→복구, 필터, 시작 대기, 수집 실패, explicit peer disagreement, 등록 삭제, 세션 만료 테스트. 실제 Down으로 오분류 금지.
 
 ## 사용자 승인 이력
 
