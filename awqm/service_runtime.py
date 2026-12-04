@@ -147,7 +147,17 @@ class DashboardPublication:
                 )
                 for ctrl, info in sorted((radio_obs.get("controllers") or {}).items())
             )
-        signature = available, current if available else (), obs_sig
+        client_obs = result.get("client_count")
+        client_sig = None
+        if isinstance(client_obs, dict):
+            client_sig = (
+                tuple(client_obs.get("cohort_controllers") or ()),
+                client_obs.get("cohort_active_clients"),
+                client_obs.get("cohort_conflicting_clients"),
+                client_obs.get("cohort_observed_at"),
+                (client_obs.get("last_full_success") or {}).get("observed_at"),
+            )
+        signature = available, current if available else (), obs_sig, client_sig
         if signature == self.previous and now - self.last_publish < 5:
             return False
         self.view.publish(result, current, available=available,

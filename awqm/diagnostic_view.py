@@ -19,6 +19,7 @@ from .radio_observation_status import (
     evaluate_controller_radio_status,
     evaluate_publication_status,
 )
+from .client_count_aggregation import evaluate_client_count_view
 
 # The live merger assigns site:wired-MAC and appends the physical Radio ID.
 # Never group legacy or malformed identities by display name or IP.
@@ -48,7 +49,7 @@ class DiagnosticView:
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.neighbor_views={};self.neighbor_enabled=False
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
-        self.radio_observation=None;self.pending_writes_blocked=False
+        self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
         if selected_history is not None and selected_history.store is not store:
             raise ValueError("selected history store mismatch")
         self.selected_history=selected_history
@@ -127,6 +128,10 @@ class DiagnosticView:
                 self.radio_observation=deepcopy(result["radio_observation"])
             elif available:
                 self.radio_observation=None
+            if "client_count" in result:
+                self.client_count_state=deepcopy(result["client_count"])
+            elif available:
+                self.client_count_state=None
             self.meta={"published_at":now,"field_validated":False,"mode":"diagnostic",
                 "coherent_controllers":result.get("coherent_controllers"),
                 "expected_controllers":result.get("expected_controllers"),
@@ -275,6 +280,19 @@ class DiagnosticView:
                 },
                 controller_basis=ctrl_basis,
             )
+            client_count=evaluate_client_count_view(
+                self.client_count_state,
+                self.meta,
+                now,
+                pending_writes=self.pending_writes_blocked,
+                controller=controller,
+                band=band,
+                query=query,
+                freshness=freshness,
+                risk_status=risk_status,
+                inventory_ip=inventory_ip,
+                ap_group=ap_group,
+            )
             if stale:
                 for k in ("coherent_controllers","mapped_radios","active_clients","unresolved_radios","client_conflicts"):meta[k]=None
                 meta["available"]=False;meta["cluster"]=None
@@ -310,7 +328,7 @@ class DiagnosticView:
                             or not 0<=now-resource["observed_at"]<=(360 if label=="memory" else 240)):
                             resource.update(status="stale",data=None)
             return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows),
-                    "radio_observation":radio_summary}
+                    "radio_observation":radio_summary,"client_count":client_count}
     def physical_interest_target(self, anchor):
         """Return a private identity only for a Radio with a validated AP mapping."""
         with self.lock:

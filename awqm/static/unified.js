@@ -70,10 +70,10 @@ window.AwqmUnified = (() => {
     });
     return true;
   }
-  function kpi(label, value, caption, tone) {
+  function kpi(label, value, caption, tone, formatted=false) {
     const item = node("div",null,"ui-kpi");
     item.dataset.tone = tone || "";
-    item.append(node("small",label),node("strong",measure(value)),node("div",caption,"basis"));
+    item.append(node("small",label),node("strong",formatted ? value : measure(value)),node("div",caption,"basis"));
     return item;
   }
   const radioObsLabels = {
@@ -149,6 +149,11 @@ window.AwqmUnified = (() => {
     AMBIGUOUS_TABLE_BLOCKS: "반복 표 연속성 미확인",
     TABLE_FOOTER_MISSING: "표 끝 합계 없음",
     TABLE_HEADER_UNRECOGNIZED: "필수 열 누락 또는 머리글 줄바꿈",
+    partial_coverage: "일부 WLC만 최신 관측 (부분 집계 · 전체 합계 아님)",
+    no_current_coverage: "현재 유효한 단말 관측 없음",
+    single_controller_observed: "선택 WLC 단독 고유 활성 단말 집계",
+    single_controller_unavailable: "선택 WLC의 최신 단말 관측 없음",
+    filter_not_supported_for_unique_clients: "대역·검색·Radio 상태 필터에서는 WLC 고유 단말 합계를 분리 집계할 수 없음",
   };
   const radioObsOrder = ["observed","delayed","failed","protection_withheld","permission_denied","not_run","unidentified","storage_failed","publication_delayed"];
   function radioReasonLabel(code) {
@@ -268,6 +273,88 @@ window.AwqmUnified = (() => {
     }
     return box;
   }
+  function clientCountKpi(k, cc) {
+    if (!cc || typeof cc !== "object" || !cc.mode) {
+      return kpi("활성 단말", k.clients, "확인한 수집 범위");
+    }
+    const lastFull = cc.last_full_success;
+    const conflictNote = n => Number.isFinite(n) && n > 0 ? " · 상충 보류 " + measure(n) : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      const caption = "전체 " + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC 고유 단말" + conflictNote(cc.full.conflicting_clients);
+      return kpi("활성 단말", cc.full.active_clients, caption);
+    }
+    if (cc.mode === "partial" && cc.scope?.kind === "single_controller" && cc.scope.active_clients != null) {
+      const caption = (cc.scope.controller || "선택 WLC") + " 단독 고유 단말 · 전체 합계 아님" + conflictNote(cc.scope.conflicting_clients);
+      return kpi("활성 단말 (선택 WLC)", measure(cc.scope.active_clients), caption, "", true);
+    }
+    if (cc.mode === "partial" && cc.partial?.active_clients != null) {
+      const missing = (cc.partial.missing_controllers || []).map(m => m.controller).join(", ");
+      let caption = "부분 집계 " + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC" + (missing ? " (누락: " + missing + ")" : "") + " · 전체 합계 아님" + conflictNote(cc.partial.conflicting_clients);
+      if (lastFull) caption += " · 마지막 전체 " + measure(lastFull.active_clients) + "대 (갱신 지연)";
+      return kpi("활성 단말 (부분)", "부분 " + measure(cc.partial.active_clients), caption, "warn", true);
+    }
+    if (cc.mode === "stale_last_full" && lastFull) {
+      const caption = "갱신 지연 · 마지막 전체(" + measure(lastFull.coverage) + "/" + measure(lastFull.expected_controllers) + "): " + measure(lastFull.active_clients) + "대 (" + time(lastFull.observed_at) + ")";
+      return kpi("활성 단말", null, caption, "warn");
+    }
+    if (cc.mode === "scope_unsupported") {
+      return kpi("활성 단말", null, "선택 필터에서는 고유 단말 합계를 분리 집계할 수 없음");
+    }
+    return kpi("활성 단말", null, radioReasonLabel(cc.reason));
+  }
+  function clientCountPanel(cc) {
+    if (!cc || typeof cc !== "object" || (!cc.controllers?.length && !cc.last_full_success && cc.mode === "unavailable")) {
+      return null;
+    }
+    const box = panel("단말 집계 상태 (show ap association)");
+    box.classList.add("client-count-panel");
+    box.append(node("p", "show ap association 고유 활성 단말 MAC 기준입니다. BSS 연결 수 합계와 별개이며, WLC 간 동일 접속은 중복 제거하고 위치 상충·로밍 단말은 보류합니다.", "obs-note"));
+    const dl = node("dl", null, "obs-breakdown");
+    const conflictText = n => Number.isFinite(n) && n > 0 ? " · 상충/로밍 보류 " + measure(n) + "대" : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      definition(dl, "전체 집계 (등록 전체 coverage)", measure(cc.full.active_clients) + "대 (" + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC · 관측 " + time(cc.full.observed_at) + ")" + conflictText(cc.full.conflicting_clients));
+    } else {
+      definition(dl, "전체 집계 (등록 전체 coverage)", "미확인 · " + radioReasonLabel(cc.reason));
+    }
+    if (cc.partial?.active_clients != null) {
+      const obsList = (cc.partial.observed_controllers || []).join(", ") || "없음";
+      const missList = (cc.partial.missing_controllers || []).map(m => m.controller + "(" + radioReasonLabel(m.reason) + ")").join(", ");
+      definition(dl, "부분 집계 (전체 합계 아님)", measure(cc.partial.active_clients) + "대 (" + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC · 관측: " + obsList + (missList ? " · 누락: " + missList : "") + " · 관측 " + time(cc.partial.observed_at) + ")" + conflictText(cc.partial.conflicting_clients));
+    }
+    if (cc.last_full_success) {
+      const lf = cc.last_full_success;
+      definition(dl, "마지막 전체 성공값", measure(lf.active_clients) + "대 (" + measure(lf.coverage) + "/" + measure(lf.expected_controllers) + " WLC · 관측 " + time(lf.observed_at) + ")" + (lf.stale ? " · 갱신 지연 (이전 값)" : " · 최신") + conflictText(lf.conflicting_clients));
+    }
+    if (cc.scope && cc.scope.kind !== "all_registered") {
+      const scopeMsg = cc.scope.kind === "single_controller"
+        ? (cc.scope.active_clients != null
+            ? (cc.scope.controller + " 단독 고유 활성 단말 " + measure(cc.scope.active_clients) + "대 (관측 " + time(cc.scope.observed_at) + ")" + conflictText(cc.scope.conflicting_clients))
+            : (cc.scope.controller + " 단독 단말 집계 불가 · " + radioReasonLabel(cc.scope.reason)))
+        : ("선택 범위 집계 불가 · " + radioReasonLabel(cc.scope.reason) + " (" + (cc.scope.unsupported_filters || []).join(", ") + ")");
+      definition(dl, "선택 범위 집계", scopeMsg);
+    }
+    box.append(dl);
+    if (cc.controllers?.length) {
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const h of ["WLC", "단말 수집 상태", "사유", "단독 고유 단말", "상충 보류", "마지막 성공", "다음 예정"]) {
+        const th = node("th", h); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const c of cc.controllers) {
+        const tr = body.insertRow();
+        tr.insertCell().textContent = c.controller || "미확인";
+        tr.insertCell().append(stateMark(c.status));
+        tr.insertCell().textContent = radioReasonLabel(c.reason);
+        tr.insertCell().textContent = measure(c.active_clients);
+        tr.insertCell().textContent = c.conflicting_clients == null ? "미측정" : measure(c.conflicting_clients);
+        tr.insertCell().textContent = time(c.last_success_at);
+        tr.insertCell().textContent = time(c.next_due_at);
+      }
+      wrap.append(t);
+      box.append(wrap);
+    }
+    return box;
+  }
   function stateLabel(state) {
     const local=["수집 대기","연결 중","조회 중","연결 성공","정상 관측","점검 중지","미연결","조회 실패","SSH 연결 실패","SSH 종료 확인 실패","부분 관측"];
     if(local.includes(state))return state;
@@ -312,6 +399,88 @@ window.AwqmUnified = (() => {
     else box.append(node("p","현재 범위와 시각에서 확인된 WLC 간 연결이 없습니다."));
     return box;
   }
+  function clientCountKpi(k, cc) {
+    if (!cc || typeof cc !== "object" || !cc.mode) {
+      return kpi("활성 단말", k.clients, "확인한 수집 범위");
+    }
+    const lastFull = cc.last_full_success;
+    const conflictNote = n => Number.isFinite(n) && n > 0 ? " · 상충 보류 " + measure(n) : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      const caption = "전체 " + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC 고유 단말" + conflictNote(cc.full.conflicting_clients);
+      return kpi("활성 단말", cc.full.active_clients, caption);
+    }
+    if (cc.mode === "partial" && cc.scope?.kind === "single_controller" && cc.scope.active_clients != null) {
+      const caption = (cc.scope.controller || "선택 WLC") + " 단독 고유 단말 · 전체 합계 아님" + conflictNote(cc.scope.conflicting_clients);
+      return kpi("활성 단말 (선택 WLC)", measure(cc.scope.active_clients), caption, "", true);
+    }
+    if (cc.mode === "partial" && cc.partial?.active_clients != null) {
+      const missing = (cc.partial.missing_controllers || []).map(m => m.controller).join(", ");
+      let caption = "부분 집계 " + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC" + (missing ? " (누락: " + missing + ")" : "") + " · 전체 합계 아님" + conflictNote(cc.partial.conflicting_clients);
+      if (lastFull) caption += " · 마지막 전체 " + measure(lastFull.active_clients) + "대 (갱신 지연)";
+      return kpi("활성 단말 (부분)", "부분 " + measure(cc.partial.active_clients), caption, "warn", true);
+    }
+    if (cc.mode === "stale_last_full" && lastFull) {
+      const caption = "갱신 지연 · 마지막 전체(" + measure(lastFull.coverage) + "/" + measure(lastFull.expected_controllers) + "): " + measure(lastFull.active_clients) + "대 (" + time(lastFull.observed_at) + ")";
+      return kpi("활성 단말", null, caption, "warn");
+    }
+    if (cc.mode === "scope_unsupported") {
+      return kpi("활성 단말", null, "선택 필터에서는 고유 단말 합계를 분리 집계할 수 없음");
+    }
+    return kpi("활성 단말", null, radioReasonLabel(cc.reason));
+  }
+  function clientCountPanel(cc) {
+    if (!cc || typeof cc !== "object" || (!cc.controllers?.length && !cc.last_full_success && cc.mode === "unavailable")) {
+      return null;
+    }
+    const box = panel("단말 집계 상태 (show ap association)");
+    box.classList.add("client-count-panel");
+    box.append(node("p", "show ap association 고유 활성 단말 MAC 기준입니다. BSS 연결 수 합계와 별개이며, WLC 간 동일 접속은 중복 제거하고 위치 상충·로밍 단말은 보류합니다.", "obs-note"));
+    const dl = node("dl", null, "obs-breakdown");
+    const conflictText = n => Number.isFinite(n) && n > 0 ? " · 상충/로밍 보류 " + measure(n) + "대" : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      definition(dl, "전체 집계 (등록 전체 coverage)", measure(cc.full.active_clients) + "대 (" + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC · 관측 " + time(cc.full.observed_at) + ")" + conflictText(cc.full.conflicting_clients));
+    } else {
+      definition(dl, "전체 집계 (등록 전체 coverage)", "미확인 · " + radioReasonLabel(cc.reason));
+    }
+    if (cc.partial?.active_clients != null) {
+      const obsList = (cc.partial.observed_controllers || []).join(", ") || "없음";
+      const missList = (cc.partial.missing_controllers || []).map(m => m.controller + "(" + radioReasonLabel(m.reason) + ")").join(", ");
+      definition(dl, "부분 집계 (전체 합계 아님)", measure(cc.partial.active_clients) + "대 (" + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC · 관측: " + obsList + (missList ? " · 누락: " + missList : "") + " · 관측 " + time(cc.partial.observed_at) + ")" + conflictText(cc.partial.conflicting_clients));
+    }
+    if (cc.last_full_success) {
+      const lf = cc.last_full_success;
+      definition(dl, "마지막 전체 성공값", measure(lf.active_clients) + "대 (" + measure(lf.coverage) + "/" + measure(lf.expected_controllers) + " WLC · 관측 " + time(lf.observed_at) + ")" + (lf.stale ? " · 갱신 지연 (이전 값)" : " · 최신") + conflictText(lf.conflicting_clients));
+    }
+    if (cc.scope && cc.scope.kind !== "all_registered") {
+      const scopeMsg = cc.scope.kind === "single_controller"
+        ? (cc.scope.active_clients != null
+            ? (cc.scope.controller + " 단독 고유 활성 단말 " + measure(cc.scope.active_clients) + "대 (관측 " + time(cc.scope.observed_at) + ")" + conflictText(cc.scope.conflicting_clients))
+            : (cc.scope.controller + " 단독 단말 집계 불가 · " + radioReasonLabel(cc.scope.reason)))
+        : ("선택 범위 집계 불가 · " + radioReasonLabel(cc.scope.reason) + " (" + (cc.scope.unsupported_filters || []).join(", ") + ")");
+      definition(dl, "선택 범위 집계", scopeMsg);
+    }
+    box.append(dl);
+    if (cc.controllers?.length) {
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const h of ["WLC", "단말 수집 상태", "사유", "단독 고유 단말", "상충 보류", "마지막 성공", "다음 예정"]) {
+        const th = node("th", h); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const c of cc.controllers) {
+        const tr = body.insertRow();
+        tr.insertCell().textContent = c.controller || "미확인";
+        tr.insertCell().append(stateMark(c.status));
+        tr.insertCell().textContent = radioReasonLabel(c.reason);
+        tr.insertCell().textContent = measure(c.active_clients);
+        tr.insertCell().textContent = c.conflicting_clients == null ? "미측정" : measure(c.conflicting_clients);
+        tr.insertCell().textContent = time(c.last_success_at);
+        tr.insertCell().textContent = time(c.next_due_at);
+      }
+      wrap.append(t);
+      box.append(wrap);
+    }
+    return box;
+  }
   function loads(data) {
     const box=panel("WLC별 부하 분포");
     const categories=[["ap","AP"],["client","단말"]];
@@ -328,6 +497,88 @@ window.AwqmUnified = (() => {
     }
     return box;
   }
+  function clientCountKpi(k, cc) {
+    if (!cc || typeof cc !== "object" || !cc.mode) {
+      return kpi("활성 단말", k.clients, "확인한 수집 범위");
+    }
+    const lastFull = cc.last_full_success;
+    const conflictNote = n => Number.isFinite(n) && n > 0 ? " · 상충 보류 " + measure(n) : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      const caption = "전체 " + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC 고유 단말" + conflictNote(cc.full.conflicting_clients);
+      return kpi("활성 단말", cc.full.active_clients, caption);
+    }
+    if (cc.mode === "partial" && cc.scope?.kind === "single_controller" && cc.scope.active_clients != null) {
+      const caption = (cc.scope.controller || "선택 WLC") + " 단독 고유 단말 · 전체 합계 아님" + conflictNote(cc.scope.conflicting_clients);
+      return kpi("활성 단말 (선택 WLC)", measure(cc.scope.active_clients), caption, "", true);
+    }
+    if (cc.mode === "partial" && cc.partial?.active_clients != null) {
+      const missing = (cc.partial.missing_controllers || []).map(m => m.controller).join(", ");
+      let caption = "부분 집계 " + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC" + (missing ? " (누락: " + missing + ")" : "") + " · 전체 합계 아님" + conflictNote(cc.partial.conflicting_clients);
+      if (lastFull) caption += " · 마지막 전체 " + measure(lastFull.active_clients) + "대 (갱신 지연)";
+      return kpi("활성 단말 (부분)", "부분 " + measure(cc.partial.active_clients), caption, "warn", true);
+    }
+    if (cc.mode === "stale_last_full" && lastFull) {
+      const caption = "갱신 지연 · 마지막 전체(" + measure(lastFull.coverage) + "/" + measure(lastFull.expected_controllers) + "): " + measure(lastFull.active_clients) + "대 (" + time(lastFull.observed_at) + ")";
+      return kpi("활성 단말", null, caption, "warn");
+    }
+    if (cc.mode === "scope_unsupported") {
+      return kpi("활성 단말", null, "선택 필터에서는 고유 단말 합계를 분리 집계할 수 없음");
+    }
+    return kpi("활성 단말", null, radioReasonLabel(cc.reason));
+  }
+  function clientCountPanel(cc) {
+    if (!cc || typeof cc !== "object" || (!cc.controllers?.length && !cc.last_full_success && cc.mode === "unavailable")) {
+      return null;
+    }
+    const box = panel("단말 집계 상태 (show ap association)");
+    box.classList.add("client-count-panel");
+    box.append(node("p", "show ap association 고유 활성 단말 MAC 기준입니다. BSS 연결 수 합계와 별개이며, WLC 간 동일 접속은 중복 제거하고 위치 상충·로밍 단말은 보류합니다.", "obs-note"));
+    const dl = node("dl", null, "obs-breakdown");
+    const conflictText = n => Number.isFinite(n) && n > 0 ? " · 상충/로밍 보류 " + measure(n) + "대" : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      definition(dl, "전체 집계 (등록 전체 coverage)", measure(cc.full.active_clients) + "대 (" + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC · 관측 " + time(cc.full.observed_at) + ")" + conflictText(cc.full.conflicting_clients));
+    } else {
+      definition(dl, "전체 집계 (등록 전체 coverage)", "미확인 · " + radioReasonLabel(cc.reason));
+    }
+    if (cc.partial?.active_clients != null) {
+      const obsList = (cc.partial.observed_controllers || []).join(", ") || "없음";
+      const missList = (cc.partial.missing_controllers || []).map(m => m.controller + "(" + radioReasonLabel(m.reason) + ")").join(", ");
+      definition(dl, "부분 집계 (전체 합계 아님)", measure(cc.partial.active_clients) + "대 (" + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC · 관측: " + obsList + (missList ? " · 누락: " + missList : "") + " · 관측 " + time(cc.partial.observed_at) + ")" + conflictText(cc.partial.conflicting_clients));
+    }
+    if (cc.last_full_success) {
+      const lf = cc.last_full_success;
+      definition(dl, "마지막 전체 성공값", measure(lf.active_clients) + "대 (" + measure(lf.coverage) + "/" + measure(lf.expected_controllers) + " WLC · 관측 " + time(lf.observed_at) + ")" + (lf.stale ? " · 갱신 지연 (이전 값)" : " · 최신") + conflictText(lf.conflicting_clients));
+    }
+    if (cc.scope && cc.scope.kind !== "all_registered") {
+      const scopeMsg = cc.scope.kind === "single_controller"
+        ? (cc.scope.active_clients != null
+            ? (cc.scope.controller + " 단독 고유 활성 단말 " + measure(cc.scope.active_clients) + "대 (관측 " + time(cc.scope.observed_at) + ")" + conflictText(cc.scope.conflicting_clients))
+            : (cc.scope.controller + " 단독 단말 집계 불가 · " + radioReasonLabel(cc.scope.reason)))
+        : ("선택 범위 집계 불가 · " + radioReasonLabel(cc.scope.reason) + " (" + (cc.scope.unsupported_filters || []).join(", ") + ")");
+      definition(dl, "선택 범위 집계", scopeMsg);
+    }
+    box.append(dl);
+    if (cc.controllers?.length) {
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const h of ["WLC", "단말 수집 상태", "사유", "단독 고유 단말", "상충 보류", "마지막 성공", "다음 예정"]) {
+        const th = node("th", h); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const c of cc.controllers) {
+        const tr = body.insertRow();
+        tr.insertCell().textContent = c.controller || "미확인";
+        tr.insertCell().append(stateMark(c.status));
+        tr.insertCell().textContent = radioReasonLabel(c.reason);
+        tr.insertCell().textContent = measure(c.active_clients);
+        tr.insertCell().textContent = c.conflicting_clients == null ? "미측정" : measure(c.conflicting_clients);
+        tr.insertCell().textContent = time(c.last_success_at);
+        tr.insertCell().textContent = time(c.next_due_at);
+      }
+      wrap.append(t);
+      box.append(wrap);
+    }
+    return box;
+  }
   function distribution(title,rows,label) {
     const box=panel(title), list=node("ul",null,"ui-bars");
     const valid=(rows || []).filter(r => Number.isSafeInteger(r.count) && r.count>=0);
@@ -339,6 +590,88 @@ window.AwqmUnified = (() => {
     }
     if (!valid.length) box.append(node("p","저장된 분포 관측이 없습니다."));
     else box.append(list);
+    return box;
+  }
+  function clientCountKpi(k, cc) {
+    if (!cc || typeof cc !== "object" || !cc.mode) {
+      return kpi("활성 단말", k.clients, "확인한 수집 범위");
+    }
+    const lastFull = cc.last_full_success;
+    const conflictNote = n => Number.isFinite(n) && n > 0 ? " · 상충 보류 " + measure(n) : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      const caption = "전체 " + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC 고유 단말" + conflictNote(cc.full.conflicting_clients);
+      return kpi("활성 단말", cc.full.active_clients, caption);
+    }
+    if (cc.mode === "partial" && cc.scope?.kind === "single_controller" && cc.scope.active_clients != null) {
+      const caption = (cc.scope.controller || "선택 WLC") + " 단독 고유 단말 · 전체 합계 아님" + conflictNote(cc.scope.conflicting_clients);
+      return kpi("활성 단말 (선택 WLC)", measure(cc.scope.active_clients), caption, "", true);
+    }
+    if (cc.mode === "partial" && cc.partial?.active_clients != null) {
+      const missing = (cc.partial.missing_controllers || []).map(m => m.controller).join(", ");
+      let caption = "부분 집계 " + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC" + (missing ? " (누락: " + missing + ")" : "") + " · 전체 합계 아님" + conflictNote(cc.partial.conflicting_clients);
+      if (lastFull) caption += " · 마지막 전체 " + measure(lastFull.active_clients) + "대 (갱신 지연)";
+      return kpi("활성 단말 (부분)", "부분 " + measure(cc.partial.active_clients), caption, "warn", true);
+    }
+    if (cc.mode === "stale_last_full" && lastFull) {
+      const caption = "갱신 지연 · 마지막 전체(" + measure(lastFull.coverage) + "/" + measure(lastFull.expected_controllers) + "): " + measure(lastFull.active_clients) + "대 (" + time(lastFull.observed_at) + ")";
+      return kpi("활성 단말", null, caption, "warn");
+    }
+    if (cc.mode === "scope_unsupported") {
+      return kpi("활성 단말", null, "선택 필터에서는 고유 단말 합계를 분리 집계할 수 없음");
+    }
+    return kpi("활성 단말", null, radioReasonLabel(cc.reason));
+  }
+  function clientCountPanel(cc) {
+    if (!cc || typeof cc !== "object" || (!cc.controllers?.length && !cc.last_full_success && cc.mode === "unavailable")) {
+      return null;
+    }
+    const box = panel("단말 집계 상태 (show ap association)");
+    box.classList.add("client-count-panel");
+    box.append(node("p", "show ap association 고유 활성 단말 MAC 기준입니다. BSS 연결 수 합계와 별개이며, WLC 간 동일 접속은 중복 제거하고 위치 상충·로밍 단말은 보류합니다.", "obs-note"));
+    const dl = node("dl", null, "obs-breakdown");
+    const conflictText = n => Number.isFinite(n) && n > 0 ? " · 상충/로밍 보류 " + measure(n) + "대" : "";
+    if (cc.mode === "full" && cc.full?.active_clients != null) {
+      definition(dl, "전체 집계 (등록 전체 coverage)", measure(cc.full.active_clients) + "대 (" + measure(cc.full.coverage) + "/" + measure(cc.full.expected_controllers) + " WLC · 관측 " + time(cc.full.observed_at) + ")" + conflictText(cc.full.conflicting_clients));
+    } else {
+      definition(dl, "전체 집계 (등록 전체 coverage)", "미확인 · " + radioReasonLabel(cc.reason));
+    }
+    if (cc.partial?.active_clients != null) {
+      const obsList = (cc.partial.observed_controllers || []).join(", ") || "없음";
+      const missList = (cc.partial.missing_controllers || []).map(m => m.controller + "(" + radioReasonLabel(m.reason) + ")").join(", ");
+      definition(dl, "부분 집계 (전체 합계 아님)", measure(cc.partial.active_clients) + "대 (" + measure(cc.partial.coverage) + "/" + measure(cc.partial.expected_controllers) + " WLC · 관측: " + obsList + (missList ? " · 누락: " + missList : "") + " · 관측 " + time(cc.partial.observed_at) + ")" + conflictText(cc.partial.conflicting_clients));
+    }
+    if (cc.last_full_success) {
+      const lf = cc.last_full_success;
+      definition(dl, "마지막 전체 성공값", measure(lf.active_clients) + "대 (" + measure(lf.coverage) + "/" + measure(lf.expected_controllers) + " WLC · 관측 " + time(lf.observed_at) + ")" + (lf.stale ? " · 갱신 지연 (이전 값)" : " · 최신") + conflictText(lf.conflicting_clients));
+    }
+    if (cc.scope && cc.scope.kind !== "all_registered") {
+      const scopeMsg = cc.scope.kind === "single_controller"
+        ? (cc.scope.active_clients != null
+            ? (cc.scope.controller + " 단독 고유 활성 단말 " + measure(cc.scope.active_clients) + "대 (관측 " + time(cc.scope.observed_at) + ")" + conflictText(cc.scope.conflicting_clients))
+            : (cc.scope.controller + " 단독 단말 집계 불가 · " + radioReasonLabel(cc.scope.reason)))
+        : ("선택 범위 집계 불가 · " + radioReasonLabel(cc.scope.reason) + " (" + (cc.scope.unsupported_filters || []).join(", ") + ")");
+      definition(dl, "선택 범위 집계", scopeMsg);
+    }
+    box.append(dl);
+    if (cc.controllers?.length) {
+      const wrap = node("div", null, "table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+      for (const h of ["WLC", "단말 수집 상태", "사유", "단독 고유 단말", "상충 보류", "마지막 성공", "다음 예정"]) {
+        const th = node("th", h); th.scope = "col"; head.append(th);
+      }
+      const body = t.createTBody();
+      for (const c of cc.controllers) {
+        const tr = body.insertRow();
+        tr.insertCell().textContent = c.controller || "미확인";
+        tr.insertCell().append(stateMark(c.status));
+        tr.insertCell().textContent = radioReasonLabel(c.reason);
+        tr.insertCell().textContent = measure(c.active_clients);
+        tr.insertCell().textContent = c.conflicting_clients == null ? "미측정" : measure(c.conflicting_clients);
+        tr.insertCell().textContent = time(c.last_success_at);
+        tr.insertCell().textContent = time(c.next_due_at);
+      }
+      wrap.append(t);
+      box.append(wrap);
+    }
     return box;
   }
   const risks={WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",
@@ -388,7 +721,7 @@ window.AwqmUnified = (() => {
     const pubStatus=data.radio_observation?.publication?.status;
     const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
     kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,radioCaption),
-      kpi("활성 단말",k.clients,"확인한 수집 범위"),kpi("확인 대상",k.attention,"정책 주의·위험",k.attention>0?"warn":""));
+      clientCountKpi(k, data.client_count),kpi("확인 대상",k.attention,"정책 주의·위험",k.attention>0?"warn":""));
     parent.append(kpis);
     if(!data.available) {
       const reason = data.radio_observation?.publication?.reason;
@@ -399,6 +732,8 @@ window.AwqmUnified = (() => {
     }
     const radioObsBox = radioObservationPanel(data.radio_observation);
     if (radioObsBox) parent.append(radioObsBox);
+    const clientBox = clientCountPanel(data.client_count);
+    if (clientBox) parent.append(clientBox);
     const grid=node("div",null,"ui-panels");
     if(v!=="rf") grid.append(controllers(data,actions.controller));
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
@@ -433,5 +768,5 @@ window.AwqmUnified = (() => {
     callback(box);
   }
   return {desktop,localResponse,detailHref,reportLink,renderView,storage,captureEvidence,time,
-    radioObservationPanel,radioObservationText,radioAttestationText,radioReasonLabel,radioObsLabels};
+    radioObservationPanel,clientCountPanel,radioObservationText,radioAttestationText,radioReasonLabel,radioObsLabels};
 })();

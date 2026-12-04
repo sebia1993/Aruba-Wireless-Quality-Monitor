@@ -26,6 +26,10 @@ from .radio_observation_status import (
     diagnose_strict_gap,
     evaluate_display_freshness,
 )
+from .client_count_aggregation import (
+    ASSOCIATION_COMMAND,
+    evaluate_association_freshness,
+)
 import json
 
 class Engine:
@@ -57,6 +61,7 @@ class Engine:
         self.inventory_associations={}
         self.accepted={};self.last_result={};self.error=None
         self.last_db_commit_at={};self.last_radio_success_at={}
+        self.last_association_success_at={};self.last_full_client_aggregation=None
         self.paused=False;self.closed=False;self.lock=Lock();self._wake=Event()
         self.operation_requested={};self.operation_applied={};self.operation_error=None;self.operation_revision=None
         self.published_radios=()
@@ -99,7 +104,15 @@ class Engine:
         a=w.latest.get("show ap association")
         # Only a successfully refreshed, same-generation metadata observation.
         if not b or b.generation!=w.generation or w.outcomes[b.command].status!="success" or not 0<=w.wall()-b.observed_at<=330:b=None
-        if not a or a.generation!=w.generation or w.outcomes[a.command].status!="success" or not 0<=w.wall()-a.observed_at<=150:a=None
+        if a:
+            sched_interval, next_due, mode = w.association_schedule_policy() if hasattr(w, "association_schedule_policy") else (None, None, w.schedule.mode)
+            fresh_assoc, _, _ = evaluate_association_freshness(
+                a.observed_at, int(w.wall()),
+                scheduled_interval=sched_interval, mode=mode, next_due_at=next_due,
+            )
+            if (w.session is None or w.blocked or a.generation!=w.generation
+                    or w.outcomes[a.command].status!="success" or not fresh_assoc):
+                a=None
         return r,snapshot,b,a,w.cluster_frame(),w.user_frame()
     def _offer_selected(self,name,receipt):
         """Worker-side bounded memory handoff; no I/O or coordinator lock."""
@@ -355,7 +368,8 @@ class Engine:
             if reading and reading.command==NEIGHBOR and reading.target:
                 self.neighbor_pending[name]=(reading,snapshot)
         self.snapshots[name]=snapshot
-        if snapshot is not None and assoc is not None:
+        # Association display inventory is independent of strict Radio/AP snapshot success.
+        if assoc is not None:
             self.inventory_associations[name]=assoc
         else:
             self.inventory_associations.pop(name,None)
@@ -415,6 +429,7 @@ class Engine:
             active=[]
             inventory_tables=[]
             aligned_tables=[]
+            fresh_assoc_by_ctrl={}
             wall=int(self.wall())
             for name,s in self.snapshots.items():
                 if name in maintenance_blocked:continue
@@ -428,14 +443,53 @@ class Engine:
                 if s.associations is not None and (s.association_at is None or not 0<=wall-s.association_at<=150):
                     s=replace(s,associations=None,association_at=None)
                 active.append(s)
-                # A standalone count uses the association poll's own freshness.
-                # Only the worker's time-aligned observations can identify RF clients.
+                # Strict RF correlation continues to require time-aligned association on
+                # a fresh Radio/AP snapshot (<=150s, max_skew=45s).
+                assoc_for_rf=self.inventory_associations.get(name)
+                if (assoc_for_rf is not None and assoc_for_rf.generation==w.generation and not self.paused
+                    and 0<=wall-assoc_for_rf.observed_at<=150
+                    and s.associations is not None and s.association_at==assoc_for_rf.observed_at):
+                    aligned_tables.append(s.associations)
+            # Standalone display client count uses each controller's own association schedule
+            # policy and does not depend on strict Radio/AP snapshot success.
+            for name,w in self.workers.items():
+                if name in maintenance_blocked or self.paused:
+                    continue
                 assoc=self.inventory_associations.get(name)
-                if (assoc is not None and assoc.generation==w.generation and not self.paused
-                    and 0<=wall-assoc.observed_at<=150):
+                if assoc is None:
+                    continue
+                if w.session is None or w.blocked or assoc.generation!=w.generation:
+                    continue
+                outcome=w.outcomes.get(ASSOCIATION_COMMAND)
+                if outcome is not None and outcome.status!="success":
+                    continue
+                assoc_snap=getattr(w, "association_snapshot", None)
+                if isinstance(assoc_snap, dict) and assoc_snap.get("protection_skip_reason"):
+                    skip_at=assoc_snap.get("protection_skip_at")
+                    last_ok=assoc_snap.get("last_success_at")
+                    att_at=assoc_snap.get("attempt_at")
+                    if (last_ok is None or (skip_at is not None and skip_at >= last_ok)) and (
+                        att_at is None or (skip_at is not None and skip_at >= att_at)
+                    ):
+                        continue
+                sched_interval, next_due, mode = (
+                    w.association_schedule_policy() if hasattr(w, "association_schedule_policy")
+                    else (None, None, w.schedule.mode)
+                )
+                # Respect live worker schedule changes (e.g. disabled or infinite due in tests).
+                polls=getattr(w.schedule, "polls", None) or {}
+                poll=polls.get(ASSOCIATION_COMMAND)
+                if poll is not None and not getattr(w, "desktop_schedule", None):
+                    due_mono=(getattr(w.schedule, "due", None) or {}).get(ASSOCIATION_COMMAND)
+                    if due_mono is None or not (due_mono == due_mono and due_mono < float("inf")):
+                        next_due=None
+                fresh_assoc, _, _ = evaluate_association_freshness(
+                    assoc.observed_at, wall,
+                    scheduled_interval=sched_interval, mode=mode, next_due_at=next_due,
+                )
+                if fresh_assoc:
                     inventory_tables.append(assoc.data)
-                    if s.associations is not None and s.association_at==assoc.observed_at:
-                        aligned_tables.append(s.associations)
+                    fresh_assoc_by_ctrl[name]=assoc
             # Staggered WLC polls are independently freshness-checked above.
             # Conflicting ownership remains unresolved.
             coherent={s.controller for s in active}
@@ -563,6 +617,8 @@ class Engine:
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
             radio_observation=self._build_radio_observation_state(
                 wall,coherent,radios,unresolved,maintenance_blocked)
+            client_count=self._build_client_count_state(
+                wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked)
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
@@ -571,6 +627,7 @@ class Engine:
                 "storage_error":self.error,"paused":self.paused or len(maintenance_blocked)==len(self.workers),"cluster":self.cluster_view,
                 "operations":self.operation_status() if self.operation_requested else None,
                 "radio_observation":radio_observation,
+                "client_count":client_count,
                 "controllers":{k:self.outcomes.get(k,{"status":"waiting"}) for k in self.workers}}
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
@@ -663,6 +720,80 @@ class Engine:
             "captured_at":wall,
             "controllers":controllers,
             "unidentified_reference":build_unidentified_references(all_unidentified),
+        }
+
+    def _build_client_count_state(self,wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked):
+        """Build privacy-safe (no MAC/SSID/BSSID) association client count state for display."""
+        controllers={}
+        for name,w in self.workers.items():
+            raw_snap=getattr(w,"association_snapshot",None)
+            snap=dict(raw_snap) if isinstance(raw_snap,dict) else {
+                "controller":name,"mode":"safe","connected":False,"generation":0,"status":"not_run"
+            }
+            if name in maintenance_blocked or self.paused:
+                snap["maintenance"]=True
+                snap["paused"]=True
+            # Sync live due/schedule changes (such as disabled/infinite due) without locking worker.
+            polls=getattr(w.schedule, "polls", None) or {}
+            poll=polls.get(ASSOCIATION_COMMAND)
+            if poll is not None and not getattr(w,"desktop_schedule",None):
+                due_mono=(getattr(w.schedule, "due", None) or {}).get(ASSOCIATION_COMMAND)
+                if due_mono is None or not (due_mono == due_mono and due_mono < float("inf")):
+                    snap["next_due_at"]=None
+            if snap.get("last_success_at") is not None:
+                prev_ok=self.last_association_success_at.get(name)
+                if prev_ok is None or snap["last_success_at"]>prev_ok:
+                    self.last_association_success_at[name]=snap["last_success_at"]
+            elif name in self.last_association_success_at:
+                snap["last_success_at"]=self.last_association_success_at[name]
+                snap["last_success_generation"]=0
+            outcome=self.outcomes.get(name)
+            if isinstance(outcome,dict) and outcome.get("status")=="worker_error":
+                snap["status"]="worker_error"
+                snap["reason_code"]=outcome.get("reason") or "worker_error"
+            assoc=fresh_assoc_by_ctrl.get(name)
+            ctrl_active=ctrl_conflicts=None
+            if assoc is not None:
+                # Reconcile direct test injections where inventory_associations was set directly.
+                if snap.get("last_success_at")!=assoc.observed_at or snap.get("status")!="success":
+                    snap["status"]="success"
+                    snap["connected"]=True
+                    snap["last_success_at"]=assoc.observed_at
+                    snap["last_success_generation"]=assoc.generation
+                    snap["generation"]=assoc.generation
+                single_active,single_conflicts=merge_association_tables([assoc.data])
+                ctrl_active=len(single_active)
+                ctrl_conflicts=len(single_conflicts)
+            controllers[name]={
+                "snapshot":snap,
+                "active_clients":ctrl_active,
+                "conflicting_clients":ctrl_conflicts,
+            }
+        cohort_controllers=sorted(fresh_assoc_by_ctrl)
+        cohort_times=[fresh_assoc_by_ctrl[c].observed_at for c in cohort_controllers]
+        cohort_oldest=min(cohort_times) if cohort_times else None
+        cohort_newest=max(cohort_times) if cohort_times else None
+        if (cohort_controllers and len(cohort_controllers)==len(self.workers)
+                and not self.error and not self.paused):
+            self.last_full_client_aggregation={
+                "active_clients":len(inventory_clients),
+                "conflicting_clients":len(conflicts),
+                "coverage":len(cohort_controllers),
+                "expected_controllers":len(self.workers),
+                "observed_at":cohort_oldest,
+                "newest_observed_at":cohort_newest,
+                "controllers":cohort_controllers,
+            }
+        return {
+            "captured_at":wall,
+            "expected_controllers":len(self.workers),
+            "cohort_controllers":cohort_controllers,
+            "cohort_active_clients":len(inventory_clients) if cohort_controllers else None,
+            "cohort_conflicting_clients":len(conflicts) if cohort_controllers else None,
+            "cohort_observed_at":cohort_oldest,
+            "cohort_newest_observed_at":cohort_newest,
+            "last_full_success":dict(self.last_full_client_aggregation) if self.last_full_client_aggregation else None,
+            "controllers":controllers,
         }
 
     def recover_storage(self):

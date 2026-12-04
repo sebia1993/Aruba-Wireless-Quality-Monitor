@@ -162,7 +162,12 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     expected = meta.get("expected_controllers")
     counted = available and bool(meta.get("coherent_controllers")) and meta.get("mapped_radios") is not None
     association_coverage = meta.get("association_coverage") if available else None
-    all_clients_observed = bool(association_coverage and association_coverage == expected)
+    client_count = meta.get("client_count") or {}
+    full_clients = (client_count.get("full") or {}).get("active_clients")
+    if client_count.get("mode") == "full" and full_clients is not None and not limited:
+        kpi_clients = full_clients
+    else:
+        kpi_clients = None
     total = meta["total"]
     storage = dict(storage or {})
     if capacity:
@@ -172,7 +177,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "storage": storage or {}, "field_validated": False, "total": total, "paused": bool(meta.get("paused")),
             "kpis": {"wlcs": len(ids) if limited or expected is None and ids else expected,
                      "aps": len(aps) if counted else None, "radios": current_count if counted else None,
-                     "clients": meta.get("active_clients") if all_clients_observed and not limited else None,
+                     "clients": kpi_clients,
                      "attention": len(attention) if assessed_count else None},
             "scope": "confirmed_physical_aps_and_current_radio_observations",
             "association_coverage": association_coverage, "expected_controllers": expected,
@@ -186,4 +191,5 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
             "attention": nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"])),
             "trend_radio": newest,
-            "radio_observation": radio_obs}
+            "radio_observation": radio_obs,
+            "client_count": client_count}
