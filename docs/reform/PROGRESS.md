@@ -4,20 +4,20 @@
 plan_version: v1.1
 branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
-current_stage: S05
-stage_status: AWAITING_APPROVAL
-current_checkpoint: S05-05
+current_stage: S06
+stage_status: IN_PROGRESS
+current_checkpoint: S06-01
 last_completed_checkpoint: S05-05
-last_approved_stage: S04
-active_agent: none
-updated_at_kst: 2026-12-04T22:05:00+09:00
+last_approved_stage: S05
+active_agent: Antigravity
+updated_at_kst: 2026-12-04T22:14:00+09:00
 last_product_commit: d3c59149829eb5b71ef552f82a41b9e96d80c630
 last_verified_product_commit: d3c59149829eb5b71ef552f82a41b9e96d80c630
 last_verified_tests:
   - "S05 full unittest on d3c59149: python -m unittest discover -s tests -v (1090 ran: 1089 passed, 0 failed, 1 skipped)"
   - "S05 clean-SHA checks on d3c59149: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S05 Chromium UI (PASS, 0 page errors, 0 extra SSH)"
   - "S05 browser gates on d3c59149: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "사용자 S05 결과 승인 및 S06 시작 승인 대기 (미승인 상태로 S06 착수 금지)"
+next_action: "S06-02~S06-05: RE-009 실시간 관측 하위 메뉴 재구성 (B) — WLC/AP/단말 3탭 및 상세 화면, AP 보조 보기(전체 Radio/SSID·BSSID), 공통 수집 진단, 권한/비수집 범위 고지 및 회귀 검증"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -25,7 +25,7 @@ next_stage_authorized: false
 
 ## 단계별 현황표
 
-> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 5/9 (RE-004, RE-001, RE-002, RE-003, RE-005) · 단계 검증 완료: 6/11 (S00·S01·S02·S03·S04 승인, S05 승인 대기) · 사용자 결과 승인: 5/11 (S00, S01, S02, S03, S04)
+> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 5/9 (RE-004, RE-001, RE-002, RE-003, RE-005) · 단계 검증 완료: 6/11 (S00·S01·S02·S03·S04·S05 승인) · 사용자 결과 승인: 6/11 (S00, S01, S02, S03, S04, S05)
 
 | 단계 | 요구사항 | 상태 | 사용자 단계 승인 | 검증 증거 |
 |---|---|---|---|---|
@@ -34,20 +34,20 @@ next_stage_authorized: false
 | S02 | RE-001 | APPROVED | 결과 승인 (2026-12-04) | [S02.md](evidence/S02.md) |
 | S03 | RE-002 | APPROVED | 결과 승인 (2026-12-04) | [S03.md](evidence/S03.md) |
 | S04 | RE-003 | APPROVED | 결과 승인 (2026-12-04) | [S04.md](evidence/S04.md) |
-| S05 | RE-005 | AWAITING_APPROVAL | 시작 승인 (2026-12-04, 결과 승인 대기) | [S05.md](evidence/S05.md) |
-| S06 | RE-009 | NOT_STARTED | 미승인 | 없음 |
+| S05 | RE-005 | APPROVED | 결과 승인 (2026-12-04) | [S05.md](evidence/S05.md) |
+| S06 | RE-009 | IN_PROGRESS | 시작 승인 (2026-12-04, 결과 승인 대기) | [S06.md](evidence/S06.md) (진행 중) |
 | S07 | RE-006 | NOT_STARTED | 미승인 | 없음 |
 | S08 | RE-007 | NOT_STARTED | 미승인 | 없음 |
 | S09 | RE-008 | NOT_STARTED | 미승인 | 없음 |
 | S10 | 전체 통합 검증 | NOT_STARTED | 미승인 | 없음 |
 
-## 현재 단계 체크포인트 (S05 — RE-005 Active/Standby AP 및 단말 부하 분포 (B+C))
+## 현재 단계 체크포인트 (S06 — RE-009 실시간 관측 하위 메뉴 재구성 (B))
 
-- [x] `S05-01`: `show lc-cluster group-membership`, `show lc-cluster load distribution ap`, `show lc-cluster load distribution client` 실행 조건/대표 WLC 선정/명령 예산/응답 파싱 검증 및 실제 시간차를 합성 재현. 명령별 미실행·시간 정합성·멤버 구성·합계 불일치 이유 수집.
-- [x] `S05-02`: 동일 클러스터 그룹 단위로 대표 WLC에서 멤버십과 AP/Client load를 예산 내 연계 수집. 필요한 경우 AP/Client 수집을 각각 멤버십과 짝지어 분할; 30초 정합 조건을 무조건 완화하지 않는다. WLC당 직렬 실행·기본 수집 우선·CPU 보호·명령/시간 한도 유지. 예산 초과 시 보류 후 사유 및 재시도 계획 표시. 다중 클러스터/미완전 등록 시 전체를 하나의 클러스터로 강제 합산하지 않음.
-- [x] `S05-03`: 기존 파서의 self/peer, 멤버 IP, Total/행 합계 검증과 상충 판정을 유지. 마지막 유효 집계/출처/시간/범위를 보존. 권한 및 보유 조건 내 클러스터 명령의 진단 결과·원문 열람을 지원(추가 SSH 없이 기존 캡처 보호·한도 준수).
-- [x] `S05-04`: 기본 데이터는 cluster load 결과. 사용할 수 없을 때 `show ap active details`에서 검증된 활성 소유 AP만 중복 없이 보조 집계. 보조값을 cluster 공식 Total 또는 Standby/단말 수로 추정하지 않음. 서로 다른 출처/시간을 합산하지 않음. WLC별 Active/Standby AP·Client, 비율, 최대·최소 편차, 집계 범위 및 부분/갱신 지연 표시. `0`/미확인 명확히 구분.
-- [x] `S05-05`: 단일/다중 클러스터, 등록 일부, 시간차 30초 경계, 정상 load/불일치 Total, representative 교체, CPU 보호·시간 부족, 충돌·재접속, 보조 Active AP 중복, 필터 적용 및 마지막 성공값 검증. 정상 수집 사이에 불필요한 전체 빈 결과 방지.
+- [x] `S06-01`: 기존 WLC, AP 인벤토리, Radio, SSID/BSSID, 단말, 명령 결과의 기능/필드/권한/이력/API 대응표 작성. 최종 3탭 및 상세 조회 동선 설계.
+- [ ] `S06-02`: WLC 탭 구성(등록/수집/멤버십/부하). AP 탭은 물리 AP 중심 목록과 상세 화면(인벤토리, Radio·RF, SSID/BSSID, 연결 단말, 이력). 원본 AP 관측과 물리 식별이 불명확한 출처별 관측을 분리.
+- [ ] `S06-03`: 단말 탭 및 상세 구성. 일반 연결/Association 관측과 승인된 Health/SNR/Retry/Airtime 상세의 권한·보유 범위를 표시. 수집/저장하지 않은 정보는 제공 가능하다고 주장하지 않음.
+- [ ] `S06-04`: AP 화면에서 전체 Radio 비교, SSID 전체 집계, BSSID 검색을 보조 보기/필터로 유지. 수집 진단은 상단 수집 상태/대상 상세로 접근하는 공통 진단 화면으로 준비. 현재는 기존 원문 접근을 끊지 않는다.
+- [ ] `S06-05`: AP/WLC/단말 검색·상세·페이지 이동·이력·복귀·필터·권한·데이터 미측정·대량 합성 행 테스트. 중복 개발 또는 기능 누락 방지.
 
 ## 사용자 승인 이력
 
@@ -59,10 +59,11 @@ next_stage_authorized: false
 | 2026-12-04 | S02 / S03 | S02 결과 승인 · S03 시작 승인 | `S00 결과 승인, S03 시작 승인.` → 명확화 선택: `S02 결과 승인, S03 시작 승인 (S03만 진행 후 종료 보고)` | S02 제품 SHA `5b60d077e296d4e33cc8c39f0c822ee644a58acc` (원격 HEAD `1f4e5e3c73b8b9b364d08e0c6124e2c6dc090dad`) · [S02.md](evidence/S02.md) | `S03`만 시작 허용 (`S04` 미승인, `next_stage_authorized: false`) |
 | 2026-12-04 | S03 / S04 | S03 결과 승인 · S04 시작 승인 | `S03 결과 승인, S04 시작 승인` | S03 제품 SHA `114d642ece78e491b5b02e9f2e0335eed0788353` (원격 HEAD `b501f328713e3d1173e1c06b3ec14c6c027f5dcd`) · [S03.md](evidence/S03.md) | `S04`만 시작 허용 (`S05` 미승인, `next_stage_authorized: false`) |
 | 2026-12-04 | S04 / S05 | S04 결과 승인 · S05 시작 승인 | `S04 결과 승인, S05 시작 승인` | S04 제품 SHA `a6cd00ac2e31cd62fb0895fd0798f76635b55a57` (원격 HEAD `a4782ca575082df8f9946d9301e669e811c7196d`) · [S04.md](evidence/S04.md) | `S05`만 시작 허용 (`S06` 미승인, `next_stage_authorized: false`) |
+| 2026-12-04 | S05 / S06 | S05 결과 승인 · S06 시작 승인 | `S05 결과 승인, S06 시작 승인` | S05 제품 SHA `d3c59149829eb5b71ef552f82a41b9e96d80c630` (원격 HEAD `124240e91355504a847c5a5e2095d0c70f3b25e8`) · [S05.md](evidence/S05.md) | `S06`만 시작 허용 (`S07` 미승인, `next_stage_authorized: false`) |
 
 ## 참조 문서
 
 - 작업지시서 원본: [WORK_ORDER_KO.md](WORK_ORDER_KO.md) (`v1.1`, SHA-256: `A984A2357C3894C2B45557BA2BB0D0BE16644CE8EA0C7A34B9079AAB3FC688EF`)
 - 인계 문서: [HANDOFF.md](HANDOFF.md)
-- 단계별 증거: [evidence/S00.md](evidence/S00.md) · [evidence/S01.md](evidence/S01.md) · [evidence/S02.md](evidence/S02.md) · [evidence/S03.md](evidence/S03.md) · [evidence/S04.md](evidence/S04.md) · [evidence/S05.md](evidence/S05.md)
+- 단계별 증거: [evidence/S00.md](evidence/S00.md) · [evidence/S01.md](evidence/S01.md) · [evidence/S02.md](evidence/S02.md) · [evidence/S03.md](evidence/S03.md) · [evidence/S04.md](evidence/S04.md) · [evidence/S05.md](evidence/S05.md) · [evidence/S06.md](evidence/S06.md)
 - 기존 저장소 지침·인계: [AGENTS.md](../../AGENTS.md) · [기존 인계](../agent-harness/HANDOFF.md) · [기능 맵](../agent-harness/FEATURE_MAP.md) · [영향 매트릭스](../agent-harness/IMPACT_MATRIX.md) · [미해결 항목](../agent-harness/KNOWN_ISSUES.md) · [CI 절차](../CI_WORKFLOW.md)
