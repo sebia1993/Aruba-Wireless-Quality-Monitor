@@ -131,7 +131,8 @@
     $("capture-notice").dataset.incomplete = "false";
     $("capture-notice").textContent = "열람 권한이 만료되었습니다. 최근 원문 열기를 누르거나 다시 열어 확인하세요.";
     if (evidenceIdentity) {
-      $("capture-notice").textContent = "이 시점의 원문 열람이 만료되었습니다. 장애 근거에서 다시 여세요.";
+      $("capture-notice").textContent = "이 시점의 원문 열람이 만료되었습니다. " +
+        (evidenceIdentity.radioSource ? "선택한 AP 상세에서 다시 여세요." : "장애 근거에서 다시 여세요.");
       return;
     }
     const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
@@ -258,6 +259,7 @@
     details.open = true;
     details.append(el("summary", title), content);
     parent.append(details);
+    return details;
   }
   function renderRawConsole(result) {
     const consoleBox = el("div");
@@ -353,7 +355,8 @@
 
     let lead = "";
     if (evidenceIdentity) {
-      lead = "선택한 장애 근거의 수집 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
+      lead = (evidenceIdentity.radioSource ? "선택한 AP의 수집 원문" : "선택한 장애 근거의 수집 원문") +
+        (capturedText ? " · 수집 시각 " + capturedText : "");
     } else if (metaContext?.availability === "unattributable" && isPrev) {
       lead = "해당 명령의 응답인지 확인할 수 없어 이 시도의 원문은 제공되지 않습니다. 아래 원문은 이전 실행입니다.";
     } else if (metaContext?.availability === "capacity_limited" && isPrev) {
@@ -385,22 +388,29 @@
       result.command
     ].filter(Boolean).join(" · ");
 
-    section(panel, "① SSH 수신 원문", renderRawConsole(result));
-    section(panel, "② 정규화 후 텍스트", captureEditor.renderNormalizedText(result));
-    const wrap = renderParsedTables(result);
-    const fixedDiag = el("div");
-    fixedDiag.id = "capture-snapshot-diagnostics";
-    const bssMismatchNote = renderBssTotals(fixedDiag, result);
-    for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
-    wrap.append(fixedDiag);
-    const contextNode = el("p");
-    contextNode.id = "capture-page-context";
-    contextNode.hidden = true;
-    wrap.append(contextNode);
-    shownSnapshot = {slotId: ownerSlot?.id || viewer?.slotId, command: result.command,
-      runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
-    renderPageContext();
-    section(panel, "③ 파싱된 표", wrap);
+    function fullParsed() {
+      const wrap = renderParsedTables(result);
+      const fixedDiag = el("div");
+      fixedDiag.id = "capture-snapshot-diagnostics";
+      const bssMismatchNote = renderBssTotals(fixedDiag, result);
+      for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
+      wrap.append(fixedDiag);
+      const contextNode = el("p");
+      contextNode.id = "capture-page-context";
+      contextNode.hidden = true;
+      wrap.append(contextNode);
+      shownSnapshot = {slotId: ownerSlot?.id || viewer?.slotId, command: result.command,
+        runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
+      renderPageContext();
+      return wrap;
+    }
+    if (evidenceIdentity?.radioSource) {
+      apCapture.render(panel,result,{section,renderRawConsole,fullParsed});
+    } else {
+      section(panel, "① SSH 수신 원문", renderRawConsole(result));
+      section(panel, "② 정규화 후 텍스트", captureEditor.renderNormalizedText(result));
+      section(panel, "③ 파싱된 표", fullParsed());
+    }
   }
   async function load(explicitSnapshotId = null, retryContext = null) {
     captureEditor.clearHighlights();
@@ -481,7 +491,8 @@
       viewer.grantExpires = Date.now() + opened.expires_in_ms;
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, opened.expires_in_ms));
       const {capture} = await request({action:"view", id:ownerSlot.id, command:opened.command,
-        run_id:opened.run_id, snapshot_id:opened.snapshot_id, view:grantKey});
+        run_id:opened.run_id, snapshot_id:opened.snapshot_id, view:grantKey,
+        ...(evidenceIdentity?.radioSource && evidenceIdentity.selection ? {selection:evidenceIdentity.selection} : {})});
       if (!current()) return;
       if (!capture || !capture.expires_in_ms) {
         expireRecentGrant(grantKey);

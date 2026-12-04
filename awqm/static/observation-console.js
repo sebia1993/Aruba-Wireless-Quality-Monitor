@@ -117,7 +117,10 @@ window.AwqmObservation = (() => {
         body.append(node("p","이 수집 표에는 저장된 Radio 이력 식별자가 없습니다. AP 이름으로 관측 후보를 찾고 WLC와 대역을 대조하세요."));
         if(ap)body.append(button("관련 Radio 검색",()=>{d.close();open("radio",{q:ap,controller});}));
       }else{
-        body.append(node("p","명령별 수집 결과에서 시각과 출처를 대조한 뒤 보관된 원문을 열 수 있습니다."));
+        if(ap && controller){
+          body.append(node("p","이 수집 표에는 물리 Radio 식별자가 없습니다. 같은 WLC의 관측 목록에서 AP 이름과 대역을 확인한 뒤 원문을 여세요."),
+            button("관련 Radio 선택",()=>{d.close();open("radio",{q:ap,controller});}));
+        }
         if(controller)body.append(button("이 WLC의 명령 결과 열기",()=>{d.close();open("commands",{controller});}));
         else body.append(node("p","이 행의 WLC를 단일 등록 장비로 확인할 수 없습니다."));
       }
@@ -242,6 +245,95 @@ window.AwqmObservation = (() => {
     }
     load(1);
   }
+  function radioTrend(r,body,isCurrent) {
+    if(!Number.isSafeInteger(r.observed_at)||r.observed_at<0){
+      body.append(node("p","선택한 Radio의 관측 시각을 확인할 수 없습니다."));return;
+    }
+    const end=r.observed_at+1, adapter=actions;
+    async function read(seconds) {
+      const start=Math.max(0,end-seconds);
+      const params=new URLSearchParams({id:r.id,start,end,resolution:"raw"});
+      const report=await adapter.request("/api/history?"+params);
+      if(report.radio_id!==r.id||report.start!==start||report.end!==end||report.resolution!=="raw")throw Error("history selection changed");
+      return report;
+    }
+    const enlarge=button("크게 보기",expanded), preview=node("div");
+    const tools=node("div",null,"trend-actions");
+    tools.append(enlarge,adapter.historyLink("radio",r.id,{end,seconds:3600}));
+    body.append(tools,preview);
+    let initial=null;
+    function content(report,chartOptions) {
+      return report.rows.length?adapter.chart(report,chartOptions):node("p","이 구간에 저장된 Radio 이력이 없습니다.");
+    }
+    preview.textContent="1시간의 저장 이력 조회 중";
+    read(3600).then(report=>{
+      if(!isCurrent())return;
+      initial=report;
+      const chart=content(report), svg=chart.querySelector("svg");
+      if(svg){
+        const openPlot=button("",expanded);
+        openPlot.className="trend-preview-chart";
+        openPlot.setAttribute("aria-label","채널 사용률·간섭률 그래프 크게 보기");
+        svg.replaceWith(openPlot);openPlot.append(svg);
+      }
+      preview.replaceChildren(chart);
+    }).catch(()=>{if(isCurrent())preview.textContent="이력 조회에 실패했습니다.";});
+
+    function expanded(event){
+      if(!isCurrent())return;
+      const trigger=event.currentTarget;
+      const dialog=node("dialog",null,"ap-trend-dialog");
+      dialog.setAttribute("aria-label","품질 추세 크게 보기");
+      const heading=node("header"), close=button("미리보기로 돌아가기",()=>dialog.close());
+      heading.append(node("h3",r.ap_name+" · 품질 추세"),close);
+      const meta=node("p",[r.controller,r.band,r.radio_slot==null?null:"Radio "+r.radio_slot,time(r.observed_at)].filter(Boolean).join(" · "),"observation-meta");
+      const toolbar=node("div",null,"trend-actions"), controls=node("div",null,"trend-periods"), link=node("span");
+      controls.setAttribute("role","group");controls.setAttribute("aria-label","추세 조회 기간");
+      const plot=node("div",null,"trend-plot");
+      toolbar.append(controls,link);dialog.append(heading,meta,toolbar,plot);
+      body.append(dialog);dialog.showModal();close.focus({preventScroll:true});
+      let current=0,report=null,selectedIndex=null,lastWidth=0,lastHeight=0;
+      function render() {
+        if(!dialog.open || !report)return;
+        const width=Math.max(1,plot.clientWidth), height=Math.max(195,Math.min(400,Math.round(window.innerHeight*.46)));
+        if(width===lastWidth && height===lastHeight)return;
+        lastWidth=width;lastHeight=height;
+        const refocus=plot.contains(document.activeElement);
+        plot.replaceChildren(content(report,{width,height,inspect:true,initialIndex:selectedIndex,onSelect:index=>{selectedIndex=index;}}));
+        if(report.truncated)plot.append(node("p","조회 상한에 도달했습니다. 더 짧은 기간을 선택하세요."));
+        if(refocus)plot.querySelector("input")?.focus({preventScroll:true});
+      }
+      const observer=new ResizeObserver(()=>{
+        if(!dialog.isConnected){observer.disconnect();return;}
+        render();
+      });
+      observer.observe(plot);
+      dialog.addEventListener("close",()=>{
+        observer.disconnect();dialog.remove();if(isCurrent())trigger.focus({preventScroll:true});
+      },{once:true});
+      dialog.addEventListener("click",event=>{
+        if(event.target!==dialog)return;
+        const b=dialog.getBoundingClientRect();
+        if(event.clientX<b.left||event.clientX>b.right||event.clientY<b.top||event.clientY>b.bottom)dialog.close();
+      });
+      async function select(seconds){
+        const ticket=++current;
+        for(const b of controls.children)b.setAttribute("aria-pressed",String(Number(b.value)===seconds));
+        link.replaceChildren(adapter.historyLink("radio",r.id,{end,seconds}));
+        selectedIndex=null;lastWidth=0;lastHeight=0;report=null;
+        plot.replaceChildren(node("p","저장 이력 조회 중"));
+        try{
+          const result=seconds===3600 && initial?initial:await read(seconds);
+          if(!isCurrent()||!dialog.open||ticket!==current)return;
+          report=result;render();
+        }catch{if(isCurrent()&&dialog.open&&ticket===current)plot.textContent="이력 조회에 실패했습니다.";}
+      }
+      for(const [seconds,label] of [[900,"15분"],[3600,"1시간"],[21600,"6시간"]]){
+        const b=button(label,()=>select(seconds));b.value=String(seconds);controls.append(b);
+      }
+      select(3600);
+    }
+  }
   function showRadio(r, initial="metrics") {
     const d=dialog(r.ap_name||"AP / Radio", [r.controller,r.band,time(r.observed_at)].join(" · "));
     const metrics=node("div",null,"observation-metrics");
@@ -261,20 +353,14 @@ window.AwqmObservation = (() => {
           d.close();navigate("workbench");openIncident(r.incident_id);
         }));
       }else if(key==="trend"){
-        const end=(r.observed_at||Math.floor(Date.now()/1000))+1;
-        const q=new URLSearchParams({id:r.id,resolution:"raw",start:String(Math.max(0,end-3600)),end:String(end)});
-        body.append(node("p","관측 시점까지 1시간의 저장 이력 조회 중"));
-        actions.request("/api/history?"+q).then(report=>{
-          if(!isCurrent())return;
-          body.replaceChildren(report.rows?.length?actions.chart(report):node("p","이 시점에 저장된 Radio 이력이 없습니다."));
-        }).catch(()=>{if(isCurrent())body.replaceChildren(node("p","이력 조회에 실패했습니다."));});
+        radioTrend(r,body,isCurrent);
       }else{
         if(!desktop){body.append(node("p","서비스는 이 Radio의 CLI 원문을 보관하지 않습니다."));return;}
         const source=node("section","같은 수집의 보관 원문 확인 중");
         body.append(source,button("이 WLC의 명령 결과 열기",()=>{d.close();open("commands",{controller:r.controller});}));
         const query=new URLSearchParams({id:r.id,at:r.observed_at});
         actions.request("/api/radio/evidence?"+query).then(info=>{
-          if(isCurrent())window.AwqmUnified.captureEvidence(info,box=>source.replaceChildren(box));
+          if(isCurrent())window.AwqmUnified.captureEvidence({...info,radioSource:true},box=>source.replaceChildren(box));
         }).catch(()=>{if(isCurrent())source.replaceChildren(node("p","같은 수집의 원문 보관 상태를 조회할 수 없습니다."));});
       }
     },initial);

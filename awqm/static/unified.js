@@ -394,7 +394,7 @@ window.AwqmUnified = (() => {
     storage(data.storage);
   }
   function captureEvidence(info, callback) {
-    const box=panel("근거 시점의 CLI 원문");
+    const box=panel(info?.radioSource?"선택한 AP의 CLI 원문":"근거 시점의 CLI 원문");
     const reasons={capture_not_retained:"해당 시점의 원문을 보관하고 있지 않습니다.",identity_unconfirmed:"같은 장비·Radio·수집 시점의 근거를 확인할 수 없습니다.",
       capture_scope_changed:"장비나 계정의 범위가 바뀌어 해당 원문을 열 수 없습니다.", service_capture_not_available:"이 수집 시점의 원문은 서비스에 보관되지 않았습니다.",revision_unavailable:"선택한 근거 버전은 보존 범위를 벗어났습니다."};
     if(info?.available && desktop && typeof window.localCapture?.openEvidence==="function") {

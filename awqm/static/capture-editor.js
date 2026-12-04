@@ -166,6 +166,8 @@ const captureEditor = (() => {
   function clearHighlights() {
     CSS.highlights?.delete("normalized-matches");
     CSS.highlights?.delete("normalized-current");
+    CSS.highlights?.delete("normalized-source-header");
+    CSS.highlights?.delete("normalized-source-row");
   }
   function reset() {
     clearHighlights();
@@ -186,7 +188,7 @@ const captureEditor = (() => {
     return true;
   }
 
-  function renderNormalizedText(result) {
+  function renderNormalizedText(result, navigation) {
     const root=el("div"); root.className="capture-normalized";
     const toolbar=el("div"); toolbar.className="normalized-tools";
     const search=el("input"); search.type="search"; search.value=preferences.query;
@@ -208,7 +210,7 @@ const captureEditor = (() => {
     const starts=[0];
     for(const line of lines) starts.push(starts.at(-1)+line.length+1);
     let matches=literalMatches(result.normalized,search.value), active=matches.length ? 0 : -1;
-    let chunks=[];
+    let chunks=[], source=null;
     function rangeFor(chunk, from, to) {
       const range=new Range();
       range.setStart(chunk.node,from-chunk.offset);
@@ -217,6 +219,7 @@ const captureEditor = (() => {
     }
     function highlight(scroll) {
       clearHighlights();
+      paintSource(false);
       count.textContent=search.value ? (active+1)+" / "+matches.length : "검색어 없음";
       prev.disabled=next.disabled=!matches.length;
       if(!matches.length) return;
@@ -244,6 +247,37 @@ const captureEditor = (() => {
         }
       }
     }
+    function paintSource(scroll) {
+      if (!source) return;
+      let target;
+      for (const [field, style] of [["header","normalized-source-header"],["line","normalized-source-row"]]) {
+        const ranges=[];
+        for (const n of source[field]) {
+          const begin=starts[n-1], end=begin+lines[n-1].length;
+          const chunk=chunks.find(c=>c.offset<=begin && c.end>=end);
+          if (!chunk || end===begin) continue;
+          const range=rangeFor(chunk,begin,end);
+          ranges.push(range);
+          if (field==="line" && !target) target=range;
+        }
+        if (ranges.length && CSS.highlights) CSS.highlights.set(style,new Highlight(...ranges));
+      }
+      if (scroll && target) {
+        viewport.scrollTop+=target.getBoundingClientRect().top-viewport.getBoundingClientRect().top-viewport.clientHeight/3;
+        viewport.scrollLeft=0;
+      }
+    }
+    if (navigation) navigation.reveal=(span,scroll=true)=>{
+      source=span;
+      if (span) {
+        for (const n of [...span.header,...span.line]) {
+          const segment=segments.find(s=>s.startLine<=n && n<=s.endLine);
+          if (segment) folded.delete(segment.startLine);
+        }
+      }
+      paint();
+      if (scroll) paintSource(true);
+    };
     function paint() {
       viewport.classList.toggle("soft-wrap",preferences.wrap);
       wrap.setAttribute("aria-pressed",String(preferences.wrap));

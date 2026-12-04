@@ -7,7 +7,9 @@ import threading
 from unittest.mock import patch
 
 from playwright.sync_api import expect
+from tools.ap_source_validation import check_ap_source, repeated_radio_capture
 
+from tools.ap_trend_validation import check_ap_trend
 from tools.browser_navigation import open_view
 from tools.fixtures.fixture_session import FixtureSession
 from awqm.cli_response import CliReply, ReceiveEvidence
@@ -99,6 +101,7 @@ def check_observation_console(page, output, host):
     other.get_by_role("region", name="동일 AP Radio 비교").get_by_role("button", name="DEMO-BROWSER-0001").click()
     drawer.get_by_role("button", name="품질 추세").click()
     expect(drawer.locator(".history-chart svg")).to_be_visible()
+    check_ap_trend(page, output, host)
     page.screenshot(path=output / ("radio-drawer-" + host + ".png"), animations="disabled")
     drawer.get_by_role("button", name="CLI 원문").click()
     expect(drawer).to_contain_text("보관하고 있지 않습니다." if host == "desktop" else "보관하지 않습니다.")
@@ -133,6 +136,7 @@ def check_channel_capture(browser, output):
             self.responses[command] = (self.responses[command]
                 .replace("-94/ 94/ 5","-94/75/30".ljust(len("-94/ 94/ 5")))
                 .replace("-96/ 24/ 2","-96/ 0/ -".ljust(len("-96/ 24/ 2"))))
+            self.responses[command] = repeated_radio_capture(self.responses[command], self.ap)
 
         def run_response(self, command, *, target=None, timeout=30, idle_timeout=10, capture=None):
             self.commands.append(command)
@@ -179,13 +183,7 @@ def check_channel_capture(browser, output):
                     expect(drawer.get_by_role("button",name="CLI 원문",exact=True)).to_have_attribute("aria-pressed","true")
                     drawer.get_by_role("button", name="이 시점의 원문 열기", exact=True).click()
                     capture = page.locator("#capture-data")
-                    expect(capture.locator("pre.cli-raw-output")).to_have_text(shell.responses["show ap radio-summary"])
-                    parsed = capture.locator("details").nth(2)
-                    expect(parsed).to_contain_text("③ 파싱된 표")
-                    expect(parsed.locator("tbody tr")).to_have_count(2)
-                    expect(page.locator("#capture-command")).to_be_disabled()
-                    page.screenshot(path=output / "channel-radio-source.png", animations="disabled")
-                    page.locator("#capture-close").click()
+                    check_ap_source(page, drawer, capture, shell, output)
                     expect(drawer).to_be_visible()
                     drawer.get_by_role("button",name="닫기").click()
                     page.get_by_role("button",name="범위 해제").click()
@@ -229,10 +227,19 @@ def check_channel_capture(browser, output):
                     raw_ap.click()
                     expect(assessment).to_contain_text("수집 표의 행만으로는 물리 Radio를 식별할 수 없습니다.")
                     expect(assessment).not_to_contain_text("/100")
+                    drawer.get_by_role("button", name="CLI 원문", exact=True).click()
+                    drawer.get_by_role("button", name="관련 Radio 선택").click()
+                    expect(result.get_by_role("button",name=shell.ap,exact=True)).to_have_count(2)
+                    expect(result).to_contain_text("WLC-1")
+                    page.get_by_role("button", name="범위 해제").click()
+                    page.locator("[data-observation-tab=ap]").click()
+                    raw_ap.click()
                     assessment.get_by_role("button",name="이 WLC의 품질 승인 설정").click()
                     expect(page.locator("#test-results [data-approval-owner='WLC-1']")).to_be_focused()
                     assert len(shell.commands) == command_count, "Reading the source issued another device command"
                     return {"radio_rows":1, "same_ap_radios":2, "exact_raw_and_parsed_rows":2, "extra_device_commands":0,
+                            "scoped_radio_rows":2,"full_capture_rows":3,"repeated_header_line_jump":True,
+                            "prefix_collision_excluded":True,"missing_source_withheld":True,
                             "row_source_shortcut":True, "high_zero_missing_stale_metrics":True,
                             "expiry_on_open_drawer":True,"standalone_rf_quality":True,"raw_ap_exact_wlc_approval":True}
                 finally:

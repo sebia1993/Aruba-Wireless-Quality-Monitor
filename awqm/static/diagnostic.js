@@ -16,8 +16,9 @@ const names={noc:"NOC 상황판",rf:"RF 분석",workbench:"장애 분석",observ
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
 let publicationTimer=null,publicationPending=false;
-const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).get("detail") : null;
-const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(desktopDetail || location.hash.slice(1));
+const fragment = location.hash.slice(1);
+const detailParams = new URLSearchParams(desktopHost ? fragment : fragment.split("?")[1]);
+const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec((desktopHost && detailParams.get("detail")) || fragment.split("?")[0]);
 const kst=t=>t==null?"미확인":new Date(t*1000).toLocaleString("ko-KR",{timeZone:"Asia/Seoul"});
 function el(tag,value,cls){const n=document.createElement(tag);if(value!=null)n.textContent=String(value);if(cls)n.className=cls;return n;}
 function table(headers,rows){const wrap=el("div",null,"table-wrap"),t=el("table"),head=el("thead"),tr=el("tr");for(const h of headers)tr.append(el("th",h));head.append(tr);t.append(head);const b=el("tbody");for(const row of rows){const r=el("tr");for(const value of row){const c=el("td");if(value instanceof Node)c.append(value);else c.textContent=value??"미확인";r.append(c);}b.append(r);}t.append(b);wrap.append(t);return wrap;}
@@ -128,13 +129,16 @@ function jobsPanel(r=null){
   return panel;
 }
 
-function historyChart(report){
+function historyChart(report, {width=800,height=220,inspect=false,initialIndex,onSelect}={}){
   const box=el("section",null,"history-chart");box.append(el("h3","채널 사용률·간섭률 추세"));
   const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
-  svg.setAttribute("viewBox","0 0 800 220");svg.setAttribute("role","img");svg.setAttribute("aria-label","관측 시각별 사용률과 간섭률. 결측 구간은 선을 잇지 않습니다.");
+  const left=44,right=width-12,top=20,bottom=height-30;
+  const xAt=t=>left+(right-left)*(t-report.start)/(report.end-report.start);
+  const yAt=p=>bottom-(bottom-top)*p/100;
+  svg.setAttribute("viewBox","0 0 "+width+" "+height);svg.setAttribute("role","img");svg.setAttribute("aria-label","관측 시각별 사용률과 간섭률. 결측 구간은 선을 잇지 않습니다.");
   function shape(tag,attrs,label){const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(label!=null)n.textContent=label;svg.append(n);return n;}
   for(const p of [0,25,50,75,100]){
-    const y=190-p*1.7;shape("line",{x1:44,x2:788,y1:y,y2:y,class:"chart-grid"});
+    const y=yAt(p);shape("line",{x1:left,x2:right,y1:y,y2:y,class:"chart-grid"});
     shape("text",{x:34,y:y+4,"text-anchor":"end",class:"chart-text"},p+"%");
   }
   const raw=report.resolution==="raw",tf=raw?"observed_at":"bucket";
@@ -144,7 +148,7 @@ function historyChart(report){
     for(const row of report.rows){
       const t=row[tf],value=row[key];
       if(!Number.isFinite(t)||!Number.isFinite(value)||value<0||value>100){prev=null;continue;}
-      const x=44+744*(t-report.start)/(report.end-report.start),y=190-1.7*value;
+      const x=xAt(t),y=yAt(value);
       const join=prev&&t>prev.t&&t-prev.t<=gap&&prev.context===row.context_id;
       path+=(join?"L":"M")+x.toFixed(2)+","+y.toFixed(2)+" ";
       if(!join)dots+="M"+x.toFixed(2)+","+y.toFixed(2)+" l0.6,0 ";
@@ -154,28 +158,60 @@ function historyChart(report){
     // Render all isolated observations in a single SVG path.
     shape("path",{d:dots,fill:"none",class:cls,"stroke-width":3,"stroke-linecap":"round"});
   }
-  shape("text",{x:44,y:213,class:"chart-text"},kst(report.start));
-  shape("text",{x:788,y:213,"text-anchor":"end",class:"chart-text"},kst(report.end));
+  const shortTime=t=>new Date(t*1000).toLocaleTimeString("ko-KR",{timeZone:"Asia/Seoul",hour12:false,hour:"2-digit",minute:"2-digit"});
+  shape("text",{x:left,y:height-7,class:"chart-text"},inspect?shortTime(report.start):kst(report.start));
+  shape("text",{x:right,y:height-7,"text-anchor":"end",class:"chart-text"},inspect?shortTime(report.end):kst(report.end));
   const legend=el("div",null,"history-legend");legend.append(el("span","● 사용률","legend-util"),el("span","● 간섭률","legend-interf"));
   const note=report.resolution==="scope"
     ? report.bucket_seconds+"초 구간별 Radio 평균 · 사용률과 간섭률은 각각 유효한 값만 집계합니다."
     : "조회 범위의 실제 저장 관측만 표시합니다. 빈 구간은 미수집·미집계·보존기간 만료 등일 수 있으며 정상 상태로 해석하지 않습니다.";
-  box.append(svg,legend,el("p",note));
+  box.append(svg,legend);
+  if(inspect && raw && report.rows.length){
+    const rows=report.rows, cursor=shape("line",{y1:top,y2:bottom,class:"trend-cursor"});
+    const range=el("input");range.type="range";range.min="0";range.max=String(rows.length-1);range.step="1";
+    range.setAttribute("aria-label","관측 시점 선택");
+    const readout=el("output",null,"trend-readout");readout.setAttribute("aria-live","off");
+    const percent=n=>Number.isFinite(n)&&n>=0&&n<=100?n+"%":"미측정";
+    function select(index){
+      const row=rows[index], x=xAt(row.observed_at);
+      range.value=String(index);
+      cursor.setAttribute("x1",x);cursor.setAttribute("x2",x);
+      readout.textContent=kst(row.observed_at)+" KST · 사용률 "+percent(row.utilization)+" · 간섭률 "+percent(row.interference);
+      range.setAttribute("aria-valuetext",readout.textContent);
+      if(onSelect)onSelect(index);
+    }
+    range.addEventListener("input",()=>select(Number(range.value)));
+    svg.addEventListener("click",event=>{
+      const transform=svg.getScreenCTM();if(!transform)return;
+      const local=new DOMPoint(event.clientX,event.clientY).matrixTransform(transform.inverse());
+      const t=report.start+(local.x-left)/(right-left)*(report.end-report.start);
+      let nearest=0;
+      rows.forEach((row,i)=>{if(Math.abs(row.observed_at-t)<Math.abs(rows[nearest].observed_at-t))nearest=i;});
+      select(nearest);range.focus({preventScroll:true});
+    });
+    select(Math.min(initialIndex??rows.length-1,rows.length-1));
+    box.append(range,readout,el("p","그래프를 누르면 가장 가까운 저장 관측을 선택합니다. 슬라이더의 방향키로 관측을 옮길 수 있습니다."));
+  }
+  box.append(el("p",note));
   return box;
 }
-function detailLink(kind,id){
+function detailLink(kind,id,historyRange=null){
   const link=el("a",detailRoute?"목록으로 돌아가기":"전체 페이지에서 열기");
   link.href=desktopHost ? (detailRoute ? "/#"+new URLSearchParams({settings:new URLSearchParams(location.hash.slice(1)).get("settings") || ""}) : unified.detailHref(kind,id)) : detailRoute?"/":"/#"+kind+"/"+id;
   if(!detailRoute){link.target="_blank";link.rel="noopener";}
+  if(historyRange){
+    link.textContent="상세 이력 열기";
+    link.href+=(desktopHost?"&":"?")+new URLSearchParams({end:historyRange.end,seconds:historyRange.seconds});
+  }
   return link;
 }
-async function openRadio(id){
+async function openRadio(id,historyRange=null){
   const ticket={kind:"radio",id},out=$("detailBody"),started=performance.now();
   selected=ticket;incidentPanel=null;$("detail").hidden=false;
   out.replaceChildren(el("p","Radio 관측 조회 중"));
   try{
     const row=await request("/api/radio?"+new URLSearchParams({id}));
-    if(!expired&&selected===ticket)openHistory(row,started);
+    if(!expired&&selected===ticket)openHistory(row,started,historyRange);
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","Radio 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
   }
@@ -224,7 +260,7 @@ function openInterestedAP(item){
   $("detailBody").replaceChildren(el("h3",item.label+" · 물리 AP 관심 대상"),panel);
   panel.querySelector("button").click();
 }
-function openHistory(r,initialRead=null){
+function openHistory(r,initialRead=null,historyRange=null){
   incidentPanel=null;selected={id:r.id,name:r.ap_name,band:r.band};$("detail").hidden=false;
   const d=$("detailBody");d.replaceChildren(el("h3",r.ap_name+" · "+r.band),el("p","원본·집계 이력 · 실제 서비스 영향 및 원인 미확인"));
   const measures=el("div",null,"kpis");
@@ -235,22 +271,24 @@ function openHistory(r,initialRead=null){
   if(r.ap_anchor?.observations?.length)d.append(table(["관측 WLC","자료 유형","보고 역할","관측 시각"],r.ap_anchor.observations.map(x=>[x.source,x.kind==="standby"?"Standby AP":"UAC AP DB",x.roles.join(", ")||"미확인",kst(x.observed_at)])));
   else d.append(el("p","현재 검증된 추가 앵커 관측 없음"));
   const end=el("input");end.type="datetime-local";end.setAttribute("aria-label","종료 시각 KST");
-  end.value=new Date((Math.ceil(Date.now()/60000)*60+60+32400)*1000).toISOString().slice(0,16);
+  end.step="1";
+  const cutoff=historyRange?.end??Math.ceil(Date.now()/60000)*60+60;
+  end.value=new Date((cutoff+32400)*1000).toISOString().slice(0,19);
   const resolution=el("select"),hours=el("select"),button=el("button","이력 조회"),output=el("div");
   resolution.setAttribute("aria-label","관측 해상도");hours.setAttribute("aria-label","조회 기간");
   for(const [value,label] of [["raw","원본 관측 (최대 7일)"],["5m","5분 집계 (최대 30일)"],["1h","1시간 집계 (최대 365일)"]]){
     const o=el("option",label);o.value=value;resolution.append(o);
   }
-  const periods={raw:[1,24,168],"5m":[24,168,720],"1h":[168,720,8760]};
+  const periods={raw:[.25,1,6,24,168],"5m":[24,168,720],"1h":[168,720,8760]};
   function resetPeriods(){
-    hours.replaceChildren();for(const v of periods[resolution.value]){const o=el("option",v<24?"최근 "+v+"시간":"최근 "+(v/24)+"일");o.value=String(v);hours.append(o);}
+    hours.replaceChildren();for(const v of periods[resolution.value]){const o=el("option",v<1?"최근 "+v*60+"분":v<24?"최근 "+v+"시간":"최근 "+(v/24)+"일");o.value=String(v);hours.append(o);}
     hours.value=resolution.value==="raw"?"24":resolution.value==="5m"?"720":"720";
   }
   resolution.addEventListener("change",resetPeriods);resetPeriods();
   button.addEventListener("click",async()=>{
     const wanted=selected;if(!wanted||expired)return;
-    const e=Date.parse(end.value+":00+09:00")/1000,start=e-Number(hours.value)*3600;
-    if(!Number.isFinite(e)||start<0){output.textContent="유효한 시간 범위를 입력하세요.";return;}
+    const e=Date.parse(end.value+"+09:00")/1000,start=Math.max(0,e-Number(hours.value)*3600);
+    if(!Number.isSafeInteger(e)||start>=e){output.textContent="유효한 시간 범위를 입력하세요.";return;}
     const q=new URLSearchParams({id:wanted.id,start:String(start),end:String(e),resolution:resolution.value});
     button.disabled=end.disabled=resolution.disabled=hours.disabled=true;
     try{
@@ -279,6 +317,7 @@ function openHistory(r,initialRead=null){
     inspect.addEventListener("click",()=>{if(!detailRoute)navigate("workbench");openIncident(r.incident_id);});d.append(inspect);
   }else d.append(el("p","이 Radio 관측에 연결된 장애 이력이 없습니다."));
   const controls=el("div",null,"pager");controls.append(end,resolution,hours,button);d.append(controls,output,physicalApPanel(r),neighborPanel(r),jobsPanel(r));
+  if(historyRange){hours.value=String(historyRange.seconds/3600);button.click();}
 }
 
 const radioPolicyLabels={NORMAL:"정책 정상 범위",WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",RESOLVED:"RF 정책 정상화",UNKNOWN:"판정 보류"};
@@ -2087,7 +2126,7 @@ function renderContent(){
   const c=$("content");c.replaceChildren();$("heading").textContent=names[view];
   if(unified && boardView(view)){renderBoard(c);return;}
   if(view==="observations" && window.AwqmObservation){
-    return window.AwqmObservation.render(c,{request,openRadio,openIncident,navigate,download:queueReportDownload,chart:historyChart});
+    return window.AwqmObservation.render(c,{request,openRadio,openIncident,navigate,download:queueReportDownload,chart:historyChart,historyLink:detailLink});
   }
   if(deviceSection(view))return;
   if(view==="settings" || view==="operations"){
@@ -2366,7 +2405,9 @@ async function showDetailPage(kind,id){
   }else if(kind==="client"){
     await openClient(id);
   }else{
-    await openRadio(id);
+    const end=Number(detailParams.get("end")),seconds=Number(detailParams.get("seconds"));
+    const range=Number.isSafeInteger(end)&&end>0&&end<=253402268399&&[900,3600,21600].includes(seconds)?{end,seconds}:null;
+    await openRadio(id,range);
   }
   if(!expired&&!out.querySelector('a[href="/"]'))out.append(detailLink(kind,id));
 }
