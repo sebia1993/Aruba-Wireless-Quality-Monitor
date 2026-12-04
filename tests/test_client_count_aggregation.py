@@ -350,13 +350,21 @@ class ClientCountAggregationTests(unittest.TestCase):
 
     def test_desktop_600s_interval_device_monitor_and_local_diagnostics_e2e(self):
         # 1) Real DeviceMonitor(interval=600) + LocalDiagnostics verifies 3000s (5*600) sync end-to-end.
+        class _DesktopSession(MonitorSession):
+            def run(self, name, **kwargs):
+                if name not in self.responses and name != "show ap debug client-stats":
+                    self.calls.append(name)
+                    return "% Invalid input detected"
+                return super().run(name, **kwargs)
+
         p = monitor_profile(60)
         desk_root = self.root / "desktop-600" / "data"
         diag = LocalDiagnostics(desk_root, profiles=lambda: [p])
-        shell = MonitorSession()
+        shell = _DesktopSession()
         mon = DeviceMonitor(lambda *a, **kw: shell, interval=600, diagnostics=diag)
         self.addCleanup(mon.close)
         mon.start(p, "fixture")
+        until(lambda: mon.state(p.id)["observed_at"] is not None)
         until(lambda: diag.view().page()["client_count"]["mode"] == "full")
         page = diag.view().page()
         cc = page["client_count"]
