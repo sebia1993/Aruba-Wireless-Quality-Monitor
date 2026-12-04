@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-04 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-04T23:00+09:00`, `AWQM-RAW-HISTORY-KST-MONTH-BOUNDARY`. 합성 시험 24개 통과. 월 경계 원시 조회와 CSV 일치만 확인했으며 제품 변경·배포 합격은 아님.
+- 마지막 완료 회차: `2026-12-04T23:30+09:00`, `AWQM-HISTORY-CHANNEL-CONTEXT-EXPORT`. 합성 시험 25개 통과. 채널 변경 시 같은 시간 구간의 두 집계 및 CSV·HTML 분리를 확인했다. 제품 변경·배포 합격은 아님.
 - 무개선 연속: 0. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 23:00 KST. 다음: 이력 조회와 보고에서 변경 전후 문맥을 분리하는 기존 근거를 대조한다.
+- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 23:30 KST. 다음: 이력 내보내기 행 제한에서 가장자리 관측과 표시된 커버리지가 일치하는지 기존 시험과 대조한다.
 
 ## 기준 검증
 
@@ -31,6 +31,15 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-04 23:30 회차(KST) · 채널 변경 전후 집계와 보고 분리
+
+- 문제 ID: `AWQM-HISTORY-CHANNEL-CONTEXT-EXPORT` (P1). 기준 `f309f7a03078221ab7ad988d620eb3d289dea8e7`. 기존 원시 자료의 문맥 ID 및 SQLite의 집계 분리 시험에 더해, 같은 5분·1시간 구간의 채널 변경이 조회 및 보고서에서 분리되는지 확인했다.
+- 최근 브랜치: [개편 브랜치 비교](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/compare/9000a3e849b277b83f7f4dd4fd0511b326a427ff...b11f2de3173e87fe24f1adc284843410e5775af2)에 진단 화면과 브라우저 검증 변경이 있으나 이번 SQLite→진단 이력→CSV·HTML 경로의 시험과 중복되지 않는다. 열린 PR #2는 구형 패키징 범위. 병합·이식 없음.
+- 합격 기준: 동일 Radio/시간 묶음에서 44번 채널 3/3 관측과 48번 채널 1/2 유효 관측(실제 0, 미측정 1)이 섞이지 않는다. 원시 이력의 별도 문맥 ID가 두 집계 및 CSV와 HTML에도 유지된다.
+- 판정: ACCEPTED (테스트 보강만). `tests/test_diagnostic_history.py` 1개 추가. [변경 커밋](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/cb36e596a11415a4c422d92f61cfefa00103dbc0). 제품·릴리스 변경 없음.
+- Linux 3.12.16, `python -m unittest discover -s tests -p test_diagnostic_history.py` 10→11개, `-p test_storage_lifecycle.py` 14개, 총 25개 및 `git diff --check` 통과. 정확한 SHA Actions 없음. 브라우저 그래프·Windows·실장비 미실행.
+- 무개선 연속 0, 과제별 실패 없음, 동결 후보 없음.
 
 ### 2026-12-04 23:00 회차(KST) · 월 경계 인접 이력 조회 및 CSV 검증
 
