@@ -68,7 +68,7 @@ Type: files; Name: "{app}\docs\superpowers\specs\2026-11-25-device-settings-desi
 
 [Icons]
 Name: "{autoprograms}\Aruba Wireless Quality Monitor"; Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; Check: not StageUpgrade
-Name: "{autodesktop}\Aruba Wireless Quality Monitor"; Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; Check: not StageUpgrade
+Name: "{autodesktop}\Aruba Wireless Quality Monitor"; Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; IconFilename: "{app}\_internal\awqm\assets\app.ico"; Check: not StageUpgrade
 
 [Run]
 Filename: "{app}\AWQM.exe"; WorkingDir: "{app}"; Flags: nowait skipifsilent runasoriginaluser; Check: CanOpenDashboard
