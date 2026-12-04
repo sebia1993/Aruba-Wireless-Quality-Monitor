@@ -98,7 +98,10 @@ class DesktopOperations:
         binding = self.diagnostics.capture_evidence(target[0], at, observation=True)
         if not binding:
             return {"available": False, "reason": "capture_not_retained"}
-        return self._capture_receipt(binding, target[0], row["controller"], at)
+        receipt = self._capture_receipt(binding, target[0], row["controller"], at)
+        if receipt["available"] and row.get("radio_slot") is not None:
+            receipt["selection"] = {"radio_id": token, "observed_at": at}
+        return receipt
 
     def _capture_receipt(self, binding, radio_id, owner, observed_at):
         command = "show ap radio-summary"

@@ -604,6 +604,11 @@ def parse_cli_table(
 
     aliases = dict(policy.column_aliases)
     local = getattr(context, "local_table", None)
+    radio_source = None
+    if (local is not None and policy is RADIO_SUMMARY_POLICY
+            and context.evidence.source == "ssh" and hasattr(local, "radio_source")):
+        from .ap_capture_source import RadioSource
+        radio_source = local.radio_source = RadioSource()
     name_row_observer = getattr(context, "observe_name_row", None)
     target_fields = set(required).union(one_of).difference(("name", "ap name"))
 
@@ -818,6 +823,9 @@ def parse_cli_table(
             block_row_start = len(rows)
             if local is not None:
                 local.start_block(new_layout.columns, kind="repeated" if layouts else "selected")
+                if radio_source is not None:
+                    table_index = len(local.blocks)-1 if local.current is not None else None
+                    radio_source.header(new_layout, lines, separator, table_index, aliases)
             layouts.append(new_layout)
             layout = new_layout
             columns.update(dict.fromkeys(layout.columns))
@@ -885,6 +893,8 @@ def parse_cli_table(
                 name_row_observer(location, cells[0])
             if local is not None:
                 local.row(cells)
+                if radio_source is not None:
+                    radio_source.row(location+1)
             rows.append(dict(zip(layout.columns, cells)))
             diag.raw_row_count += 1
             diag.received_row_count = diag.raw_row_count

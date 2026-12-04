@@ -199,7 +199,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             record({"command":name,"status":status,
                         "rows":len(value) if isinstance(value,list) else None,
                         "diagnostics":ctx.diagnostics.to_dict()},
-                   raw if ctx.local_bss_totals is not None else None, bss_client_totals=ctx.local_bss_totals)
+                   raw if ctx.local_bss_totals is not None or (local_table and local_table.radio_source) else None,
+                   bss_client_totals=ctx.local_bss_totals)
         except (ValueError,TypeError) as exc:
             code=exc.code if isinstance(exc,ParseError) and exc.code in PARSE_REASON_LABELS else "FIELD_INVALID"
             diag=exc.diagnostics if isinstance(exc,ParseError) and isinstance(exc.diagnostics,ParseDiagnostics) else ctx.diagnostics

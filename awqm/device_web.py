@@ -550,12 +550,20 @@ class DeviceWeb:
                     return {"active": self.captures.active_recent(owner, key, data["snapshot_id"], data["run_id"])}
                 raise ValueError("로컬 진단 요청을 확인하세요.")
             if action == "view" and valid_key:
-                if set(data) == {"action", "view", "id", "command", "run_id", "snapshot_id"}:
+                base = {"action", "view", "id", "command", "run_id", "snapshot_id"}
+                if set(data) in (base, base | {"selection"}):
                     if (not isinstance(data["run_id"], str) or not isinstance(data["command"], str)
                             or not isinstance(data["snapshot_id"], str)):
                         raise ValueError("실행과 명령을 확인하세요.")
+                    selection = data.get("selection")
+                    if "selection" in data and (
+                            data["command"] != "show ap radio-summary" or type(selection) is not dict
+                            or set(selection) != {"radio_id", "observed_at"}
+                            or not isinstance(selection["radio_id"], str) or not SNAPSHOT_ID.fullmatch(selection["radio_id"])
+                            or type(selection["observed_at"]) is not int or not 0 <= selection["observed_at"] < 10**11):
+                        raise ValueError("선택한 Radio와 관측 시각을 확인하세요.")
                     return {"capture": self.captures.read_recent(
-                        owner, key, data["snapshot_id"], data["run_id"], data["command"],
+                        owner, key, data["snapshot_id"], data["run_id"], data["command"], selection=selection,
                     )}
                 raise ValueError("로컬 진단 요청을 확인하세요.")
             raise ValueError("로컬 진단 요청을 확인하세요.")

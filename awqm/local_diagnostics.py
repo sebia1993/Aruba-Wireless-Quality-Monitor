@@ -40,14 +40,14 @@ def _safe_user_root(root):
 
 class _LocalStore(Store):
     def _save_observations(self, rows, max_items):
-        owners = {}
-        def track_owners():
+        observations = {}
+        def track_observations():
             for row in rows:
-                owners[row.radio_id, row.observed_at] = row.controller
+                observations[row.radio_id, row.observed_at] = row
                 yield row
         def committed(keys):
-            self.new_sample_owners = {key: owners[key] for key in keys}
-        return super()._save_observations(track_owners(), max_items, on_commit=committed)
+            self.new_samples = {key: observations[key] for key in keys}
+        return super()._save_observations(track_observations(), max_items, on_commit=committed)
 
     @contextmanager
     def _db(self, path):
@@ -273,7 +273,7 @@ class LocalDiagnostics:
 
     def _publish_frames(self, frames):
         engine = self._runtime.engine
-        engine.store.new_sample_owners = {}
+        engine.store.new_samples = {}
         result = engine.pulse(external_frames=frames)
         if engine.error:
             self._fail(engine.error)
@@ -282,7 +282,7 @@ class LocalDiagnostics:
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
-        return engine.store.new_sample_owners
+        return engine.store.new_samples
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
                *, started, stopped, supplemental):
@@ -345,8 +345,8 @@ class LocalDiagnostics:
         diag = source.get("diagnostics") or {}
         if (not meta or not run or run != side.get("run_id") or side.get("relation") != "same_attempt"
                 or side.get("availability") != "available" or not side.get("snapshot_id")
-                or meta.snapshot_id != side["snapshot_id"] or meta.run_id != run or meta.truncated
-                or meta.transport_status != "complete" or meta.parse_status != "parsed"
+                or meta.snapshot_id != side["snapshot_id"] or meta.run_id != run
+                or meta.transport_status not in ("complete", "capture_limit") or meta.parse_status != "parsed"
                 or diag.get("source_kind") != "ssh" or diag.get("prompt_status") != "matched"
                 or captures.identity_epoch(slot) != epoch):
             return
@@ -358,12 +358,14 @@ class LocalDiagnostics:
         snapshot = engine.snapshots.get(slot)
         if not snapshot or snapshot.observed_at != at:
             return
-        rows = {rid:None for (rid, stamp), owner in committed.items() if owner == slot and stamp == at}
-        if snapshot.field_tag:
+        selected = [row for (_, stamp), row in committed.items() if row.controller == slot and stamp == at]
+        rows = {row.radio_id:None for row in selected}
+        if snapshot.field_tag and not meta.truncated and meta.transport_status == "complete":
             prefix = snapshot.field_tag+"|"+snapshot.field_connection+"|"
             rows.update({rid:context for rid,(context,q) in engine.quality_ledger.cache.items()
                          if rid in rows and q["observed_at"] == at and context.startswith(prefix)})
         if rows:
+            captures.bind_radio_source(meta, slot, epoch, snapshot, selected, self._view.token)
             self._bindings[slot] = (binding,rows)
             if len(self._bindings) > RECENT_MAX_SNAPSHOTS:
                 self._bindings.pop(next(iter(self._bindings)))
