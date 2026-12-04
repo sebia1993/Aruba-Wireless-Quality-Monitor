@@ -1,6 +1,7 @@
 """Chromium checks for exact filters on local synthetic cached observations."""
 import tempfile
 
+from tools.browser_navigation import open_stored_tables, open_view
 from playwright.sync_api import expect
 
 
@@ -33,7 +34,8 @@ def verify(browser, server):
         try:
             page.goto(base + "devices#settings=" + token)
             expect(page.locator("#notice")).to_contain_text("점검 시작")
-            page.locator("[data-view=observations]").click()
+            open_view(page, "observations")
+            open_stored_tables(page)
             page.locator("#table").select_option(BSS)
             opener = page.locator("#ssid-choice")
             query = page.locator("#ssid-query")
@@ -95,8 +97,9 @@ def verify(browser, server):
             expect(pager).to_contain_text("0행")
             assert not devices.monitor.requests
             # Starting/stopping routine collection is explicit and keeps the chosen filters.
-            page.locator("[data-view=overview]").click()
+            open_view(page, "overview")
             page.locator("#overview-start").click()
+            open_stored_tables(page)
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
             expected_starts = [("WLC-1", False), ("WLC-2", False)]
             assert devices.monitor.requests == expected_starts
@@ -145,9 +148,10 @@ def verify(browser, server):
             query.press("Enter")
             expect(opener).to_have_text("“Other”")
             # Same username and host list, changed password in another tab, with an unsaved local edit.
-            page.locator("[data-view=settings]").click()
+            open_view(page, "settings")
             page.locator("#username").fill("unsaved")
-            page.locator("[data-view=observations]").click()
+            open_view(page, "observations")
+            open_stored_tables(page)
             opener.click()
             query.fill("old-query")
             devices.dispatch(dict(config, password="fixture-b"))
@@ -161,6 +165,7 @@ def verify(browser, server):
             expect(page.locator("#username")).to_have_value("unsaved")
             expect(page.locator("#readings")).not_to_contain_text("Other")
 
+            open_stored_tables(page)
             set_fixture(devices, "WLC-1", ["PrivateFixture"])
             page.locator("#refresh").click()
             expect(rows).to_contain_text("PrivateFixture")

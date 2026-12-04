@@ -233,7 +233,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200,page,"text/html; charset=utf-8")
                 elif self.path == "/app.ico":
                     self._send(200, APP_ICON.read_bytes(), "image/x-icon")
-                elif self.path in ("/unified.css", "/unified.js"):
+                elif self.path in ("/unified.css", "/unified.js", "/boards.css",
+                                  "/incident-workbench.js", "/incident-workbench.css",
+                                  "/observation-console.js", "/observation-console.css"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
                 elif self.path=="/diagnostic.js":
@@ -260,7 +262,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         else:self._json(409,{"error":"report_not_ready"})
                     except KeyError:self._json(404,{"error":"unknown_report"})
                     except ReportNotReady:self._json(409,{"error":"report_not_ready"})
-                elif path.path in ("/api/history.csv","/api/history.html","/api/incident/report.csv",
+                elif path.path in ("/api/history.csv","/api/history.html","/api/observed-radios.csv","/api/incident/report.csv",
                                     "/api/incident/report.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
                     event,target,render=prepare_export(self.path,s.role,view,self._query)
                     audit.record(s.username,event,target)

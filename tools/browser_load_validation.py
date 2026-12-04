@@ -153,9 +153,10 @@ async def login(context, url, number, signal, report):
     await page.wait_for_function("""() => {
         const cards = [...document.querySelectorAll('#content .ui-kpi strong')];
         const counts = cards.slice(0,4).map(node => node.textContent.replaceAll(',',''));
-        return counts.join('|') === '4|2000|4000|20000';
+        return counts.join('|') === '4 / 4|2000|4000|20000';
     }""")
-    await page.locator('#nav [data-view="radios"]').click()
+    await page.locator('#nav [data-view="observations"]').click()
+    await page.locator('#section-links [data-view="radios"]').click()
     report["login_stage"] = "radio_table_dom"
     await page.wait_for_function(MATCHES, arg="")
     report["login_stage"] = "initial_publication_wss"

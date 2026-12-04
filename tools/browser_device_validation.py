@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 
+from tools.browser_navigation import open_stored_tables, open_view
 from playwright.sync_api import sync_playwright, expect
 from tools.browser_observation_filters import verify as verify_filters
 from awqm.device_profiles import Profiles
@@ -161,7 +162,7 @@ def verify_capture(browser):
     def start_routine(page):
         previous = page.evaluate("""() => snapshot?.slots[0]?.sources.find(
             s => s.command === 'show ap radio-summary')?.run_id || null""")
-        page.locator("#device-nav [data-view=settings]").click()
+        open_view(page, "settings")
         with page.expect_response(lambda r: action_response(r, "/api/desktop/devices", "start_all")) as pending:
             page.locator("#start").click()
         assert pending.value.status == 200
@@ -171,6 +172,7 @@ def verify_capture(browser):
                 source.capture?.snapshot_id && source.capture.run_id === source.run_id;
         }""", arg=previous, timeout=10000)
         expect(page.locator("#heading")).to_have_text("실시간 관측")
+        open_stored_tables(page)
 
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
@@ -193,6 +195,7 @@ def verify_capture(browser):
             # A routine start supplies reopenable observations without extra SSH.
             page.locator("#start").click()
             expect(page.locator("#heading")).to_have_text("실시간 관측")
+            open_stored_tables(page)
             expect(page.locator("#capture-controls, #capture-start, #capture-enable, #capture-detail, #capture-target, "
                                 "#capture-pattern, #capture-copy, #capture-copy-status")).to_have_count(0)
             # Navigation follows the start acknowledgement; later WLC logins run
@@ -238,7 +241,8 @@ def verify_capture(browser):
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
             # Reload tab and reopen -> still readable without precision mode or SSH.
             page.reload()
-            page.locator("#device-nav [data-view=observations]").click()
+            open_view(page, "observations")
+            open_stored_tables(page)
             opener.click()
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
             assert len(devices.monitor.requests) == requests_after_start
@@ -309,7 +313,8 @@ def verify_capture(browser):
             second.on("request", lambda req: second_open_keys.append(req.post_data_json["view"])
                       if req.url.endswith("/api/desktop/local-capture") and req.post_data_json["action"] == "open" else None)
             second.goto(base + "devices#settings=" + token)
-            second.locator("#device-nav [data-view=observations]").click()
+            open_view(second, "observations")
+            open_stored_tables(second)
             second.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open').click()
             expect(second.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
             assert second_open_keys and second_open_keys[-1] not in [k for _, k in open_keys]
@@ -317,7 +322,7 @@ def verify_capture(browser):
             assert len(devices.monitor.requests) == requests_after_start
 
             # 6) Normal stop preserves recent snapshot with stopped notice; situational notices (CPU gate, parse_error, evicted, not_collected).
-            second.locator("#device-nav [data-view=settings]").click()
+            open_view(second, "settings")
             second.locator("#slot").select_option("WLC-1")
             second.locator("#stop").click()
             expect(second.locator("#stop")).to_be_disabled()
@@ -465,6 +470,7 @@ def verify_capture_interaction(browser):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(base + "devices#settings=" + token)
             page.locator("#start").click()
+            open_stored_tables(page)
             command = "show ap radio-summary"
             opener = page.locator(f'#source-results tr[data-command="{command}"] .raw-open')
             dialog = page.locator("#capture-view")
@@ -659,16 +665,17 @@ def verify(output):
             expect(page.locator("#notice")).to_contain_text("Windows AWQM")
             page.goto(base + "#settings=" + token)
             expect(page.locator("#heading")).to_have_text("종합 현황")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_view(page, "settings")
             expect(page.locator("#heading")).to_have_text("장비 설정")
             expect(page.locator("#notice")).to_contain_text("WLC 관리 IP")
             expect(page.locator("#start")).to_be_disabled()
             expect(page.locator("#host-inputs :is(input, textarea, select, button, summary)")).to_have_count(1)
             expect(page.locator("#host-inputs #hosts")).to_be_editable()
             expect(page.locator("#settings :is(#trust-host, #fingerprint, #known_hosts)")).to_have_count(0)
-            page.locator("#device-nav [data-view=observations]").click()
+            open_view(page, "observations")
+            open_stored_tables(page)
             expect(page.locator("#readings tbody")).to_have_text("미측정")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_view(page, "settings")
             ids = [f"WLC-{n}" for n in range(1, 8)]
             addresses = "\n".join(f"192.0.2.{n}" for n in range(10, 17))
             page.locator("#hosts").fill(addresses)
@@ -680,6 +687,7 @@ def verify(output):
             if pending.value.post_data_json["hosts"] != addresses.splitlines():
                 raise RuntimeError("Expected address strings only for device registration")
             expect(page.locator("#heading")).to_have_text("실시간 관측")
+            open_stored_tables(page)
             expect(page.locator("#source-results")).to_contain_text("2건 확인")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
@@ -812,7 +820,7 @@ def verify(output):
             page.goto(base + "devices#settings=" + token)
             expect(page.locator("#cards .kpi")).to_have_count(7)
             expect(page.locator("#cards")).to_contain_text(fifth_name)
-            page.locator("#device-nav [data-view=settings]").click()
+            open_view(page, "settings")
             page.locator("#slot").select_option(label=fifth_name)
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Registered WLC names overflow the mobile viewport")
@@ -840,7 +848,7 @@ def verify(output):
                 if other_devices.monitor.requests:
                     raise RuntimeError("Reading a saved hostname initiated a connection")
                 restored.close()
-            page.locator("#device-nav [data-view=operations]").click()
+            open_view(page, "operations")
             page.locator("#interval").fill("120")
             page.locator("#save-interval").click()
             expect(page.locator("#notice")).to_contain_text("수집 주기를 저장")
@@ -851,21 +859,21 @@ def verify(output):
             expect(page.locator("#notice")).to_contain_text("알림 설정을 저장")
             if not devices.profiles.alerts_enabled():
                 raise RuntimeError("Alert preference was not persisted")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_view(page, "settings")
             page.locator("#slot").select_option("WLC-2")
             page.locator("#stop").click()
             expect(page.locator("#stop")).to_be_disabled()
             expect(page.locator("#test-results tr[data-id=WLC-2]")).to_contain_text("점검 중지")
             if devices.monitor.state("WLC-2")["running"]:
                 raise RuntimeError("Stop did not reach collector")
-            page.locator("#device-nav [data-view=operations]").click()
+            open_view(page, "operations")
             devices.monitor.states["WLC-1"].update(status="SSH 연결 실패",running=False)
             alerts = devices.poll_alerts()
             if [a["status"] for a in alerts if a["id"] == "WLC-1"] != ["SSH 연결 실패"] or devices.poll_alerts():
                 raise RuntimeError("Alert deduplication failed")
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
-            page.locator("#device-nav [data-view=operations]").click()
+            open_view(page, "operations")
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
@@ -875,15 +883,15 @@ def verify(output):
             expect(page.locator("#open-service-dashboard")).to_be_enabled()
             page.locator("#open-service-dashboard").click()
             expect(page.locator("#notice")).to_contain_text("승인된 HTTPS 운영 주소를 확인할 수 없습니다")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_view(page, "settings")
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
-            page.locator("#device-nav [data-view=operations]").click()
+            open_view(page, "operations")
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
             if devices.monitor.requests != expected:
                 raise RuntimeError("Handoff must not reconnect to WLC")
-            page.locator("#device-nav [data-view=settings]").click()
+            open_view(page, "settings")
             page.locator("#slot").select_option("WLC-1")
             page.on("dialog", lambda dialog: dialog.accept())
             page.locator("#remove").click()
@@ -898,7 +906,7 @@ def verify(output):
                 raise RuntimeError("Profile removal or browser execution failed")
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
-            page.locator("#device-nav [data-view=operations]").click()
+            open_view(page, "operations")
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()

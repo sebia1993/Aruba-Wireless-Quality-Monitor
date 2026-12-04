@@ -30,6 +30,11 @@ _ROUTES = {
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
+    "/boards.css": ("boards.css", "text/css"),
+    "/incident-workbench.css": ("incident-workbench.css", "text/css"),
+    "/incident-workbench.js": ("incident-workbench.js", "text/javascript"),
+    "/observation-console.css": ("observation-console.css", "text/css"),
+    "/observation-console.js": ("observation-console.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 

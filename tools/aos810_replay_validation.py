@@ -7,6 +7,7 @@ import tempfile
 from threading import Thread
 from unittest.mock import patch
 
+from tools.browser_navigation import open_stored_tables
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.aos8 import merge_radios
@@ -132,6 +133,7 @@ def verify(browser):
             page.goto(url)
             page.locator("#start").click()
             wait_for_routine(page)
+            open_stored_tables(page)
             page.wait_for_function("""() => snapshot?.slots[1]?.sources.some(
                 s => s.command === 'show ap radio-summary' && s.status === 'parsed')""")
             with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/devices") and
@@ -297,6 +299,7 @@ def verify_private_preview(browser, *, mismatched_total=False):
             page.goto(url)
             page.locator("#start").click()
             wait_for_routine(page)
+            open_stored_tables(page)
             source = page.locator(f'#source-results tr[data-slot="WLC-1"][data-command="{RADIO}"]')
             expect(source).to_contain_text("해석 실패")
             with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and

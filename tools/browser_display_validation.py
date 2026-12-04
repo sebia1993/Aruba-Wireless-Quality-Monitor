@@ -3,6 +3,7 @@ import json
 import math
 from pathlib import Path
 
+from tools.browser_navigation import open_view
 from playwright.sync_api import expect
 
 
@@ -28,8 +29,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
-        menu = page.locator(f'nav button[data-view="{view}"]')
-        menu.click()
+        menu = open_view(page, view)
         expect(menu).to_have_attribute("aria-current", "page")
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.
@@ -52,7 +52,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
         }""")
         if issues:
             raise AssertionError(f"Layout {width}x{height}/{dpi}/{zoom}/{view}: {issues}")
-    page.locator('[data-view="radios"]').click()
+    open_view(page, "radios")
     page.locator("#search").fill("DEMO-BROWSER-0001")
     page.get_by_role("button", name="DEMO-BROWSER-0001", exact=True).click()
     expect(page.locator("#detailBody")).to_contain_text("DEMO-BROWSER-0001")

@@ -23,6 +23,8 @@ from urllib.parse import urlsplit, urljoin
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from tools.browser_navigation import open_view
+from tools.observation_console_validation import check_observation_console
 from playwright.sync_api import sync_playwright, expect
 from awqm import __version__
 from awqm.audit import AuditLog
@@ -328,7 +330,7 @@ def check_anchor_and_rf_evidence(page, view):
 
 
 def cross_menu_search(page):
-    page.locator('[data-view="admin"]').click()
+    open_view(page, "admin")
     search = page.get_by_role("search", name="통합 검색")
     search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
     page.locator("#global-wlc").fill("WLC-1")
@@ -523,7 +525,11 @@ def browser_test(output, display_channels=()):
                             page.on("websocket",observe_ws)
                             login(page,url,"operator")
                             expect(page.locator("#content .kpis")).to_be_visible()
-                            page.locator('[data-view="radios"]').click()
+                            if width == 1440:
+                                check_observation_console(page, output, "service")
+                                page.goto(url)
+                                expect(page.locator("#content .kpis")).to_be_visible()
+                            open_view(page, "radios")
                             table=page.locator("#content > .table-wrap tbody tr")
                             expect(table).to_have_count(100)
                             page.get_by_role("button",name="다음",exact=True).click()
@@ -562,7 +568,7 @@ def browser_test(output, display_channels=()):
                             with page.expect_response(lambda r: "/api/interests/remove" in r.url and r.status == 200):
                                 interests.get_by_role("button",name="계정 저장 삭제",exact=True).click()
                             expect(interests.get_by_text("등록된 관심 대상 없음",exact=True)).to_be_visible()
-                            page.locator('[data-view="radios"]').click()
+                            open_view(page, "radios")
                             page.locator("#search").fill("DEMO-BROWSER-0001")
                             expect(table).to_have_count(1)
                             page.get_by_role("button",name="DEMO-BROWSER-0001",exact=True).click()
@@ -606,17 +612,17 @@ def browser_test(output, display_channels=()):
                             require(actual_csv==expected_csv,"native CSV bytes differ from HTTPS response")
                             result["scenarios"][f"{width}x{height}-{theme}-csv"]="pass"
                             page.locator("#close").click()
-                            page.locator('[data-view="clients"]').click()
+                            open_view(page, "clients")
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
                             expect(page.get_by_text("현장 승인된 AP 정밀 조회의 임시 단말 관측",exact=False)).to_be_visible()
                             page.locator("#search").fill("DEMO-BROWSER-0102")
-                            page.locator('[data-view="radios"]').click()
+                            open_view(page, "radios")
                             expect(page.locator("#search")).to_have_value("DEMO-BROWSER-0001")
                             expect(table).to_have_count(1)
                             page.locator("#search").fill("DEMO-BROWSER-0102")
                             expect(page.get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
-                            page.locator('[data-view="history"]').click()
+                            open_view(page, "history")
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.
                             cutoff=int(view.clock())-650
@@ -653,7 +659,7 @@ def browser_test(output, display_channels=()):
                             page.locator("#close").click()
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
-                            page.locator('[data-view="admin"]').click()
+                            open_view(page, "admin")
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
                             expect(page.get_by_role("button",name="관리자 상태 조회",exact=True)).to_have_count(0)
@@ -666,7 +672,7 @@ def browser_test(output, display_channels=()):
                                     "operator selected history endpoint not denied")
                             require(verified_get(context,url,"/api/admin/status",cert)[0]==403,
                                     "operator admin endpoint not denied")
-                            page.locator('[data-view="radios"]').click()
+                            open_view(page, "radios")
                             expect(page.locator("#search")).to_be_enabled()
                             expect(table).to_have_count(1)
                             # The table has its own intentional horizontal scroll;
@@ -734,7 +740,7 @@ def browser_test(output, display_channels=()):
                         found=page.get_by_role("region",name="AP / Radio")
                         expect(found.get_by_text("DEMO-BROWSER-0001",exact=True)).to_be_visible()
                         expect(found).not_to_contain_text("fixture-private-group")
-                        page.locator('[data-view="admin"]').click()
+                        open_view(page, "admin")
                         page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
                         expect(page.get_by_text("7일 이내 만료 임박",exact=False)).to_be_visible()

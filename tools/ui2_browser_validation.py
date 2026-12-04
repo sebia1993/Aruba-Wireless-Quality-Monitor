@@ -9,10 +9,13 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
+from tools.browser_navigation import open_view
 from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture
+from tools.four_screen_validation import check_incident_workbench, check_observation_scope_change
+from tools.observation_console_validation import check_observation_console
 
 
 def scope_request(route):
@@ -38,9 +41,10 @@ def check_layout(browser, url, output, size, scale, theme):
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
+        expect(page.locator("#nav button")).to_have_text(["종합 현황", "실시간 관측", "NOC 상황판", "장애 분석"])
         for view in ("overview", "noc", "radios", "clients", "rf", "workbench", "history", "observations", "settings", "operations"):
-            page.locator('#nav [data-view="' + view + '"]').click()
-            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", view)
+            menu = open_view(page, view)
+            expect(menu).to_have_attribute("aria-current", "page")
             if view in ("overview", "noc", "rf"):
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
@@ -129,9 +133,9 @@ def context_and_scope(browser, url, devices):
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
         assert original>300
-        page.locator('#nav [data-view="noc"]').click()
+        open_view(page, "noc")
         expect(page.get_by_role("button",name="3시간",exact=True)).to_have_attribute("aria-pressed","true")
-        page.locator('#nav [data-view="overview"]').click()
+        open_view(page, "overview")
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
         page.locator("#global-wlc").fill("WLC-2")
         page.locator("#global-band").select_option("5GHz")
@@ -169,6 +173,10 @@ def verify(output):
         page.goto(url)
         expect(page.locator("#content")).to_contain_text("이 범위에서 관측한 WLC가 없습니다.")
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("미측정")
+        page.get_by_role("button", name="장비 등록", exact=True).click()
+        expect(page.locator("#settings")).to_be_visible()
+        expect(page.locator("#username")).to_be_focused()
+        open_view(page, "overview")
         page.locator("#interest-open").click()
         page.get_by_role("button", name="이 PC의 저장 목록 불러오기", exact=True).click()
         expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 대상이 없습니다.")
@@ -179,6 +187,15 @@ def verify(output):
         results = [check_layout(browser, url, output, size, scale, theme)
                    for size in ((1366, 768), (1920, 1080))
                    for scale in (1.25, 1.5) for theme in ("light", "dark")]
+        workbench = check_incident_workbench(browser, url, output)
+        context = browser.new_context(accept_downloads=True)
+        try:
+            observation_page = context.new_page()
+            observation_page.goto(url)
+            check_observation_console(observation_page, output, "desktop")
+        finally:
+            context.close()
+        check_observation_scope_change(browser, url, devices)
         states_and_exports(browser, url)
         context_and_scope(browser, url, devices)
         original_clock = view.clock
@@ -190,7 +207,7 @@ def verify(output):
             expect(page.locator("#content")).to_contain_text("시계열을 연결할 수 있는 최근 Radio가 없습니다.")
             context.close()
         assert not devices.monitor.requests, "viewing triggered device access"
-        result = {"displays": results, "browser": browser.version, "device_connections": 0,
+        result = {"displays": results, "browser": browser.version, "device_connections": 0, "incident_workbench": workbench,
                   "empty_stale_denied_offline_pending_retry": "pass", "keyboard": "pass", "controller_band_and_scroll_context": "pass",
                   "authenticated_desktop_csv": "pass", "evidence_not_retained": "pass"}
         (output / "browser.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")

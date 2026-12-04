@@ -34,6 +34,13 @@ body .sidebar { position:sticky; top:0; height:100vh; overflow:auto; padding:20p
 #nav svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; pointer-events:none; }
 #nav button[aria-current="page"] { color:var(--accent); background:var(--accent-tint); border-color:var(--line); box-shadow:inset 3px 0 var(--accent); }
 #nav button:hover,button:not(:disabled):hover { border-color:var(--accent); }
+#nav button[aria-current="location"],#settings-entry[aria-current],#section-links [aria-current] {
+  color:var(--accent);background:var(--accent-tint);border-color:var(--accent);
+}
+#settings-entry { display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin-bottom:.6rem; }
+#settings-entry svg { width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6; }
+#section-links { display:flex;gap:.4rem;flex-wrap:wrap;margin:0 0 .7rem; }
+body:not([data-screen="overview"]) #first-register { display:none; }
 .session-tools { margin-top:auto; padding:14px 6px 0; font-size:12px; color:var(--muted); }
 .session-tools p { display:block; margin:.25rem 0; }
 body[data-host="desktop"] .service-signout, body[data-host="desktop"] #nav [data-view="admin"] { display:none; }
@@ -46,11 +53,12 @@ main#workspace { padding:0; min-width:0; }
 .workspace-heading { display:flex; align-items:center; flex-wrap:wrap; gap:.7rem; margin-bottom:1rem; }
 .workspace-heading h2 { margin:0 auto 0 0; font-size:clamp(23px,2vw,30px); letter-spacing:-.045em; }
 #last-published { font-size:.82rem; color:var(--muted); }
-#global-search { min-width:0; width:100%; max-width:none; display:flex; flex-wrap:wrap; align-items:end; gap:.7rem 1.2rem; background:var(--panel); border:1px solid var(--line); padding:.65rem .85rem; border-radius:8px; margin:0 0 .75rem; }
-#global-search .search-actions { display:flex; flex-wrap:wrap; align-items:end; gap:.35rem; }
-#global-search .global-filters { display:flex; flex-wrap:wrap; gap:.4rem .65rem; align-items:end; }
-#global-search .global-filters label { font-size:.72rem; color:var(--muted); }
-#global-search .global-filters input,#global-search .global-filters select { width:8rem; min-height:1.9rem; }
+#global-search { min-width:0;display:flex;margin:0; }
+#global-search .search-actions { display:flex;flex-wrap:wrap;align-items:center;gap:.35rem; }
+#scope-controls { display:flex;flex-wrap:wrap;align-items:end;gap:.55rem .85rem;margin-bottom:.75rem; }
+.global-filters { display:flex;flex-wrap:wrap;gap:.4rem .65rem;align-items:end; }
+.global-filters label { font-size:.75rem;color:var(--muted); }
+.global-filters input,.global-filters select { width:8rem;min-height:1.9rem; }
 #global-search #global-query { width:clamp(9rem,19vw,23rem); }
 button,input,select,textarea { font:inherit; color:var(--fg); border-radius:6px; border:1px solid var(--line); background:var(--field); }
 button,input,select { padding:.38rem .64rem; min-height:32px; }
@@ -102,8 +110,10 @@ body[data-screen="noc"] .workspace-body:fullscreen { overflow:auto; background:v
  #nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,6rem),1fr)); gap:.2rem; padding:2px 0 .45rem; } #nav button { min-width:0; white-space:normal; gap:.35rem; padding:.3rem .4rem; line-height:1.25; } #nav svg{width:14px;}
  .session-tools { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; padding:0; }
  .topbar { min-height:34px; } .workspace-body { padding:.75rem; }
- #global-search,#global-search .global-filters { gap:.4rem; }
- #global-search .global-filters label { width:auto; } #global-search .global-filters input,#global-search .global-filters select { width:6.8rem; }
+ .topbar { flex-wrap:wrap; } #global-search { max-width:100%; }
+ .global-filters { gap:.4rem; }
+ .global-filters label { width:auto; } .global-filters input,.global-filters select { width:6.8rem; }
+ #settings-entry { width:auto;margin:0; }
  #detail:not([hidden]) { width:100%; } .ui-panels { gap:.55rem; }
 }
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
