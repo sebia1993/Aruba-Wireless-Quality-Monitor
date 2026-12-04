@@ -5,19 +5,19 @@ plan_version: v1.1
 branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 current_stage: S06
-stage_status: IN_PROGRESS
-current_checkpoint: S06-01
-last_completed_checkpoint: S05-05
+stage_status: AWAITING_APPROVAL
+current_checkpoint: S06-05
+last_completed_checkpoint: S06-05
 last_approved_stage: S05
-active_agent: Antigravity
-updated_at_kst: 2026-12-04T22:14:00+09:00
-last_product_commit: d3c59149829eb5b71ef552f82a41b9e96d80c630
-last_verified_product_commit: d3c59149829eb5b71ef552f82a41b9e96d80c630
+active_agent: none
+updated_at_kst: 2026-12-04T22:43:00+09:00
+last_product_commit: e8333be436b4b0a99e7998aef8360d16057382e2
+last_verified_product_commit: e8333be436b4b0a99e7998aef8360d16057382e2
 last_verified_tests:
-  - "S05 full unittest on d3c59149: python -m unittest discover -s tests -v (1090 ran: 1089 passed, 0 failed, 1 skipped)"
-  - "S05 clean-SHA checks on d3c59149: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S05 Chromium UI (PASS, 0 page errors, 0 extra SSH)"
-  - "S05 browser gates on d3c59149: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "S06-02~S06-05: RE-009 실시간 관측 하위 메뉴 재구성 (B) — WLC/AP/단말 3탭 및 상세 화면, AP 보조 보기(전체 Radio/SSID·BSSID), 공통 수집 진단, 권한/비수집 범위 고지 및 회귀 검증"
+  - "S06 full unittest on e8333be4: python -m unittest discover -s tests -v (1099 ran: 1098 passed, 0 failed, 1 skipped)"
+  - "S06 clean-SHA checks on e8333be4: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S06 Chromium UI (PASS: Desktop+Service operator/admin, 0 page errors, 0 extra SSH)"
+  - "S06 browser gates on e8333be4: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
+next_action: "사용자 S06 결과 검토 및 승인 대기 (S07 RE-006 실시간 관측 및 분석 메인 메뉴 통합은 명시적 'S06 결과 승인, S07 시작 승인' 후 착수)"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -25,7 +25,7 @@ next_stage_authorized: false
 
 ## 단계별 현황표
 
-> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 5/9 (RE-004, RE-001, RE-002, RE-003, RE-005) · 단계 검증 완료: 6/11 (S00·S01·S02·S03·S04·S05 승인) · 사용자 결과 승인: 6/11 (S00, S01, S02, S03, S04, S05)
+> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 6/9 (RE-004, RE-001, RE-002, RE-003, RE-005, RE-009) · 단계 검증 완료: 7/11 (S00~S05 승인 · S06 검증 완료/승인 대기) · 사용자 결과 승인: 6/11 (S00, S01, S02, S03, S04, S05)
 
 | 단계 | 요구사항 | 상태 | 사용자 단계 승인 | 검증 증거 |
 |---|---|---|---|---|
@@ -35,7 +35,7 @@ next_stage_authorized: false
 | S03 | RE-002 | APPROVED | 결과 승인 (2026-12-04) | [S03.md](evidence/S03.md) |
 | S04 | RE-003 | APPROVED | 결과 승인 (2026-12-04) | [S04.md](evidence/S04.md) |
 | S05 | RE-005 | APPROVED | 결과 승인 (2026-12-04) | [S05.md](evidence/S05.md) |
-| S06 | RE-009 | IN_PROGRESS | 시작 승인 (2026-12-04, 결과 승인 대기) | [S06.md](evidence/S06.md) (진행 중) |
+| S06 | RE-009 | AWAITING_APPROVAL | 시작 승인 (2026-12-04, 결과 승인 대기) | [S06.md](evidence/S06.md) (검증 완료) |
 | S07 | RE-006 | NOT_STARTED | 미승인 | 없음 |
 | S08 | RE-007 | NOT_STARTED | 미승인 | 없음 |
 | S09 | RE-008 | NOT_STARTED | 미승인 | 없음 |
@@ -44,10 +44,10 @@ next_stage_authorized: false
 ## 현재 단계 체크포인트 (S06 — RE-009 실시간 관측 하위 메뉴 재구성 (B))
 
 - [x] `S06-01`: 기존 WLC, AP 인벤토리, Radio, SSID/BSSID, 단말, 명령 결과의 기능/필드/권한/이력/API 대응표 작성. 최종 3탭 및 상세 조회 동선 설계.
-- [ ] `S06-02`: WLC 탭 구성(등록/수집/멤버십/부하). AP 탭은 물리 AP 중심 목록과 상세 화면(인벤토리, Radio·RF, SSID/BSSID, 연결 단말, 이력). 원본 AP 관측과 물리 식별이 불명확한 출처별 관측을 분리.
-- [ ] `S06-03`: 단말 탭 및 상세 구성. 일반 연결/Association 관측과 승인된 Health/SNR/Retry/Airtime 상세의 권한·보유 범위를 표시. 수집/저장하지 않은 정보는 제공 가능하다고 주장하지 않음.
-- [ ] `S06-04`: AP 화면에서 전체 Radio 비교, SSID 전체 집계, BSSID 검색을 보조 보기/필터로 유지. 수집 진단은 상단 수집 상태/대상 상세로 접근하는 공통 진단 화면으로 준비. 현재는 기존 원문 접근을 끊지 않는다.
-- [ ] `S06-05`: AP/WLC/단말 검색·상세·페이지 이동·이력·복귀·필터·권한·데이터 미측정·대량 합성 행 테스트. 중복 개발 또는 기능 누락 방지.
+- [x] `S06-02`: WLC 탭 구성(등록/수집/멤버십/부하). AP 탭은 물리 AP 중심 목록과 상세 화면(인벤토리, Radio·RF, SSID/BSSID, 연결 단말, 이력). 원본 AP 관측과 물리 식별이 불명확한 출처별 관측을 분리.
+- [x] `S06-03`: 단말 탭 및 상세 구성. 일반 연결/Association 관측과 승인된 Health/SNR/Retry/Airtime 상세의 권한·보유 범위를 표시. 수집/저장하지 않은 정보는 제공 가능하다고 주장하지 않음.
+- [x] `S06-04`: AP 화면에서 전체 Radio 비교, SSID 전체 집계, BSSID 검색을 보조 보기/필터로 유지. 수집 진단은 상단 수집 상태/대상 상세로 접근하는 공통 진단 화면으로 준비. 현재는 기존 원문 접근을 끊지 않는다.
+- [x] `S06-05`: AP/WLC/단말 검색·상세·페이지 이동·이력·복귀·필터·권한·데이터 미측정·대량 합성 행 테스트. 중복 개발 또는 기능 누락 방지.
 
 ## 사용자 승인 이력
 
