@@ -39,7 +39,9 @@ function portBoundaryLabel(value){
 }
 function metric(n,v){const b=el("div",null,"kpi");b.append(el("span",n),el("strong",v??"미확인"));return b;}
 function notice(s){$("notice").textContent=s;}
-function invalidate(){window.AwqmObservation?.reset();for(const id of ["inventory-ip","inventory-group"]){const field=$(id);if(field){field.value="";field.disabled=true;}}sessionGeneration++;interestSyncSeq++;knownServerUnloaded=0;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
+function invalidate(){
+  $("global-wlc-options")?.replaceChildren();
+  window.AwqmObservation?.reset();for(const id of ["inventory-ip","inventory-group"]){const field=$(id);if(field){field.value="";field.disabled=true;}}sessionGeneration++;interestSyncSeq++;knownServerUnloaded=0;interestTargets.clear();$("interest-open").disabled=true;expired=true;closeUpdates();setWsStatus("세션 만료");snapshot=null;selected=null;incidentPanel=null;submittedSearch="";submittedFilters={controller:"",band:"",radioFreshness:"",radioRisk:"",incidentStatus:""};refreshSearchClients=null;for(const id of ["search","global-query","global-wlc","global-band","global-radio-freshness","global-radio-risk","global-incident-status"]){$(id).value="";$(id).disabled=true;}document.body.classList.remove("detail-page");$("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));$("detail").hidden=true;$("detailBody").replaceChildren();notice("인증 세션 만료");}
 async function request(path){const r=await hostFetch(path,{cache:"no-store"});if(r.status===401){invalidate();throw Error("expired");}if(!r.ok)throw Object.assign(Error("unavailable"),{status:r.status});return r.json();}
 function neighborPanel(r){
   const panel=el("section");panel.append(el("h3","RF Neighbor 관측"),el("p","논리적 RF 관계 · 물리 위치 또는 실제 간섭 원인 확정 아님"));
@@ -2058,6 +2060,10 @@ function openObservation(tab, filters={}) {
 }
 function renderBoard(c) {
   if(!overviewData){c.append(el("p",overviewError || "저장된 관측 조회 중"));return;}
+  if(!Object.values(boardFilters).some(Boolean)){
+    const options=(overviewData.controllers || []).map(row=>new Option(row.id,row.id));
+    $("global-wlc-options").replaceChildren(...options);
+  }
   unified.renderView(c,view,overviewData,{
     navigate,observe:openObservation,radio:openRadio,incident:openIncident,notify:notice,limited:Object.values(boardFilters).some(Boolean),
     trendLabel:[boardFilters.controller || "전체 WLC",boardFilters.band || "전체 대역","Radio 평균"].join(" · "),
@@ -2258,6 +2264,7 @@ function navigate(v){
 }
 if(unified)window.awqmNavigate=navigate;
 if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
+  $("global-wlc-options").replaceChildren();
   if(expired)return;
   window.AwqmObservation?.reset();
   revision++;clientVersion++;incidentVersion++;busy=false;

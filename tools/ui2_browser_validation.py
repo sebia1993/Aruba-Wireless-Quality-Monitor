@@ -37,6 +37,7 @@ def check_layout(browser, url, output, size, scale, theme):
         page.goto(url)
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
+        expect(page.locator('#global-wlc-options option[value="WLC-1"]')).to_have_count(1)
         expect(page.locator(".history-chart svg")).to_be_visible()
         page.keyboard.press("Tab")
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()

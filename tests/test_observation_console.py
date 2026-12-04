@@ -55,6 +55,28 @@ class ObservationConsoleTests(unittest.TestCase):
         self.assertTrue(all(r["전체 일치 행"] == r["내보낸 행"] == "2" for r in rows))
         self.assertNotIn(b"02:00:", payload)
 
+    def test_ap_group_counts_only_scoped_radio_identities_and_measured_clients(self):
+        from dataclasses import replace
+        ap = "lab:02:00:00:00:00:01"
+        base = Radio(ap+":0", ap, "=A", "WLC-1", "5GHz", 44, 2001, 0, None, -93,
+                     clients=0, source="aos8-cli-unvalidated")
+        other = replace(base, radio_id=ap+":1", ap_name="alias", band="2.4GHz", channel=6, clients=3)
+        self.view.store.save_batch([base, other])
+        self.view.clock = lambda: 2001
+        self.view.publish({}, [(r.radio_id,2001) for r in (base,other)])
+        def group(**scope):
+            rows = self.view.page(grain="ap", freshness=scope.pop("freshness","observed"), **scope)["rows"]
+            return next(row["ap_summary"] for row in rows if row["ap_name"] in ("=A","alias"))
+        self.assertEqual(group()["radio_count"], 2)
+        self.assertEqual(group()["bands"], ["2.4GHz","5GHz"])
+        self.assertEqual(group()["client_sum"], 3)
+        self.assertEqual(group(band="5GHz")["client_sum"], 0)
+        self.assertEqual(group(query="alias")["radio_count"], 1)
+        self.view.publish({}, [(base.radio_id,2001)])
+        self.assertIsNone(group(freshness="")["client_sum"])
+        self.view.clock = lambda: 2100
+        self.assertIsNone(group(freshness="")["client_sum"])
+
     def test_attention_scope_respects_current_attestation_and_excludes_resolved(self):
         for row, status in zip(self.view.rows, ("PERSISTENT", "WATCH", "RESOLVED", "DETECTED")):
             row.update(risk_status=status, approval_until=1999 if status=="WATCH" else 2050)

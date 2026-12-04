@@ -34,6 +34,24 @@ def _physical_ap(row):
         return ap
     return None
 
+
+def _ap_summary(members, stale, now):
+    """Summarize only the Radio rows included by this request, before AP pagination."""
+    controllers = sorted({row["controller"] for row in members})
+    bands = sorted({row["band"] for row in members})
+    observed = sum(not stale and row["freshness"] == "observed" for row in members)
+    stamps = {row["observed_at"] for row in members}
+    counts = [row["clients"] for row in members]
+    comparable = (observed == len(members) and len(controllers) == 1 and len(stamps) == 1
+                  and 0 <= now - members[0]["observed_at"] <= 90 and None not in counts)
+    total_clients = sum(counts) if comparable else None
+    if total_clients is not None and total_clients > 2**53-1:
+        total_clients = None
+    states = [row["risk_status"] if _quality_visible(row, stale, now) else "UNKNOWN" for row in members]
+    state = min(states, key=lambda key:_RISK_ORDER.get(key, 4))
+    return {"radio_count":len(members), "observed_radio_count":observed, "controllers":controllers,
+            "bands":bands, "risk_status":state, "client_sum":total_clients}
+
 class DiagnosticView:
     def __init__(self,store,clock,key=None,incidents=None,association_history=None,
                  selected_history=None, selected_controllers=(),
@@ -88,7 +106,10 @@ class DiagnosticView:
                             addr,group,until,_=claim
                             self.inventory_filters[token]=(self.token("inventory-ip\0"+addr),
                                 self.token("inventory-group\0"+group) if group else None,min(until,q["valid_until"]))
+                    clients = r.get("clients")
                     rows.append(dict(id=token,ap_name=r["ap_name"],controller=r["controller"],band=r["band"],
+                        radio_slot=r["radio_id"][len(physical)+1:] if physical else None,
+                        clients=clients if type(clients) is int and 0 <= clients <= 2**53-1 else None,
                         channel=r["channel"],utilization=r["utilization"],interference=r["interference"],
                         noise=r["noise"],observed_at=r["observed_at"],
                         freshness="observed" if live else "stale_or_unconfirmed",
@@ -187,15 +208,17 @@ class DiagnosticView:
             if grain=="ap":
                 # Only the physical identity recorded at collection can group Radios.
                 # The public row carries an opaque Radio anchor, never the hardware ID.
-                representatives={}
+                groups={}
                 for row in rows:
                     physical=self.ap_index.get(row["id"])
                     if physical:
-                        representatives.setdefault(physical,row)
-                rows=list(representatives.values())
+                        groups.setdefault(physical,[]).append(row)
+                rows=[group[0] for group in groups.values()]
             data=[]
             for r in rows[(page-1)*size:page*size]:
                 x=dict(r)
+                if grain=="ap":
+                    x["ap_summary"]=_ap_summary(groups[self.ap_index[r["id"]]],stale,now)
                 if stale:x["freshness"]="stale_or_unconfirmed"
                 anchor=x.pop("ap_anchor",None)
                 if not stale and x["freshness"]=="observed" and anchor:

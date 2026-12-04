@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from pathlib import Path
 import tempfile
 import threading
+from unittest.mock import patch
 
 from playwright.sync_api import expect
 
@@ -27,6 +28,10 @@ def check_observation_console(page, output, host):
     expect(results).to_contain_text("102건")
     expect(work.get_by_label("관측 정렬")).to_have_value("risk")
     expect(results.locator("tbody tr").first).to_contain_text("DEMO-BROWSER-0102")
+    high = results.locator("tbody tr").first
+    expect(high.locator(".observation-percent[data-tone=high] meter")).to_have_js_property("value",85)
+    expect(high.get_by_role("button",name="원문",exact=True)).to_be_visible()
+    page.screenshot(path=output / ("observations-" + host + ".png"), animations="disabled")
     work.get_by_role("button", name="다음 페이지").click()
     expect(results).to_contain_text("2 / 3")
     work.get_by_role("button", name="이전 페이지").click()
@@ -36,7 +41,7 @@ def check_observation_console(page, output, host):
     work.get_by_label("관측 AP 또는 WLC 검색").fill("DEMO-BROWSER-0001")
     work.get_by_role("button", name="검색 적용").click()
     expect(results.locator("tbody tr")).to_have_count(1)
-    page.screenshot(path=output / ("observations-" + host + ".png"), animations="disabled")
+    expect(results.locator("tbody .observation-percent").first).to_contain_text("40%")
     with page.expect_download() as download:
         work.get_by_text("Radio CSV", exact=True).click()
     assert download.value.suggested_filename == "awqm-observed-radios.csv"
@@ -61,8 +66,10 @@ def check_observation_console(page, output, host):
     work.locator("[data-observation-tab=ap]").click()
     expect(results).to_contain_text("관측된 물리 AP")
     expect(results.locator("tbody tr")).to_have_count(1)
+    expect(results.locator("tbody tr").first).to_contain_text("1개")
     work.get_by_role("button",name="범위 해제").click()
     expect(results).to_contain_text("관측된 물리 AP")
+    expect(results.locator("tbody tr").first).to_contain_text("2개")
     results.locator("tbody button").first.click()
     expect(page.get_by_role("region", name="동일 AP Radio 비교").locator("tbody tr")).to_have_count(2)
     page.get_by_role("dialog").get_by_role("button",name="닫기").click()
@@ -82,6 +89,10 @@ def check_channel_capture(browser, output):
         def __init__(self):
             super().__init__(1)
             self.commands = []
+            command = "show ap radio-summary"
+            self.responses[command] = (self.responses[command]
+                .replace("-94/ 94/ 5","-94/75/30".ljust(len("-94/ 94/ 5")))
+                .replace("-96/ 24/ 2","-96/ 0/ -".ljust(len("-96/ 24/ 2"))))
 
         def run_response(self, command, *, target=None, timeout=30, idle_timeout=10, capture=None):
             self.commands.append(command)
@@ -114,10 +125,14 @@ def check_channel_capture(browser, output):
                     tile.click()
                     result = page.locator(".observation-results")
                     expect(result.locator("tbody tr")).to_have_count(1)
+                    expect(result.locator(".observation-percent[data-tone=high]")).to_have_count(2)
+                    expect(result.locator(".observation-percent meter")).to_have_js_property("value",75)
                     result.get_by_role("button", name=shell.ap, exact=True).click()
                     drawer = page.get_by_role("dialog", name=shell.ap, exact=True)
                     expect(drawer.get_by_role("region", name="동일 AP Radio 비교").locator("tbody tr")).to_have_count(2)
-                    drawer.get_by_role("button", name="CLI 원문", exact=True).click()
+                    drawer.get_by_role("button",name="닫기").click()
+                    result.get_by_role("button", name="원문", exact=True).click()
+                    expect(drawer.get_by_role("button",name="CLI 원문",exact=True)).to_have_attribute("aria-pressed","true")
                     drawer.get_by_role("button", name="이 시점의 원문 열기", exact=True).click()
                     capture = page.locator("#capture-data")
                     expect(capture.locator("pre.cli-raw-output")).to_have_text(shell.responses["show ap radio-summary"])
@@ -128,8 +143,20 @@ def check_channel_capture(browser, output):
                     page.screenshot(path=output / "channel-radio-source.png", animations="disabled")
                     page.locator("#capture-close").click()
                     expect(drawer).to_be_visible()
+                    drawer.get_by_role("button",name="닫기").click()
+                    page.get_by_role("button",name="범위 해제").click()
+                    low = result.locator("tbody tr").filter(has_text="2.4GHz")
+                    expect(low.locator(".observation-percent meter")).to_have_js_property("value",0)
+                    expect(low.locator(".observation-percent[data-tone=unknown]")).to_have_text("미측정")
+                    view = diagnostics.view()
+                    with patch.object(view, "clock", return_value=view.clock()+600):
+                        page.evaluate("() => window.AwqmObservation.refresh()")
+                        old = result.locator("tbody tr").filter(has_text="5GHz")
+                        expect(old.locator(".observation-percent[data-tone=old]")).to_have_count(2)
+                        expect(old.locator(".observation-percent").first).to_contain_text("이전 75%")
                     assert len(shell.commands) == command_count, "Reading the source issued another device command"
-                    return {"radio_rows":1, "same_ap_radios":2, "exact_raw_and_parsed_rows":2, "extra_device_commands":0}
+                    return {"radio_rows":1, "same_ap_radios":2, "exact_raw_and_parsed_rows":2, "extra_device_commands":0,
+                            "row_source_shortcut":True, "high_zero_missing_stale_metrics":True}
                 finally:
                     server.shutdown()
                     worker.join()

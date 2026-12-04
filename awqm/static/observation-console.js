@@ -22,6 +22,39 @@ window.AwqmObservation = (() => {
     badge.dataset.state=r.risk_status||"UNKNOWN";
     return badge;
   }
+  function percentage(raw, stale, utilization) {
+    const cell=node("span",null,"observation-percent");
+    if(!Number.isFinite(raw)||raw<0||raw>100){cell.textContent="미측정";cell.dataset.tone="unknown";return cell;}
+    cell.dataset.tone=stale?"old":raw>=(utilization?75:30)?"high":"normal";
+    cell.append(node(utilization?"strong":"span",(stale?"이전 ":"")+raw+"%"));
+    if(utilization){
+      const meter=node("meter");meter.min=0;meter.max=100;meter.value=raw;
+      meter.setAttribute("aria-hidden","true");cell.append(meter);
+    }
+    return cell;
+  }
+  function radioLink(r) {
+    const name=button(r.ap_name||"이름 미확인",()=>showRadio(r));
+    name.className="observation-link";name.dataset.observationId=r.id;return name;
+  }
+  function radioCells(r) {
+    const name=node("div",null,"observation-identity");name.append(radioLink(r));
+    if(r.radio_slot!=null)name.append(node("small","Radio "+r.radio_slot,"observation-meta"));
+    const stale=r.freshness!=="observed", status=node("div",null,"observation-row-state");
+    status.append(statusBadge(r),node("small",fresh(r),"observation-meta"));
+    const source=button("원문",()=>showRadio(r,"cli"));source.className="observation-source";source.dataset.observationId="cli-"+r.id;
+    const clients=r.clients==null?"미측정":(stale?"이전 ":"")+r.clients;
+    return [name,r.controller,r.band,r.channel,percentage(r.utilization,stale,true),
+      percentage(r.interference,stale,false),r.noise,clients,status,time(r.observed_at),source];
+  }
+  function apCells(r) {
+    const group=r.ap_summary, radios=node("div",null,"observation-identity");
+    radios.append(node("strong",group.radio_count+"개"),node("small",group.bands.join(" · "),"observation-meta"));
+    const state=node("div",null,"observation-row-state");
+    state.append(statusBadge(group),node("small","최근 관측 "+group.observed_radio_count+" / "+group.radio_count,"observation-meta"));
+    const details=button("Radio 상세",()=>showRadio(r));details.dataset.observationId="ap-"+r.id;
+    return [radioLink(r),group.controllers.join(" · "),radios,value(group.client_sum),state,details];
+  }
   function table(headers, rows) {
     const wrap=node("div",null,"table-wrap"), t=node("table"), head=t.createTHead().insertRow(), body=t.createTBody();
     for(const h of headers){const th=node("th",h);th.scope="col";head.append(th);}
@@ -55,7 +88,7 @@ window.AwqmObservation = (() => {
     });
     d.showModal();return d;
   }
-  function detailTabs(parent, show) {
+  function detailTabs(parent, show, initial="metrics") {
     const bar=node("div",null,"observation-tabs"), body=node("div",null,"observation-drawer-body");
     let generation=0;
     function select(key) {
@@ -67,7 +100,7 @@ window.AwqmObservation = (() => {
     for(const [key,label] of [["metrics","관측 상세"],["trend","품질 추세"],["cli","CLI 원문"]]){
       const b=button(label,()=>select(key));b.dataset.section=key;bar.append(b);
     }
-    parent.append(bar,body);select("metrics");
+    parent.append(bar,body);select(initial);
   }
   function localRow(headers,row,name,controller) {
     const ap=row[headers.indexOf("AP 이름")], d=dialog(ap||name,[controller,name,"수집 표"].filter(Boolean).join(" · "));
@@ -115,7 +148,7 @@ window.AwqmObservation = (() => {
     }
     load(1);
   }
-  function showRadio(r) {
+  function showRadio(r, initial="metrics") {
     const d=dialog(r.ap_name||"AP / Radio", [r.controller,r.band,time(r.observed_at)].join(" · "));
     const summary=node("div",null,"observation-detail-status");
     summary.append(statusBadge(r),node("span",fresh(r),"observation-meta"));
@@ -152,7 +185,7 @@ window.AwqmObservation = (() => {
           if(isCurrent())window.AwqmUnified.captureEvidence(info,box=>source.replaceChildren(box));
         }).catch(()=>{if(isCurrent())source.replaceChildren(node("p","같은 수집의 원문 보관 상태를 조회할 수 없습니다."));});
       }
-    });
+    },initial);
   }
   function localActive() {
     return desktop && (tab==="commands"||tab==="ssid"||(tab==="ap"&&
@@ -242,13 +275,11 @@ window.AwqmObservation = (() => {
       if(!data.rows.length&&page>1){page=Math.max(1,Math.ceil(data.total/data.size));return refresh();}
       result.append(node("h3",tab==="ap"?"관측된 물리 AP":"Radio 품질 관측"));
       if(!data.rows.length){result.append(node("p","이 범위에 저장된 "+(tab==="ap"?"물리 AP":"Radio")+" 관측이 없습니다."));return;}
-      if(tab==="ap")result.append(node("p","수집 시점의 물리 식별이 확인된 AP와 대표 Radio입니다."));
-      const rows=data.rows.map(r=>{
-        const name=button(r.ap_name||"이름 미확인",()=>showRadio(r));name.className="observation-link";
-        name.dataset.observationId=r.id;
-        return [name,r.controller,r.band,r.channel,r.utilization,r.interference,r.noise,statusBadge(r),fresh(r),time(r.observed_at)];
-      });
-      result.append(table(["AP","WLC","대역","채널","사용률 %","간섭률 %","Noise dBm","정책 상태","수집 상태","관측 시각"],rows));
+      if(tab==="ap"){
+        result.append(table(["AP 이름","출처 WLC","Radio (선택 범위)","최근 관측 연결 수 합계","관측 상태","상세"],data.rows.map(apCells)));
+      }else{
+        result.append(table(["AP 이름 / Radio","출처 WLC","대역","채널","사용률","간섭률","NF dBm","관측 연결 수","상태","관측 시각","근거"],data.rows.map(radioCells)));
+      }
       const pages=Math.max(1,Math.ceil(data.total/data.size)), foot=node("div",null,"observation-pager");
       const prev=button("이전 페이지",()=>{page--;refresh();}), next=button("다음 페이지",()=>{page++;refresh();});
       prev.disabled=page===1;next.disabled=page>=pages;
