@@ -13,28 +13,35 @@ from tools.installed_app_validation import verified_uninstaller
 class DesktopShortcutTests(unittest.TestCase):
     def test_shell_resolves_only_the_explicit_matching_ico(self):
         import shutil
-        from win32com.client import Dispatch
+        import pythoncom
+        from win32com.shell import shell
         from tools.installed_app_validation import verify_desktop_shortcut
 
         icon = Path(__file__).resolve().parents[1] / "awqm/assets/app.ico"
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            desktop = root / "redirected 한글 Desktop"
-            desktop.mkdir()
+            root = Path(tmp) / "한글 📁"
+            desktop = root / "redirected Desktop"
+            desktop.mkdir(parents=True)
             app = root / "program" / "AWQM.exe"
             asset = app.parent / "_internal/awqm/assets/app.ico"
             asset.parent.mkdir(parents=True)
             app.touch()
             shutil.copyfile(icon, asset)
             link = desktop / "Aruba Wireless Quality Monitor.lnk"
-            shell_link = Dispatch("WScript.Shell").CreateShortcut(str(link))
-            shell_link.TargetPath = str(app)
-            shell_link.WorkingDirectory = str(app.parent)
-            shell_link.Save()
+            shell_link = pythoncom.CoCreateInstance(
+                shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink)
+            shell_link.SetPath(str(app))
+            shell_link.SetWorkingDirectory(str(app.parent))
+            persist_file = shell_link.QueryInterface(pythoncom.IID_IPersistFile)
+            persist_file.Save(str(link), 0)
             with self.assertRaisesRegex(RuntimeError, "icon location"):
                 verify_desktop_shortcut(desktop, app, icon)
-            shell_link.IconLocation = f"{asset},0"
-            shell_link.Save()
+            shell_link.SetIconLocation(str(asset), 1)
+            persist_file.Save(str(link), 0)
+            with self.assertRaisesRegex(RuntimeError, "icon location"):
+                verify_desktop_shortcut(desktop, app, icon)
+            shell_link.SetIconLocation(str(asset), 0)
+            persist_file.Save(str(link), 0)
             evidence = verify_desktop_shortcut(desktop, app, icon)
             self.assertEqual(evidence["icon_sha256"], hashlib.sha256(icon.read_bytes()).hexdigest())
             self.assertEqual(evidence["frame_sizes"], [16, 20, 24, 32, 48, 64, 128, 256])

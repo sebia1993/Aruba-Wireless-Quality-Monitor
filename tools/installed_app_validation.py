@@ -274,8 +274,12 @@ def verify_desktop_shortcut(desktop, app, source_icon):
     inspect = """
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AWQM_VERIFY_SHORTCUT)
-[pscustomobject]@{target=$link.TargetPath; working=$link.WorkingDirectory; icon=$link.IconLocation} | ConvertTo-Json -Compress
+$shell = New-Object -ComObject Shell.Application
+$folder = $shell.Namespace([IO.Path]::GetDirectoryName($env:AWQM_VERIFY_SHORTCUT))
+$link = $folder.ParseName([IO.Path]::GetFileName($env:AWQM_VERIFY_SHORTCUT)).GetLink
+$icon = ''
+$index = $link.GetIconLocation([ref]$icon)
+[pscustomobject]@{target=$link.Path; working=$link.WorkingDirectory; icon=$icon; index=$index} | ConvertTo-Json -Compress
 """
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     read = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", inspect],
@@ -287,10 +291,9 @@ $link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AWQM_VERIFY_SH
     if (not Path(fields["target"]).samefile(app)
             or not Path(fields["working"]).samefile(app.parent)):
         raise RuntimeError("Desktop shortcut target or working directory differs from the installed app")
-    icon_path, separator, index = fields["icon"].rpartition(",")
     installed = app.parent / "_internal/awqm/assets/app.ico"
-    icon = Path(icon_path.strip().strip('"'))
-    if not separator or index.strip() != "0" or not icon.is_file() or not icon.samefile(installed):
+    icon = Path(fields["icon"] or "")
+    if fields["index"] != 0 or not icon.is_file() or not icon.samefile(installed):
         raise RuntimeError("Desktop shortcut icon location is not the installed application ICO at index 0")
     data = icon.read_bytes()
     if data != source_icon.read_bytes():
