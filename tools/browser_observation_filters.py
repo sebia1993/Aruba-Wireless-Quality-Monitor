@@ -98,7 +98,8 @@ def verify(browser, server):
             assert not devices.monitor.requests
             # Starting/stopping routine collection is explicit and keeps the chosen filters.
             open_view(page, "overview")
-            page.locator("#overview-start").click()
+            page.locator("#inspection-toggle").click()
+            open_view(page, "observations")
             open_stored_tables(page)
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
             expected_starts = [("WLC-1", False), ("WLC-2", False)]

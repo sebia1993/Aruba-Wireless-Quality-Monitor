@@ -31,6 +31,24 @@ def _confirmed_links(cluster, now, allowed):
     return links
 
 
+def selected_radios(view, filters, available, now):
+    """Yield the same public search, freshness and policy population on both boards."""
+    query = filters.get("q", "").casefold()
+    freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
+    for row in view.rows:
+        if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
+            continue
+        current = available and row["freshness"] == "observed"
+        state = row["risk_status"] if _quality_visible(row, not available, now) else "UNKNOWN"
+        if freshness and freshness != ("observed" if current else "stale_or_unconfirmed"):
+            continue
+        if risk == "attention" and state not in ATTENTION_RISK_STATES:
+            continue
+        if risk and risk != "attention" and state != risk:
+            continue
+        yield row, current, state
+
+
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True):
     query = filters.get("q", "").casefold()
     controller, band = filters.get("controller", ""), filters.get("band", "")
@@ -47,18 +65,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         utilization_sum, utilization_samples, radio_states = Counter(), Counter(), Counter()
         newest = None
         attention = []
-        for row in view.rows:
+        for row, current, state in selected_radios(view, filters, available, now):
             if not matches(row, controller, band):
-                continue
-            if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
-                continue
-            current = available and row["freshness"] == "observed"
-            state = row["risk_status"] if _quality_visible(row, not available, now) else "UNKNOWN"
-            if freshness and freshness != ("observed" if current else "stale_or_unconfirmed"):
-                continue
-            if risk == "attention" and state not in ATTENTION_RISK_STATES:
-                continue
-            if risk and risk != "attention" and state != risk:
                 continue
             slot = row["controller"]
             controllers_with_rows.add(slot)

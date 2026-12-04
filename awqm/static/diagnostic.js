@@ -136,7 +136,7 @@ function historyChart(report){
     shape("text",{x:34,y:y+4,"text-anchor":"end",class:"chart-text"},p+"%");
   }
   const raw=report.resolution==="raw",tf=raw?"observed_at":"bucket";
-  const gap=raw?360:report.resolution==="5m"?300:3600;
+  const gap=report.resolution==="scope"?report.bucket_seconds:raw?360:report.resolution==="5m"?300:3600;
   for(const [key,cls] of [[raw?"utilization":"utilization_avg","chart-util"],[raw?"interference":"interference_avg","chart-interf"]]){
     let path="",dots="",prev=null;
     for(const row of report.rows){
@@ -155,7 +155,10 @@ function historyChart(report){
   shape("text",{x:44,y:213,class:"chart-text"},kst(report.start));
   shape("text",{x:788,y:213,"text-anchor":"end",class:"chart-text"},kst(report.end));
   const legend=el("div",null,"history-legend");legend.append(el("span","● 사용률","legend-util"),el("span","● 간섭률","legend-interf"));
-  box.append(svg,legend,el("p","조회 범위의 실제 저장 관측만 표시합니다. 빈 구간은 미수집·미집계·보존기간 만료 등일 수 있으며 정상 상태로 해석하지 않습니다."));
+  const note=report.resolution==="scope"
+    ? report.bucket_seconds+"초 구간별 Radio 평균 · 사용률과 간섭률은 각각 유효한 값만 집계합니다."
+    : "조회 범위의 실제 저장 관측만 표시합니다. 빈 구간은 미수집·미집계·보존기간 만료 등일 수 있으며 정상 상태로 해석하지 않습니다.";
+  box.append(svg,legend,el("p",note));
   return box;
 }
 function detailLink(kind,id){
@@ -406,7 +409,7 @@ async function openIncident(id){
   try{
     const d=await request("/api/incident?"+new URLSearchParams({id}));
     if(incidentPanel!==ticket||expired)return;
-    const sections=inline && window.AwqmIncidentWorkbench.showDetail(host,d,{labels:incidentLabels,kst,
+    const sections=inline && window.AwqmIncidentWorkbench.showDetail(host,d,{labels:incidentLabels,kst,chart:historyChart,
       selectRevision(value){revision.value=String(value);updateRevision();}});
     const out=sections ? el("details") : host;
     const evidenceSlot=el("div");
@@ -2017,12 +2020,13 @@ function maintenancePanel(value){
     el("p","위 값은 서비스에서 승인된 적용 상태입니다. 삭제 기준을 충족하지 못한 데이터는 더 오래 남을 수 있습니다. 경로 및 자격 증명은 표시하지 않습니다. 보존 정책 변경은 보호된 로컬 관리자 절차로만 수행합니다."));
   return root;
 }
-async function drawTrend(target,hours,out) {
-  const end=Math.ceil(Date.now()/60000)*60+1;
-  const q=new URLSearchParams({id:target.id,resolution:"raw",start:String(end-hours*3600),end:String(end)});
-  const key=String(q)+"@"+overviewData.published_at;
+async function drawTrend(hours,out) {
+  const q=scopeParams(boardFilters);
+  q.set("minutes",String(hours*60));
+  const membershipTime=(boardFilters.risk_status || boardFilters.freshness)?overviewData.published_at:"";
+  const key=String(q)+"@"+membershipTime+"@"+Math.floor(Date.now()/30000);
   if(trendCache?.key!==key) {
-    const pending=request("/api/history?"+q);
+    const pending=request("/api/operations/rf-trend?"+q);
     trendCache={key,pending};
   }
   try {
@@ -2056,6 +2060,7 @@ function renderBoard(c) {
   if(!overviewData){c.append(el("p",overviewError || "저장된 관측 조회 중"));return;}
   unified.renderView(c,view,overviewData,{
     navigate,observe:openObservation,radio:openRadio,incident:openIncident,notify:notice,limited:Object.values(boardFilters).some(Boolean),
+    trendLabel:[boardFilters.controller || "전체 WLC",boardFilters.band || "전체 대역","Radio 평균"].join(" · "),
     hours:()=>trendHours,setHours:value=>{trendHours=value;render();},trend:drawTrend,
     paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
     controller:id=>{$("global-wlc").value=id;boardFilters={...boardFilters,controller:id};openObservation("radio");}
@@ -2312,7 +2317,7 @@ function closeAndFocus(){
 }
 $("close").addEventListener("click",closeAndFocus);
 if(unified){
-  $("refresh").addEventListener("click",()=>refresh(true));
+  $("refresh").addEventListener("click",()=>{trendCache=null;refresh(true);});
   $("restore-target").addEventListener("click",()=>{
     const previous=viewContext.get(view)?.target;
     if(previous)({radio:openRadio,client:openClient,incident:openIncident})[previous.kind](previous.id);

@@ -649,9 +649,11 @@ def verify_capture_interaction(browser):
 
 def verify(output):
     from tools.browser_bss_totals import verify_bss_totals
+    from tools.common_inspection_validation import verify_global_inspection
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
+            verify_global_inspection(browser, server)
             verify_bss_totals(browser, server)
             verify_capture_interaction(browser)
             from tools.capture_presentation_validation import verify_normalized, verify_grids
@@ -941,6 +943,7 @@ def verify(output):
                       "backdrop_focus_and_pointer_guards":True,"pinned_retry_and_late_responses":True,
                       "raw_console_style_pane1_only":True}
             result["private_bss_totals_precision_stale_and_copy"] = True
+            result["global_inspection_controls"] = True
             output.write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(json.dumps(result))
         finally:

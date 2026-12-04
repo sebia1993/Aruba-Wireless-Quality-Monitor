@@ -10,12 +10,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.browser_navigation import open_view
+from tools.board_visual_validation import check_board_visuals
 from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture
 from tools.four_screen_validation import check_incident_workbench, check_observation_scope_change
-from tools.observation_console_validation import check_observation_console
+from tools.observation_console_validation import check_channel_capture, check_observation_console
 
 
 def scope_request(route):
@@ -128,7 +129,11 @@ def context_and_scope(browser, url, devices):
             page.locator("#refresh").evaluate("button => button.click()")
         expect(page.locator("#content")).to_have_attribute("aria-busy","false")
         expect(card).to_be_focused()
-        page.get_by_role("button", name="3시간", exact=True).click()
+        with page.expect_response(lambda res: res.request.method == "POST"
+                                  and res.url.endswith("/api/desktop/analysis")
+                                  and res.request.post_data_json["source"] == "/api/operations/rf-trend?minutes=180") as trend:
+            page.get_by_role("button", name="3시간", exact=True).click()
+        assert trend.value.json()["resolution"] == "scope"
         expect(page.locator("#content .history-chart")).to_be_visible()
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
@@ -140,6 +145,8 @@ def context_and_scope(browser, url, devices):
         page.locator("#global-wlc").fill("WLC-2")
         page.locator("#global-band").select_option("5GHz")
         page.locator("#apply-scope").click()
+        expect(page.locator(".board-trend")).to_contain_text("WLC-2 · 5GHz · Radio 평균")
+        expect(page.locator(".board-trend")).to_contain_text("이 기간에 저장된 RF 지표가 없습니다.")
         page.locator("#scope-ssid").click()
         expect(page.locator("#table")).to_have_value("SSID / BSSID")
         expect(page.locator("#observed-slot")).to_have_value("WLC-2")
@@ -188,8 +195,12 @@ def verify(output):
                    for size in ((1366, 768), (1920, 1080))
                    for scale in (1.25, 1.5) for theme in ("light", "dark")]
         workbench = check_incident_workbench(browser, url, output)
-        context = browser.new_context(accept_downloads=True)
+        context = browser.new_context(accept_downloads=True, viewport={"width":1366,"height":768}, color_scheme="dark")
         try:
+            board_page = context.new_page()
+            board_page.goto(url)
+            check_board_visuals(board_page, output)
+            board_page.close()
             observation_page = context.new_page()
             observation_page.goto(url)
             check_observation_console(observation_page, output, "desktop")
@@ -204,12 +215,13 @@ def verify(output):
             page = context.new_page()
             page.goto(url)
             expect(page.locator("#notice")).to_contain_text("최근 관측 확인 불가")
-            expect(page.locator("#content")).to_contain_text("시계열을 연결할 수 있는 최근 Radio가 없습니다.")
+            expect(page.locator(".board-trend .history-chart svg")).to_be_visible()
             context.close()
         assert not devices.monitor.requests, "viewing triggered device access"
+        channel_capture = check_channel_capture(browser, output)
         result = {"displays": results, "browser": browser.version, "device_connections": 0, "incident_workbench": workbench,
                   "empty_stale_denied_offline_pending_retry": "pass", "keyboard": "pass", "controller_band_and_scroll_context": "pass",
-                  "authenticated_desktop_csv": "pass", "evidence_not_retained": "pass"}
+                  "authenticated_desktop_csv": "pass", "evidence_not_retained": "pass", "channel_capture": channel_capture}
         (output / "browser.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf8")
         return result
 

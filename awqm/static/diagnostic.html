@@ -14,7 +14,10 @@
 <main id="workspace" tabindex="-1"><header class="topbar"><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><form id="global-search" role="search" aria-label="통합 검색">
   <label class="visually-hidden" for="global-query">통합 검색</label>
   <div class="search-actions"><input id="global-query" type="search" maxlength="128" autocomplete="off" placeholder="AP · WLC · 단말 · 장애 ID 검색"><button type="submit">검색</button><button id="interest-open" type="button">관심 대상</button></div>
-</form><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 시스템</button></header>
+</form><div id="inspection-control" role="group" aria-label="등록된 전체 WLC 점검" hidden>
+  <span id="inspection-state" role="status">점검 상태 확인 중</span>
+  <button id="inspection-toggle" type="button" aria-describedby="inspection-state" disabled>점검 시작</button>
+</div><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 시스템</button></header>
 <div class="workspace-body"><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="first-register" hidden>장비 등록</button><button type="button" id="refresh">새로 고침</button></div>
 <nav id="section-links" aria-label="화면 안 메뉴" hidden>
 <button type="button" data-view="radios" hidden>AP 품질 관측</button>

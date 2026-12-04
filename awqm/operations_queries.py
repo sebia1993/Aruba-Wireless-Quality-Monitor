@@ -3,10 +3,11 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
+from .operations_trend import scoped_trend
 
 
 READ_PATHS = frozenset({
-    "/api/publication", "/api/operations/overview", "/api/radios", "/api/radio", "/api/ap-radios",
+    "/api/publication", "/api/operations/overview", "/api/operations/rf-trend", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
 })
@@ -45,6 +46,10 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
     if route == "/api/operations/overview":
         query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status"))
         return 200, overview(view, query)
+    if route == "/api/operations/rf-trend":
+        query = query_fields(path, {"minutes"}, ("q", "controller", "band", "freshness", "risk_status"))
+        record("history")
+        return 200, scoped_trend(view, query)
     if route == "/api/radios":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "channel", "sort", "grain"))
         return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),

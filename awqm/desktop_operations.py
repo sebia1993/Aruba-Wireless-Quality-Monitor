@@ -81,12 +81,29 @@ class DesktopOperations:
         binding = self.diagnostics.capture_evidence(scope["radio_id"], scope["observed_at"])
         if not binding:
             return {"available": False, "reason": "capture_not_retained"}
-        owner = scope["controller"]
-        command = "show ap radio-summary"
-        if (binding.get("slot_id") != owner or binding.get("scope") != "radio"
-                or binding.get("command") != command or binding.get("context") != scope["context"]
-                or binding.get("radio_id") != scope["radio_id"] or binding.get("observed_at") != scope["observed_at"]
+        if (binding.get("context") != scope["context"]
                 or not binding.get("epoch") or not scope["context"].endswith("|" + binding["epoch"])):
+            return {"available": False, "reason": "identity_unconfirmed"}
+        receipt = self._capture_receipt(binding, scope["radio_id"], scope["controller"], scope["observed_at"])
+        if receipt["available"]:
+            receipt["revision"] = detail["revision"]
+        return receipt
+
+    def radio_evidence(self, view, token, at):
+        with view.lock:
+            target = view.resolve_radio(token)
+            row = next((r for r in view.rows if r["id"] == token and r["observed_at"] == at), None)
+        if not target or row is None:
+            return {"available": False, "reason": "identity_unconfirmed"}
+        binding = self.diagnostics.capture_evidence(target[0], at, observation=True)
+        if not binding:
+            return {"available": False, "reason": "capture_not_retained"}
+        return self._capture_receipt(binding, target[0], row["controller"], at)
+
+    def _capture_receipt(self, binding, radio_id, owner, observed_at):
+        command = "show ap radio-summary"
+        if (binding.get("slot_id") != owner or binding.get("scope") != "radio" or binding.get("command") != command
+                or binding.get("radio_id") != radio_id or binding.get("observed_at") != observed_at):
             return {"available": False, "reason": "identity_unconfirmed"}
         with self.devices.lock:
             if self.devices.closed or self.devices.handoff_pending or owner not in self.devices._registered_ids:
@@ -96,7 +113,7 @@ class DesktopOperations:
         if state != "available":
             return {"available": False, "reason": state}
         return {"available": True, "owner": owner, "command": command, "snapshot_id": binding["snapshot_id"],
-                "run_id": binding["run_id"], "revision": detail["revision"], "captured_at": binding["captured_at"], "observed_at": scope["observed_at"]}
+                "run_id": binding["run_id"], "captured_at": binding["captured_at"], "observed_at": observed_at}
 
     def dispatch(self, request):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
@@ -113,6 +130,11 @@ class DesktopOperations:
         if path.path == "/api/manual-jobs" and not path.query:
             return self._manual("list", {})
         view = self.diagnostics.view()
+        if path.path == "/api/radio/evidence":
+            query = query_fields(path, {"id", "at"})
+            if not query["at"].isascii() or not query["at"].isdigit() or len(query["at"]) > 11:
+                raise ValueError("Invalid Radio observation time")
+            return 200, self.radio_evidence(view, target_id(query["id"]), int(query["at"]))
         if path.path == "/api/interests" and not path.query:
             self.record("interest_list", "self")
             return 200, self.interests.list("desktop-user", view)

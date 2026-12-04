@@ -499,7 +499,7 @@
       }
       const sourceAtCapture=evidenceIdentity && ownerSource?.run_id!==capture.run_id ? null : ownerSource;
       showData(capture, ownerSlot, sourceAtCapture, viewer);
-      if(evidenceIdentity) $("capture-meta").prepend("선택한 장애 근거 시점 · ");
+      if(evidenceIdentity) $("capture-meta").prepend(evidenceIdentity.revision?"선택한 장애 근거 시점 · ":"선택한 Radio 관측 시점 · ");
     } catch (e) {
       if (!current()) return;
       releaseViewerGrant();

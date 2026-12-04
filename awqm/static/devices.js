@@ -12,7 +12,7 @@ const searchSources = {
 };
 const searchable = Object.keys(searchSources);
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
-let edited = false, displayedConfig = "", pollTimer;
+let edited = false, displayedConfig = "", pollTimer, inspectionPending = "";
 const testLabels = {
   untested: "미연결", pending: "연결 대기", testing: "연결 확인 중", success: "연결 성공",
   unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경", failed: "연결 실패",
@@ -120,8 +120,37 @@ function noteEdit() {
   edited = true;
   renderControls();
 }
+function renderInspection() {
+  if (!unifiedShell) return;
+  const group = $("inspection-control"), state = $("inspection-state"), toggle = $("inspection-toggle");
+  group.hidden = !token;
+  const inspection = snapshot?.inspection;
+  const active = Boolean(inspection?.starting || inspection?.running);
+  const action = active ? "stop_all" : "start_all";
+  let label = "점검 중지", disabled = busy || !!inspectionPending;
+  if (!inspection || loading) {label = loading ? "점검 상태 확인 불가" : "점검 상태 확인 중"; disabled = true;}
+  else if (snapshot.handoff_pending) {label = "서비스 전환 준비"; disabled = true;}
+  else if (snapshot.local_ownership === "close_unconfirmed") {label = "SSH 종료 미확인"; disabled = true;}
+  else if (inspectionPending) label = inspectionPending === "start_all" ? "점검 시작 요청 중" : "점검 중지 요청 중";
+  else if (inspection.starting) label = "점검 시작 중";
+  else if (inspection.running) label = "점검 중 " + inspection.running + "/" + snapshot.slots.length +
+    (inspection.failed ? " · 실패 " + inspection.failed + "대" : "");
+  else if (snapshot.local_ownership === "draining") {label = "점검 중지 중"; disabled = true;}
+  else if (snapshot.testing) {label = "연결 시험 중"; disabled = true;}
+  else if (!snapshot.slots.length) {label = "장비 미등록"; disabled = true;}
+  else if (edited) {label = "설정 저장 필요"; disabled = true;}
+  else if (!snapshot.account.has_password) {label = "조회 계정 확인 필요"; disabled = true;}
+  else if (inspection.failed) label = "점검 실패 " + inspection.failed + "대";
+  if (state.textContent !== label) state.textContent = label;
+  group.dataset.active = String(active && !loading && !snapshot?.handoff_pending);
+  toggle.textContent = active ? "점검 중지" : "점검 시작";
+  toggle.title = "등록된 전체 WLC " + toggle.textContent;
+  toggle.dataset.action = action;
+  toggle.disabled = disabled;
+}
 function renderControls() {
   window.localCapture?.update();
+  renderInspection();
   const blocked = !snapshot || busy || snapshot.handoff_pending;
   for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
   $("save").disabled = blocked || !edited;
@@ -129,6 +158,7 @@ function renderControls() {
   $("start").textContent = newSettings ? "저장하고 점검 시작" : "점검 시작";
   const ready = !!snapshot && snapshot.slots.some(s => s.can_start);
   $("start").disabled = blocked || snapshot.testing || (newSettings ? !hostLines().length : !ready);
+  $("overview-start").hidden = unifiedShell;
   $("overview-start").disabled = blocked || edited || snapshot.testing || !ready;
   $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || active().running || !snapshot.account.has_password;
   $("stop").disabled = !active()?.running || busy;
@@ -589,8 +619,10 @@ async function refresh() {
       const first = data.slots.find(s => s.profile);
       if (!unifiedShell) show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
     }
+    const recovered = loading;
+    loading = false;
     render();
-    if ((initial || loading) && (!unifiedShell || ["settings","observations","operations"].includes(view))) {
+    if ((initial || recovered) && (!unifiedShell || ["settings","observations","operations"].includes(view))) {
       const registered = data.slots.filter(slot => slot.profile);
       if (!registered.length) status("공통 조회 계정과 WLC 관리 IP를 입력하세요.");
       else if (!data.account.has_password) status("등록된 WLC에 사용할 공통 비밀번호를 입력하세요.");
@@ -599,10 +631,10 @@ async function refresh() {
       else if (registered.some(slot => slot.running)) status("WLC의 첫 관측을 기다리고 있습니다.");
       else status("점검 시작을 누르면 등록된 WLC에 연결합니다.");
     }
-    loading=false;
   } catch(error) {
     if(order===sequence) {
       loading=true;
+      renderInspection();
       if($("first-register"))$("first-register").hidden=true;
       if (error.sessionClosed) discardSession();
       displayedRequest = null;
@@ -708,6 +740,18 @@ function configure(start) {
 }
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
+  $("inspection-toggle").addEventListener("click", async event => {
+    const control = event.currentTarget;
+    if (control.disabled || busy || inspectionPending || !snapshot) return;
+    inspectionPending = control.dataset.action;
+    try {
+      await act({action:inspectionPending}, inspectionPending === "start_all" ?
+        "등록된 WLC 점검을 시작했습니다." : "등록된 WLC 점검 중지를 요청했습니다.");
+    } finally {
+      inspectionPending = "";
+      renderInspection();
+    }
+  });
   window.awqmDevicePanel = showDevicePanel;
   window.awqmSelectObservedTable = ({table,controller,...filters}) => {
     if(table==="SSID / BSSID"){

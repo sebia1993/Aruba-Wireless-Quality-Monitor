@@ -77,7 +77,7 @@ window.AwqmIncidentWorkbench = (() => {
     return grid.workbench;
   }
 
-  function showDetail(root, data, {labels, kst, selectRevision}) {
+  function showDetail(root, data, {labels, kst, chart, selectRevision}) {
     const meta = node("div", null, "case-status");
     meta.append(badge(data.display_state, labels), node("span", "서비스 영향 미검증", "case-badge"));
     const head = node("header", null, "case-heading-block");
@@ -116,6 +116,20 @@ window.AwqmIncidentWorkbench = (() => {
       events.append(entry);
     }
     timeline.append(events);
+    const trend=node("section",null,"case-trend");
+    trend.setAttribute("aria-label","관련 Radio 추세");
+    trend.append(node("h4","관련 Radio 추세"),node("p","이 건의 근거 버전에 저장된 관측 시각 기준","case-meta"));
+    const samples=new Map();
+    for(const event of data.timeline){
+      const row=event.evidence;
+      if(Number.isFinite(row.observed_at))samples.set(row.observed_at,row);
+    }
+    const series=[...samples.values()].sort((a,b)=>a.observed_at-b.observed_at);
+    if(series.some(row=>Number.isFinite(row.utilization)||Number.isFinite(row.interference))){
+      const start=series[0].observed_at, end=series[series.length-1].observed_at;
+      trend.append(chart({rows:series,resolution:"raw",start:start===end?start-30:start,end:start===end?end+30:end}));
+    }else trend.append(node("p","이 건에 저장된 사용률·간섭률 표본이 없습니다."));
+    timeline.append(trend);
     const facts = node("p"), basis = node("div"), limitations = node("div"), related = node("div");
     causes.append(node("h4", "관측 사실"), facts, node("h4", "가능 원인 / 확인 후보"), basis,
       node("h4", "반대 근거 · 판단 제한"), limitations, related);

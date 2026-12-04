@@ -104,10 +104,13 @@ class LocalDiagnosticsTests(unittest.TestCase):
         monitor = DeviceMonitor(lambda *a,**k:shell,interval=.1,diagnostics=self.diag)
         self.addCleanup(monitor.close)
         monitor.start(profile(),"synthetic")
-        until(lambda: bool(self.diag._bindings))
+        # A matching CLI capture can already back a plain observation while
+        # the worker completes the policy attestation for Incident evidence.
+        until(lambda: bool(self.diag._bindings.get(controller.id)) and
+              any(self.diag._bindings[controller.id][1].values()))
         with self.diag._lock:
             binding, rows = self.diag._bindings[controller.id]
-            rid = next(iter(rows))
+            rid = next(key for key, context in rows.items() if context)
             evidence = self.diag.capture_evidence(rid, binding["observed_at"])
             self.assertEqual(evidence["context"],rows[rid])
             self.assertEqual(evidence["slot_id"],controller.id)

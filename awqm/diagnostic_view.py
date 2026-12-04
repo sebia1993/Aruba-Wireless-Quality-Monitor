@@ -21,6 +21,7 @@ _AP_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.A
 _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
 _POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
                             "RECOVERING", "RESOLVED", "UNKNOWN"))
+_RISK_ORDER = {"PERSISTENT":0, "DETECTED":1, "WATCH":2, "RECOVERING":3, "UNKNOWN":4, "NORMAL":5, "RESOLVED":5}
 
 def _quality_visible(row, stale, now):
     return (not stale and row["freshness"]=="observed"
@@ -139,7 +140,7 @@ class DiagnosticView:
             raise ValueError("invalid Radio policy status filter")
         if channel and (not isinstance(channel,str) or not re.fullmatch(r"[1-9][0-9]{0,2}",channel) or int(channel)>255):
             raise ValueError("invalid channel")
-        if sort not in ("name","utilization","interference","recent") or grain not in ("radio","ap"):
+        if sort not in ("name","risk","utilization","interference","recent") or grain not in ("radio","ap"):
             raise ValueError("invalid observation order or grouping")
         if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=(5000 if export else 100):
             raise ValueError("invalid query")
@@ -178,7 +179,9 @@ class DiagnosticView:
                 wanted = ATTENTION_RISK_STATES if risk_status=="attention" else {risk_status}
                 rows=[r for r in rows if
                       (r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN") in wanted]
-            if sort!="name":
+            if sort=="risk":
+                rows.sort(key=lambda r:_RISK_ORDER.get(r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN",4))
+            elif sort!="name":
                 metric="observed_at" if sort=="recent" else sort
                 rows.sort(key=lambda r: (r[metric] is None, -(r[metric] or 0)))
             if grain=="ap":

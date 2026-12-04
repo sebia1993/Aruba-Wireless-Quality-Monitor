@@ -241,6 +241,7 @@ def login(page,url,role,fragment=""):
     page.locator('input[name="password"]').fill(PASSWORD)
     submit_form(page,url,"/auth/login",page.get_by_role("button",name="로그인",exact=True))
     expect(page.locator("#role")).to_have_text("권한: "+role)
+    expect(page.locator("#inspection-control")).to_be_hidden()
     if not fragment:expect(page.locator("#nav")).to_be_visible()
 
 

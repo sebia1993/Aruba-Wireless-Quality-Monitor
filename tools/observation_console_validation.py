@@ -1,9 +1,20 @@
 """Exercise the observation list, drawer and scoped download on a real fixture host."""
 import csv
+from contextlib import nullcontext
+from pathlib import Path
+import tempfile
+import threading
 
 from playwright.sync_api import expect
 
 from tools.browser_navigation import open_view
+from tools.fixtures.fixture_session import FixtureSession
+from awqm.cli_response import CliReply, ReceiveEvidence
+from awqm.desktop_web import desktop_server
+from awqm.device_monitor import DeviceMonitor
+from awqm.device_profiles import Profiles
+from awqm.device_web import DeviceWeb
+from awqm.local_diagnostics import LocalDiagnostics
 
 
 def check_observation_console(page, output, host):
@@ -14,6 +25,8 @@ def check_observation_console(page, output, host):
     expect(tabs).to_have_count(4 if host == "desktop" else 3)
     expect(results.locator("tbody tr")).to_have_count(50)
     expect(results).to_contain_text("102건")
+    expect(work.get_by_label("관측 정렬")).to_have_value("risk")
+    expect(results.locator("tbody tr").first).to_contain_text("DEMO-BROWSER-0102")
     work.get_by_role("button", name="다음 페이지").click()
     expect(results).to_contain_text("2 / 3")
     work.get_by_role("button", name="이전 페이지").click()
@@ -33,15 +46,26 @@ def check_observation_console(page, output, host):
     results.get_by_role("button", name="DEMO-BROWSER-0001").click()
     drawer = page.get_by_role("dialog", name="DEMO-BROWSER-0001")
     expect(drawer.get_by_text("사용률 (%)")).to_be_visible()
+    peers = drawer.get_by_role("region", name="동일 AP Radio 비교")
+    expect(peers.locator("tbody tr")).to_have_count(2)
+    expect(peers).to_contain_text("DEMO-BROWSER-0002")
+    peers.get_by_role("button", name="DEMO-BROWSER-0002").click()
+    other = page.get_by_role("dialog", name="DEMO-BROWSER-0002")
+    other.get_by_role("region", name="동일 AP Radio 비교").get_by_role("button", name="DEMO-BROWSER-0001").click()
     drawer.get_by_role("button", name="품질 추세").click()
     expect(drawer.locator(".history-chart svg")).to_be_visible()
     page.screenshot(path=output / ("radio-drawer-" + host + ".png"), animations="disabled")
     drawer.get_by_role("button", name="CLI 원문").click()
-    expect(drawer).to_contain_text("최근 보관 원문" if host == "desktop" else "보관하지 않습니다.")
+    expect(drawer).to_contain_text("보관하고 있지 않습니다." if host == "desktop" else "보관하지 않습니다.")
     drawer.get_by_role("button", name="닫기").click()
     work.locator("[data-observation-tab=ap]").click()
     expect(results).to_contain_text("관측된 물리 AP")
     expect(results.locator("tbody tr")).to_have_count(1)
+    work.get_by_role("button",name="범위 해제").click()
+    expect(results).to_contain_text("관측된 물리 AP")
+    results.locator("tbody button").first.click()
+    expect(page.get_by_role("region", name="동일 AP Radio 비교").locator("tbody tr")).to_have_count(2)
+    page.get_by_role("dialog").get_by_role("button",name="닫기").click()
     work.locator("[data-observation-tab=commands]").click()
     if host == "desktop":
         expect(page.locator("#table")).to_have_value("명령 결과")
@@ -49,3 +73,66 @@ def check_observation_console(page, output, host):
     else:
         expect(results).to_contain_text("명령별 수집 상태")
     return {"filtered_csv_rows": len(data), "drawer_history": True}
+
+
+def check_channel_capture(browser, output):
+    """Follow a tile to the raw source committed for its Radio, with a fixture-only transport."""
+    class Shell(FixtureSession):
+        transport = None
+        def __init__(self):
+            super().__init__(1)
+            self.commands = []
+
+        def run_response(self, command, *, target=None, timeout=30, idle_timeout=10, capture=None):
+            self.commands.append(command)
+            raw = self.responses.get(command, "Unsupported command")
+            if capture:
+                capture.receive(command, raw=raw.encode(), normalized=raw, status="complete",
+                                page_transitions=0, prompt_seen=True)
+            return CliReply(raw, ReceiveEvidence(command, source="ssh", prompt_status="matched", echo_status="matched"))
+
+    shell = Shell()
+    with tempfile.TemporaryDirectory() as folder:
+        profiles = Profiles(Path(folder) / "desktop")
+        profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1"])
+        diagnostics = LocalDiagnostics(profiles.root / "data", profiles=profiles.list)
+        monitor = DeviceMonitor(lambda *args, **kwargs:shell, interval=600,
+                                diagnostics=diagnostics, owner_factory=nullcontext)
+        devices = DeviceWeb(profiles, monitor)
+        context = browser.new_context(viewport={"width":1366, "height":768}, color_scheme="dark")
+        try:
+            devices.dispatch({"action":"start_all"})
+            with desktop_server(0, settings_token="fixture-session", devices=devices) as server:
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    page = context.new_page()
+                    page.goto(f"http://127.0.0.1:{server.server_port}/#settings=fixture-session")
+                    tile = page.get_by_role("button", name="5GHz 채널 44 Radio 관측", exact=True)
+                    expect(tile).to_be_visible(timeout=20000)
+                    command_count = len(shell.commands)
+                    tile.click()
+                    result = page.locator(".observation-results")
+                    expect(result.locator("tbody tr")).to_have_count(1)
+                    result.get_by_role("button", name=shell.ap, exact=True).click()
+                    drawer = page.get_by_role("dialog", name=shell.ap, exact=True)
+                    expect(drawer.get_by_role("region", name="동일 AP Radio 비교").locator("tbody tr")).to_have_count(2)
+                    drawer.get_by_role("button", name="CLI 원문", exact=True).click()
+                    drawer.get_by_role("button", name="이 시점의 원문 열기", exact=True).click()
+                    capture = page.locator("#capture-data")
+                    expect(capture.locator("pre.cli-raw-output")).to_have_text(shell.responses["show ap radio-summary"])
+                    parsed = capture.locator("details").nth(2)
+                    expect(parsed).to_contain_text("③ 파싱된 표")
+                    expect(parsed.locator("tbody tr")).to_have_count(2)
+                    expect(page.locator("#capture-command")).to_be_disabled()
+                    page.screenshot(path=output / "channel-radio-source.png", animations="disabled")
+                    page.locator("#capture-close").click()
+                    expect(drawer).to_be_visible()
+                    assert len(shell.commands) == command_count, "Reading the source issued another device command"
+                    return {"radio_rows":1, "same_ap_radios":2, "exact_raw_and_parsed_rows":2, "extra_device_commands":0}
+                finally:
+                    server.shutdown()
+                    worker.join()
+        finally:
+            context.close()
+            devices.close()

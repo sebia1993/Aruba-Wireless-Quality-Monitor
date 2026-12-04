@@ -346,7 +346,15 @@ class DeviceWeb:
                         and trace["projected_rows"] is not None):
                     trace["displayed_rows"] = projected_row_count(source.get("command"), table,
                                                                   page_by_slot.get(entry["id"], ()))
-        return {"local_ownership": self._ownership(), "collector_version": __version__,
+        inspected = [entry for entry in entries if entry["id"] in self.monitored]
+        inspection = {
+            "starting": self.batch is not None and not self.batch.probe,
+            "running": sum(bool(entry["running"]) for entry in inspected),
+            "failed": sum(not entry["running"] and (entry["status"] in FAILURES or
+                          entry["test_status"] in ("auth_failed", "auth_blocked", "key_changed", "failed", "unreachable"))
+                          for entry in inspected),
+        }
+        return {"local_ownership": self._ownership(), "collector_version": __version__, "inspection": inspection,
                 "observation_scope_revision": self.observation_scope_revision,
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
@@ -673,6 +681,19 @@ class DeviceWeb:
             if action in ("configure", "configure_start"):
                 self._configure(data)
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}
+            if action == "stop_all" and set(data) == {"action"}:
+                # Stop regular inspections and queued logins under the same lock as start.
+                # An independent connection probe and previously published evidence keep their lifetimes.
+                current = self.batch.current if self.batch and not self.batch.probe else None
+                if current is not None:
+                    self._cancel_batch()
+                for owner in self.monitored:
+                    self.captures.stop_device(owner)
+                    if owner != current:
+                        self.monitor.stop(owner)
+                    self.alert_conditions.pop(owner, None)
+                self.monitored.clear()
+                return {"ok": True}
             if action in ("test_all", "start_all") and set(data) == {"action"}:
                 return self._begin_sequence(action, None)
             if action == "test_one" and isinstance(id, str) and set(data) == {"action", "id"}:

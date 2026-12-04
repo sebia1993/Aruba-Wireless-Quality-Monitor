@@ -23,3 +23,15 @@
 .observation-values dd {margin:0;overflow-wrap:anywhere;}
 .observation-drawer-body {margin-top:16px;}
 .observation-drawer-body button {margin:4px;}
+.observation-badge {display:inline-flex;align-items:center;border-radius:1rem;padding:.1rem .5rem;border:1px solid currentColor;color:var(--muted);white-space:nowrap;font-size:.8rem;}
+.observation-badge[data-state="NORMAL"],.observation-badge[data-state="RESOLVED"] {color:var(--good);}
+.observation-badge[data-state="WATCH"],.observation-badge[data-state="RECOVERING"] {color:var(--warn);}
+.observation-badge[data-state="DETECTED"],.observation-badge[data-state="PERSISTENT"] {color:var(--bad);}
+.observation-detail-status {display:flex;gap:.65rem;align-items:center;}
+.observation-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.4rem;margin:1rem 0;}
+.observation-metrics > div {display:grid;align-content:start;gap:.3rem;padding:.55rem;background:var(--field);border:1px solid var(--line);border-radius:6px;}
+.observation-metrics small {color:var(--muted);}
+.observation-peers {margin:1rem 0;}
+.observation-peers h4 {margin:0 0 .6rem;}
+.observation-peers .table-wrap {overflow:auto;}
+@media(max-width:420px){.observation-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}

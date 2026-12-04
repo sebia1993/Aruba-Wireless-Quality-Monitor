@@ -118,6 +118,47 @@ class SharedAccountTests(unittest.TestCase):
             web.close()
             until(lambda: monitor.ownership_state() == "idle")
 
+    def test_stop_all_cancels_pending_inspections_and_explicit_restart_preserves_profiles(self):
+        connecting, release = Event(), Event()
+        calls = []
+
+        def connect(profile, password, *, stopped):
+            calls.append(profile.id)
+            connecting.set()
+            release.wait(5)
+            return FixtureSession(int(profile.id[4:]))
+
+        monitor = DeviceMonitor(connect)
+        web = DeviceWeb(self.store, monitor)
+        try:
+            web.dispatch({"action":"configure_start", "hosts":HOSTS[:2], "username":"common",
+                          "password":"example-test", "remember":False})
+            self.assertTrue(connecting.wait(2))
+            self.assertTrue(web.dispatch(READ)["inspection"]["starting"])
+            with self.assertRaises(ValueError):
+                web.dispatch({"action":"stop_all", "id":"WLC-1"})
+            web.dispatch({"action":"stop_all"})
+            web.dispatch({"action":"stop_all"})
+            release.set()
+            until(lambda: monitor.ownership_state() == "idle")
+            snapshot = web.dispatch(READ)
+            self.assertEqual(calls, ["WLC-1"])
+            self.assertEqual(snapshot["inspection"], {"starting":False, "running":0, "failed":0})
+            self.assertFalse(snapshot["handoff_pending"])
+            self.assertFalse(web.monitored)
+            self.assertEqual(len(snapshot["slots"]), 2)
+            web.dispatch({"action":"start_all"})
+            until(lambda: not web.dispatch(READ)["testing"] and
+                  all(monitor.state(p.id)["observed_at"] for p in self.store.list()))
+            self.assertEqual(web.dispatch(READ)["inspection"]["running"], 2)
+            web.dispatch({"action":"stop_all"})
+            until(lambda: monitor.ownership_state() == "idle")
+            self.assertTrue(all(row["observed_at"] for row in web.dispatch(READ)["slots"]))
+            self.assertEqual(calls, ["WLC-1", "WLC-1", "WLC-2"])
+        finally:
+            release.set()
+            web.close()
+
     def test_first_start_attempts_each_host_until_shared_account_rejection(self):
         calls = []
         failures = {HOSTS[0]:TimeoutError(), HOSTS[2]:paramiko.AuthenticationException()}

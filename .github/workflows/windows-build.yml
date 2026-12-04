@@ -256,6 +256,20 @@ jobs:
           } finally {
             if ($restoreSshd) { Start-Service -Name sshd -ErrorAction Stop }
           }
+      - name: Upgrade the four-screen console from public v1.0.21
+        shell: pwsh
+        run: |
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.21.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.21/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior).Hash -ine '7d26a4412541709fe40a38ecc398b5ffbd22011cf79e81159cca441e0dc5e3c3') { throw 'Published v1.0.21 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.21' -Output standard-user-four-screen-upgrade.json
+      - name: Provide the tested single executable for direct download
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: installer/AWQM.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -264,6 +278,7 @@ jobs:
             standard-user-launch.json
             standard-user-rc-upgrade.json
             standard-user-unified.json
+            standard-user-four-screen-upgrade.json
           if-no-files-found: warn
           retention-days: 7
 

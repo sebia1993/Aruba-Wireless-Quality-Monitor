@@ -17,11 +17,14 @@ def check_incident_workbench(browser, url, output):
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url)
-        open_view(page, "workbench")
+        open_view(page, "observations")
+        page.locator(".observation-results").get_by_role("button", name="DEMO-BROWSER-0102", exact=True).click()
+        page.get_by_role("dialog").get_by_role("button", name="장애 분석 워크벤치 열기").click()
         rows = page.locator(".case-list [data-case]")
         detail = page.locator(".case-detail")
         expect(rows.first).to_have_attribute("aria-pressed", "true")
         expect(detail.locator(".case-timeline li").first).to_be_visible()
+        expect(detail.get_by_role("region", name="관련 Radio 추세").locator("svg")).to_be_visible()
         expect(detail.locator(".case-metrics > div")).to_have_count(4)
         expect(page.locator("#detail")).to_be_hidden()
         page.screenshot(path=output / "workbench.png", animations="disabled")
@@ -53,8 +56,11 @@ def check_incident_workbench(browser, url, output):
         assert saved["incident_id"] == last
         expect(detail.locator(".case-heading-block")).to_contain_text(last)
         assert len(delayed) == 1
-        with page.expect_event("requestfinished", predicate=lambda req: detail_request(req, first)):
-            delayed[0].fulfill(response=delayed[0].fetch())
+        late = delayed[0]
+        body = late.fetch()
+        with page.expect_response(lambda reply: reply.request == late.request) as released:
+            late.fulfill(response=body)
+        assert released.value.json()["incident_id"] == first
         page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         expect(detail.locator(".case-heading-block")).to_contain_text(last)
         expect(rows.last).to_have_attribute("aria-pressed", "true")

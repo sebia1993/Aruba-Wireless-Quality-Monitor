@@ -39,10 +39,14 @@ def _safe_user_root(root):
 
 class _LocalStore(Store):
     def _save_observations(self, rows, max_items):
-        return super()._save_observations(rows,max_items,on_commit=self._commit_keys)
-
-    def _commit_keys(self, keys):
-        self.new_sample_keys = frozenset(keys)
+        owners = {}
+        def track_owners():
+            for row in rows:
+                owners[row.radio_id, row.observed_at] = row.controller
+                yield row
+        def committed(keys):
+            self.new_sample_owners = {key: owners[key] for key in keys}
+        return super()._save_observations(track_owners(), max_items, on_commit=committed)
 
     @contextmanager
     def _db(self, path):
@@ -246,7 +250,7 @@ class LocalDiagnostics:
 
     def _publish_frames(self, frames):
         engine = self._runtime.engine
-        engine.store.new_sample_keys = frozenset()
+        engine.store.new_sample_owners = {}
         result = engine.pulse(external_frames=frames)
         if engine.error:
             self._fail(engine.error)
@@ -255,7 +259,7 @@ class LocalDiagnostics:
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
-        return engine.store.new_sample_keys
+        return engine.store.new_sample_owners
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
                *, started, stopped, supplemental):
@@ -326,28 +330,32 @@ class LocalDiagnostics:
         self._captures = captures
         binding = dict(slot_id=slot,command=RADIO,run_id=run,snapshot_id=side["snapshot_id"],
                        identity_epoch=epoch,captured_at=side["captured_at"],observed_at=at,scope="radio",schema=1)
-        # Only exact committed, attested observations may supply an Incident source.
+        # Any confirmed Radio row can identify its own raw source. Incident
+        # evidence additionally requires the original attested policy context.
         snapshot = engine.snapshots.get(slot)
-        if not snapshot or not snapshot.field_tag or snapshot.observed_at != at:
+        if not snapshot or snapshot.observed_at != at:
             return
-        prefix = snapshot.field_tag+"|"+snapshot.field_connection+"|"
-        rows = {rid:context for rid,(context,q) in engine.quality_ledger.cache.items()
-                if (rid,at) in committed and q["observed_at"] == at and context.startswith(prefix)}
+        rows = {rid:None for (rid, stamp), owner in committed.items() if owner == slot and stamp == at}
+        if snapshot.field_tag:
+            prefix = snapshot.field_tag+"|"+snapshot.field_connection+"|"
+            rows.update({rid:context for rid,(context,q) in engine.quality_ledger.cache.items()
+                         if rid in rows and q["observed_at"] == at and context.startswith(prefix)})
         if rows:
             self._bindings[slot] = (binding,rows)
             if len(self._bindings) > RECENT_MAX_SNAPSHOTS:
                 self._bindings.pop(next(iter(self._bindings)))
 
-    def capture_evidence(self, physical_radio_id, observed_at):
+    def capture_evidence(self, physical_radio_id, observed_at, *, observation=False):
         with self._lock:
             for slot,(binding,rows) in self._bindings.items():
                 context = rows.get(physical_radio_id)
-                if not context or binding["observed_at"] != observed_at or self._captures.identity_epoch(slot) != binding["identity_epoch"]:
+                if (physical_radio_id not in rows or (not observation and not context)
+                        or binding["observed_at"] != observed_at or self._captures.identity_epoch(slot) != binding["identity_epoch"]):
                     continue
                 current = self._captures.source_sidecar(slot,RADIO,source_run_id=binding["run_id"],source_status="parsed")
                 if (current.get("availability") == "available" and current.get("relation") == "same_attempt"
                         and current.get("snapshot_id") == binding["snapshot_id"] and current.get("run_id") == binding["run_id"]):
-                    return dict(binding, radio_id=physical_radio_id, epoch=context.rsplit("|",1)[-1],context=context)
+                    return dict(binding, radio_id=physical_radio_id, epoch=context.rsplit("|",1)[-1] if context else None, context=context)
             return None
 
     def manual_jobs(self, action, fields, audit_log, *, collecting):
