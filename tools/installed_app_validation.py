@@ -398,6 +398,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c": "1.0.13",
         "5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b": "1.0.18",
         "91a4bf2706131982444d78a8dea4350085d2b1cdb1086d8839e84cd5165ffc2e": "1.0.20",
+        "7d26a4412541709fe40a38ecc398b5ffbd22011cf79e81159cca441e0dc5e3c3": "1.0.21",
     }
     prior_digest = hashlib.sha256(previous.read_bytes()).hexdigest()
     prior_version = pinned_releases.get(prior_digest)
