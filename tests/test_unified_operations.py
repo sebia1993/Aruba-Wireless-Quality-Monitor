@@ -70,6 +70,29 @@ class UnifiedOperationsTests(unittest.TestCase):
         self.assertEqual(stale["attention"], [])
         self.assertIsNone(stale["trend_radio"])
 
+    def test_channel_percent_uses_only_current_identified_radios_in_the_selected_band(self):
+        # Collect different bands using the same channel number and a second WLC.
+        def radio(index, utilization, *, band="5GHz", at=None, controller="WLC-1"):
+            ap = f"site:02:00:00:00:01:{index:02x}"
+            return replace(self.radio, ap_id=ap, radio_id=ap + ":0", band=band, channel=5,
+                           controller=controller, utilization=utilization,
+                           observed_at=self.now if at is None else at)
+        radios = [radio(1, 0), radio(2, 80), radio(3, None), radio(4, 90, at=self.now-91),
+                  radio(5, 100, band="6GHz"), radio(6, 100, controller="WLC-2"),
+                  radio(7, 80, at=self.now+1), radio(8, 90)]
+        self.store.save_batch(radios)
+        self.view.publish({"coherent_controllers":2,"expected_controllers":2,"mapped_radios":8},
+                          [(r.radio_id, r.observed_at) for r in radios[:-1]])
+        board = self.ops.overview(self.view, {"controller":"WLC-1"})
+        self.assertEqual(board["rf"]["channel_utilization"], [
+            {"band":"5GHz","channel":5,"observed":5,"samples":2,"percent":40.0},
+            {"band":"6GHz","channel":5,"observed":1,"samples":1,"percent":100.0}])
+        self.assertEqual(board["rf"]["states"], {"UNKNOWN":6, "stale_or_unconfirmed":1})
+        scoped = self.ops.overview(self.view, {"band":"6GHz"})
+        self.assertEqual(scoped["rf"]["channel_utilization"], [board["rf"]["channel_utilization"][1]])
+        self.now += 21
+        self.assertEqual(self.ops.overview(self.view, {})["rf"]["channel_utilization"], [])
+
     def test_store_capacity_respects_measurement_scope_and_incomplete_coverage(self):
         directory = self.root / "measured"
         directory.mkdir()

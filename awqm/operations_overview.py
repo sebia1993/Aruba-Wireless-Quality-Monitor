@@ -3,6 +3,7 @@ from collections import Counter
 from heapq import nsmallest
 
 from .diagnostic_view import _quality_visible
+from .model import number
 from .search_filters import matches
 
 
@@ -43,6 +44,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         current_count = assessed_count = 0
         aps, controllers_with_rows = set(), set()
         bands, channels, last = Counter(), Counter(), {}
+        utilization_sum, utilization_samples, radio_states = Counter(), Counter(), Counter()
         newest = None
         attention = []
         for row in view.rows:
@@ -60,6 +62,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             controllers_with_rows.add(slot)
             at = row["observed_at"]
             last[slot] = max(at, last.get(slot, at))
+            radio_states[state if current else "stale_or_unconfirmed"] += 1
             if not current:
                 continue
             current_count += 1
@@ -70,7 +73,15 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 aps.add(physical)
             bands[row["band"]] += 1
             if row["channel"] not in ("", None):
-                channels[row["band"], row["channel"]] += 1
+                channel_key = (row["band"], row["channel"])
+                channels[channel_key] += 1
+                utilization = number(row["utilization"], 0, 100)
+                # One stored latest row per physical Radio; a missing metric is not a zero.
+                if (physical is not None and utilization is not None and 0 <= now - at <= 90
+                        and row["band"] in ("2.4GHz", "5GHz", "6GHz")
+                        and type(row["channel"]) is int and row["channel"] > 0):
+                    utilization_sum[channel_key] += utilization
+                    utilization_samples[channel_key] += 1
             if newest is None or at > newest["observed_at"]:
                 newest = {k: row[k] for k in ("id", "ap_name", "band", "controller", "observed_at")}
             if state in PRIORITY:
@@ -124,6 +135,13 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                      for key,value in cluster.get("load", {}).items()} if not limited else {},
             "rf": {"bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
+                   "channel_utilization": [
+                       {"band": b, "channel": ch, "observed": n, "samples": utilization_samples[b, ch],
+                        "percent": (round(utilization_sum[b, ch] / utilization_samples[b, ch], 1)
+                                    if utilization_samples[b, ch] else None)}
+                       for (b, ch), n in channels.most_common(CHANNEL_LIMIT)
+                       if b in ("2.4GHz", "5GHz", "6GHz") and type(ch) is int and ch > 0],
+                   "states": dict(radio_states),
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
             "attention": nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"])),
             "trend_radio": newest}

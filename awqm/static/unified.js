@@ -70,10 +70,11 @@ window.AwqmUnified = (() => {
     });
     return true;
   }
-  function kpi(label, value, caption, tone) {
-    const item = node("div",null,"ui-kpi");
+  function kpi(label, value, caption, action, key, tone) {
+    const item = button("",action,"kpi-"+key);
+    item.className="ui-kpi";
     item.dataset.tone = tone || "";
-    item.append(node("small",label),node("strong",measure(value)),node("div",caption,"basis"));
+    item.append(node("small",label),node("strong",typeof value==="string"?value:measure(value)),node("div",caption,"basis"));
     return item;
   }
   function stateLabel(state) {
@@ -92,11 +93,12 @@ window.AwqmUnified = (() => {
     const box=node("section",null,"ui-panel"); box.append(node("h3",title)); return box;
   }
   function definition(parent,label,value) {parent.append(node("dt",label),node("dd",value));}
-  function controllers(data, onSelect) {
-    const box = panel("WLC 클러스터 관측"), grid = node("div",null,"controller-grid");
+  function controllers(data, actions, noc) {
+    const box = panel(noc?"WLC 클러스터 논리 상황도":"WLC 클러스터 관측"), grid = node("div",null,"controller-grid");
+    if(!noc) box.append(button("상세 보기",()=>actions.observe("commands"),"wlc-summary"));
     for (const row of data.controllers || []) {
       const card=node("article",null,"controller-card");
-      const name=button(row.id,() => onSelect(row.id),"wlc-"+row.id);
+      const name=button(row.id,() => actions.controller(row.id),"wlc-"+row.id);
       name.setAttribute("aria-label",row.id + " 관측 조회");
       const heading=node("h4"); heading.append(name);
       const details=node("dl"); definition(details,"CPU",measure(row.cpu,"%")); definition(details,"메모리",measure(row.memory,"%"));
@@ -110,28 +112,43 @@ window.AwqmUnified = (() => {
     for (const edge of links) {
       if(edge.state === "connected_observed" && typeof edge.from==="string" && typeof edge.to==="string" && Number.isFinite(edge.observed_at))
         {
-          const link=node("li");link.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),node("small",time(edge.observed_at)));linked.append(link);
+          const link=node("li"), ends=[edge.from,edge.to].map(id=>button(id,()=>actions.controller(id)));
+          const join=node("span","↔","board-connection");
+          join.setAttribute("aria-label","양방향 멤버십 확인");
+          link.append(ends[0],join,ends[1],node("small",time(edge.observed_at)));linked.append(link);
         }
     }
     if(data.controllers_truncated)grid.append(node("p","전체 "+data.controller_count+"대 중 "+data.controllers.length+"대를 표시합니다."));
-    box.append(grid,node("h4","논리 멤버십"));
-    if (linked.childElementCount) box.append(linked);
-    else box.append(node("p","현재 범위와 시각에서 확인된 WLC 간 연결이 없습니다."));
+    if (linked.childElementCount) box.append(node("p","상호 확인된 WLC 연결","board-caption"),linked);
+    else box.append(node("p","현재 범위와 시각에서 확인된 WLC 간 연결이 없습니다.","board-caption"));
+    box.append(grid);
     return box;
   }
-  function loads(data) {
-    const box=panel("WLC별 부하 분포");
-    const categories=[["ap","AP"],["client","단말"]];
-    for(const [key,label] of categories){
-      const load=data.load?.[key];
-      const rows=load?.rows || [];
-      const states={unknown:"미확인",time_unaligned:"시각 불일치",single_source:"단일 출처",crosschecked:"교차 확인",conflicting_observations:"출처 간 상충"};
-      const title=node("h4",label+" · "+(states[load?.status] || "미관측"));
-      box.append(title);
-      if(!rows.length){box.append(node("p","이 범위에 연결된 "+label+" 부하 자료가 없습니다."));continue;}
-      const list=node("dl",null,"load-distribution");
-      for(const row of rows)definition(list,row.controller,"활성 "+measure(row.active)+" / 대기 "+measure(row.standby));
-      box.append(list,node("small","관측 "+time(load.observed_at)));
+  function loads(data,actions) {
+    const box=panel("WLC별 Active AP 분포"), load=data.load?.ap, rows=load?.rows || [];
+    const states={unknown:"미확인",time_unaligned:"시각 불일치",single_source:"단일 출처",crosschecked:"교차 확인",conflicting_observations:"출처 간 상충"};
+    box.append(node("p",states[load?.status] || "미관측","board-caption"));
+    if(!rows.length)box.append(node("p","이 범위에 연결된 AP 부하 자료가 없습니다."));
+    else {
+      const peak=Math.max(1,...rows.map(r=>Number.isFinite(r.active)?r.active:0));
+      for(const row of rows){
+        const line=button("",()=>actions.controller(row.controller),"active-load-"+row.controller);
+        line.className="board-load";
+        line.append(node("strong",row.controller));
+        if(Number.isFinite(row.active)){
+          const meter=node("meter");meter.min=0;meter.max=peak;meter.value=row.active;
+          meter.setAttribute("aria-label",row.controller+" Active AP");line.append(meter);
+        }
+        line.append(node("span","활성 "+measure(row.active)+" / 대기 "+measure(row.standby)));box.append(line);
+      }
+      box.append(node("small","관측 "+time(load.observed_at)));
+    }
+    const clients=data.load?.client;
+    if(clients?.rows?.length){
+      const extra=node("details"), list=node("dl",null,"load-distribution");
+      extra.append(node("summary","WLC별 단말 부하"));
+      for(const row of clients.rows)definition(list,row.controller,"활성 "+measure(row.active)+" / 대기 "+measure(row.standby));
+      extra.append(list);box.append(extra);
     }
     return box;
   }
@@ -150,21 +167,19 @@ window.AwqmUnified = (() => {
   }
   const risks={WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",
     UNKNOWN:"미검증",NORMAL:"정책 정상 범위",RESOLVED:"RF 정책 정상화"};
-  function riskTable(rows,actions) {
-    const box=panel("우선 확인 대상");
-    if (!(rows || []).length) {box.append(node("p","이 범위에서 우선 확인할 정책 관측이 없습니다."));return box;}
-    const wrap=node("div",null,"table-wrap"), t=node("table"), head=t.createTHead().insertRow();
-    for(const x of ["AP / Radio","WLC","대역","정책 관측","관측 시각 KST","이력"]) {const th=node("th",x);th.scope="col";head.append(th);}
-    const body=t.createTBody();
-    for(const r of rows) {
-      const tr=body.insertRow();
-      tr.insertCell().append(button(r.ap_name || "Radio",()=>actions.radio(r.id),"radio-"+r.id));
-      for(const x of [r.controller,r.band,risks[r.risk_status] || "미확인",time(r.observed_at)]) tr.insertCell().textContent=x??"미확인";
-      const last=tr.insertCell();
-      if(r.incident_id) last.append(button("장애 근거",()=>actions.incident(r.incident_id),"incident-"+r.incident_id));
-      else last.textContent="연결 이력 없음";
+  function riskTable(rows,actions,noc) {
+    const box=panel(noc?"이상 관측 · 우선 확인":"우선 확인 대상");
+    box.append(button(noc?"분석":"전체 확인",()=>actions.navigate("workbench"),"priority"));
+    if(!rows?.length){box.append(node("p","이 범위에서 우선 확인할 정책 관측이 없습니다."));return box;}
+    const list=node("ul",null,"board-priorities");
+    for(const r of rows.slice(0,noc?3:4)){
+      const item=node("li"), open=button("",()=>actions.radio(r.id),"radio-"+r.id);
+      open.append(node("strong",r.ap_name || "Radio"),node("small",[r.controller,r.band,time(r.observed_at)].join(" · ")));
+      item.append(open,node("span",risks[r.risk_status] || "미확인","board-risk"));
+      if(r.incident_id)item.append(button("장애 근거",()=>actions.incident(r.incident_id),"incident-"+r.incident_id));
+      list.append(item);
     }
-    wrap.append(t);box.append(wrap);return box;
+    box.append(list);return box;
   }
   function storage(info) {
     const dl=document.getElementById("desktop-storage");if(!dl) return;
@@ -174,6 +189,48 @@ window.AwqmUnified = (() => {
     definition(dl,"남은 디스크",bytes(info?.free_bytes));
     definition(dl,"예상 Radio 이력 용량",bytes(info?.estimated_bytes));
     definition(dl,"산정 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
+  }
+  function radioStates(data,actions,noc) {
+    const box=panel(noc?"Radio 상태 분포":"Radio 관측 상태");
+    const states=data.rf?.states || {}, total=Object.values(states).reduce((sum,n)=>sum+n,0);
+    if(!total){box.append(node("p","선택한 범위에 Radio 관측이 없습니다."));return box;}
+    const list=node("ul",null,"board-states");
+    for(const key of ["NORMAL","WATCH","DETECTED","PERSISTENT","RECOVERING","RESOLVED","UNKNOWN","stale_or_unconfirmed"]){
+      const count=states[key];
+      if(!count)continue;
+      const stale=key==="stale_or_unconfirmed";
+      const filters=stale?{freshness:key}:{freshness:"observed",risk_status:key};
+      const name=stale?"갱신 지연·확인 불가":risks[key];
+      const item=node("li"), control=button("",()=>actions.observe("radio",filters),"status-"+key);
+      const meter=node("meter");meter.min=0;meter.max=total;meter.value=count;meter.setAttribute("aria-label",name);
+      control.append(node("span",name),meter,node("strong",measure(count)+"개"));
+      item.append(control);list.append(item);
+    }
+    box.append(list);return box;
+  }
+  function channelTiles(data,actions,noc) {
+    const box=panel(noc?"채널별 사용률":"채널 사용률 분포");
+    const rows=data.rf?.channel_utilization || [];
+    box.append(node("p","최근 유효 Radio의 채널 사용률 평균 · 집계에 포함된 Radio 수","board-caption"));
+    if(!rows.length){box.append(node("p","선택한 범위에 최근 채널 관측이 없습니다."));return box;}
+    for(const band of ["2.4GHz","5GHz","6GHz"]){
+      const channels=rows.filter(r=>r.band===band).sort((a,b)=>a.channel-b.channel);
+      if(!channels.length)continue;
+      box.append(node("h4",band));const grid=node("div",null,"board-heat");
+      for(const r of channels){
+        const tile=button("",()=>actions.observe("radio",{band,channel:r.channel}),"channel-"+band+"-"+r.channel);
+        tile.setAttribute("aria-label",band+" 채널 "+r.channel+" Radio 관측");
+        tile.append(node("small","CH "+r.channel),node("strong",measure(r.percent,"%")),node("small",measure(r.samples)+"개 / "+measure(r.observed)+"개"));
+        if(Number.isFinite(r.percent)){
+          const meter=node("meter");meter.min=0;meter.max=100;meter.value=r.percent;
+          meter.setAttribute("aria-label","평균 사용률");tile.append(meter);
+        }
+        grid.append(tile);
+      }
+      box.append(grid);
+    }
+    if(data.rf.channels_truncated)box.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
+    return box;
   }
   function renderView(parent,v,data,actions) {
     parent.replaceChildren();
@@ -188,16 +245,20 @@ window.AwqmUnified = (() => {
         } catch {actions.notify("이 창에서는 전체 화면을 사용할 수 없습니다.");}
       },"fullscreen");
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
+      right.append(button("종합 현황",()=>actions.navigate("overview"),"overview"));
     } else right.append(button("NOC 상황판 열기",()=>actions.navigate("noc"),"noc"));
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
-    const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
-    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,"필터 범위"),
-      kpi("활성 단말",k.clients,"확인한 수집 범위"),kpi("확인 대상",k.attention,"정책 주의·위험",k.attention>0?"warn":""));
+    const wlcCount=actions.limited?k.wlcs:(Number.isFinite(data.expected_controllers)?measure(data.coherent_controllers)+" / "+measure(data.expected_controllers):null);
+    const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 / 등록 장비";
+    kpis.append(kpi(actions.limited?"조건 일치 WLC":"WLC 관측",wlcCount,wlcCaption,()=>actions.observe("commands"),"commands"),
+      kpi("AP 인벤토리",k.aps,"확인된 물리 AP",()=>actions.observe("ap"),"ap"),
+      kpi("최근 Radio 관측",k.radios,"필터 범위",()=>actions.observe("radio",{freshness:"observed"}),"radio"),
+      kpi("최근 단말 수 합계",k.clients,"확인한 수집 범위",()=>actions.navigate("clients"),"clients"),
+      kpi("Radio 확인 대상",k.attention,"정책 주의·위험",()=>actions.navigate("workbench"),"workbench",k.attention>0?"warn":""));
     parent.append(kpis);
     if(!data.available) parent.append(node("p","최근 게시를 확인할 수 없습니다. 표시된 이력의 관측 시각을 확인하세요.","notice"));
-    const grid=node("div",null,"ui-panels");
-    if(v!=="rf") grid.append(controllers(data,actions.controller));
+    const noc=v==="noc", grid=node("div",null,"ui-panels board-panels "+(noc?"board-noc":"board-overview"));
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
     if(target?.id) {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
@@ -208,13 +269,16 @@ window.AwqmUnified = (() => {
       display.append(node("p","저장 이력 조회 중"));trend.append(label,selector,display);
       actions.trend(target,active,display);
     } else trend.append(node("p","선택 범위에 시계열을 연결할 수 있는 최근 Radio가 없습니다."));
-    grid.append(trend);
-    if(v!=="rf")grid.append(loads(data));
-    grid.append(distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band || "대역 미확인"));
-    const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인"));
-    if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
-    grid.append(channels);
-    parent.append(grid,riskTable(data.attention,actions));
+    const tiles=channelTiles(data,actions,noc);
+    if(v==="rf"){
+      grid.append(trend,tiles,distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band || "대역 미확인"),
+        distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인")),riskTable(data.attention,actions,false));
+    } else {
+      const topology=controllers(data,actions,noc), load=loads(data,actions), risk=riskTable(data.attention,actions,noc), states=radioStates(data,actions,noc);
+      if(noc)grid.append(topology,load,trend,risk,states,tiles);
+      else grid.append(topology,trend,risk,states,load,tiles);
+    }
+    parent.append(grid);
     storage(data.storage);
   }
   function captureEvidence(info, callback) {
