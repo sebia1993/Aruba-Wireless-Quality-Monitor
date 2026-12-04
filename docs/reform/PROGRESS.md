@@ -6,19 +6,17 @@ branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 current_stage: S01
 stage_status: IN_PROGRESS
-current_checkpoint: S01-01
-last_completed_checkpoint: S00-04
+current_checkpoint: S01-02
+last_completed_checkpoint: S01-01
 last_approved_stage: S00
 active_agent: Antigravity
-updated_at_kst: 2026-12-04T17:59:03+09:00
+updated_at_kst: 2026-12-04T18:10:00+09:00
 last_product_commit: null
 last_verified_product_commit: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 last_verified_tests:
-  - "python -m unittest discover -s tests -v (1052 ran: 1051 passed, 0 failed, 0 errors, 1 skipped 'non-Windows only'; isolated venv, requirements-browser.txt, PYTHONNOUSERSITE=1)"
-  - "python launcher.py --help (exit 0)"
-  - "python launcher.py --runtime-info (exit 0)"
-  - "playwright==1.65.2 Chromium 159.0.8154.6 headless launch smoke (exit 0)"
-next_action: "S01-01: awqm/device_monitor.py, worker.py, engine.py, diagnostic_view.py, operations_overview.py, local_diagnostics.py, service_runtime.py 조사 및 명령별 실행/마지막 성공/예정 시각/generation/AP 식별/DB 커밋/게시 상태 추적과 기존 유효기간·원인 코드 표 정리"
+  - "S00 baseline: python -m unittest discover -s tests -v (1052 ran: 1051 passed, 0 failed, 1 skipped)"
+  - "S01-01 targeted backend suite (10 modules: 84 ran, 84 passed, 0 failed)"
+next_action: "S01-02/S01-03: DiagnosticView 및 operations_overview에 9상태 관측 모델, 표시용 신선도 정책, 미식별 원본 Radio 참고 투영 연결"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -44,7 +42,7 @@ next_stage_authorized: false
 
 ## 현재 단계 체크포인트 (S01 — RE-004 Radio 관측 상태 및 신선도 개선 (B))
 
-- [ ] `S01-01`: 명령별 실행 시각, 시도/마지막 성공, 실제 예정 시각, generation, AP 식별과 DB 커밋 및 게시 상태를 추적. 기존 유효기간 적용 지점과 원인 코드를 표로 기록.
+- [x] `S01-01`: 명령별 실행 시각, 시도/마지막 성공, 실제 예정 시각, generation, AP 식별과 DB 커밋 및 게시 상태를 추적. 기존 유효기간 적용 지점과 원인 코드를 표로 기록.
 - [ ] `S01-02`: 상태 모델과 표시용 신선도 정책을 분리. 성공·지연·실패·보호 보류·권한 부족·미실행·식별 불가·저장 실패·게시 지연을 구분. 예정된 수집 간격/지연 허용과 연결 문맥을 고려하며 기존 엄격한 분석 계약 유지.
 - [ ] `S01-03`: 원본 Radio 관측은 성공했으나 물리 식별이 불가한 경우 출처/시각과 함께 관측 참고값만 제공. 확인된 물리 AP/Radio 집계·정식 이력/위험 판정에 섞지 않는다. 기존 DB에 저장된 이전값은 실패 시 유지하고 최신으로 표기하지 않는다.
 - [ ] `S01-04`: 상태별 건수와 이유/마지막 시각 API·UI 반영. 겹치는 상태의 분모와 집계 기준 명시(관측 상태와 검증 상태의 별도 집계). 화면 표시 오류를 실제 장애로 판단하지 않는다.
