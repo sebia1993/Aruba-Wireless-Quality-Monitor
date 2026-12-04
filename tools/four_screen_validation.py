@@ -1,6 +1,7 @@
 """Check the four-screen incident workflow against the SQLite-backed desktop fixture."""
 import csv
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect
@@ -108,5 +109,61 @@ def check_incident_workbench(browser, url, output):
         return {"cases": case_count, "stale_response_discarded": True,
                 "selected_revision": int(revision), "csv_records": len(records),
                 "history_cutoff": "pass", "empty_scope": "pass"}
+    finally:
+        context.close()
+
+
+def check_observation_scope_change(browser, url, devices):
+    diagnostics = devices.operations.diagnostics
+    # The caller supplies the SQLite-backed view for the first account. The new
+    # account starts with this disposable desktop's own empty publication.
+    empty_view = type(diagnostics).view(diagnostics)
+    devices.profiles.configure_shared("scope-old", "fixture-password", False, ["192.0.2.21"])
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(url)
+        open_view(page, "observations")
+        results = page.locator(".observation-results")
+        first = results.get_by_role("button", name="DEMO-BROWSER-0001", exact=True)
+        first.click()
+        drawer = page.locator("dialog.observation-drawer")
+        expect(drawer).to_be_visible()
+        pending = []
+        holding = True
+
+        def radios(request):
+            if request.method != "POST" or not request.url.endswith("/api/desktop/analysis"):
+                return False
+            return urlsplit(request.post_data_json["source"]).path == "/api/radios"
+
+        def hold_radio(route):
+            if holding and radios(route.request):
+                pending.append(route)
+            else:
+                route.continue_()
+
+        page.route("**/api/desktop/analysis", hold_radio)
+        with patch.object(diagnostics, "view", return_value=empty_view):
+            devices.profiles.configure_shared("scope-new", "fixture-password", False, ["192.0.2.22"])
+            # Keep all newer Radio requests outstanding to prove the previous
+            # scope is cleared immediately, even before a replacement arrives.
+            expect(drawer).to_have_count(0, timeout=10000)
+            expect(first).to_have_count(0)
+            expect(results).to_have_attribute("aria-busy", "true")
+            assert pending, "scope change did not start a new Radio snapshot"
+            holding = False
+            for route in pending:
+                route.continue_()
+            page.unroute("**/api/desktop/analysis", hold_radio)
+            expect(results).to_contain_text("이 범위에 저장된 Radio 관측이 없습니다.")
+            page.locator('[data-observation-tab="commands"]').click()
+            page.locator('[data-observation-tab="radio"]').click()
+            expect(results).to_contain_text("이 범위에 저장된 Radio 관측이 없습니다.")
+
+        # A later published view must reach the open Radio tab automatically.
+        expect(first).to_be_visible(timeout=22000)
+        return {"previous_rows_cleared": True, "previous_drawer_closed": True,
+                "empty_scope_rendered": True, "automatic_publication_refresh": True}
     finally:
         context.close()
