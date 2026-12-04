@@ -1,4 +1,19 @@
-# AWQM v1.0.21 정식 배포
+# 1.0.22 후보 · 네 화면으로 구성한 운영 콘솔
+
+작업 브랜치는 `feature/ui2-four-screen-console`, 빌드 소스는 `3375100bc5f3f46d9aa6e3f24ac6fa6cae177571`다. v1.0.21을 기반으로 첨부 HTML의 종합 현황, 실시간 관측, NOC 상황판, 장애 분석 순서를 적용했다. 하단 설정은 기존 장비·운영 설정으로 연결하며, 등록 장비가 없는 로컬 사용자는 종합 현황에서 장비 등록을 연다. [화면 예시와 사용법](../UI_2_OPERATIONS.md)
+
+단일 Windows x64 설치 파일은 44,223,488바이트, SHA-256은 `c22f7799fa9433911ac1e0cf3098808a6d54db259e26eaa78f858bd2714d543d`다. GitHub 로그인 후 2026-12-11 13:25:39 KST까지 받을 수 있다. [AWQM.exe 후보 다운로드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47266349386/artifacts/15809216403)
+
+| 검증 | 실행 결과 |
+|---|---|
+| 소스 및 브라우저 | 후보 SHA에서 Windows 단위 시험 1,057개 중 1,056개 통과, 플랫폼 조건 1개 제외. Chrome·Edge 각 14개 표시 조건, 통합 UI의 해상도·테마·배율 8조합을 확인했다. |
+| 네 화면 운영 | 5개 KPI와 WLC·채널별 이동, 범위별 Radio CSV, 로컬 원문과 파싱된 표, 권한에 따른 서비스 조회, 장애 선택·근거·CSV, 계정 변경 시 이전 관측 폐기를 합성 데이터로 확인했다. 통합 UI 시험의 장비 접속은 0건이다. |
+| Windows 패키지 | Windows·브라우저·설치·일반 사용자·서비스·의존성 등 6개 작업이 성공했다. [전체 실행](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47264451473) |
+| 정식 v1.0.21에서 업데이트 | 일반 사용자 권한으로 정식 v1.0.21에서 후보 v1.0.22로 업데이트해 장비 설정·SSH 호스트 키·바탕화면 바로가기를 확인했다. [업데이트 및 EXE 전달 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47266349386) |
+
+현장 인수에는 실제 사내 WLC의 표시값과 CLI 원문 대조, 장시간 연속 운영이 남아 있다. RF 추세에는 선택한 실제 Radio의 시계열을 표시한다. 서비스에서 보관하지 않는 로컬 CLI 원문과 승인되지 않은 단말 자료는 해당 범위를 화면에 안내한다.
+
+## AWQM v1.0.21 정식 배포
 
 소유자가 1.0.21의 main 병합, 정식 릴리스 및 단일 EXE 링크 발송을 승인했다. 정식 배포 파일과 해당 파일의 빌드 SHA·SHA-256·전체 Windows 검증 기록은 버전별 릴리스 페이지에서 확인한다. 아래 후보의 파일 해시 및 다운로드 만료 시각은 후보 빌드에 해당한다. [v1.0.21 정식 릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.21) · [릴리스 노트](../releases/v1.0.21.md)
 

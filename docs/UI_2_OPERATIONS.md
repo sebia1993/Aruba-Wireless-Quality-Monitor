@@ -50,4 +50,4 @@ AWQM 창의 웹 화면 열기는 종합 현황을, 장비 설정 바로가기는
 
 ## 실제 화면 예시
 
-모든 수치는 합성 WLC와 로컬 시험 DB에서 가져왔다. [종합 현황](ui2-screens/overview.png) · [NOC 상황판](ui2-screens/noc.png) · [장애 타임라인과 선택한 근거](ui2-screens/workbench.png) · [CLI 원문과 파싱된 표](ui2-screens/cli.png)
+1.0.22 후보를 실제 Chromium으로 열고 합성 장비와 시험 DB에서 캡처했다. [종합 현황](ui2-screens/1.0.22/overview.png) · [실시간 관측](ui2-screens/1.0.22/observations.png) · [NOC 상황판](ui2-screens/1.0.22/noc.png) · [장애 분석](ui2-screens/1.0.22/workbench.png)
