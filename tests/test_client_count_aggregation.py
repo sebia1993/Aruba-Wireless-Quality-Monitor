@@ -356,7 +356,7 @@ class ClientCountAggregationTests(unittest.TestCase):
         shell = MonitorSession()
         mon = DeviceMonitor(lambda *a, **kw: shell, interval=600, diagnostics=diag)
         self.addCleanup(mon.close)
-        mon.start(p, "fixture", once=True)
+        mon.start(p, "fixture")
         until(lambda: diag.view().page()["client_count"]["mode"] == "full")
         page = diag.view().page()
         cc = page["client_count"]
@@ -366,6 +366,7 @@ class ClientCountAggregationTests(unittest.TestCase):
         self.assertEqual(len(cc["controllers"]), 1)
         self.assertEqual(cc["controllers"][0]["scheduled_interval"], 3000)
         self.assertEqual(cc["controllers"][0]["freshness_window_seconds"], 3030)
+        self.assertIsNotNone(cc["controllers"][0]["next_due_at"])
         mon.stop(p.id)
         until(lambda: mon.ownership_state() == "idle")
 
