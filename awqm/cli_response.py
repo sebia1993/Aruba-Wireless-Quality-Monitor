@@ -235,6 +235,8 @@ class ParseDiagnostics:
     field_validated: bool = False
     structure: dict | None = None
     dash_block_count: int | None = None
+    full_response_footer_count: int | None = None
+    stopped_header_number: int | None = None
     missing_columns: tuple[str, ...] = ()
     raw_row_count: int | None = None
     boundary_collision_count: int | None = None
@@ -366,6 +368,8 @@ def sanitize_diagnostics(value):
         field_validated=False,
         structure=structure,
         dash_block_count=stage1.get("dash_block_count"),
+        full_response_footer_count=stage1.get("full_response_footer_count"),
+        stopped_header_number=stage1.get("stopped_header_number"),
         raw_row_count=stage1.get("raw_row_count"),
         boundary_collision_count=stage1.get("boundary_collision_count"),
         missing_columns=stage1.get("missing_columns", ()),

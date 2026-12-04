@@ -13,6 +13,10 @@ TABLE_TITLES = {
     "show ap arm neighbors": "arm neighbors",
     "show ap arm neighbors bssid": "arm neighbors",
 }
+COUNTED_TABLE_COMMANDS = frozenset((
+    "show ap radio-summary", "show ap active details", "show ap database long",
+    "show ap association", "show ap bss-table",
+))
 MAX_COLUMNS = 96
 STRUCTURE_REASONS = {
     "CAPTURE_INCOMPLETE": "응답 완결성 또는 터미널 복원 미확인",
@@ -159,6 +163,15 @@ def public_structure(diag):
         "dash_block_count": _natural(diag.dash_block_count), "missing_columns": missing,
         "raw_row_count": raw_rows, "boundary_collision_count": _natural(diag.boundary_collision_count),
     }
+    if diag.command_key in COUNTED_TABLE_COMMANDS:
+        attributed = (diag.source_kind in ("ssh", "synthetic") and diag.prompt_status == "matched"
+                      and diag.echo_status != "mismatch"
+                      and reason not in ("CLI_RESPONSE_MIXED", "CLI_BOUNDARY_UNCONFIRMED"))
+        count = _natural(diag.full_response_footer_count) if attributed else None
+        out["stage1"]["full_response_footer_count"] = count
+        out["stage1"]["stopped_header_number"] = (
+            (_natural(diag.stopped_header_number) or None) if count is not None else None
+        )
     nulls = diag.optional_null_reasons if isinstance(diag.optional_null_reasons, dict) else {}
     out["stage2"] = {
         "optional_null_reasons": {k: nulls[k] for k in _NULL_REASONS if _natural(nulls.get(k))},

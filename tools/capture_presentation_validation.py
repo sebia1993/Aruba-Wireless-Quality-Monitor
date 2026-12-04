@@ -151,13 +151,25 @@ def verify_grids(browser, url):
                     assert table.locator('th[scope="col"]').all_text_contents() == block["columns"]
                     assert table.locator("tbody tr").evaluate_all(
                         "rows => rows.map(r=>Array.from(r.cells,c=>c.textContent))") == block["rows"]
-                expect(page.locator(".capture-parsed")).to_contain_text("일부 행이나 셀")
+                expect(page.locator(".capture-parsed")).to_contain_text("중간 행이나 셀이 생략될 수 있습니다.")
                 expect(page.locator(".capture-parsed")).to_contain_text("관측값으로 저장하지 않습니다")
                 assert page.locator(".capture-parsed th").first.evaluate("e=>getComputedStyle(e).position") == "sticky"
                 page.evaluate("""() => document.querySelector('.capture-parsed td').textContent='L'.repeat(500)""")
                 assert page.locator(".parsed-scroll").first.evaluate("e=>e.scrollWidth>e.clientWidth")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 assert page.locator(".capture-parsed input, .capture-parsed select, .capture-parsed button").count() == 0
+            # Preserve physical block boundaries until the source parser confirms the join.
+            for status, repeats, expected_rows in (
+                    ("parsed", 2, [8, 4, 4, 4, 1, 0]), ("partial", 1, [4, 4, 4, 4, 4, 1, 0]),
+                    ("parse_error", 1, [4, 4, 4, 4, 4, 1, 0]), ("parsed", 0, [4, 4, 4, 4, 4, 1, 0])):
+                page.evaluate("""([blocks,status,repeats]) => {
+                  const result={table:{blocks,truncated:true},status,transport:"capture_limit",prompt_seen:true,
+                                diagnostics:{repeated_headers_accepted:repeats}};
+                  document.querySelector("#capture-data").replaceChildren(renderParsedTables(result));
+                }""", [blocks, status, repeats])
+                grids = page.locator(".capture-parsed table")
+                assert grids.evaluate_all("ts => ts.map(t => t.tBodies[0].rows.length)") == expected_rows
+                expect(page.locator(".capture-parsed")).to_contain_text("중간 행이나 셀이 생략될 수 있습니다.")
             page.evaluate("""() => document.querySelector('#capture-data').replaceChildren(renderParsedTables({table:{blocks:[]}}))""")
             expect(page.locator(".capture-parsed")).to_have_text("확인된 표 블록 없음")
         finally:

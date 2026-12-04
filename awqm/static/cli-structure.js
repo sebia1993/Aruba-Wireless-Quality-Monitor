@@ -36,6 +36,13 @@ function cliStructureLines(info) {
       lines.push("1단계 · 표 분리 · 구분선 " + count(first.dash_block_count) + "개 · 추출 " +
                  count(first.raw_row_count) + "행 · 경계 보정 " + count(first.boundary_collision_count) + "회");
     }
+    if ("full_response_footer_count" in first) {
+      const totalLines=first.full_response_footer_count;
+      lines.push("전체 응답에서 찾은 합계 줄 · " + (totalLines == null ? "미확인" : totalLines + "개"));
+    }
+    if (Number.isInteger(first.stopped_header_number) && first.stopped_header_number > 0) {
+      lines.push(first.stopped_header_number + "번째 머리글에서 파싱 중단");
+    }
     if (first.missing_columns.length) lines.push("누락된 필수 열 · " + first.missing_columns.join(", "));
   }
   if (info.columns.length) {

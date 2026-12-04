@@ -49,7 +49,7 @@ HEADER_NOTES = {
 
 
 @contextmanager
-def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=False, radio_total=2):
+def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_blocks=False, radio_total=2):
     fixture_ap, responses = fixtures(1)
     responses = {key: value.replace(fixture_ap, ap.ljust(len(fixture_ap))) for key, value in responses.items()}
     responses[INVENTORY] = table("AP Database",
@@ -71,11 +71,11 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_radio=Fals
         # Each synthetic response has one title, its underline, the headers and rule,
         # then one genuine row before the controller reprints its notes and headers.
         repeat = lines[2:4]
-        if cmd == RADIO and resized_radio:
-            # Only the second Name column width changes; its cells follow its own ruler.
-            group = lines[2].index("Group")
-            repeat = [line[:group] + " " * 6 + line[group:] for line in repeat]
-            lines[5] = lines[5][:group] + " " * 6 + lines[5][group:]
+        if resized_blocks:
+            # Keep the first column fixed and move all subsequent columns in this group.
+            gap = lines[3].index(" ")
+            repeat = [line[:gap] + " " * 6 + line[gap:] for line in repeat]
+            lines[5:-1] = [line[:gap] + " " * 6 + line[gap:] for line in lines[5:-1]]
         lines[5:5] = [*(radio_notes if cmd == RADIO else notes), *repeat]
         responses[cmd] = "\n".join(lines)
     host = b"(REPLAY) [md] # "
@@ -125,7 +125,7 @@ def wait_for_routine(page):
 
 
 def verify(browser):
-    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_radio=True) as (url, events, wire):
+    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_blocks=True) as (url, events, wire):
         page = browser.new_page()
         page.set_default_timeout(12000)
         try:
@@ -186,15 +186,15 @@ def verify(browser):
                 for line in SPECTRUM_LEGEND:
                     expect(pane).to_contain_text(line)
             expect(page.locator("#capture-notice")).to_contain_text("페이지 전환 0회")
-            expect(page.locator("#capture-data table")).to_have_count(2)
-            expect(page.locator("#capture-data td").filter(has_text="AP followed by")).to_have_count(0)
-            for index, (caption, name, rf) in enumerate((
-                    ("선택 표", "LAB #1", "-94/ 73/ 7"), ("반복 머리글", "PAGED-12", "-96/ 36/ 2"))):
-                block = page.locator("#capture-data table").nth(index)
-                expect(block.locator("caption")).to_have_text(caption + " · 표시 1행")
-                expect(block.locator("tr")).to_have_count(2)
-                expect(block.locator("td").first).to_have_text(name)
-                expect(block.get_by_role("cell", name=rf, exact=True)).to_be_visible()
+            grid = page.locator("#capture-data table")
+            expect(grid).to_have_count(1)
+            expect(grid.locator("caption")).to_have_text("연결된 표 · 표시 2행")
+            expect(grid.locator("thead tr")).to_have_count(1)
+            expect(grid.locator("td").filter(has_text="AP followed by")).to_have_count(0)
+            for index, (name, rf) in enumerate((("LAB #1", "-94/ 73/ 7"), ("PAGED-12", "-96/ 36/ 2"))):
+                row = grid.locator("tbody tr").nth(index)
+                expect(row.locator("td").first).to_have_text(name)
+                expect(row.get_by_role("cell", name=rf, exact=True)).to_be_visible()
             assert events["cpu"] == 20
             snapshot = events["result"].snapshot
             assert snapshot is not None and len(snapshot.radios) == 2
@@ -228,12 +228,12 @@ def verify(browser):
                     expect(page.locator("#capture-data pre").first).to_contain_text(note.strip())
                     expect(page.locator(".normalized-viewport")).to_contain_text(note.strip())
                     expect(page.locator("#capture-data td").filter(has_text=note.strip())).to_have_count(0)
-                blocks = page.locator("#capture-data table")
-                expect(blocks).to_have_count(2)
-                expect(blocks.first.locator("tr")).to_have_count(2)
-                expect(blocks.last.locator("caption")).to_have_text(f"반복 머리글 · 표시 {total - 1}행")
-                expect(blocks.last.locator("tr")).to_have_count(total)
-                expect(blocks.last.locator("tr").nth(1).get_by_role("cell", name=first_cell_after_repeat, exact=True)).to_be_visible()
+                grid = page.locator("#capture-data table")
+                expect(grid).to_have_count(1)
+                expect(grid.locator("caption")).to_have_text(f"연결된 표 · 표시 {total}행")
+                expect(grid.locator("thead tr")).to_have_count(1)
+                expect(grid.locator("tbody tr")).to_have_count(total)
+                expect(grid.locator("tbody tr").nth(1).get_by_role("cell", name=first_cell_after_repeat, exact=True)).to_be_visible()
             page.locator("#capture-close").click()
             expect(page.locator("#observation-query")).to_have_value("LAB #1")
             expect(page.locator("#observed")).to_contain_text("전체 WLC 검색")
@@ -290,7 +290,7 @@ def verify_private_preview(browser, *, mismatched_total=False):
     notes = SPECTRUM_LEGEND if mismatched_total else ("Unrecognized vendor explanation: rows continue on the following page.",
              "Example only: AP-UNRELATED at 192.0.2.250")
     with tempfile.TemporaryDirectory() as temp, replay(
-            Path(temp), ap="LAB-01", radio_notes=notes, resized_radio=mismatched_total,
+            Path(temp), ap="LAB-01", radio_notes=notes, resized_blocks=mismatched_total,
             radio_total=3 if mismatched_total else 2) as (url, events, wire):
         page = browser.new_page()
         try:

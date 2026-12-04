@@ -98,7 +98,7 @@ class LocalRowPreviewTests(unittest.TestCase):
                     with self.subTest(command=command, change=change, prose=prose[0]):
                         text = "\n".join([title, rule, *first_group, *prose, *second_group, footer])
                         values, public, view = self.read(command, text)
-                        verified = command == "show ap radio-summary" and prose == known_notes
+                        verified = prose == known_notes
                         self.assertEqual(command in values, verified)
                         self.assertEqual(public["status"], "parsed" if verified else "parse_error")
                         self.assertFalse(view["truncated"])

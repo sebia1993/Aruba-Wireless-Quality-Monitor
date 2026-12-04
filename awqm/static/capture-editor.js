@@ -304,13 +304,39 @@ const captureEditor = (() => {
   return {buildNormalizedSegments, renderNormalizedText, reset, clearHighlights};
 })();
 
+// The captured blocks keep the original rulers for the normalized-text viewer.
+// Group only rows that the parser accepted in this same completed response.
+function parsedDisplayBlocks(result) {
+  const blocks=result.table.blocks;
+  const repeated=blocks.filter(block => block.kind==="repeated").length;
+  const accepted=result.diagnostics?.repeated_headers_accepted;
+  if (!repeated || result.status!=="parsed" || !result.prompt_seen ||
+      !["complete","capture_limit"].includes(result.transport) ||
+      !Number.isInteger(accepted) || accepted < repeated) return blocks;
+
+  const groups=[];
+  for (const block of blocks) {
+    const last=groups.at(-1);
+    if (block.kind==="repeated" && last?.kind==="selected" && last.columns.length &&
+        last.columns.length===block.columns.length &&
+        last.columns.every((column, index) => column===block.columns[index])) {
+      last.rows.push(...block.rows);
+      last.joined=true;
+    } else {
+      groups.push({...block, rows:block.rows.slice()});
+    }
+  }
+  return groups;
+}
+
 function renderParsedTables(result) {
   const names={selected:"선택 표", repeated:"반복 머리글", separate:"별개 표", rejected:"미선택 표", preview:"진단용 미확정 표"};
   const wrap=el("div"); wrap.className="capture-parsed";
-  for (const block of result.table.blocks) {
+  for (const block of parsedDisplayBlocks(result)) {
     const scroller=el("div");
     scroller.className="parsed-scroll"; scroller.tabIndex=0;
-    const table=el("table"), caption=el("caption",(names[block.kind] || "표")+" · 표시 "+block.rows.length+"행");
+    const label=block.joined ? "연결된 표" : (names[block.kind] || "표");
+    const table=el("table"), caption=el("caption",label+" · 표시 "+block.rows.length+"행");
     table.append(caption);
     const header=table.createTHead().insertRow();
     for(const name of block.columns) {
@@ -328,6 +354,6 @@ function renderParsedTables(result) {
     scroller.setAttribute("aria-label",caption.textContent); scroller.append(table); wrap.append(scroller);
   }
   if(!result.table.blocks.length) wrap.append(el("p","확인된 표 블록 없음"));
-  if(result.table.truncated) wrap.append(el("p","표 보관 한도로 일부 행이나 셀만 표시합니다."));
+  if(result.table.truncated) wrap.append(el("p","표 보관 한도로 중간 행이나 셀이 생략될 수 있습니다."));
   return wrap;
 }

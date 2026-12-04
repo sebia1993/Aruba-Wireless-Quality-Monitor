@@ -11,7 +11,7 @@ from .cli_legend_notes import active_note_end, inventory_note_end, association_n
 from .cli_response import ParseContext, ParseDiagnostics
 from .cli_display import TerminalOutputLimit, TerminalStructureUncertain, cell_width, expand_terminal_tabs
 from .cli_sanitize import PROMPT, parse_echo_line, sanitize_cli_output
-from .cli_structure import record_layout
+from .cli_structure import COUNTED_TABLE_COMMANDS, record_layout
 
 FAIL = re.compile(
     r"(?im)^\s*(?:%\s*(?:invalid|incomplete|ambiguous|error|permission)|"
@@ -476,6 +476,35 @@ class _SeparateBlock:
                 pass
 
 
+def _interior_command(raw, key):
+    if "show " not in key and not key.endswith(("#", ">")):
+        return False
+    prompt, echo = parse_echo_line(raw)
+    label = PROMPT.match(raw)
+    command_line = _norm(raw[label.end():]) if label is not None else key
+    return echo is not None or prompt is not None or command_line in ("show ap active", "show ap database")
+
+
+def _inspect_table_lines(lines, title, footer_patterns):
+    """Count syntactically matching footer lines even beyond a rejected block, never as join proof."""
+    title_lines = []
+    separators = 0
+    footers = 0 if footer_patterns else None
+    for number, raw in enumerate(lines, 1):
+        key = _norm(raw)
+        if key == title:
+            title_lines.append(number)
+        if ArubaTableParser.is_separator(raw):
+            separators += 1
+        if footers is not None:
+            if _interior_command(raw, key):
+                footers = None
+            elif key.startswith(("total", "num")):
+                if any(pattern.fullmatch(raw.strip()) for pattern in footer_patterns):
+                    footers += 1
+    return tuple(title_lines), separators, footers
+
+
 def parse_cli_table(
     text: str,
     *,
@@ -502,7 +531,9 @@ def parse_cli_table(
         diag.command_key = policy.command_key
     diag.field_validated = False
 
-    def fail(message, code):
+    def fail(message, code, *, header_number=None):
+        if diag.full_response_footer_count is not None:
+            diag.stopped_header_number = header_number
         diag.reason_code = code
         diag.batch_complete = False
         raise TableScanError(message, code=code, diagnostics=diag)
@@ -533,12 +564,11 @@ def parse_cli_table(
         fail("command boundary unconfirmed", reason)
 
     lines = clean.split("\n")
-    # Some controllers reprint the radio header inside a single nonpaged reply.
-    # Copied transcripts cannot establish that all the rows came from one command.
-    allow_counted_repeat = (policy.allow_unpaged_counted_headers and context is not None
-                            and context.evidence.command_key == policy.command_key
-                            and context.evidence.source in ("ssh", "synthetic")
-                            and not context.evidence.pager_break_offsets)
+    # A copied transcript or a shorter command alias cannot establish the
+    # single-command scope needed to join groups by their closing total.
+    counted_reply = (policy.allow_unpaged_counted_headers and context is not None
+                     and context.evidence.command_key == policy.command_key
+                     and context.evidence.source in ("ssh", "synthetic"))
     pager_offsets = set()
     if context is not None and context.evidence.source in ("ssh", "synthetic") and clean == text:
         pager_offsets = set(context.evidence.pager_break_offsets)
@@ -555,10 +585,13 @@ def parse_cli_table(
             offset += len(line) + 1
 
     title_key = _norm(title)
-    title_lines = tuple(i + 1 for i, raw in enumerate(lines) if _norm(raw) == title_key)
+    primary = re.compile(footer, re.I)
+    inspect_footers = counted_reply and policy.command_key in COUNTED_TABLE_COMMANDS
+    footer_patterns = (primary, *policy.primary_footer_aliases) if inspect_footers else ()
+    title_lines, diag.dash_block_count, diag.full_response_footer_count = _inspect_table_lines(
+        lines, title_key, footer_patterns)
     diag.title_count = len(title_lines)
     diag.title_line_numbers = title_lines
-    diag.dash_block_count = sum(ArubaTableParser.is_separator(line) for line in lines)
     diag.raw_row_count = diag.received_row_count = 0
     diag.declared_row_count = None
     diag.boundary_collision_count = 0
@@ -603,7 +636,6 @@ def parse_cli_table(
         except ValueError:
             pass
     has_target = any(matches(item) for _, item in titled.values())
-    primary = re.compile(footer, re.I)
     rows = []
     layouts = []
     columns = {}
@@ -620,6 +652,7 @@ def parse_cli_table(
     skipped = None
     left_section = False
     block_row_start = 0
+    empty_group_seen = False
     repeats_awaiting_total = 0
     scanned_note_end = 0
 
@@ -656,12 +689,8 @@ def parse_cli_table(
                 ended = True
             continue
         key = _norm(raw)
-        if "show " in key or stripped.endswith(("#", ">")):
-            prompt, echo = parse_echo_line(raw)
-            label = PROMPT.match(raw)
-            command_line = _norm(raw[label.end():]) if label is not None else key
-            if echo is not None or prompt is not None or command_line in ("show ap active", "show ap database"):
-                fail("interior command or prompt", "CLI_RESPONSE_MIXED")
+        if _interior_command(raw, key):
+            fail("interior command or prompt", "CLI_RESPONSE_MIXED")
 
         between_tables = layout is None or footer_seen or client_complete or (policy.optional_footer and ended)
         plain_title = (between_tables and _PLAIN_TITLE.fullmatch(stripped) and index + 1 < len(lines)
@@ -756,26 +785,32 @@ def parse_cli_table(
                 if one_of and not set(one_of).intersection(new_layout.columns):
                     missing.update(one_of)
                 diag.missing_columns = tuple(sorted(missing))
-                fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED")
+                fail("required columns missing or wrapped header", "TABLE_HEADER_UNRECOGNIZED",
+                     header_number=diag.header_count + 1)
             if layout is not None:
                 if client_uapsd and not client_complete:
                     fail("interrupted client completion legend", "TABLE_FOOTER_MISSING")
                 paged = location in page_starts
                 same_layout = new_layout == layout
-                # A radio controller can recalculate widths for each group. Its own
-                # ruler decodes the rows; only the closing total can confirm the join.
-                resized_radio = (policy is RADIO_SUMMARY_POLICY and not same_layout
-                                 and new_layout.columns == layout.columns
-                                 and context is not None and context.evidence.command_key == policy.command_key)
-                counted = (len(rows) > block_row_start and (same_layout or resized_radio)
-                           and (allow_counted_repeat or (paged and resized_radio)))
-                if left_section or footer_seen or legend or not policy.allow_paged_headers or not (paged or counted):
+                pager_confirmed = paged and same_layout
+                empty_group_seen |= len(rows) == block_row_start
+                # The WLC may resize columns between groups. Read each with
+                # its own ruler; require the same ordered schema and one total.
+                counted = (counted_reply and new_layout.columns == layout.columns
+                           and (paged or not context.evidence.pager_break_offsets))
+                # An empty printed group is harmless only while every repeat
+                # is independently confirmed by its own actual page boundary.
+                empty_counted_join = empty_group_seen and (repeats_awaiting_total or (counted and not pager_confirmed))
+                if (left_section or footer_seen or legend or not policy.allow_paged_headers
+                        or not (paged or counted) or empty_counted_join):
                     if local is not None:
                         local.start_block(new_layout.columns, kind="rejected")
-                    fail("no evidence that both blocks form one table", "AMBIGUOUS_TABLE_BLOCKS")
+                    fail("no evidence that both blocks form one table", "AMBIGUOUS_TABLE_BLOCKS",
+                         header_number=diag.header_count + 1)
                 if not same_layout and not counted:
-                    fail("continuation layout changed at pager", "TABLE_HEADER_MISMATCH")
-                if paged and same_layout:
+                    fail("continuation layout changed at pager", "TABLE_HEADER_MISMATCH",
+                         header_number=diag.header_count + 1)
+                if pager_confirmed:
                     diag.repeated_headers_accepted += 1
                 else:
                     # The proof is provisional until the one closing total covers all groups.

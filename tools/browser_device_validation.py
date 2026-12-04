@@ -45,7 +45,7 @@ class Monitor:
         run = self.captures.begin_recent(owner, epoch, f"tok-{owner}", mode=mode)
         raw_bytes = (marker + "\x1b[2C<script>fixture()</script>\r\n").encode()
         run.receive(command, raw=raw_bytes, normalized=marker, status=transport,
-                    page_transitions=0, prompt_seen=transport == "complete", truncated=truncated)
+                    page_transitions=0, prompt_seen=transport in ("complete", "capture_limit"), truncated=truncated)
         diag = {"command_key": command, "structure": {"trace": {
             "run_id": run.run_id, "storage_kind": "memory", "stored_rows": 2, "projected_rows": 2,
             "separated_rows": 2, "converted_rows": 2, "expected_rows": 2,
@@ -336,7 +336,11 @@ def verify_capture(browser):
 
             err_run, _, err_diag = devices.monitor.publish_recent(
                 "WLC-1", "show ap radio-summary", marker="ROUTINE-WLC-1-ERR", status="parse_error",
-                diagnostics={"reason_code": "TABLE_ROW_COUNT_MISMATCH"}, truncated=True,
+                transport="capture_limit", diagnostics={
+                    "reason_code": "AMBIGUOUS_TABLE_BLOCKS", "source_kind": "synthetic",
+                    "prompt_status": "matched", "echo_status": "matched",
+                    "structure": {"stage1": {"full_response_footer_count": 1, "stopped_header_number": 2}},
+                }, truncated=True,
             )
             devices.monitor.states["WLC-1"]["sources"][0].update(
                 status="parse_error", run_id=err_run, diagnostics=err_diag, last_success_at=1700000000,
@@ -344,7 +348,10 @@ def verify_capture(browser):
             page.locator("#refresh").click()
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("최근 시도는 파싱 실패 · 관측 표는 마지막 정상값을 표시 중")
-            expect(page.locator("#capture-notice")).to_contain_text("원문 보관 한도 도달")
+            expect(page.locator("#capture-notice")).to_contain_text("①·②는 수신 응답의 앞부분만 표시합니다.")
+            expect(page.locator("#capture-notice")).not_to_contain_text("부분 수집")
+            expect(page.locator("#capture-snapshot-diagnostics")).to_contain_text("전체 응답에서 찾은 합계 줄 · 1개")
+            expect(page.locator("#capture-snapshot-diagnostics")).to_contain_text("2번째 머리글에서 파싱 중단")
             page.locator("#capture-close").click()
 
             # Evicted notice when a snapshot was evicted by memory budget.

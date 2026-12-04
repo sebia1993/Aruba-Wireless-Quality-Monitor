@@ -8,7 +8,10 @@ from awqm.aos8 import ParseError, active_details, inventory, associations
 from awqm.client import bss_table
 from awqm.cli_tables import BSS_TABLE_POLICY
 from awqm.cli_observation import LocalTable
-from awqm.cli_response import synthetic_context, offline_context
+from awqm.cli_response import ParseContext, synthetic_context, offline_context
+from awqm.ssh_shell import ShellSession
+from test_cli_response import InteractiveChannel
+from test_scheduler import Clock, Transport
 
 FIXTURES = Path(__file__).parent / "fixtures" / "aruba_cli"
 CASES = (
@@ -30,6 +33,91 @@ def fixture_parts(case):
 
 
 class CountedTableLegendTests(unittest.TestCase):
+    def test_pager_confirmed_empty_groups_cannot_prove_a_resized_join(self):
+        command, parse, _, _, total, _ = CASES[1]
+        pre, header, rows, _, _ = fixture_parts(CASES[1])
+        for widths, populated, allowed in (
+                ((0, 2, 2), (True, False, True), False),
+                ((0, 0, 2), (False, True, True), False),
+                ((0, 2, 2), (True, True, False), False),
+                ((0, 0, 0), (True, False, True), True),
+                ((0, 2, 2), (True, True, True), True)):
+            with self.subTest(widths=widths, populated=populated):
+                pages = []
+                for width, has_row in zip(widths, populated):
+                    lines = [*header[2:], *([rows[0]] if has_row else [])]
+                    pages.append("\n".join(" " * width + line for line in lines) + "\n")
+                pages[0] = "\n".join([*pre, *header[:2], pages[0]])
+                offsets = (len(pages[0]), len(pages[0]) + len(pages[1]))
+                response = "".join(pages) + total + str(sum(populated))
+                ctx = synthetic_context(command, pager_break_offsets=offsets)
+                if allowed:
+                    self.assertEqual(len(parse(response, context=ctx)), sum(populated))
+                else:
+                    with self.assertRaises(ParseError) as raised:
+                        parse(response, context=ctx)
+                    self.assertEqual(raised.exception.code, "AMBIGUOUS_TABLE_BLOCKS")
+                self.assertEqual(ctx.diagnostics.batch_complete, allowed)
+
+    def test_resized_repeats_use_the_local_ruler_and_one_closing_total(self):
+        for case, count in zip(CASES, (64, 32, 32, 32)):
+            command, parse, _, _, total, _ = case
+            pre, header, rows, legends, _ = fixture_parts(case)
+            first_rows = [rows[0]] * count
+            # Both the starting indent and the width of the first column change.
+            second_column = header[3].index("-", header[3].index(" "))
+            resized = ["  " + line[:second_column] + "   " + line[second_column:]
+                       for line in [*header[2:], rows[-1]]]
+            opening = [*pre, *header, *first_rows, *(legends or pre)]
+            closing = total + str(count + 1)
+            ctx = synthetic_context(command)
+            ctx.local_table = LocalTable(Mock(spec=["on_discard"]))
+            with self.subTest(command=command):
+                result = parse("\n".join([*opening, *resized, *legends, closing]), context=ctx)
+                expected = parse("\n".join([*pre, *header, *first_rows, rows[-1], closing]),
+                                 context=synthetic_context(command))
+                self.assertEqual(result, expected)
+                self.assertEqual((ctx.diagnostics.raw_row_count, ctx.diagnostics.declared_row_count),
+                                 (count + 1, count + 1))
+                self.assertTrue(ctx.diagnostics.batch_complete)
+                self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 1)
+                self.assertEqual([(b["kind"], len(b["rows"])) for b in ctx.local_table.view()["blocks"]],
+                                 [("selected", count), ("repeated", 1)])
+            for footers, reason in (([], "AMBIGUOUS_TABLE_BLOCKS"),
+                                    ([total + str(count)], "TABLE_ROW_COUNT_MISMATCH"),
+                                    ([closing, closing], "TABLE_FOOTER_AMBIGUOUS")):
+                ctx = synthetic_context(command)
+                with self.subTest(command=command, footers=footers), self.assertRaises(ParseError) as raised:
+                    parse("\n".join([*opening, *resized, *legends, *footers]), context=ctx)
+                self.assertEqual(raised.exception.code, reason)
+                self.assertFalse(ctx.diagnostics.batch_complete)
+                self.assertEqual(ctx.diagnostics.repeated_headers_accepted, 0)
+
+    def test_clipped_active_ap_display_still_uses_the_full_ssh_reply_for_the_count(self):
+        command, parse, _, _, total, _ = CASES[0]
+        pre, header, rows, legends, _ = fixture_parts(CASES[0])
+        groups = [*pre, *header, *([rows[0]] * 64), *legends,
+                  *["  " + line for line in header[2:]], *(["  " + rows[0]] * 656), *legends]
+        closing = total + "720"
+        raw = "\r\n".join([command, *groups, closing, "(demo)>"]).encode()
+        channel = InteractiveChannel([b"(demo)>"], {command + "\n": [raw]})
+        clock = Clock()
+        session = ShellSession(Transport(channel), clock.now, clock.sleep)
+        self.addCleanup(session.close)
+        session.open()
+        receiver = Mock()
+        reply = session.run_response(command, capture=receiver)
+        stored = receiver.receive.call_args.kwargs
+        self.assertEqual((stored["status"], stored["prompt_seen"], stored["page_transitions"]),
+                         ("capture_limit", True, 0))
+        self.assertNotIn(closing.encode(), stored["raw"])
+        self.assertNotIn(closing, stored["normalized"])
+        self.assertTrue(reply.text.endswith(closing))
+        ctx = ParseContext.from_reply(reply)
+        self.assertEqual(len(parse(reply.text, context=ctx)), 720)
+        self.assertTrue(ctx.diagnostics.batch_complete)
+        self.assertEqual((ctx.diagnostics.received_row_count, ctx.diagnostics.declared_row_count), (720, 720))
+
     def test_full_documented_notes_and_known_prefixes_keep_both_data_blocks(self):
         for case in CASES:
             command, parser, _, _, _, count = case

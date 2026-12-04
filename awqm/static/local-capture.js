@@ -370,15 +370,17 @@
       lead = "일반 점검에서 수집한 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     }
 
+    const receivedToPrompt = result.prompt_seen && ["complete", "capture_limit"].includes(result.transport);
     message.dataset.incomplete = String(result.incomplete);
     message.textContent = [
       lead,
-      result.incomplete ? "부분 수집 · 완결성 미확인" : "종료 프롬프트 확인",
+      receivedToPrompt ? "" : "부분 수집 · 완결성 미확인",
       transport[result.transport] || "수신 확인 불가",
       "페이지 전환 " + result.page_transitions + "회",
       result.prompt_seen ? "종료 프롬프트 확인됨" : "종료 프롬프트 미확인",
       parseStatuses[result.status] ? "파싱 상태 " + parseStatuses[result.status] : "",
-      result.truncated ? "원문 보관 한도 도달 · 표시된 범위까지만 확인할 수 있습니다." : "",
+      result.transport === "capture_limit" ? "①·②는 수신 응답의 앞부분만 표시합니다. 파싱에는 전체 수신 응답을 사용합니다." :
+        result.truncated && !result.table?.truncated ? "원문 보관 한도 도달 · 표시된 범위까지만 확인할 수 있습니다." : "",
       "실행 ID " + result.run_id,
       result.command
     ].filter(Boolean).join(" · ");
