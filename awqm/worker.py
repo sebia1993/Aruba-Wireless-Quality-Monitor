@@ -17,7 +17,7 @@ from .collector import DENIED, UNSUPPORTED
 from .jobs import Jobs
 from .durable_jobs import JobJournalError
 from .client import client_table,station_stats,bss_table
-from .field_validation import version_identity,fingerprint
+from .field_validation import IDENTITY_MAX_AGE, approval_status, fingerprint, version_identity
 from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
 from .cluster import MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,group_membership,ap_load,client_load
 from .live_neighbors import COMMAND as NEIGHBOR,width_value
@@ -147,8 +147,10 @@ class ControllerWorker:
         # Private, immutable last-success identity frames. Readers never
         # acquire another worker's lock while a CLI is running.
         self.identity_frame=(None,None)
+        self._rf_identity = None
         self.identity_peers=()
     def _close(self):
+        self._rf_identity = None
         self.identity_frame=(None,None)
         if self.ap_ports:self.ap_ports.clear()
         if self.rf_summary:self.rf_summary.clear()
@@ -179,6 +181,21 @@ class ControllerWorker:
         self.outcomes[name]=r
         if status=="success":
             self.latest[name]=r
+        if name == "show version" and self.field_approval:
+            self._rf_identity = None
+            if status == "success" and isinstance(data, tuple) and len(data) == 2:
+                key = fingerprint(self.session)
+                if key is not None:
+                    approval = self.field_approval
+                    if key != approval.host_key:
+                        result = "host_key_mismatch"
+                    elif data[0] != approval.model:
+                        result = "model_mismatch"
+                    elif data[1] != approval.firmware:
+                        result = "firmware_mismatch"
+                    else:
+                        result = "verified"
+                    self._rf_identity = (r.generation, r.observed_at, result)
         inv,active=self.identity_frame
         if name=="show ap database long":
             inv=(_IdentityFrame(r.observed_at,tuple((a["name"],a["ip"],a["mac"]) for a in data),r.generation)
@@ -189,6 +206,22 @@ class ControllerWorker:
                     if status=="success" else None)
             self.identity_frame=(inv,active)
         return r
+
+    def rf_approval_evidence(self, now):
+        """Read the current generation's immutable identity summary without touching the transport."""
+        approval = self.field_approval
+        evidence = {"sample_max_age": 360 if self.schedule.mode == "safe" else 90}
+        if approval is None:
+            return dict(evidence, status="unconfigured")
+        evidence.update(status="identity_pending", valid_until=approval.valid_until)
+        identity = self._rf_identity
+        if self.blocked == "BadHostKeyException":
+            evidence["status"] = "host_key_mismatch"
+        elif (self.session is not None and identity and identity[0] == self.generation
+              and approval.approved_at <= identity[1] <= now and not self.schedule.paused):
+            evidence.update(status=identity[2], identity_until=identity[1] + IDENTITY_MAX_AGE)
+        evidence["status"] = approval_status(evidence, now)
+        return evidence
     def tick(self,cluster_load=False,*,prefer_manual=False):
         """At most one command. No backlog replay or concurrent CLI."""
         if not self.lock.acquire(blocking=False):return None

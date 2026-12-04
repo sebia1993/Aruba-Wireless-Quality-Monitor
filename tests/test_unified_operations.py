@@ -54,6 +54,26 @@ class UnifiedOperationsTests(unittest.TestCase):
                           [(r.radio_id, r.observed_at)], quality=quality)
         return r
 
+    def test_three_reference_scores_do_not_enter_official_attention_or_incident_history(self):
+        for at in (self.now - 60, self.now - 30, self.now):
+            radio = replace(self.radio, utilization=78, observed_at=at)
+            self.store.save(radio)
+            snapshot = ControllerSnapshot(radio.controller, at, [], [], [])
+            quality = self.ledger.evaluate([radio], [snapshot], at, {radio.radio_id: at})
+            self.assertEqual(quality, {})
+            self.view.publish({"coherent_controllers": 1, "expected_controllers": 1, "mapped_radios": 1,
+                               "rf_approvals": {radio.controller: {"status": "unconfigured", "sample_max_age": 90}}},
+                              [(radio.radio_id, at)], quality=quality)
+            row = self.view.page(token=self.view.token(radio.radio_id))["rows"][0]
+            self.assertEqual((row["rf_assessment"]["mode"], row["rf_assessment"]["score"]), ("reference", 50))
+            self.assertEqual((row["quality_score"], row["risk_status"], row["incident_id"]), (None, "UNKNOWN", None))
+        self.assertEqual(self.view.page(risk_status="attention")["rows"], [])
+        self.assertEqual(self.ops.overview(self.view, {})["attention"], [])
+        with self.store._db(self.store.root / "core.db") as db:
+            for table in ("radio_quality_latest", "radio_quality_events", "rf_incidents"):
+                with self.subTest(table=table):
+                    self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
     def test_aggregation_masks_unobserved_and_expired_values(self):
         self.view.publish({"coherent_controllers":0, "mapped_radios":0, "expected_controllers":1})
         empty = self.ops.overview(self.view, {})

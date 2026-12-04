@@ -12,6 +12,7 @@ import time
 from .association_history import AssociationHistory
 from .cli_response import receive_reply
 from .diagnostic_view import DiagnosticView
+from .field_validation import approval_status, load_approvals
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
@@ -153,6 +154,31 @@ class LocalDiagnostics:
     def view(self):
         return self._view
 
+    def _desktop_config(self, wanted):
+        root = self.root.parent
+        targets = tuple(Target(name, host, user, root / "unused")
+                        for name, (host, user) in wanted.items())
+        return Config(root, "desktop", "desktop", root / "unused", targets)
+
+    def approval_statuses(self, profiles):
+        """Read the current registrations and in-memory identity evidence without opening a collector."""
+        wanted = {p.id:(p.host, p.username) for p in profiles}
+        if not wanted:
+            return {}
+        now = int(time.time())
+        runtime = self._runtime
+        if runtime and self._targets == wanted:
+            statuses = {name:approval_status(worker.rf_approval_evidence(now), now, not self._error)
+                        for name, worker in runtime.engine.workers.items() if name in wanted}
+            if self._runtime is runtime:
+                return statuses
+        try:
+            grants = load_approvals(self._desktop_config(wanted), now)
+        except (OSError, ValueError, TypeError, RecursionError):
+            return dict.fromkeys(wanted, "unavailable")
+        return {name:approval_status({"status":"identity_pending", "valid_until":grants[name].valid_until}, now)
+                if name in grants else "unconfigured" for name in wanted}
+
     def status(self):
         with self._lock:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
@@ -197,10 +223,7 @@ class LocalDiagnostics:
                 self._error = None
                 self._targets = wanted
                 self._manual = None
-                root = self.root.parent
-                targets = tuple(Target(name, host, user, root / "unused")
-                                for name, (host,user) in wanted.items())
-                cfg = Config(root, "desktop", "desktop", root / "unused", targets)
+                cfg = self._desktop_config(wanted)
                 if self._stop is None:
                     self._stop = threading.Event()
                 # Reject existing reparse points in every database and local maintenance state file.

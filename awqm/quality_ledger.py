@@ -82,7 +82,8 @@ class QualityLedger:
                         start=row[0]
                 results[r.radio_id]=(context,{"observed_at":r.observed_at,"score":score,"incident_id":incident,
                     "incident_first_at":start,
-                    "status":state.status,"approval":s.field_tag[:12],"valid_until":s.field_until,
+                    "status":state.status,"consecutive_bad":state.bad,"consecutive_good":state.good,
+                    "approval":s.field_tag[:12],"valid_until":s.field_until,
                     "policy":"balanced-radio-v1","scope":"local_operator_attested_radio"})
         self.cache=results
         return {k:v[1] for k,v in results.items()}

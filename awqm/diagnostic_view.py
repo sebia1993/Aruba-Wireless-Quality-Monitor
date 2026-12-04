@@ -7,6 +7,9 @@ No client MAC, username, SSID or raw CLI data is included in this interface.
 import hashlib,hmac,secrets,re,sqlite3,ipaddress
 from copy import deepcopy
 from threading import RLock
+from .analysis import explain_radio_metrics
+from .field_validation import approval_status
+from .model import number
 from .reporting import csv_report,html_report,WINDOWS,timestamp
 from .search_filters import ATTENTION_RISK_STATES, validate_filters, matches
 from .cluster_transition_archive import history_page as cl02_history_page
@@ -22,6 +25,53 @@ _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
 _POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
                             "RECOVERING", "RESOLVED", "UNKNOWN"))
 _RISK_ORDER = {"PERSISTENT":0, "DETECTED":1, "WATCH":2, "RECOVERING":3, "UNKNOWN":4, "NORMAL":5, "RESOLVED":5}
+_RF_METRICS = (("utilization", 0, 100), ("interference", 0, 100), ("noise", -130, 0))
+
+
+def _rf_assessment(row, complete, counts, evidence, checked_at, published_at, stale):
+    """Explain this stored sample at read time without advancing its policy state."""
+    now = int(checked_at)
+    status = approval_status(evidence, now, not stale)
+    if not evidence and row.get("approval_until") and not stale:
+        # Pre-existing publishers can supply an actual ledger evaluation without
+        # a separate current identity receipt. Its own deadline still applies.
+        status = "verified" if now < row["approval_until"] else "expired"
+    result = dict(mode="withheld", score=None, reason=None, fields=[], dominant=None,
+                  risk_evidence=None, checked_at=checked_at, valid_until=None, approval_status=status)
+    max_age = 360 if evidence.get("sample_max_age") == 360 else 90
+    attested = (status == "verified" and _quality_visible(row, stale, now)
+                and row.get("quality_score") is not None)
+    if stale or row["freshness"] != "observed" or not 0 <= now - row["observed_at"] <= max_age:
+        result["reason"] = "stale"
+    elif row["radio_slot"] is None and not attested:
+        result["reason"] = "identity_unconfirmed"
+    else:
+        missing = [key for key, _, _ in _RF_METRICS if row[key] is None]
+        invalid = [key for key, low, high in _RF_METRICS
+                   if row[key] is not None and number(row[key], low, high) is None]
+        if missing:
+            result.update(reason="metrics_missing", fields=missing)
+        elif invalid:
+            result.update(reason="metrics_invalid", fields=invalid)
+        elif not complete:
+            result["reason"] = "incomplete"
+        else:
+            score, dominant = explain_radio_metrics(row["utilization"], row["interference"], row["noise"])
+            deadline = min(published_at + 21, row["observed_at"] + max_age + 1)
+            # Manifest expiry is exclusive; identity age and sample age include
+            # their final second. Bound all displayed reasons to that evidence.
+            if type(evidence.get("valid_until")) is int and now < evidence["valid_until"]:
+                deadline = min(deadline, evidence["valid_until"])
+            if type(evidence.get("identity_until")) is int and now <= evidence["identity_until"]:
+                deadline = min(deadline, evidence["identity_until"] + 1)
+            result.update(mode="reference", score=score, dominant=dominant, valid_until=deadline)
+            if attested:
+                result.update(mode="attested", score=row["quality_score"],
+                              valid_until=min(deadline, row["approval_until"]))
+                if row["risk_status"] in _POLICY_STATES and row["risk_status"] != "UNKNOWN":
+                    result["risk_evidence"] = dict(state=row["risk_status"],
+                                                   consecutive_bad=counts[0], consecutive_good=counts[1])
+    return result
 
 def _quality_visible(row, stale, now):
     return (not stale and row["freshness"]=="observed"
@@ -60,6 +110,7 @@ class DiagnosticView:
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.neighbor_views={};self.neighbor_enabled=False
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
+        self.rf_approvals={}
         if selected_history is not None and selected_history.store is not store:
             raise ValueError("selected history store mismatch")
         self.selected_history=selected_history
@@ -81,6 +132,7 @@ class DiagnosticView:
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
+            self.rf_approvals=dict(result.get("rf_approvals") or {})
             if available:
                 snapshot=self.store.snapshot()
                 if snapshot["pending_writes"]:
@@ -115,6 +167,7 @@ class DiagnosticView:
                         freshness="observed" if live else "stale_or_unconfirmed",
                         quality="local_operator_attested" if approved else "unvalidated",
                         quality_score=q.get("score") if approved else None,
+                        _rf_complete=r["complete"], _rf_counts=(q.get("consecutive_bad"),q.get("consecutive_good")),
                         risk_status=q.get("status") if approved else "UNKNOWN",
                         approval=q.get("approval") if approved else None,
                         approval_until=q.get("valid_until") if approved else None,
@@ -171,7 +224,9 @@ class DiagnosticView:
             raise ValueError("invalid AP group")
         group_token=self.token("inventory-group\0"+ap_group) if ap_group else None
         with self.lock:
-            meta=dict(self.meta);meta.pop("operations",None);now=int(self.clock())
+            meta=dict(self.meta);meta.pop("operations",None)
+            checked_at=self.clock()
+            now=int(checked_at)
             stale=not meta.get("available") or not 0<=now-meta.get("published_at",0)<=20
             if ap_radio_token is not None:
                 physical=self.ap_index.get(ap_radio_token)
@@ -217,6 +272,11 @@ class DiagnosticView:
             data=[]
             for r in rows[(page-1)*size:page*size]:
                 x=dict(r)
+                complete=x.pop("_rf_complete")
+                counts=x.pop("_rf_counts")
+                if not export:
+                    x["rf_assessment"]=_rf_assessment(r,complete,counts,self.rf_approvals.get(r["controller"],{}),
+                                                      checked_at,meta.get("published_at",0),stale or meta.get("paused"))
                 if grain=="ap":
                     x["ap_summary"]=_ap_summary(groups[self.ap_index[r["id"]]],stale,now)
                 if stale:x["freshness"]="stale_or_unconfirmed"

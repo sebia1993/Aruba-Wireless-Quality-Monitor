@@ -131,10 +131,14 @@ class DashboardPublication:
     def publish_if_due(self, engine, result, level, now, wall):
         available = level != "critical" and not result.get("storage_error") and not result.get("paused")
         current = getattr(engine, "published_radios", ())
-        signature = available, current if available else ()
+        observed_at = int(wall())
+        approvals = {owner: worker.rf_approval_evidence(observed_at)
+                     for owner, worker in getattr(engine, "workers", {}).items()
+                     if hasattr(worker, "rf_approval_evidence")}
+        signature = available, current if available else (), approvals
         if signature == self.previous and now - self.last_publish < 5:
             return False
-        self.view.publish(result, current, available=available,
+        self.view.publish(dict(result, rf_approvals=approvals), current, available=available,
                           quality=getattr(engine,"field_quality",{}),
                           client_views=getattr(engine,"live_client_views",()),
                           client_enabled=bool(getattr(engine,"live_clients",None)),
@@ -142,7 +146,7 @@ class DashboardPublication:
                           neighbor_enabled=bool(getattr(engine,"live_neighbors",None)),
                           anchor_views=getattr(engine,"anchor_views",{}),
                           inventory_claims=inventory_search_claims(getattr(engine,"snapshots",{}),
-                              getattr(engine,"workers",{}),int(wall())) if available else {})
+                              getattr(engine,"workers",{}),observed_at) if available else {})
         self.previous = signature
         self.last_publish = now
         return True
