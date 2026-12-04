@@ -151,6 +151,44 @@ class PrivateBssTests(unittest.TestCase):
         self.assertEqual(self.grant("owner", published[BSS])["bss_client_totals"], MISMATCH)
         self.assertIsNone(self.grant("owner", published[assoc], "b" * 64)["bss_client_totals"])
 
+    def test_next_bss_timeout_keeps_matched_totals_only_in_previous_capture(self):
+        from awqm.ssh_shell import ShellSession
+        from test_cli_response import InteractiveChannel
+        from test_scheduler import Clock, Transport
+
+        prompt = b"(SYNTH) [md] # "
+        commands = tuple(cmd for cmd in COMMANDS if cmd[0] in (CPU, BSS))
+
+        def collect(reply, token):
+            script = {"no paging\n": [b"no paging\r\n" + prompt],
+                      CPU + "\n": [(CPU + "\r\nuser 10%, system 5%, idle 85%\r\n").encode() + prompt],
+                      BSS + "\n": [reply]}
+            clock = Clock()
+            shell = ShellSession(Transport(InteractiveChannel([prompt], script)), clock.now, clock.sleep)
+            shell.open()
+            self.addCleanup(shell.close)
+            run = self.store.begin_recent("owner", 0, token)
+            rows, _, outcomes = collect_readings(shell, commands=commands, capture=run, clock=clock.now)
+            return rows, outcomes[-1], self.store.publish_recent(run)[BSS]
+
+        body = (BSS + "\r\n" + make_table([2, 1], "3").replace("\n", "\r\n") + "\r\n").encode()
+        rows, outcome, full = collect(body + prompt, "matched")
+        self.assertIn(BSS, rows)
+        self.assertEqual(outcome["status"], "parsed")
+        expected = dict(consistency="matched", row_sum="3", reported_total="3", difference="0")
+        self.assertEqual(self.grant("owner", full)["bss_client_totals"], expected)
+
+        rows, outcome, partial = collect(body.split(b"Num APs:")[0], "partial")
+        self.assertNotIn(BSS, rows)
+        self.assertEqual(outcome["status"], "transport_error")
+        self.assertNotEqual(full.run_id, partial.run_id)
+        self.assertEqual(self.store.recent_metadata("owner", BSS).run_id, partial.run_id)
+        payload = self.grant("owner", partial, "b" * 64)
+        self.assertTrue(payload["incomplete"])
+        self.assertIsNone(payload["bss_client_totals"])
+        self.assertEqual(self.store.read_recent("owner", KEY, full.snapshot_id, full.run_id, BSS)
+                         ["bss_client_totals"], expected)
+
     def test_full_collection_keeps_typed_rows_and_pins_totals_across_replacement(self):
         class Session:
             def __init__(self, body):
