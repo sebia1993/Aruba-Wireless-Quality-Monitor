@@ -18,7 +18,13 @@
 
 ## 개선 내역
 
-아직 검증을 마친 신규 개선 항목이 없다.
+### 2026-12-04 19:00 회차(KST) · 선택 Radio가 보관 한도 밖인 경우
+
+- 기존 검증은 두 Radio가 모두 남거나 둘 다 범위 밖인 경우를 포함했다. 한 행만 남았을 때는 남은 행을 선택한 Radio로 오인하거나, 반대로 확인 가능한 행까지 숨기지 않는지 추가 검증했다.
+- 변경: `tests/test_ap_capture_scope.py`에 합성 회귀 테스트 1개 추가. 선택한 2.4 GHz 행은 보관 범위 밖, 같은 AP의 5 GHz 행만 남은 조건에서 부분 수집, 선택 표시, 원문과 정규화 줄을 대조한다. 제품 코드는 바뀌지 않았다.
+- Linux 합성 테스트: `python -m unittest discover -s tests -p <파일명>`으로 AP 발췌 9개, 최근 수집 12개, CLI 표 6개, 행 미리보기 11개, 총 38개 통과. `git diff --check` 통과.
+- [테스트 커밋](/sebia1993/Aruba-Wireless-Quality-Monitor/commit/3f49314e0ace2314fd7979305cf3f02cc3bd1a69). 이 브랜치의 해당 SHA에서 GitHub Actions 실행은 아직 발견되지 않았다. Linux 전체 스위트는 `paramiko`, `wsproto` 등 환경 의존성 누락으로 통과 확인 불가. Windows·브라우저 E2E·실장비는 이 회차에서 미검증.
+- 다음: 저장→로컬 API→표에서 같은 회차의 값이 섞이거나 빠지는 사례의 검증 공백을 확인한다.
 
 ## 기록 양식
 
