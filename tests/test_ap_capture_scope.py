@@ -85,6 +85,28 @@ class ApCaptureScopeTests(unittest.TestCase):
         self.assertTrue(entry["truncated"])
         self.assertEqual((scope["status"], scope["rows"], scope["partial"]), ("retention_limited", [], True))
 
+    def test_partial_retention_preserves_only_the_verified_sibling(self):
+        lines = self.text.splitlines()
+        foreign = lines[4].replace("DEMO-AP-001", "DEMO-AP-011")
+        self.text = "\n".join(lines[:5] + [foreign]*1500 + lines[5:6] + ["Total Radios:1502"])
+        meta, tokens = self.publish(status="capture_limit")
+
+        entry, scope = self.read(meta, tokens[1])
+        self.assertTrue(entry["truncated"])
+        self.assertEqual((scope["status"], scope["partial"]), ("available", True))
+        self.assertEqual(len(scope["rows"]), 1)
+        row = scope["rows"][0]
+        self.assertFalse(row["selected"])
+        self.assertEqual(row["cells"][scope["columns"].index("band")], "5")
+        for pane in ("raw", "normalized"):
+            shown = entry[pane].split("\n")[row[pane]["line"][0] - 1]
+            self.assertIn("DEMO-AP-001", shown)
+            self.assertIn("AP:44+", shown)
+
+        _, other_scope = self.read(meta, tokens[0])
+        self.assertTrue(other_scope["partial"])
+        self.assertEqual([row["selected"] for row in other_scope["rows"]], [True])
+
     def test_pinned_source_does_not_change_to_newer_snapshot(self):
         old_lease = "b"*64
         old, tokens = self.publish(lease=old_lease)
