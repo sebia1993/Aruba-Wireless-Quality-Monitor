@@ -5,19 +5,19 @@ plan_version: v1.1
 branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 current_stage: S05
-stage_status: IN_PROGRESS
-current_checkpoint: S05-01
-last_completed_checkpoint: S04-04
+stage_status: AWAITING_APPROVAL
+current_checkpoint: S05-05
+last_completed_checkpoint: S05-05
 last_approved_stage: S04
-active_agent: Antigravity
-updated_at_kst: 2026-12-04T21:10:00+09:00
-last_product_commit: a6cd00ac2e31cd62fb0895fd0798f76635b55a57
-last_verified_product_commit: a6cd00ac2e31cd62fb0895fd0798f76635b55a57
+active_agent: none
+updated_at_kst: 2026-12-04T22:05:00+09:00
+last_product_commit: d3c59149829eb5b71ef552f82a41b9e96d80c630
+last_verified_product_commit: d3c59149829eb5b71ef552f82a41b9e96d80c630
 last_verified_tests:
-  - "S04 full unittest on a6cd00ac: python -m unittest discover -s tests -v (1083 ran: 1082 passed, 0 failed, 1 skipped)"
-  - "S04 clean-SHA checks on a6cd00ac: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S04 Chromium UI (PASS, 0 page errors)"
-  - "S04 browser gates on a6cd00ac: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "S05-01~S05-05: RE-005 Active/Standby AP 및 단말 부하 분포 (B+C) — 동일 클러스터 대표 WLC 연계 수집, 다중 클러스터/부분 등록 분리, 진단·원문 캡처·마지막 유효값 보존, 중복 없는 Active AP 보조 집계 및 UI/회귀 검증"
+  - "S05 full unittest on d3c59149: python -m unittest discover -s tests -v (1090 ran: 1089 passed, 0 failed, 1 skipped)"
+  - "S05 clean-SHA checks on d3c59149: t04_evidence (PASS, B 28/28, M 11/11), aos810_replay (PASS), S05 Chromium UI (PASS, 0 page errors, 0 extra SSH)"
+  - "S05 browser gates on d3c59149: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
+next_action: "사용자 S05 결과 승인 및 S06 시작 승인 대기 (미승인 상태로 S06 착수 금지)"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -25,7 +25,7 @@ next_stage_authorized: false
 
 ## 단계별 현황표
 
-> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 4/9 (RE-004, RE-001, RE-002, RE-003) · 단계 검증 완료: 5/11 (S00·S01·S02·S03·S04 승인) · 사용자 결과 승인: 5/11 (S00, S01, S02, S03, S04)
+> 요구사항 확정률: 9/9 (RE-001~RE-009) · 구현 완료: 5/9 (RE-004, RE-001, RE-002, RE-003, RE-005) · 단계 검증 완료: 6/11 (S00·S01·S02·S03·S04 승인, S05 승인 대기) · 사용자 결과 승인: 5/11 (S00, S01, S02, S03, S04)
 
 | 단계 | 요구사항 | 상태 | 사용자 단계 승인 | 검증 증거 |
 |---|---|---|---|---|
@@ -34,7 +34,7 @@ next_stage_authorized: false
 | S02 | RE-001 | APPROVED | 결과 승인 (2026-12-04) | [S02.md](evidence/S02.md) |
 | S03 | RE-002 | APPROVED | 결과 승인 (2026-12-04) | [S03.md](evidence/S03.md) |
 | S04 | RE-003 | APPROVED | 결과 승인 (2026-12-04) | [S04.md](evidence/S04.md) |
-| S05 | RE-005 | IN_PROGRESS | 시작 승인 (2026-12-04, 결과 승인 대기) | [S05.md](evidence/S05.md) (진행 중) |
+| S05 | RE-005 | AWAITING_APPROVAL | 시작 승인 (2026-12-04, 결과 승인 대기) | [S05.md](evidence/S05.md) |
 | S06 | RE-009 | NOT_STARTED | 미승인 | 없음 |
 | S07 | RE-006 | NOT_STARTED | 미승인 | 없음 |
 | S08 | RE-007 | NOT_STARTED | 미승인 | 없음 |
@@ -43,11 +43,11 @@ next_stage_authorized: false
 
 ## 현재 단계 체크포인트 (S05 — RE-005 Active/Standby AP 및 단말 부하 분포 (B+C))
 
-- [ ] `S05-01`: `show lc-cluster group-membership`, `show lc-cluster load distribution ap`, `show lc-cluster load distribution client` 실행 조건/대표 WLC 선정/명령 예산/응답 파싱 검증 및 실제 시간차를 합성 재현. 명령별 미실행·시간 정합성·멤버 구성·합계 불일치 이유 수집.
-- [ ] `S05-02`: 동일 클러스터 그룹 단위로 대표 WLC에서 멤버십과 AP/Client load를 예산 내 연계 수집. 필요한 경우 AP/Client 수집을 각각 멤버십과 짝지어 분할; 30초 정합 조건을 무조건 완화하지 않는다. WLC당 직렬 실행·기본 수집 우선·CPU 보호·명령/시간 한도 유지. 예산 초과 시 보류 후 사유 및 재시도 계획 표시. 다중 클러스터/미완전 등록 시 전체를 하나의 클러스터로 강제 합산하지 않음.
-- [ ] `S05-03`: 기존 파서의 self/peer, 멤버 IP, Total/행 합계 검증과 상충 판정을 유지. 마지막 유효 집계/출처/시간/범위를 보존. 권한 및 보유 조건 내 클러스터 명령의 진단 결과·원문 열람을 지원(추가 SSH 없이 기존 캡처 보호·한도 준수).
-- [ ] `S05-04`: 기본 데이터는 cluster load 결과. 사용할 수 없을 때 `show ap active details`에서 검증된 활성 소유 AP만 중복 없이 보조 집계. 보조값을 cluster 공식 Total 또는 Standby/단말 수로 추정하지 않음. 서로 다른 출처/시간을 합산하지 않음. WLC별 Active/Standby AP·Client, 비율, 최대·최소 편차, 집계 범위 및 부분/갱신 지연 표시. `0`/미확인 명확히 구분.
-- [ ] `S05-05`: 단일/다중 클러스터, 등록 일부, 시간차 30초 경계, 정상 load/불일치 Total, representative 교체, CPU 보호·시간 부족, 충돌·재접속, 보조 Active AP 중복, 필터 적용 및 마지막 성공값 검증. 정상 수집 사이에 불필요한 전체 빈 결과 방지.
+- [x] `S05-01`: `show lc-cluster group-membership`, `show lc-cluster load distribution ap`, `show lc-cluster load distribution client` 실행 조건/대표 WLC 선정/명령 예산/응답 파싱 검증 및 실제 시간차를 합성 재현. 명령별 미실행·시간 정합성·멤버 구성·합계 불일치 이유 수집.
+- [x] `S05-02`: 동일 클러스터 그룹 단위로 대표 WLC에서 멤버십과 AP/Client load를 예산 내 연계 수집. 필요한 경우 AP/Client 수집을 각각 멤버십과 짝지어 분할; 30초 정합 조건을 무조건 완화하지 않는다. WLC당 직렬 실행·기본 수집 우선·CPU 보호·명령/시간 한도 유지. 예산 초과 시 보류 후 사유 및 재시도 계획 표시. 다중 클러스터/미완전 등록 시 전체를 하나의 클러스터로 강제 합산하지 않음.
+- [x] `S05-03`: 기존 파서의 self/peer, 멤버 IP, Total/행 합계 검증과 상충 판정을 유지. 마지막 유효 집계/출처/시간/범위를 보존. 권한 및 보유 조건 내 클러스터 명령의 진단 결과·원문 열람을 지원(추가 SSH 없이 기존 캡처 보호·한도 준수).
+- [x] `S05-04`: 기본 데이터는 cluster load 결과. 사용할 수 없을 때 `show ap active details`에서 검증된 활성 소유 AP만 중복 없이 보조 집계. 보조값을 cluster 공식 Total 또는 Standby/단말 수로 추정하지 않음. 서로 다른 출처/시간을 합산하지 않음. WLC별 Active/Standby AP·Client, 비율, 최대·최소 편차, 집계 범위 및 부분/갱신 지연 표시. `0`/미확인 명확히 구분.
+- [x] `S05-05`: 단일/다중 클러스터, 등록 일부, 시간차 30초 경계, 정상 load/불일치 Total, representative 교체, CPU 보호·시간 부족, 충돌·재접속, 보조 Active AP 중복, 필터 적용 및 마지막 성공값 검증. 정상 수집 사이에 불필요한 전체 빈 결과 방지.
 
 ## 사용자 승인 이력
 
