@@ -8,6 +8,8 @@
 .board-panels .controller-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); max-height:24rem; overflow:auto; gap:.45rem; }
 .board-panels .controller-card { background:var(--field); min-width:0; padding:.6rem; }
 .board-panels .controller-card dt,.board-panels .controller-card dd { font-size:.73rem; }
+.board-panels .controller-card dl { margin:.5rem 0; }
+.board-panels .controller-card summary { font-size:.74rem; color:var(--muted); cursor:pointer; }
 .board-panels .logical-links { display:flex; flex-wrap:wrap; gap:.4rem 1rem; }
 .board-panels .logical-links li { gap:.35rem; }
 .board-panels .logical-links button { background:var(--accent-tint); color:var(--accent); }
@@ -18,6 +20,8 @@
 .ui-kpis button.ui-kpi:focus-visible,.board-panels button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .board-load,.board-states button { width:100%; display:grid; grid-template-columns:minmax(4rem,1fr) minmax(2rem,1.2fr) auto; align-items:center; gap:.5rem; margin:.3rem 0; padding:.4rem .5rem; text-align:start; }
 .board-load span,.board-states button span { font-size:.8rem; }
+.board-load small { color:var(--muted); font-size:.72rem; }
+.board-load { grid-template-columns:minmax(3.5rem,.8fr) minmax(2rem,1.5fr) auto auto; }
 .board-load meter,.board-states meter,.board-heat meter { width:100%; accent-color:var(--accent); }
 .board-states,.board-priorities { list-style:none; padding:0; margin:.5rem 0; }
 .board-priorities li { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; border-top:1px solid var(--line); padding:.45rem 0; }
@@ -30,6 +34,14 @@
 .board-heat button small { font-size:.72rem; }
 .board-heat button strong { color:var(--fg); }
 .board-heat meter { height:.45rem; }
+.board-trend-range { display:flex; align-items:center; justify-content:space-between; gap:.3rem .5rem; flex-wrap:wrap; }
+.board-trend-range p { flex:1 1 8rem; margin:0; color:var(--muted); font-size:.77rem; }
+.board-trend-range button { padding:.2rem .45rem; min-height:29px; font-size:.78rem; }
+.board-panels .board-trend .history-chart { padding:0; margin:.5rem 0 0; border:0; border-radius:0; background:transparent; }
+.board-trend .history-chart h3 { font-size:.78rem; margin:0; color:var(--muted); font-weight:500; }
+.board-trend .history-legend { font-size:.77rem; }
+.board-trend .history-chart p { font-size:.77rem; line-height:1.4; margin:.3rem 0 0; color:var(--muted); }
+.board-panels .history-chart svg { max-height:155px; }
 @media (max-width:1250px) {
   .board-noc { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .board-noc > :first-child { grid-column:1 / -1; }

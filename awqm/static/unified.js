@@ -96,15 +96,21 @@ window.AwqmUnified = (() => {
   function controllers(data, actions, noc) {
     const box = panel(noc?"WLC 클러스터 논리 상황도":"WLC 클러스터 관측"), grid = node("div",null,"controller-grid");
     if(!noc) box.append(button("상세 보기",()=>actions.observe("commands"),"wlc-summary"));
+    const activeBySlot=key=>new Map((data.load?.[key]?.rows || []).map(r=>[r.controller,r.active]));
+    const apLoad=activeBySlot("ap"), clientLoad=activeBySlot("client");
     for (const row of data.controllers || []) {
       const card=node("article",null,"controller-card");
       const name=button(row.id,() => actions.controller(row.id),"wlc-"+row.id);
       name.setAttribute("aria-label",row.id + " 관측 조회");
       const heading=node("h4"); heading.append(name);
-      const details=node("dl"); definition(details,"CPU",measure(row.cpu,"%")); definition(details,"메모리",measure(row.memory,"%"));
-      definition(details,"최근 수집 오류",row.recent_error || "보고 없음");
-      definition(details,"마지막 성공",time(row.last_success_at)); definition(details,"다음 예정",time(row.next_due_at));
-      card.append(heading,stateMark(row.status),details); grid.append(card);
+      const details=node("dl"); definition(details,"CPU",measure(row.cpu,"%")); definition(details,"Active AP",measure(apLoad.get(row.id)));
+      definition(details,"활성 단말",measure(clientLoad.get(row.id))); definition(details,"마지막 성공",time(row.last_success_at));
+      if(row.recent_error)definition(details,"최근 수집 오류",row.recent_error);
+      const more=node("details"), timing=node("dl");
+      definition(timing,"메모리",measure(row.memory,"%"));definition(timing,"다음 예정",time(row.next_due_at));
+      if(!row.recent_error)definition(timing,"최근 수집 오류","보고 없음");
+      more.append(node("summary","수집 상세"),timing);
+      card.append(heading,stateMark(row.status),details,more); grid.append(card);
     }
     if (!grid.childElementCount) grid.append(node("p","이 범위에서 관측한 WLC가 없습니다."));
     const links = data.topology?.links || [];
@@ -130,16 +136,19 @@ window.AwqmUnified = (() => {
     box.append(node("p",states[load?.status] || "미관측","board-caption"));
     if(!rows.length)box.append(node("p","이 범위에 연결된 AP 부하 자료가 없습니다."));
     else {
-      const peak=Math.max(1,...rows.map(r=>Number.isFinite(r.active)?r.active:0));
+      const total=load.active_total;
       for(const row of rows){
         const line=button("",()=>actions.controller(row.controller),"active-load-"+row.controller);
         line.className="board-load";
         line.append(node("strong",row.controller));
-        if(Number.isFinite(row.active)){
-          const meter=node("meter");meter.min=0;meter.max=peak;meter.value=row.active;
-          meter.setAttribute("aria-label",row.controller+" Active AP");line.append(meter);
+        if(Number.isFinite(row.active) && Number.isFinite(total) && total>0){
+          const meter=node("meter");meter.min=0;meter.max=total;meter.value=row.active;
+          meter.setAttribute("aria-label",row.controller+" Active AP 점유 비율");
+          line.append(meter,node("span",measure(row.active)+"대 · "+measure(Math.round(row.active*100/total))+"%"));
+        } else {
+          line.append(node("span","활성 "+measure(row.active)));
         }
-        line.append(node("span","활성 "+measure(row.active)+" / 대기 "+measure(row.standby)));box.append(line);
+        line.append(node("small","대기 "+measure(row.standby)));box.append(line);
       }
       box.append(node("small","관측 "+time(load.observed_at)));
     }
@@ -260,13 +269,15 @@ window.AwqmUnified = (() => {
     if(!data.available) parent.append(node("p","최근 게시를 확인할 수 없습니다. 표시된 이력의 관측 시각을 확인하세요.","notice"));
     const noc=v==="noc", grid=node("div",null,"ui-panels board-panels "+(noc?"board-noc":"board-overview"));
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
+    trend.classList.add("board-trend");
     if(target?.id) {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
       const active=actions.hours(), choices=[[0.25,"15분"],[1,"1시간"],[3,"3시간"]];
       for(const [period,caption] of choices) {
         const b=button(caption,()=>actions.setHours(period),"period-"+period);b.setAttribute("aria-pressed",String(active===period));selector.append(b);
       }
-      display.append(node("p","저장 이력 조회 중"));trend.append(label,selector,display);
+      const controls=node("div",null,"board-trend-range");controls.append(label,selector);
+      display.append(node("p","저장 이력 조회 중"));trend.append(controls,display);
       actions.trend(target,active,display);
     } else trend.append(node("p","선택 범위에 시계열을 연결할 수 있는 최근 Radio가 없습니다."));
     const tiles=channelTiles(data,actions,noc);
