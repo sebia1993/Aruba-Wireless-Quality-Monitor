@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-04 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-04T21:00+09:00`, `AWQM-CAPTURE-RECONFIG-COVERAGE`. 기존 합성 시험 21개 통과. 기존 검증과 중복되는 변경은 불채택.
-- 무개선 연속: 1. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 다음: SSID/BSSID 합계 불일치 또는 불완전한 값의 처리 경로와 기존 검증을 대조한다.
+- 마지막 완료 회차: `2026-12-04T21:30+09:00`, `AWQM-BSS-TOTALS-AFTER-TIMEOUT`. 합성 시험 23개 통과. 같은 명령의 후속 수집 오류가 이전 합계와 분리됨을 검증했으며 제품 변경·배포 합격은 아님.
+- 무개선 연속: 0. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
+- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 21:30 KST. 다음: 불완전한 집계의 미측정·0 표시 구분을 살핀다.
 
 ## 기준 검증
 
@@ -31,6 +31,15 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-04 21:30 회차(KST) · 연속 BSS 수집에서 정상 합계와 중단 결과 분리
+
+- 문제 ID: `AWQM-BSS-TOTALS-AFTER-TIMEOUT` (P1). 기준 `85e52b6cafdb93f1053d9f65d4bdc4bf8dc773fb`. 기존 시험은 완전 응답의 일치·불일치·비교 불가와 관련 없는 다음 명령의 실패를 검증했다. 이번에는 같은 BSS 명령의 다음 수집만 중단될 때 이전 합계가 새 결과로 잘못 보이는지를 검증했다.
+- 최근 브랜치 참고: UI 1.0.25 `feature/ui2-four-screen-console` `9b90cc8057a793fc599081a7d720346f5a594728`에는 같은 합계 구현·기존 테스트가 있다. 연속 개편 `feature/awqm-sequential-reform-20261204` `062b6f539043bd458ad548cd10c63fbdff049d35`와 표 이어읽기 `fix/ui2-counted-table-continuations` `e3ad0a7bd6c6ea19d4d33b47c30ba10ac9515400`의 관련 파일 차이를 확인했다. 이 테스트와 중복 없음. 열린 PR #2는 구형 Windows 패키징 범위로 이 사례와 무관하다. 읽기만 했으며 변경을 가져오지 않았다.
+- 합격 기준: 이전 수집은 행별 합계 3과 장비 합계 3이 일치. 다음 응답이 종료 전 끊기면 해당 명령은 통신 실패, 새 원문에 이전 합계나 추정값 없음. 이미 열린 이전 원문은 그 수집의 합계 그대로 유지.
+- 판정: ACCEPTED (테스트 보강만). `tests/test_private_bss_totals.py`에 합성 SSH 채널 기반 테스트 1개 추가. [변경 커밋](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/696094193325df292bfaef0ac8fe9af6753ffef7). 제품 코드·릴리스 변경 없음.
+- Linux에서 `python -m unittest discover -s tests -p test_private_bss_totals.py` 5→6개, `-p test_client.py` 9개, `-p test_counted_table_legends.py` 8개 통과. 총 23개 및 `git diff --check` 통과. 정확한 SHA에 Actions 실행 없음. 브라우저와 실장비 합계 집계 기준은 별도 미확인.
+- 연속 무개선 0, 과제별 실패 없음, 동결 후보 없음. 다음: SSID/BSSID뿐 아니라 집계가 불완전할 때 운영 대시보드에서 미확인을 0으로 보이지 않는지 기존 검증부터 대조한다.
 
 ### 2026-12-04 21:00 회차(KST) · 설정 변경 전후 원문 상태 대조
 
