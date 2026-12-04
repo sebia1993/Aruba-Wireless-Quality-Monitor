@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-04 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-04T20:00+09:00`, `AWQM-STORAGE-PENDING-PUBLICATION`. Linux 합성 시험 22개 통과. 저장 중단 시 이전 값 표시와 복구에 대한 회귀 보강이며 제품 변경·배포 합격은 아님.
+- 마지막 완료 회차: `2026-12-04T20:30+09:00`, `AWQM-PARTIAL-WLC-READOUT`. 합성 시험 23개 통과. 일부 WLC 미갱신 시 표와 조회 필터의 정합성을 검증했으며 제품 변경·배포 합격은 아님.
 - 무개선 연속: 0. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 다음: 여러 WLC 중 일부만 수집된 경우의 조회 상태 및 출처 정합성을 검토한다.
+- 동결 후보 없음. 다음: 상태·설정 변경 전후 관측이 잘못 연결되지 않는지 기존 증거와 대조한다.
 
 ## 기준 검증
 
@@ -31,6 +31,14 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-04 20:30 회차(KST) · 일부 WLC의 이전 관측과 현재값 분리
+
+- 문제 ID: `AWQM-PARTIAL-WLC-READOUT` (P1). 기준 `5b3956aa3c73319aaede66d5ee14fbdc52670edc`. 기존 수집기 시험은 부분 응답과 합계를, 화면 시험은 단일 장비의 만료를 검증한다. 동시에 표시되는 두 WLC 중 한 곳만 갱신됐을 때의 조회를 따로 확인한다.
+- 합격 기준: 이름과 0% 값이 같은 두 물리 AP에서 관측 WLC 비율이 1/2이고, 미갱신 쪽은 이전 시각·별도 소속이 유지되며 최신 목록에서는 제외된다.
+- 판정: ACCEPTED (테스트 보강만). `tests/test_diagnostic_history.py`에 합성 회귀 시험 1개 추가. [변경 커밋](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/40608e4c9cd0ae859e649d1c5578413dd04dbd1e). 제품·릴리스 변경 없음.
+- Linux에서 `python -m unittest discover -s tests -p test_diagnostic_history.py` 8→9개 통과, `python -m unittest discover -s tests -p test_storage_lifecycle.py` 14개 통과. `git diff --check` 통과. 이 시험은 SQLite와 창에 데이터를 제공하는 조회 모델에서 검증했으며 전체 Linux, Windows, 브라우저, 실장비는 미실행. 변경 SHA의 자동 Actions 실행 없음.
+- 무개선 연속 0, 과제별 연속 실패 없음, 후보 동결 없음. 다음: 상태 변경 전 발행에서 설정 변경 전후 관측이 같은 장비/범위로 잘못 이어질 가능성과 기존 검증을 대조한다.
 
 ### 2026-12-04 20:00 회차(KST) · 저장 중단 시 이전 값 보존 및 복구 검증
 
