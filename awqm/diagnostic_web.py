@@ -105,7 +105,7 @@ class RestrictedTLS(ThreadingHTTPServer):
             try:self.shutdown_request(conn if conn is not None else request)
             finally:self.capacity.release()
 
-def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None):
+def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None):
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     class Handler(BaseHTTPRequestHandler):
@@ -243,20 +243,23 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif path.path in READ_PATHS:
                     def overview(active_view, filters):
                         svc_status = []
-                        reg_ids = tuple(t.id for t in cfg.targets)
-                        for target in cfg.targets:
-                            w = workers.get(target.id)
-                            pipe = getattr(w, "radio_pipeline_snapshot", None) if w is not None else None
-                            pipe = pipe if isinstance(pipe, dict) else {}
-                            svc_status.append({
-                                "id": target.id,
-                                "management_ip": target.ip if s.role == "admin" else None,
-                                "connected": bool(pipe.get("connected")),
-                                "blocked": pipe.get("blocked"),
-                                "paused": bool(pipe.get("paused") or pipe.get("maintenance")),
-                                "retry_after_seconds": pipe.get("retry_after_seconds"),
-                                "connection_error": pipe.get("connection_error"),
-                            })
+                        reg_ids = None
+                        if service_targets:
+                            reg_ids = tuple(t.id for t in service_targets)
+                            worker_map = workers or {}
+                            for target in service_targets:
+                                w = worker_map.get(target.id)
+                                pipe = getattr(w, "radio_pipeline_snapshot", None) if w is not None else None
+                                pipe = pipe if isinstance(pipe, dict) else {}
+                                svc_status.append({
+                                    "id": target.id,
+                                    "management_ip": target.ip if s.role == "admin" else None,
+                                    "connected": bool(pipe.get("connected")),
+                                    "blocked": pipe.get("blocked"),
+                                    "paused": bool(pipe.get("paused") or pipe.get("maintenance")),
+                                    "retry_after_seconds": pipe.get("retry_after_seconds"),
+                                    "connection_error": pipe.get("connection_error"),
+                                })
                         return summarize(active_view, filters, source="service", storage={"scope":"service"},
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
@@ -455,4 +458,4 @@ def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,
     auth=Auth(cfg.roles,verifier,user_limit=2,global_limit=20,window=300,audit_sink=audit.auth_event)
     manual=ManualReservations(view,workers,audit,stop,operations=operations) if manual_enabled else None
     interests=UserInterests(view.store.root/"interests.db")
-    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,maintenance_status=maintenance_status,interests=interests),tls_context(cfg.cert,cfg.key))
+    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,maintenance_status=maintenance_status,interests=interests,service_targets=service_cfg.targets,workers=workers),tls_context(cfg.cert,cfg.key))
