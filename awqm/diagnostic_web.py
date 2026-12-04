@@ -242,7 +242,23 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif path.path in READ_PATHS:
                     def overview(active_view, filters):
+                        svc_status = []
+                        reg_ids = tuple(t.id for t in cfg.targets)
+                        for target in cfg.targets:
+                            w = workers.get(target.id)
+                            pipe = getattr(w, "radio_pipeline_snapshot", None) if w is not None else None
+                            pipe = pipe if isinstance(pipe, dict) else {}
+                            svc_status.append({
+                                "id": target.id,
+                                "management_ip": target.ip if s.role == "admin" else None,
+                                "connected": bool(pipe.get("connected")),
+                                "blocked": pipe.get("blocked"),
+                                "paused": bool(pipe.get("paused") or pipe.get("maintenance")),
+                                "retry_after_seconds": pipe.get("retry_after_seconds"),
+                                "connection_error": pipe.get("connection_error"),
+                            })
                         return summarize(active_view, filters, source="service", storage={"scope":"service"},
+                                         controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview)

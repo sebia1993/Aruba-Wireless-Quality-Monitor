@@ -51,6 +51,9 @@ class DiagnosticView:
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.neighbor_views={};self.neighbor_enabled=False
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
         self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
+        self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
+        self.last_cluster_links={}
+        self.last_cluster_timing={}
         if selected_history is not None and selected_history.store is not store:
             raise ValueError("selected history store mismatch")
         self.selected_history=selected_history
@@ -133,6 +136,58 @@ class DiagnosticView:
                 self.client_count_state=deepcopy(result["client_count"])
             elif available:
                 self.client_count_state=None
+            # Preserve stable registered controller order and last confirmed cluster links
+            # across stale/paused cycles without disguising them as currently confirmed.
+            cluster_in=result.get("cluster") if available else None
+            if isinstance(cluster_in,dict):
+                c_nodes=cluster_in.get("nodes") or ()
+                if c_nodes:
+                    ordered=tuple(dict.fromkeys(n["controller"] for n in c_nodes if isinstance(n,dict) and n.get("controller")))
+                    if ordered:
+                        self.registered_controllers=ordered
+                for n in c_nodes:
+                    if not isinstance(n,dict) or not n.get("controller"):continue
+                    cid=n["controller"]
+                    prev_t=dict(self.last_cluster_timing.get(cid) or {})
+                    ct=n.get("collection_timing") or {}
+                    if ct.get("last_success_at") is not None:
+                        prev_t["last_success_at"]=max(ct["last_success_at"], prev_t.get("last_success_at", ct["last_success_at"]))
+                    m_ok=n.get("last_membership_success_at") or n.get("observed_at")
+                    if m_ok is not None:
+                        prev_t["last_membership_success_at"]=max(m_ok, prev_t.get("last_membership_success_at", m_ok))
+                    if prev_t:
+                        self.last_cluster_timing[cid]=prev_t
+                lh=cluster_in.get("link_history")
+                if isinstance(lh,list):
+                    for entry in lh:
+                        if not isinstance(entry,dict):continue
+                        a,b=entry.get("from"),entry.get("to")
+                        at=entry.get("last_confirmed_at")
+                        if isinstance(a,str) and isinstance(b,str) and a!=b and isinstance(at,(int,float)):
+                            key=(min(a,b),max(a,b))
+                            prev_l=self.last_cluster_links.get(key)
+                            if prev_l is None or at>=prev_l["last_confirmed_at"]:
+                                self.last_cluster_links[key]={"from":key[0],"to":key[1],"link":entry.get("link"),"last_confirmed_at":at}
+                else:
+                    # Fallback for legacy cluster fixtures publishing nodes+links without link_history.
+                    node_map={n["controller"]:n for n in c_nodes if isinstance(n,dict) and n.get("controller")}
+                    dir_links={(l["from"],l["to"]):l for l in (cluster_in.get("links") or ())
+                               if isinstance(l,dict) and l.get("from") in node_map and l.get("to") in node_map and l.get("state")=="CONNECTED"}
+                    for (a,b),fwd in dir_links.items():
+                        if a>=b or (b,a) not in dir_links:continue
+                        na,nb=node_map[a],node_map[b]
+                        if na.get("state")!="connected_observed" or nb.get("state")!="connected_observed":continue
+                        times=[na.get("observed_at"),nb.get("observed_at"),fwd.get("observed_at"),dir_links[(b,a)].get("observed_at")]
+                        if all(isinstance(t,(int,float)) and 0<=now-t<=120 for t in times) and max(times)-min(times)<=30:
+                            at=min(times)
+                            prev_l=self.last_cluster_links.get((a,b))
+                            if prev_l is None or at>=prev_l["last_confirmed_at"]:
+                                self.last_cluster_links[(a,b)]={"from":a,"to":b,"link":fwd.get("link") or dir_links[(b,a)].get("link"),"last_confirmed_at":at}
+            elif not self.registered_controllers:
+                if isinstance(self.client_count_state,dict) and self.client_count_state.get("controllers"):
+                    self.registered_controllers=tuple(sorted(self.client_count_state["controllers"]))
+                elif isinstance(self.radio_observation,dict) and self.radio_observation.get("controllers"):
+                    self.registered_controllers=tuple(sorted(self.radio_observation["controllers"]))
             self.meta={"published_at":now,"field_validated":False,"mode":"diagnostic",
                 "coherent_controllers":result.get("coherent_controllers"),
                 "expected_controllers":result.get("expected_controllers"),
@@ -150,6 +205,14 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
+    def cluster_continuity(self):
+        """Read-only snapshot of registered controllers and last confirmed links preserved across stale cycles."""
+        with self.lock:
+            return (
+                self.registered_controllers,
+                {k: dict(v) for k, v in self.last_cluster_links.items()},
+                {k: dict(v) for k, v in self.last_cluster_timing.items()},
+            )
     def _radio_observation_context(self, now, *, controller="", band="", query=""):
         """Evaluate publication, per-controller 9-state status, and bounded reference-only rows at read time."""
         pub_state=evaluate_publication_status(self.meta, now, pending_writes=self.pending_writes_blocked)

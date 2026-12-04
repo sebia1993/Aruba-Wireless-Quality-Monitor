@@ -56,23 +56,56 @@ class DesktopOperations:
     def overview(self, view, filters):
         with self.devices.lock:
             slots = tuple(self.devices._registered_ids)
+            profiles_list = tuple(self.devices.profiles.list()) if hasattr(self.devices.profiles, "list") else ()
+            scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
+        if profiles_list:
+            ordered_ids = tuple(p.id for p in profiles_list)
+            profiles_by_id = {p.id: p for p in profiles_list}
+            registered = ordered_ids
+        elif slots:
+            ordered_ids = slots
+            profiles_by_id = {}
+            registered = ordered_ids
+        elif scope_rev > 0:
+            ordered_ids = ()
+            profiles_by_id = {}
+            registered = ()
+        else:
+            ordered_ids = ()
+            profiles_by_id = {}
+            registered = None
         status = []
         # tray_metadata copies fixed fields only, never polls a controller or loads table bodies.
         monitor = self.devices.monitor
-        metadata = monitor.tray_metadata(slots) if hasattr(monitor, "tray_metadata") else ()
+        metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
         indexed = {r["id"]: r for r in metadata or ()}
-        for slot in slots:
+        for slot in ordered_ids:
             item = indexed.get(slot, {})
+            prof = profiles_by_id.get(slot)
             sources = item.get("sources", ())
             successes = [s["last_success_at"] for s in sources if s.get("last_success_at") is not None]
             failures = [s for s in sources if s.get("reason_code") and s.get("last_attempt_at") is not None]
             latest_error = max(failures, key=lambda s: s["last_attempt_at"], default={})
-            status.append({"id": slot, "status": item.get("status"),
-                           "last_success_at": max(successes, default=None),
-                           "next_due_at": item.get("next_poll_at") if item.get("running") else None,
-                           "recent_error": latest_error.get("reason_code")})
+            status.append({
+                "id": slot,
+                "status": item.get("status"),
+                "connection": item.get("connection"),
+                "running": bool(item.get("running", False)),
+                "stale": bool(item.get("stale", False)),
+                "hostname": item.get("hostname"),
+                "hostname_status": item.get("hostname_status"),
+                "management_ip": prof.host if prof is not None else None,
+                "cpu": item.get("cpu"),
+                "last_success_at": max(successes, default=None),
+                "next_due_at": item.get("next_poll_at") if item.get("running") else None,
+                "recent_error": latest_error.get("reason_code"),
+            })
         storage = self.diagnostics.status()
-        return summarize(view, filters, source="desktop", storage=storage, controller_status=status, capacity=self.capacity)
+        return summarize(
+            view, filters, source="desktop", storage=storage,
+            controller_status=status, capacity=self.capacity,
+            registered_controllers=registered,
+        )
 
     def evidence(self, view, detail):
         scope = view.incidents.capture_scope(detail["incident_id"], detail["revision"])

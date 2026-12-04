@@ -443,6 +443,9 @@ class DeviceMonitor:
                     "current_command": None,
                     "retry_at": None,
                     "next_poll_at": None,
+                    "hostname": None,
+                    "hostname_status": None,
+                    "cpu": None,
                     "sources": (),
                 })
                 continue
@@ -473,6 +476,9 @@ class DeviceMonitor:
                 "current_command": state.get("current_command"),
                 "retry_at": state.get("retry_at"),
                 "next_poll_at": state.get("next_poll_at"),
+                "hostname": state.get("hostname"),
+                "hostname_status": state.get("hostname_status"),
+                "cpu": state.get("cpu"),
                 "sources": sources,
             })
         return tuple(items)
@@ -974,6 +980,7 @@ class DeviceMonitor:
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
                            _observation_status(visible_outcomes, cpu, failed_transport))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
+                          cpu=cpu if (cpu is not None and not failed_transport) else None,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
                           observation=observation, current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)

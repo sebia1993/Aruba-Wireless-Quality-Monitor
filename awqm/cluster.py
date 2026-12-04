@@ -88,6 +88,8 @@ class ClusterMonitor:
             raise ValueError("unique registered cluster targets required")
         self.reverse={v:k for k,v in self.targets.items()}
         self.representative=next(iter(self.targets));self.selected_at=None
+        self.last_confirmed_links={}
+        self.last_membership_success_at={}
 
     def _fresh(self,frames,source,command,now,age):
         frame=frames.get(source) or {}
@@ -129,7 +131,7 @@ class ClusterMonitor:
         return self.representative
 
     def report(self,frames,now):
-        memberships={};cpu_rows={};unknown_members=0
+        memberships={};cpu_rows={};unknown_members=0;unknown_by_source={}
         for source,address in self.targets.items():
             r=self._fresh(frames,source,MEMBERSHIP,now,120)
             cpu=self._fresh(frames,source,"show cpuload",now,90)
@@ -138,10 +140,15 @@ class ClusterMonitor:
             rows={x["address"]:x for x in r.data}
             if address not in rows or rows[address]["type"]!="self":continue
             # Unknown IPs are not leaked or included in registered cluster totals.
-            unknown_members+=sum(x not in self.reverse for x in rows)
+            extra=sum(x not in self.reverse for x in rows)
+            unknown_members+=extra
+            unknown_by_source[source]=extra
             memberships[source]=(r.observed_at,rows)
+            prev_ok=self.last_membership_success_at.get(source)
+            if prev_ok is None or r.observed_at>prev_ok:
+                self.last_membership_success_at[source]=r.observed_at
 
-        nodes=[];links=[]
+        nodes=[];links=[];nodes_by_id={}
         for target,address in self.targets.items():
             own=memberships.get(target)
             self_state=own[1][address]["state"] if own else None
@@ -166,13 +173,81 @@ class ClusterMonitor:
             elif any(v!="CONNECTED" for v in peers):status="peer_issue_observed"
             elif peers:status="peer_only"
             else:status="unknown"
-            nodes.append({"controller":target,"cpu":cpu_rows[target],"state":status,
-                          "collection_timing":(frames.get(target) or {}).get("collection_timing", {}),
-                          "role":own[1][address]["role"] if own else None,
-                          "self_state":self_state,"peer_observations":len(peers),
-                          "aligned_peer_observations":len(aligned) if own else None,
-                          "observed_at":own[0] if own else None,
-                          "resources":resource_observations(frames.get(target),now)})
+            cross_check={
+                "connected_observed":"confirmed",
+                "peer_disagreement":"peer_disagreement",
+                "time_unaligned":"time_unaligned",
+                "self_only":"self_only",
+                "peer_only":"peer_only",
+                "self_issue_observed":"issue_observed",
+                "peer_issue_observed":"issue_observed",
+                "unknown":"not_observed",
+            }[status]
+            frame_info=frames.get(target) or {}
+            node={"controller":target,"cpu":cpu_rows[target],"state":status,
+                  "connected":bool(frame_info.get("connected")),
+                  "collection_timing":frame_info.get("collection_timing", {}),
+                  "role":own[1][address]["role"] if own else None,
+                  "self_state":self_state,"peer_observations":len(peers),
+                  "aligned_peer_observations":len(aligned) if own else None,
+                  "cross_check_status":cross_check,
+                  "observed_at":own[0] if own else None,
+                  "last_membership_success_at":self.last_membership_success_at.get(target),
+                  "unknown_peer_count":unknown_by_source.get(target,0),
+                  "resources":resource_observations(frames.get(target),now)}
+            nodes.append(node)
+            nodes_by_id[target]=node
+
+        # Track strictly reciprocally confirmed registered links separately from
+        # withheld/conflicting/last-confirmed-but-currently-unconfirmed links.
+        directional={(l["from"],l["to"]):l for l in links if l["from"] in self.targets and l["to"] in self.targets}
+        observed_pairs={(min(a,b),max(a,b)) for a,b in directional if a!=b}
+        all_pairs=sorted(observed_pairs | set(self.last_confirmed_links))
+        link_history=[]
+        for a,b in all_pairs:
+            if a not in self.targets or b not in self.targets:
+                continue
+            fwd=directional.get((a,b))
+            rev=directional.get((b,a))
+            na,nb=nodes_by_id[a],nodes_by_id[b]
+            prev=self.last_confirmed_links.get((a,b))
+            link_type=(fwd or {}).get("link") or (rev or {}).get("link") or (prev or {}).get("link")
+            confirmed_at=None
+            if (fwd and rev and fwd.get("state")=="CONNECTED" and rev.get("state")=="CONNECTED"
+                    and na["state"]=="connected_observed" and nb["state"]=="connected_observed"):
+                times=[na.get("observed_at"),nb.get("observed_at"),fwd.get("observed_at"),rev.get("observed_at")]
+                if all(isinstance(at,(int,float)) and 0<=now-at<=120 for at in times) and max(times)-min(times)<=30:
+                    confirmed_at=min(times)
+            if confirmed_at is not None:
+                self.last_confirmed_links[(a,b)]={"from":a,"to":b,"link":link_type,"observed_at":confirmed_at}
+                link_history.append({
+                    "from":a,"to":b,"link":link_type,
+                    "status":"connected_observed","current_confirmed":True,
+                    "observed_at":confirmed_at,"last_confirmed_at":confirmed_at,
+                    "reason":"reciprocal_connected_aligned",
+                })
+                continue
+            fwd_state=fwd.get("state") if fwd else None
+            rev_state=rev.get("state") if rev else None
+            if (fwd_state and fwd_state!="CONNECTED") or (rev_state and rev_state!="CONNECTED"):
+                if fwd_state=="CONNECTED" or rev_state=="CONNECTED" or na["state"]=="peer_disagreement" or nb["state"]=="peer_disagreement":
+                    l_status,l_reason="withheld_peer_disagreement","peer_disagreement"
+                else:
+                    l_status,l_reason="withheld_issue_observed","membership_issue_observed"
+            elif na["state"]=="peer_disagreement" or nb["state"]=="peer_disagreement":
+                l_status,l_reason="withheld_peer_disagreement","peer_disagreement"
+            elif fwd_state=="CONNECTED" and rev_state=="CONNECTED":
+                l_status,l_reason="withheld_time_unaligned","time_unaligned"
+            elif fwd or rev:
+                l_status,l_reason="withheld_unidirectional","unidirectional_only"
+            else:
+                l_status,l_reason="last_confirmed_unconfirmed","membership_stale_or_unconfirmed"
+            link_history.append({
+                "from":a,"to":b,"link":link_type,
+                "status":l_status,"current_confirmed":False,
+                "observed_at":None,"last_confirmed_at":prev["observed_at"] if prev else None,
+                "reason":l_reason,
+            })
         loads={}
         for kind,cmd in (("ap",AP_LOAD),("client",CLIENT_LOAD)):
             valid=[];unaligned=0
@@ -206,4 +281,4 @@ class ClusterMonitor:
                          "standby_total":None if conflict else sum(x[1] for x in mapped.values())}
         return {"scope":"field_unvalidated_cluster_observations","at":now,"representative":self.representative,
                 "membership_sources":len(memberships),"expected":len(self.targets),"unknown_member_observations":unknown_members,
-                "nodes":nodes,"links":links,"load":loads,"service_impact":"unverified"}
+                "nodes":nodes,"links":links,"link_history":link_history,"load":loads,"service_impact":"unverified"}

@@ -161,6 +161,21 @@ window.AwqmUnified = (() => {
     all_metrics_missing: "사용률·간섭률·NF 유효 측정값 없음",
     no_observations_in_scope: "선택 범위에 저장된 Radio 관측 없음",
     field_approval_missing_or_expired: "현장 품질 승인 미구성 또는 만료로 정식 평가 보류",
+    reciprocal_connected_aligned: "상호 CONNECTED 및 30초 정합 확인",
+    peer_disagreement: "Peer 관측 상충 (보류)",
+    membership_issue_observed: "멤버십 비정상 상태 관측 (보류)",
+    time_unaligned: "시각 불일치 (>30초 · 보류)",
+    unidirectional_only: "단방향 관측만 확인 (상호 확인 대기)",
+    membership_stale_or_unconfirmed: "멤버십 유효기간(120초) 경과 또는 미확인",
+  };
+  const crossCheckLabels = {
+    confirmed: "상호 확인",
+    peer_disagreement: "Peer 관측 상충",
+    time_unaligned: "시각 불일치 (>30초)",
+    self_only: "자체 관측만",
+    peer_only: "Peer 관측만",
+    issue_observed: "상태 이상 관측",
+    not_observed: "미관측",
   };
   const obsAttentionLabels = {
     danger: "기준선 위험 참고",
@@ -406,29 +421,93 @@ window.AwqmUnified = (() => {
   function definition(parent,label,value) {parent.append(node("dt",label),node("dd",value));}
   function controllers(data, onSelect) {
     const box = panel("WLC 클러스터 관측"), grid = node("div",null,"controller-grid");
-    for (const row of data.controllers || []) {
+    box.classList.add("wlc-cluster-panel");
+    const topo = data.topology || {};
+    const filterActive = Boolean(topo.filter_active);
+    const allCtrls = data.controllers || [];
+    if (allCtrls.length) {
+      const noteText = filterActive
+        ? "등록 WLC " + measure(data.controller_count ?? allCtrls.length) + "대 고정 표시 · 선택 범위 일치 " + measure((topo.matching_controllers || []).length) + "대 (관측 신선도·필터로 등록 카드를 숨기지 않습니다. 미확인·연결 끊김은 실제 장비 장애 판정이 아닙니다.)"
+        : "등록 WLC " + measure(data.controller_count ?? allCtrls.length) + "대 고정 표시 (미확인·연결 끊김은 실제 장비 장애 판정이 아닙니다.)";
+      box.append(node("p", noteText, "obs-note"));
+    }
+    for (const row of allCtrls) {
       const card=node("article",null,"controller-card");
+      card.dataset.controller = row.id;
+      card.dataset.filterMatch = row.matches_filter === false ? "false" : "true";
       const name=button(row.id,() => onSelect(row.id),"wlc-"+row.id);
       name.setAttribute("aria-label",row.id + " 관측 조회");
       const heading=node("h4"); heading.append(name);
-      const details=node("dl"); definition(details,"CPU",measure(row.cpu,"%")); definition(details,"메모리",measure(row.memory,"%"));
+      if (filterActive) {
+        heading.append(node("span", row.matches_filter === false ? "범위 외" : "선택 범위", "card-scope-badge"));
+      }
+      card.append(heading);
+      const idParts = [];
+      if (row.hostname) idParts.push(row.hostname);
+      if (row.management_ip) idParts.push(row.management_ip);
+      if (idParts.length) card.append(node("p", idParts.join(" · "), "card-identity"));
+      card.append(stateMark(row.status));
+      const details=node("dl");
+      if (row.ssh_connection?.label) definition(details,"SSH 연결",row.ssh_connection.label);
+      definition(details,"CPU",measure(row.cpu,"%"));
+      definition(details,"메모리",row.resource_collection?.memory_status==="not_collected" ? "미수집 (로컬)" : measure(row.memory,"%"));
+      if (row.membership) {
+        const roleText = row.membership.role ? " (" + row.membership.role + ")" : "";
+        definition(details,"멤버십",stateLabel(row.membership.state || "unknown") + roleText);
+      }
+      if (row.cross_check) {
+        definition(details,"교차 확인",crossCheckLabels[row.cross_check.status] || "미관측");
+      }
       definition(details,"최근 수집 오류",row.recent_error || "보고 없음");
-      definition(details,"마지막 성공",time(row.last_success_at)); definition(details,"다음 예정",time(row.next_due_at));
-      card.append(heading,stateMark(row.status),details); grid.append(card);
+      definition(details,"마지막 성공",time(row.last_success_at));
+      definition(details,"다음 예정",time(row.next_due_at));
+      card.append(details); grid.append(card);
     }
     if (!grid.childElementCount) grid.append(node("p","이 범위에서 관측한 WLC가 없습니다."));
-    const links = data.topology?.links || [];
-    const linked = node("ul",null,"logical-links");
-    for (const edge of links) {
-      if(edge.state === "connected_observed" && typeof edge.from==="string" && typeof edge.to==="string" && Number.isFinite(edge.observed_at))
-        {
-          const link=node("li");link.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),node("small",time(edge.observed_at)));linked.append(link);
-        }
-    }
     if(data.controllers_truncated)grid.append(node("p","전체 "+data.controller_count+"대 중 "+data.controllers.length+"대를 표시합니다."));
     box.append(grid,node("h4","논리 멤버십"));
+
+    const links = topo.links || [];
+    const linked = node("ul",null,"logical-links");
+    for (const edge of links) {
+      if(edge.state === "connected_observed" && typeof edge.from==="string" && typeof edge.to==="string" && Number.isFinite(edge.observed_at)) {
+        const link=node("li");
+        link.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),node("small","현재 상호 확인 · "+time(edge.observed_at)));
+        linked.append(link);
+      }
+    }
+    const withheld = topo.withheld_links || [];
+    const lastConfirmed = topo.last_confirmed_links || [];
     if (linked.childElementCount) box.append(linked);
-    else box.append(node("p","현재 범위와 시각에서 확인된 WLC 간 연결이 없습니다."));
+    if (withheld.length) {
+      box.append(node("h5","정합성 보류 / 상충 링크 (현재 연결 미확정)","link-subheading"));
+      const list = node("ul",null,"logical-links logical-links-withheld");
+      for (const edge of withheld) {
+        const li = node("li");
+        const suffix = Number.isFinite(edge.last_confirmed_at) ? " · 마지막 확인 " + time(edge.last_confirmed_at) : "";
+        li.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),
+          node("small",radioReasonLabel(edge.reason) + suffix));
+        list.append(li);
+      }
+      box.append(list);
+    }
+    if (lastConfirmed.length) {
+      box.append(node("h5","최근 확인 링크 (마지막 확인 / 현재 미확인)","link-subheading"));
+      const list = node("ul",null,"logical-links logical-links-stale");
+      for (const edge of lastConfirmed) {
+        const li = node("li");
+        li.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),
+          node("small","마지막 확인 " + time(edge.last_confirmed_at) + " · 현재 미확인 (" + radioReasonLabel(edge.reason) + ")"));
+        list.append(li);
+      }
+      box.append(list);
+    }
+    if (!linked.childElementCount && !withheld.length && !lastConfirmed.length) {
+      box.append(node("p","현재 범위와 시각에서 확인된 WLC 간 연결이 없습니다."));
+    }
+    if (Number.isFinite(topo.unknown_member_observations) && topo.unknown_member_observations > 0) {
+      box.append(node("p","미등록 Peer 관측 " + measure(topo.unknown_member_observations) + "건 감지됨 (임의 등록하지 않음).","obs-note"));
+    }
     return box;
   }
   function loads(data) {
