@@ -16,9 +16,9 @@
 ### 체크포인트 · 2026-12-04 KST
 
 - 상태: IMPROVING. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.
-- 마지막 완료 회차: `2026-12-04T21:30+09:00`, `AWQM-BSS-TOTALS-AFTER-TIMEOUT`. 합성 시험 23개 통과. 같은 명령의 후속 수집 오류가 이전 합계와 분리됨을 검증했으며 제품 변경·배포 합격은 아님.
+- 마지막 완료 회차: `2026-12-04T22:00+09:00`, `AWQM-OVERVIEW-CLIENT-COVERAGE`. 합성 시험 20개 통과. 일부 WLC 집계와 실제 단말 0대를 조회 모델에서 구분했으며 제품 변경·배포 합격은 아님.
 - 무개선 연속: 0. 과제별 실패 연속: 없음. 기존 전체 Linux 스위트 의존성 부족과 Windows CI 미실행은 미검증 제한이며 동일 대기/환경 문제를 연속 실패로 집계하지 않는다.
-- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 21:30 KST. 다음: 불완전한 집계의 미측정·0 표시 구분을 살핀다.
+- 동결 후보 없음. 최근 브랜치 비교 기준 시각: 2026-12-04 22:00 KST. 다음: 수집 제한이나 중단 후 과거 성공 값 처리와 기존 검증을 대조한다.
 
 ## 기준 검증
 
@@ -31,6 +31,15 @@
 - 다음 점검: 기존 브라우저 및 저장→API→표 검증과 대조하여 아직 검증되지 않은 값 누락 사례를 찾는다. 이 회차의 Windows CI, 브라우저 E2E 및 실장비는 미실행.
 
 ## 개선 내역
+
+### 2026-12-04 22:00 회차(KST) · 부분 수집·미측정과 실제 단말 0대 구분
+
+- 문제 ID: `AWQM-OVERVIEW-CLIENT-COVERAGE` (P1). 기준 `f375fb9bab80c3761ab5841531d2ff381670b829`. 기존 현황 시험의 단일 WLC 정상/빈 상태 외에 여러 WLC에서 집계할 때 부분 응답의 0과 전체 응답에서 확인된 0을 조회 모델이 구분하는지 검증했다.
+- 비교: 직전 이후 전용 브랜치 외 원격 헤드 변경 없음. [개편 S02 증거](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/blob/062b6f539043bd458ad548cd10c63fbdff049d35/docs/reform/evidence/S02.md)의 기준 제품 SHA는 `5b60d077e296d4e33cc8c39f0c822ee644a58acc`. 이 브랜치에는 해당 개편의 부분 집계/마지막 전체 성공 표시를 가져오지 않았다. 그 브랜치의 브라우저·Windows 결과도 이 브랜치 통과로 세지 않았다. 여기서 보는 association 고유 단말 수는 BSS 커맨드의 행별 연결 합계와 별개다.
+- 합격 기준: 전체 4/4의 16대는 16, 부분 3/4 및 0/4의 0은 미확인(null), 전체 4/4의 실제 0대만 정수 0, 필터 또는 전체 발행 만료 시 전체 단말 값은 숨긴다.
+- 판정: ACCEPTED (테스트 보강만). `tests/test_operations_overview_client_coverage.py`에 SQLite와 기존 조회 요약 모델을 직접 쓰는 합성 시험 1개 추가. [변경 커밋](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/commit/d472c745dc86f9bbbcc6e0d82fc5e622d4cfc0a9). 제품·릴리스 변경 없음.
+- Linux: `python -m unittest discover -s tests -p test_operations_overview_client_coverage.py` 1개, `-p test_diagnostic_history.py` 9개, `-p test_collect_once_integrity.py` 10개, 총 20개 통과. `git diff --check` 및 신규 파일 공백 검사 통과. 전체 현황 웹 시험은 현 환경에 `wsproto`가 없어 실행되지 않음. 정확한 SHA Actions 없음. Windows·브라우저·실장비와 실제 Association 수집 주기는 이 회차 미확인.
+- 연속 무개선 0, 과제별 실패 없음, 동결 후보 없음. 다음: 수집 중 0/미측정 외에 제한·권한 거부·일시 장애 후에도 과거 값이 새 성공으로 보이지 않는지 기존 테스트와 대조한다.
 
 ### 2026-12-04 21:30 회차(KST) · 연속 BSS 수집에서 정상 합계와 중단 결과 분리
 
