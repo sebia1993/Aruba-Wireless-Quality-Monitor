@@ -430,6 +430,9 @@ window.AwqmUnified = (() => {
         ? "등록 WLC " + measure(data.controller_count ?? allCtrls.length) + "대 고정 표시 · 선택 범위 일치 " + measure((topo.matching_controllers || []).length) + "대 (관측 신선도·필터로 등록 카드를 숨기지 않습니다. 미확인·연결 끊김은 실제 장비 장애 판정이 아닙니다.)"
         : "등록 WLC " + measure(data.controller_count ?? allCtrls.length) + "대 고정 표시 (미확인·연결 끊김은 실제 장비 장애 판정이 아닙니다.)";
       box.append(node("p", noteText, "obs-note"));
+      if (filterActive && !(topo.matching_controllers || []).length) {
+        box.append(node("p", "이 범위에서 관측한 WLC가 없습니다. 아래 등록 WLC 카드는 고정 표시됩니다.", "obs-note"));
+      }
     }
     for (const row of allCtrls) {
       const card=node("article",null,"controller-card");
