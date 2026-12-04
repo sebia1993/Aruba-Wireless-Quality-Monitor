@@ -93,6 +93,23 @@ class SnapshotTests(unittest.TestCase):
         self.guard=changed
         with self.assertRaises(RuntimeError):self.prepare()
         self.assertFalse(self.dest.exists())
+    def test_low_disk_snapshot_leaves_previous_backup_intact_and_can_retry(self):
+        marker = self.state / "backup/excluded"
+        original_program = (self.installed / "AWQM.exe").read_bytes()
+        with patch("awqm.update_snapshot.shutil.disk_usage",
+                   return_value=SimpleNamespace(free=5 * 1024**3)), \
+             patch("awqm.update_snapshot.stage") as stage:
+            with self.assertRaisesRegex(RuntimeError, "insufficient snapshot disk space"):
+                self.prepare()
+            stage.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(list(self.dest.parent.iterdir()), [marker])
+        self.assertEqual(marker.read_text(), "not copied recursively")
+        self.assertEqual((self.installed / "AWQM.exe").read_bytes(), original_program)
+        self.assertEqual(self.prepare()["status"], "prepared_not_installed")
+        self.assertEqual(verify(self.dest)["new_version"], "0.24.0-dev")
+        self.assertEqual(marker.read_text(), "not copied recursively")
+
     def test_guard_failure_and_wrong_checksum(self):
         def stopped():raise RuntimeError("not stopped")
         with self.assertRaises(RuntimeError):
