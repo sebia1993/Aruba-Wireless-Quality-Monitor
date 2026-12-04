@@ -6,18 +6,17 @@ branch: feature/awqm-sequential-reform-20261204
 baseline_sha: 9c67b237fe1c018734a2edd3264ef305bcc067cf
 current_stage: S02
 stage_status: IN_PROGRESS
-current_checkpoint: S02-01
-last_completed_checkpoint: S01-05
+current_checkpoint: S02-04
+last_completed_checkpoint: S02-03
 last_approved_stage: S01
 active_agent: Antigravity
-updated_at_kst: 2026-12-04T18:26:34+09:00
-last_product_commit: 0261185f45860fc2b5d65c2e3efd7ca5cb690a08
+updated_at_kst: 2026-12-04T18:38:30+09:00
+last_product_commit: fe963650bc9700fee90e019940b614292e42aa8c
 last_verified_product_commit: 0261185f45860fc2b5d65c2e3efd7ca5cb690a08
 last_verified_tests:
+  - "S02 CP01-03 targeted unittest (106 ran: 106 passed, 0 failed): test_association_inventory, test_cause_candidates, test_diagnostic_web, test_unified_operations, test_radio_observation_status, test_local_diagnostics, test_device_monitor, test_worker, test_global_search, test_service_runtime, test_windows_runtime"
   - "S01 full unittest: python -m unittest discover -s tests -v (1062 ran: 1061 passed, 0 failed, 1 skipped)"
-  - "S01 clean checks on 0261185f: test_radio_observation_status + test_windows_runtime (16/16), t04_evidence (PASS), aos810_replay (PASS), S01 Chromium UI (PASS)"
-  - "S01 browser gates: ui2_browser_validation (8 displays), browser_validation (14/14), browser_device_validation (27/27)"
-next_action: "S02-01: device_monitor.py, worker.py, engine.py, aos8.py(merge_association_tables), diagnostic_view.py, operations_overview.py, static/unified.js에서 Association 관측·coverage·충돌 경로 확인 및 표시용 단말수 집계와 RF 분석용 시간 정합성 계약 분리"
+next_action: "S02-04: 4/4->3/4->0/4->복구, 정상 0대, 150/300초 경계, 600초 설정, AP 식별 실패, WLC 간 동일 단말/충돌, 파싱 오류, 재접속 및 중지 회귀 테스트 작성 및 전체 검증"
 blockers: []
 field_validation: FIELD_UNVERIFIED
 next_stage_authorized: false
@@ -43,9 +42,9 @@ next_stage_authorized: false
 
 ## 현재 단계 체크포인트 (S02 — RE-001 최근 단말수 합계 (B))
 
-- [ ] `S02-01`: 명령별 마지막 정상 Association 관측/coverage/충돌의 경로 확인. 전체 단말수의 표시용 독립 집계와 RF 분석용 시간 정합성 계약을 분리.
-- [ ] `S02-02`: 표시용 유효기간을 실제 수집 정책에 연동. 동일 연결 문맥에서 최신 완전 파싱 결과 활용, 중복 active MAC 제거 및 상충/로밍 단말 보류 표시. 0대·데이터 없음 구분.
-- [ ] `S02-03`: 전체 집계(등록 전체 coverage), 부분 집계(관측된 범위/누락 WLC), 마지막 전체 성공값(갱신 지연 표시)을 분리. 부분값을 전체값으로 표기 금지. 선택 범위 집계가 불가능할 때 이유 표시. BSS 연결수와 고유 단말수를 혼동하지 않는다.
+- [x] `S02-01`: 명령별 마지막 정상 Association 관측/coverage/충돌의 경로 확인. 전체 단말수의 표시용 독립 집계와 RF 분석용 시간 정합성 계약을 분리.
+- [x] `S02-02`: 표시용 유효기간을 실제 수집 정책에 연동. 동일 연결 문맥에서 최신 완전 파싱 결과 활용, 중복 active MAC 제거 및 상충/로밍 단말 보류 표시. 0대·데이터 없음 구분.
+- [x] `S02-03`: 전체 집계(등록 전체 coverage), 부분 집계(관측된 범위/누락 WLC), 마지막 전체 성공값(갱신 지연 표시)을 분리. 부분값을 전체값으로 표기 금지. 선택 범위 집계가 불가능할 때 이유 표시. BSS 연결수와 고유 단말수를 혼동하지 않는다.
 - [ ] `S02-04`: 4/4→3/4→0/4→복구, 정상 0대, 150/300초 경계, 600초 설정, AP 식별 실패, WLC 간 동일 단말/충돌, 파싱 오류, 재접속 및 중지 케이스 테스트.
 
 ## 사용자 승인 이력
