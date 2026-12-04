@@ -1,4 +1,18 @@
-# AWQM UI 2.0 후보 인계
+# AWQM UI 2.0 반복 표 수정 후보 1.0.20
+
+작업 브랜치는 `fix/ui2-counted-table-continuations`, 빌드 소스는 `fb3a4d7b5857186c15c4e32f0d354f8fddc66c45`다. 설치 파일은 단일 `AWQM.exe`(44,193,792바이트), SHA-256은 `91a4bf2706131982444d78a8dea4350085d2b1cdb1086d8839e84cd5165ffc2e`다. GitHub의 단일 파일을 다시 내려받아 검증한 설치 파일과 바이트 단위로 대조했다. 후보의 보관 기한은 2026-12-11 11:47 KST다. [GitHub 단일 EXE](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47254227210/artifacts/15801858341) · [Windows 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47252646772) · [일반 사용자 1.0.19 → 1.0.20 업데이트](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47254227210)
+
+| 확인한 동작 | 실제 결과 |
+|---|---|
+| 1.0.19 재현 | 한 대의 루프백 합성 WLC에서 두 번째 구간의 열 위치를 바꿨다. 이전 EXE의 활성 AP·AP 목록·단말·BSS는 각각 64·32·32·32행에서 연결을 보류했다. |
+| 수정한 실행 본체 | 같은 응답에서 활성 AP 720/720행, 나머지 세 명령 각 33/33행을 채택했다. 활성 AP의 저장 원문은 128KiB 제한에 걸렸고, 마지막 합계는 전체 응답에서 검출했다. 한 번의 SSH 연결에서 원문 보기를 열고 닫는 동안 장비 명령이 추가되지 않았다. |
+| 승인 보류 조건 | 네 응답 모두 마지막 합계를 빼면 합계 줄 0개로 진단하고 미확정으로 남겼다. 첫 구간을 비우고 두 번째 머리글 뒤에 유효한 합계를 보내면 합계 줄 1개와 중단 머리글 2번을 구분했다. |
+| 브라우저 | 실제 Chromium에서 정상 구간은 ③의 하나의 표로 이어졌고 미확정 표는 분리됐다. 합성 재생에서 SQLite·API와 표시를 대조하고, 합계 불일치 시 새 Radio 저장 행 0개를 확인했다. |
+| Windows | 단위 시험 1,051개 중 1,050개 통과, 비Windows 전용 1개 제외. GitHub의 6개 Windows/브라우저 검증이 성공했다. 별도 일반 사용자 업그레이드 시험에서 기존 1.0.19의 설정과 호스트 키를 확인했다. |
+
+실제 사내 WLC에서 다음 일반 수집의 명령별 결과 및 원문을 대조하는 단계와 72시간 운영은 현장 인수 항목이다. [화면에서 확인하는 방법](../DIAGNOSTIC.md#1020에서-캡처-한도와-반복-표-확인)
+
+## 이전 UI 2.0 후보 인계
 
 현재 후보는 `feature/ui-2.0-unified-operations`의 1.0.19다. Windows 빌드 SHA, EXE 해시, 실제 검증 결과 및 현장 인수 항목을 [후보 검증 보고서](../UI_2_VALIDATION.md)에 기록했다. 화면·운영 절차·변경 사항은 [운영 문서](../UI_2_OPERATIONS.md)에서 확인한다.
 
