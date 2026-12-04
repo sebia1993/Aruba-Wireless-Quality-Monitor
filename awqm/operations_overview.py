@@ -3,6 +3,7 @@ from collections import Counter
 from heapq import nsmallest
 
 from .diagnostic_view import _quality_visible
+from .radio_observation_status import OBSERVATION_STATUSES
 from .search_filters import matches
 
 
@@ -80,7 +81,9 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     cluster = meta.get("cluster") or {}
     inventory = {n["controller"]: n for n in cluster.get("nodes", ())}
     timings = {s["id"]: s for s in controller_status}
-    ids = sorted(inventory.keys() | timings.keys() | controllers_with_rows)
+    radio_obs = meta.get("radio_observation") or {}
+    radio_ctrl_items = {item["controller"]: item for item in (radio_obs.get("controllers") or {}).get("items", ())}
+    ids = sorted(inventory.keys() | timings.keys() | controllers_with_rows | radio_ctrl_items.keys())
     if controller:
         ids = [item for item in ids if item == controller]
     population_filter = bool(query or band or freshness or risk)
@@ -94,11 +97,67 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         latest = timing.get("last_success_at")
         if latest is None:
             latest = last.get(slot)
+        rc = radio_ctrl_items.get(slot, {})
         nodes.append({"id": slot, "controller": slot, "status": timing.get("status") or source_node.get("state") or "unknown",
                       "cpu": source_node.get("cpu"), "memory": (mem.get("data") or {}).get("reported_used_percent"),
                       "last_success_at": latest, "next_due_at": timing.get("next_due_at"),
-                      "recent_error": timing.get("recent_error"), "observed_at": source_node.get("observed_at")})
+                      "recent_error": timing.get("recent_error"), "observed_at": source_node.get("observed_at"),
+                      "radio_observation_status": rc.get("observation_status"),
+                      "radio_observation_reason": rc.get("reason"),
+                      "radio_last_success_at": rc.get("last_radio_success_at"),
+                      "radio_next_due_at": rc.get("next_radio_due_at"),
+                      "radio_identification_status": rc.get("identification_status"),
+                      "radio_db_status": rc.get("db_status"),
+                      "radio_last_db_commit_at": rc.get("last_db_commit_at")})
     visible_slots = {n["id"] for n in nodes}
+    if radio_obs and isinstance(radio_obs.get("controllers"), dict):
+        pub_status = (radio_obs.get("publication") or {}).get("status", "ok")
+        pub_reason = (radio_obs.get("publication") or {}).get("reason", "ok")
+        merged_items = []
+        counts = {s: 0 for s in OBSERVATION_STATUSES}
+        for slot in ids:
+            item = radio_ctrl_items.get(slot)
+            if item is None:
+                timing = timings.get(slot, {})
+                fallback_status = "storage_failed" if pub_status == "storage_failed" else (
+                    "publication_delayed" if pub_status == "publication_delayed" else (
+                        "failed" if timing.get("recent_error") else (
+                            "delayed" if timing.get("last_success_at") is not None else "not_run")))
+                fallback_reason = pub_reason if pub_status != "ok" else (
+                    timing.get("recent_error") or ("stale_or_unconfirmed" if timing.get("last_success_at") is not None else "awaiting_first_collection"))
+                item = {
+                    "controller": slot,
+                    "observation_status": fallback_status,
+                    "reason": fallback_reason,
+                    "connected": False,
+                    "generation": 0,
+                    "strict_fresh": False,
+                    "display_fresh": False,
+                    "last_radio_attempt_at": None,
+                    "last_radio_success_at": timing.get("last_success_at") or last.get(slot),
+                    "next_radio_due_at": timing.get("next_due_at"),
+                    "scheduled_radio_interval": None,
+                    "display_freshness_window_seconds": None,
+                    "identification_status": "not_applicable",
+                    "identification_reason": None,
+                    "identified_radios": 0,
+                    "unidentified_radios": 0,
+                    "db_status": "commit_failed" if pub_status == "storage_failed" else "not_applicable",
+                    "last_db_commit_at": last.get(slot),
+                    "storage_error": (radio_obs.get("publication") or {}).get("storage_error"),
+                    "commands": {},
+                }
+            counts[item["observation_status"] if item["observation_status"] in counts else "delayed"] += 1
+            merged_items.append(item)
+        radio_obs = {
+            **radio_obs,
+            "controllers": {
+                "denominator": len(merged_items),
+                "basis": "filtered_controllers" if (population_filter or controller) else "registered_controllers",
+                "by_observation_status": counts,
+                "items": merged_items[:CONTROLLER_LIMIT],
+            },
+        }
     limited = bool(population_filter or controller)
     expected = meta.get("expected_controllers")
     counted = available and bool(meta.get("coherent_controllers")) and meta.get("mapped_radios") is not None
@@ -126,4 +185,5 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
             "attention": nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"])),
-            "trend_radio": newest}
+            "trend_radio": newest,
+            "radio_observation": radio_obs}
