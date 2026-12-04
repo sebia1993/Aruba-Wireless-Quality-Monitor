@@ -1,4 +1,19 @@
-# AWQM UI 2.0 반복 표 수정 후보 1.0.20
+# AWQM 바탕화면 바로가기 수정 후보 1.0.21
+
+작업 브랜치는 `fix/ui2-desktop-shortcut-icon`이다. 빌드 소스는 `5a003cdc3767ba5c1ec93c4f91f3f4c934741649`, 설치 검증 도구의 커밋은 `4f68fbd63561aaa4f74e79c791ffc700de1d8861`이다. 설치 프로그램이 만드는 바탕화면 바로가기에 실행 아이콘과 같은 `_internal\awqm\assets\app.ico`를 지정했다. 기존 1.0.20의 반복 표 수정도 포함한다.
+
+GitHub에서 받은 단일 `AWQM.exe`는 44,194,304바이트이며 SHA-256은 `b7984aaf9063455a73c7804a6ad22e5bd32b3002592223e62efc47f41faa74c4`다. 공개한 파일을 다시 내려받아 검증한 설치 파일과 바이트 단위로 비교했다. GitHub 로그인 후 2026-12-11 12:06:56 KST까지 받을 수 있다. [AWQM.exe 다운로드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47256506043/artifacts/15803834967)
+
+| 검증 | 실행 결과 |
+|---|---|
+| Windows 일반 사용자 새 설치 | 바탕화면에 바로가기 하나가 생겼다. 실행 대상과 작업 폴더, 원본 ICO의 SHA-256과 8개 해상도가 일치했다. 바탕화면과 시작 메뉴에서 각각 앱을 다시 열었다. |
+| 1.0.20 → 1.0.21 업데이트 | 이전 설치가 만든 바로가기가 하나로 유지됐고 아이콘 참조가 갱신됐다. 장비 설정과 SSH 호스트 키를 보존했다. [새 설치 및 업데이트 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47256506043) |
+| Windows 11 표시 | 후보 패키지의 실행 파일과 아이콘으로 임시 바로가기를 만들었다. Windows 셸이 그린 16·32·48·256픽셀 이미지 모두 기본 바로가기 화살표가 적용된 실행 아이콘과 픽셀 단위로 일치했다. |
+| 회귀 시험 | Windows 단위 시험 1,052개 중 1,051개 통과, 1개 플랫폼 조건으로 제외. 브라우저·설치·서비스·의존성 검사를 포함한 전체 CI 6개 작업 성공. [Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47255108665) |
+
+현장 PC에서는 다운로드한 EXE를 한 번 실행한 뒤 기존 바탕화면 바로가기의 아이콘을 확인하고 더블클릭해 대시보드를 열 수 있다.
+
+## AWQM UI 2.0 반복 표 수정 후보 1.0.20
 
 작업 브랜치는 `fix/ui2-counted-table-continuations`, 빌드 소스는 `fb3a4d7b5857186c15c4e32f0d354f8fddc66c45`다. 설치 파일은 단일 `AWQM.exe`(44,193,792바이트), SHA-256은 `91a4bf2706131982444d78a8dea4350085d2b1cdb1086d8839e84cd5165ffc2e`다. GitHub의 단일 파일을 다시 내려받아 검증한 설치 파일과 바이트 단위로 대조했다. 후보의 보관 기한은 2026-12-11 11:47 KST다. [GitHub 단일 EXE](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47254227210/artifacts/15801858341) · [Windows 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47252646772) · [일반 사용자 1.0.19 → 1.0.20 업데이트](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47254227210)
 
