@@ -1,6 +1,7 @@
 """Persistent interactive Aruba CLI with bounded reads and read-only commands."""
 import codecs
 import re
+import select
 import threading
 import time
 from .cli_display import MAX_NORMALIZED_CHARS, TerminalOutputLimit, TerminalStructureUncertain, end_column
@@ -254,6 +255,9 @@ class _CommandCapture:
 
 
 class ShellSession:
+    _IDLE_BACKOFF = (0.002, 0.005, 0.01, 0.02)
+    _SYNTHETIC_BACKOFF = (0.005, 0.01, 0.02)
+
     def __init__(self, transport: PinnedSSH, clock=time.monotonic, sleep=time.sleep, max_bytes=16_000_000):
         self.transport = transport
         self.clock = clock
@@ -265,6 +269,39 @@ class ShellSession:
         self._command_sequence = 0
         self.lock = threading.Lock()
         self._cancel = threading.Event()
+
+    def _wait_ready(self, max_wait):
+        """Wait up to max_wait seconds for channel readability using select() when supported."""
+        if max_wait <= 0 or self._cancel.is_set() or self.channel.recv_ready():
+            return
+        if self.sleep is time.sleep:
+            fileno = getattr(self.channel, "fileno", None)
+            if callable(fileno):
+                try:
+                    fd = fileno()
+                    if isinstance(fd, int) and fd >= 0:
+                        select.select([fd], [], [], max_wait)
+                        return
+                except (OSError, TypeError, ValueError):
+                    pass
+        self.sleep(max_wait)
+
+    def _wait_boundary_quiet(self, window, deadline):
+        """Wait up to window seconds for trailing packets to disprove a tentative boundary."""
+        remaining = min(window, max(0.0, deadline - self.clock()))
+        if remaining <= 0:
+            return
+        if self.sleep is time.sleep:
+            end = self.clock() + remaining
+            while True:
+                if self._cancel.is_set() or self.channel.recv_ready():
+                    return
+                left = end - self.clock()
+                if left <= 0:
+                    return
+                self._wait_ready(min(0.01, left))
+            return
+        self.sleep(remaining)
 
     def _failure_diag(
         self,
@@ -332,11 +369,15 @@ class ShellSession:
                 diag.structure.update(shape)
             return diag
 
+        idle_polls = 0
+        deadline = start + timeout
+        backoff_steps = self._IDLE_BACKOFF if self.sleep is time.sleep else self._SYNTHETIC_BACKOFF
         while self.clock() - start < timeout and self.clock() - last < idle_timeout:
             if self._cancel.is_set():
                 diag = boundary_diagnostics("cancelled", "CAPTURE_INCOMPLETE")
                 raise ShellError("CLI session stopped", reason_code=diag.reason_code, diagnostics=diag)
             if self.channel.recv_ready():
+                idle_polls = 0
                 try:
                     data = self.channel.recv(65536)
                 except (EOFError, OSError):
@@ -383,7 +424,7 @@ class ShellSession:
                     raise ShellError("CLI display size limit", reason_code=diag.reason_code, diagnostics=diag) from None
                 prefix = pending_pager_prefix(page, clean) if allow_pager else None
                 if prefix is not None:
-                    self.sleep(min(.04, max(0., timeout - (self.clock() - start))))
+                    self._wait_boundary_quiet(.04, deadline)
                     if self._cancel.is_set() or self.channel.recv_ready():
                         continue
                     if len(completed_pages) >= 1000:
@@ -416,7 +457,7 @@ class ShellSession:
                     if self.prompt in (None, label):
                         # A split data line can momentarily end in a full prompt.
                         # Give pending SSH segments a bounded chance to disprove it.
-                        self.sleep(min(.04, max(0., timeout - (self.clock() - start))))
+                        self._wait_boundary_quiet(.04, deadline)
                         if self._cancel.is_set() or self.channel.recv_ready():
                             continue
                         self.prompt = label
@@ -433,7 +474,12 @@ class ShellSession:
                 diag = boundary_diagnostics("disconnected", "CAPTURE_INCOMPLETE")
                 raise ShellDisconnected("SSH channel closed", reason_code=diag.reason_code, diagnostics=diag)
             else:
-                self.sleep(.02)
+                now = self.clock()
+                step = backoff_steps[min(idle_polls, len(backoff_steps) - 1)]
+                idle_polls += 1
+                remaining = min(deadline - now, (last + idle_timeout) - now)
+                if remaining > 0:
+                    self._wait_ready(min(step, remaining))
         if self.prompt is None:
             diag = boundary_diagnostics("timeout", "CLI_BOUNDARY_UNCONFIRMED")
             raise ShellPromptTimeout("CLI prompt not recognized before deadline", reason_code=diag.reason_code,

@@ -1,0 +1,8 @@
+Association Table
+-----------------
+Name       bssid              mac                auth  assoc  aid  l-int  essid           vlan-id  tunnel-id  phy              assoc. time  num assoc  Flags  Band steer moves (T/S)  phy_cap
+----       -----              ---                ----  -----  ---  -----  -----           -------  ---------  ---              -----------  ---------  -----  ----------------------  -------
+LAB-AP-01  02:ff:00:01:00:01  02:aa:00:01:00:01  y     y      1    10     LAB SSID CORP   130      0x1001b    a-VHT-80sgi-3ss  7m:51s       1          WAB    0/0                     a-VHT-80sgi-3ss
+*** System maintenance notice: AAA primary server switched to secondary ***
+LAB-AP-02  02:ff:00:02:00:01  02:aa:00:01:00:02  y     y      2    20     LAB-SSID-GUEST  130      0x10027    a-VHT-80sgi-1ss  15s          1          wB     0/0                     a-VHT-80sgi-1ss-V
+Num Clients:2

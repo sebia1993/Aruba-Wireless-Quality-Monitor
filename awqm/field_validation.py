@@ -87,3 +87,9 @@ def load_approvals(cfg,now=None):
         tag=hashlib.sha256(json.dumps({"site":cfg.site,"contract":CONTRACT,"record":d},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         out[target.id]=Approval(target.id,target.ip,d["model"],d["firmware"],d["host_key"],d["approved_at"],d["valid_until"],tag)
     return out
+
+
+def preflight_summary(root, *, now=None):
+    """Evaluate all local field-approval and service config manifests under ``root``."""
+    from .preflight import evaluate_preflight
+    return evaluate_preflight(root, now=now)

@@ -6,7 +6,7 @@ from .incident_reports import summary
 
 
 READ_PATHS = frozenset({
-    "/api/publication", "/api/operations/overview", "/api/radios", "/api/radio", "/api/ap-radios",
+    "/api/publication", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
 })
@@ -36,7 +36,7 @@ def target_id(value):
     return value
 
 
-def read_query(path, view, record, *, interests=None, evidence=None, overview=None):
+def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
@@ -45,6 +45,15 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
     if route == "/api/operations/overview":
         query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status"))
         return 200, overview(view, query)
+    if route == "/api/operations/preflight":
+        query_fields(path, ())
+        if preflight is not None:
+            return 200, preflight()
+        store = getattr(view, "store", None)
+        if store is not None and getattr(store, "root", None) is not None:
+            from .preflight import evaluate_preflight
+            return 200, evaluate_preflight(store.root.parent)
+        return 404, {"error": "preflight_unavailable"}
     if route == "/api/radios":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status"))
         return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
