@@ -631,7 +631,9 @@ def browser_test(output, display_channels=()):
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
-                            page.locator('[data-view="history"]').click()
+                            page.locator('[data-view="incidents"]').click()
+                            expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
+                            page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.
                             cutoff=int(view.clock())-650

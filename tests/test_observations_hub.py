@@ -853,14 +853,15 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
 
         for desktop, role in ((True, "operator"), (False, "operator"), (False, "admin")):
             html = operations_shell(desktop=desktop, role=role, csrf="fixture-csrf").decode("utf-8")
-            # S07 removes exactly the 3 duplicate main menus (radios, clients, rf)
-            for removed_view in ("radios", "clients", "rf"):
+            # S07 + S09 remove duplicate main menus (radios, clients, rf, workbench, history)
+            for removed_view in ("radios", "clients", "rf", "workbench", "history"):
                 self.assertNotIn(f'data-view="{removed_view}"', html)
-            for removed_label in ("AP 품질 관측", "사용자 분석", "RF 분석"):
+            for removed_label in ("AP 품질 관측", "사용자 분석", "RF 분석", "장애 분석", "장애 및 이력"):
                 self.assertNotIn(removed_label, html)
-            # Preserves NOC, consolidated observations, existing incident menus (until S09), and settings/admin
-            for kept_view in ("overview", "noc", "observations", "workbench", "history", "settings", "operations", "admin"):
+            # Final 7 main menus preserved
+            for kept_view in ("overview", "noc", "observations", "incidents", "settings", "operations", "admin"):
                 self.assertIn(f'data-view="{kept_view}"', html)
+            self.assertIn("장애 관리", html)
 
         # All legacy API paths and S06 observation endpoints remain intact
         for route in (

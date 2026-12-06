@@ -187,9 +187,23 @@ body[data-screen="noc"] .workspace-body:fullscreen { overflow:auto; background:v
 .obs-cap-item[data-supported="false"] { border-style:dashed; }
 .obs-detail-actions { display:flex; flex-wrap:wrap; gap:.4rem; margin:.5rem 0 .75rem; }
 .obs-legacy-note { margin:.25rem 0 .5rem; font-size:.8rem; color:var(--muted); }
+.inc-hub { margin:0 0 1rem; border:1px solid var(--line); border-radius:9px; padding:.9rem 1rem; background:var(--panel); min-width:0; max-width:100%; }
+.inc-section { margin:.8rem 0; padding:.75rem .9rem; border:1px solid var(--line); border-radius:7px; background:var(--field); min-width:0; }
+.inc-section h4 { margin:0 0 .4rem; font-size:.94rem; }
+.manual-inv-form { display:flex; flex-wrap:wrap; gap:.5rem .7rem; align-items:end; margin:0 0 .85rem; padding:.65rem .8rem; border:1px solid var(--line); border-radius:7px; background:var(--field); }
+.manual-inv-form label { display:flex; flex-direction:column; gap:.2rem; font-size:.76rem; color:var(--muted); min-width:0; }
+.manual-inv-form input,.manual-inv-form select { max-width:100%; min-width:0; width:12.5rem; min-height:32px; }
+.manual-inv-limits { margin:.75rem 0; padding:.65rem .85rem; border:1px solid var(--warn); border-left:4px solid var(--warn); border-radius:7px; background:var(--field); }
+.manual-inv-limits h4 { margin:0 0 .35rem; font-size:.9rem; color:var(--warn); }
+.manual-inv-limits ul { margin:.25rem 0 0 1.1rem; padding:0; font-size:.82rem; }
+.manual-inv-limits li { margin:.2rem 0; overflow-wrap:anywhere; }
+.manual-precision-reason { display:block; margin-top:.25rem; font-size:.75rem; color:var(--muted); max-width:18rem; overflow-wrap:anywhere; }
+.manual-inv-actions { display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; margin:.6rem 0; }
+.manual-inv-actions a { display:inline-flex; align-items:center; padding:.38rem .68rem; border-radius:6px; border:1px solid var(--line); background:var(--field); color:var(--fg); text-decoration:none; font-size:.84rem; }
+.manual-inv-actions a:hover { border-color:var(--accent); color:var(--accent); }
 @media (max-width:740px) {
   .obs-breakdown { grid-template-columns:1fr; }
-  .obs-hub { padding:.65rem; }
-  .obs-hub-filters input,.obs-hub-filters select { width:100%; }
-  .obs-hub-filters label { flex:1 1 8rem; }
+  .obs-hub,.inc-hub { padding:.65rem; }
+  .obs-hub-filters input,.obs-hub-filters select,.manual-inv-form input,.manual-inv-form select { width:100%; }
+  .obs-hub-filters label,.manual-inv-form label { flex:1 1 8.5rem; }
 }

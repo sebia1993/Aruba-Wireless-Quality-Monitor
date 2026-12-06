@@ -3,6 +3,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
+from .manual_investigation import run_manual_investigation
 from .observations_view import (
     ap_detail,
     summarize_aps,
@@ -17,6 +18,7 @@ READ_PATHS = frozenset({
     "/api/publication", "/api/operations/overview", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
+    "/api/incidents/manual-investigation",
     "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
     "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
 })
@@ -47,7 +49,7 @@ def target_id(value):
 
 
 def read_query(path, view, record, *, interests=None, evidence=None, overview=None,
-               source="service", role="operator", desktop_cache=None):
+               source="service", role="operator", desktop_cache=None, manual_available=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
@@ -176,4 +178,21 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         q = query_fields(path, {"at", "page", "status"}, ("size",))
         record("incident_as_of")
         return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)))
+    if route == "/api/incidents/manual-investigation":
+        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution",))
+        target_kind = q["target_kind"]
+        tid = q["target_id"]
+        result = run_manual_investigation(
+            view,
+            target_kind=target_kind,
+            target_id=tid,
+            start=int(q["start"]),
+            end=int(q["end"]),
+            resolution=q.get("resolution", "raw"),
+            source=source,
+            role=role,
+            manual_available=manual_available,
+        )
+        record("manual_investigation", f"{target_kind}:{tid[:32]}")
+        return 200, result
     return 404, {"error": "unknown_query"}

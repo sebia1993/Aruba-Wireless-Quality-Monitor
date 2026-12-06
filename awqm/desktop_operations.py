@@ -243,6 +243,13 @@ class DesktopOperations:
         return {"available": True, "owner": owner, "command": command, "snapshot_id": binding["snapshot_id"],
                 "run_id": binding["run_id"], "revision": detail["revision"], "captured_at": binding["captured_at"], "observed_at": scope["observed_at"]}
 
+    def _manual_available(self):
+        try:
+            _, state = self._manual("list", {})
+            return bool(isinstance(state, dict) and state.get("enabled"))
+        except Exception:
+            return False
+
     def dispatch(self, request):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
@@ -262,14 +269,23 @@ class DesktopOperations:
             self.record("interest_list", "self")
             return 200, self.interests.list("desktop-user", view)
         if path.path in READ_PATHS:
+            manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None
             return read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap") else None,
                 source="desktop", role="operator",
                 desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
+                manual_available=manual_enabled,
             )
-        if path.path in {"/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html"}:
-            event, target, render = prepare_export(request["source"], "operator", view, query_fields)
+        if path.path in {
+            "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",
+            "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html",
+        }:
+            manual_enabled = self._manual_available() if path.path.startswith("/api/incidents/manual-investigation.") else None
+            event, target, render = prepare_export(
+                request["source"], "operator", view, query_fields,
+                host_source="desktop", manual_available=manual_enabled,
+            )
             self.record(event, target)
             return 200, render()
         return 404, {"error": "unknown_query"}

@@ -86,7 +86,7 @@ let fetchHandler = null;
 const sandbox = {
   unified: null, desktopHost: false,
   hostFetch: (...args) => sandbox.fetch(...args),
-  listView: name => name === "history" || name === "workbench",
+  listView: name => name === "incidents" || name === "history" || name === "workbench",
   console,
   URLSearchParams,
   document: doc,
@@ -491,7 +491,7 @@ assert(start > 0 && end > start, "slice openIncident");
 const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
-  listView: name => name === "history" || name === "workbench",
+  listView: name => name === "incidents" || name === "history" || name === "workbench",
   console, URLSearchParams, document: doc,
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
@@ -690,7 +690,7 @@ const end = src.indexOf("function clientButton(");
 const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
-  listView: name => name === "history" || name === "workbench",
+  listView: name => name === "incidents" || name === "history" || name === "workbench",
   console, URLSearchParams, document: doc,
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },
@@ -888,7 +888,7 @@ const end = src.indexOf("function clientButton(");
 const sandbox = {
   unified: null, desktopHost: false, sessionGeneration: 0,
   hostFetch: (...args) => sandbox.fetch(...args),
-  listView: name => name === "history" || name === "workbench",
+  listView: name => name === "incidents" || name === "history" || name === "workbench",
   console, URLSearchParams, document: doc,
   $: (id) => doc.getElementById(id),
   el: (tag, value, cls) => { const n = doc.createElement(tag); if (value != null) n.textContent = String(value); if (cls) n.className = cls; return n; },

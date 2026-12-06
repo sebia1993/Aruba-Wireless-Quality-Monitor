@@ -38,15 +38,17 @@ def check_layout(browser, url, output, size, scale, theme):
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
-        for removed in ("radios", "clients", "rf"):
+        for removed in ("radios", "clients", "rf", "workbench", "history"):
             expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
-        for view in ("overview", "noc", "observations", "workbench", "history", "settings", "operations"):
+        for view in ("overview", "noc", "observations", "incidents", "settings", "operations"):
             page.locator('#nav [data-view="' + view + '"]').click()
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", view)
             if view in ("overview", "noc"):
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             if view == "observations":
                 expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_count(3)
+            if view == "incidents":
+                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
             if view in ("overview", "noc"):
                 if view == "noc":

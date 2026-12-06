@@ -265,7 +265,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview,
-                                              source="service", role=s.role, desktop_cache=None)
+                                              source="service", role=s.role, desktop_cache=None,
+                                              manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())))
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]
@@ -281,8 +282,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     except KeyError:self._json(404,{"error":"unknown_report"})
                     except ReportNotReady:self._json(409,{"error":"report_not_ready"})
                 elif path.path in ("/api/history.csv","/api/history.html","/api/incident/report.csv",
-                                    "/api/incident/report.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
-                    event,target,render=prepare_export(self.path,s.role,view,self._query)
+                                    "/api/incident/report.html","/api/incidents/manual-investigation.csv",
+                                    "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
+                    event,target,render=prepare_export(
+                        self.path,s.role,view,self._query,
+                        host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                    )
                     audit.record(s.username,event,target)
                     self._attachment(render())
                 elif self.path=="/api/manual-jobs":
@@ -353,7 +358,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     d=self._form({"csrf","source"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):
                         self._json(403,{"error":"invalid_request"});return
-                    event,target,render=prepare_export(d["source"],s.role,view,self._query)
+                    event,target,render=prepare_export(
+                        d["source"],s.role,view,self._query,
+                        host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                    )
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)
                     self._json(202,{"id":job_id})

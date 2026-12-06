@@ -69,7 +69,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
 
 def display_matrix(playwright, channels, root, url, spki, cookies):
     views = {"overview":"#content .kpis", "observations":"#obs-hub .obs-hub-body .table-wrap tbody tr",
-             "history":"#content .pager", "admin":"#content button"}
+             "incidents":"#incidents-hub .inc-tabs", "admin":"#content button"}
     results = {}
     for channel in channels:
         results[channel] = {"cases":[]}
