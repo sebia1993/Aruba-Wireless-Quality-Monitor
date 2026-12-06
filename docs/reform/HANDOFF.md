@@ -11,6 +11,10 @@
 - **Windows Full CI 통과 후보 SHA**: `582dee692847fd39b101406fa0ddd8b817b91f64`
 - **Windows Full CI 실행**: https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47652828315 (attempt 1, 6/6 Job 성공: `windows`, `standard-user-launch`, `installed-app`, `service-lifecycle`, `dependency-audit`, `browser-ui`)
 - **후보 단일 `AWQM.exe` CI 아티팩트**: `AWQM-unified-installer` (`AWQM.exe` SHA-256 `b5fbd1152fd7714d7da3aa7d9039d8eefc989973284c7c4d867bf8b4304438b4`, 공개 릴리스 아님)
+- **소유자 승인 현장 테스트용 프리릴리스 (`v1.0.26-rc.1`)**:
+  - 소스 SHA: `322f871aeecda379684569a5080035a24eec5d55` (`VERSION.txt=1.0.26`) · Windows Full CI: https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47655868688 (6/6 Job 성공)
+  - 프리릴리스 페이지: https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.26-rc.1 (`isPrerelease: true`)
+  - 직접 다운로드: https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.26-rc.1/AWQM.exe (`AWQM.exe` 44,542,976 bytes, 공개 재다운로드 SHA-256 일치: `fe994f846d7896a6e9a46aa27033433646f81ae7180102c22bda7d9ab26200cc`)
 - **현장 검증 상태**: **`FIELD_UNVERIFIED` / `WINDOWS_TRAY_UNVERIFIED`**
 
 ## 다음 소유자(사용자) 작업
