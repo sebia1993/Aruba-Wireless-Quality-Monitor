@@ -10,6 +10,23 @@ from .cli_sanitize import (
     parse_echo_line, pending_pager_prefix,
 )
 from .collector import DENIED, PinnedSSH, UNSUPPORTED, command
+from .internal_diagnostics import record_suppressed_exception
+
+
+SSH_ALGORITHM_INCOMPATIBLE = "ssh_algorithm_incompatible"
+_INCOMPATIBLE_SSH_PATTERNS = (
+    "incompatible ssh peer",
+    "no acceptable kex algorithm",
+    "no acceptable host key",
+    "no acceptable cipher",
+    "no acceptable mac",
+    "no acceptable compression",
+    "no matching key exchange",
+    "no matching host key",
+    "no matching cipher",
+    "no matching mac",
+    "unable to agree on",
+)
 
 
 class ShellError(RuntimeError):
@@ -19,12 +36,35 @@ class ShellError(RuntimeError):
         self.diagnostics = diagnostics
 
 
+class SSHAlgorithmIncompatible(ShellError):
+    """SSH handshake failed because peer only offers legacy or incompatible algorithms."""
+
+    def __init__(self, message="SSH 알고리즘 협상 실패", *, diagnostics=None):
+        super().__init__(message, reason_code=SSH_ALGORITHM_INCOMPATIBLE, diagnostics=diagnostics)
+
+
 class ShellPromptTimeout(ShellError):
     """The SSH shell opened but no recognized CLI prompt appeared."""
 
 
 class ShellDisconnected(ShellError):
     """An established command channel closed or lost its response boundary."""
+
+
+def is_ssh_algorithm_incompatible(exc):
+    """Detect Paramiko handshake algorithm/KEX/host-key-type incompatibility."""
+    if isinstance(exc, SSHAlgorithmIncompatible):
+        return True
+    import paramiko
+    if isinstance(exc, paramiko.ssh_exception.IncompatiblePeer):
+        return True
+    if isinstance(exc, paramiko.SSHException) and not isinstance(
+        exc, (paramiko.AuthenticationException, paramiko.BadHostKeyException)
+    ):
+        text = str(exc).lower()
+        if any(pattern in text for pattern in _INCOMPATIBLE_SSH_PATTERNS):
+            return True
+    return False
 
 
 def is_ssh_disconnect(exc):
@@ -83,9 +123,10 @@ class _CommandCapture:
         if callable(subscribe):
             try:
                 subscribe(self.callback)
-            except Exception:
+            except Exception as exc:
                 if not self.passive:
                     raise
+                record_suppressed_exception("ssh_shell.capture_subscribe", exc)
                 self.discarded = True
 
     def discard(self):
@@ -99,9 +140,10 @@ class _CommandCapture:
         if callable(unsubscribe):
             try:
                 unsubscribe(self.callback)
-            except Exception:
+            except Exception as exc:
                 if not self.passive:
                     raise
+                record_suppressed_exception("ssh_shell.capture_unsubscribe", exc)
         self.discard()
 
     def add(self, data):
@@ -205,9 +247,10 @@ class _CommandCapture:
             overflow = {"truncated": True} if clipped_failure else {}
             self.receiver.receive(self.key, raw=raw, normalized=clean, status=status,
                                   page_transitions=pages, prompt_seen=prompt_seen, **overflow)
-        except Exception:
+        except Exception as exc:
             if not self.passive:
                 raise
+            record_suppressed_exception("ssh_shell.capture_emit", exc)
 
 
 class ShellSession:

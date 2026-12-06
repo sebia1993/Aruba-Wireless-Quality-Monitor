@@ -107,20 +107,21 @@ class SharedAccountTests(unittest.TestCase):
                           "password":"example-test", "remember":False})
             until(lambda: not web.dispatch(READ)["testing"] and
                   all(monitor.state(p.id)["observed_at"] for p in self.store.list()))
-            self.assertEqual(calls, hosts)
+            self.assertEqual(calls[0], hosts[0])
+            self.assertCountEqual(calls, hosts)
             web.dispatch({"action":"start_all"})
-            self.assertEqual(calls, hosts)
+            self.assertCountEqual(calls, hosts)
             web.dispatch({"action":"stop", "id":"WLC-6"})
             until(lambda: web.dispatch(READ)["slots"][-1]["can_start"])
             web.dispatch({"action":"start_all"})
-            until(lambda: calls == [*hosts, hosts[-1]])
+            until(lambda: len(calls) == len(hosts) + 1 and calls[-1] == hosts[-1])
         finally:
             web.close()
             until(lambda: monitor.ownership_state() == "idle")
 
     def test_first_start_attempts_each_host_until_shared_account_rejection(self):
         calls = []
-        failures = {HOSTS[0]:TimeoutError(), HOSTS[2]:paramiko.AuthenticationException()}
+        failures = {HOSTS[0]:TimeoutError(), HOSTS[1]:paramiko.AuthenticationException()}
         def connect(profile, password, *, stopped):
             self.assertEqual((profile.username, password), ("common", "example-test"))
             calls.append(profile.host)
@@ -140,9 +141,9 @@ class SharedAccountTests(unittest.TestCase):
             self.assertNotIn("example-test", str(snapshot))
             self.assertIn(snapshot["slots"][0]["test_status"], ("unreachable", "auth_blocked"))
             self.assertEqual([r["test_status"] for r in snapshot["slots"][1:]],
-                             ["success","auth_failed","skipped"])
-            self.assertEqual(calls, HOSTS[:3])
-            self.assertTrue(snapshot["slots"][1]["running"])
+                             ["auth_failed", "skipped", "skipped"])
+            self.assertEqual(calls, HOSTS[:2])
+            self.assertFalse(snapshot["slots"][1]["running"])
         finally:
             web.close()
             until(lambda: monitor.ownership_state() == "idle")

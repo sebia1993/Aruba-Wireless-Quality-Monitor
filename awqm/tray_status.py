@@ -42,6 +42,7 @@ SCHEDULE_BUFFER_SECONDS = 300.0
 
 _EXPLICIT_FAILURE_STATUSES = {
     "SSH 종료 확인 실패": ("close_unconfirmed", "SSH 종료 실패"),
+    "SSH 알고리즘 불일치": ("ssh_algorithm_incompatible", "SSH 알고리즘 불일치"),
     "인증 실패": ("auth_failed", "인증 실패"),
     "공통 계정 확인 대기": ("auth_blocked", "인증 보류"),
     "SSH 키 불일치": ("host_key_mismatch", "SSH 키 불일치"),

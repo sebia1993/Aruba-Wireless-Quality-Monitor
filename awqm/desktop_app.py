@@ -10,6 +10,7 @@ import webbrowser
 
 from .desktop_endpoint import approved_endpoint
 from .desktop_web import desktop_server
+from .internal_diagnostics import record_suppressed_exception
 from .tray_icon import TrayIcon, tray_asset_dir
 from .tray_status import LocalTraySnapshot, TrayInput, TrayPresentation, derive_tray_presentation
 
@@ -232,7 +233,8 @@ class _TraySyncController:
             def worker():
                 try:
                     value = self.scm_query()
-                except Exception:
+                except Exception as exc:
+                    record_suppressed_exception("desktop_app.scm_poll", exc)
                     value = "unknown"
                 finished = self.monotonic()
                 with self._scm_lock:
@@ -516,8 +518,8 @@ class DesktopWindow:
         self._window_icons.clear()
         try:
             g.UnregisterClass(self.class_name, self.instance)
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("desktop_app.unregister_class", exc)
 
     def _is_window_visible(self):
         import win32gui as g
@@ -578,7 +580,8 @@ class DesktopWindow:
         g.ShowWindow(self.hwnd, c.SW_RESTORE)
         try:
             g.SetForegroundWindow(self.hwnd)
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("desktop_app.show_window_foreground", exc)
             g.FlashWindow(self.hwnd, True)
 
     def show_tray_help(self):
@@ -607,8 +610,8 @@ class DesktopWindow:
             x, y = g.GetCursorPos()
             try:
                 g.SetForegroundWindow(self.hwnd)
-            except Exception:
-                pass
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.tray_menu_foreground", exc)
             action = g.TrackPopupMenu(menu, c.TPM_RETURNCMD | c.TPM_RIGHTBUTTON, x, y, 0, self.hwnd, None)
             if action and action != self.TRAY_SUMMARY:
                 g.PostMessage(self.hwnd, c.WM_COMMAND, action, 0)
@@ -635,7 +638,8 @@ class DesktopWindow:
         else:
             try:
                 self.state = self._tray_sync.scm_query()
-            except Exception:
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.refresh_scm_query", exc)
                 self.state = "unknown"
         if self._tray_sync is not None:
             self._tray_sync.set_scm_state(self.state)
@@ -748,8 +752,8 @@ class DesktopWindow:
                 try:
                     if hwnd and g.IsWindow(hwnd):
                         g.PostMessage(hwnd, self.SHUTDOWN_DONE_MESSAGE, 0, 0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    record_suppressed_exception("desktop_app.shutdown_post_message", exc)
 
         threading.Thread(target=cleanup, daemon=True, name="AWQM-shutdown").start()
 
@@ -845,8 +849,8 @@ class DesktopWindow:
                 if self.dashboard.devices is not None:
                     try:
                         self.dashboard.devices.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        record_suppressed_exception("desktop_app.endsession_close", exc)
                 if hwnd and g.IsWindow(hwnd):
                     g.DestroyWindow(hwnd)
             return 0
@@ -886,8 +890,8 @@ class DesktopWindow:
             self._loop_running = False
             try:
                 user32.KillTimer(hwnd, 1)
-            except Exception:
-                pass
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.kill_timer", exc)
 
 
 def run_desktop(portable):

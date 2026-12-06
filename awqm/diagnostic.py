@@ -29,6 +29,7 @@ from .aos8 import ControllerSnapshot,ParseError,radio_summary,inventory,active_d
 from .client import bss_table, client_table
 from .rf_neighbors import arm_neighbors
 from .worker import DENIED,UNSUPPORTED
+from .internal_diagnostics import record_suppressed_exception
 from .storage import Store,disk_level
 
 # A short, fixed allowlist. One attempt per command and no debug commands.
@@ -100,7 +101,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             if passive_capture:
                 try:
                     local_table = LocalTable(capture)
-                except Exception:
+                except Exception as exc:
+                    record_suppressed_exception("diagnostic.passive_local_table_init", exc)
                     local_table = None
             else:
                 local_table = LocalTable(capture)
@@ -119,18 +121,18 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                         preview = local_table.preview_rows if local_table is not None else None
                         capture.finish(name, normalized, table_view, safe, status=entry["status"],
                                        preview_rows=preview, bss_client_totals=bss_client_totals)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        record_suppressed_exception("diagnostic.passive_capture_finish", exc)
                     finally:
                         if local_table is not None:
                             try:
                                 capture.remove_discard_callback(local_table.discard)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                record_suppressed_exception("diagnostic.passive_remove_callback", exc)
                             try:
                                 local_table.discard()
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                record_suppressed_exception("diagnostic.passive_table_discard", exc)
                 else:
                     try:
                         capture.finish(name, normalized, local_table.view(), safe, status=entry["status"],
@@ -191,8 +193,8 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                     try:
                         local_table.start_block(("CPU (%)",))
                         local_table.row((str(value),))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        record_suppressed_exception("diagnostic.passive_cpu_table", exc)
                 else:
                     local_table.start_block(("CPU (%)",))
                     local_table.row((str(value),))
@@ -289,7 +291,7 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
                 connection[name]=type(exc).__name__
                 if session is not None:
                     try:session.close()
-                    except Exception:pass
+                    except Exception as exc:record_suppressed_exception("diagnostic.trial_failed_session_close", exc)
                 if type(exc).__name__ in AUTH_FAILURES:
                     blocked=True
         # An authentication rejection is a stop condition for this trial.
@@ -339,7 +341,7 @@ def run_trial(targets,session_factory,store,clock=time.monotonic,wall=time.time)
     finally:
         for _,session in sessions:
             try:session.close()
-            except Exception:pass
+            except Exception as exc:record_suppressed_exception("diagnostic.trial_finally_session_close", exc)
 
 def main():
     p=argparse.ArgumentParser(description="AWQM local read-only diagnostic trial; no web access")

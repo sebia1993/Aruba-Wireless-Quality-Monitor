@@ -156,9 +156,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
             value = (self.server.devices.capture_request(request) if capture_route
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
-            message = ("운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
-                       if exc.reason == "handoff_pending" else
-                       "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요.")
+            if exc.reason == "handoff_pending":
+                message = "운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
+            elif exc.reason == "session_limit":
+                message = "동시 수집 세션 상한에 도달했습니다. 일부 장비 수집을 중지한 뒤 다시 시도하세요."
+            else:
+                message = "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요."
             return self._json(409, {"reason": exc.reason, "error": message})
         except InterestRejected as error:
             return self._json(error.status, {"error": error.reason})
