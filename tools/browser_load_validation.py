@@ -213,11 +213,11 @@ async def active_collection(pages, signals, url, view, report):
     async def observe_dom(page, stamps, start):
         await page.wait_for_function("""stamps => {
           if (document.hidden) return false;
-          const rows = [...document.querySelectorAll('#content > .table-wrap tbody tr')];
+          const rows = [...document.querySelectorAll('#obs-hub .obs-hub-body .table-wrap tbody tr')];
           return rows.length > 0 && rows.every(row => {
             const at = stamps[row.cells[1]?.textContent];
-            return at && row.cells[9]?.textContent === new Date(at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})
-              && row.cells[10]?.textContent.includes('최근 관측');
+            return at && row.cells[11]?.textContent === new Date(at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})
+              && row.cells[7]?.textContent.includes('최근 관측');
           });
         }""", arg=stamps, timeout=8000)
         await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
