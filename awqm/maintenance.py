@@ -181,12 +181,12 @@ def restore_new(source,destination):
         _validate_restored_incident_links(stage/"core.db")
         # A backup without raw data cannot recreate historical partitions
         # from isolated late-arriving records. Mark those days retired.
-        restored=Store(stage,mode=m["mode"])
-        with restored._db(stage/"core.db") as c:
-            days=[r[0] for r in c.execute("SELECT day FROM aggregate_manifest")]
-            for day in days:
-                if not (stage/f"radio_{day}.db").is_file():
-                    c.execute("UPDATE aggregate_manifest SET retired=1 WHERE day=?",(day,))
+        with Store(stage,mode=m["mode"]) as restored:
+            with restored._db(stage/"core.db") as c:
+                days=[r[0] for r in c.execute("SELECT day FROM aggregate_manifest")]
+                for day in days:
+                    if not (stage/f"radio_{day}.db").is_file():
+                        c.execute("UPDATE aggregate_manifest SET retired=1 WHERE day=?",(day,))
         if dst.exists():raise FileExistsError(dst)
         stage.rename(dst)
     except BaseException:

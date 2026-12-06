@@ -362,7 +362,7 @@ def main():
         a.data_dir.mkdir(parents=True,exist_ok=True)
         usage=shutil.disk_usage(a.data_dir)
         if disk_level(usage.free,usage.total)=="critical":p.error("insufficient local disk capacity")
-        store=Store(a.data_dir,mode="diagnostic")
+        store=Store(a.data_dir,mode="diagnostic",pooled=True)
     except (OSError,ValueError,RuntimeError):
         p.error("protected diagnostic data directory unavailable")
     print("Local diagnostic only; no web listener or continuous collection.",flush=True)
@@ -383,6 +383,7 @@ def main():
         if result["status"]=="authentication_rejected" or not result["merged_radios"]:
             raise SystemExit(2)
     finally:
+        store.close()
         del password
 
 if __name__=="__main__":main()

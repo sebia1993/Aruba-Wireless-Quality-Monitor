@@ -71,7 +71,7 @@ def _check_cancelled(cancel):
 
 
 class Store:
-    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True):
+    def __init__(self,root,mode="diagnostic",pending_limit=20000,recover=True,pooled=False):
         if mode!="diagnostic":
             raise ValueError("unsupported storage mode")
         self.root=Path(root)
@@ -86,31 +86,40 @@ class Store:
         self._pool_lock = Lock()
         self._conn_pool = {}
         self._pool_order = []
+        self._wal_initialized = set()
+        self._persistent_pool = bool(pooled)
+        self._scope_depth = 0
         self.mode=mode
         self.pending_limit=pending_limit
-        with self._db(self.root/"core.db") as c:
-            c.executescript("""
-            CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS latest(radio_id TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS pending(radio_id TEXT,observed_at INTEGER,payload TEXT NOT NULL,
-                day TEXT NOT NULL,PRIMARY KEY(radio_id,observed_at));
-            CREATE TABLE IF NOT EXISTS aggregate_manifest(day TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,
-                completed_revision INTEGER,raw_count INTEGER,retired INTEGER NOT NULL DEFAULT 0);
-            """)
-            existing=c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()
-            if existing and existing[0]!=mode:
-                raise ValueError("diagnostic database required")
-            if not existing and c.execute("SELECT 1 FROM latest UNION ALL SELECT 1 FROM pending LIMIT 1").fetchone():
-                raise ValueError("unclassified existing database; use a new directory")
-            c.execute("INSERT OR IGNORE INTO metadata VALUES('mode',?)",(mode,))
-        if recover:
-            self.recover()
+        with self._connection_scope():
+            with self._db(self.root/"core.db") as c:
+                c.executescript("""
+                CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS latest(radio_id TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS pending(radio_id TEXT,observed_at INTEGER,payload TEXT NOT NULL,
+                    day TEXT NOT NULL,PRIMARY KEY(radio_id,observed_at));
+                CREATE TABLE IF NOT EXISTS aggregate_manifest(day TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,
+                    completed_revision INTEGER,raw_count INTEGER,retired INTEGER NOT NULL DEFAULT 0);
+                """)
+                existing=c.execute("SELECT value FROM metadata WHERE key='mode'").fetchone()
+                if existing and existing[0]!=mode:
+                    raise ValueError("diagnostic database required")
+                if not existing and c.execute("SELECT 1 FROM latest UNION ALL SELECT 1 FROM pending LIMIT 1").fetchone():
+                    raise ValueError("unclassified existing database; use a new directory")
+                c.execute("INSERT OR IGNORE INTO metadata VALUES('mode',?)",(mode,))
+            if recover:
+                self.recover()
 
     def _open_conn(self, resolved):
         c = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0, check_same_thread=False)
         try:
             c.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-            c.execute("PRAGMA journal_mode=WAL")
+            with self._pool_lock:
+                needs_wal = resolved not in self._wal_initialized
+            if needs_wal:
+                c.execute("PRAGMA journal_mode=WAL")
+                with self._pool_lock:
+                    self._wal_initialized.add(resolved)
             c.execute("PRAGMA synchronous=NORMAL")
         except BaseException:
             c.close()
@@ -177,6 +186,7 @@ class Store:
             return
         to_close = []
         with pool_lock:
+            self._wal_initialized.discard(resolved)
             bucket = self._conn_pool.pop(resolved, None)
             if bucket:
                 closed_ids = {id(conn) for conn in bucket}
@@ -196,13 +206,40 @@ class Store:
                 to_close.extend(bucket)
             self._conn_pool.clear()
             self._pool_order.clear()
+            self._wal_initialized.clear()
         for conn in to_close:
             self._safe_close_conn(conn)
 
+    @contextmanager
+    def _connection_scope(self):
+        """Reuse SQLite connections across multi-transaction operations; drain on exit unless persistent."""
+        pool_lock = getattr(self, "_pool_lock", None)
+        if pool_lock is None:
+            yield
+            return
+        with pool_lock:
+            self._scope_depth += 1
+        try:
+            yield
+        finally:
+            to_close = []
+            with pool_lock:
+                self._scope_depth = max(0, self._scope_depth - 1)
+                if self._scope_depth == 0 and not self._persistent_pool:
+                    for bucket in self._conn_pool.values():
+                        to_close.extend(bucket)
+                    self._conn_pool.clear()
+                    self._pool_order.clear()
+            for conn in to_close:
+                self._safe_close_conn(conn)
+
     def __enter__(self):
+        self._prev_persistent_pool = self._persistent_pool
+        self._persistent_pool = True
         return self
 
     def __exit__(self, *exc):
+        self._persistent_pool = getattr(self, "_prev_persistent_pool", False)
         self.close()
 
     def __del__(self):
@@ -214,8 +251,9 @@ class Store:
     @contextmanager
     def _db(self, path, *, full_sync=False, pooled=True):
         resolved = Path(path).resolve()
-        conn = self._checkout_conn(resolved) if pooled else self._open_conn(resolved)
-        keep = pooled
+        use_pool = pooled and (self._persistent_pool or self._scope_depth > 0)
+        conn = self._checkout_conn(resolved) if use_pool else self._open_conn(resolved)
+        keep = use_pool
         try:
             if full_sync:
                 conn.execute("PRAGMA synchronous=FULL")
@@ -309,7 +347,7 @@ class Store:
             items[key]=x
             if len(items)>max_items:raise ValueError(f"maximum batch size {max_items}")
         if not items:return 0
-        with self.lock:
+        with self.lock, self._connection_scope():
             ordered=sorted(items.values(),key=lambda x:(x[1],x[0]))
             present=self._preflight(ordered)
             with self._db(self.root/"core.db") as c:
@@ -345,7 +383,7 @@ class Store:
     def recover(self):
         """Replay uncommitted stages. Raw insertion and latest update are idempotent."""
         advanced=0
-        with self.lock:
+        with self.lock, self._connection_scope():
             while True:
                 with self._db(self.root/"core.db") as c:
                     items=c.execute("SELECT radio_id,observed_at,payload,day FROM pending ORDER BY observed_at,radio_id LIMIT 1000").fetchall()
@@ -421,7 +459,7 @@ class Store:
         start=day_start(day)
         if day_for(start)!=day or start+86400>now:
             raise ValueError("only closed days can be aggregated")
-        with self._aggregate_slot(cancel):
+        with self._aggregate_slot(cancel), self._connection_scope():
             path = self._raw_path(day)
             with self.lock:
                 if self.pending_count():raise RuntimeError("pending writes must be recovered first")
@@ -509,7 +547,7 @@ class Store:
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:
             raise ValueError("invalid history bounds")
         rows=[]
-        with self.lock:
+        with self.lock, self._connection_scope():
             if resolution=="raw":
                 for path in sorted(self.root.glob("radio_*.db")):
                     m=DAY.fullmatch(path.name)
@@ -577,7 +615,7 @@ class Store:
         cutoff=day_start(day_for(now))-days*86400
         ready=set(evidence_ready_days)
         deleted=[]
-        with self.lock:
+        with self.lock, self._connection_scope():
             if self.pending_count():raise RuntimeError("pending writes must be recovered")
             for path in sorted(self.root.glob("radio_*.db")):
                 m=DAY.fullmatch(path.name)
@@ -620,7 +658,7 @@ class Store:
             raise ValueError("choose a new backup directory outside data root")
         dest.parent.mkdir(parents=True,exist_ok=True)
         temp=dest.parent/(dest.name+".partial-"+uuid4().hex)
-        with self._aggregate_lock, self.lock:
+        with self._aggregate_lock, self.lock, self._connection_scope():
             if self.pending_count():raise RuntimeError("pending writes must be recovered")
             temp.mkdir()
             try:

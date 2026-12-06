@@ -372,7 +372,7 @@ class ShellSession:
         idle_polls = 0
         deadline = start + timeout
         backoff_steps = self._IDLE_BACKOFF if self.sleep is time.sleep else self._SYNTHETIC_BACKOFF
-        while self.clock() - start < timeout and self.clock() - last < idle_timeout:
+        while self.clock() < deadline and self.clock() < last + idle_timeout:
             if self._cancel.is_set():
                 diag = boundary_diagnostics("cancelled", "CAPTURE_INCOMPLETE")
                 raise ShellError("CLI session stopped", reason_code=diag.reason_code, diagnostics=diag)
@@ -475,11 +475,14 @@ class ShellSession:
                 raise ShellDisconnected("SSH channel closed", reason_code=diag.reason_code, diagnostics=diag)
             else:
                 now = self.clock()
+                remaining = min(deadline - now, (last + idle_timeout) - now)
+                if remaining <= 0:
+                    break
                 step = backoff_steps[min(idle_polls, len(backoff_steps) - 1)]
                 idle_polls += 1
-                remaining = min(deadline - now, (last + idle_timeout) - now)
-                if remaining > 0:
-                    self._wait_ready(min(step, remaining))
+                self._wait_ready(min(step, remaining))
+                if self.sleep is not time.sleep and self.clock() <= now and not self.channel.recv_ready() and not self._cancel.is_set():
+                    break
         if self.prompt is None:
             diag = boundary_diagnostics("timeout", "CLI_BOUNDARY_UNCONFIRMED")
             raise ShellPromptTimeout("CLI prompt not recognized before deadline", reason_code=diag.reason_code,

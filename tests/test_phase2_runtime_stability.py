@@ -39,8 +39,7 @@ def _radio(index, t=T, u=35):
 class Phase2RuntimeStabilityTests(unittest.TestCase):
     def test_sqlite_pool_reuses_connections_sets_pragmas_and_closes_cleanly(self):
         with TemporaryDirectory() as root:
-            store = Store(root)
-            try:
+            with Store(root, pooled=True) as store:
                 core = store.root / "core.db"
                 with store._db(core) as c1:
                     conn_id_1 = id(c1)
@@ -61,8 +60,13 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
                 store.close()
                 self.assertEqual(store._conn_pool, {})
                 self.assertEqual(store._pool_order, [])
-            finally:
-                store.close()
+
+            # Default scoped mode releases handles and leaves clean WAL sidecars after save().
+            scoped = Store(root)
+            scoped.save(_radio(0))
+            self.assertEqual(scoped._conn_pool, {})
+            wal = Path(root) / "core.db-wal"
+            self.assertTrue(not wal.exists() or wal.stat().st_size == 0)
 
     def test_same_uses_canonical_string_fast_path_and_legacy_json_fallback(self):
         canonical = '{"a": 1, "b": 2}'
@@ -74,8 +78,7 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
 
     def test_multithread_read_write_stress_has_zero_database_locked_errors(self):
         with TemporaryDirectory() as root:
-            store = Store(root)
-            try:
+            with Store(root, pooled=True) as store:
                 errors = []
 
                 def writer(worker_id):
@@ -103,8 +106,6 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 self.assertEqual(store.pending_count(), 0)
                 self.assertEqual(len(store.snapshot()["radios"]), 16)
-            finally:
-                store.close()
 
     def test_bounded_local_http_server_enforces_concurrency_timeout_and_security_headers(self):
         self.assertEqual(DEFAULT_LOCAL_MAX_CONNECTIONS, 24)
