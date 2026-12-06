@@ -1,6 +1,6 @@
 """Loopback-only HTTP interface for the current desktop user's WLC profiles."""
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hmac
 import json
 from pathlib import Path
@@ -8,6 +8,11 @@ import sqlite3
 from time import monotonic
 
 from .collection_owner import CollectionBusy
+from .http_bounds import (
+    BoundedLocalHTTPServer,
+    DEFAULT_LOCAL_MAX_CONNECTIONS,
+    DEFAULT_LOCAL_SOCKET_TIMEOUT,
+)
 from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
@@ -192,10 +197,22 @@ class DesktopHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def desktop_server(port, *, settings_token, devices):
+def desktop_server(
+    port,
+    *,
+    settings_token,
+    devices,
+    max_connections=DEFAULT_LOCAL_MAX_CONNECTIONS,
+    socket_timeout=DEFAULT_LOCAL_SOCKET_TIMEOUT,
+):
     if not settings_token or not settings_token.isascii():
         raise ValueError("A local desktop session token is required")
-    with ThreadingHTTPServer(("127.0.0.1", port), DesktopHandler) as server:
+    with BoundedLocalHTTPServer(
+        ("127.0.0.1", port),
+        DesktopHandler,
+        max_connections=max_connections,
+        socket_timeout=socket_timeout,
+    ) as server:
         server.settings_token = settings_token
         server.devices = devices
         yield server

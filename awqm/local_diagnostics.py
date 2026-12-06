@@ -45,11 +45,11 @@ class _LocalStore(Store):
         self.new_sample_keys = frozenset(keys)
 
     @contextmanager
-    def _db(self, path):
+    def _db(self, path, **kwargs):
         path = safe_path(self.root, Path(path).name)
         for suffix in ("-wal", "-shm", "-journal"):
             safe_path(self.root, path.name + suffix)
-        with super()._db(path) as db:
+        with super()._db(path, **kwargs) as db:
             yield db
 
 
@@ -61,7 +61,7 @@ class _ReadStore(Store):
         self.mode = "diagnostic"
 
     @contextmanager
-    def _db(self, path):
+    def _db(self, path, **kwargs):
         path = safe_path(self.root, Path(path).name)
         db = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=2)
         try:
@@ -413,12 +413,14 @@ class LocalDiagnostics:
                 if self._runtime and not self._error:
                     store = self._runtime.engine.store
                     store.recover()
-                    with store._db(self.root / "core.db") as db:
+                    with store._db(self.root / "core.db", full_sync=True) as db:
                         db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except Exception as exc:
                 self._fail(type(exc).__name__)
                 raise
             finally:
+                if self._runtime is not None:
+                    self._runtime.engine.store.close()
                 self._runtime = self._resources = self._stop = self._heartbeat = None
                 self._config = self._manual = None
                 self._view.publish({"paused":True, "storage_error":self._error}, available=False)
