@@ -4,12 +4,12 @@
 
 ## 확정 기능 개편 순차 개발 인계 (`feature/awqm-sequential-reform-20261204`)
 
-2026-12-04 확정된 RE-001~RE-009 순차 기능 개편 작업(기준선 `9c67b237fe1c018734a2edd3264ef305bcc067cf`)의 작업지시서·단일 진행 상태·교대 인계·단계별 검증 증거는 전용 디렉터리에서 관리한다.
+2026-12-04 확정된 RE-001~RE-009 순차 기능 개편 작업(기준선 `9c67b237fe1c018734a2edd3264ef305bcc067cf`)이 v1.2 자동 순차 개발 절차에 따라 **`S00`~`S10` 전체 `VERIFIED` / `COMPLETED`**로 완료됐다(최종 제품 코드 SHA `4474234db901decd36ead2271f6ea787f8d4a542`, Windows Full CI 검증 후보 SHA `582dee692847fd39b101406fa0ddd8b817b91f64`, [Windows Full CI #47652828315](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47652828315) 6/6 Job 성공, `AWQM.exe` SHA-256 `b5fbd1152fd7714d7da3aa7d9039d8eefc989973284c7c4d867bf8b4304438b4`). `main` 병합·태그·공개 릴리스·배포 메일은 미실행이며 현장 검증은 `FIELD_UNVERIFIED` / `WINDOWS_TRAY_UNVERIFIED` 상태를 유지한다.
 
-- [작업지시서 원본](../reform/WORK_ORDER_KO.md)
+- [작업지시서 현행 (v1.2)](../reform/WORK_ORDER_KO.md)
 - [단일 진행 상태 (PROGRESS)](../reform/PROGRESS.md)
-- [교대 작업 인계 (HANDOFF)](../reform/HANDOFF.md)
-- [S00 기준선 검증 증거](../reform/evidence/S00.md)
+- [최종 작업 인계 (HANDOFF)](../reform/HANDOFF.md)
+- [S10 통합 회귀 검증·CI·현장 인수 체크리스트](../reform/evidence/S10.md) · [S00 기준선](../reform/evidence/S00.md)
 
 ## AWQM 바탕화면 바로가기 수정 후보 1.0.21
 
