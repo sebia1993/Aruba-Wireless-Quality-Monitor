@@ -10,7 +10,7 @@ import re
 from .diagnostic_view import _BAND_ORDER, _quality_visible
 from .radio_attention import evaluate_radio_observation_attention
 from .radio_observation_status import classify_radio_row
-from .search_filters import matches, validate_filters
+from .search_filters import band_matches, matches, validate_filters
 
 
 _RISK_RANK = {
@@ -468,8 +468,12 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     for ap in records:
         if controller and controller not in ap["controllers"]:
             continue
-        if band and band not in ap["bands"]:
-            continue
+        if band:
+            if band == "unknown":
+                if ap["bands"] and not any(band_matches(b, "unknown") for b in ap["bands"]):
+                    continue
+            elif band not in ap["bands"]:
+                continue
         if freshness and ap["freshness"] != freshness:
             continue
         if risk_status and ap["risk_status"] != risk_status:
@@ -489,13 +493,13 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     filtered_stored_unid = [
         r for r in unid_stored
         if (not controller or r["controller"] == controller)
-        and (not band or r["band"] == band)
+        and band_matches(r.get("band"), band)
         and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
     ]
     filtered_desktop_unid = [
         r for r in unid_desktop
         if (not controller or r["controller"] == controller)
-        and not band
+        and (not band or band == "unknown")
         and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
     ]
 
@@ -652,13 +656,30 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
     }
 
 
-def summarize_ssids(*, source, query="", controller="", band="", ssid="", page=1, size=50, desktop_cache=None):
+def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_kind="", page=1, size=50, desktop_cache=None):
     """AP auxiliary view: SSID aggregation & BSSID search (desktop cache only; service fails closed)."""
     validate_filters(controller, band)
     q = _validate_query(query)
     if not isinstance(ssid, str) or len(ssid) > 128 or any(ord(c) < 32 or ord(c) == 127 for c in ssid):
         raise ValueError("invalid ssid filter")
+    if ssid_kind not in ("", "all", "exact"):
+        raise ValueError("invalid ssid_kind filter")
     page, size = _parse_page_args(page, size)
+    if ssid_kind == "exact":
+        exact_filter = True
+        exact_value = ssid
+    elif ssid_kind == "all":
+        exact_filter = False
+        exact_value = None
+    elif ssid == "__EMPTY__":
+        exact_filter = True
+        exact_value = ""
+    elif ssid != "":
+        exact_filter = True
+        exact_value = ssid
+    else:
+        exact_filter = False
+        exact_value = None
 
     if source != "desktop" or not isinstance(desktop_cache, dict):
         return {
@@ -667,9 +688,12 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", page=1
             "reason": "service_raw_ssid_bssid_not_published",
             "scope": "service_redacted",
             "registered_controllers": [],
+            "ssid_options": [],
+            "selected_ssid": {"kind": "exact", "value": exact_value} if exact_filter else {"kind": "all"},
             "ssids": [],
             "ssid_total": 0,
             "bssids": [],
+            "base_bssid_total": 0,
             "bssid_total": 0,
             "page": page,
             "size": size,
@@ -679,18 +703,12 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", page=1
 
     _, _, _, all_bsses = _index_desktop_aps_and_bsses(desktop_cache)
     folded = q.casefold()
-    filtered = []
+    scoped = []
     for row in all_bsses:
         if controller and row.get("controller") != controller:
             continue
-        if band and row.get("band") != band:
+        if not band_matches(row.get("band"), band):
             continue
-        if ssid:
-            if ssid == "__EMPTY__":
-                if row.get("ssid") != "":
-                    continue
-            elif row.get("ssid") != ssid:
-                continue
         if folded:
             hay = (
                 row.get("ssid") or "",
@@ -702,7 +720,16 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", page=1
             )
             if not any(folded in str(v).casefold() for v in hay):
                 continue
-        filtered.append(row)
+        scoped.append(row)
+
+    # Distinct exact SSID options computed after controller/band/query scope and before exact SSID filter.
+    option_names = sorted({"" if row.get("ssid") is None else str(row.get("ssid")) for row in scoped})
+    ssid_options = [{"kind": "exact", "value": name, "is_empty": name == ""} for name in option_names]
+
+    filtered = [
+        row for row in scoped
+        if not exact_filter or ("" if row.get("ssid") is None else str(row.get("ssid"))) == exact_value
+    ]
 
     # Group SSIDs preserving empty string "" and literal "미확인" distinctly!
     by_ssid = {}
@@ -765,9 +792,12 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", page=1
         "reason": "ok" if all_bsses else "no_cached_bss_observations",
         "scope": "desktop_cached_bss_and_association",
         "registered_controllers": list((desktop_cache.get("slots") or {}).keys()),
+        "ssid_options": ssid_options,
+        "selected_ssid": {"kind": "exact", "value": exact_value} if exact_filter else {"kind": "all"},
         "ssids": ssid_rows[:100],
         "ssid_total": len(ssid_rows),
         "bssids": filtered[start:start + size],
+        "base_bssid_total": len(scoped),
         "bssid_total": len(filtered),
         "page": page,
         "size": size,
@@ -793,7 +823,7 @@ def summarize_clients(view, overview_fn, *, source, role, query="", controller="
         for row in all_bsses:
             if controller and row.get("controller") != controller:
                 continue
-            if band and row.get("band") != band:
+            if not band_matches(row.get("band"), band):
                 continue
             if q:
                 hay = (row.get("ap_name") or "", row.get("ssid") or "", row.get("bssid") or "", row.get("controller") or "")
@@ -930,6 +960,11 @@ def summarize_diagnostics(view, overview_fn, *, controller="", desktop_cache=Non
                 "client": cl_diag_by_ctrl.get(cid),
             },
             "desktop_sources": list(slot_cache.get("sources") or ()),
+            "desktop_slot_state": {
+                "running": bool(slot_cache.get("running")),
+                "stale": bool(slot_cache.get("stale")),
+                "current_command": slot_cache.get("current_command"),
+            } if slot_cache else None,
         })
 
     return {

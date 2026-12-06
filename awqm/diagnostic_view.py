@@ -8,7 +8,7 @@ import hashlib,hmac,secrets,re,sqlite3,ipaddress
 from copy import deepcopy
 from threading import RLock
 from .reporting import csv_report,html_report,WINDOWS,timestamp
-from .search_filters import validate_filters, matches
+from .search_filters import band_matches, validate_filters, matches
 from .cluster_transition_archive import history_page as cl02_history_page
 from .selected_history import (COMMAND_IDS, MAX_DISCLOSURE_DAYS, MAX_TIMESTAMP,
                                receipt_summary, validate_disclosure_days)
@@ -304,7 +304,7 @@ class DiagnosticView:
             if controller:
                 ref_rows=[r for r in ref_rows if r.get("controller")==controller]
             if band:
-                ref_rows=[r for r in ref_rows if r.get("band")==band]
+                ref_rows=[r for r in ref_rows if band_matches(r.get("band"), band)]
             if query:
                 ref_rows=[r for r in ref_rows if any(
                     query in str(r.get(k) if r.get(k) is not None else "").casefold()

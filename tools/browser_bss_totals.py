@@ -60,6 +60,8 @@ def verify_bss_totals(browser, server):
             def open_fixture(text, *, keep_totals=True):
                 _publish(devices, text, keep_totals=keep_totals)
                 page.evaluate("refresh()")
+                if page.locator("#source-diagnostics-panel").get_attribute("open") is None:
+                    page.locator("#source-diagnostics-panel > summary").click()
                 source.locator(".raw-open").click()
                 expect(box).to_be_visible()
 

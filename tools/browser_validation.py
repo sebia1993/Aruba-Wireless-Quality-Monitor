@@ -331,7 +331,10 @@ def cross_menu_search(page):
     page.locator('[data-view="admin"]').click()
     search = page.get_by_role("search", name="통합 검색")
     search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
-    page.locator("#global-wlc").fill("WLC-1")
+    page.locator("#global-wlc").select_option("WLC-1")
+    advanced = page.locator("#global-search-advanced")
+    if advanced.get_attribute("open") is None:
+        advanced.locator("summary").click()
     page.locator("#global-band").select_option("5GHz")
     search.get_by_role("button", name="검색", exact=True).click()
     for heading in ("AP / Radio", "사용자 단말", "장애 이력"):
@@ -445,7 +448,7 @@ def cross_menu_search(page):
     page.locator("#global-radio-risk").select_option("")
     page.locator("#global-radio-freshness").select_option("")
     page.locator("#global-incident-status").select_option("")
-    page.locator("#global-wlc").fill("")
+    page.locator("#global-wlc").select_option("")
     page.locator("#global-band").select_option("")
     search.get_by_role("searchbox").fill("DEMO-BROWSER")
     search.get_by_role("searchbox").press("Enter")
@@ -739,6 +742,9 @@ def browser_test(output, display_channels=()):
                         login(page,url,"admin",fragment)
                         expect(page.locator("#detailBody h3").first).to_contain_text("DEMO-BROWSER-0001")
                         page.get_by_role("link",name="목록으로 돌아가기").click()
+                        adv = page.locator("#global-search-advanced")
+                        if adv.get_attribute("open") is None:
+                            adv.locator("summary").click()
                         page.get_by_label("AP 관리 IP (정확히)").fill("192.0.2.15")
                         page.get_by_label("AP 그룹 (정확히)").fill("fixture-private-group")
                         with page.expect_response(lambda r: r.url.endswith("/api/admin/radio-inventory/search")) as filtered:

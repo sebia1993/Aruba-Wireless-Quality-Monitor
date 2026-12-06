@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from threading import RLock
 
 from .audit import AuditLog
+from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
 from .local_diagnostics import _safe_user_root
 from .service_config import safe_path
@@ -154,6 +155,10 @@ class DesktopOperations:
                         "last_success_at", "last_attempt_at", "next_due_at", "run_id",
                     )
                 }
+                item["stale"] = bool(src.get("stale"))
+                raw_diag = src.get("diagnostics")
+                if isinstance(raw_diag, dict):
+                    item["diagnostics"] = sanitize_diagnostics(raw_diag)
                 if has_sidecar and item.get("command"):
                     try:
                         item["capture"] = captures.source_sidecar(
@@ -169,6 +174,7 @@ class DesktopOperations:
                 "hostname": state.get("hostname"),
                 "running": bool(state.get("running")),
                 "stale": bool(state.get("stale")),
+                "current_command": state.get("current_command"),
                 "observed_at": state.get("observed_at"),
                 "sources": safe_sources,
             }

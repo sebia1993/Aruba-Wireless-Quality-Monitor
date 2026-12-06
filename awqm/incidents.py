@@ -565,8 +565,11 @@ class Incidents:
             clause += " AND controller=?"
             params.append(controller)
         if band:
-            clause += " AND band=?"
-            params.append(band)
+            if band == "unknown":
+                clause += " AND (band IS NULL OR band NOT IN ('2.4GHz','5GHz','6GHz'))"
+            else:
+                clause += " AND band=?"
+                params.append(band)
         parent_query=query.lower().startswith("parent:")
         if parent_query and not IDENT.fullmatch(query[7:].lower()):
             raise ValueError("invalid common incident search")

@@ -84,12 +84,13 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests)
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
-        q = query_fields(path, (), ("q", "controller", "band", "ssid", "page", "size"))
+        q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
         return 200, summarize_ssids(
             source=source,
             query=q.get("q", ""), controller=q.get("controller", ""),
             band=q.get("band", ""), ssid=q.get("ssid", ""),
+            ssid_kind=q.get("ssid_kind", ""),
             page=int(q.get("page", 1)), size=int(q.get("size", 50)),
             desktop_cache=cache,
         )
