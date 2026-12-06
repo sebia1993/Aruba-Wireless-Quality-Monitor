@@ -237,8 +237,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
-                elif self.path=="/diagnostic.js":
-                    self._send(200,(STATIC/"diagnostic.js").read_bytes(),"text/javascript; charset=utf-8")
+                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js"):
+                    self._send(200,(STATIC/self.path[1:]).read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif path.path in READ_PATHS:
