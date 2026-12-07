@@ -93,3 +93,13 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(r["regime_samples"],{"busy":1,"normal":1})
         self.assertEqual(r["rows"][0]["regime_detections"],{"busy":1,"normal":1})
         self.assertFalse(r["cause_verified"])
+
+
+    def test_new_controller_cannot_read_or_cancel_previous_generation(self):
+        token=self.c.designate(A,"w1","manual")
+        self.responses.append(self.packet())
+        self.c.tick()
+        self.c._permitted=lambda ap,controller:ap==A
+        self.assertEqual(self.c.view(A,60,controller="new")["phase"],"not_permitted")
+        self.assertFalse(self.c.cancel(A,generation=token,controller="new"))
+        self.assertEqual(self.c.view(A,60,controller="w1")["phase"],"first_sample")

@@ -1266,6 +1266,163 @@ function openWlcDetail(row,data=overviewData){
   window.localCapture?.refreshShortcut();
 }
 
+function apTrafficEvidencePanel(detail,apToken,stillCurrent){
+  const root=el("section",null,"obs-detail-section");
+  root.id="ap-traffic-evidence";
+  root.append(el("h4","사용자별 트래픽 · 외부 AP 후보"));
+  const controls=el("div",null,"obs-detail-actions"), out=el("div");
+  const state=el("p","상세 수집 상태 확인 중");
+  state.setAttribute("aria-live","polite");
+  const win=el("select"),radio=el("select");
+  win.setAttribute("aria-label","측정 구간");
+  radio.setAttribute("aria-label","상세 Radio");
+  win.append(new Option("최근 1분","60"),new Option("최근 5분","300"));
+  radio.append(new Option("전체 Radio",""));
+  for (const row of detail.radios||[]){
+    radio.append(new Option(row.band+" · 채널 "+(row.channel??"미확인"),row.id));
+  }
+  const start=el("button","이 AP 상세 수집 지정"), stop=el("button","상세 수집 해제"),
+        reload=el("button","측정값 새로 조회");
+  for(const button of [start,stop,reload])button.type="button";
+  controls.append(win,radio,start,stop,reload);
+  controls.hidden=true;
+  root.append(state,controls,out);
+
+  const labels={before_detail:"상세 수집 전",waiting:"지정됨 · 수집 대기",first_sample:"측정 대기 · 첫 표본",
+    measured:"상세 수집 중",partial:"상세 수집 중 · 자료 일부 누락",error:"수집 오류",stale:"마지막 표본이 오래됨",
+    not_permitted:"현장 승인 필요",field_approval_required:"상세 수집 비활성 · 현장 승인 필요"};
+  const activity={first:"측정 대기 · 첫 표본",zero:"구간 활동 미관측 (0 B)",traffic:"트래픽 관측",
+    packet_activity:"패킷 활동 관측 · 바이트 미측정",unmeasured:"측정 불가"};
+  const candidate={candidate:"중첩 후보",managed:"관리 BSSID",nonoverlap:"주파수 비중첩",
+    stale:"탐지 시각 불일치/미확인",unknown_overlap:"채널 폭/중첩 미확인",
+    ownership_unknown:"소속 미확인",insufficient:"판단 자료 부족",conflicting_duplicate:"서로 다른 중복 관측"};
+  const bytes=n=>Number.isFinite(n)?(n===0?"0 B":n<1e6?(n/1e3).toLocaleString("ko-KR",{maximumFractionDigits:3})+" kB":
+    (n/1e6).toLocaleString("ko-KR",{maximumFractionDigits:3})+" MB"):"미측정";
+  const number=(n,suffix)=>Number.isFinite(n)?n.toLocaleString("ko-KR",{maximumFractionDigits:3})+suffix:"—";
+  const alias=(label,key)=>label+" "+String(key).slice(0,12);
+  let version=0,generation=null,enabled=false,doingAction=false,pollTimer=null;
+  const current=()=>root.isConnected&&stillCurrent();
+  function render(data){
+    enabled=data.enabled===true;
+    generation=Number.isSafeInteger(data.generation)?data.generation:null;
+    state.textContent=labels[data.phase]||"상세 수집 상태 미확인";
+    controls.hidden=!enabled;
+    start.disabled=generation!==null||doingAction;
+    stop.disabled=generation===null||doingAction;
+    const openKeys=new Set([...out.querySelectorAll("details[open]")].map(n=>n.dataset.apEvidenceKey));
+    const t=data.traffic,r=data.rf;
+    if(!t&&!r){out.replaceChildren();return;}
+    const traffic=el("section"), rf=el("section");
+    if(t){
+      traffic.append(el("h5","사용자 순위 · 연결 단말"),
+        el("p",kst(t.start)+" ~ "+kst(t.end)+" · 측정 구간 "+t.covered_seconds+"초"+
+          (t.partial?" · 불완전 구간 포함":"")+" · 총 "+bytes(t.total_bytes)));
+      const devices=new Map((t.devices||[]).map(d=>[d.device,d]));
+      const deviceTable=rows=>table(["단말 가명","상태","다운로드","업로드","평균 다운로드","평균 업로드","PHY Tx / Rx","재시도","마지막 수신"],rows.map(d=>[
+          alias("단말",d.device),activity[d.state]||"미측정",bytes(d.down),bytes(d.up),
+          number(d.down_mbps," Mbps"),number(d.up_mbps," Mbps"),
+          number(d.tx_phy_mbps,"")+ " / "+number(d.rx_phy_mbps," Mbps"),
+          number((d.intervals||[]).filter(v=>v.tx_retries!=null).length?
+            d.intervals.reduce((n,v)=>n+(v.tx_retries||0),0):null,""),d.last_seen_at==null?"현재 목록 외":kst(d.last_seen_at)]));
+      for(const u of (t.ranked||[]).slice(0,50)){
+        const item=el("details");
+        item.dataset.apEvidenceKey=u.account;item.open=openKeys.has(u.account);
+        item.append(el("summary",u.rank+"위 "+alias("사용자",u.account)+" · "+bytes(u.total_bytes)+" · "+
+          number(u.share_pct,"%")+" · "+u.devices.length+"대"),
+          deviceTable(u.devices.slice(0,100).map(key=>devices.get(key)).filter(Boolean)));
+        traffic.append(item);
+      }
+      if((t.ranked||[]).length>50)traffic.append(el("p","상위 50개 계정 표시 · 전체 비중은 측정 전체 기준"));
+      if(t.other_bytes)traffic.append(el("p","개인 순위 외: 공용 "+bytes(t.other_bytes.shared)+
+        " · 머신 "+bytes(t.other_bytes.machine)+" · 미확인 "+bytes(t.other_bytes.unknown)));
+      if(devices.size){
+        const list=el("details");list.dataset.apEvidenceKey="device-list";list.open=openKeys.has("device-list");
+        list.append(el("summary","측정·미측정 단말 목록"),deviceTable([...devices.values()].slice(0,100)));
+        if(devices.size>100)list.append(el("p","처음 100개 단말 표시"));
+        traffic.append(list);
+      }
+    }
+    rf.append(el("h5","라디오별 외부 AP 후보"),
+      el("p","주파수 중첩은 후보 근거입니다. 개별 BSSID의 점유율이나 장애 원인을 뜻하지 않습니다."));
+    if(!r){
+      rf.append(el("p","조회 대기 또는 판단 자료 부족"));
+    }else{
+      rf.append(el("p",r.status==="observed"?"해당 시점에 관측된 중첩 후보 "+r.candidate_count+"개":"판단 자료 부족"),
+        el("p","RF 관측 "+kst(r.observed_at)+" · 스캔 "+kst(r.scan_at)+" · 채널 "+r.channel?.primary+
+          " · 사용률 "+number(r.utilization,"%")+" · 간섭률 "+number(r.interference,"%")+
+          " · 관리 WLC "+r.inventory_coverage.join("/")+"대 대조"));
+      if(r.rows.length){
+        const count=(d,k)=>r.regime_samples[k]?d.regime_detections[k]+"/"+r.regime_samples[k]:"—";
+        const rows=[...r.rows].sort((a,b)=>Number(b.status==="candidate")-Number(a.status==="candidate") ||
+          (b.detections||0)-(a.detections||0)||(b.snr_db??-999)-(a.snr_db??-999));
+        rf.append(table(["관측 BSSID 가명","채널 / 폭","SNR","판정","관측 시각","혼잡 검출/표본","평시 검출/표본"],
+          rows.slice(0,100).map(n=>[alias("후보",n.key),(n.channel??"—")+" / "+number(n.width," MHz"),
+            number(n.snr_db," dB"),candidate[n.status]||"판단 자료 부족",kst(n.last_seen_at),count(n,"busy"),count(n,"normal")])));
+        if(rows.length>100)rf.append(el("p","첫 100개 결과 표시"));
+      }
+    }
+    out.replaceChildren(traffic,rf);
+  }
+  function schedule(){
+    clearTimeout(pollTimer);
+    if(current()&&enabled&&generation!==null&&!doingAction){
+      pollTimer=setTimeout(()=>{
+        if(!current())return;
+        if(document.hidden || out.contains(document.activeElement)){schedule();return;}
+        read(true);
+      },10000);
+    }
+  }
+  async function read(background=false){
+    clearTimeout(pollTimer);
+    const ticket=++version;
+    if(!background){out.replaceChildren();state.textContent="상세 수집 상태 확인 중";}
+    const q=new URLSearchParams({id:apToken,window:win.value});
+    if(radio.value)q.set("radio",radio.value);
+    try{
+      const data=await request("/api/ap-detail-evidence?"+q);
+      if(current()&&version===ticket)render(data);
+    }catch{
+      if(current()&&version===ticket){
+        generation=null;
+        controls.hidden=!enabled;
+        out.replaceChildren();
+        start.disabled=stop.disabled=true;
+        state.textContent="상세 수집 상태를 확인할 수 없습니다. 수집 범위와 권한을 확인하세요.";
+      }
+    }finally{if(version===ticket)schedule();}
+  }
+  async function change(kind){
+    if(!enabled||!current()||doingAction)return;
+    clearTimeout(pollTimer);
+    doingAction=true;
+    version++;
+    start.disabled=stop.disabled=true;
+    const fields=new URLSearchParams({id:apToken});
+    if(kind==="cancel")fields.set("generation",String(generation));
+    try{
+      const r=await hostFetch("/api/ap-detail-evidence/"+kind,{method:"POST",body:fields});
+      if(!current())return;
+      if(!r.ok)throw Error("action denied");
+      doingAction=false;
+      await read();
+    }catch{
+      if(current()){
+        out.replaceChildren();
+        state.textContent="요청을 완료하지 못했습니다. 상태를 다시 조회하세요.";
+      }
+    }finally{doingAction=false;}
+  }
+  start.addEventListener("click",()=>change("designate"));
+  stop.addEventListener("click",()=>change("cancel"));
+  for(const node of [win,radio])node.addEventListener("change",()=>read());
+  reload.addEventListener("click",()=>read());
+  // Opening the page performs only a local status read. No device collection
+  // occurs until an approved provider accepts a separate explicit action.
+  queueMicrotask(()=>{if(current())read();});
+  return root;
+}
+
 async function openApDetail(apToken){
   if(!apToken||expired)return;
   obsHubState.returnToAp=null;
@@ -1400,6 +1557,7 @@ async function openApDetail(apToken){
       el("p","물리 식별된 AP 관측입니다. AP Up/Down이나 실제 서비스 장애 확정이 아니며 추가 SSH를 실행하지 않습니다."),
       actions, invSec, radioSec, ssidSec, clSec, histSec
     );
+    if(desktopHost)histSec.before(apTrafficEvidencePanel(d,apToken,()=>!expired&&selected===ticket));
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","물리 AP 상세 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
   }

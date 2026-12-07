@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from threading import RLock
 
 from .audit import AuditLog
+from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIGNATE, CANCEL as AP_DETAIL_CANCEL
 from .display_settings import index_groups
 from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
@@ -281,6 +282,15 @@ class DesktopOperations:
             raise RuntimeError("Local session closed")
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):
             raise ExportDenied("Service administrator controls require an authorized service session")
+        if path.path in {AP_DETAIL_READ,AP_DETAIL_DESIGNATE,AP_DETAIL_CANCEL}:
+            host=getattr(self.devices,"ap_detail",None)
+            if host is None or self.devices.handoff_pending:
+                if path.path==AP_DETAIL_READ and "fields" not in request:
+                    return 200,{"phase":"field_approval_required","enabled":False}
+                raise ExportDenied("Local AP detail provider not approved")
+            if path.path==AP_DETAIL_READ and "fields" in request:
+                raise ValueError("AP detail read does not accept action fields")
+            return host.dispatch(path,request.get("fields"))
         if "fields" in request:
             if path.query:
                 raise ValueError("Invalid form")

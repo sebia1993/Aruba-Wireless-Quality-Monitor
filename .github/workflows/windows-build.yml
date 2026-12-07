@@ -539,6 +539,10 @@ jobs:
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
         run: python -m tools.aos810_replay_validation
+      - name: Verify local AP client traffic and RF candidate evidence
+        run: |
+          python -m tools.ui3_ap_detail_evidence_validation | Tee-Object -FilePath browser-unified/ap-detail-evidence.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise scheduled collection across both live observation and NOC screens
         run: |
           python -m tools.ui3_performance --cycles 120 --soak-seconds 130 | Tee-Object -FilePath browser-unified/soak.json

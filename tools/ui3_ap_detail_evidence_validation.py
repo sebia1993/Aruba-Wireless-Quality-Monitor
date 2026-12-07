@@ -1,0 +1,119 @@
+"""Exercise the product AP detail panel with a synthetic-only approved provider."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+
+from playwright.sync_api import expect,sync_playwright
+
+from awqm.ap_detail_adapter import Bindings,ClientBinding
+from awqm.ap_detail_cycle import DetailCycle,PollPolicy
+from awqm.ap_detail_evidence import AP,Channel,RFFrame
+from awqm.ap_detail_host import LocalAPDetailHost,Target
+from awqm.ap_detail_receipts import ReadScope,Received,from_receipts
+from tools.ui2_local_scale import ROWS,collected,local_server
+
+# Load only authored replay fixtures. They never ship in the installed app.
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[1]/"tests"))
+from test_monitor_ap_list import AP as REPLAY_AP, ROW as MONITOR_ROW, fixture
+from test_table_v2_client_neighbors import CLIENT_88,CLIENT_LEGEND,fixed_table
+
+
+def verify(base, token, devices, browser):
+    page=browser.new_page()
+    errors=[]
+    page.on("pageerror",lambda e: errors.append(type(e).__name__))
+    page.goto(base+"/#settings="+token)
+    page.locator("#nav [data-view=observations]").click()
+    page.locator("[data-obs-tab=ap]").click()
+    button=page.locator('[data-focus-key^="obs-ap-"]').first
+    button.wait_for(timeout=15000)
+    ap_token=button.get_attribute("data-focus-key").removeprefix("obs-ap-")
+    detail=page.evaluate('async id => (await AwqmUnified.localResponse("/api/observations/ap?id="+id)).json()',ap_token)
+    radio=detail["radios"][0]["id"]
+    ap=AP("fixture-group","fixture-physical")
+    scope=ReadScope(ap,REPLAY_AP,"fixture-wlc","fixture-generation","fixture-binding")
+    calls=[]
+    at=[100]
+    channel=Channel("5GHz",36,80)
+    key=b"0"*32
+    pairs={(CLIENT_88["MAC"],CLIENT_88["BSSID"]):ClientBinding(radio,"fixture-session","personal","fixture-user")}
+    secret_names=("fixture-user","Synthetic  Guest","DEMO-SSID")
+
+    def provider(target,controller):
+        assert target==ap and controller==scope.controller
+        calls.append(at[0])
+        row={**CLIENT_88,"Tx_Bytes":str((at[0]-100)*800000),"Rx_Bytes":str((at[0]-100)*20000)}
+        client=Received(scope,at[0],len(calls)*2-1,"client_table",
+                        fixed_table("Client Table",list(row),[row])+CLIENT_LEGEND)
+        scan=Received(scope,at[0],len(calls)*2,"monitor_ap_list",fixture((MONITOR_ROW,)))
+        binding=Bindings(ap,scope.controller,"fixture-counter",at[0],at[0],pairs,"tx_down",5)
+        rf=RFFrame(ap,radio,at[0],channel,84,True,regime="busy")
+        return from_receipts(scope,client,binding,key,expected_clients=set(pairs),rf=rf,monitor=scan,
+            scan_channel=channel,scan_at=at[0],seen_times={"02:00:00:00:00:01":at[0]},
+            managed=set(),inventory_coverage=(4,4))
+
+    # Real browser page load and loopback route reject an unconfigured provider.
+    button.click()
+    panel=page.locator("#ap-traffic-evidence")
+    expect(panel).to_contain_text("상세 수집 비활성 · 현장 승인 필요")
+    expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).not_to_be_visible()
+    cycle=DetailCycle(PollPolicy(1,4,60,75,300,5,5,75),provider,lambda:at[0],
+                      permitted=lambda a,w:a==ap and w==scope.controller)
+    devices.ap_detail=LocalAPDetailHost(lambda t:Target(ap,scope.controller,frozenset({radio}))
+                                        if t==ap_token else None,cycle)
+    page.get_by_role("button",name="상세 다시 조회",exact=True).click()
+    expect(panel).to_contain_text("상세 수집 전")
+    assert calls==[]
+    panel.get_by_role("button",name="이 AP 상세 수집 지정").click()
+    expect(panel).to_contain_text("지정됨 · 수집 대기")
+    assert calls==[]
+    devices.poll_ap_detail()
+    panel.get_by_role("button",name="측정값 새로 조회").click()
+    expect(panel).to_contain_text("측정 대기 · 첫 표본")
+    expect(panel).to_contain_text("해당 시점에 관측된 중첩 후보 1개")
+    at[0]=160
+    devices.poll_ap_detail()
+    page.get_by_role("combobox",name="상세 Radio").select_option(radio)
+    expect(panel).to_contain_text("49.2 MB")
+    panel.locator("summary").filter(has_text="1위").click()
+    expect(panel).to_contain_text("트래픽 관측")
+    expect(panel).to_contain_text("6.4 Mbps")
+    page.get_by_role("combobox",name="측정 구간").select_option("300")
+    expect(panel).to_contain_text("불완전 구간 포함")
+    assert not any(name in panel.inner_text() for name in secret_names)
+    assert calls==[100,160] and not errors
+    panel.get_by_role("button",name="상세 수집 해제").click()
+    expect(panel).to_contain_text("상세 수집 전")
+    assert calls==[100,160]
+    page.close()
+    return {"synthetic":True,"field_validated":False,"samples":calls,
+            "installed_app":False,"browser":browser.version,"default_disabled":True,
+            "radio_filter":True,"byte_ranking":True,"overlap_candidate":True,
+            "cancel":True,"page_errors":errors}
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile") as (devices,_,base,token):
+        devices.operations.diagnostics._usage=lambda _:SimpleNamespace(total=500*2**30,free=100*2**30)
+        devices.dispatch({"action":"start_all"})
+        began=time.monotonic()
+        while not all(all(sources.get(k)==["parsed",v] for k,v in ROWS.items())
+                      for _,sources in collected(devices).values()):
+            if time.monotonic()-began>=55:
+                raise RuntimeError("synthetic collection did not reach readiness")
+            time.sleep(.1)
+        with sync_playwright() as pw:
+            path=os.environ.get("AWQM_VALIDATION_CHROMIUM")
+            browser=pw.chromium.launch(**({"executable_path":path} if path else {}))
+            try:
+                print(json.dumps(verify(base,token,devices,browser),indent=2))
+            finally:
+                browser.close()
+
+
+if __name__=="__main__":
+    main()

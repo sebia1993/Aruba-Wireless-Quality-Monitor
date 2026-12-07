@@ -68,17 +68,30 @@ class DetailCycle:
         self._lock=RLock()
         self._collecting=Lock()
         self._jobs={}
+        self._closed=False
 
     def _expire(self,now):
         for ap,j in tuple(self._jobs.items()):
             if j.expires_at<=now:
                 self.cancel(ap)
 
+    def can_access(self,ap,controller):
+        with self._lock:
+            return not self._closed and bool(self._permitted(ap,controller))
+
+    def close(self):
+        with self._lock:
+            self._closed=True
+            for ap in tuple(self._jobs):
+                self.cancel(ap)
+
     def designate(self, ap, controller, reason):
-        if not isinstance(ap, AP) or not self._permitted(ap,controller):
-            raise PermissionError("local AP detail not approved")
+        if not isinstance(ap, AP):
+            raise ValueError("physical scope required")
         now=self._clock()
         with self._lock:
+            if not self.can_access(ap,controller):
+                raise PermissionError("local AP detail not approved")
             self._expire(now)
             expiry=now+self._p.max_duration
             gen=self._queue.designate(ap,controller,reason,now,expires_at=expiry)
@@ -98,10 +111,15 @@ class DetailCycle:
             j.expires_at=expiry
             return True
 
-    def cancel(self,ap):
+    def cancel(self,ap,*,generation=None,controller=None):
         with self._lock:
+            job=self._jobs.get(ap)
+            if (not job or (generation is not None and generation!=job.generation)
+                    or (controller is not None and controller!=job.controller)):
+                return False
             self._queue.cancel(ap)
             self._jobs.pop(ap,None)
+            return True
 
     def _check_packet(self,ap,j,packet,now):
         if not (type(packet) is Packet and type(packet.at) is int
@@ -129,6 +147,8 @@ class DetailCycle:
         try:
             starting=self._clock()
             with self._lock:
+                if self._closed:
+                    return
                 self._expire(starting)
                 eligible=set(self._queue.active(starting))
                 jobs=[(ap,j) for ap,j in self._jobs.items() if j.generation in eligible]
@@ -169,12 +189,20 @@ class DetailCycle:
                         j.seq-=1
                         continue
                     j.captures.append((packet.at,*data))
+                    # Bound retained evidence, not just the number of batches;
+                    # only whole older batches are evicted, never fabricate coverage.
+                    while len(j.captures)>1 and (
+                        packet.at-j.captures[0][0]>300+self._p.max_gap or
+                        sum(len(rows)+(len(rf["rows"]) if rf else 0)
+                            for _,rows,_,rf in j.captures)>12_000
+                    ):
+                        j.captures.popleft()
                     j.last_receipt=packet.at
                     j.status="measured" if packet.clients_complete is True else "partial"
         finally:
             self._collecting.release()
 
-    def view(self,ap,window,radio=None):
+    def view(self,ap,window,radio=None,*,controller=None):
         if window not in (60,300):
             raise ValueError("unsupported dashboard window")
         now=self._clock()
@@ -183,7 +211,8 @@ class DetailCycle:
             j=self._jobs.get(ap)
             if not j:
                 return {"phase":"before_detail","traffic":None,"rf":None}
-            if not self._permitted(ap,j.controller):
+            if ((controller is not None and controller!=j.controller)
+                    or not self.can_access(ap,j.controller)):
                 return {"phase":"not_permitted","traffic":None,"rf":None}
             captures=list(j.captures)
             current=j.status
