@@ -810,6 +810,11 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_k
         (r.get("controller") or "").casefold(),
     ))
     start = (page - 1) * size
+    slots = desktop_cache.get("slots") or {}
+    # Unfiltered controller results can legitimately have zero BSS rows
+    # while the equipment still reports an inconsistent association total.
+    owners = ({r["controller"] for r in filtered if r.get("controller")}
+              if folded or band or exact_filter else {controller} if controller else set(slots))
     return {
         "source": source,
         "available": bool(all_bsses),
@@ -818,8 +823,7 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_k
         "registered_controllers": list((desktop_cache.get("slots") or {}).keys()),
         "ssid_options": ssid_options,
         "selected_ssid": {"kind": "exact", "value": exact_value} if exact_filter else {"kind": "all"},
-        "bss_warnings": _bss_warnings(desktop_cache.get("slots") or {},
-                                      {r["controller"] for r in filtered if r.get("controller")}),
+        "bss_warnings": _bss_warnings(slots, owners),
         "ssids": ssid_rows[:100],
         "ssid_total": len(ssid_rows),
         "bssids": filtered[start:start + size],

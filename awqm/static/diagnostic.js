@@ -2031,7 +2031,7 @@ async function renderObservationsHub(parent){
   function renderObsApSsidsBody(target,data){
     const out=[];
     syncSsidSelect(data.ssid_options,data.available);
-    if(!data.available){
+    if(!data.available && !desktopHost){
       out.push(el("p",data.note||(unified?.radioReasonLabel?unified.radioReasonLabel(data.reason):"SSID/BSSID 자료가 없습니다.")));
       target.replaceChildren(...out);
       return;
@@ -2727,6 +2727,11 @@ function showSettings(c){
     c.append(el("p","서비스 저장 경로는 호스트에서 보호합니다. 복구는 관리자가 수집을 중지하고 검증한 백업을 새 위치에 복원한 뒤 확인합니다."));
     if($("role").textContent.trim()==="권한: admin"){
       const box=el("div");
+      const storage=el("dl",null,"storage-values");storage.id="service-storage";
+      c.append(storage);
+      request("/api/operations/overview").then(d=>{
+        if(!expired&&storage.isConnected)unified.storage(d.storage,storage);
+      }).catch(()=>{if(!expired&&storage.isConnected)unified.storage(null,storage);});
       const read=unified.button("백업 상태 및 보존 정책 조회",async()=>{
         read.disabled=true;
         try{

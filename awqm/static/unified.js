@@ -1069,8 +1069,8 @@ window.AwqmUnified = (() => {
     box.append(attSec);
     return box;
   }
-  function storage(info) {
-    const dl=document.getElementById("desktop-storage");if(!dl) return;
+  function storage(info, dl=document.getElementById("desktop-storage")) {
+    if(!dl) return;
     dl.replaceChildren();const bytes=v=>Number.isFinite(v)?number.format(Math.round(v/1048576))+" MiB":"미측정";
     definition(dl,"진단 이력 저장 위치",info?.path || info?.root || "확인 불가");
     definition(dl,"현재 파일 사용량",bytes(info?.used_bytes));

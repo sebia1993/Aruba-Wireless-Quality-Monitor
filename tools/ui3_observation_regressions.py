@@ -175,6 +175,17 @@ def check_desktop(browser, root, view):
         expect(page.locator("#capture-bss-totals")).to_be_visible()
         expect(page.locator("#capture-bss-totals dd")).to_have_text(["3", "9", "−6"])
         page.locator("#capture-close").click()
+        # A successful, zero-row response can still report associations.
+        empty = "\n".join(line for line in text.splitlines() if not line.startswith("02:"))
+        _publish(devices, empty.replace("Num APs:2", "Num APs:0") + "\n")
+        publish([])
+        page.evaluate("window.awqmRefreshDevices()")
+        refresh()
+        expect(bss).to_have_count(0)
+        expect(warning).to_contain_text("BSS 연결 수 합계 차이")
+        warning.get_by_role("button", name="수집 원문 보기").click()
+        expect(page.locator("#capture-bss-totals dd")).to_have_text(["0", "9", "−9"])
+        page.locator("#capture-close").click()
         assert not errors and devices.monitor.requests == calls, errors
 
 
