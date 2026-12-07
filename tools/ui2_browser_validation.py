@@ -38,21 +38,41 @@ def check_layout(browser, url, output, size, scale, theme):
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
+        page.wait_for_function("window.awqmDisplayPreferences !== undefined")
+        for _ in range(3):
+            if page.evaluate("document.documentElement.dataset.theme") == theme:
+                break
+            page.locator("#theme-toggle").click()
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
         for removed in ("radios", "clients", "rf", "workbench", "history"):
             expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
-        for view in ("overview", "noc", "observations", "incidents", "settings", "operations"):
-            page.locator('#nav [data-view="' + view + '"]').click()
-            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", view)
+        expect(page.locator("#nav button")).to_have_count(5)
+        for view in ("overview", "noc", "observations", "incidents", "diagnostics", "settings", "operations"):
+            if view == "noc":
+                page.locator("#noc-mode").click()
+            elif view == "operations":
+                page.locator('[data-settings-tab="collection"]').click()
+                expect(page.locator("#interval")).to_be_visible()
+            else:
+                page.locator('#nav [data-view="' + view + '"]').click()
+            if view == "diagnostics":
+                expect(page.locator("#diag-wlc-filter")).to_be_visible()
+            if view == "settings":
+                expect(page.locator("#settings-tabs button")).to_have_count(7)
+            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings"}.get(view, view))
             if view in ("overview", "noc"):
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             if view == "observations":
-                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_count(3)
+                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_count(5)
             if view == "incidents":
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
+            if view not in ("overview", "noc"):
+                page.screenshot(path=output / f"{view}-{width}x{height}-{scale}-{theme}.png")
             if view in ("overview", "noc"):
                 if view == "noc":
-                    page.get_by_role("button", name="전체 화면", exact=True).click()
+                    page.get_by_role("button", name="화면 갱신 일시 중지", exact=True).click()
+                    page.get_by_role("button", name="화면 갱신 재개", exact=True).click()
                     expect(page.get_by_role("button", name="전체 화면 종료", exact=True)).to_be_visible()
                 # Capture the fractional CSS edge at the requested physical dimensions.
                 bounds = {"x": 0, "y": 0, "width": width / scale, "height": height / scale, "scale": scale}
@@ -86,6 +106,9 @@ def states_and_exports(browser, url):
         page.get_by_role("button", name="장애 근거", exact=True).first.click()
         drawer = page.locator("#detail")
         expect(drawer).to_be_visible()
+        page.locator("#expand-detail").click()
+        expect(drawer).to_have_class("expanded")
+        assert drawer.bounding_box()["width"] >= page.viewport_size["width"] - 1
         expect(drawer.get_by_text("근거 시점의 CLI 원문", exact=True)).to_be_visible()
         expect(drawer.get_by_role("button", name="이 시점의 원문 열기")).to_have_count(0)
         with page.expect_download() as downloaded:
@@ -94,9 +117,13 @@ def states_and_exports(browser, url):
         assert downloaded.value.failure() is None and Path(downloaded.value.path()).stat().st_size > 0
         page.keyboard.press("Escape")
         expect(drawer).to_be_hidden()
-        page.locator("#theme-toggle").click()
+        current = page.locator("#theme-toggle").inner_text()
+        expected = {"테마: 라이트": "테마: 시스템", "테마: 다크": "테마: 라이트", "테마: 시스템": "테마: 다크"}[current]
+        with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and
+                                  r.request.post_data_json.get("action") == "set_display_preferences"):
+            page.locator("#theme-toggle").click()
         page.reload()
-        expect(page.locator("#theme-toggle")).to_have_text("테마: 다크")
+        expect(page.locator("#theme-toggle")).to_have_text(expected)
         saved = []
         def hold(route):
             if scope_request(route):
@@ -139,9 +166,9 @@ def context_and_scope(browser, url, devices):
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
         assert original>300
-        page.locator('#nav [data-view="noc"]').click()
+        page.locator('#noc-mode').click()
         expect(page.get_by_role("button",name="3시간",exact=True)).to_have_attribute("aria-pressed","true")
-        page.locator('#nav [data-view="overview"]').click()
+        page.locator('#noc-mode').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
         page.locator("#global-wlc").select_option("WLC-2")
         expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-2")
@@ -187,7 +214,7 @@ def verify(output):
         resources.enter_context(patch.object(devices.operations.diagnostics, "view", return_value=view))
         results = [check_layout(browser, url, output, size, scale, theme)
                    for size in ((1366, 768), (1920, 1080))
-                   for scale in (1.25, 1.5) for theme in ("light", "dark")]
+                   for scale in (1, 1.25, 1.5) for theme in ("light", "dark")]
         states_and_exports(browser, url)
         context_and_scope(browser, url, devices)
         original_clock = view.clock

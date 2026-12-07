@@ -1,0 +1,117 @@
+"""T16: read the same local synthetic publication through the actual browser UI.
+
+Count all synthetic SSH channel writes, including paging and startup, before and
+after scope changes, history downloads, diagnostics, the CLI viewer and NOC.
+No report contents or capture data leave the per-test temporary profile.
+"""
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+
+from playwright.sync_api import expect, sync_playwright
+
+from tools.ui2_local_scale import ROWS, collected, local_server, paint, wire_counts
+
+
+def verify():
+    with tempfile.TemporaryDirectory() as temp, local_server(Path(temp) / "profile") as (devices, wires, url, token):
+        fixture = os.environ.get("AWQM_BENCH_FIXTURE_DISK") == "1"
+        if fixture:
+            devices.operations.diagnostics._usage = lambda _: SimpleNamespace(total=500*2**30, free=100*2**30)
+        started = time.monotonic()
+        devices.dispatch({"action": "start_all"})
+        while not all(all(sources.get(k) == ["parsed", n] for k, n in ROWS.items())
+                      for _, sources in collected(devices).values()):
+            assert time.monotonic() - started < 45, "Synthetic collection did not complete"
+            time.sleep(.1)
+        before = wire_counts(wires)
+        assert before["sessions"] == 4 and before["commands"] > 0
+        errors, downloads = [], {}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 1366, "height": 768}, accept_downloads=True)
+                page.set_default_timeout(12000)
+                page.on("pageerror", lambda error: errors.append(type(error).__name__))
+                expected_expiry = []
+                def console(msg):
+                    if msg.type != "error":
+                        return
+                    if expected_expiry and "403" in msg.text and msg.location["url"].endswith("/api/desktop/devices"):
+                        expected_expiry.append("403")
+                    else:
+                        errors.append("unexpected console error")
+                page.on("console", console)
+                page.goto(url + "/#settings=" + token)
+                cards = page.locator(".controller-card")
+                expect(cards).to_have_count(4)
+                page.locator("#global-wlc").select_option("WLC-1")
+                expect(page.locator('.controller-card[data-filter-match="false"]')).to_have_count(3)
+                expect(cards).to_have_count(4)
+                page.locator('[data-controller="WLC-1"].controller-card').click()
+                expect(page.locator("#detailBody")).to_contain_text("논리 멤버십")
+                page.get_by_role("button", name="이 WLC의 Radio 보기", exact=True).click()
+                expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
+                page.locator("#obs-hub-band").select_option("5GHz")
+                query = page.locator("#obs-hub-query")
+                query.fill("DEMO-AP-0001")
+                query.press("Enter")
+                radio = page.locator('.obs-hub-body [data-focus-key^="radio-"]')
+                expect(radio).to_have_count(1)
+                expect(radio).to_have_text("DEMO-AP-0001")
+                radio.click()
+                page.locator("#detailBody").get_by_role("button", name="이력 조회", exact=True).click()
+                for ext in ("csv", "html"):
+                    with page.expect_download() as result:
+                        page.locator("#detailBody").get_by_text(ext.upper() + " 다운로드", exact=True).click()
+                    file = result.value
+                    assert file.suggested_filename == "awqm-diagnostic-history." + ext
+                    assert file.failure() is None and file.path().stat().st_size > 0
+                    downloads[ext] = file.path().stat().st_size
+                page.keyboard.press("Escape")
+                expect(page.locator("#detail")).to_be_hidden()
+                page.locator("#nav [data-view=diagnostics]").click()
+                page.locator("#diag-wlc-filter").select_option("WLC-1")
+                opener = page.locator('#diag-source-results [data-slot="WLC-1"][data-command="show ap radio-summary"] .diag-raw-open')
+                opener.click()
+                expect(page.locator("#capture-view")).to_be_visible()
+                for i, selector in enumerate(("pre.cli-raw-output", ".normalized-body", "table tbody tr")):
+                    page.locator("#capture-stages button").nth(i).click()
+                    expect(page.locator("#capture-data > details:visible")).to_have_count(1)
+                    stage = page.locator("#capture-data " + selector).filter(has_text="DEMO-AP-0001").first
+                    expect(stage).to_be_visible()
+                expect(page.locator("#capture-meta")).to_contain_text("show ap radio-summary")
+                page.keyboard.press("Escape")
+                expect(page.locator("#capture-view")).to_be_hidden()
+                page.locator("#nav [data-view=overview]").click()
+                expect(cards).to_have_count(4)
+                page.locator("#noc-mode").click()
+                expect(page.locator("body")).to_have_attribute("data-screen", "noc")
+                expect(cards).to_have_count(4)
+                page.locator("#noc-mode").click()
+                expect(page.locator("body")).to_have_attribute("data-screen", "overview")
+                paint(page)
+                assert not errors, errors
+                expected_expiry.append("inject")
+                page.route("**/api/desktop/devices", lambda r: r.fulfill(status=403,
+                           content_type="application/json", body='{"error":"session expired"}'))
+                page.evaluate("window.awqmRefreshDevices()")
+                expect(page.locator("#content")).to_contain_text("인증 만료")
+                expect(page.locator("#scope-bar")).to_be_hidden()
+                expect(page.locator("#global-wlc option")).to_have_count(1)
+                expect(page.locator("#scope-summary")).to_be_empty()
+                assert not errors, errors
+            finally:
+                browser.close()
+        after = wire_counts(wires)
+        assert before == after, (before, after)
+        return {"synthetic": True, "disk_simulated": fixture, "wire_before": before, "wire_after": after,
+                "additional_ssh": 0, "report_bytes": downloads, "capture_stages": 3, "browser_errors": errors,
+                "elapsed_seconds": round(time.monotonic() - started, 3)}
+
+
+if __name__ == "__main__":
+    print(json.dumps(verify(), indent=2))

@@ -327,8 +327,17 @@ def check_anchor_and_rf_evidence(page, view):
     expect(rf).to_contain_text("같은 채널 번호의 보고 대역 미확인")
 
 
+def open_advanced(page):
+    settings=page.locator('#nav [data-view="settings"]')
+    settings.click()
+    expect(settings).to_have_attribute("aria-current","page")
+    advanced=page.locator('[data-settings-tab="advanced"]')
+    advanced.click()
+    expect(advanced).to_have_attribute("aria-pressed","true")
+
+
 def cross_menu_search(page):
-    page.locator('[data-view="admin"]').click()
+    open_advanced(page)
     search = page.get_by_role("search", name="통합 검색")
     search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
     page.locator("#global-wlc").select_option("WLC-1")
@@ -526,11 +535,21 @@ def browser_test(output, display_channels=()):
                             page.on("websocket",observe_ws)
                             login(page,url,"operator")
                             expect(page.locator("#content .kpis")).to_be_visible()
-                            for removed in ("radios","clients","rf"):
+                            toggle=page.locator("#theme-toggle")
+                            expect(toggle).to_have_text("테마: 다크")
+                            require(page.evaluate("document.documentElement.dataset.theme")=="dark",
+                                    "a new account must default to dark")
+                            if theme=="light":
+                                toggle.click()
+                                expect(toggle).to_have_text("테마: 라이트")
+                            expect(page.locator("#nav [data-view]")).to_have_count(5)
+                            for removed in ("radios","clients","rf","admin","operations","noc"):
                                 expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
-                            page.locator('[data-view="observations"]').click()
+                            page.locator('#nav [data-view="observations"]').click()
                             page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-                            page.locator('#obs-hub button[data-ap-subview="radios"]').click()
+                            expect(page.locator('#obs-hub [role="tab"]')).to_have_text(
+                                ["WLC","AP","Radio","SSID·BSSID","단말"])
+                            page.locator('#obs-hub button[data-obs-tab="radios"]').click()
                             table=page.locator("#obs-hub .obs-hub-body .table-wrap tbody tr")
                             expect(table).to_have_count(50)
                             page.locator("#obs-hub").get_by_role("button",name="다음",exact=True).click()
@@ -572,9 +591,9 @@ def browser_test(output, display_channels=()):
                             with page.expect_response(lambda r: "/api/interests/remove" in r.url and r.status == 200):
                                 interests.get_by_role("button",name="계정 저장 삭제",exact=True).click()
                             expect(interests.get_by_text("등록된 관심 대상 없음",exact=True)).to_be_visible()
-                            page.locator('[data-view="observations"]').click()
+                            page.locator('#nav [data-view="observations"]').click()
                             page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-                            page.locator('#obs-hub button[data-ap-subview="radios"]').click()
+                            page.locator('#obs-hub button[data-obs-tab="radios"]').click()
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0001")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(table).to_have_count(1)
@@ -626,12 +645,14 @@ def browser_test(output, display_channels=()):
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             page.locator('#obs-hub button[data-obs-tab="ap"]').click()
+                            expect(page.locator("#obs-hub-query")).to_have_value("")
+                            page.locator('#obs-hub button[data-obs-tab="radios"]').click()
                             expect(page.locator("#obs-hub-query")).to_have_value("DEMO-BROWSER-0001")
                             expect(table).to_have_count(1)
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
-                            page.locator('[data-view="incidents"]').click()
+                            page.locator('#nav [data-view="incidents"]').click()
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
@@ -670,7 +691,7 @@ def browser_test(output, display_channels=()):
                             page.locator("#close").click()
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
-                            page.locator('[data-view="admin"]').click()
+                            open_advanced(page)
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
                             expect(page.get_by_role("button",name="관리자 상태 조회",exact=True)).to_have_count(0)
@@ -683,7 +704,7 @@ def browser_test(output, display_channels=()):
                                     "operator selected history endpoint not denied")
                             require(verified_get(context,url,"/api/admin/status",cert)[0]==403,
                                     "operator admin endpoint not denied")
-                            page.locator('[data-view="observations"]').click()
+                            page.locator('#nav [data-view="observations"]').click()
                             expect(page.locator("#obs-hub-query")).to_be_enabled()
                             expect(table).to_have_count(1)
                             # The table has its own intentional horizontal scroll;
@@ -698,8 +719,13 @@ def browser_test(output, display_channels=()):
                                         if isinstance(frame,str) and frame.startswith("{")),
                                     "missing publication frame")
                             expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 연결됨")
-                            toggle=page.locator("#theme-toggle")
+                            if theme=="dark":
+                                toggle.click()
+                            expect(toggle).to_have_text("테마: 라이트")
+                            toggle.click()
                             expect(toggle).to_have_text("테마: 시스템")
+                            require(page.evaluate("document.documentElement.dataset.theme === undefined"),
+                                    "explicit system mode did not clear the override")
                             toggle.click()
                             expect(toggle).to_have_text("테마: 다크")
                             require(page.evaluate("document.documentElement.dataset.theme")=="dark","dark theme not applied")
@@ -755,7 +781,7 @@ def browser_test(output, display_channels=()):
                         found=page.get_by_role("region",name="AP / Radio")
                         expect(found.get_by_text("DEMO-BROWSER-0001",exact=True)).to_be_visible()
                         expect(found).not_to_contain_text("fixture-private-group")
-                        page.locator('[data-view="admin"]').click()
+                        open_advanced(page)
                         page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
                         expect(page.get_by_text("7일 이내 만료 임박",exact=False)).to_be_visible()

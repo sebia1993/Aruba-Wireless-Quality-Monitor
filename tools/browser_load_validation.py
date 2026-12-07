@@ -156,8 +156,13 @@ async def login(context, url, number, signal, report):
         return counts.join('|') === '4|2000|4000|20000';
     }""")
     await page.locator('#nav [data-view="observations"]').click()
-    await page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-    await page.locator('#obs-hub button[data-ap-subview="radios"]').click()
+    tabs = page.locator('#obs-hub [role="tab"]')
+    await tabs.nth(4).wait_for()
+    require(await tabs.all_text_contents() ==
+            ["WLC", "AP", "Radio", "SSID·BSSID", "단말"], "observation tabs missing")
+    await page.locator('#obs-hub button[data-obs-tab="radios"]').click()
+    require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "Radio",
+            "radio tab not active")
     report["login_stage"] = "radio_table_dom"
     await page.wait_for_function(MATCHES, arg="")
     report["login_stage"] = "initial_publication_wss"

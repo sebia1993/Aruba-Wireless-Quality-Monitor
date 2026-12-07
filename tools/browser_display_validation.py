@@ -31,6 +31,11 @@ def check_page(page, views, width, height, dpi, zoom, theme):
         menu = page.locator(f'nav button[data-view="{view}"]')
         menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
+        if view == "settings":
+            advanced = page.locator('[data-settings-tab="advanced"]')
+            advanced.click()
+            expect(advanced).to_have_attribute("aria-pressed", "true")
+            expect(page.get_by_role("button", name="관리자 상태 조회", exact=True)).to_be_visible()
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.
         # Check individual controls too: a clipped button inside an overflow-
@@ -52,9 +57,9 @@ def check_page(page, views, width, height, dpi, zoom, theme):
         }""")
         if issues:
             raise AssertionError(f"Layout {width}x{height}/{dpi}/{zoom}/{view}: {issues}")
-    page.locator('[data-view="observations"]').click()
+    page.locator('#nav [data-view="observations"]').click()
     page.locator('#obs-hub button[data-obs-tab="ap"]').click()
-    page.locator('#obs-hub button[data-ap-subview="radios"]').click()
+    page.locator('#obs-hub button[data-obs-tab="radios"]').click()
     page.locator("#obs-hub-query").fill("DEMO-BROWSER-0001")
     page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     page.locator("#obs-hub").get_by_role("button", name="DEMO-BROWSER-0001", exact=True).click()
@@ -69,7 +74,8 @@ def check_page(page, views, width, height, dpi, zoom, theme):
 
 def display_matrix(playwright, channels, root, url, spki, cookies):
     views = {"overview":"#content .kpis", "observations":"#obs-hub .obs-hub-body .table-wrap tbody tr",
-             "incidents":"#incidents-hub .inc-tabs", "admin":"#content button"}
+             "incidents":"#incidents-hub .inc-tabs", "diagnostics":"#diag-wlc-filter",
+             "settings":'[data-settings-tab="advanced"]'}
     results = {}
     for channel in channels:
         results[channel] = {"cases":[]}
@@ -87,6 +93,12 @@ def display_matrix(playwright, channels, root, url, spki, cookies):
                 page = context.pages[0]
                 page.goto(url)
                 expect(page.locator("#role")).to_have_text("권한: admin")
+                toggle = page.locator("#theme-toggle")
+                expect(toggle).to_have_text("테마: 다크")
+                toggle.click()
+                expect(toggle).to_have_text("테마: 라이트")
+                toggle.click()
+                expect(toggle).to_have_text("테마: 시스템")
                 session = context.new_cdp_session(page)
                 results[channel]["browser_version"] = session.send("Browser.getVersion")["product"]
                 for index,(width,height,dpi) in enumerate(DISPLAYS):

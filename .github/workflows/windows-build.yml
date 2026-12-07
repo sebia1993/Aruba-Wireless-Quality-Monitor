@@ -508,6 +508,17 @@ jobs:
         run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Check unified dashboard at two display sizes, scales and themes
         run: python -m tools.ui2_browser_validation --output browser-unified
+      - name: Check UI 3 controller geometry and untrusted labels
+        run: python -m tools.ui3_topology_validation --output browser-unified/topology
+      - name: Check UI 3 navigation, expiry and profile isolation
+        run: |
+          python -m tools.ui3_navigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_columns_validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_settings_validation
+      - name: Verify CLI stages and downloads without initiating SSH
+        run: python -m tools.ui3_read_actions
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
