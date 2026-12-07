@@ -71,7 +71,8 @@ class QualifiedReleasePolicyTests(unittest.TestCase):
                 self.policy["parse_request"](self.environment(request=value))
 
     def test_preview_dispatch_keeps_branch_and_rc_boundaries(self):
-        for branch in ["feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer"]:
+        for branch in ["feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer",
+                       "feature/ui-3.0-simplification"]:
             request = self.policy["parse_request"](self.environment(branch, "workflow_dispatch",
                        f"AWQM release request: v1.0.16-rc.2 123456 {SOURCE}"))
             self.assertEqual((request["mode"], request["version"]), ("preview", "1.0.16"))
@@ -84,6 +85,8 @@ class QualifiedReleasePolicyTests(unittest.TestCase):
         self.assertEqual(self.policy["parse_request"](valid)["mode"], "preview")
         for branch, event, tag in [("feature/awqm-tray-status", "push", "v1.0.16"),
                                    ("feature/routine-raw-viewer", "push", "v1.0.16"),
+                                   ("feature/ui-3.0-simplification", "push", "v1.0.29-rc.1"),
+                                   ("feature/ui-3.0-simplification-test", "workflow_dispatch", "v1.0.29-rc.1"),
                                    ("release/awqm-1.0.16", "workflow_dispatch", "v1.0.16"),
                                    ("feature/awqm-tray-status", "workflow_dispatch", "v1.0.16-rc.0"),
                                    ("feature/awqm-tray-status", "workflow_dispatch", "v1.0.16-beta.1")]:
