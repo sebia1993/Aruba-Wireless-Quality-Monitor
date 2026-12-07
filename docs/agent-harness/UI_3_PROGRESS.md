@@ -72,3 +72,10 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 소유자가 1.0.29 재검토 22건과 검증 사각지대 수정, 전용 브랜치 재검증과 새 프리릴리스를 승인했다. 기존 원격 3310bcb, main 122e139, 지시서 v1.1.0 및 이전 게시 기록을 대조했다. [22건 인수 조건](../UI_3_REVIEW.md). 5bfab02, 765b4ac, d3a557b에서 01·03·05–17·22를 통합했다. macOS Chromium 루프백에서 ui3_session_validation(관리자 CL02 20행 제거, 운영자 403, 쓰기 직전 쿠키 교체, 서버 폐기), ui3_columns_validation, ui3_settings_validation, ui3_navigation, ui3_topology_validation과 실제 이전 코드의 ui3_profile_rollback을 확인했다. ui3_read_actions의 라이트 앱/다크 OS 대비가 1.18에서 14.37로 바뀌었다. 9d8f7f9의 설치·왕복 시험은 Windows 대기 중이다.
 
 다음은 02·04·18–21 장애·진단 통합, 독립 검토, 전체 회귀와 두 화면 장기 갱신, 1.0.30 버전 및 노트 고정, windows-build.yml 수동 실행과 자격 확인이다. 별도 숫자 버전은 이전 프리릴리스의 동일 버전 실행 경로를 피하기 위한 선택이다. 과거 1.0.29의 CI 근거는 신규 후보에 전용하지 않는다. main, latest, 메일은 승인 범위 밖이다.
+
+
+## 2026-12-07 13:38 KST · Codex · Phase 5 확인 · Phase 6 후보 준비
+
+[리뷰 22건](../UI_3_REVIEW.md) 구현 통합 완료. d01eae9·c173ea9 세션, f7fce83 요청량과 큐, c3e8cf7 0행 BSS·서비스 용량, b4c585f 과거 장애·수동 조사·원문·분석 복귀를 반영했다. 9aa02a2에 1.0.30과 릴리스 노트 및 세부 추적표가 있다. [재검증](../UI_3_VALIDATION.md)에서 macOS 전체 1,163건 중 1,124건 성공·39건 제외·실패 0, 실제 브라우저 회귀 통과. 새 후보에서 두 화면 장기 갱신과 동일 조건 성능 비교를 다시 수행한다.
+
+다음 작업은 이 문서를 포함해 고정한 전용 브랜치 원격 HEAD에서 windows-build.yml workflow_dispatch의 SHA·6개 작업·동일 시도를 확인하고, 로컬 비교·설치 파일·출처 검사까지 성공하면 qualified-release.yml로 v1.0.30-rc.1을 게시하는 것이다. 후보 고정 후에는 원격 실행을 먼저 조회하고 게시·재다운로드 검증 전에는 HEAD를 이동하지 않는다. 기존 프리릴리스, main·latest는 유지한다.
