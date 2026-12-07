@@ -21,6 +21,27 @@ Python 3.13.18, Playwright 1.65.2, Chromium 159.0.8154.6. 실제 임시 디렉�
 |T20|일반 사용자·설치 앱·서비스·트레이는 아래 Windows 후보 검증 대상이다. 실제 Windows 11 인수는 별도다.|
 |T21–22|자산 및 악성 문자열 회귀, 보고서 다운로드·관리자 흐름, [기능 경로](UI_3_FEATURE_MAP.md) 대조. 설치본과 의존성은 Windows 단계에서 별도 확인한다.|
 
-## Windows 및 게시 판정
+## Windows 및 게시 판정 · 2026-12-07
 
-제품 1.0.29를 포함한 정확한 커밋의 windows-build.yml 수동 실행과 여섯 작업의 동일 시도 성공을 요구한다. 게시 전 단일 EXE와 출처를 확인하고 qualified-release.yml 수동 경로만 사용한다. 실행 결과는 검증한 SHA를 변경하지 않도록 후속 인계 기록에서 추가한다. FIELD_UNVERIFIED · WINDOWS_TRAY_UNVERIFIED. 실제 WLC·AAA, 지표 승인, 72시간 운영, Windows 11 트레이·로그오프·재부팅·DPI는 수행하지 않았다.
+[Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998) 및 [게시 워크플로](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47747181136) 모두 workflow_dispatch, attempt 1, 소스 `f0e64fc88737c465b6961db9057b8f92c907f117`에서 성공했다. Windows Server 2025에서 6개 작업 모두 동일한 run 47745589998 및 시도에 속한다. 이 후보의 macOS 전체 재실행도 1,151건 중 1,112 성공, 실패·오류 0, Windows 전용 39건 제외였다.
+
+|작업과 실행 로그|결과|확인 범위|
+|---|---|---|
+|[browser-ui](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/job/146386530489)|성공|서비스 14개 시나리오, Chrome·Edge 각각 14개 표시 조건, 주 화면 12조합, 그룹 배치 96건, CLI 3단계 및 다운로드에서 추가 SSH 0회. 10세션 동시 부하 통과.|
+|[windows](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/job/146386530820)|성공|Python 3.14.10 x64 전체 1,151건 중 1,150 성공, 실패·오류 0, 비Windows 전용 test_dpapi.test_non_windows 1건 제외. capacity·cadence·https·retained·lifecycle, 패키지·네이티브 트레이·DPAPI 통과.|
+|[dependency-audit](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/job/146390162529)|성공|빌드 의존성 목록에 대해 감사 도구가 보고한 알려진 취약점 0건.|
+|[service-lifecycle](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/job/146390162555)|성공|Windows Server 2025 SCM에서 0.42.0-dev의 오프라인 업데이트, 서비스 시작·정지, 계정 간 소유권, 자동 장애 복구, 롤백 및 복원 확인.|
+|[installed-app](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/job/146390162573)|성공|현재 사용자 설치·시작 메뉴와 합성 SSH 6대 연결, SQLite 저장, 프로필·수집 주기 복원, 키 변경 장비에 인증·명령 0회.|
+|[standard-user-launch](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/job/146390162584)|성공|일회용 표준 사용자로 설치·시작·재실행 및 v1.0.13, v1.0.18에서 업그레이드 검증.|
+
+[브라우저 증거](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/artifacts/16028252021)에서 PNG 96장과 JSON 4개의 ZIP 무결성을 확인했다. 만료 예정은 2026-12-10T03:59:47Z이다. 권한과 보관 기간에 따라 다운로드가 제한된다. [대표 화면](ui3-screens/) 중 5개 메뉴 및 NOC는 후보에서 데이터 로드 후 1920×1080으로 다시 캡처했다. 혼합 배치·두 상세 화면·CLI는 통합 구현과 동일한 합성 화면이다. [후보 성능 비교](UI_3_PERFORMANCE.md)를 별도로 기록했다.
+
+### 설치 파일 확인
+
+[v1.0.29-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.29-rc.1) · [AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe) · 44,690,944바이트 · SHA-256 `c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb`
+
+1. [AWQM-unified-installer](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/artifacts/16028526260)가 해당 run 및 SHA에서 유일하고 만료 전인지 확인했다. 만료 예정은 2026-12-14T04:05:07Z이다. 내려받은 ZIP의 SHA-256 `e80f8c58c5f4ad8583afdbcd8a0aec81bed2caebc0913539e8fe9ea89dcae066`이 GitHub API digest와 일치했다.
+2. ZIP에는 AWQM.exe 하나만 있었다. ZIP CRC와 MZ·PE 서명 바이트, candidate.json의 버전·SHA·설치 파일 해시를 대조했다. PE 헤더 확인은 코드 서명 인증을 뜻하지 않는다.
+3. 승인된 워크플로가 초안을 검사하고 게시했다. GitHub API에서 draft=false, prerelease=true, 태그가 후보 커밋과 일치하고 사용자용 자산이 1개임을 확인했다. 공개 URL에서 다시 내려받아 크기·SHA-256과 전체 바이트가 일치했다. 정식 latest는 v1.0.21이고 main은 122e139로 유지됐다.
+
+GitHub Actions가 일부 액션에 Node.js 20 지원 종료 경고를 내고 Node.js 24로 실행했다. 이번 여섯 작업은 모두 성공했다. FIELD_UNVERIFIED · WINDOWS_TRAY_UNVERIFIED. 현장 WLC·AAA, 실제 장비 지표 승인, 72시간 연속 운전 및 실제 Windows 11의 DPI·트레이·Explorer 재시작·로그오프·재부팅은 수행하지 않았다.

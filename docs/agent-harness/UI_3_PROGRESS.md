@@ -45,3 +45,23 @@
 마지막 원격 대조 f913dd76c6b9c1740b24d6793da2e000932eeede. Phase 0–4 구현 및 로컬 검증 완료. Phase 5 로컬 검증 완료, 설치본 T20–22와 Windows 부하·보안은 Phase 6으로 이어진다. [검증표 T01–22](../UI_3_VALIDATION.md)와 [성능 비교](../UI_3_PERFORMANCE.md), [운영 안내](../UI_3_OPERATIONS.md), [릴리스 노트](../releases/v1.0.29-rc.1.md)를 추가했다. 통합 fffe5be에서 unittest 1,112 성공, 39 Windows 제외, 0 실패·오류. 합성 12,000건 누락·중복 0, 탐색 SSH 추가 0.
 
 Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미사용을 확인했다. 이 항목이 추가된 커밋을 후보로 고정하고 origin과 일치하는지 확인한 뒤 windows-build.yml을 수동 실행한다. 실행 중 별도 푸시는 하지 않는다. 교대 시 동일 SHA의 run 및 태그부터 확인해 중복 dispatch를 방지한다. Windows 11 및 현장 미검증 유지.
+
+### 2026-12-07 13:10 KST · Codex · 전체 완료 · 교대 가능
+
+**PUBLISHED_VERIFIED** · 직전 원격 HEAD 및 검증한 제품 1.0.29의 SHA는 `f0e64fc88737c465b6961db9057b8f92c907f117`다. 아래 결과를 포함하는 후속 커밋은 문서와 합성 화면만 변경한다. 이 파일의 최신 Git 커밋이 마지막 원격 인계 지점이다. 위의 진행 중·미게시 기록은 해당 시각의 이력이다.
+
+|Phase|상태|근거|
+|---|---|---|
+|0|VERIFIED|main 122e139 · 기준판과 배포 정책 50ca534 · [기능 추적표](../UI_3_FEATURE_MAP.md)|
+|1|VERIFIED|d362c9b · [독립 HTML 시안](../design-previews/awqm-ui3-simplification.html) 4조합|
+|2|VERIFIED|c86f9a3, 8c1a8be, b7ebb98 · T01–07·11. 설정 충돌·피어·역할, 96개 배치|
+|3|VERIFIED|8c1a8be, 9d895fa · T08–13. 목록·범위·열·장애·증거 회귀|
+|4|VERIFIED|8c1a8be, 9d895fa · T07·14–16. 원문·역할·NOC, 탐색 SSH 0|
+|5|VERIFIED|fffe5be 및 후보 f0e64fc · [T01–22와 실제 명령·제한](../UI_3_VALIDATION.md), [후보 실측](../UI_3_PERFORMANCE.md)|
+|6|VERIFIED|T19–22 · Windows 6/6, 설치·업데이트·서비스·감사 및 프리릴리스 재다운로드 완료|
+
+[Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998) 및 [게시 워크플로](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47747181136) 모두 workflow_dispatch, attempt 1, 소스 `f0e64fc88737c465b6961db9057b8f92c907f117`에서 성공했다. [설치 파일 출처](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/artifacts/16028526260) · [화면 증거](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/artifacts/16028252021) · [각 job 및 해시 검증](../UI_3_VALIDATION.md). Windows unittest 1,150 성공, 1 제외, 실패·오류 0. Windows Server 자동 검증 범위다.
+
+[v1.0.29-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.29-rc.1) · [AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe) · 44,690,944바이트 · SHA-256 `c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb`
+
+**인계** · 승인 범위의 미완료 구현이나 재게시 작업은 없다. 다음 세션은 origin/feature/ui-3.0-simplification, 태그, 이 기록과 원격 실행을 대조한다. 본 인계 이후 제품이 변경되면 해당 SHA를 별도로 검증한다. main 병합·정식 전환·메일·별도 사이트 공개는 실행하지 않았다. 실제 WLC·AAA, 지표 승인, 72시간 연속 운영, 실제 Windows 11 트레이·DPI·로그오프·재부팅은 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED로 남는다.

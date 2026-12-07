@@ -1,6 +1,12 @@
-# AWQM UI 3.0 · 전용 브랜치 인계
+# AWQM UI 3.0 · 2026-12-07 13:10 KST · Codex
 
-[공통 진행 원장](UI_3_PROGRESS.md)의 마지막 기록과 실제 원격 브랜치, CI 및 게시 결과를 대조한다. [기능 추적표](../UI_3_FEATURE_MAP.md)와 [실행 지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md)를 따른다. 제품 1.0.29 후보의 [검증표](../UI_3_VALIDATION.md) 및 [운영 안내](../UI_3_OPERATIONS.md)를 기록했다. Windows 판정은 정확한 후보의 수동 전체 실행을 기준으로 한다. 아래는 이전 작업 이력이다.
+**PUBLISHED_VERIFIED** · 전용 브랜치 `feature/ui-3.0-simplification`에서 승인된 프리릴리스까지 완료했다. [Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998) 및 [게시 워크플로](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47747181136) 모두 workflow_dispatch, attempt 1, 소스 `f0e64fc88737c465b6961db9057b8f92c907f117`에서 성공했다.
+
+[v1.0.29-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.29-rc.1) · [AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe) · 44,690,944바이트 · SHA-256 `c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb`
+
+[공통 진행 원장](UI_3_PROGRESS.md) · [검증과 제한](../UI_3_VALIDATION.md) · [운영 안내](../UI_3_OPERATIONS.md) · [기능 추적표](../UI_3_FEATURE_MAP.md) · [실행 지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md)
+
+인계 커밋은 문서·화면 증거에 한정한다. 다음 세션은 태그와 후보 SHA를 먼저 대조하고 게시를 반복하지 않는다. main·정식 latest·메일은 변경하지 않았다. 실제 장비와 72시간 운영, Windows 11 인수는 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED 상태다. 아래는 이전 작업 이력이다.
 
 ---
 
