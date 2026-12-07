@@ -28,6 +28,7 @@ _AP_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.A
 # Retain the established dashboard band order for dual-band APs. This is
 # presentation order only, not Radio identity, capability or quality ranking.
 _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
+_HISTORY_READ_LOCK_WAIT_SECONDS = 0.35
 _POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
                             "RECOVERING", "RESOLVED", "UNKNOWN"))
 
@@ -590,7 +591,10 @@ class DiagnosticView:
         # Covers a full ordinary 30-day/365-day series without unbounded
         # export. Multiple configuration epochs per bucket can hit the cap.
         limit=2000 if resolution=="raw" else 9000
-        if not self.store.lock.acquire(blocking=False):raise RuntimeError("storage busy")
+        # A dashboard refresh can land during a brief scheduled write.
+        # Wait only for that short handoff, and never read a partial commit.
+        if not self.store.lock.acquire(timeout=_HISTORY_READ_LOCK_WAIT_SECONDS):
+            raise RuntimeError("storage busy")
         try:
             if self.store.pending_count():raise RuntimeError("storage pending")
             samples=self.store.history(rid,start,end,resolution,limit+1,controller=controller)

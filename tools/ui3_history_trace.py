@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from functools import wraps
 from hashlib import blake2s
 from secrets import token_bytes
+import sqlite3
 from threading import Lock, local
 from time import monotonic
 from unittest.mock import patch
@@ -52,18 +53,32 @@ class HistoryTrace:
             start = self._clock()
             self._active[number] = (stage, start, label)
         ok = False
+        failure = None
         try:
             yield
             ok = True
+        except RuntimeError as exc:
+            failure = {"storage busy": "storage_busy", "storage pending": "storage_pending"}.get(
+                str(exc), "runtime_error"
+            )
+            raise
+        except sqlite3.OperationalError as exc:
+            failure = {sqlite3.SQLITE_BUSY: "sqlite_busy", sqlite3.SQLITE_LOCKED: "sqlite_locked"}.get(
+                getattr(exc, "sqlite_errorcode", 0) & 0xff, "sqlite_operation_error"
+            )
+            raise
+        except OSError:
+            failure = "os_error"
+            raise
         finally:
             with self._lock:
                 self._active.pop(number)
-                self._recent.append(self._row(number, stage, start, self._clock(), ok, label))
+                self._recent.append(self._row(number, stage, start, self._clock(), ok, label, failure))
 
-    def _row(self, number, stage, start, end, ok, label):
+    def _row(self, number, stage, start, end, ok, label, failure=None):
         return {"seq": number, "stage": stage,
                 "started_seconds": round(start - self._origin, 3),
-                "age_seconds": round(end - start, 3), "ok": ok, "request": label}
+                "age_seconds": round(end - start, 3), "ok": ok, "request": label, "failure": failure}
 
     def snapshot(self):
         with self._lock:

@@ -3,6 +3,8 @@ from pathlib import Path
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import patch
+from threading import Event, Thread, Timer
+from time import monotonic
 from awqm.storage import Store,day_start
 from awqm.model import Radio
 from awqm.diagnostic_view import DiagnosticView
@@ -26,6 +28,38 @@ class DiagnosticHistoryTests(unittest.TestCase):
     def radio(self,t,u):
         return Radio(self.rid,"site:02:00:00:00:00:01","DEMO-AP","w1","5GHz",44,t,u,10,-94,
                      source="aos8-cli-unvalidated",epoch="w1:5GHz:AP:44")
+    def test_history_waits_for_a_brief_writer_but_fails_closed_during_long_contention(self):
+        for brief in (True, False):
+            with self.subTest(brief=brief):
+                entered, release = Event(), Event()
+
+                def writer():
+                    with self.store.lock:
+                        entered.set()
+                        release.wait(3)
+
+                thread = Thread(target=writer, daemon=True)
+                thread.start()
+                timer = None
+                try:
+                    self.assertTrue(entered.wait(2))
+                    if brief:
+                        timer = Timer(0.05, release.set)
+                        timer.start()
+                        self.assertEqual(self.view.history(self.token, self.base, self.now)["count"], 9)
+                    else:
+                        start = monotonic()
+                        with self.assertRaisesRegex(RuntimeError, "storage busy"):
+                            self.view.history(self.token, self.base, self.now)
+                        self.assertLess(monotonic() - start, 1.5)
+                finally:
+                    release.set()
+                    if timer:
+                        timer.cancel()
+                        timer.join()
+                    thread.join(2)
+                self.assertFalse(thread.is_alive())
+
     def test_aggregate_windows_and_exports(self):
         for resolution in ("5m","1h"):
             h=self.view.history(self.token,self.base,self.now,resolution)
