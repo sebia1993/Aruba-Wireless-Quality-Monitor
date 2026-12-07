@@ -107,3 +107,9 @@ git diff --check
 - [#329](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47818729577), 검사 SHA `a7fc41f7d9b25c754ff1ecba4bef9643f884cc79`: 기존 서비스 RF 로딩 회귀, 4+2·내보내기, WLC 메모리·AP 분석 통과. 전체 5/6. NOC 장시간 갱신은 미완료 요청 10초 초과가 아니라 브라우저의 `/api/history` 503 두 건(0.391초 및 0.031초) 때문에 실패. 후속 Chromium 10세션은 미실행.
 - 한 요청의 서버 라벨은 `lookup_and_store → storage_pending`과 일치했다. 다른 요청은 서버 최근 기록 창에 남지 않아 동일 원인이라고 단정하지 않는다. 데스크톱 읽기 전용 저장소와 수집 쓰기 저장소의 잠금이 별개이므로, 원자적 쓰기 전 단계의 영속화 영수증을 읽는 동안 짧게 관측할 수 있다. 이력 읽기는 그 영수증이 비워질 때까지 최대 2초 범위에서 짧게 재확인하며, 그 사이 읽기 잠금을 반환한다. 영수증이 남아 있으면 여전히 실패하고 조회가 강제로 복구하거나 불완전한 행을 쓰지 않는다.
 - 실제 합성 쓰기 저장소의 저장 복구를 지연시킨 뒤 별도 데스크톱 읽기 전용 저장소에서, 수정 전에는 일시적인 저장에서도 실패하고 수정 후에는 완전히 저장된 10번째 관측을 반환함을 검증했다. 제한 시간이 지나면 history 함수 자체를 호출하지 않는 것도 검증했다. 기존 10초 요청 수명, 무오류, 120회/130초 및 10세션 성능 기준은 변경하지 않았다. 현재 공개 프리릴리스는 생략하고 검증 완료 뒤 사전 승인된 main 병합·정식 릴리스를 우선한다.
+
+## Windows #330 · RF 브랜치 전체 자동 검증 통과
+
+- 검증한 제품 SHA `8073b8e168c0cb931c3c4b67c1739327234d68ad`: [Windows Full #330](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47821587379) 첫 시도에서 Windows, 브라우저, 서비스, 설치, 의존성, 일반 사용자 실행 **6/6 통과**. 4+2/NOC 고정/상세 차트/XLSX·HTML 값 일치, 120회·130초 실시간/NOC 갱신 및 Chromium 10개 세션이 모두 실제 실행되어 통과했다.
+- 같은 실행의 [설치 파일 아티팩트](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47821587379/artifacts/16062115850)와 [브라우저 증거](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47821587379/artifacts/16060943991)를 보존했다. 로컬 합성 회귀 1,236건 실행, 실패 0건, 환경별 스킵 39건.
+- 사용자의 사전 승인에 따라 main 병합 및 정식 릴리스를 우선한다. 정식 배포는 병합 후 정확한 main SHA에서 전체 검증을 다시 통과해야 한다. 실제 WLC 4+2에서 72시간 및 실제 Windows 11 100%·150%에서 트레이/설치/업그레이드는 미검증이다.
