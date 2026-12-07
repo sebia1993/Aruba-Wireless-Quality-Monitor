@@ -3,12 +3,24 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
+from .manual_investigation import run_manual_investigation
+from .observations_view import (
+    ap_detail,
+    summarize_aps,
+    summarize_clients,
+    summarize_diagnostics,
+    summarize_ssids,
+    summarize_wlcs,
+)
 
 
 READ_PATHS = frozenset({
     "/api/publication", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
+    "/api/incidents/manual-investigation",
+    "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
+    "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
 })
 
 
@@ -36,7 +48,8 @@ def target_id(value):
     return value
 
 
-def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None):
+def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
+               source="service", role="operator", desktop_cache=None, manual_available=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
@@ -54,6 +67,63 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             from .preflight import evaluate_preflight
             return 200, evaluate_preflight(store.root.parent)
         return 404, {"error": "preflight_unavailable"}
+    if route == "/api/observations/wlcs":
+        q = query_fields(path, (), ("q", "controller", "page", "size"))
+        cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        return 200, summarize_wlcs(
+            view, overview, source=source, role=role,
+            query=q.get("q", ""), controller=q.get("controller", ""),
+            page=int(q.get("page", 1)), size=int(q.get("size", 50)),
+            desktop_cache=cache,
+        )
+    if route == "/api/observations/aps":
+        q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size"))
+        cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        return 200, summarize_aps(
+            view, source=source,
+            query=q.get("q", ""), controller=q.get("controller", ""),
+            band=q.get("band", ""), freshness=q.get("freshness", ""),
+            risk_status=q.get("risk_status", ""),
+            page=int(q.get("page", 1)), size=int(q.get("size", 50)),
+            desktop_cache=cache,
+        )
+    if route == "/api/observations/ap":
+        q = query_fields(path, {"id"})
+        ident = target_id(q["id"])
+        record("ap_radio_view", ident)
+        cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests)
+        return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
+    if route == "/api/observations/ssids":
+        q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
+        cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        return 200, summarize_ssids(
+            source=source,
+            query=q.get("q", ""), controller=q.get("controller", ""),
+            band=q.get("band", ""), ssid=q.get("ssid", ""),
+            ssid_kind=q.get("ssid_kind", ""),
+            page=int(q.get("page", 1)), size=int(q.get("size", 50)),
+            desktop_cache=cache,
+        )
+    if route == "/api/observations/clients":
+        q = query_fields(path, (), ("q", "controller", "band", "page", "size"))
+        record("client_view")
+        cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        return 200, summarize_clients(
+            view, overview, source=source, role=role,
+            query=q.get("q", ""), controller=q.get("controller", ""),
+            band=q.get("band", ""),
+            page=int(q.get("page", 1)), size=int(q.get("size", 50)),
+            desktop_cache=cache,
+        )
+    if route == "/api/observations/diagnostics":
+        q = query_fields(path, (), ("controller",))
+        cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+        return 200, summarize_diagnostics(
+            view, overview,
+            controller=q.get("controller", ""),
+            desktop_cache=cache,
+        )
     if route == "/api/radios":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status"))
         return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
@@ -117,4 +187,21 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         q = query_fields(path, {"at", "page", "status"}, ("size",))
         record("incident_as_of")
         return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)))
+    if route == "/api/incidents/manual-investigation":
+        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution",))
+        target_kind = q["target_kind"]
+        tid = q["target_id"]
+        result = run_manual_investigation(
+            view,
+            target_kind=target_kind,
+            target_id=tid,
+            start=int(q["start"]),
+            end=int(q["end"]),
+            resolution=q.get("resolution", "raw"),
+            source=source,
+            role=role,
+            manual_available=manual_available,
+        )
+        record("manual_investigation", f"{target_kind}:{tid[:32]}")
+        return 200, result
     return 404, {"error": "unknown_query"}

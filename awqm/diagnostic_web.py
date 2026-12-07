@@ -106,7 +106,7 @@ class RestrictedTLS(ThreadingHTTPServer):
             try:self.shutdown_request(conn if conn is not None else request)
             finally:self.capacity.release()
 
-def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None):
+def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None):
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     class Handler(BaseHTTPRequestHandler):
@@ -223,7 +223,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
+                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
@@ -243,10 +243,31 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif path.path in READ_PATHS:
                     def overview(active_view, filters):
+                        svc_status = []
+                        reg_ids = None
+                        if service_targets:
+                            reg_ids = tuple(t.id for t in service_targets)
+                            worker_map = workers or {}
+                            for target in service_targets:
+                                w = worker_map.get(target.id)
+                                pipe = getattr(w, "radio_pipeline_snapshot", None) if w is not None else None
+                                pipe = pipe if isinstance(pipe, dict) else {}
+                                svc_status.append({
+                                    "id": target.id,
+                                    "management_ip": target.ip if s.role == "admin" else None,
+                                    "connected": bool(pipe.get("connected")),
+                                    "blocked": pipe.get("blocked"),
+                                    "paused": bool(pipe.get("paused") or pipe.get("maintenance")),
+                                    "retry_after_seconds": pipe.get("retry_after_seconds"),
+                                    "connection_error": pipe.get("connection_error"),
+                                })
                         return summarize(active_view, filters, source="service", storage={"scope":"service"},
+                                         controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
-                                              interests=interests, overview=overview)
+                                              interests=interests, overview=overview,
+                                              source="service", role=s.role, desktop_cache=None,
+                                              manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())))
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]
@@ -262,8 +283,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     except KeyError:self._json(404,{"error":"unknown_report"})
                     except ReportNotReady:self._json(409,{"error":"report_not_ready"})
                 elif path.path in ("/api/history.csv","/api/history.html","/api/incident/report.csv",
-                                    "/api/incident/report.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
-                    event,target,render=prepare_export(self.path,s.role,view,self._query)
+                                    "/api/incident/report.html","/api/incidents/manual-investigation.csv",
+                                    "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
+                    event,target,render=prepare_export(
+                        self.path,s.role,view,self._query,
+                        host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                    )
                     audit.record(s.username,event,target)
                     self._attachment(render())
                 elif self.path=="/api/manual-jobs":
@@ -334,7 +359,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     d=self._form({"csrf","source"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):
                         self._json(403,{"error":"invalid_request"});return
-                    event,target,render=prepare_export(d["source"],s.role,view,self._query)
+                    event,target,render=prepare_export(
+                        d["source"],s.role,view,self._query,
+                        host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                    )
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)
                     self._json(202,{"id":job_id})
@@ -440,4 +468,4 @@ def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,
     auth=Auth(cfg.roles,verifier,user_limit=2,global_limit=20,window=300,audit_sink=audit.auth_event)
     manual=ManualReservations(view,workers,audit,stop,operations=operations) if manual_enabled else None
     interests=UserInterests(view.store.root/"interests.db")
-    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,maintenance_status=maintenance_status,interests=interests),tls_context(cfg.cert,cfg.key))
+    return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,maintenance_status=maintenance_status,interests=interests,service_targets=service_cfg.targets,workers=workers),tls_context(cfg.cert,cfg.key))

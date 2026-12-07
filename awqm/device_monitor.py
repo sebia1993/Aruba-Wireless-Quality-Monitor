@@ -517,6 +517,9 @@ class DeviceMonitor:
                     "current_command": None,
                     "retry_at": None,
                     "next_poll_at": None,
+                    "hostname": None,
+                    "hostname_status": None,
+                    "cpu": None,
                     "sources": (),
                 })
                 continue
@@ -550,6 +553,9 @@ class DeviceMonitor:
                 "isolated": bool(state.get("isolated", False)),
                 "isolation_reason": state.get("isolation_reason"),
                 "error_code": state.get("error_code"),
+                "hostname": state.get("hostname"),
+                "hostname_status": state.get("hostname_status"),
+                "cpu": state.get("cpu"),
                 "sources": sources,
             })
         return tuple(items)
@@ -1124,12 +1130,23 @@ class DeviceMonitor:
             # Preserve the legacy quiet period after native capture/projection.
             # Local database work may occupy that period; any later wire read resets it.
             quiet_from = time.monotonic()
+            pre_wall = time.time()
+            pre_deadline = max(quiet_from, quiet_from + self._interval)
+            command_schedule = {}
+            for cmd, period in PERIODS.items():
+                if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
+                    cmd_due = max(pre_deadline, due.get(cmd, pre_deadline))
+                    next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
+                else:
+                    next_at = None
+                command_schedule[cmd] = {"interval": period * self._interval, "next_due_at": next_at}
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
                     lost, last_reply = self.diagnostics.accept(
                         profile.id, session, diagnostic_readings, at, attempted, sources, self.captures,
-                        identity_epoch, started=now, stopped=stopped, supplemental=not (once or failed_transport or gated))
+                        identity_epoch, started=now, stopped=stopped, supplemental=not (once or failed_transport or gated),
+                        schedule=command_schedule, attempts=dict(history.attempts), visible_outcomes=visible_outcomes)
                     if last_reply is not None:
                         quiet_from = max(quiet_from, last_reply)
                 except RuntimeError:
@@ -1153,6 +1170,7 @@ class DeviceMonitor:
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
                            _observation_status(visible_outcomes, cpu, failed_transport))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
+                          cpu=cpu if (cpu is not None and not failed_transport) else None,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
                           observation=observation, current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)

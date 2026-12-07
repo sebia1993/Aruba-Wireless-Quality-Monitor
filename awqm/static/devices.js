@@ -414,7 +414,10 @@ function renderSources(slot, data) {
     const sources = searching ? origin.sources.filter(s => searchSources[data.name].includes(s.command)) : origin.sources;
     appendSourceRows(body, origin, sources, searching);
   }
-  $("source-summary").hidden = !body.childElementCount;
+  const hasRows = Boolean(body.childElementCount);
+  const panel = $("source-diagnostics-panel");
+  if (panel) panel.hidden = !hasRows;
+  $("source-summary").hidden = !hasRows;
 }
 function emptyMessage(slot, table) {
   const byTable = {"AP":["활성 AP","AP 목록"],"Radio":["Radio"],"SSID / BSSID":["단말","SSID / BSSID"]};
@@ -494,12 +497,16 @@ function observationPending(message) {
   $("next").disabled = true;
   $("readings").replaceChildren();
   $("source-results").replaceChildren();
+  const diagPanel = $("source-diagnostics-panel");
+  if (diagPanel) diagPanel.hidden = true;
   $("source-summary").hidden = true;
   $("observed").textContent = "";
   observationFilters.render($("table").value, null);
 }
 function resetObservationScope() {
   window.localCapture?.clear();
+  const diagPanel = $("source-diagnostics-panel");
+  if (diagPanel) diagPanel.open = false;
   ++sequence;
   displayedRequest = null;
   page = 0;
@@ -567,6 +574,7 @@ async function refresh() {
       fill();
       displayedConfig = configKey;
     }
+    window.awqmSyncRegisteredWlcs?.(data.slots || []);
     if (initial) {
       const first = data.slots.find(s => s.profile);
       if (!unifiedShell) show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
@@ -689,6 +697,14 @@ function configure(start) {
 }
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
+  window.awqmDiagnosticsHelpers = {
+    sourceStateText,
+    diagnosticsCell,
+    captureSummaryText,
+    timestamp,
+    deviceName,
+    getSnapshot: () => snapshot,
+  };
   window.awqmDevicePanel = showDevicePanel;
   window.awqmShowBss = ({controller,band,q,risk_status,freshness}) => {
     if(controller && !snapshot?.slots.some(slot=>slot.id===controller)){

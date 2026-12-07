@@ -11,6 +11,12 @@ import time
 
 from .association_history import AssociationHistory
 from .cli_response import receive_reply
+from .cluster import (
+    CLUSTER_COMMANDS,
+    LOAD_COMMANDS,
+    cluster_parsed_table,
+    redact_cluster_output,
+)
 from .diagnostic_view import DiagnosticView
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
@@ -258,7 +264,7 @@ class LocalDiagnostics:
         return engine.store.new_sample_keys
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
-               *, started, stopped, supplemental):
+               *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None):
         """Return connection loss and the last supplemental SSH completion in this round."""
         with self._lock:
             self.check_ready()
@@ -279,33 +285,111 @@ class LocalDiagnostics:
                     continue
                 status = item["status"]
                 last = worker._record(cmd, "success" if status == "parsed" else status,
-                                      readings.get(cmd), diagnostics=item.get("diagnostics"),
+                                      readings.get(cmd), reason=item.get("reason_code") or "",
+                                      diagnostics=item.get("diagnostics"),
                                       observed_at=at.get(cmd))
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
+            worker.sync_desktop_observation(schedule=schedule, attempts=attempts, visible_outcomes=visible_outcomes)
             worker.schedule.protection.account(started,worker.clock())
+            next_round_due = None
+            if isinstance(schedule, dict):
+                cpu_sched = schedule.get(CPU) or {}
+                if isinstance(cpu_sched, dict) and cpu_sched.get("next_due_at") is not None:
+                    next_round_due = int(cpu_sched["next_due_at"])
+            if next_round_due is None:
+                next_round_due = int(time.time() + 60)
+            cpu_val = readings.get(CPU) if CPU in readings else None
+            cpu_ok = cpu_val is not None and 0 <= cpu_val < 70
+            prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
+            budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
+            time_ok = time.monotonic() + 1 < started + 30
+            if not cpu_ok or not prot_ok:
+                worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="cpu_protection", next_due_at=next_round_due)
+            elif supplemental and (not budget_ok or not time_ok):
+                worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="budget_deferred", next_due_at=next_round_due)
             committed = self._pulse({slot_id:engine.observation_frame(worker,last)})
             radio = next((s for s in sources if s["command"] == RADIO),None)
             if radio and RADIO in at and radio["status"] == "parsed":
                 self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
-            if (not supplemental or stopped.is_set() or worker.schedule.protection.effective(worker.clock()) != "normal"
-                    or not 0 <= (readings.get(CPU) if CPU in readings else 100) < 70
-                    or time.monotonic() + 1 >= started + 30):
+            if not supplemental or stopped.is_set() or not prot_ok or not cpu_ok or not budget_ok or not time_ok:
                 return False, None
             shell.deadline, shell.stopped, shell.last_reply_at = started + 30, stopped, None
-            representative = slot_id == engine.cluster_monitor.representative
+            representative = (engine.cluster_monitor.is_representative(slot_id)
+                              if engine.cluster_monitor is not None else False)
+
+        def _capture_cluster(cmd, reply, *, status, parsed, diagnostics):
+            if captures is None or reply is None or cmd not in CLUSTER_COMMANDS or stopped.is_set():
+                return
+            try:
+                run = captures.begin_recent(
+                    slot_id, identity_epoch, f"cluster-{slot_id}-{int(started * 1000)}", mode="routine",
+                )
+                redacted = redact_cluster_output(cmd, reply.text)
+                ev = reply.evidence
+                run.receive(
+                    cmd,
+                    raw=redacted.encode("utf-8", "replace"),
+                    normalized=redacted,
+                    status="complete",
+                    page_transitions=len(getattr(ev, "pager_break_offsets", ())),
+                    prompt_seen=(getattr(ev, "prompt_status", None) == "matched"),
+                    truncated=bool(getattr(ev, "truncated", False)),
+                )
+                run.finish(
+                    cmd,
+                    redacted,
+                    cluster_parsed_table(cmd, parsed),
+                    diagnostics or {"command_key": cmd},
+                    status=status,
+                )
+                captures.publish_recent(run, is_cancelled=stopped.is_set)
+            except Exception:
+                pass
+
         # Only the device's existing slot thread executes supplementary, protected commands.
         # Never hold the coordinator lock across network I/O.
-        reading = worker.tick(cluster_load=representative, prefer_manual=True)
-        with self._lock:
-            if self._runtime is None or self._runtime.engine is not engine or stopped.is_set():
-                return False, shell.last_reply_at
-            self.check_ready()
-            if reading is not None:
-                self._pulse({slot_id:engine.observation_frame(worker,reading)})
-                if radio and RADIO in at and radio["status"] == "parsed":
-                    self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
-            return bool(reading and reading.status == "transport_error"), shell.last_reply_at
+        # On a representative WLC, allow up to 3 serial ticks within the strict 30s
+        # round budget ONLY to complete the paired membership -> AP/Client load chain.
+        lost = False
+        max_ticks = 3
+        for tick_idx in range(max_ticks):
+            reading = worker.tick(
+                cluster_load=representative,
+                prefer_manual=True,
+                capture_cluster=_capture_cluster if captures is not None else None,
+            )
+            with self._lock:
+                if self._runtime is None or self._runtime.engine is not engine or stopped.is_set():
+                    return False, shell.last_reply_at
+                self.check_ready()
+                if reading is not None:
+                    self._pulse({slot_id:engine.observation_frame(worker,reading)})
+                    if radio and RADIO in at and radio["status"] == "parsed":
+                        self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
+                if reading is not None and reading.status == "transport_error":
+                    lost = True
+                    break
+                if reading is None or reading.command not in CLUSTER_COMMANDS or reading.status != "success":
+                    break
+                representative = (engine.cluster_monitor.is_representative(slot_id)
+                                  if engine.cluster_monitor is not None else False)
+                if not representative:
+                    break
+                due_loads = worker.has_due_cluster_load()
+                if not due_loads:
+                    break
+                if tick_idx + 1 >= max_ticks:
+                    break
+                still_prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
+                still_budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
+                still_time_ok = time.monotonic() + 2 < started + 30
+                if not still_prot_ok or not still_budget_ok or not still_time_ok:
+                    defer_reason = "cpu_protection" if not still_prot_ok else "budget_deferred"
+                    worker.record_cluster_deferred(due_loads, reason=defer_reason, next_due_at=next_round_due)
+                    self._pulse({slot_id:engine.observation_frame(worker,None)})
+                    break
+        return lost, shell.last_reply_at
 
     def _bind(self, engine, slot, source, captures, epoch, at, committed):
         # A different run can share the same Radio ID, second and connection.

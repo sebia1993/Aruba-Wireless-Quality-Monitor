@@ -50,6 +50,7 @@ window.AwqmDiagnosticCharts = (() => {
       getTrendCache,
       setTrendCache,
       detailRoute,
+      unified,
       interestKey,
       interestButton,
       openRadio
@@ -206,6 +207,7 @@ window.AwqmDiagnosticCharts = (() => {
       if (r) panel.append(reserve);
       panel.append(refresh, message, out);
       // The initial GET only reads receipts, never submits an investigation.
+      panel._reload = load;
       queueMicrotask(load);
       return panel;
     }
@@ -277,7 +279,7 @@ window.AwqmDiagnosticCharts = (() => {
           out.append(el("p", value.total + "개 저장 Radio · 조회 시점 기준" + (value.available ? "" : " · 현재 수집 확인 불가")));
           if (expectedGroup === null) out.append(interestButton("aps", {id: value.group_id, anchor: r.id, ap_name: r.ap_name}));
           if (value.rows.length) {
-            out.append(table(["AP 관측 이름", "WLC", "대역", "채널", "관측 시각 KST", "수집 상태", "품질 점수", "Radio 상세"], value.rows.map(row => {
+            out.append(table(["AP 관측 이름", "WLC", "대역", "채널", "관측 시각 KST", "관측 상태", "품질 검증", "품질 점수", "Radio 상세"], value.rows.map(row => {
               let control;
               if (row.id === r.id) control = el("span", "선택한 Radio");
               else if (detailRoute) {
@@ -287,13 +289,16 @@ window.AwqmDiagnosticCharts = (() => {
                 control = el("button", "Radio 상세");
                 control.addEventListener("click", () => openRadio(row.id));
               }
+              const obsLabel = unified?.radioObservationText ? unified.radioObservationText(row) : (row.freshness === "observed" ? "최근 관측" : "오래됨 / 확인 불가");
+              const attLabel = unified?.radioAttestationText ? unified.radioAttestationText(row) : (row.quality === "local_operator_attested" ? "현장 승인 평가" : "현장 미승인");
               return [
                 row.ap_name,
                 row.controller,
                 row.band,
                 row.channel,
                 kst(row.observed_at),
-                row.freshness === "observed" ? "최근 관측" : "오래됨 / 확인 불가",
+                obsLabel,
+                attLabel,
                 row.quality_score ?? "미검증",
                 control
               ];

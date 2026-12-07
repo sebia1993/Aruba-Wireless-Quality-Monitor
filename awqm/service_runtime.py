@@ -131,7 +131,59 @@ class DashboardPublication:
     def publish_if_due(self, engine, result, level, now, wall):
         available = level != "critical" and not result.get("storage_error") and not result.get("paused")
         current = getattr(engine, "published_radios", ())
-        signature = available, current if available else ()
+        radio_obs = result.get("radio_observation")
+        obs_sig = None
+        if isinstance(radio_obs, dict):
+            obs_sig = tuple(
+                (
+                    ctrl,
+                    (info.get("pipeline") or {}).get("generation"),
+                    ((info.get("pipeline") or {}).get("commands") or {}).get("show ap radio-summary", {}).get("status"),
+                    ((info.get("pipeline") or {}).get("commands") or {}).get("show ap radio-summary", {}).get("last_success_at"),
+                    info.get("identified_count"),
+                    info.get("unidentified_count"),
+                    info.get("db_status"),
+                    info.get("last_db_commit_at"),
+                )
+                for ctrl, info in sorted((radio_obs.get("controllers") or {}).items())
+            )
+        client_obs = result.get("client_count")
+        client_sig = None
+        if isinstance(client_obs, dict):
+            client_sig = (
+                tuple(client_obs.get("cohort_controllers") or ()),
+                client_obs.get("cohort_active_clients"),
+                client_obs.get("cohort_conflicting_clients"),
+                client_obs.get("cohort_observed_at"),
+                (client_obs.get("last_full_success") or {}).get("observed_at"),
+            )
+        cluster_obs = result.get("cluster")
+        cluster_sig = None
+        if isinstance(cluster_obs, dict):
+            c_load = cluster_obs.get("load") or {}
+            cluster_sig = tuple(
+                (
+                    kind,
+                    (c_load.get(kind) or {}).get("status"),
+                    (c_load.get(kind) or {}).get("reason"),
+                    (c_load.get(kind) or {}).get("observed_at"),
+                    (c_load.get(kind) or {}).get("active_total"),
+                    (c_load.get(kind) or {}).get("standby_total"),
+                    tuple(
+                        (d.get("controller"), d.get("status"), d.get("reason"), d.get("next_due_at"))
+                        for d in ((c_load.get(kind) or {}).get("command_diagnostics") or ())
+                    ),
+                )
+                for kind in ("ap", "client")
+            )
+        fb_obs = result.get("active_ap_fallback")
+        fb_sig = (
+            fb_obs.get("available"),
+            fb_obs.get("coverage"),
+            fb_obs.get("verified_active_total"),
+            fb_obs.get("observed_at"),
+        ) if isinstance(fb_obs, dict) else None
+        signature = available, current if available else (), obs_sig, client_sig, cluster_sig, fb_sig
         if signature == self.previous and now - self.last_publish < 5:
             return False
         self.view.publish(result, current, available=available,

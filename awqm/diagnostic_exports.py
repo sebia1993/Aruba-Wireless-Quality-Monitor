@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit
 
 from .incident_reports import incident_csv, incident_html
+from .manual_investigation import manual_investigation_csv, manual_investigation_html, run_manual_investigation
 from .reporting import cl02_page_report, csv_report, html_report
 
 
@@ -9,7 +10,7 @@ class ExportDenied(Exception):
     pass
 
 
-def prepare_export(source, role, view, parse_query):
+def prepare_export(source, role, view, parse_query, *, host_source="service", manual_available=None):
     path = urlsplit(source)
     if path.scheme or path.netloc or path.fragment or not source.startswith("/api/"):
         raise ValueError("Local export required")
@@ -34,6 +35,28 @@ def prepare_export(source, role, view, parse_query):
         def render():
             report = view.incident_detail(target)
             return incident_csv(report) if fmt == "csv" else incident_html(report)
+    elif route == "/api/incidents/manual-investigation":
+        query = parse_query(path, {"target_kind", "target_id", "start", "end"}, ("resolution",))
+        target_kind = query["target_kind"]
+        target_id = query["target_id"]
+        start, end = int(query["start"]), int(query["end"])
+        resolution = query.get("resolution", "raw")
+        # Validate eagerly so malformed requests return 400 before queueing a report job.
+        preview = run_manual_investigation(
+            view,
+            target_kind=target_kind,
+            target_id=target_id,
+            start=start,
+            end=end,
+            resolution=resolution,
+            source=host_source,
+            role=role,
+            manual_available=manual_available,
+        )
+        event, filename = "manual_investigation_" + fmt, "awqm-manual-investigation." + fmt
+
+        def render():
+            return manual_investigation_csv(preview) if fmt == "csv" else manual_investigation_html(preview)
     elif route == "/api/admin/cl02-history":
         if role != "admin":
             raise ExportDenied("Administrator required")

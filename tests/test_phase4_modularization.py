@@ -97,7 +97,7 @@ class Phase4ModularizationTests(unittest.TestCase):
 
     def test_diagnostic_js_preserves_regression_slice_boundaries(self):
         src = (STATIC / "diagnostic.js").read_text(encoding="utf-8")
-        self.assertLess(src.index("const radioPolicyLabels="), src.index("let clientPage=1"))
+        self.assertLess(src.index("const radioPolicyLabels="), src.index("function clientButton("))
         self.assertLess(src.index("const interestTargets=new Map()"), src.index("function searchGroup("))
         self.assertIn("window.AwqmDiagnosticDom", src)
         self.assertIn("window.AwqmDiagnosticCharts", src)
