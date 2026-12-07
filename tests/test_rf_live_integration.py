@@ -261,12 +261,13 @@ class RFLiveIntegrationTests(unittest.TestCase):
                               utilization=40,interference=2,noise=-94,clients=0,observed_at=now,source="aos8-cli-unvalidated"),
                     ]
                     store.save_batch(page_samples)
-                    page_view=DiagnosticView(store,lambda:now)
+                    page_view=DiagnosticView(store,lambda:now, selected_controllers=("WLC-1", "WLC-5"))
                     page_view.publish({},current=[(r.radio_id,now) for r in page_samples])
                     status, radios = read_query(local_path("/api/radios?q=AP-TEST&page=1&sort=clients&rf_group="+gid_b),
                                                 page_view, lambda *_:None)
                     self.assertEqual(status,200)
                     self.assertEqual({row["controller"] for row in radios["rows"]},{"WLC-5"})
+                    self.assertEqual(radios["registered_controllers"], ["WLC-1", "WLC-5"])
                     only_5=[row for row in radios["rows"] if row["band"]=="5GHz"]
                     self.assertEqual(only_5[0]["clients"],0)
                     self.assertTrue(only_5[0]["ap_token"])

@@ -485,7 +485,8 @@ class DiagnosticView:
                             or not 0<=now-resource["observed_at"]<=(360 if label=="memory" else 240)):
                             resource.update(status="stale",data=None)
             return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows),
-                    "radio_observation":radio_summary,"client_count":client_count}
+                    "radio_observation":radio_summary,"client_count":client_count,
+                    "registered_controllers":list(self.registered_controllers)}
     def physical_interest_target(self, anchor):
         """Return a private identity only for a Radio with a validated AP mapping."""
         with self.lock:

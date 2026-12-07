@@ -175,3 +175,5 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 - [#335](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47855328520), `9e99dfcaadf051ca05169e9173738c44c33b3ec3`: 전체 6개 중 Windows 빌드·의존성·설치 앱·표준 사용자 실행·서비스 수명주기 5개 성공. browser-ui는 UI 3 이동 단일 검증에서 실패했고 RF, NOC 장시간, Chromium 10개 세션은 건너뛰었다. 이 실행을 배포 통과로 인정하지 않는다.
 - 기존 검사가 WLC KPI를 선택하고 나서 메뉴로 돌아왔을 때도 Radio 탭이어야 한다고 가정한 부분을 수정했다. 첫 진입 시 Radio가 기본인지 따로 확인하고, KPI로 WLC를 선택한 뒤에는 선택 유지가 맞는지 확인한다. 운영 UI나 성능 한계는 변경하지 않는다.
 - 실장비 AP 상세 수집 승인/데이터 경로 미구성은 CI와 별개의 미완료 항목이다. 이후 검증은 별도 브랜치에만 수행하며 태그·프리릴리즈와 main은 변경하지 않는다.
+
+- Windows #336 (`f6e4203`): five jobs passed; browser scope validation timed out before selecting WLC-1 on Radio-first navigation. The Radio list omitted registered controller IDs, which the observation hub needs before opening the WLC or diagnostics views. Export the same published registered IDs from the Radio API independently of the selected group/page. The grouped RF integration test proves filtering to a single group does not remove other registered WLC options. Synthetic RF integration: 5 passed. AP live detail is still unqualified; no release.
