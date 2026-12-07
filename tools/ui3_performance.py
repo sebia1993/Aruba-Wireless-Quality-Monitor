@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import sqlite3
 import statistics
+import sys
 import subprocess
 import tempfile
 import time
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from tools.ui2_local_scale import QUERIES, ROWS, collected, local_server, paint, wire_counts
+from tools.ui3_history_trace import HistoryTrace, observe_synthetic_history
 from tools.ui3_request_probe import RequestProbe
 
 
@@ -244,7 +246,9 @@ def run(cycles, soak_seconds):
     mock_disk = os.environ.get("AWQM_BENCH_FIXTURE_DISK") == "1"
     evidence = {"source_sha": code, "dirty": dirty, "disk_simulated": mock_disk, "synthetic": True,
                 "installed_app": False, "windows_dpi": False, "poll_seconds": 60}
-    with tempfile.TemporaryDirectory() as temp, local_server(Path(temp) / "profile") as (devices, wires, url, token):
+    trace = HistoryTrace()
+    with (observe_synthetic_history(trace), tempfile.TemporaryDirectory() as temp,
+          local_server(Path(temp) / "profile") as (devices, wires, url, token)):
         diagnostics = devices.operations.diagnostics
         if mock_disk:
             diagnostics._usage = lambda _: SimpleNamespace(total=500 * 2**30, free=100 * 2**30)
@@ -266,8 +270,13 @@ def run(cycles, soak_seconds):
             try:
                 page = browser.new_page(viewport={"width": 1366, "height": 768})
                 execute(page, evidence, wires, cycles, soak_seconds, url, token)
+            except Exception:
+                print("Synthetic history server timings: " + json.dumps(trace.snapshot()),
+                      file=sys.stderr, flush=True)
+                raise
             finally:
                 browser.close()
+        evidence["history_server_timings"] = trace.snapshot()
         evidence.update(after=integrity(diagnostics.root), wire_after_ui=wire_counts(wires),
                         elapsed_seconds=round(time.monotonic() - started, 3))
         assert evidence["wire_after_ui"]["sessions"] == evidence["wire_before_ui"]["sessions"] == 4
