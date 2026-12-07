@@ -100,6 +100,10 @@ def exercise(context, url, cert, auth):
     status = old.evaluate("""async () => (await fetch('/api/admin/status', {
         headers:{'X-AWQM-View':document.body.dataset.sessionView}})).status""")
     assert status == 401 and auth.session(cookie["value"], touch=False).touched == touched
+    status = old.evaluate("""async () => (await fetch('/api/admin/collection', {
+        method:'POST', headers:{'X-AWQM-View':document.body.dataset.sessionView},
+        body:new URLSearchParams({csrf:'stale'})})).status""")
+    assert status == 401 and auth.session(cookie["value"], touch=False).touched == touched
     editor.get_by_role("button", name="적용", exact=True).click()
     assert_revoked(old)
     assert old.evaluate("JSON.stringify(localStorage)") == before

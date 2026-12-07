@@ -212,6 +212,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     try:notifications.run(self.connection,ws,reply,token)
                     except (AuthDenied,OSError,ValueError,LocalProtocolError,RemoteProtocolError):pass
             except NotificationBusy:self._send(503)
+        def _view_id(self):
+            expected = self.headers.get_all("X-AWQM-View", [])
+            if len(expected) > 1:
+                raise AuthDenied("ambiguous session view")
+            return expected[0] if expected else None
+
         def do_GET(self):
             if not self._local():self._send(403);return
             if self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length",[]) not in ([],["0"]):
@@ -224,10 +230,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                expected = self.headers.get_all("X-AWQM-View", [])
-                if len(expected) > 1:
-                    raise AuthDenied("ambiguous session view")
-                s=auth.session(self._token(),view_id=expected[0] if expected else None,
+                expected = self._view_id()
+                s=auth.session(self._token(),view_id=expected,
                                touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
@@ -367,7 +371,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     auth.logout(self._token(),d["csrf"])
                     self._redirect(COOKIE+"=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
                 elif self.path=="/api/report-jobs":
-                    s=auth.session(self._token())
+                    s=auth.session(self._token(),view_id=self._view_id())
                     d=self._form({"csrf","source"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):
                         self._json(403,{"error":"invalid_request"});return
@@ -380,7 +384,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(202,{"id":job_id})
                 elif self.path in ("/api/admin/collection","/api/admin/collection/reauth"):
                     token=self._token()
-                    s=auth.session(token)
+                    s=auth.session(token,view_id=self._view_id())
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     challenge=self.path.endswith("/reauth")
                     fields={"csrf","target","action","revision"}
@@ -402,7 +406,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         result=operations.set("web:"+user,target,action=="pause",revision)
                     self._json(200,result)
                 elif self.path in ("/api/manual-jobs/reserve","/api/manual-jobs/cancel"):
-                    s=auth.session(self._token())
+                    s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
                     reserve=self.path.endswith("/reserve")
                     d=self._form({"csrf","epoch","request_id","id"} if reserve else {"csrf","epoch","receipt_id"})
@@ -411,7 +415,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if reserve:self._json(200,manual.reserve(s.username,d["epoch"],d["request_id"],d["id"]))
                     else:self._json(200,manual.cancel(s.username,d["epoch"],d["receipt_id"]))
                 elif self.path=="/api/incident/review":
-                    s=auth.session(self._token())
+                    s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
                     d=self._form({"csrf","id","revision","request_id","verdict","reason","candidate"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
@@ -420,7 +424,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,view.incident_review(d["id"],int(d["revision"]),d["request_id"],
                         s.username,d["verdict"],d["reason"],d["candidate"]))
                 elif self.path=="/api/association-history/search":
-                    s=auth.session(self._token())
+                    s=auth.session(self._token(),view_id=self._view_id())
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     d=self._form({"csrf","id","page","q","ssid","controller","band","start","end"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
@@ -429,7 +433,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         ssid=d["ssid"],controller=d["controller"],band=d["band"],
                         start=int(d["start"]) if d["start"] else None,end=int(d["end"]) if d["end"] else None))
                 elif self.path=="/api/admin/radio-inventory/search":
-                    s=auth.session(self._token())
+                    s=auth.session(self._token(),view_id=self._view_id())
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     d=self._form({"csrf","q","page","size","controller","band","freshness","risk_status","ip","group"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
@@ -439,7 +443,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         band=d["band"],freshness=d["freshness"],risk_status=d["risk_status"],
                         inventory_ip=d["ip"],ap_group=d["group"]))
                 elif self.path in ("/api/interests/add","/api/interests/add-ap","/api/interests/remove"):
-                    s=auth.session(self._token())
+                    s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
                     add_ap=self.path.endswith("/add-ap")
                     d=self._form({"csrf","id","anchor"} if add_ap else {"csrf","id"})
