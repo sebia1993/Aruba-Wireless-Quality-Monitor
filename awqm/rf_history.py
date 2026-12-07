@@ -1,7 +1,7 @@
 """Version 1 RF raw sample persistence; group attribution has to be proven first."""
 from contextlib import contextmanager
 from dataclasses import astuple
-from .rf_metrics import Sample, rankings
+from .rf_metrics import INTERVAL_PAD, Sample, rankings
 
 _RAW_FIELDS = ("group_id","radio","controller","band","channel","epoch","metric",
                "value","sample_at","sample_key","cycle","expected_interval","source")
@@ -10,8 +10,10 @@ _COLUMNS = ",".join(_RAW_FIELDS)
 
 class RawHistory:
     """Use a connection owned by one deployment's RF store, never across modes."""
-    def __init__(self,db):
+    def __init__(self,db,*,initialize=True):
         self.db=db
+        if not initialize:
+            return
         self.db.execute("""
         CREATE TABLE IF NOT EXISTS rf_raw_v1 (
             group_id TEXT NOT NULL, radio TEXT NOT NULL, controller TEXT NOT NULL,
@@ -44,7 +46,7 @@ class RawHistory:
                 if (not isinstance(item,Sample) or not item.group or not item.key or not item.radio or
                     item.metric not in ("utilization","clients") or
                     item.band not in ("5GHz","2.4GHz") or
-                    type(item.at) is not int or not item.epoch or item.expected_interval<=0):
+                    type(item.at) is not int or not item.epoch or not 0<item.expected_interval<=INTERVAL_PAD//2):
                     raise ValueError("invalid RF sample")
                 if membership_at(item.controller,item.at)!=item.group:
                     withheld+=1
@@ -82,5 +84,5 @@ class RawHistory:
             yield Sample(*row)
 
     def rank(self, *, group, band, start, end, **opts):
-        return rankings(self.read(group=group,band=band,start=start,end=end),
+        return rankings(self.read(group=group,band=band,start=start,end=end,pad=INTERVAL_PAD),
                         group=group,band=band,start=start,end=end,**opts)

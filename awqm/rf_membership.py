@@ -92,9 +92,11 @@ class Ledger:
     Caller supplies an independent connection for each local/service store.
     Unconfirmed and conflicting observations never rewrite confirmed history.
     """
-    def __init__(self,db:sqlite3.Connection):
+    def __init__(self,db:sqlite3.Connection,*,initialize=True):
         self.db=db
-        self.db.executescript("""
+        if not initialize:
+            return
+        ddl="""
         CREATE TABLE IF NOT EXISTS rf_group_v1(
             id TEXT PRIMARY KEY, label TEXT NOT NULL, last_at INTEGER NOT NULL
         );
@@ -107,7 +109,10 @@ class Ledger:
         CREATE UNIQUE INDEX IF NOT EXISTS rf_one_current_v1 ON rf_membership_v1(controller)
             WHERE end_at IS NULL;
         CREATE INDEX IF NOT EXISTS rf_group_members_v1 ON rf_membership_v1(group_id,end_at);
-        """)
+        """
+        for statement in ddl.split(";"):
+            if statement.strip():
+                self.db.execute(statement)
 
     def at(self, controller, stamp):
         matches=self.db.execute("""

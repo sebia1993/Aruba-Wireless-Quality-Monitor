@@ -6,6 +6,8 @@ from statistics import fmean
 
 from .model import number
 
+INTERVAL_PAD=1800  # twice the largest accepted RF cadence of 900 seconds
+
 
 @dataclass(frozen=True)
 class Sample:
@@ -41,15 +43,14 @@ def rankings(samples, *, group, band="5GHz", start, end, top=10, order="max",
     samples=tuple(samples)
     identities=defaultdict(set)
     for row in samples:
-        if start<=row.at<end:
+        if start-INTERVAL_PAD<=row.at<end+INTERVAL_PAD:
             identities[(row.radio,row.at)].add((row.group,row.controller))
     selected=defaultdict(dict)
     inconsistent=set()
     # Resolve identity before scope filters so contradictory duplicate claims
     # cannot be hidden by choosing only one group or controller.
     for row in samples:
-        if (row.group!=group or row.band!=band or (controller is not None and row.controller!=controller) or
-                (channel is not None and row.channel!=channel) or not start<=row.at<end or
+        if (row.group!=group or row.band!=band or not start-INTERVAL_PAD<=row.at<end+INTERVAL_PAD or
                 len(identities[(row.radio,row.at)])!=1 or not row.key or row.metric not in ("utilization","clients")):
             continue
         collection=selected[row.radio,row.metric]
@@ -60,10 +61,12 @@ def rankings(samples, *, group, band="5GHz", start, end, top=10, order="max",
             inconsistent.add((row.radio,row.metric,row.key))
     for radio,metric,key in inconsistent:
         del selected[radio,metric][key]
+    def matches(s):
+        return (controller is None or s.controller==controller) and (channel is None or s.channel==channel)
     result={}
     for radio in sorted({r for r,_ in selected}):
         original={m:sorted(selected[radio,m].values(),key=lambda s:(s.at,s.key)) for m in ("utilization","clients")}
-        valid={m:[s for s in rows if _valid(s)] for m,rows in original.items()}
+        valid={m:[s for s in rows if start<=s.at<end and matches(s) and _valid(s)] for m,rows in original.items()}
         entry={"radio":radio}
         for metric,rows in valid.items():
             if not rows:
@@ -85,11 +88,13 @@ def rankings(samples, *, group, band="5GHz", start, end, top=10, order="max",
         util=original["utilization"]
         for a,b in zip(util,util[1:]):
             gap=b.at-a.at
-            if (_valid(a) and _valid(b) and (a.controller,a.channel,a.epoch)==(b.controller,b.channel,b.epoch)
-                    and 0<gap<=2*a.expected_interval):
-                observed+=gap
+            covered=max(0,min(b.at,end)-max(a.at,start))
+            if (_valid(a) and _valid(b) and matches(a) and matches(b)
+                    and (a.controller,a.channel,a.epoch)==(b.controller,b.channel,b.epoch)
+                    and covered and 0<gap<=2*a.expected_interval<=INTERVAL_PAD):
+                observed+=covered
                 if min(a.value,b.value)>=threshold:
-                    congested+=gap
+                    congested+=covered
         entry.update(observed_seconds=observed,congested_seconds=congested)
         result[radio]=entry
     def best(metric,by):
