@@ -15,8 +15,9 @@ const headings = {overview:"종합 현황",settings:"장비 설정",observations
 let edited = false, displayedConfig = "", pollTimer;
 const testLabels = {
   untested: "미연결", pending: "연결 대기", testing: "연결 확인 중", success: "연결 성공",
-  unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경", failed: "연결 실패",
-  skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
+  unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경",
+  ssh_algorithm_incompatible: "SSH 알고리즘 불일치", close_failed: "세션 격리 (종료 실패)",
+  failed: "연결 실패", skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
 };
 function status(message) { $("notice").textContent = message; }
 function el(tag, value) {const node=document.createElement(tag);if(value!==undefined)node.textContent=String(value??"—");return node;}
@@ -338,6 +339,8 @@ function timestamp(value) {
   return value ? new Date(value * 1000).toLocaleString("ko-KR") : "—";
 }
 function connectionText(slot) {
+  if (slot.isolated) return slot.connection || "세션 격리 · 재시도 또는 AWQM 종료로 정리";
+  if (slot.error_code === "ssh_algorithm_incompatible") return slot.connection || "SSH 알고리즘 불일치";
   if (slot.retry_at) return "연결 끊김 · 재접속 예정 " + timestamp(slot.retry_at);
   if (slot.status === "CLI 열기 실패") return slot.connection + " · CLI 열기 실패";
   return slot.connection;

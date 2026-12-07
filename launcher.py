@@ -7,6 +7,7 @@ from awqm import __version__
 
 COMMAND_HELP = """Commands with their own --help
   --validate-cli    Parse saved controller output offline
+  --preflight       Inspect local field-approval and service config manifests
   --stage-package   Verify and stage an offline folder-package ZIP
   --manager         Windows service management
   --collect-once    Perform one authorized controller collection
@@ -76,6 +77,11 @@ def main():
         sys.argv.pop(1)
         from awqm.probe import main as probe_main
         probe_main()
+        return
+    if len(sys.argv)>1 and sys.argv[1]=="--preflight":
+        sys.argv.pop(1)
+        from awqm.preflight import main as preflight_main
+        preflight_main()
         return
     if sys.argv[1:]==["--dpapi-smoke-test"]:
         from awqm.dpapi import smoke as dpapi_smoke

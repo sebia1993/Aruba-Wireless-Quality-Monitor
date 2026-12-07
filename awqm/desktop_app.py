@@ -10,6 +10,7 @@ import webbrowser
 
 from .desktop_endpoint import approved_endpoint
 from .desktop_web import desktop_server
+from .internal_diagnostics import record_suppressed_exception
 from .tray_icon import TrayIcon, tray_asset_dir
 from .tray_status import LocalTraySnapshot, TrayInput, TrayPresentation, derive_tray_presentation
 
@@ -19,6 +20,7 @@ WINDOW_CLASS = "AWQM.Desktop"
 TRAY_RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0, 30.0)
 SNAPSHOT_UNAVAILABLE_LIMIT = 5.0
 SCM_CACHE_TTL = 5.0
+SHUTDOWN_JOIN_TIMEOUT = 5.0
 TRAY_HELP_TEXT = (
     "시계 옆 ∧에서 AWQM 아이콘을 바깥으로 끌어 놓으세요.\n"
     "또는 Windows 설정 → 개인 설정 → 작업 표시줄 → 다른 시스템 트레이 아이콘에서 "
@@ -175,6 +177,81 @@ def hide_own_console():
         ctypes.windll.user32.ShowWindow(wintypes.HWND(hwnd), 0)
 
 
+class _ShutdownCoordinator:
+    """Bounded graceful shutdown coordinator for explicit exit and Windows session end."""
+
+    def __init__(self, dashboard, *, join_timeout=SHUTDOWN_JOIN_TIMEOUT):
+        self.dashboard = dashboard
+        self.join_timeout = float(join_timeout)
+        self._lock = threading.Lock()
+        self._thread = None
+        self._started = False
+        self._completed = threading.Event()
+
+    @property
+    def thread(self):
+        with self._lock:
+            return self._thread
+
+    @property
+    def completed(self):
+        return self._completed.is_set()
+
+    def start_async(self, *, on_complete=None):
+        """Start the shutdown cleanup worker once so it can be joined cleanly."""
+        with self._lock:
+            if self._started:
+                return self._thread
+            self._started = True
+
+            def cleanup():
+                try:
+                    self.dashboard.close()
+                except Exception as exc:
+                    record_suppressed_exception("desktop_app.shutdown_cleanup", exc)
+                finally:
+                    self._completed.set()
+                    if on_complete is not None:
+                        try:
+                            on_complete()
+                        except Exception as exc:
+                            record_suppressed_exception("desktop_app.shutdown_post_message", exc)
+
+            worker = threading.Thread(target=cleanup, daemon=False, name="AWQM-shutdown")
+            self._thread = worker
+            worker.start()
+            return worker
+
+    def prepare_end_session(self):
+        """WM_QUERYENDSESSION: begin DB flush and SSH shutdown immediately."""
+        return self.start_async()
+
+    def complete_end_session(self, *, timeout=None):
+        """WM_ENDSESSION: wait boundedly for DB flush & SSH shutdown before exit."""
+        limit = self.join_timeout if timeout is None else float(timeout)
+        worker = self.start_async()
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=limit)
+        if not self._completed.is_set():
+            try:
+                self.dashboard.close()
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.endsession_close", exc)
+            finally:
+                self._completed.set()
+        return self._completed.is_set()
+
+    def wait(self, *, timeout=None):
+        """Join any active shutdown thread before leaving the main loop."""
+        limit = self.join_timeout if timeout is None else float(timeout)
+        with self._lock:
+            worker = self._thread
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=limit)
+            return not worker.is_alive()
+        return True
+
+
 class _TraySyncController:
     """Platform-independent coordinator for tray status sync, SCM caching, and bounded recovery."""
 
@@ -232,7 +309,8 @@ class _TraySyncController:
             def worker():
                 try:
                     value = self.scm_query()
-                except Exception:
+                except Exception as exc:
+                    record_suppressed_exception("desktop_app.scm_poll", exc)
                     value = "unknown"
                 finished = self.monotonic()
                 with self._scm_lock:
@@ -413,6 +491,7 @@ class DesktopWindow:
         self._local_web_failed = False
         self._shutting_down = False
         self._loop_running = False
+        self._shutdown = _ShutdownCoordinator(dashboard)
         self.controls = {}
         self.instance = win32api.GetModuleHandle(None)
         self.class_name = WINDOW_CLASS + (".Smoke" if smoke else "")
@@ -516,8 +595,8 @@ class DesktopWindow:
         self._window_icons.clear()
         try:
             g.UnregisterClass(self.class_name, self.instance)
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("desktop_app.unregister_class", exc)
 
     def _is_window_visible(self):
         import win32gui as g
@@ -578,7 +657,8 @@ class DesktopWindow:
         g.ShowWindow(self.hwnd, c.SW_RESTORE)
         try:
             g.SetForegroundWindow(self.hwnd)
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("desktop_app.show_window_foreground", exc)
             g.FlashWindow(self.hwnd, True)
 
     def show_tray_help(self):
@@ -607,8 +687,8 @@ class DesktopWindow:
             x, y = g.GetCursorPos()
             try:
                 g.SetForegroundWindow(self.hwnd)
-            except Exception:
-                pass
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.tray_menu_foreground", exc)
             action = g.TrackPopupMenu(menu, c.TPM_RETURNCMD | c.TPM_RIGHTBUTTON, x, y, 0, self.hwnd, None)
             if action and action != self.TRAY_SUMMARY:
                 g.PostMessage(self.hwnd, c.WM_COMMAND, action, 0)
@@ -635,7 +715,8 @@ class DesktopWindow:
         else:
             try:
                 self.state = self._tray_sync.scm_query()
-            except Exception:
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.refresh_scm_query", exc)
                 self.state = "unknown"
         if self._tray_sync is not None:
             self._tray_sync.set_scm_state(self.state)
@@ -733,7 +814,7 @@ class DesktopWindow:
                 self.tray_icon.update(stopping)
         if self.smoke or not self._loop_running:
             try:
-                self.dashboard.close()
+                self._shutdown.complete_end_session()
             finally:
                 if self.hwnd and g.IsWindow(self.hwnd):
                     g.DestroyWindow(self.hwnd)
@@ -741,17 +822,11 @@ class DesktopWindow:
 
         hwnd = self.hwnd
 
-        def cleanup():
-            try:
-                self.dashboard.close()
-            finally:
-                try:
-                    if hwnd and g.IsWindow(hwnd):
-                        g.PostMessage(hwnd, self.SHUTDOWN_DONE_MESSAGE, 0, 0)
-                except Exception:
-                    pass
+        def notify_done():
+            if hwnd and g.IsWindow(hwnd):
+                g.PostMessage(hwnd, self.SHUTDOWN_DONE_MESSAGE, 0, 0)
 
-        threading.Thread(target=cleanup, daemon=True, name="AWQM-shutdown").start()
+        self._shutdown.start_async(on_complete=notify_done)
 
     def tick(self):
         import win32event
@@ -838,15 +913,13 @@ class DesktopWindow:
             self.hide_to_tray()
             return 0
         if msg == c.WM_QUERYENDSESSION:
+            self._shutting_down = True
+            self._shutdown.prepare_end_session()
             return 1
         if msg == c.WM_ENDSESSION:
             if wparam:
                 self._shutting_down = True
-                if self.dashboard.devices is not None:
-                    try:
-                        self.dashboard.devices.close()
-                    except Exception:
-                        pass
+                self._shutdown.complete_end_session(timeout=SHUTDOWN_JOIN_TIMEOUT)
                 if hwnd and g.IsWindow(hwnd):
                     g.DestroyWindow(hwnd)
             return 0
@@ -886,8 +959,9 @@ class DesktopWindow:
             self._loop_running = False
             try:
                 user32.KillTimer(hwnd, 1)
-            except Exception:
-                pass
+            except Exception as exc:
+                record_suppressed_exception("desktop_app.kill_timer", exc)
+            self._shutdown.wait(timeout=SHUTDOWN_JOIN_TIMEOUT)
 
 
 def run_desktop(portable):

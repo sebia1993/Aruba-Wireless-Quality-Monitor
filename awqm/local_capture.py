@@ -17,6 +17,7 @@ from time import monotonic, time as wall_time
 import unicodedata
 
 from .cli_response import sanitize_diagnostics
+from .internal_diagnostics import record_suppressed_exception
 
 
 RAW_LIMIT = 128 * 1024
@@ -174,9 +175,9 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
                 if (safe_diag.get("secondary_consistency", state) == state and
                         (status == "parsed" or state in ("not_comparable", "not_present"))):
                     entry["bss_client_totals"] = totals
-        except Exception:
+        except Exception as exc:
             # An optional observer must not turn a successful read into a capture failure.
-            pass
+            record_suppressed_exception("local_capture.bss_totals", exc)
     # The transport's normalized prefix is authoritative on incomplete receives.
     if normalized and entry["transport"] == "complete" and command != "show ap bss-table":
         entry["normalized"] = normalized[:TEXT_LIMIT]
@@ -188,9 +189,10 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
             and safe_diag.get("reason_code") not in ("CLI_RESPONSE_MIXED", "CLI_BOUNDARY_UNCONFIRMED")):
         try:
             preview = preview_rows(entry["normalized"])
-        except Exception:
+        except Exception as exc:
             if not isolate_preview:
                 raise
+            record_suppressed_exception("local_capture.preview_rows", exc)
             preview = None
         if preview is not None:
             parsed_table = preview
@@ -207,8 +209,8 @@ def _invoke_callbacks(callbacks):
     for callback in callbacks:
         try:
             callback()
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("local_capture.discard_callback", exc)
 
 
 @dataclass(frozen=True)
@@ -446,7 +448,8 @@ class RecentCaptureRun:
                     invoke = True
                 else:
                     self._discard_callbacks.add(callback)
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("local_capture.on_discard", exc)
             invoke = True
         if invoke:
             _invoke_callbacks((callback,))
@@ -455,8 +458,8 @@ class RecentCaptureRun:
         try:
             with self._lock:
                 self._discard_callbacks.discard(callback)
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("local_capture.remove_discard_callback", exc)
 
     def receive(self, command, *, raw, normalized, status, page_transitions, prompt_seen, truncated=False):
         try:
@@ -485,14 +488,15 @@ class RecentCaptureRun:
                 self._unattributable.pop(command, None)
                 self._failed_commands.pop(command, None)
                 self._entries[command] = staged
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("local_capture.receive", exc)
             try:
                 with self._lock:
                     if not self._cancelled and not self._published and command in COMMANDS:
                         self._entries.pop(command, None)
                         self._failed_commands[command] = "capacity_limited"
-            except Exception:
-                pass
+            except Exception as inner_exc:
+                record_suppressed_exception("local_capture.receive_rollback", inner_exc)
 
     def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None, bss_client_totals=None):
         try:
@@ -519,14 +523,15 @@ class RecentCaptureRun:
                 if self._cancelled or self._published or self._entries.get(command) is not staged:
                     return
                 self._entries[command] = working
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("local_capture.finish", exc)
             try:
                 with self._lock:
                     if not self._cancelled and not self._published and command in COMMANDS:
                         self._entries.pop(command, None)
                         self._failed_commands[command] = "capacity_limited"
-            except Exception:
-                pass
+            except Exception as inner_exc:
+                record_suppressed_exception("local_capture.finish_rollback", inner_exc)
 
     def finalize_diagnostics(self, command, diagnostics):
         try:
@@ -539,8 +544,8 @@ class RecentCaptureRun:
                 entry = self._entries.get(command)
                 if entry and "status" in entry:
                     entry["diagnostics"] = safe
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("local_capture.finalize_diagnostics", exc)
 
     def _take_for_publish(self):
         with self._lock:
@@ -938,7 +943,8 @@ class CaptureStore:
                     run.owner, run.identity_epoch, run.run_id, run.mode, command, entry,
                     captured_at=captured_at, accessed_at=accessed_at,
                 )
-            except Exception:
+            except Exception as exc:
+                record_suppressed_exception("local_capture.prepare_snapshot", exc)
                 failed_cmds[command] = "capacity_limited"
 
         published = {}

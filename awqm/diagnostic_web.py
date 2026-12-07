@@ -24,6 +24,7 @@ from .operations import OperationConflict,OperationRejected
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
 from .http_bounds import ConnectionDeadline,HeaderBudget
+from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
 
 STATIC = Path(__file__).with_name("static")
@@ -98,9 +99,9 @@ class RestrictedTLS(ThreadingHTTPServer):
             conn.settimeout(10)
             self.finish_request(conn,client_address)
         except (OSError,ssl.SSLError,ValueError):pass
-        except Exception:
+        except Exception as exc:
             # Avoid logging request bodies, identities, tokens or exception text.
-            pass
+            record_suppressed_exception("diagnostic_web.request_thread", exc)
         finally:
             try:self.shutdown_request(conn if conn is not None else request)
             finally:self.capacity.release()
@@ -236,8 +237,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
-                elif self.path=="/diagnostic.js":
-                    self._send(200,(STATIC/"diagnostic.js").read_bytes(),"text/javascript; charset=utf-8")
+                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js"):
+                    self._send(200,(STATIC/self.path[1:]).read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
                 elif path.path in READ_PATHS:

@@ -1,0 +1,8 @@
+APs Radios information
+----------------------
+Name       Group      AP Type  IP Address  Band  Mode    EIRP/MaxEIRP  NF/U/I      TD           TM                 TC
+----       -----      -------  ----------  ----  ----    ------------  ------      --           --                 --
+LAB-AP-01  LAB-GROUP  535      192.0.2.11  2.4   AP:1    18.0/24.0     -96/ 67/ 5  0/0/0/0/0/0  33/33/33/32/32/32  0/0/0/0/0/0
+Dec  6 14:22:01 :304001: <WARN> |AP LAB-AP-01| stm: unexpected deauth received from client
+LAB-AP-01  LAB-GROUP  535      192.0.2.11  5     AP:44+  21.0/24.0     -95/ 27/ 3  4/3/5/4/3/4  12/11/12/12/12/11  1/1/1/1/1/1
+Total Radios:2

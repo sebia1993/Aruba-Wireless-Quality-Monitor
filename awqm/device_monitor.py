@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from datetime import datetime
 import secrets
 from types import MappingProxyType
-from threading import Condition, Event, Lock, Thread
+from threading import BoundedSemaphore, Condition, Event, Lock, Thread
 import time
 
 import paramiko
@@ -18,8 +18,15 @@ from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
 from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
 from .diagnostic import COMMANDS, LOCAL_DETAIL, collect_readings
+from .internal_diagnostics import record_suppressed_exception
 from .local_capture import CaptureStore
+from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
+
+
+DEFAULT_MAX_CONCURRENT_LOGINS = 4
+DEFAULT_MAX_CONCURRENT_POLLS = 4
+DEFAULT_MAX_SESSIONS = 64
 
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
@@ -227,7 +234,8 @@ def _tables(profile, history, outcomes):
 def _initial(profile=None):
     return dict(profile=profile, running=False, stale=False, observed_at=None,
                 observation="첫 관측 대기", current_command=None, next_poll_at=None, sources=[],
-                status="수집 대기", connection="미연결", cli="미실행", tables={}, row_filter_keys={})
+                status="수집 대기", connection="미연결", cli="미실행", tables={}, row_filter_keys={},
+                isolated=False, isolation_reason=None, error_code=None)
 
 
 @dataclass
@@ -266,6 +274,12 @@ def _login_failure(exc):
         return "SSH 키 불일치", "키 불일치 · 비밀번호 전송 전 중단. 장비 교체 여부를 확인하세요.", "미실행"
     if isinstance(exc, HostKeyUnapproved):
         return "SSH 키 미확인", "신뢰한 장비 키 확인 필요", "미실행"
+    if is_ssh_algorithm_incompatible(exc):
+        return (
+            "SSH 알고리즘 불일치",
+            "SSH 알고리즘 불일치 · 장비의 SSH KEX/호스트키/암호화 정책(최신 SHA-2 알고리즘 지원 여부)을 확인하세요.",
+            "미실행",
+        )
     if isinstance(exc, paramiko.AuthenticationException):
         return "인증 실패", "SSH 인증 실패", "미실행"
     if isinstance(exc, DevicePromptUnavailable):
@@ -310,8 +324,26 @@ class _Slot:
 
 
 class DeviceMonitor:
-    """One persistent CLI per device, with serialized logins and cancellable recovery."""
-    def __init__(self, session_factory=open_session, interval=60, *, owner_factory=None, captures=None, diagnostics=None):
+    """One persistent CLI per device, with 2-stage admission, bounded parallelism, and per-device fault isolation."""
+    def __init__(
+        self,
+        session_factory=open_session,
+        interval=60,
+        *,
+        owner_factory=None,
+        captures=None,
+        diagnostics=None,
+        max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
+        max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
+        max_sessions=DEFAULT_MAX_SESSIONS,
+    ):
+        for name, value in (
+            ("max_concurrent_logins", max_concurrent_logins),
+            ("max_concurrent_polls", max_concurrent_polls),
+            ("max_sessions", max_sessions),
+        ):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
         self._factory = session_factory
         self.diagnostics = diagnostics
         # Injected sessions are fixtures; the shipped live factory always uses
@@ -324,14 +356,34 @@ class DeviceMonitor:
         self.captures = captures if captures is not None else CaptureStore()
         self._lock = Lock()
         self._changed = Condition(self._lock)
+        self._max_concurrent_logins = max_concurrent_logins
+        self._max_concurrent_polls = max_concurrent_polls
+        self._max_sessions = max_sessions
+        self._login_semaphore = BoundedSemaphore(max_concurrent_logins)
+        self._poll_semaphore = BoundedSemaphore(max_concurrent_polls)
         self._login_busy = False
+        self._login_inflight = 0
+        self._login_verified_generation = None
         self._login_blocked = False
         self._login_generation = 0
         self.on_connection_result = None
         self._slots = {}
+        self._isolated_slots = {}
         self._states = {}
         self._histories = {}
         self._closed = False
+
+    @property
+    def owner_failed(self):
+        with self._lock:
+            return self._owner_failed
+
+    def isolated_devices(self):
+        with self._lock:
+            return {
+                dev_id: {k: v for k, v in info.items() if k != "session"}
+                for dev_id, info in self._isolated_slots.items()
+            }
 
     def configure_interval(self, seconds):
         """Apply the new base interval on subsequent polls without interrupting SSH."""
@@ -345,6 +397,7 @@ class DeviceMonitor:
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
         superseded_token = None
+        stale_isolated = None
         with self._lock:
             if self._closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
@@ -355,6 +408,8 @@ class DeviceMonitor:
             if self._owner_failed:
                 raise CollectionBusy("previous SSH close was not confirmed", reason="close_unconfirmed")
             slot = self._slots.get(profile.id)
+            if slot is None and len(self._slots) >= self._max_sessions:
+                raise CollectionBusy("maximum concurrent device sessions reached", reason="session_limit")
             if self._owner is None:
                 lease = self._owner_factory()
                 lease.__enter__()
@@ -365,16 +420,20 @@ class DeviceMonitor:
                 except Exception:
                     self._release_idle_owner()
                     raise
+            isolated_entry = self._isolated_slots.pop(profile.id, None)
+            if isolated_entry is not None:
+                stale_isolated = isolated_entry.get("session")
             previous = self._states.get(profile.id)
             initial = _initial(profile)
             if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
                 initial.update(tables=previous["tables"], row_filter_keys=previous["row_filter_keys"],
                                observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
-            self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중")
+            self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중",
+                                            isolated=False, isolation_reason=None, error_code=None)
             login = Future()
             request_token = secrets.token_hex(16)
-            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, login)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login)
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
@@ -387,6 +446,8 @@ class DeviceMonitor:
                     Thread(target=self._serve, args=(profile.id, slot), daemon=True, name="AWQM-device").start()
                 except BaseException:
                     del self._slots[profile.id]
+                    if isolated_entry is not None:
+                        self._isolated_slots[profile.id] = isolated_entry
                     if previous is None:
                         self._states.pop(profile.id, None)
                     else:
@@ -399,16 +460,25 @@ class DeviceMonitor:
 
     def _release_idle_owner(self):
         # Called under _lock, only after all pending logins and session closes
-        # have drained. A close failure retains the guard until process exit.
+        # have drained. An unconfirmed isolated slot or lease failure retains
+        # the machine guard until cleared by operator retry or process exit.
         if not self._slots and self._owner is not None:
+            if self._owner_failed or self._isolated_slots:
+                if self._closed and self.diagnostics is not None:
+                    try:
+                        self.diagnostics.close_writer()
+                    except Exception as exc:
+                        record_suppressed_exception("device_monitor.close_writer_isolated", exc)
+                        self._owner_failed = True
+                return
             try:
                 if self.diagnostics is not None:
                     self.diagnostics.close_writer()
-                if not self._owner_failed:
-                    self._owner.__exit__(None, None, None)
-                    self._owner = None
-            except Exception:
+                self._owner.__exit__(None, None, None)
+                self._owner = None
+            except Exception as exc:
                 # Never report a safe handoff after a failed kernel close.
+                record_suppressed_exception("device_monitor.release_idle_owner", exc)
                 self._owner_failed = True
 
     def _ownership_state_locked(self):
@@ -419,6 +489,10 @@ class DeviceMonitor:
         if any(not slot.stopped.is_set() or slot.pending is not None
                for slot in self._slots.values()):
             return "active"
+        if self._slots:
+            return "draining"
+        if self._isolated_slots:
+            return "close_unconfirmed"
         return "draining"
 
     def ownership_state(self):
@@ -476,6 +550,9 @@ class DeviceMonitor:
                 "current_command": state.get("current_command"),
                 "retry_at": state.get("retry_at"),
                 "next_poll_at": state.get("next_poll_at"),
+                "isolated": bool(state.get("isolated", False)),
+                "isolation_reason": state.get("isolation_reason"),
+                "error_code": state.get("error_code"),
                 "hostname": state.get("hostname"),
                 "hostname_status": state.get("hostname_status"),
                 "cpu": state.get("cpu"),
@@ -548,24 +625,55 @@ class DeviceMonitor:
                 self.captures.cancel_owner_runs(id, token)
 
     def forget(self, id):
+        stale_isolated = None
         with self._lock:
             self._stop_locked(id)
+            isolated_entry = self._isolated_slots.pop(id, None)
+            if isolated_entry is not None:
+                stale_isolated = isolated_entry.get("session")
             self._states.pop(id, None)
             self._histories.pop(id, None)
+            if stale_isolated is None:
+                self._release_idle_owner()
+        if stale_isolated is not None:
+            try:
+                stale_isolated.close()
+            except Exception as exc:
+                record_suppressed_exception("device_monitor.forget_isolated_close", exc)
+            with self._lock:
+                self._release_idle_owner()
         if self.captures is not None:
             self.captures.invalidate_owner(id)
 
     def close(self):
+        isolated_sessions = []
         with self._lock:
             self._closed = True
             self._histories.clear()
-            for id in self._slots:
+            for id in tuple(self._slots):
                 self._stop_locked(id)
+            for entry in self._isolated_slots.values():
+                sess = entry.get("session")
+                if sess is not None:
+                    isolated_sessions.append(sess)
+                    entry["session"] = None
+            self._changed.notify_all()
+        for sess in isolated_sessions:
+            try:
+                sess.close()
+            except Exception as exc:
+                record_suppressed_exception("device_monitor.close_isolated_on_exit", exc)
         if self.captures is not None:
             self.captures.close()
         if self.diagnostics is not None:
             with self._changed:
                 self._changed.wait_for(lambda: not self._slots)
+                if self._isolated_slots and not self._owner_failed:
+                    try:
+                        self.diagnostics.close_writer()
+                    except Exception as exc:
+                        record_suppressed_exception("device_monitor.close_writer_on_exit", exc)
+                        self._owner_failed = True
                 if self._owner_failed:
                     raise RuntimeError("수집 또는 저장소 종료 확인 실패")
 
@@ -580,22 +688,48 @@ class DeviceMonitor:
             if self._login_blocked:
                 self._login_blocked = False
                 self._login_generation += 1
+                self._login_verified_generation = None
                 self._changed.notify_all()
+
+    def begin_login_verification(self):
+        """Require Stage 1 serial AAA verification before bounded parallel logins."""
+        with self._changed:
+            if self._login_blocked:
+                self._login_blocked = False
+                self._login_generation += 1
+            self._login_verified_generation = None
+            self._changed.notify_all()
 
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
     def _connect(self, profile, password, stopped, generation):
+        stage_serial = False
         with self._changed:
-            self._changed.wait_for(lambda: not self._login_busy or stopped.is_set()
-                                   or self._login_disallowed(generation))
-            if stopped.is_set():
-                raise InterruptedError()
-            if self._login_disallowed(generation):
-                raise _LoginBlocked()
-            self._login_busy = True
+            while True:
+                if stopped.is_set():
+                    raise InterruptedError()
+                if self._login_disallowed(generation):
+                    raise _LoginBlocked()
+                verified = self._login_verified_generation == generation
+                if not verified:
+                    if not self._login_busy and self._login_inflight == 0:
+                        if self._login_semaphore.acquire(blocking=False):
+                            self._login_busy = True
+                            self._login_inflight += 1
+                            stage_serial = True
+                            break
+                elif not self._login_busy and self._login_semaphore.acquire(blocking=False):
+                    self._login_inflight += 1
+                    stage_serial = False
+                    break
+                self._changed.wait()
         try:
-            return self._factory(profile, password, stopped=stopped)
+            session = self._factory(profile, password, stopped=stopped)
+            with self._changed:
+                if not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
+                    self._login_verified_generation = generation
+            return session
         except paramiko.AuthenticationException as exc:
             # Paramiko also uses AuthenticationException when no AAA decision arrived.
             if str(exc) in ("Authentication timeout.", "Authentication failed: transport shut down or saw EOF"):
@@ -603,24 +737,58 @@ class DeviceMonitor:
             with self._changed:
                 if not stopped.is_set() and generation == self._login_generation:
                     self._login_blocked = True
+                    self._login_verified_generation = None
             raise
         finally:
             with self._changed:
-                self._login_busy = False
+                if stage_serial:
+                    self._login_busy = False
+                self._login_inflight -= 1
+                self._login_semaphore.release()
                 self._changed.notify_all()
+
+    def _acquire_poll_slot(self, stopped):
+        with self._changed:
+            while not stopped.is_set():
+                if self._poll_semaphore.acquire(blocking=False):
+                    return True
+                self._changed.wait()
+            return False
+
+    def _release_poll_slot(self):
+        with self._changed:
+            self._poll_semaphore.release()
+            self._changed.notify_all()
 
     def _close_session(self, id, slot, session):
         try:
             session.close()
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("device_monitor.close_session", exc)
             with self._lock:
-                self._owner_failed = True
-                for key in self._slots:
-                    self._stop_locked(key)
+                self._isolated_slots[id] = {
+                    "reason": "close_failed",
+                    "error_type": type(exc).__name__,
+                    "at": time.time(),
+                    "session": session,
+                }
+                slot.cancel()
+                self._changed.notify_all()
                 if id in self._states:
-                    self._states[id] = dict(self._states[id], running=False,
-                        status="SSH 종료 확인 실패", cli="수집 차단 · AWQM 종료 필요",
-                        stale=self._states[id]["observed_at"] is not None)
+                    self._states[id] = dict(
+                        self._states[id],
+                        running=False,
+                        isolated=True,
+                        isolation_reason="close_failed",
+                        error_code="close_failed",
+                        status="SSH 종료 확인 실패",
+                        connection="세션 격리 · 재시도 또는 AWQM 종료로 정리",
+                        cli="장비 격리됨 · 다른 WLC 수집 유지",
+                        retry_at=None,
+                        next_poll_at=None,
+                        current_command=None,
+                        stale=self._states[id]["observed_at"] is not None,
+                    )
         finally:
             with self._lock:
                 slot.session = None
@@ -640,8 +808,13 @@ class DeviceMonitor:
             self._monitor_request(slot, stopped, *request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, login):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login):
         id = profile.id
+        if stale_isolated is not None:
+            try:
+                stale_isolated.close()
+            except Exception as exc:
+                record_suppressed_exception("device_monitor.isolated_retry_close", exc)
         failures = 0
         history = _ObservationHistory()
         verified_key = None
@@ -724,9 +897,14 @@ class DeviceMonitor:
                                  connection="연결 종료" if session is not None else "연결 대기")
                 elif session is None:
                     status, connection, cli = _login_failure(exc)
-                    final = dict(status=status, connection=connection, cli=cli)
-                    result = {"인증 실패": "auth_failed", "SSH 키 불일치": "key_changed",
-                              "SSH 연결 실패": "unreachable"}.get(status, "failed")
+                    error_code = SSH_ALGORITHM_INCOMPATIBLE if is_ssh_algorithm_incompatible(exc) else None
+                    final = dict(status=status, connection=connection, cli=cli, error_code=error_code)
+                    result = {
+                        "인증 실패": "auth_failed",
+                        "SSH 키 불일치": "key_changed",
+                        "SSH 연결 실패": "unreachable",
+                        "SSH 알고리즘 불일치": SSH_ALGORITHM_INCOMPATIBLE,
+                    }.get(status, "failed")
                     retry = isinstance(exc, DeviceShellDisconnected) or (
                         result == "unreachable" and _temporary_connection_failure(exc))
                 else:
@@ -738,6 +916,10 @@ class DeviceMonitor:
                         self.diagnostics.disconnect(id, session)
 
             if stopped.is_set():
+                with self._lock:
+                    isolated = id in self._isolated_slots
+                if isolated and not login.done():
+                    login.set_result("close_failed")
                 break
             final.update(next_poll_at=None, current_command=None, retry_at=None)
             if result in ("key_changed", "auth_failed", "auth_blocked"):
@@ -799,9 +981,14 @@ class DeviceMonitor:
                         mode="once" if once else "routine",
                     )
                     round_capture = recent_run
-                except Exception:
+                except Exception as exc:
+                    record_suppressed_exception("device_monitor.begin_recent", exc)
                     recent_run = None
                     round_capture = None
+            if not self._acquire_poll_slot(stopped):
+                if recent_run is not None and self.captures is not None:
+                    self.captures.cancel_run(recent_run)
+                break
             try:
                 readings, at, attempted = collect_readings(
                     session, commands=commands, continue_on_denied=True,
@@ -812,6 +999,8 @@ class DeviceMonitor:
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
                 raise
+            finally:
+                self._release_poll_slot()
             if stopped.is_set():
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
@@ -908,8 +1097,8 @@ class DeviceMonitor:
                         if recent_run is not None:
                             try:
                                 round_capture.finalize_diagnostics(cmd, diag)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                record_suppressed_exception("device_monitor.finalize_diagnostics", exc)
                         else:
                             round_capture.finalize_diagnostics(cmd, diag)
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
@@ -923,7 +1112,8 @@ class DeviceMonitor:
                     break
                 try:
                     self.captures.publish_recent(recent_run, is_cancelled=stopped.is_set)
-                except Exception:
+                except Exception as exc:
+                    record_suppressed_exception("device_monitor.publish_recent", exc)
                     self.captures.cancel_run(recent_run)
             if self.captures is not None:
                 for source in sources:
@@ -935,8 +1125,8 @@ class DeviceMonitor:
                             source_status=source.get("status"),
                             current_command=None,
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        record_suppressed_exception("device_monitor.source_sidecar", exc)
             # Preserve the legacy quiet period after native capture/projection.
             # Local database work may occupy that period; any later wire read resets it.
             quiet_from = time.monotonic()

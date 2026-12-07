@@ -15,7 +15,7 @@ from .observations_view import (
 
 
 READ_PATHS = frozenset({
-    "/api/publication", "/api/operations/overview", "/api/radios", "/api/radio", "/api/ap-radios",
+    "/api/publication", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
     "/api/incidents/manual-investigation",
@@ -48,7 +48,7 @@ def target_id(value):
     return value
 
 
-def read_query(path, view, record, *, interests=None, evidence=None, overview=None,
+def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
                source="service", role="operator", desktop_cache=None, manual_available=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
@@ -58,6 +58,15 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
     if route == "/api/operations/overview":
         query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status"))
         return 200, overview(view, query)
+    if route == "/api/operations/preflight":
+        query_fields(path, ())
+        if preflight is not None:
+            return 200, preflight()
+        store = getattr(view, "store", None)
+        if store is not None and getattr(store, "root", None) is not None:
+            from .preflight import evaluate_preflight
+            return 200, evaluate_preflight(store.root.parent)
+        return 404, {"error": "preflight_unavailable"}
     if route == "/api/observations/wlcs":
         q = query_fields(path, (), ("q", "controller", "page", "size"))
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache

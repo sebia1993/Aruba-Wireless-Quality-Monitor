@@ -5,6 +5,10 @@ An independent monotonic timer shuts down an unfinished HTTP connection.
 An admitted WebSocket transfers to its existing bounded lifetime.
 """
 import http.client,socket,threading
+from http.server import ThreadingHTTPServer
+
+DEFAULT_LOCAL_MAX_CONNECTIONS = 24
+DEFAULT_LOCAL_SOCKET_TIMEOUT = 10.0
 
 class ConnectionDeadline:
     def __init__(self,connection,seconds):
@@ -40,3 +44,63 @@ class HeaderBudget:
         if len(data)>allowed:raise http.client.LineTooLong("header budget")
         self.remaining-=len(data)
         return data
+
+
+class BoundedLocalHTTPServer(ThreadingHTTPServer):
+    """Loopback ThreadingHTTPServer with bounded concurrency and per-socket timeout."""
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address,
+        RequestHandlerClass,
+        *,
+        max_connections=DEFAULT_LOCAL_MAX_CONNECTIONS,
+        socket_timeout=DEFAULT_LOCAL_SOCKET_TIMEOUT,
+    ):
+        if type(max_connections) is not int or max_connections < 1:
+            raise ValueError("max_connections must be a positive integer")
+        if (isinstance(socket_timeout, bool) or not isinstance(socket_timeout, (int, float))
+                or not 0 < socket_timeout <= 60):
+            raise ValueError("invalid socket_timeout")
+        self.max_connections = max_connections
+        self.socket_timeout = float(socket_timeout)
+        self.capacity = threading.BoundedSemaphore(max_connections)
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request, client_address):
+        if not self.capacity.acquire(blocking=False):
+            try:
+                request.settimeout(0.5)
+                request.sendall(
+                    b"HTTP/1.0 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json; charset=utf-8\r\n"
+                    b"Cache-Control: no-store\r\n"
+                    b"Connection: close\r\n"
+                    b"Content-Length: 32\r\n\r\n"
+                    b'{"error":"too_many_connections"}'
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.capacity.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(self.socket_timeout)
+            self.finish_request(request, client_address)
+        except OSError:
+            pass
+        except Exception as exc:
+            from .internal_diagnostics import record_suppressed_exception
+            record_suppressed_exception("http_bounds.local_request_thread", exc)
+        finally:
+            try:
+                self.shutdown_request(request)
+            finally:
+                self.capacity.release()

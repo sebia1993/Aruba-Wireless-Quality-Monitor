@@ -105,22 +105,28 @@ class OwnershipTests(unittest.TestCase):
         self.assertFalse(guard.lock.locked())
         self.assertIsNone(monitor.state("WLC-1")["profile"])
 
-    def test_close_failure_retains_guard_and_blocks_new_login(self):
+    def test_close_failure_isolates_failed_slot_and_retains_guard_until_cleared(self):
         guard = Guard()
         class FailedClose(FixtureSession):
             def close(self):
                 raise OSError("fixture")
-        monitor = DeviceMonitor(lambda *a, **k: FailedClose(1), owner_factory=guard.lease)
+        def factory(dev, pw, *, stopped):
+            return FailedClose(1) if dev.id == "WLC-1" else FixtureSession(2)
+        monitor = DeviceMonitor(factory, owner_factory=guard.lease)
         self.addCleanup(monitor.close)
         monitor.start(profile(1), "fixture", once=True)
         until(lambda: monitor.state("WLC-1")["status"] == "SSH 종료 확인 실패")
         self.assertTrue(guard.lock.locked())
         self.assertEqual(monitor.ownership_state(), "close_unconfirmed")
-        with self.assertRaises(CollectionBusy):
-            monitor.start(profile(2), "fixture")
-        # The real named object is kept until process exit. This test guard
-        # is private to the test and needs no operating-system cleanup.
+        self.assertTrue(monitor.state("WLC-1")["isolated"])
+        self.assertEqual(monitor.state("WLC-1")["isolation_reason"], "close_failed")
         self.assertFalse(monitor.state("WLC-1")["running"])
+        # Per-device fault isolation: another healthy WLC can still start and collect.
+        self.assertEqual(monitor.start(profile(2), "fixture", once=True).result(3), "success")
+        until(lambda: monitor.state("WLC-2")["observed_at"] is not None and not monitor.state("WLC-2")["running"])
+        # Machine guard remains held while WLC-1's unconfirmed close stays isolated.
+        self.assertTrue(guard.lock.locked())
+        self.assertEqual(monitor.ownership_state(), "close_unconfirmed")
 
     def test_channel_close_error_still_closes_transport(self):
         closed = Event()

@@ -1,6 +1,6 @@
 """Loopback-only HTTP interface for the current desktop user's WLC profiles."""
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hmac
 import json
 from pathlib import Path
@@ -8,6 +8,11 @@ import sqlite3
 from time import monotonic
 
 from .collection_owner import CollectionBusy
+from .http_bounds import (
+    BoundedLocalHTTPServer,
+    DEFAULT_LOCAL_MAX_CONNECTIONS,
+    DEFAULT_LOCAL_SOCKET_TIMEOUT,
+)
 from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
@@ -27,6 +32,9 @@ _ROUTES = {
     "/capture-editor.js": ("capture-editor.js", "text/javascript"),
     "/cli-structure.js": ("cli-structure.js", "text/javascript"),
     "/diagnostic.css": ("diagnostic.css", "text/css"),
+    "/diagnostic-dom.js": ("diagnostic-dom.js", "text/javascript"),
+    "/diagnostic-charts.js": ("diagnostic-charts.js", "text/javascript"),
+    "/diagnostic-panels.js": ("diagnostic-panels.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
@@ -156,9 +164,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
             value = (self.server.devices.capture_request(request) if capture_route
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
-            message = ("운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
-                       if exc.reason == "handoff_pending" else
-                       "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요.")
+            if exc.reason == "handoff_pending":
+                message = "운영 서비스 전환 중입니다. 로컬 SSH 종료 후 로컬 조회를 허용하세요."
+            elif exc.reason == "session_limit":
+                message = "동시 수집 세션 상한에 도달했습니다. 일부 장비 수집을 중지한 뒤 다시 시도하세요."
+            else:
+                message = "다른 수집기가 동작 중이거나 SSH 종료를 확인할 수 없습니다. 수집 상태를 확인하세요."
             return self._json(409, {"reason": exc.reason, "error": message})
         except InterestRejected as error:
             return self._json(error.status, {"error": error.reason})
@@ -189,10 +200,22 @@ class DesktopHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def desktop_server(port, *, settings_token, devices):
+def desktop_server(
+    port,
+    *,
+    settings_token,
+    devices,
+    max_connections=DEFAULT_LOCAL_MAX_CONNECTIONS,
+    socket_timeout=DEFAULT_LOCAL_SOCKET_TIMEOUT,
+):
     if not settings_token or not settings_token.isascii():
         raise ValueError("A local desktop session token is required")
-    with ThreadingHTTPServer(("127.0.0.1", port), DesktopHandler) as server:
+    with BoundedLocalHTTPServer(
+        ("127.0.0.1", port),
+        DesktopHandler,
+        max_connections=max_connections,
+        socket_timeout=socket_timeout,
+    ) as server:
         server.settings_token = settings_token
         server.devices = devices
         yield server

@@ -430,7 +430,7 @@ window.AwqmUnified = (() => {
     return box;
   }
   function stateLabel(state) {
-    const local=["수집 대기","연결 중","조회 중","연결 성공","정상 관측","점검 중지","미연결","조회 실패","SSH 연결 실패","SSH 종료 확인 실패","부분 관측"];
+    const local=["수집 대기","연결 중","조회 중","연결 성공","정상 관측","점검 중지","미연결","조회 실패","SSH 연결 실패","SSH 알고리즘 불일치","SSH 종료 확인 실패","부분 관측"];
     if(local.includes(state))return state;
     if(radioObsLabels[state])return radioObsLabels[state];
     return ({self_only:"자체 관측",peer_only:"Peer 관측",peer_disagreement:"Peer 관측 상충",time_unaligned:"시각 불일치",peer_issue_observed:"Peer 상태 확인 필요",self_issue_observed:"자체 상태 확인 필요",connected_observed:"멤버십 관측",running:"점검 중",observed:"최근 관측",fresh:"최근 관측",stale:"갱신 지연",partial:"부분 관측",error:"수집 오류",offline:"연결 중단",
@@ -439,7 +439,7 @@ window.AwqmUnified = (() => {
   }
   function stateMark(state) {
     const span=node("span",stateLabel(state),"observation-state");
-    span.dataset.tone=["observed","fresh","connected_observed","연결 성공","정상 관측"].includes(state) ? "good" : ["partial","error","stale","offline","delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed","조회 실패","SSH 연결 실패","SSH 종료 확인 실패","부분 관측"].includes(state) ? "warn":"";
+    span.dataset.tone=["observed","fresh","connected_observed","연결 성공","정상 관측"].includes(state) ? "good" : ["partial","error","stale","offline","delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed","조회 실패","SSH 연결 실패","SSH 알고리즘 불일치","SSH 종료 확인 실패","부분 관측"].includes(state) ? "warn":"";
     return span;
   }
   function panel(title) {

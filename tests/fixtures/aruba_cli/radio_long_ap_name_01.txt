@@ -1,0 +1,9 @@
+APs Radios information
+----------------------
+Name                                                   Group             AP Type  IP Address  Band  Mode    EIRP/MaxEIRP  NF/U/I      TD           TM                 TC
+----                                                   -----             -------  ----------  ----  ----    ------------  ------      --           --                 --
+BLDG-NORTH-FLOOR12-WING-EAST-CONFERENCE-ROOM-AP-0042   CORP-HQ-NORTH     635      192.0.2.42  5     AP:44+  21.0/24.0     -95/ 31/ 4  4/3/5/4/3/4  12/11/12/12/12/11  1/1/1/1/1/1
+CAMPUS-LAB-ANNEX-03-RACK-B-EDGE-CORRIDOR-AP-0099       CORP-HQ-LAB       535      192.0.2.99  2.4   AP:6    18.0/24.0     -96/ 48/ 6  0/0/0/0/0/0  20/20/20/20/20/20  0/0/0/0/0/0
+NF: Noise Floor(dBm); U: Utilization(%); I: Interference(%)
+TD: Time used by data frames (%); TM: time used by mgnt frames(%); time used by ctrl frames (%)
+Total Radios:2

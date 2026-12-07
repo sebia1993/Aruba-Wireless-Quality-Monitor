@@ -325,7 +325,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     load_cause_input_approvals(cfg,approvals)
     if before_store:
         before_store()
-    store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic")
+    store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic",pooled=True)
+    resources.callback(store.close)
     workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
     configure_detail_jobs(cfg,workers,store,time.time(),stop)
     # Always open the local history ledger so old incidents remain

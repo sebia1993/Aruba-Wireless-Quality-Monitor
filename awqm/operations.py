@@ -93,3 +93,9 @@ class Operations:
             self._read(c)
             return [dict(revision=v,at=t,target=k,requested_paused=bool(p)) for v,t,k,p in
                     c.execute("SELECT revision,at,target,paused FROM ops_events ORDER BY revision DESC LIMIT 100")]
+
+
+def operations_config_summary(root, *, now=None):
+    """Return a read-only preflight summary of operational and field-approval manifests."""
+    from .preflight import evaluate_preflight
+    return evaluate_preflight(root, now=now)
