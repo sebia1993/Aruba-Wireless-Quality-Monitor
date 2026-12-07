@@ -334,3 +334,5 @@ body[data-screen="diagnostics"] #content { min-width:0; }
 body[data-screen="overview"] .workspace-heading {
   position:sticky; top:0; z-index:3; background:var(--bg); padding-block:6px;
 }
+
+#capture-stages [aria-pressed="true"] { background:var(--accent-tint); color:var(--accent); border-color:var(--accent); }

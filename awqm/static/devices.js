@@ -549,7 +549,7 @@ function discardSession() {
   for (const id of ["password", "username", "hosts"]) $(id).value = "";
   $("remember").checked = false;
   for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot","collection-slot",
-                    "credential-note","service-setup-result"]) $(id).replaceChildren();
+                    "credential-note","service-setup-result","desktop-storage","group-page"]) $(id).replaceChildren();
   renderControls();
 }
 function readRequest(table) {

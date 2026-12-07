@@ -35,6 +35,8 @@ function invalidate(){
   $("global-search-advanced").open=false;
   document.body.classList.remove("detail-page");
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+  window.awqmDevicePanel?.("expired");
+  $("desktop-storage")?.replaceChildren();
   document.body.dataset.screen="expired";
   setWsStatus("세션 만료");
   $("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));
@@ -1044,7 +1046,7 @@ function syncGlobalWlcOptions(entries,{source="overview"}={}){
     const cur=boardFilters.controller||$("global-wlc")?.value||"";
     if(cur&&prevIds.has(cur)&&!nextIds.has(cur))removedSelected=cur;
     deviceWlcCatalog=incoming;
-  }else if(incoming.length){
+  }else{
     overviewWlcCatalog=incoming;
   }
   const merged=new Map();
@@ -1096,6 +1098,7 @@ function updateScopeBar(){
   }
 }
 function syncControllerScope(controller) {
+  if((boardFilters.controller||"")!==controller)clearDetail();
   boardFilters=controller?{controller}:{};
   if(obsHubState.controller!==controller){
     obsHubState.controller=controller;
@@ -2644,7 +2647,11 @@ function renderBoard(c) {
 }
 function render(){
   const focusKey=document.activeElement?.dataset.focusKey;
+  const priorKey=lastFocus?.dataset?.focusKey;
   const action=renderContent();
+  if(priorKey&&!lastFocus.isConnected){
+    lastFocus=Array.from($("content").querySelectorAll("[data-focus-key]")).find(b=>b.dataset.focusKey===priorKey)||null;
+  }
   if(focusKey && document.activeElement===document.body){
     const target=Array.from($("content").querySelectorAll("[data-focus-key]")).find(control=>control.dataset.focusKey===focusKey);
     target?.focus({preventScroll:true});
@@ -2831,6 +2838,8 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   overviewData=null;trendCache=null;overviewError="";snapshot=null;
   viewContext.clear();clearDetail();$("restore-target").hidden=true;
   if(closed){invalidate();return;}
+  overviewWlcCatalog=[];deviceWlcCatalog=[];registeredWlcCatalog=[];
+  $("global-wlc").replaceChildren(new Option("전체 WLC",""));
   clearObservationContext();diagScope="";sessionGeneration++;interestSyncSeq++;interestTargets.clear();knownServerUnloaded=0;
   boardFilters={};page=incidentPage=1;
   submittedSearch="";submittedFilters={};refreshSearchClients=null;incidentCutoff=null;
@@ -2978,7 +2987,10 @@ function automaticRefresh(committedPublication=false){
       if(!expired)notice(state.available?"저장된 상세 정보 · 조회 시점 기준":"현재 수집 상태 확인 불가 · 저장된 상세 정보");
     }).catch(()=>{if(!expired)notice("현재 수집 상태 확인 불가");});
   }else if(view==="results"){if(refreshSearchClients)refreshSearchClients();}
-  else if(!deviceSection(view) && (!unified || (!refreshPaused || view!=="noc") && (boardView(view)||view==="observations")))refresh();
+  else if(view==="observations"){
+    if($("obs-hub")?.querySelector('[aria-busy="true"]'))return;
+    refresh();
+  }else if(!deviceSection(view)&&(!unified||boardView(view)&&(!refreshPaused||view!=="noc")))refresh();
 }
 function setWsStatus(text){const n=$("ws-status");if(n)n.textContent="실시간 갱신: "+text;}
 const themeOrder=["system","dark","light"],themeLabels={system:"시스템",dark:"다크",light:"라이트"};

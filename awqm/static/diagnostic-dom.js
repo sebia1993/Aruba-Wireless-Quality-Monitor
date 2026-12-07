@@ -177,6 +177,7 @@ window.AwqmDiagnosticDom = (() => {
 
   function configureTable(t, schemaId) {
     const previous = configured.get(t);
+    const restoreFocus = previous?.button === document.activeElement;
     // Device status may reuse its header while replacing just the body.
     previous?.restore();
     previous?.button.remove();
@@ -243,6 +244,7 @@ window.AwqmDiagnosticDom = (() => {
     }
     configured.set(t, {apply, button, restore});
     apply();
+    if (restoreFocus) button.focus({preventScroll:true});
   }
 
   function table(headers, rows, schemaId) {
