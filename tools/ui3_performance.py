@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from tools.ui2_local_scale import QUERIES, ROWS, collected, local_server, paint, wire_counts
+from tools.ui3_request_probe import RequestProbe
 
 
 TIMERS = """(() => {
@@ -79,36 +80,41 @@ def integrity(root):
 
 
 def execute(page, evidence, wires, cycles, soak_seconds, url, token):
-    events, outstanding, errors = Counter(), set(), []
-    maximum = 0
+    probe=RequestProbe(time.monotonic)
+    events, errors=probe.events,[]
 
     def started(request):
-        nonlocal maximum
         path = urlsplit(request.url).path
         if not path.startswith("/api/"):
             return
         if path == "/api/desktop/analysis":
             path = urlsplit(request.post_data_json["source"]).path
-        events[path] += 1
-        outstanding.add(request)
-        maximum = max(maximum, len(outstanding))
+        probe.start(request,path)
 
     page.on("request", started)
-    page.on("requestfinished", lambda req: outstanding.discard(req))
-    page.on("requestfailed", lambda req: outstanding.discard(req))
+    page.on("requestfinished", probe.end)
+    page.on("requestfailed", probe.end)
     page.on("pageerror", lambda error: errors.append(type(error).__name__))
     page.on("console", lambda msg: errors.append("console") if msg.type == "error" else None)
     page.add_init_script(TIMERS)
     page.set_default_timeout(12000)
     cdp = page.context.new_cdp_session(page)
 
+    def check_lifetime(phase):
+        # A request that survives a whole socket timeout still fails, including
+        # any request that starts after a phase's end-of-measurement cutoff.
+        if max(probe.oldest(),probe.longest)>10:
+            raise RuntimeError(f"{phase} exceeded HTTP lifetime: {probe.describe(probe.live)}, "
+                               f"longest_completed={probe.longest:.3f}s")
+
     def sample(phase, tick):
         paint(page)
+        check_lifetime(phase)
         cdp.send("HeapProfiler.collectGarbage")
         counts = cdp.send("Memory.getDOMCounters")
         return {"phase": phase, "tick": tick, "live_dom": page.locator("*").count(),
                 "heap_bytes": int(cdp.send("Runtime.getHeapUsage")["usedSize"]), **counts,
-                **page.evaluate("awqmProbeTimers()"), "outstanding": len(outstanding),
+                **page.evaluate("awqmProbeTimers()"), "outstanding": len(probe.live),
                 "requests": events.total()}
 
     def search():
@@ -161,29 +167,36 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
                 expect(page.locator('.obs-hub-body [data-focus-key^="radio-"]')).to_have_count(50)
             paint(page)
             timings.append(time.perf_counter() - t)
+            check_lifetime(phase)
             if tick != count and tick % max(1, count // 4) == 0:
                 checks.append(sample(phase, tick))
             if soak_seconds:
                 delay = started_at + soak_seconds * (tick + 1) / (count + 1) - time.monotonic()
                 if delay > 0:
                     page.wait_for_timeout(delay * 1000)
-        # Include automatic work during the final wait. Let real responses
-        # settle, but fail if the queue never drains.
-        deadline = time.monotonic() + 5
-        while outstanding and time.monotonic() < deadline:
+        # Polling intentionally remains enabled. Prove that every request
+        # already in flight at the cutoff settles within the same five-second
+        # budget without requiring a moment when future polling is idle.
+        boundary=probe.outstanding_at_boundary()
+        deadline=time.monotonic()+5
+        while probe.waiting(boundary) and time.monotonic()<deadline:
             page.wait_for_timeout(25)
-        if outstanding:
-            raise RuntimeError(f"{phase} did not drain: {len(outstanding)} requests")
+            check_lifetime(phase)
+        pending=probe.waiting(boundary)
+        if pending:
+            raise RuntimeError(f"{phase} did not drain: {len(pending)} cutoff requests {probe.describe(pending)}")
         checks.append(sample(phase, count))
         duration = time.monotonic() - started_at
         # One view query, one optional device query per refresh, plus
         # background device/status/history polls and a small startup margin.
         requests = events.total() - initial_requests
         limit = (count + 1) * 2 + math.ceil(duration * 1.5) + 8
-        if requests > limit or maximum > 8:
-            raise RuntimeError(f"{phase} request budget exceeded: {requests}/{limit}, peak {maximum}/8")
+        if requests > limit or probe.peak > 8:
+            raise RuntimeError(f"{phase} request budget exceeded: {requests}/{limit}, peak {probe.peak}/8")
         evidence[phase] = {"refresh_paint_seconds": stats(timings), "samples": checks,
-                           "requests": requests, "request_limit": limit, "queue_drained": True,
+                           "requests":requests,"request_limit":limit,"queue_drained":True,
+                           "drain_scope":"requests_in_flight_at_cutoff",
+                           "cutoff_requests":len(boundary),"new_poll_requests":len(probe.live),
                            "duration_seconds": round(duration, 3)}
         # Compare warmed snapshots at identical UI states, after real garbage collection.
         warm, final = checks[1], checks[-1]
@@ -219,7 +232,9 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
     expect(page.locator("body")).to_have_attribute("data-screen", "overview")
     expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
     paint(page)
-    evidence.update(requests=dict(events), peak_in_flight=maximum, browser_errors=errors)
+    check_lifetime("overview")
+    evidence.update(requests=dict(events),peak_in_flight=probe.peak,
+                    longest_completed_request_seconds=round(probe.longest,3),browser_errors=errors)
     assert not errors
 
 
