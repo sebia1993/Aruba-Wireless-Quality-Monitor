@@ -3,7 +3,7 @@ from collections import deque
 from concurrent.futures import FIRST_COMPLETED, wait as wait_futures
 from dataclasses import dataclass, field
 import re
-from threading import RLock, Thread
+from threading import Event, RLock, Thread
 import time
 
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
@@ -111,6 +111,11 @@ class DeviceWeb:
         self._registered_ids = tuple(p.id for p in self.profiles.list())
         self._oneshot_kinds = {}
         self.monitor.on_connection_result = self._reconnect_result
+        self._ap_stop = Event()
+        self._ap_thread = None
+        if self.ap_detail is not None:
+            self._ap_thread = Thread(target=self._poll_ap_background,daemon=True,name="AWQM-approved-AP-detail")
+            self._ap_thread.start()
         if monitor is None:
             self.monitor.configure_interval(self.interval)
 
@@ -120,6 +125,7 @@ class DeviceWeb:
             self.captures.close()
             self._cancel_batch()
             self._oneshot_kinds.clear()
+        self._ap_stop.set()
         if self.ap_detail is not None:
             self.ap_detail.close()
         # A reconnect callback can be waiting for this lock on the very slot
@@ -128,6 +134,11 @@ class DeviceWeb:
             self.monitor.close()
         finally:
             self.profiles.forget_session()
+
+    def _poll_ap_background(self):
+        # Start independently of browser reads and leave Windows GUI responsive.
+        while not self._ap_stop.wait(2):
+            self.poll_ap_detail()
 
     def poll_ap_detail(self):
         """Run an opted-in, lease-bound local provider from a background collector."""

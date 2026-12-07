@@ -23,6 +23,19 @@ class LocalAPDetailHost:
         self._resolve=resolve_current
         self._cycle=cycle
 
+    def active_receipt(self, token):
+        binding=self._resolve(token)
+        return binding if type(binding) is Target and self._cycle.can_access(binding.ap,binding.controller) else None
+
+    def finish_bound(self, binding, generation):
+        """End only the lease recorded by this host; any newer job stays running."""
+        final=None
+        data=self._cycle.view(binding.ap,300,controller=binding.controller)
+        if data.get("generation")==generation and data.get("phase") in {"measured","partial"}:
+            final=(data.get("traffic") or {}).get("simultaneous")
+        self._cycle.cancel(binding.ap,generation=generation,controller=binding.controller)
+        return final
+
     def tick(self):
         self._cycle.tick()
 

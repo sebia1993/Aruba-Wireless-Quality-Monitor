@@ -160,7 +160,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
         recent_scope_frames=[s for _,variants in ordered if len(variants)==1 for s in variants if scope(s)]
         first_scoped=recent_scope_frames[0].at if recent_scope_frames else None
         # Infrastructure snapshots alone cannot confirm a departed client is still attached.
-        devices.append(dict(device=key,state=state,latest_in_scope=scoped,first_seen_at=first_scoped,
+        devices.append(dict(device=key,radio=latest.radio if scoped else None,state=state,latest_in_scope=scoped,first_seen_at=first_scoped,
                             last_seen_at=latest.at if scoped else None,intervals=intervals,down=down,up=up,
                             total_bytes=down+up if good else None,seconds=seconds,
                             down_mbps=down*8/seconds/1_000_000 if seconds else None,
@@ -175,12 +175,27 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
             rank, previous = index, value
         row.update(total_bytes=value, rank=rank, share_pct=value*100/total_bytes if total_bytes else None,
                    devices=sorted(row["devices"]))
+    latest_pair = max(windows,key=lambda p:(p[1],p[0]),default=None)
+    simultaneous = None
+    if latest_pair is not None:
+        start_at,end_at=latest_pair
+        seconds=end_at-start_at
+        ranks=[]
+        for d in devices:
+            v=next((x for x in d["intervals"] if (x["start"],x["end"])==latest_pair and x["down"] is not None),None)
+            if v is not None:
+                ranks.append({"device":d["device"],"radio":d["radio"],"down":v["down"]*8/seconds/1_000_000,
+                              "up":v["up"]*8/seconds/1_000_000})
+        ranks.sort(key=lambda r:(-(r["down"]+r["up"]),r["device"]))
+        simultaneous={"start":start_at,"at":end_at,"down":sum(r["down"] for r in ranks),
+                      "up":sum(r["up"] for r in ranks),"measured":len(ranks),
+                      "visible":len(devices),"ranks":ranks}
     covered=_covered(windows)
     partial=(bool(issues) or covered!=end-start or any(
         d["state"] in {"first","packet_activity","unmeasured"} or d["seconds"]!=end-start for d in devices))
     return dict(start=start,end=end,covered_seconds=covered,partial=partial,status=(
                     "partial" if measured and partial else "measured" if measured else "unmeasured"),
-                total_bytes=total_bytes if measured else None,devices=devices,ranked=ordered,
+                total_bytes=total_bytes if measured else None,devices=devices,ranked=ordered,simultaneous=simultaneous,
                 other_bytes=other_bytes if measured else {k:None for k in other_bytes},issues=dict(issues))
 
 

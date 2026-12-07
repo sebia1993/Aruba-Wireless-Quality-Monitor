@@ -224,8 +224,10 @@ class DetailCycle:
             return dict(phase="waiting",generation=generation,designated_at=designated_at,traffic=None,rf=None)
         last_at=captures[-1][0]
         start=max(0,now-window)
-        traffic=traffic_report((s for at,rows,_,_ in captures if start<=at<=now for s in rows),
-                               ap,start,now,radio=radio,max_gap=self._p.max_gap) if now>start else None
+        window_samples=tuple(s for at,rows,_,_ in captures if start<=at<=now for s in rows)
+        traffic=traffic_report(window_samples,ap,start,now,radio=radio,max_gap=self._p.max_gap) if now>start else None
+        ap_total=(traffic_report(window_samples,ap,start,now,max_gap=self._p.max_gap).get("simultaneous")
+                  if now>start and radio is not None else (traffic or {}).get("simultaneous"))
         # RF is always from the most recent acquisition, never a cached prior scan.
         _,_,rf_radio,rf=captures[-1]
         if (radio is not None and radio!=rf_radio) or now-last_at>=self._p.max_gap:
@@ -258,4 +260,4 @@ class DetailCycle:
             if self._jobs.get(ap) is not j or not self._permitted(ap,j.controller):
                 return dict(phase="not_permitted",traffic=None,rf=None)
         return dict(phase=phase,generation=generation,designated_at=designated_at,
-                    first_sample_at=captures[0][0],last_sample_at=last_at,traffic=traffic,rf=rf)
+                    first_sample_at=captures[0][0],last_sample_at=last_at,traffic=traffic,ap_total=ap_total,rf=rf)

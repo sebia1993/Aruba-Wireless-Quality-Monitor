@@ -79,6 +79,40 @@ class HostTests(unittest.TestCase):
             self.assertEqual(self.request(base,READ),(200,{"phase":"field_approval_required","enabled":False}))
             self.assertEqual(self.request(base,START,{"id":ID})[0],403)
 
+    def test_focus_http_shares_dual_band_and_does_not_fabricate_provider(self):
+        from awqm.diagnostic_view import DiagnosticView
+        from awqm.model import Radio
+        from awqm.storage import Store
+        with self.local(None) as (dev,base):
+            with Store(dev.profiles.root/"focus-fixtures") as store:
+                identity="campus:02:00:00:00:00:11"
+                samples=[Radio(radio_id=identity+":"+str(i),ap_id=identity,ap_name="FOCUS-TEST",controller="WLC-1",
+                               band=band,channel=44 if i==0 else 6,utilization=30,interference=5,noise=-93,
+                               observed_at=100,source="aos8-cli-unvalidated") for i,band in enumerate(("5GHz","2.4GHz"))]
+                store.save_batch(samples)
+                view=DiagnosticView(store,lambda:100)
+                view.publish({},current=[(r.radio_id,100) for r in samples])
+                dev.operations.diagnostics.view=lambda:view
+                url="/api/ap-focus"
+                anchors=[view.token(r.radio_id) for r in samples]
+                self.assertEqual(self.request(base,url+"/start",{"anchor":anchors[0]},token="bad")[0],403)
+                status,start=self.request(base,url+"/start",{"anchor":anchors[0]})
+                self.assertEqual(status,201)
+                self.assertEqual(start["measurement"],"not_available")
+                eid=str(start["id"])
+                repeat=self.request(base,url+"/start",{"anchor":anchors[1]})[1]
+                self.assertEqual(repeat["id"],start["id"])
+                self.assertTrue(repeat["already_active"])
+                self.assertEqual(self.request(base,url+"/status?anchor="+anchors[1])[1],{"id":start["id"]})
+                self.assertEqual(self.request(base,url+"/note",{"id":eid,"text":"known symptom","impact":"affected"})[0],200)
+                self.assertEqual(self.request(base,url+"/end",{"id":eid})[0],200)
+                self.assertEqual(self.request(base,url+"/end",{"id":eid})[0],409)
+                detail=self.request(base,url+"/detail?id="+eid)[1]
+                self.assertIsNone(detail["final_down"])
+                self.assertNotIn("fingerprint",detail)
+                self.assertEqual(self.request(base,url+"?state=ended&q=symptom&impact=affected")[1]["rows"][0]["id"],start["id"])
+                self.assertEqual(self.calls,[])
+
     def test_loopback_grant_scope_and_read_does_not_collect(self):
         host=self.make_host()
         with self.local(host) as (dev,base):
@@ -97,6 +131,10 @@ class HostTests(unittest.TestCase):
             dev.poll_ap_detail()
             out=self.request(base,READ+"&radio="+RADIO)[1]
             self.assertEqual(out["traffic"]["total_bytes"],120)
+            self.assertEqual(out["ap_total"]["at"],160)
+            self.assertEqual(out["ap_total"]["down"],0.000016)
+            self.assertEqual(out["ap_total"]["up"],0)
+            self.assertEqual(out["ap_total"]["ranks"][0]["down"],out["ap_total"]["down"])
             self.assertNotIn("physical-key",json.dumps(out))
             self.assertNotIn("cluster-key",json.dumps(out))
             self.assertNotIn("source-key",json.dumps(out))
