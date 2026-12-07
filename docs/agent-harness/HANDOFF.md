@@ -1,3 +1,11 @@
+# AWQM UI 3.0 · 2026-12-07 13:31 KST · Codex · REOPENED · Phase 2–5
+
+소유자가 1.0.29 재검토 22건과 검증 사각지대 수정, 전용 브랜치 재검증과 새 프리릴리스를 승인했다. 기존 원격 3310bcb, main 122e139, 지시서 v1.1.0 및 이전 게시 기록을 대조했다. [22건 인수 조건](../UI_3_REVIEW.md). 5bfab02, 765b4ac, d3a557b에서 01·03·05–17·22를 통합했다. macOS Chromium 루프백에서 ui3_session_validation(관리자 CL02 20행 제거, 운영자 403, 쓰기 직전 쿠키 교체, 서버 폐기), ui3_columns_validation, ui3_settings_validation, ui3_navigation, ui3_topology_validation과 실제 이전 코드의 ui3_profile_rollback을 확인했다. ui3_read_actions의 라이트 앱/다크 OS 대비가 1.18에서 14.37로 바뀌었다. 9d8f7f9의 설치·왕복 시험은 Windows 대기 중이다.
+
+다음은 02·04·18–21 장애·진단 통합, 독립 검토, 전체 회귀와 두 화면 장기 갱신, 1.0.30 버전 및 노트 고정, windows-build.yml 수동 실행과 자격 확인이다. 별도 숫자 버전은 이전 프리릴리스의 동일 버전 실행 경로를 피하기 위한 선택이다. 과거 1.0.29의 CI 근거는 신규 후보에 전용하지 않는다. main, latest, 메일은 승인 범위 밖이다.
+
+[공통 진행 원장](UI_3_PROGRESS.md) · [지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md) · 아래는 이전 기록이다.
+
 # AWQM UI 3.0 · 2026-12-07 13:10 KST · Codex
 
 **PUBLISHED_VERIFIED** · 전용 브랜치 `feature/ui-3.0-simplification`에서 승인된 프리릴리스까지 완료했다. [Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998) 및 [게시 워크플로](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47747181136) 모두 workflow_dispatch, attempt 1, 소스 `f0e64fc88737c465b6961db9057b8f92c907f117`에서 성공했다.

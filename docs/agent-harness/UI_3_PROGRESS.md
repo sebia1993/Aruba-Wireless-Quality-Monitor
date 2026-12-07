@@ -65,3 +65,10 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 [v1.0.29-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.29-rc.1) · [AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe) · 44,690,944바이트 · SHA-256 `c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb`
 
 **인계** · 승인 범위의 미완료 구현이나 재게시 작업은 없다. 다음 세션은 origin/feature/ui-3.0-simplification, 태그, 이 기록과 원격 실행을 대조한다. 본 인계 이후 제품이 변경되면 해당 SHA를 별도로 검증한다. main 병합·정식 전환·메일·별도 사이트 공개는 실행하지 않았다. 실제 WLC·AAA, 지표 승인, 72시간 연속 운영, 실제 Windows 11 트레이·DPI·로그오프·재부팅은 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED로 남는다.
+
+
+## 2026-12-07 13:31 KST · Codex · REOPENED · Phase 2–5
+
+소유자가 1.0.29 재검토 22건과 검증 사각지대 수정, 전용 브랜치 재검증과 새 프리릴리스를 승인했다. 기존 원격 3310bcb, main 122e139, 지시서 v1.1.0 및 이전 게시 기록을 대조했다. [22건 인수 조건](../UI_3_REVIEW.md). 5bfab02, 765b4ac, d3a557b에서 01·03·05–17·22를 통합했다. macOS Chromium 루프백에서 ui3_session_validation(관리자 CL02 20행 제거, 운영자 403, 쓰기 직전 쿠키 교체, 서버 폐기), ui3_columns_validation, ui3_settings_validation, ui3_navigation, ui3_topology_validation과 실제 이전 코드의 ui3_profile_rollback을 확인했다. ui3_read_actions의 라이트 앱/다크 OS 대비가 1.18에서 14.37로 바뀌었다. 9d8f7f9의 설치·왕복 시험은 Windows 대기 중이다.
+
+다음은 02·04·18–21 장애·진단 통합, 독립 검토, 전체 회귀와 두 화면 장기 갱신, 1.0.30 버전 및 노트 고정, windows-build.yml 수동 실행과 자격 확인이다. 별도 숫자 버전은 이전 프리릴리스의 동일 버전 실행 경로를 피하기 위한 선택이다. 과거 1.0.29의 CI 근거는 신규 후보에 전용하지 않는다. main, latest, 메일은 승인 범위 밖이다.
