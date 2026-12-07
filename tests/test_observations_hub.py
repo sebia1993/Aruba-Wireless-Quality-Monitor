@@ -536,6 +536,37 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(svc["ssids"], [])
         self.assertEqual(svc["bssids"], [])
 
+    def test_bss_warning_respects_scope_and_only_links_the_same_capture(self):
+        cache = self.ops.desktop_observation_cache()
+        capture = {"snapshot_id": "a"*32, "run_id": "b"*32, "captured_at": 5000,
+                   "relation": "same_attempt", "availability": "available", "private": "never-return"}
+        item = {"command": "show ap bss-table", "status": "parsed", "run_id": "b"*32,
+                "capture": capture, "diagnostics": {"command_key": "show ap bss-table",
+                                                   "structure": {"trace": {"run_id": "b"*32}},
+                                                   "warning_codes": ["BSS_SECONDARY_TOTAL_MISMATCH"],
+                                                   "bss_client_totals": {"reported_total": "never-return"}}}
+        cache["slots"]["WLC-1"]["sources"] = [item]
+
+        def warnings(**filters):
+            return summarize_ssids(source="desktop", desktop_cache=cache, **filters)["bss_warnings"]
+
+        self.assertEqual(warnings(), [{"controller": "WLC-1", "capture": {
+            "run_id": "b"*32, "snapshot_id": "a"*32, "captured_at": 5000}}])
+        self.assertEqual(warnings(controller="WLC-2"), [])
+        self.assertEqual(warnings(ssid_kind="exact", ssid="absent"), [])
+        self.assertNotIn("bss_warnings", summarize_ssids(source="service", desktop_cache=cache))
+        for change in ({"run_id": "c"*32}, {"relation": "previous_attempt"}, {"availability": "evicted"}):
+            item["capture"] = {**capture, **change}
+            self.assertEqual(warnings(), [{"controller": "WLC-1", "capture": None}])
+        item["capture"] = capture
+        item["diagnostics"]["structure"]["trace"]["run_id"] = "d"*32
+        self.assertEqual(warnings(), [])
+        item["diagnostics"]["structure"]["trace"]["run_id"] = "b"*32
+        item["status"] = "parse_error"
+        self.assertEqual(warnings(), [])
+        item.update(status="parsed", diagnostics={"warning_codes": []})
+        self.assertEqual(warnings(), [])
+
     def test_client_tab_separation_capability_disclosure_and_role_boundary(self):
         # Before attestation: attested_detail disabled, general association still visible
         status, desk = self.ops.dispatch({"source": "/api/observations/clients?page=1&size=50"})

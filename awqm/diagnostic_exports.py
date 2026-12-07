@@ -36,7 +36,7 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
             report = view.incident_detail(target)
             return incident_csv(report) if fmt == "csv" else incident_html(report)
     elif route == "/api/incidents/manual-investigation":
-        query = parse_query(path, {"target_kind", "target_id", "start", "end"}, ("resolution",))
+        query = parse_query(path, {"target_kind", "target_id", "start", "end"}, ("resolution", "controller"))
         target_kind = query["target_kind"]
         target_id = query["target_id"]
         start, end = int(query["start"]), int(query["end"])
@@ -46,6 +46,7 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
             view,
             target_kind=target_kind,
             target_id=target_id,
+            controller=query.get("controller", ""),
             start=start,
             end=end,
             resolution=resolution,

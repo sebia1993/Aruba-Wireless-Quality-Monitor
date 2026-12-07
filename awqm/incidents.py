@@ -608,7 +608,7 @@ class Incidents:
                 result.append(item)
         return {"rows":result,"total":total,"page":page,"size":size,"scope":"locally_attested_radio","service_impact":"unverified"}
 
-    def list_as_of(self, at, page=1, status="all", size=50):
+    def list_as_of(self, at, page=1, status="all", size=50, *, controller=""):
         """Return retained incident revisions recorded through the inclusive cutoff.
 
         last_at is the selected event time. An unchanged sample has no event.
@@ -635,7 +635,7 @@ class Incidents:
                            OVER timeline AS persistent_at
                 FROM rf_incident_events e
                 JOIN rf_incidents i ON i.incident_id=e.incident_id
-                WHERE i.first_at<=:at
+                WHERE i.first_at<=:at AND (:controller='' OR i.controller=:controller)
                 WINDOW timeline AS (
                     PARTITION BY e.incident_id ORDER BY e.revision
                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
@@ -671,7 +671,7 @@ class Incidents:
         """
         fields = ("incident_id", "ap_name", "controller", "band", "first_at", "last_at",
                   "persistent_at", "ended_at", "state", "revision", "evidence")
-        params = {"at": at, "status": status, "size": size, "offset": (page - 1) * size}
+        params = {"at": at, "status": status, "size": size, "offset": (page - 1) * size, "controller": controller}
         result = []
         # A single WAL-aware read sees one committed snapshot throughout the
         # statement. Historical work must not occupy the telemetry writer lock.

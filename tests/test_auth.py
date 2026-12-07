@@ -3,6 +3,23 @@ from pathlib import Path
 from awqm.auth import Auth,AuthDenied,AuthBusy,ArubaVerifier,COLLECTION_PROOF_SECONDS
 
 class AuthTests(unittest.TestCase):
+    def test_page_binding_checks_distinct_logins_before_updating_idle_age(self):
+        now = [0]
+        auth = Auth({"op": "operator"}, lambda *_: True, clock=lambda: now[0], idle=20)
+        first = auth.login("op", "fixture")
+        second = auth.login("op", "fixture")
+        initial = auth.session(first)
+        current = auth.session(second)
+        self.assertNotEqual(initial.view_id, current.view_id)
+        self.assertNotEqual(current.csrf, current.view_id)
+        now[0] = 19
+        with self.assertRaises(AuthDenied):
+            auth.session(second, view_id=initial.view_id)
+        self.assertEqual(auth.session(second, view_id=current.view_id, touch=False).touched, 0)
+        now[0] = 20
+        with self.assertRaises(AuthDenied):
+            auth.session(second, view_id=current.view_id)
+
     def test_collection_proof_is_single_use_and_bound_to_session_and_operation(self):
         now=[0];scope=("w1","pause",3)
         auth=Auth({"admin":"admin","op":"operator"},lambda u,p:p=="accepted",clock=lambda:now[0],user_limit=10)

@@ -117,6 +117,7 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
                 with desktop_server(0, settings_token=token, devices=web, max_connections=3, socket_timeout=0.4) as srv:
                     self.assertIsInstance(srv, BoundedLocalHTTPServer)
                     self.assertEqual(srv.max_connections, 3)
+                    self.assertEqual(srv.request_queue_size, DEFAULT_LOCAL_MAX_CONNECTIONS)
                     self.assertAlmostEqual(srv.socket_timeout, 0.4)
                     port = srv.server_port
                     thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)

@@ -1,5 +1,6 @@
 """Render the same offline operations shell inside each host's own trust boundary."""
 import html
+import re
 from pathlib import Path
 
 
@@ -8,7 +9,7 @@ APP_ICON = Path(__file__).with_name("assets") / "app.ico"
 DESKTOP_SCRIPTS = ("observation-filters.js", "devices.js", "capture-editor.js", "local-capture.js")
 
 
-def operations_shell(*, desktop, role, csrf=""):
+def operations_shell(*, desktop, role, csrf="", preference_scope="", session_view=""):
     page = (STATIC / "diagnostic.html").read_text(encoding="utf8")
     workspace = ""
     styles = ""
@@ -21,7 +22,9 @@ def operations_shell(*, desktop, role, csrf=""):
         workspace = device_page.split(start, 1)[1].split(end, 1)[0]
         styles = '<link rel="stylesheet" href="/devices.css">'
         scripts = "".join(f'<script src="/{name}" defer></script>' for name in DESKTOP_SCRIPTS)
-    substitutions = {"ROLE": html.escape(role), "CSRF": html.escape(csrf, quote=True),
+    substitutions = {"SESSION_VIEW": session_view if re.fullmatch("[0-9a-f]{64}", session_view) else "",
+                     "PREFERENCE_SCOPE": preference_scope if re.fullmatch("[0-9a-f]{64}", preference_scope) else "",
+                     "ROLE": html.escape(role), "CSRF": html.escape(csrf, quote=True),
                      "HOST_KIND": "desktop" if desktop else "service", "DEVICE_STYLES": styles,
                      "DEVICE_WORKSPACE": workspace, "DEVICE_SCRIPTS": scripts,
                      "DIAGNOSTIC_SCRIPT_TYPE": 'type="module"' if desktop else ""}

@@ -60,6 +60,11 @@ class Session:
     csrf:str
     collection_proof:CollectionProof | None = None
 
+    @property
+    def view_id(self):
+        # Correlation only. A view ID cannot replace the cookie or CSRF check.
+        return hashlib.sha256(("awqm-view:" + self.csrf).encode("ascii")).hexdigest()
+
 class Auth:
     def __init__(self,roles,verifier,clock=time.monotonic,idle=1800,absolute=28800,
                  global_limit=10,user_limit=3,window=60,max_sessions=100,audit_sink=None):
@@ -120,12 +125,14 @@ class Auth:
             self._event(user,"login")
             self.sessions[self._key(token)]=Session(user,role,now,now,csrf)
             return token
-    def session(self,token,role=None,touch=True):
+    def session(self,token,role=None,touch=True,*,view_id=None):
         if not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):raise AuthDenied("session required")
         with self.lock:
             now=self.clock();self._prune(now)
             s=self.sessions.get(self._key(token))
             if not s or role is not None and s.role!=role:raise AuthDenied("access denied")
+            if view_id is not None and view_id != s.view_id:
+                raise AuthDenied("session changed")
             if touch:s.touched=now
             return Session(s.username,s.role,s.created,s.touched,s.csrf)
     def logout(self,token,csrf):

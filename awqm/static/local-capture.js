@@ -17,10 +17,15 @@
     budget_deferred:"시간 한도 보류"};
   const modeLabels = {routine:"일반 점검", once:"1회 실행"};
   const dialog = $("capture-view");
+  // The editor and parsed-table renderer come from a separate, deferred script.
+  const editorReady = typeof captureEditor !== "undefined" && typeof renderParsedTables === "function";
   let viewer = null, grantTimer = null;
   let requestOrder = 0, evidenceIdentity = null;
   let shownSnapshot = null, openerIdentity = null, outsidePointer = null;
 
+  function sources(slot) {
+    return [...(slot?.sources || []), ...(slot?.cluster_sources || [])];
+  }
   function randomKey() {
     return Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
   }
@@ -65,7 +70,7 @@
     $("capture-update-text").textContent = "";
   }
   function clearDialog() {
-    captureEditor.reset();
+    if (editorReady) captureEditor.reset();
     ++requestOrder;
     releaseViewerGrant();
     shownSnapshot = viewer = openerIdentity = outsidePointer = evidenceIdentity = null;
@@ -138,7 +143,7 @@
       return;
     }
     const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
-    const ownerSource = ownerSlot?.sources.find(s => s.command === viewer.command);
+    const ownerSource = sources(ownerSlot).find(s => s.command === viewer.command);
     if (ownerSource?.capture?.snapshot_id) {
       $("capture-update-text").textContent = "저장된 최근 원문을 추가 SSH 없이 다시 열 수 있습니다.";
       $("capture-update").hidden = false;
@@ -149,7 +154,7 @@
     if(evidenceIdentity){shownSnapshot.contextNode.hidden=true;return;}
     const {slotId, command, runId, contextNode} = shownSnapshot;
     const owner = snapshot?.slots.find(slot => slot.id === slotId);
-    const current = owner?.sources.find(s => s.command === command);
+    const current = sources(owner).find(s => s.command === command);
     const source = current?.run_id === runId ? current : null;
     if (shownSnapshot.bssMismatchNote) {
       const previous = shownSnapshot.previous || !source || source.status !== "parsed" || source.stale ||
@@ -175,19 +180,41 @@
     const menu = $("capture-command");
     if (!ownerSlot || menu.dataset.slot !== ownerSlot.id) return;
     for (const option of menu.options) {
-      const item = ownerSlot.sources.find(s => s.command === option.value);
-      if (!item) continue;
+      const item = sources(ownerSlot).find(s => s.command === option.value);
+      if (!item || (viewer?.command === option.value && viewer.snapshotId !== item.capture?.snapshot_id)) continue;
       option.dataset.run = item.run_id || "";
       option.dataset.snapshot = item.capture?.snapshot_id || "";
       const capAt = item.capture?.captured_at ? formatKst(item.capture.captured_at) : null;
       option.textContent = item.label + " · " + item.command + (capAt ? " (" + capAt + ")" : "");
     }
   }
+  function latestSource(owner) {
+    const slot=snapshot?.slots.find(s=>s.id===owner);
+    if(!slot || snapshot.handoff_pending || slot.hostname_status==="key_changed")return null;
+    return sources(slot).filter(s=>s.capture?.availability==="available" && s.capture?.snapshot_id &&
+      s.capture?.run_id && Number.isSafeInteger(s.capture?.captured_at))
+      .sort((a,b)=>b.capture.captured_at-a.capture.captured_at)[0] || null;
+  }
+  function refreshShortcut() {
+    const button=$("wlc-latest-capture");
+    if(!button)return;
+    const source=latestSource(button.dataset.owner);
+    button.disabled=!source;
+    $("wlc-capture-state").textContent=source
+      ? source.label+" · "+formatKst(source.capture.captured_at)
+      : "열람 가능한 최근 원문 없음";
+  }
+  function openLatestFor(owner) {
+    const source=latestSource(owner);
+    if(source)openRecentCapture({...source.capture,owner,command:source.command,label:source.label});
+    else refreshShortcut();
+  }
   function update() {
+    refreshShortcut();
     const currentUser = snapshot?.account?.username || "";
     if (viewer && dialog.open) {
       const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
-      const ownerSource = ownerSlot?.sources.find(s => s.command === viewer.command);
+      const ownerSource = sources(ownerSlot).find(s => s.command === viewer.command);
       const cap = ownerSource?.capture;
       const revoked = viewer.mode === "recent" && (
         cap?.availability === "revoked" ||
@@ -351,7 +378,7 @@
       modeName,
       capturedText ? "수집 시각 " + capturedText : "",
       "실행 ID " + result.run_id,
-      isPrev ? "이전 시도 원문" : ""
+      isPrev ? "이전 시도 원문" : metaContext?.relation === "different_attempt" ? "표에 표시된 상태와 다른 회차 원문" : ""
     ].filter(Boolean).join(" · ");
 
     let lead = "";
@@ -394,7 +421,7 @@
     const fixedDiag = el("div");
     fixedDiag.id = "capture-snapshot-diagnostics";
     const bssMismatchNote = renderBssTotals(fixedDiag, result);
-    for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
+    for (const line of deviceStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
     wrap.append(fixedDiag);
     const contextNode = el("p");
     contextNode.id = "capture-page-context";
@@ -404,8 +431,30 @@
       runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
     renderPageContext();
     section(panel, "③ 파싱된 표", wrap);
+    // Keep all three original nodes and the pinned lease when switching stages.
+    const panes=Array.from(panel.querySelectorAll(":scope > details"));
+    const stages=el("div");
+    stages.id="capture-stages";
+    stages.className="actions";
+    stages.setAttribute("role","group");
+    stages.setAttribute("aria-label","CLI 표시 단계");
+    for(const [i,title] of ["① SSH 수신 원문","② 정규화 후 텍스트","③ 파싱된 표","전체 보기"].entries()){
+      const button=el("button",title);
+      button.type="button";
+      button.setAttribute("aria-pressed",String(i===3));
+      button.onclick=()=>{
+        for(const control of stages.children)control.setAttribute("aria-pressed",String(control===button));
+        panes.forEach((pane,index)=>{
+          pane.hidden=i!==3&&i!==index;
+          if(!pane.hidden)pane.open=true;
+        });
+      };
+      stages.append(button);
+    }
+    panel.prepend(stages);
   }
-  async function load(explicitSnapshotId = null, retryContext = null) {
+  async function load(explicitSnapshotId = null, retryContext = null, pinned = null) {
+    if (!editorReady) return;
     captureEditor.clearHighlights();
     const order = ++requestOrder;
     releaseViewerGrant();
@@ -421,7 +470,7 @@
         ? {id: slotId, profile: {host: menu.dataset.host || ""}, sources: []}
         : null
     );
-    const ownerSource = ownerSlot?.sources?.find(s => s.command === command) || null;
+    const ownerSource = sources(ownerSlot).find(s => s.command === command) || null;
     $("capture-data").replaceChildren();
     $("capture-meta").textContent = ownerSlot ? deviceName(ownerSlot) + " · " + command : command;
     $("capture-notice").textContent = "";
@@ -434,6 +483,7 @@
     const currentUser = snapshot?.account?.username || "";
     const cap = ownerSource?.capture || null;
     const targetSnapshotId = evidenceIdentity?.snapshot_id || explicitSnapshotId || cap?.snapshot_id || null;
+    const expected = evidenceIdentity || pinned || (cap?.snapshot_id === targetSnapshotId ? cap : null);
     if (!targetSnapshotId) {
       viewer = {mode:"empty", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
         command, snapshotId:null, runId:ownerSource?.run_id || null, grantKey:null, grantExpires:0,
@@ -443,14 +493,15 @@
     }
 
     const grantKey = randomKey();
+    const selectedCap = pinned || cap;
     const metaContext = retryContext || {
-      availability: cap?.availability || "available",
-      relation: cap?.relation || "same_attempt",
-      captureMode: cap?.mode || "routine",
-      capturedAt: cap?.captured_at ?? null
+      availability: selectedCap?.availability || "available",
+      relation: selectedCap?.relation || "same_attempt",
+      captureMode: selectedCap?.mode || "routine",
+      capturedAt: selectedCap?.captured_at ?? null
     };
     const owner = {mode:"recent", slotId:ownerSlot.id, host:ownerSlot.profile.host, username:currentUser,
-      command, snapshotId:targetSnapshotId, runId:cap?.run_id || null, grantKey, grantExpires:0,
+      command, snapshotId:targetSnapshotId, runId:expected?.run_id || null, grantKey, grantExpires:0,
       ...metaContext, loading:true, retryable:false};
     viewer = owner;
     const current = () => order === requestOrder && dialog.open && viewer === owner;
@@ -476,10 +527,10 @@
         refresh();
         return;
       }
-      if(evidenceIdentity && (opened.snapshot_id!==evidenceIdentity.snapshot_id || opened.run_id!==evidenceIdentity.run_id ||
-          opened.command!==evidenceIdentity.command || opened.captured_at!==evidenceIdentity.captured_at)){
+      if(opened.snapshot_id!==targetSnapshotId || opened.command!==command ||
+          (expected && (opened.run_id!==expected.run_id || opened.captured_at!==expected.captured_at))){
         releaseViewerGrant();
-        $("capture-notice").textContent="선택한 장애 근거와 원문의 장비·명령·시각이 일치하지 않습니다.";
+        $("capture-notice").textContent="선택한 시점과 원문의 장비·명령·시각이 일치하지 않습니다.";
         return;
       }
       viewer.runId = opened.run_id;
@@ -498,13 +549,12 @@
       clearTimeout(grantTimer);
       viewer.grantExpires = Math.min(viewer.grantExpires, Date.now() + capture.expires_in_ms);
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, viewer.grantExpires - Date.now()));
-      if(evidenceIdentity && (capture.run_id!==evidenceIdentity.run_id || capture.command!==evidenceIdentity.command ||
-          capture.captured_at!==evidenceIdentity.captured_at)){
+      if(capture.run_id!==opened.run_id || capture.command!==command || capture.captured_at!==opened.captured_at){
         releaseViewerGrant();
         $("capture-notice").textContent="원문의 실행 정보가 선택한 근거와 일치하지 않습니다.";
         return;
       }
-      const sourceAtCapture=evidenceIdentity && ownerSource?.run_id!==capture.run_id ? null : ownerSource;
+      const sourceAtCapture=(evidenceIdentity || pinned) && ownerSource?.capture?.snapshot_id!==targetSnapshotId ? null : ownerSource;
       showData(capture, ownerSlot, sourceAtCapture, viewer);
       if(evidenceIdentity) $("capture-meta").prepend("선택한 장애 근거 시점 · ");
     } catch (e) {
@@ -527,15 +577,25 @@
       }
     }
   }
-  function open(slot, source, binding = null, pinnedSnapshotId = null) {
+  function open(slot, source, binding = null, pinned = null) {
     evidenceIdentity=binding;
     openerIdentity = {slotId:slot.id, command:source.command,element:document.activeElement};
     const menu = $("capture-command");
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;
     menu.replaceChildren();
-    menu.disabled=Boolean(binding || pinnedSnapshotId);
-    const candidates = (binding || pinnedSnapshotId) ? [source] : (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
+    if (!editorReady) {
+      // Keep the failure visible even inside full analysis. Never acquire a raw-data grant.
+      menu.disabled = true;
+      $("capture-notice").textContent = "원문 화면을 불러오지 못했습니다. 브라우저를 새로고침한 뒤 다시 시도하세요.";
+      if (!dialog.open) dialog.showModal();
+      return;
+    }
+    menu.disabled=Boolean(binding);
+    const candidates = binding ? [source] : sources(slot)
+      .filter(s => s.command === source.command || commands.has(s.command))
+      .map(s => s.command === source.command ? source : s);
+    if(!candidates.includes(source))candidates.push(source);
     for (const item of candidates) {
       const stamp=binding?.captured_at ?? item.capture?.captured_at;
       const capAt = stamp ? formatKst(stamp) : null;
@@ -546,12 +606,12 @@
     }
     menu.value = source.command;
     if (!dialog.open) dialog.showModal();
-    load(binding?.snapshot_id || pinnedSnapshotId);
+    load(binding?.snapshot_id || pinned?.snapshot_id, null, pinned);
   }
   function openLatest() {
     if (!viewer || evidenceIdentity) return;
     const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
-    const ownerSource = ownerSlot?.sources.find(s => s.command === viewer.command);
+    const ownerSource = sources(ownerSlot).find(s => s.command === viewer.command);
     const latestId = ownerSource?.capture?.snapshot_id || null;
     if (latestId) load(latestId);
   }
@@ -562,7 +622,7 @@
   }
   function openEvidence(binding) {
     const slot = snapshot?.slots.find(item => item.id === binding.owner);
-    const source = slot?.sources.find(item => item.command === binding.command);
+    const source = sources(slot).find(item => item.command === binding.command);
     if (!source || !binding.snapshot_id || !binding.run_id || !Number.isSafeInteger(binding.captured_at)) return false;
     open(slot, source, binding);
     return true;
@@ -571,47 +631,24 @@
     if (!binding || !binding.owner || !binding.command || !commands.has(binding.command)
         || !binding.snapshot_id || !binding.run_id || !Number.isSafeInteger(binding.captured_at)) return false;
     const slot = snapshot?.slots.find(item => item.id === binding.owner);
-    const liveSource = slot?.sources?.find(item => item.command === binding.command);
-    if (slot && liveSource && liveSource.capture?.snapshot_id === binding.snapshot_id) {
-      open(slot, liveSource, null);
-      return true;
-    }
-    const targetSlot = slot || {id: binding.owner, profile: {host: ""}, sources: []};
+    if (!slot) return false;
     const source = {
       command: binding.command,
       label: binding.label || binding.command,
       run_id: binding.run_id,
-      capture: {snapshot_id: binding.snapshot_id, run_id: binding.run_id, captured_at: binding.captured_at, availability: "available"},
+      capture: binding,
     };
-    open(targetSlot, source, null, binding.snapshot_id);
+    // The table may predate the last device poll. Only an explicit switch may open a newer run.
+    open(slot, source, null, binding);
     return true;
   }
-  function openDiagnosticCapture(ownerId, command, fallbackSource = null) {
-    if (!ownerId || !command) return false;
-    const slot = snapshot?.slots.find(item => item.id === ownerId);
-    const liveSource = slot?.sources?.find(item => item.command === command);
-    if (slot && liveSource) {
-      open(slot, liveSource, null);
-      return true;
-    }
-    const cap = fallbackSource?.capture;
-    if (cap && cap.snapshot_id && cap.run_id && Number.isSafeInteger(cap.captured_at)) {
-      return openRecentCapture({
-        owner: ownerId,
-        command,
-        label: fallbackSource?.label || command,
-        snapshot_id: cap.snapshot_id,
-        run_id: cap.run_id,
-        captured_at: cap.captured_at,
-      });
-    }
-    if (slot && fallbackSource) {
-      open(slot, fallbackSource, null);
-      return true;
-    }
-    return false;
+  function openDiagnosticCapture(ownerId, command, source) {
+    if (source?.command !== command || source.capture?.relation !== "same_attempt" ||
+        source.capture.run_id !== (source.source_run_id || source.run_id)) return false;
+    return openRecentCapture({...source.capture, owner:ownerId, command, label:source.label});
   }
-  window.localCapture = {open, openEvidence, openRecentCapture, openDiagnosticCapture, clear:clearDialog, update, checkLease};
+  window.localCapture = {open, openEvidence, openRecentCapture, openDiagnosticCapture, openLatestFor,
+    refreshShortcut, clear:clearDialog, update, checkLease};
   $("capture-retry").addEventListener("click", retryRead);
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());

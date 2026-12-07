@@ -28,6 +28,10 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
     policy.write_bytes(manifest.read_bytes())
     saved = {}
 
+    groups = [{"id": "round-trip", "type": "ha", "name": "Rollback HA",
+               "members": [{"controller": "WLC-1", "role": "Active"},
+                           {"controller": "WLC-2", "role": "Standby"}]}]
+
     def inspect(opener, origin, token, _, *, restarted=False):
         devices = desktop_api(opener, origin, token)
 
@@ -117,22 +121,43 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
         def durable_files():
             return {p.name:hashlib.sha256(p.read_bytes()).digest() for p in diagnostic_db.parent.glob("*.db")
                     if p.name == "core.db" or p.name.startswith("radio_")}
+        def seed_group(opener, origin, token, _):
+            api = desktop_api(opener, origin, token)
+            api({"action": "configure", "username": "fixture-operator", "password": "", "remember": True,
+                 "hosts": ["127.0.0.22", "127.0.0.23"]})
+            api({"action": "set_display_groups", "revision": api({"action": "display_groups"})["revision"],
+                 "groups": groups})
+            api({"action": "set_display_preferences", "preferences": {"theme": "light"}})
+        validate(app, app, check_dashboard=seed_group, progress=progress)
         expected_files = durable_files()
         if "core.db" not in expected_files or len(expected_files) < 2:
             raise RuntimeError("Rollback requires persisted core and partitioned history")
         def legacy(opener, origin, token, _):
-            state = desktop_api(opener, origin, token)({"action":"read", "id":"WLC-1", "table":"AP", "page":0})
-            if (state["collector_version"] != "1.0.18" or state["slots"][0]["profile"]["host"] != "127.0.0.22"
-                    or state["slots"][0]["running"] or not state["account"]["has_password"]):
+            api = desktop_api(opener, origin, token)
+            state = api({"action":"read", "id":"WLC-1", "table":"AP", "page":0})
+            if (state["collector_version"] != "1.0.18"
+                    or [s["profile"]["host"] for s in state["slots"]] != ["127.0.0.22", "127.0.0.23"]
+                    or any(s["running"] for s in state["slots"]) or not state["account"]["has_password"]):
                 raise RuntimeError("Prior release did not open the intact registered profile")
+            api({"action": "interval", "seconds": 173})
         # The approved installer protects against downgrade-in-place. Exercise the operator's uninstall/reinstall path.
         reopen_prior, candidate = rollback
         reopen_prior(legacy)
         if expected_files != durable_files():
             raise RuntimeError("Reopening the previous release changed the candidate's durable data")
-        restore = lambda *args: inspect(*args, restarted=True)
+        def restore(opener, origin, token, expected):
+            api = desktop_api(opener, origin, token)
+            state = api({"action": "read", "id": "WLC-1", "table": "AP", "page": 0})
+            if (state["interval"] != 173 or not state["account"]["has_password"]
+                    or api({"action": "display_groups"})["groups"] != groups
+                    or api({"action": "display_preferences"}).get("theme") != "light"):
+                raise RuntimeError("Group, appearance, credentials or previous-version edit lost on re-upgrade")
+            api({"action": "remove", "id": "WLC-2"})
+            if api({"action": "display_groups"})["groups"]:
+                raise RuntimeError("Group survived removal of its second controller")
+            inspect(opener, origin, token, expected, restarted=True)
         validate(candidate, app, installer=True, check_dashboard=restore, progress=progress)
-    return {"standard_user_binary_rollback_and_reupgrade": bool(rollback), "service_missing":True,"actual_registered_controller":1,"observed_radios":2,
+    return {"ui3_group_round_trip": bool(rollback), "standard_user_binary_rollback_and_reupgrade": bool(rollback), "service_missing":True,"actual_registered_controller":1,"observed_radios":2,
             "persisted_samples":len(saved["samples"]), "restart_unchanged":True,
             "incident_timeline":True,"exact_recent_capture":True,"restart_capture_unavailable":True,
             "history_and_incident_csv_html":True,"policy":"synthetic loopback key only"}

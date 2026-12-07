@@ -2,6 +2,7 @@
 from collections import Counter
 from heapq import nsmallest
 
+from .cluster import CPU_MAX_AGE, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT
 from .cluster_load import build_overview_load
 from .diagnostic_view import _quality_visible
 from .radio_attention import evaluate_radio_observation_attention, summarize_radio_attention
@@ -13,6 +14,47 @@ ATTENTION_LIMIT = 12
 CHANNEL_LIMIT = 80
 CONTROLLER_LIMIT = 100
 PRIORITY = {"PERSISTENT": 0, "DETECTED": 1, "WATCH": 2, "RECOVERING": 3}
+
+
+def _fresh(at, now, age):
+    return isinstance(at, (int, float)) and 0 <= now - at <= age
+
+
+def _current_peer_evidence(cluster, nodes, now):
+    """Cross-check only fresh, aligned, registered observations. This never changes connectivity."""
+    visible = {n["id"]: n["membership"] for n in nodes}
+    expired, fresh, aligned = set(), Counter(), Counter()
+    for link in cluster.get("links", ()):
+        observer, target = link["from"], link["to"]
+        if observer == target or observer not in visible or target not in visible:
+            continue
+        own = visible[target]
+        role, at = link.get("role"), link.get("observed_at")
+        if not _fresh(at, now, MEMBERSHIP_MAX_AGE):
+            expired.add(target)
+            continue
+        fresh[target] += 1
+        if (not _fresh(own["observed_at"], now, MEMBERSHIP_MAX_AGE)
+                or abs(own["observed_at"] - at) > PEER_ALIGNMENT):
+            continue
+        aligned[target] += 1
+        if (link.get("state") == "CONNECTED" and own["self_state"] == "CONNECTED"
+                and role in ("leader", "member") and own["role"] in ("leader", "member")
+                and role != own["role"]):
+            own["role_conflicts"].append({"observer": observer, "role": role, "observed_at": at})
+
+    # The peer's observation can expire before the target's self report.
+    for node in nodes:
+        cid, own = node["id"], node["membership"]
+        if cid not in expired:
+            continue
+        own.update(peer_observations=fresh[cid], aligned_peer_observations=aligned[cid])
+        node["cross_check"]["aligned_peers"] = aligned[cid]
+        if own["state"] == "connected_observed" and not aligned[cid]:
+            own["state"] = "time_unaligned" if fresh[cid] else "self_only"
+            node["cross_check"]["status"] = own["state"]
+            if node["status"] == "connected_observed":
+                node["status"] = own["state"]
 
 
 def _confirmed_links(cluster, now, allowed):
@@ -28,7 +70,7 @@ def _confirmed_links(cluster, now, allowed):
             continue
         times = [first.get("observed_at"), second.get("observed_at"),
                  forward.get("observed_at"), peers[b, a].get("observed_at")]
-        if all(isinstance(at, (int, float)) and 0 <= now-at <= 120 for at in times) and max(times)-min(times) <= 30:
+        if all(_fresh(at, now, MEMBERSHIP_MAX_AGE) for at in times) and max(times)-min(times) <= PEER_ALIGNMENT:
             links.append({"from": a, "to": b, "state": "connected_observed", "observed_at": min(times)})
     return links
 
@@ -36,11 +78,11 @@ def _confirmed_links(cluster, now, allowed):
 def _ssh_connection_state(timing, source_node, rc, *, paused=False):
     raw_conn = timing.get("connection")
     if isinstance(raw_conn, str) and raw_conn:
-        if raw_conn == "연결 성공":
-            return {"status": "connected", "label": "연결 성공"}
+        if raw_conn in ("연결 성공", "SSH 인증 성공"):
+            return {"status": "connected", "label": raw_conn}
         if raw_conn in ("재접속 중", "연결 중"):
             return {"status": "connecting", "label": raw_conn}
-        if raw_conn in ("인증 실패", "키 불일치", "신뢰한 장비 키 확인 필요") or "키 불일치" in raw_conn:
+        if raw_conn in ("인증 실패", "SSH 인증 실패", "인증 보류", "키 불일치", "신뢰한 장비 키 확인 필요") or "키 불일치" in raw_conn:
             return {"status": "auth_blocked", "label": raw_conn}
         if raw_conn in ("연결 끊김", "SSH 인증 성공 · 연결 종료"):
             reconn = timing.get("status") in ("재접속 대기", "재접속 중")
@@ -64,7 +106,7 @@ def _ssh_connection_state(timing, source_node, rc, *, paused=False):
 
 
 def _topology_links_summary(cluster, now, visible_slots, last_cluster_links, *, available, pub_reason, paused):
-    confirmed = _confirmed_links(cluster, now, visible_slots) if (available and cluster) else []
+    confirmed = _confirmed_links(cluster, now, visible_slots) if (available and not paused and cluster) else []
     confirmed_pairs = {(min(l["from"], l["to"]), max(l["from"], l["to"])) for l in confirmed}
     withheld = []
     last_confirmed = []
@@ -91,6 +133,15 @@ def _topology_links_summary(cluster, now, visible_slots, last_cluster_links, *, 
                 "last_confirmed_at": entry.get("last_confirmed_at"),
                 "reason": entry.get("reason") or "membership_stale_or_unconfirmed",
             }
+            # A link can expire between publication and display. A former success is
+            # historical evidence only, never a new withheld candidate.
+            if record["status"] == "connected_observed":
+                record.update(status="last_confirmed_unconfirmed",
+                              reason="paused" if paused else "membership_stale_or_unconfirmed")
+                if record["last_confirmed_at"] is None:
+                    record["last_confirmed_at"] = entry.get("observed_at")
+                if record["last_confirmed_at"] is None:
+                    continue
             if record["status"] == "last_confirmed_unconfirmed" and record["last_confirmed_at"] is not None:
                 last_confirmed.append(record)
             else:
@@ -239,10 +290,22 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         if latest is None:
             latest = last.get(slot)
         rc = radio_ctrl_items.get(slot, {})
-        cpu_val = source_node.get("cpu") if source_node.get("cpu") is not None else raw_timing.get("cpu")
+        cpu_source = source_node if source_node.get("cpu") is not None else raw_timing
+        cpu_val = cpu_source.get("cpu")
+        cpu_at = cpu_source.get("cpu_observed_at")
+        cpu_stale = (not available or paused_view or cpu_source.get("stale")
+                     or ("cpu_observed_at" in cpu_source and not _fresh(cpu_at, now, CPU_MAX_AGE)))
         mem_val = (mem.get("data") or {}).get("reported_used_percent")
+        if mem.get("status") == "stale" or (mem_val is not None and paused_view):
+            memory_status = "stale"
+        elif mem_val is not None:
+            memory_status = "observed"
+        else:
+            memory_status = "not_collected" if source == "desktop" else "unavailable"
         ssh_state = _ssh_connection_state(raw_timing, source_node, rc, paused=paused_view)
-        mem_state = source_node.get("state") or ("unknown" if not available else "unknown")
+        membership_at = source_node.get("observed_at")
+        expired = membership_at is not None and not _fresh(membership_at, now, MEMBERSHIP_MAX_AGE)
+        mem_state = "stale" if expired else source_node.get("state") or "unknown"
         cross_check_state = source_node.get("cross_check_status") or (
             "confirmed" if mem_state == "connected_observed" else (
                 mem_state if mem_state in ("peer_disagreement", "time_unaligned", "self_only", "peer_only") else (
@@ -255,11 +318,13 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "id": slot,
             "controller": slot,
             "registered": True,
+            "display_group": raw_timing.get("display_group"),
+            "display_group_error": bool(raw_timing.get("display_group_error")),
             "matches_filter": slot in matching_ids,
             "hostname": raw_timing.get("hostname"),
             "hostname_status": raw_timing.get("hostname_status"),
             "management_ip": raw_timing.get("management_ip"),
-            "status": timing.get("status") or source_node.get("state") or ("paused" if paused_view else "unknown"),
+            "status": timing.get("status") or ("paused" if paused_view else mem_state),
             "cpu": cpu_val,
             "memory": mem_val,
             "last_success_at": latest,
@@ -270,13 +335,15 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "resource_collection": {
                 "cpu": cpu_val,
                 "memory": mem_val,
-                "cpu_status": "observed" if cpu_val is not None else "unavailable",
-                "memory_status": "observed" if mem_val is not None else ("not_collected" if source == "desktop" else "unavailable"),
+                "cpu_observed_at": cpu_at,
+                "cpu_status": "unavailable" if cpu_val is None else ("stale" if cpu_stale else "observed"),
+                "memory_status": memory_status,
             },
             "membership": {
                 "state": mem_state,
                 "self_state": source_node.get("self_state"),
-                "role": source_node.get("role"),
+                "role": None if expired else source_node.get("role"),
+                "role_conflicts": [],
                 "peer_observations": source_node.get("peer_observations", 0),
                 "aligned_peer_observations": source_node.get("aligned_peer_observations"),
                 "observed_at": source_node.get("observed_at"),
@@ -284,7 +351,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 "unknown_peer_count": source_node.get("unknown_peer_count", 0),
             },
             "cross_check": {
-                "status": cross_check_state,
+                "status": "not_observed" if expired else cross_check_state,
                 "aligned_peers": source_node.get("aligned_peer_observations"),
             },
             "timing": {
@@ -301,6 +368,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "radio_db_status": rc.get("db_status"),
             "radio_last_db_commit_at": rc.get("last_db_commit_at"),
         })
+    if available and not paused_view:
+        _current_peer_evidence(cluster, nodes, now)
     visible_slots = {n["id"] for n in nodes}
     radio_ctrl_scope_ids = [slot for slot in ids if slot in matching_ids] if limited else ids
     if radio_obs and isinstance(radio_obs.get("controllers"), dict):

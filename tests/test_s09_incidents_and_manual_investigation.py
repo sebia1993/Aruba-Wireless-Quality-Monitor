@@ -97,13 +97,19 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.r1_token = self.view.token(self.samples_r1[-1].radio_id)
         self.r2_token = self.view.token(self.samples_r2[-1].radio_id)
 
-    def test_final_seven_main_menus_and_removed_duplicates(self):
+    def test_five_main_menus_preserve_secondary_routes_without_duplicates(self):
         for desktop, role in ((True, "operator"), (False, "operator"), (False, "admin")):
             html = operations_shell(desktop=desktop, role=role, csrf="fixture-csrf").decode("utf-8")
-            nav_views = re.findall(r'data-view="([^"]+)"', html)
+            navigation = html.split('<nav id="nav"', 1)[1].split("</nav>", 1)[0]
+            nav_views = re.findall(r'data-view="([^"]+)"', navigation)
+            self.assertEqual(re.findall(r'data-view="([^"]+)"', html),
+                             ["overview", "observations", "incidents", "diagnostics", "settings", "noc", "operations", "admin"])
+            self.assertIn('data-settings-tab="collection" data-view="operations"', html)
+            self.assertIn('data-settings-tab="advanced" data-view="admin"', html)
+            self.assertIn('id="noc-mode" data-view="noc"', html)
             self.assertEqual(
                 nav_views,
-                ["overview", "noc", "observations", "incidents", "settings", "operations", "admin"],
+                ["overview", "observations", "incidents", "diagnostics", "settings"],
             )
             for removed in ("workbench", "history", "radios", "clients", "rf"):
                 self.assertNotIn(f'data-view="{removed}"', html)
@@ -172,6 +178,77 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.assertEqual(f2["normal_samples"], 0)
         self.assertFalse(f2["precision"]["eligible"])
         self.assertEqual(f2["precision"]["reason"], "current_attested_congestion_required")
+
+    def test_controller_scope_precedes_raw_history_limit(self):
+        radio_id = self.samples_r1[-1].radio_id
+        self.store.save_cycle([
+            _radio(radio_id, f"site:{self.mac1}", "OLD-AP", "WLC-2", "5GHz", 36,
+                   self.now - 122000 + i * 60, 98) for i in range(2000)
+        ])
+        params = dict(target_kind="radio", target_id=self.r1_token, controller="WLC-1",
+                      start=self.now - 122100, end=self.now + 1)
+        result = run_manual_investigation(self.view, **params)
+        self.assertTrue(result["coverage"]["has_stored_history"])
+        self.assertEqual(result["findings"][0]["max_utilization"], 82)
+        self.assertEqual(result["coverage"]["total_samples"], 3)
+        direct = run_manual_investigation(self.view, target_kind="wlc", target_id="WLC-1",
+                                          start=params["start"], end=params["end"])
+        self.assertEqual(direct["coverage"]["total_samples"], 3)
+
+    def test_shared_physical_ap_is_scoped_before_identity_summary_and_drilldown(self):
+        from awqm.diagnostic_exports import prepare_export
+        from awqm.observations_view import summarize_aps
+        from awqm.operations_queries import query_fields, read_query
+        from urllib.parse import urlsplit
+
+        alias = _radio(f"site:{self.mac1}:0", f"site:{self.mac1}", "WLC-2-ALIAS",
+                       "WLC-2", "2.4GHz", 6, self.now, 98)
+        self.store.save(alias)
+        self.view.publish({"coherent_controllers": 2, "expected_controllers": 2, "mapped_radios": 2},
+                          [(self.samples_r1[-1].radio_id, self.now), (alias.radio_id, self.now)])
+        unscoped = summarize_aps(self.view, source="service", query="WLC-2-ALIAS")["rows"][0]
+        self.assertEqual(unscoped["radio_count"], 2)
+        scoped = summarize_aps(self.view, source="service", controller="WLC-1")["rows"][0]
+        self.assertEqual((scoped["ap_name"], scoped["controller"], scoped["radio_count"],
+                          scoped["max_utilization"]), ("AP-VOC-1", "WLC-1", 1, 42))
+        self.assertEqual(unscoped["id"], scoped["id"])
+        path = "/api/observations/ap?" + urlencode({"id": scoped["id"], "controller": "WLC-1"})
+        status, detail = read_query(urlsplit(path), self.view, lambda *_: None)
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["history"]["radio_ids"], [self.r1_token])
+        self.assertNotIn("WLC-2-ALIAS", json.dumps(detail))
+        query = urlencode({"id": self.r1_token, "page": 1, "controller": "WLC-1"})
+        status, radios = read_query(urlsplit("/api/ap-radios?" + query), self.view, lambda *_: None)
+        self.assertEqual(status, 200)
+        self.assertEqual([r["id"] for r in radios["rows"]], [self.r1_token])
+        params = dict(target_kind="ap", target_id=scoped["id"], start=self.now - 3600,
+                      end=self.now + 1, controller="WLC-1")
+        report = run_manual_investigation(self.view, **params)
+        self.assertEqual(report["target"]["ap_name"], "AP-VOC-1")
+        self.assertEqual(len(report["findings"]), 1)
+        for ext in ("csv", "html"):
+            url = "/api/incidents/manual-investigation." + ext + "?" + urlencode(params)
+            _, _, render = prepare_export(url, "operator", self.view, query_fields)
+            content = render()[2]
+            self.assertIn(b"AP-VOC-1", content)
+            self.assertNotIn(b"WLC-2-ALIAS", content)
+
+    def test_manual_investigation_and_exports_validate_controller_scope(self):
+        from awqm.diagnostic_exports import prepare_export
+        from awqm.operations_queries import query_fields
+        params = dict(target_kind="radio", target_id=self.r1_token, start=self.now - 3600,
+                      end=self.now + 1, controller="WLC-2")
+        with self.assertRaises(ValueError):
+            run_manual_investigation(self.view, **params)
+        for ext in ("csv", "html"):
+            path = "/api/incidents/manual-investigation." + ext + "?"
+            with self.assertRaises(ValueError):
+                prepare_export(path + urlencode(params), "operator", self.view, query_fields)
+            _, _, render = prepare_export(path + urlencode(params | {"controller": "WLC-1"}),
+                                          "operator", self.view, query_fields)
+            content = render()[2]
+            self.assertIn(b"WLC-1", content)
+            self.assertNotIn(b"WLC-2", content)
 
     def test_manual_investigation_empty_window_and_expired_client(self):
         # Empty historical window

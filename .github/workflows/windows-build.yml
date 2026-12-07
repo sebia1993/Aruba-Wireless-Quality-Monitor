@@ -239,6 +239,14 @@ jobs:
           Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.13/AWQM.exe' -OutFile $prior
           if ((Get-FileHash -LiteralPath $prior).Hash -ine 'dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c') { throw 'Published v1.0.13 digest mismatch' }
           ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.13' -Output standard-user-rc-upgrade.json
+      - name: Upgrade the pinned UI 3 preview with HA, credentials and appearance
+        shell: pwsh
+        run: |
+          $prior = Join-Path $env:RUNNER_TEMP 'AWQM-v1.0.29.exe'
+          Invoke-WebRequest 'https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe' -OutFile $prior
+          if ((Get-FileHash -LiteralPath $prior).Hash -ine 'c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb') { throw 'Published v1.0.29 digest mismatch' }
+          ./tools/hosted_standard_user_validation.ps1 -Installer installer/AWQM.exe -Previous $prior -FieldRC -PreviousVersion '1.0.29' -Output standard-user-ui3.json
+          if (!(Get-Content standard-user-ui3.json -Raw | ConvertFrom-Json).previous_rc_upgrade.ui3_ha_and_display_checked) { throw 'UI 3 upgrade evidence missing' }
       - name: Verify v1.0.18 upgrade and persistent operations under a standard user's token
         shell: pwsh
         run: |
@@ -263,6 +271,7 @@ jobs:
           path: |
             standard-user-launch.json
             standard-user-rc-upgrade.json
+            standard-user-ui3.json
             standard-user-unified.json
           if-no-files-found: warn
           retention-days: 7
@@ -494,6 +503,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -508,10 +518,31 @@ jobs:
         run: python -m tools.browser_validation --output browser-validation --display-channels chrome msedge
       - name: Check unified dashboard at two display sizes, scales and themes
         run: python -m tools.ui2_browser_validation --output browser-unified
+      - name: Check UI 3 controller geometry and untrusted labels
+        run: python -m tools.ui3_topology_validation --output browser-unified/topology
+      - name: Check UI 3 navigation, expiry and profile isolation
+        run: |
+          python -m tools.ui3_navigation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_columns_validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_settings_validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tools.ui3_session_validation
+      - name: Round-trip a profile through the pinned pre-UI 3 source
+        run: python -m tools.ui3_profile_rollback
+      - name: Verify scoped incidents, manual investigations and command-bound captures
+        run: python -m tools.ui3_incident_diagnostics
+      - name: Verify CLI stages and downloads without initiating SSH
+        run: python -m tools.ui3_read_actions
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
         run: python -m tools.aos810_replay_validation
+      - name: Exercise scheduled collection across both live observation and NOC screens
+        run: |
+          python -m tools.ui3_performance --cycles 120 --soak-seconds 130 | Tee-Object -FilePath browser-unified/soak.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Ten concurrent Chromium sessions on the full synthetic inventory
         run: python -m tools.browser_load_validation --active-collection --output browser-load-validation
       - uses: actions/upload-artifact@v4

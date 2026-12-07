@@ -95,8 +95,10 @@ def run_manual_investigation(
     source="service",
     role="operator",
     manual_available=None,
+    controller="",
 ):
     """Analyze retained historical Radio data and overlapping Incidents without SSH or DB writes."""
+    validate_filters(controller, "")
     if target_kind not in _TARGET_KINDS:
         raise ValueError("invalid target_kind")
     if resolution not in WINDOWS:
@@ -112,6 +114,7 @@ def run_manual_investigation(
         raise ValueError("invalid target_id")
     if target_kind == "wlc":
         validate_filters(target_id, "")
+        controller = controller or target_id
     elif not _HEX32.fullmatch(target_id):
         raise ValueError("invalid opaque target_id")
 
@@ -119,7 +122,7 @@ def run_manual_investigation(
         now = int(view.clock())
         meta = dict(view.meta)
         available = bool(meta.get("available") and 0 <= now - meta.get("published_at", 0) <= 20)
-        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(now)
+        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(now, controller=controller)
 
         target_info = {
             "kind": target_kind,
@@ -159,7 +162,7 @@ def run_manual_investigation(
             )
         elif target_kind == "ap":
             records, _, _ = _build_physical_ap_groups(
-                view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=None
+                view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, controller_filter=controller
             )
             ap = next((rec for rec in records if rec["id"] == target_id), None)
             if ap is not None:
@@ -218,6 +221,9 @@ def run_manual_investigation(
             else:
                 target_info.update(label=f"임시 단말 {target_id[:16]} (만료/미확인)", resolved=False)
 
+        if controller and target_info["controller"] != controller:
+            raise ValueError("target outside controller scope")
+
     # Read retained SQLite history for each resolved Radio (read-only, zero SSH).
     raw = resolution == "raw"
     time_field = "observed_at" if raw else "bucket"
@@ -238,7 +244,7 @@ def run_manual_investigation(
         attested_now = _quality_visible(row, not available, now)
         if attested_now:
             any_attested_radio = True
-        hist = view.history(row["id"], start, end, resolution)
+        hist = view.history(row["id"], start, end, resolution, controller=controller if raw else "")
         h_rows = hist["rows"]
         if hist["truncated"]:
             any_history_truncated = True
@@ -427,6 +433,8 @@ def run_manual_investigation(
         missing_and_limits.append("조회 상한으로 일부 Radio 또는 과거 표본이 생략되었습니다. 대상을 좁히거나 기간을 줄여 확인하세요.")
     if not related_incidents:
         missing_and_limits.append("지정 기간에 자동 기록된 정식 장애 이력이 없습니다 (자동 이력 없이도 보유 자료 기반 수동 분석을 수행함).")
+    if controller and not raw:
+        missing_and_limits.insert(0, "선택 WLC에 현재 속한 Radio의 집계 이력입니다. 과거 집계에는 WLC 정보가 없어 소속 변경 전 표본도 포함될 수 있습니다.")
     if resolution != "raw":
         missing_and_limits.append("5분/1시간 집계는 완료된 과거 일자의 비무효 집계만 조회합니다.")
 

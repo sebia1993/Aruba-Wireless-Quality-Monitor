@@ -325,7 +325,9 @@ def _attach_capture_sidecars(command_diagnostics, capture_lookup):
         item = dict(entry)
         if capture_lookup is not None and item.get("controller") and item.get("command"):
             try:
-                item["capture"] = capture_lookup(item["controller"], item["command"], item.get("status"))
+                item["capture"] = capture_lookup(
+                    item["controller"], item["command"], item.get("status"), item.get("source_run_id")
+                )
             except Exception:
                 item["capture"] = None
         out.append(item)

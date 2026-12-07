@@ -49,6 +49,9 @@ class HeaderBudget:
 class BoundedLocalHTTPServer(ThreadingHTTPServer):
     """Loopback ThreadingHTTPServer with bounded concurrency and per-socket timeout."""
     daemon_threads = True
+    # Absorb the desktop shell's parallel asset connections on Python 3.12/3.13.
+    # Waiting TCP connections do not bypass the worker semaphore or socket timeout.
+    request_queue_size = DEFAULT_LOCAL_MAX_CONNECTIONS
 
     def __init__(
         self,

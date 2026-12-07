@@ -259,7 +259,7 @@ window.AwqmDiagnosticCharts = (() => {
       return box;
     }
 
-    function physicalApPanel(r, expectedGroup = null) {
+    function physicalApPanel(r, expectedGroup = null, controller = "") {
       const panel = el("section", null, "physical-ap-panel"), out = el("div"), button = el("button", "동일 물리 AP Radio 조회");
       panel.append(el("h3", "동일 물리 AP의 Radio"), el("p", "저장된 식별 관계 기준 · 이름/IP로 합치지 않음 · AP Up/Down 및 전체 Radio 수 확정 아님"), button, out);
       let serial = 0;
@@ -269,7 +269,9 @@ window.AwqmDiagnosticCharts = (() => {
         button.disabled = true;
         out.replaceChildren(el("p", "조회 중"));
         try {
-          const value = await request("/api/ap-radios?" + new URLSearchParams({id: r.id, page: String(page)}));
+          const params = new URLSearchParams({id: r.id, page: String(page)});
+          if (controller) params.set("controller", controller);
+          const value = await request("/api/ap-radios?" + params);
           if (isExpired() || getSelected() !== wanted || attempt !== serial) return;
           out.replaceChildren();
           if (!value.identity_available || !interestKey("aps", value.group_id) || (expectedGroup !== null && value.group_id !== expectedGroup)) {

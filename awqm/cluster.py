@@ -14,6 +14,9 @@ AP_LOAD="show lc-cluster load distribution ap"
 CLIENT_LOAD="show lc-cluster load distribution client"
 LOAD_COMMANDS=(AP_LOAD,CLIENT_LOAD)
 CLUSTER_COMMANDS=(MEMBERSHIP,AP_LOAD,CLIENT_LOAD)
+CPU_MAX_AGE = 90
+MEMBERSHIP_MAX_AGE = 120
+PEER_ALIGNMENT = 30
 
 _SECRET_LINE=re.compile(r"(?i)\b(?:vrrp\s+passphrase|passphrase|password|shared[\s_-]*key|secret|profile\s+name)\b")
 _CLUSTER_TITLES={
@@ -183,8 +186,8 @@ class ClusterMonitor:
 
     def _candidate_healthy(self,frames,source,now):
         frame=frames.get(source) or {}
-        cpu=self._fresh(frames,source,"show cpuload",now,90)
-        membership=self._fresh(frames,source,MEMBERSHIP,now,120)
+        cpu=self._fresh(frames,source,"show cpuload",now,CPU_MAX_AGE)
+        membership=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
         if not (frame.get("connected") and cpu and cpu.data<70 and membership):
             return False
         self_rows=[x for x in membership.data if x["type"]=="self" and x["address"]==self.targets[source] and x["state"]=="CONNECTED"]
@@ -199,7 +202,7 @@ class ClusterMonitor:
         """Discover disjoint cluster groups from fresh CONNECTED memberships without exposing IPs."""
         obs_ips={}
         for source,address in self.targets.items():
-            m=self._fresh(frames,source,MEMBERSHIP,now,120)
+            m=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
             if not m:continue
             rows={x["address"]:x for x in m.data}
             if address not in rows or rows[address]["type"]!="self" or rows[address]["state"]!="CONNECTED":
@@ -279,9 +282,9 @@ class ClusterMonitor:
     def report(self,frames,now):
         memberships={};cpu_rows={};unknown_members=0;unknown_by_source={}
         for source,address in self.targets.items():
-            r=self._fresh(frames,source,MEMBERSHIP,now,120)
-            cpu=self._fresh(frames,source,"show cpuload",now,90)
-            cpu_rows[source]=None if cpu is None else cpu.data
+            r=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
+            cpu=self._fresh(frames,source,"show cpuload",now,CPU_MAX_AGE)
+            cpu_rows[source]=cpu
             if not r:continue
             rows={x["address"]:x for x in r.data}
             if address not in rows or rows[address]["type"]!="self":continue
@@ -304,8 +307,9 @@ class ClusterMonitor:
                 r=rows[address]
                 if r["type"]!="peer":continue
                 peers.append(r["state"])
-                if own and abs(at-own[0])<=30:aligned.append(r["state"])
-                links.append({"from":observer,"to":target,"state":r["state"],"link":r["link"],"observed_at":at})
+                if own and abs(at-own[0])<=PEER_ALIGNMENT:aligned.append(r["state"])
+                links.append({"from":observer,"to":target,"state":r["state"],"link":r["link"],
+                              "observed_at":at,"role":r.get("role")})
             # Freshness alone does not make separate snapshots simultaneous.
             # Keep every directional observation, but do not cross-check
             # self against a peer outside the approved 30-second window.
@@ -330,7 +334,9 @@ class ClusterMonitor:
                 "unknown":"not_observed",
             }[status]
             frame_info=frames.get(target) or {}
-            node={"controller":target,"cpu":cpu_rows[target],"state":status,
+            cpu=cpu_rows[target]
+            node={"controller":target,"cpu":cpu.data if cpu else None,"state":status,
+                  "cpu_observed_at":cpu.observed_at if cpu else None,
                   "connected":bool(frame_info.get("connected")),
                   "collection_timing":frame_info.get("collection_timing", {}),
                   "role":own[1][address]["role"] if own else None,
@@ -362,7 +368,7 @@ class ClusterMonitor:
             if (fwd and rev and fwd.get("state")=="CONNECTED" and rev.get("state")=="CONNECTED"
                     and na["state"]=="connected_observed" and nb["state"]=="connected_observed"):
                 times=[na.get("observed_at"),nb.get("observed_at"),fwd.get("observed_at"),rev.get("observed_at")]
-                if all(isinstance(at,(int,float)) and 0<=now-at<=120 for at in times) and max(times)-min(times)<=30:
+                if all(isinstance(at,(int,float)) and 0<=now-at<=MEMBERSHIP_MAX_AGE for at in times) and max(times)-min(times)<=PEER_ALIGNMENT:
                     confirmed_at=min(times)
             if confirmed_at is not None:
                 self.last_confirmed_links[(a,b)]={"from":a,"to":b,"link":link_type,"observed_at":confirmed_at}
@@ -455,6 +461,11 @@ class ClusterMonitor:
                     "last_success_at":last_ok,
                     "attempt_at":attempt_at,
                     "next_due_at":next_due,
+                    "source_run_id":cmd_info.get("source_run_id"),
+                    "membership_run_id":mem_info.get("source_run_id"),
+                    "membership_attempt_at":mem_info.get("attempt_at"),
+                    "membership_last_success_at":mem_info.get("last_success_at"),
+                    "membership_next_due_at":mem_info.get("next_due_at"),
                     "membership_status":mem_info.get("status") or ("success" if source in memberships else "not_run"),
                     "membership_observed_at":memberships[source][0] if source in memberships else mem_info.get("observed_at"),
                     "diagnostics":cmd_info.get("diagnostics") or (reading.diagnostics if reading is not None else None),

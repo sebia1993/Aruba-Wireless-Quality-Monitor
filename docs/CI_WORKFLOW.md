@@ -19,7 +19,7 @@ Require the intended branch and SHA, a completed successful full run, and all si
 
 [qualified-release.yml](../.github/workflows/qualified-release.yml) keeps preview and stable publication separate. Normal pushes never publish a release.
 
-Preview publication allows manual dispatch only from `feature/unified-launcher`, `feature/awqm-tray-status`, or `feature/routine-raw-viewer`. The prior `AWQM release request: vX.Y.Z RUN_ID SOURCE_SHA` push request remains available only on `feature/unified-launcher`. Preview tags may use `vX.Y.Z` or `vX.Y.Z-rc.N` (positive N); `VERSION.txt` must match the numeric version. The full run must have the same head branch as the publication request. Preview assets remain `prerelease=true` and `latest=false`.
+Preview publication allows manual dispatch only from `feature/unified-launcher`, `feature/awqm-tray-status`, `feature/routine-raw-viewer`, or `feature/ui-3.0-simplification`. The prior `AWQM release request: vX.Y.Z RUN_ID SOURCE_SHA` push request remains available only on `feature/unified-launcher`. Preview tags may use `vX.Y.Z` or `vX.Y.Z-rc.N` (positive N); `VERSION.txt` must match the numeric version. The full run must have the same head branch as the publication request. Preview assets remain `prerelease=true` and `latest=false`.
 
 Stable publication requires the owner's explicit authorization and a **push to `main`** whose complete commit message is:
 

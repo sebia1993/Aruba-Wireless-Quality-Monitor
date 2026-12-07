@@ -1093,7 +1093,7 @@ window.AwqmDiagnosticPanels = (() => {
       return root;
     }
 
-    function maintenancePanel(value) {
+    function maintenancePanel(value, local = false) {
       const root = el("div");
       root.append(el("h3", "DB 백업 및 데이터 보존"));
       if (!value?.available) {
@@ -1121,7 +1121,7 @@ window.AwqmDiagnosticPanels = (() => {
         el("p", "데이터 보존: " + (value.retention_enabled ? "보호된 정책 승인됨" : "자동 삭제 비활성") + " · 최근 시도 " + kst(value.last_retention_attempt)),
         el("p", "정책 기준: 원본 " + (days.raw ?? "—") + "일 · 5분 " + (days.five_minute ?? "—") + "일 · 1시간 " + (days.hourly ?? "—") + "일 · 단말 접속 " + (days.association ?? "—") + "일 · 종료된 장애 " + (days.closed_incident ?? "—") + "일 · 감사 " + (days.audit ?? "—") + "일"),
         el("p", "백업 보관 만료: " + (value.archive_expiration_days == null ? "자동 삭제 비활성" : value.archive_expiration_days + "일") + " · 최근 시도 " + kst(value.last_archive_retention_attempt)),
-        el("p", "위 값은 서비스에서 승인된 적용 상태입니다. 삭제 기준을 충족하지 못한 데이터는 더 오래 남을 수 있습니다. 경로 및 자격 증명은 표시하지 않습니다. 보존 정책 변경은 보호된 로컬 관리자 절차로만 수행합니다."));
+        el("p", local ? "로컬 유지보수의 마지막 확인 상태입니다. 삭제 조건이 충족되지 않으면 데이터가 더 오래 남을 수 있습니다." : "위 값은 서비스에서 승인된 적용 상태입니다. 삭제 기준을 충족하지 못한 데이터는 더 오래 남을 수 있습니다. 경로 및 자격 증명은 표시하지 않습니다. 보존 정책 변경은 보호된 로컬 관리자 절차로만 수행합니다."));
       return root;
     }
 

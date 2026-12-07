@@ -142,6 +142,7 @@ class ControllerWorker:
         self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode)
         self.session=None;self.next_connect=clock()+offset;self.failures=0
         self.blocked=None;self.disabled=set();self.latest={};self.outcomes={}
+        self.cluster_capture_runs = {}
         self.generation=0
         self.instance_id=uuid4().hex
         self.lock=Lock()
@@ -370,6 +371,7 @@ class ControllerWorker:
         r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
         self.outcomes[name]=r
+        self.cluster_capture_runs.pop(name, None)
         if name in TRACKED_PIPELINE_COMMANDS:
             attempt_at=(r.diagnostics or {}).get("attempt_at") if isinstance(r.diagnostics,dict) else None
             self.command_attempts[name]=(int(attempt_at) if attempt_at is not None else wall_now,self.generation)
@@ -532,7 +534,8 @@ class ControllerWorker:
                     )
                     r=self._record(p.name,status,diagnostics=diag_dict)
                     if capture_cluster is not None and p.name in CLUSTER_COMMANDS:
-                        capture_cluster(p.name,reply,status=status,parsed=None,diagnostics=r.diagnostics)
+                        self.cluster_capture_runs[p.name] = capture_cluster(
+                            p.name, reply, status=status, parsed=None, diagnostics=r.diagnostics)
                 elif p.name in DIAGNOSTIC_COMMANDS:
                     ctx=ParseContext.from_reply(reply,attempt_at=attempt_at,last_success_at=prev_success_at)
                     try:
@@ -563,13 +566,15 @@ class ControllerWorker:
                         r=self._record(p.name,"success",result,diagnostics=ctx.diagnostics.to_dict())
                         self.failures=0
                         if capture_cluster is not None:
-                            capture_cluster(p.name,reply,status="parsed",parsed=result,diagnostics=r.diagnostics)
+                            self.cluster_capture_runs[p.name] = capture_cluster(
+                                p.name, reply, status="parsed", parsed=result, diagnostics=r.diagnostics)
                     except (ParseError,ValueError,TypeError) as exc:
                         cluster_reason,diag_code=classify_cluster_parse_error(exc)
                         ctx.diagnostics.reason_code=diag_code if diag_code in PARSE_REASON_LABELS else "FIELD_INVALID"
                         r=self._record(p.name,"parse_error",reason=cluster_reason,diagnostics=ctx.diagnostics.to_dict())
                         if capture_cluster is not None:
-                            capture_cluster(p.name,reply,status="parse_error",parsed=None,diagnostics=r.diagnostics)
+                            self.cluster_capture_runs[p.name] = capture_cluster(
+                                p.name, reply, status="parse_error", parsed=None, diagnostics=r.diagnostics)
                 else:
                     try:
                         result=PARSERS[p.name](raw)
@@ -725,6 +730,7 @@ class ControllerWorker:
                 else:
                     cmd_next_due = None
                 command_status[cmd] = {
+                    "source_run_id": self.cluster_capture_runs.get(cmd) if out is not None else None,
                     "status": out.status if out is not None else ("disabled" if cmd in self.disabled else "not_run"),
                     "reason": (out.reason or (out.diagnostics or {}).get("reason_code") or "") if out is not None else "",
                     "observed_at": out.observed_at if out is not None else None,

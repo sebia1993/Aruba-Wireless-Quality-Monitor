@@ -1,3 +1,39 @@
+# AWQM UI 3.0 · 2026-12-07 13:45 KST · Codex · Phase 5–6 재검증 · 후보 교체 · CI_PENDING
+
+82a2573326d217c1b35c42dc0e1c36cb6b73b33c는 [47750737273](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47750737273) browser-ui에서 수집 출처가 표시되지 않아 FAILED·STALE이다. 이 빌드의 게시·재사용을 금지한다. 별도로 macOS에서 관측→현황 전환 대기 초과가 1회 있었다. 최초 실패 원인은 미확정이다. Chromium에서 구조 진단 또는 편집기 요청을 각각 차단해 두 증상을 재현했다. 이제 구조 진단을 제공하지 못하면 안내와 함께 기본 수집 표를 보존하며, 편집기가 없으면 원문 요청을 차단하고 메뉴 이동을 유지한다. 루프백의 대기열을 24로 지정하고 처리 한도·시간 제한은 유지했다. 결함 주입 전 실패, 보완 후 browser_device_validation·ui3_incident_diagnostics·런타임 안정성 5건 통과.
+
+다음은 이 기록을 포함한 전용 브랜치 새 HEAD로 전체 Windows 6개 작업과 로컬 검사를 재실행하는 것이다. 새 후보를 고정하고 해당 실행과 artifact만 판정한다. 모두 통과하면 v1.0.30-rc.1을 게시하고 재다운로드를 대조한다. 현장·Windows 셸 수동 확인은 별도다.
+
+[공통 진행 원장](UI_3_PROGRESS.md) · [지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md) · 아래는 이전 기록이다.
+
+# AWQM UI 3.0 · 2026-12-07 13:38 KST · Codex · Phase 5 확인 · Phase 6 후보 준비
+
+[리뷰 22건](../UI_3_REVIEW.md) 구현 통합 완료. d01eae9·c173ea9 세션, f7fce83 요청량과 큐, c3e8cf7 0행 BSS·서비스 용량, b4c585f 과거 장애·수동 조사·원문·분석 복귀를 반영했다. 9aa02a2에 1.0.30과 릴리스 노트 및 세부 추적표가 있다. [재검증](../UI_3_VALIDATION.md)에서 macOS 전체 1,163건 중 1,124건 성공·39건 제외·실패 0, 실제 브라우저 회귀 통과. 새 후보에서 두 화면 장기 갱신과 동일 조건 성능 비교를 다시 수행한다.
+
+다음 작업은 이 문서를 포함해 고정한 전용 브랜치 원격 HEAD에서 windows-build.yml workflow_dispatch의 SHA·6개 작업·동일 시도를 확인하고, 로컬 비교·설치 파일·출처 검사까지 성공하면 qualified-release.yml로 v1.0.30-rc.1을 게시하는 것이다. 후보 고정 후에는 원격 실행을 먼저 조회하고 게시·재다운로드 검증 전에는 HEAD를 이동하지 않는다. 기존 프리릴리스, main·latest는 유지한다.
+
+[공통 진행 원장](UI_3_PROGRESS.md) · [지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md) · 아래는 이전 기록이다.
+
+# AWQM UI 3.0 · 2026-12-07 13:31 KST · Codex · REOPENED · Phase 2–5
+
+소유자가 1.0.29 재검토 22건과 검증 사각지대 수정, 전용 브랜치 재검증과 새 프리릴리스를 승인했다. 기존 원격 3310bcb, main 122e139, 지시서 v1.1.0 및 이전 게시 기록을 대조했다. [22건 인수 조건](../UI_3_REVIEW.md). 5bfab02, 765b4ac, d3a557b에서 01·03·05–17·22를 통합했다. macOS Chromium 루프백에서 ui3_session_validation(관리자 CL02 20행 제거, 운영자 403, 쓰기 직전 쿠키 교체, 서버 폐기), ui3_columns_validation, ui3_settings_validation, ui3_navigation, ui3_topology_validation과 실제 이전 코드의 ui3_profile_rollback을 확인했다. ui3_read_actions의 라이트 앱/다크 OS 대비가 1.18에서 14.37로 바뀌었다. 9d8f7f9의 설치·왕복 시험은 Windows 대기 중이다.
+
+다음은 02·04·18–21 장애·진단 통합, 독립 검토, 전체 회귀와 두 화면 장기 갱신, 1.0.30 버전 및 노트 고정, windows-build.yml 수동 실행과 자격 확인이다. 별도 숫자 버전은 이전 프리릴리스의 동일 버전 실행 경로를 피하기 위한 선택이다. 과거 1.0.29의 CI 근거는 신규 후보에 전용하지 않는다. main, latest, 메일은 승인 범위 밖이다.
+
+[공통 진행 원장](UI_3_PROGRESS.md) · [지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md) · 아래는 이전 기록이다.
+
+# AWQM UI 3.0 · 2026-12-07 13:10 KST · Codex
+
+**PUBLISHED_VERIFIED** · 전용 브랜치 `feature/ui-3.0-simplification`에서 승인된 프리릴리스까지 완료했다. [Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998) 및 [게시 워크플로](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47747181136) 모두 workflow_dispatch, attempt 1, 소스 `f0e64fc88737c465b6961db9057b8f92c907f117`에서 성공했다.
+
+[v1.0.29-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.29-rc.1) · [AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe) · 44,690,944바이트 · SHA-256 `c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb`
+
+[공통 진행 원장](UI_3_PROGRESS.md) · [검증과 제한](../UI_3_VALIDATION.md) · [운영 안내](../UI_3_OPERATIONS.md) · [기능 추적표](../UI_3_FEATURE_MAP.md) · [실행 지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md)
+
+인계 커밋은 문서·화면 증거에 한정한다. 다음 세션은 태그와 후보 SHA를 먼저 대조하고 게시를 반복하지 않는다. main·정식 latest·메일은 변경하지 않았다. 실제 장비와 72시간 운영, Windows 11 인수는 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED 상태다. 아래는 이전 작업 이력이다.
+
+---
+
 # AWQM 안정성·동시성·유지보수성 개선 인계 (`feature/awqm-stability-hardening`)
 
 - **작업 브랜치**: `feature/awqm-stability-hardening` (기준 `origin/main`: `9c67b237fe1c018734a2edd3264ef305bcc067cf`, `main` 직접 수정 없음)

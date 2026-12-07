@@ -1,0 +1,114 @@
+"""Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+from tools.browser_device_validation import server
+
+
+def verify_kpi_scope(p):
+    # Returning through the menu keeps local list state. A KPI opens its own population.
+    p.locator("#global-wlc").select_option("WLC-1")
+    expect(p.locator('.controller-card[data-filter-match="false"]')).to_have_count(1)
+    overview = p.locator("#nav [data-view=overview]")
+    radio = p.locator('[data-focus-key="kpi-radios"]')
+    radio.click()
+    for key, value in (("band", "5GHz"), ("freshness", "observed"), ("risk", "WATCH")):
+        p.locator("#obs-hub-" + key).select_option(value)
+    overview.click()
+    p.locator("#nav [data-view=observations]").click()
+    expect(p.locator("#obs-hub-risk")).to_have_value("WATCH")
+    overview.click()
+    with p.expect_request(lambda r: r.url.endswith("/api/desktop/analysis")
+                          and r.post_data_json["source"].startswith("/api/radios?")) as request:
+        radio.click()
+    params = parse_qs(urlsplit(request.value.post_data_json["source"]).query)
+    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"]}, params
+    for key in ("band", "freshness", "risk"):
+        expect(p.locator("#obs-hub-" + key)).to_have_value("")
+    p.locator("#nav [data-view=incidents]").click()
+    p.locator("[data-inc-tab=manual]").click()
+    overview.click()
+    p.locator('[data-focus-key="kpi-incidents"]').click()
+    expect(p.locator("[data-inc-tab=current]")).to_have_attribute("aria-selected", "true")
+    expect(p.locator("#global-wlc")).to_have_value("WLC-1")
+    overview.click()
+    p.locator("#global-wlc").select_option("")
+    expect(p.locator('.controller-card[data-filter-match="true"]')).to_have_count(2)
+    p.locator('[data-focus-key="kpi-wlc"]').click()
+    expect(p.locator('[data-focus-key^="obs-wlc-"]')).to_have_count(2)
+    overview.click()
+
+
+def verify():
+    with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp).resolve()) as (base, token, devices):
+        profile = {"action":"configure", "username":"fixture", "password":"fixture-only", "remember":False,
+                   "hosts":["192.0.2.11", "192.0.2.12"]}
+        devices.dispatch(profile)
+        browser = pw.chromium.launch()
+        try:
+            p = browser.new_page(viewport={"width":1366, "height":768}, color_scheme="light")
+            p.set_default_timeout(5000)
+            errors = []
+            p.on("pageerror", lambda e: errors.append(type(e).__name__))
+            p.goto(base + "#settings=" + token)
+            cards = p.locator(".controller-card")
+            expect(cards).to_have_count(2)
+            expect(p.locator("html")).to_have_attribute("data-theme", "dark")
+            verify_kpi_scope(p)
+            second = p.locator(".controller-card[data-controller=WLC-2]")
+            second.click()
+            expect(p.locator("#close")).to_be_focused()
+            with p.expect_response(lambda r: r.url.endswith("/api/desktop/analysis")
+                                   and "overview" in r.request.post_data_json["source"]):
+                p.locator("#refresh").evaluate("b=>b.click()")
+            expect(p.locator("#content")).to_have_attribute("aria-busy", "false")
+            p.keyboard.press("Escape")
+            expect(second).to_be_focused()
+            p.locator("#nav [data-view=observations]").click()
+            p.locator("#global-wlc").select_option("WLC-1")
+            p.locator('[data-focus-key="obs-wlc-WLC-1"]').click()
+            expect(p.locator("#detailBody")).to_contain_text("WLC-1")
+            p.locator("#global-wlc").select_option("WLC-2")
+            expect(p.locator("#detail")).to_be_hidden()
+            expect(p.locator("#obs-hub-wlc")).to_have_value("WLC-2")
+            p.locator("#nav [data-view=settings]").click()
+            columns = p.locator("#device-health .column-settings")
+            expect(columns).to_be_enabled()
+            columns.focus()
+            p.evaluate("window.awqmRefreshDevices()")
+            expect(columns).to_be_focused()
+            p.locator("[data-settings-tab=display]").click()
+            p.go_back()
+            expect(p.locator("[data-settings-tab=devices]")).to_have_attribute("aria-pressed", "true")
+            p.go_forward()
+            expect(p.locator("#display-theme")).to_be_visible()
+            assert p.evaluate("Object.keys(history.state).sort().join(',')") == "awqm,tab"
+            devices.dispatch(profile | {"hosts":[]})
+            p.evaluate("window.awqmRefreshDevices()")
+            p.locator("#nav [data-view=overview]").click()
+            expect(p.locator("#content")).to_have_attribute("aria-busy", "false")
+            expect(cards).to_have_count(0)
+            expect(p.locator("#global-wlc option")).to_have_count(1)
+            p.evaluate("() => {Element.prototype.requestFullscreen=()=>Promise.reject(new Error('fixture'));}")
+            p.locator("#noc-mode").click()
+            expect(p.locator("body")).to_have_attribute("data-screen", "noc")
+            p.keyboard.press("Escape")
+            expect(p.locator("#noc-mode")).to_be_focused()
+            expect(p.locator("body")).to_have_attribute("data-screen", "overview")
+            p.locator("#nav [data-view=settings]").click()
+            p.locator("[data-settings-tab=data]").click()
+            expect(p.locator("#desktop-storage dd")).to_have_count(5)
+            p.route("**/api/desktop/devices", lambda r: r.fulfill(status=403, json={"error":"expired"}))
+            p.evaluate("window.awqmRefreshDevices()")
+            expect(p.locator("#desktop-storage")).to_be_hidden()
+            expect(p.locator("#desktop-storage")).to_be_empty()
+            assert not errors and not devices.monitor.requests
+            print("PASS UI3 navigation, focus, controller removal, fullscreen fallback, history, SSH=0")
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    verify()

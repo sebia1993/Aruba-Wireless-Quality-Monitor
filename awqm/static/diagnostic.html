@@ -1,19 +1,20 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AWQM · 무선 품질 관제</title>
 <link rel="icon" href="/app.ico"><link rel="stylesheet" href="/diagnostic.css">{{DEVICE_STYLES}}<link rel="stylesheet" href="/unified.css"></head>
-<body data-host="{{HOST_KIND}}">
+<body data-session-view="{{SESSION_VIEW}}" data-preference-scope="{{PREFERENCE_SCOPE}}" data-host="{{HOST_KIND}}">
 <a class="skip-link" href="#workspace">본문으로 이동</a>
 <aside class="sidebar"><div class="brand"><img src="/app.ico" width="37" height="37" alt=""><div><h1>AWQM</h1><p>Wireless Operations</p></div></div>
-<div id="device-nav"><nav id="nav" aria-label="관제 화면"><button type="button" data-view="overview" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>종합 현황</button>
-<button type="button" data-view="noc"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M8 21h8 M12 17v4 M6 11h3l2-4 3 7 2-3h2"/></svg>NOC 상황판</button>
-<button type="button" data-view="observations"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12c5-7 15-7 20 0 M5 15c4-5 10-5 14 0 M9 18c2-2 4-2 6 0 M12 21v-1"/></svg>실시간 관측</button>
-<button type="button" data-view="incidents"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l9 16H3z M12 9v4 M12 16v.5"/></svg>장애 관리</button>
-<button type="button" data-view="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v7H3z M3 14h18v7H3z M6 6h2 M6 17h2"/></svg>장비 설정</button>
-<button type="button" data-view="operations"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18 M3 12h18 M3 19h18 M8 3v4 M16 10v4 M10 17v4"/></svg>운영 설정</button>
-<button type="button" data-view="admin"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l8 3v6c0 5-4 8-8 11-4-3-8-6-8-11V5z"/></svg>운영 관리</button></nav></div>
+<div id="device-nav"><nav id="nav" aria-label="관제 화면"><button type="button" data-view="overview" aria-label="종합 현황" title="종합 현황" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span>종합 현황</span></button>
+
+<button type="button" data-view="observations" aria-label="실시간 관측" title="실시간 관측"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12c5-7 15-7 20 0 M5 15c4-5 10-5 14 0 M9 18c2-2 4-2 6 0 M12 21v-1"/></svg><span>실시간 관측</span></button>
+<button type="button" data-view="incidents" aria-label="장애 관리" title="장애 관리"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l9 16H3z M12 9v4 M12 16v.5"/></svg><span>장애 관리</span></button>
+<button type="button" data-view="diagnostics" aria-label="수집 진단" title="수집 진단"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3z M6 9l4 3-4 3 M13 15h5"/></svg><span>수집 진단</span></button>
+<button type="button" data-view="settings" aria-label="환경 설정" title="환경 설정"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v7H3z M3 14h18v7H3z M6 6h2 M6 17h2"/></svg><span>환경 설정</span></button>
+
+</nav></div>
 <div class="session-tools"><p id="role">권한: {{ROLE}}</p><p id="ws-status" role="status" aria-live="polite">갱신 대기</p><form class="service-signout" action="/auth/logout" method="post"><input type="hidden" name="csrf" value="{{CSRF}}"><button>로그아웃</button></form></div></aside>
-<main id="workspace" tabindex="-1"><header class="topbar"><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="topbar-diagnostics" class="topbar-diag-btn" type="button">수집 진단</button><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 시스템</button></header>
-<div class="workspace-body"><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
+<main id="workspace" tabindex="-1"><header class="topbar"><button type="button" id="menu-toggle" aria-label="메뉴 접기" aria-controls="nav" aria-expanded="true">☰</button><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="topbar-diagnostics" class="topbar-diag-btn" type="button">수집 진단</button><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 다크</button></header>
+<div class="workspace-body"><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><button type="button" id="noc-mode" data-view="noc">NOC 모드</button><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
 <form id="global-search" role="search" aria-label="통합 검색">
   <label class="visually-hidden" for="global-query">통합 검색</label>
   <div class="search-actions"><input id="global-query" type="search" maxlength="128" autocomplete="off" placeholder="AP · WLC · 단말 · 장애 ID 검색"><button type="submit">검색</button><label class="global-wlc-field"><span>WLC</span><select id="global-wlc" aria-label="기본 WLC 선택"><option value="">전체 WLC</option></select></label><button id="interest-open" type="button">관심 대상</button></div>
@@ -22,7 +23,16 @@
 </form>
 <div class="notice" id="notice" role="status">저장된 관측을 확인하고 있습니다.</div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
+<div id="settings-tabs" role="group" aria-label="환경 설정 분류" hidden>
+<button type="button" data-settings-tab="devices">장비 관리</button>
+<button type="button" data-settings-tab="groups">그룹 관리</button>
+<button type="button" data-settings-tab="account">계정 관리</button>
+<button type="button" data-settings-tab="collection" data-view="operations">수집 설정</button>
+<button type="button" data-settings-tab="data">데이터 관리</button>
+<button type="button" data-settings-tab="display">화면 설정</button>
+<button type="button" data-settings-tab="advanced" data-view="admin">고급 설정</button>
+</div>
 <div id="content"></div>
 {{DEVICE_WORKSPACE}}
-<section id="detail" hidden aria-label="상세 관측"><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
+<section id="detail" hidden aria-label="상세 관측"><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="expand-detail" hidden>전체 분석 열기</button><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
 </div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>

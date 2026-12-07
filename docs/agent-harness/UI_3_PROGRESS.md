@@ -1,0 +1,106 @@
+# AWQM UI 3.0 공통 진행 원장
+
+- [지시서 v1.1.0](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md) · [기능 추적과 실행 순서](../UI_3_FEATURE_MAP.md)
+- 전용 브랜치 `feature/ui-3.0-simplification`, 최초 main `122e139b95295c9047fef61fd1e43f730c389598` (1.0.27)
+- 2026-12-07 12:38 KST Codex · 진행 중. 새 기록은 아래 시간순으로 추가한다. 마지막 동기화는 다음 기록 또는 원격 로그로 확인한다.
+- 최초 조회에서 원격 브랜치·원장·해당 CI 없음. 기존 v1.0.28-rc.1은 별도 개선 브랜치 fbb8f8f. 정식 latest v1.0.21. 후보 미고정, NOT_PUBLISHED. main 병합, 정식 전환, 배포 메일, 사내 WLC 시험 제외.
+
+|Phase|상태|증거와 다음 실행|
+|---|---|---|
+|0 기준선|VERIFIED|아래 환경 차이와 게시 정책, 기능 추적표 확인|
+|1 시안|IN_PROGRESS|docs/design-previews/awqm-ui3-simplification.html을 로컬 Chromium에서 2개 크기 × 2개 테마로 검증|
+|2 공통 셸·WLC|NOT_STARTED|T01–07, T11. diagnostic.html, diagnostic.js, unified.js, 장비 프로필 및 그룹 설정 경계|
+|3 실시간·분석|NOT_STARTED|T08–13. renderObservationsHub, 공통 표, 상세 및 이력|
+|4 진단·설정·NOC|NOT_STARTED|T07, T14–16. openDiagnostics, 장비 패널과 서비스 역할 검사|
+|5 회귀|NOT_STARTED|T01–22. 전체 unittest, 브라우저·규모·독립 검토|
+|6 Windows·게시|NOT_STARTED|후보 SHA, run/attempt, 6개 job, artifact·EXE 해시 및 다운로드 미확보|
+
+## 재개와 검증 기록
+
+- 12:38 KST Codex. 최초 원격 main과 지시서 일치. 이전 인계는 다른 작업이다. 50ca5340289e7321dce509a5f81fc82b28559fa1에서 지정 브랜치의 수동 preview만 허용했다. `python -m unittest discover -s tests -p test_qualified_release_policy.py` 변경 전 미허용 실패, 변경 후 8/8. 실제 dispatch와 게시 권한은 실행 시 확인한다.
+- macOS Python 3.13.18 · Playwright 1.65.2 · Chromium 159.0.8154.6. `python -m unittest discover -s tests -v` 기준선의 기본 임시 경로가 심볼릭 링크라 경로 보호 정책으로 실패했다. 실경로 TMPDIR 재실행에서 1,131건 중 1,077 성공, 15개 저장 공간 보호 오류, Windows 39 제외. 시스템 여유 공간 약 3.5%. 제품 임계값 변경 없음.
+- 기준 main 합성 4 WLC / 2,000 AP / 4,000 Radio. 로컬 진단 저장소의 디스크 여유만 100/500 GiB 모의. 수집 슬롯 중앙 1.1820초, P95 1.5092초, 검색 16회 화면 P95 64.6ms, 분석 API 21회 P95 36.5ms. SSH 세션 4, 명령 36으로 탐색 전후 동일. 반복 측정과 무결성·장시간 시험은 Phase 5에서 수행한다.
+- 다음 세션은 원격 HEAD와 이 파일의 마지막 항목, HANDOFF, CI 및 릴리스를 먼저 대조한다. 현장 시험은 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED.
+
+- 2026-12-07 12:40 KST Codex · 동기화 확인 77a1d64, Phase 1 VERIFIED (d362c9bc7ff9ef1b8e8fabb3dc95692e64f451a0). [시안](../design-previews/awqm-ui3-simplification.html) file:// Chromium 159, 1366×768 및 1920×1080 × dark/light 4/4. 6가지 그룹 조합, 드로어·전체 분석, NOC, 메뉴·탭과 열 숨김, 페이지 오류·외부 요청 0. [합성 화면](../ui3-screens/). 시안의 상태·추세는 합성이며 제품과 분리한다.
+- 기준 122e139 격리 Git 작업 트리에서 LocalDiagnostics의 usage 인자만 100/500 GiB로 모의하고 동일 unittest 재실행. 1,131 중 1,092 성공, 오류·실패 0, Windows 39 제외. Git 정보 없는 archive에서는 후보 영수증 시험이 별도로 실패하므로 Git checkout에서 실행한다.
+- Phase 2 IN_PROGRESS. 다음 변경은 diagnostic.html의 메뉴 5개, diagnostic.js의 이전 경로·선택 복구, unified.js의 등록 WLC 그룹과 상세, HA 설정 시험이다. 후보·CI 미시작.
+
+### 2026-12-07 12:50 KST · Codex · 진행 중
+
+마지막 원격 대조 14ab8f3913cc0615910a05be372d7c4e767f2c8b. 전용 브랜치에서만 작업했다. 통합 구현은 의존하는 화면·탭·설정이 동시에 로드되므로 하나의 셸 커밋으로 묶었다.
+
+|단계|상태|구현·증거|남은 확인|
+|---|---|---|---|
+|2 / T01–07·T11|IMPLEMENTED|c86f9a3acfb20148412a0f75d12724d78e618124 설정·권한, 8c1a8be5f49a21671c0e901b652b6068058796db 셸·그룹. 합성 배치 96개와 그룹 설정 CRUD 검사. b7ebb9866c50e22d5b788848fc54ff97f830d0ae SSH 인증 성공과 연결 종료 구분, 관련 unittest 21/21|최종 SHA 회귀|
+|3 / T08–13|IMPLEMENTED|8c1a8be 관측 5탭·열·장애 전체 분석. Chromium에서 이전 요청 지연, 사용자 분리와 재실행 검사|서버·브라우저 전체 검증|
+|4 / T07·T14–16|IMPLEMENTED|8c1a8be 진단·고정 CLI 단계·설정·NOC, 9d895facc77b32cd963357fc7f4e760144eeafc8 범위·포커스·만료·갱신 보완|설치본·서비스 게이트|
+|5 / T01–22|IN_PROGRESS|fffe5be67641e026f02518e29a905a0fb5dd31d0 브라우저 검증 도구 및 Windows browser-ui 연결. UI 2 기존 7메뉴 검사 실패 후 5개 주 메뉴와 3개 이동 경로를 각각 검사. ui2_browser_validation 실제 12조합 통과. 설치본 T20 대기|전체 unittest, 통합 브라우저·성능·보안 증거 정리|
+|6|NOT_STARTED|정식 v1.0.21, 다른 작업의 v1.0.28-rc.1 확인. v1.0.29-rc.1 미사용|버전·노트·후보 고정 전. NOT_PUBLISHED|
+
+독립 검토에서 확인한 세션 만료 후 범위·저장 위치 잔류, 관측·진단 및 카드의 WLC 선택 불일치, 마지막 장비 삭제 후 선택지 잔류, 자동 갱신 중 카드·열 설정 포커스 유실, 범위 변경 후 상세 잔류, 로컬 관측 자동 갱신 누락을 수정했다. 합성 Chromium에서 각각 재확인했다. 다음은 `python -m tools.ui3_navigation`, `python -m tools.ui3_read_actions`, `python -m tools.ui3_performance --cycles 120 --soak-seconds 130` 및 전체 검증 보고를 대조하고 후보를 고정하는 작업이다. 실장비·Windows 11 인수는 미실행.
+
+### 2026-12-07 12:54 KST · Codex · 후보 고정
+
+마지막 원격 대조 f913dd76c6b9c1740b24d6793da2e000932eeede. Phase 0–4 구현 및 로컬 검증 완료. Phase 5 로컬 검증 완료, 설치본 T20–22와 Windows 부하·보안은 Phase 6으로 이어진다. [검증표 T01–22](../UI_3_VALIDATION.md)와 [성능 비교](../UI_3_PERFORMANCE.md), [운영 안내](../UI_3_OPERATIONS.md), [릴리스 노트](../releases/v1.0.29-rc.1.md)를 추가했다. 통합 fffe5be에서 unittest 1,112 성공, 39 Windows 제외, 0 실패·오류. 합성 12,000건 누락·중복 0, 탐색 SSH 추가 0.
+
+Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미사용을 확인했다. 이 항목이 추가된 커밋을 후보로 고정하고 origin과 일치하는지 확인한 뒤 windows-build.yml을 수동 실행한다. 실행 중 별도 푸시는 하지 않는다. 교대 시 동일 SHA의 run 및 태그부터 확인해 중복 dispatch를 방지한다. Windows 11 및 현장 미검증 유지.
+
+### 2026-12-07 13:10 KST · Codex · 전체 완료 · 교대 가능
+
+**PUBLISHED_VERIFIED** · 직전 원격 HEAD 및 검증한 제품 1.0.29의 SHA는 `f0e64fc88737c465b6961db9057b8f92c907f117`다. 아래 결과를 포함하는 후속 커밋은 문서와 합성 화면만 변경한다. 이 파일의 최신 Git 커밋이 마지막 원격 인계 지점이다. 위의 진행 중·미게시 기록은 해당 시각의 이력이다.
+
+|Phase|상태|근거|
+|---|---|---|
+|0|VERIFIED|main 122e139 · 기준판과 배포 정책 50ca534 · [기능 추적표](../UI_3_FEATURE_MAP.md)|
+|1|VERIFIED|d362c9b · [독립 HTML 시안](../design-previews/awqm-ui3-simplification.html) 4조합|
+|2|VERIFIED|c86f9a3, 8c1a8be, b7ebb98 · T01–07·11. 설정 충돌·피어·역할, 96개 배치|
+|3|VERIFIED|8c1a8be, 9d895fa · T08–13. 목록·범위·열·장애·증거 회귀|
+|4|VERIFIED|8c1a8be, 9d895fa · T07·14–16. 원문·역할·NOC, 탐색 SSH 0|
+|5|VERIFIED|fffe5be 및 후보 f0e64fc · [T01–22와 실제 명령·제한](../UI_3_VALIDATION.md), [후보 실측](../UI_3_PERFORMANCE.md)|
+|6|VERIFIED|T19–22 · Windows 6/6, 설치·업데이트·서비스·감사 및 프리릴리스 재다운로드 완료|
+
+[Windows 전체 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998) 및 [게시 워크플로](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47747181136) 모두 workflow_dispatch, attempt 1, 소스 `f0e64fc88737c465b6961db9057b8f92c907f117`에서 성공했다. [설치 파일 출처](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/artifacts/16028526260) · [화면 증거](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47745589998/artifacts/16028252021) · [각 job 및 해시 검증](../UI_3_VALIDATION.md). Windows unittest 1,150 성공, 1 제외, 실패·오류 0. Windows Server 자동 검증 범위다.
+
+[v1.0.29-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.29-rc.1) · [AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.29-rc.1/AWQM.exe) · 44,690,944바이트 · SHA-256 `c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb`
+
+**인계** · 승인 범위의 미완료 구현이나 재게시 작업은 없다. 다음 세션은 origin/feature/ui-3.0-simplification, 태그, 이 기록과 원격 실행을 대조한다. 본 인계 이후 제품이 변경되면 해당 SHA를 별도로 검증한다. main 병합·정식 전환·메일·별도 사이트 공개는 실행하지 않았다. 실제 WLC·AAA, 지표 승인, 72시간 연속 운영, 실제 Windows 11 트레이·DPI·로그오프·재부팅은 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED로 남는다.
+
+
+## 2026-12-07 13:31 KST · Codex · REOPENED · Phase 2–5
+
+소유자가 1.0.29 재검토 22건과 검증 사각지대 수정, 전용 브랜치 재검증과 새 프리릴리스를 승인했다. 기존 원격 3310bcb, main 122e139, 지시서 v1.1.0 및 이전 게시 기록을 대조했다. [22건 인수 조건](../UI_3_REVIEW.md). 5bfab02, 765b4ac, d3a557b에서 01·03·05–17·22를 통합했다. macOS Chromium 루프백에서 ui3_session_validation(관리자 CL02 20행 제거, 운영자 403, 쓰기 직전 쿠키 교체, 서버 폐기), ui3_columns_validation, ui3_settings_validation, ui3_navigation, ui3_topology_validation과 실제 이전 코드의 ui3_profile_rollback을 확인했다. ui3_read_actions의 라이트 앱/다크 OS 대비가 1.18에서 14.37로 바뀌었다. 9d8f7f9의 설치·왕복 시험은 Windows 대기 중이다.
+
+다음은 02·04·18–21 장애·진단 통합, 독립 검토, 전체 회귀와 두 화면 장기 갱신, 1.0.30 버전 및 노트 고정, windows-build.yml 수동 실행과 자격 확인이다. 별도 숫자 버전은 이전 프리릴리스의 동일 버전 실행 경로를 피하기 위한 선택이다. 과거 1.0.29의 CI 근거는 신규 후보에 전용하지 않는다. main, latest, 메일은 승인 범위 밖이다.
+
+
+## 2026-12-07 13:38 KST · Codex · Phase 5 확인 · Phase 6 후보 준비
+
+[리뷰 22건](../UI_3_REVIEW.md) 구현 통합 완료. d01eae9·c173ea9 세션, f7fce83 요청량과 큐, c3e8cf7 0행 BSS·서비스 용량, b4c585f 과거 장애·수동 조사·원문·분석 복귀를 반영했다. 9aa02a2에 1.0.30과 릴리스 노트 및 세부 추적표가 있다. [재검증](../UI_3_VALIDATION.md)에서 macOS 전체 1,163건 중 1,124건 성공·39건 제외·실패 0, 실제 브라우저 회귀 통과. 새 후보에서 두 화면 장기 갱신과 동일 조건 성능 비교를 다시 수행한다.
+
+다음 작업은 이 문서를 포함해 고정한 전용 브랜치 원격 HEAD에서 windows-build.yml workflow_dispatch의 SHA·6개 작업·동일 시도를 확인하고, 로컬 비교·설치 파일·출처 검사까지 성공하면 qualified-release.yml로 v1.0.30-rc.1을 게시하는 것이다. 후보 고정 후에는 원격 실행을 먼저 조회하고 게시·재다운로드 검증 전에는 HEAD를 이동하지 않는다. 기존 프리릴리스, main·latest는 유지한다.
+
+
+## 2026-12-07 13:45 KST · Codex · Phase 5–6 재검증 · 후보 교체 · CI_PENDING
+
+82a2573326d217c1b35c42dc0e1c36cb6b73b33c는 [47750737273](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47750737273) browser-ui에서 수집 출처가 표시되지 않아 FAILED·STALE이다. 이 빌드의 게시·재사용을 금지한다. 별도로 macOS에서 관측→현황 전환 대기 초과가 1회 있었다. 최초 실패 원인은 미확정이다. Chromium에서 구조 진단 또는 편집기 요청을 각각 차단해 두 증상을 재현했다. 이제 구조 진단을 제공하지 못하면 안내와 함께 기본 수집 표를 보존하며, 편집기가 없으면 원문 요청을 차단하고 메뉴 이동을 유지한다. 루프백의 대기열을 24로 지정하고 처리 한도·시간 제한은 유지했다. 결함 주입 전 실패, 보완 후 browser_device_validation·ui3_incident_diagnostics·런타임 안정성 5건 통과.
+
+다음은 이 기록을 포함한 전용 브랜치 새 HEAD로 전체 Windows 6개 작업과 로컬 검사를 재실행하는 것이다. 새 후보를 고정하고 해당 실행과 artifact만 판정한다. 모두 통과하면 v1.0.30-rc.1을 게시하고 재다운로드를 대조한다. 현장·Windows 셸 수동 확인은 별도다.
+
+## 2026-12-07 14:17 KST · 작업 재개 · NOC 시험 확인
+
+- 기준 `8b3f5f04db911cc9c1df82dabdf4afa3dc259ba1`의 [Windows #316](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47751535335)은 5개 작업 성공, browser-ui 한 개 실패. 장시간 NOC 갱신 끝에서 `noc did not drain: 3 requests`. 실패 로그가 요청별 경로나 시작 시간을 남기지 않아 제품 요청 지연인지, 경계 이후 생긴 정상 폴링인지 아직 확정할 수 없다.
+- 사용자 화면/운영 코드 불변. 검증에서 실행 중 수집과 화면 자동 폴링을 끄지 않고, 종료 기준점 전 요청들이 기존 5초 안에 모두 완료하는지 개별 추적한다. 이후 새 폴링도 전체 건수/동시 8개 한도와 10초 요청 상한 검사에 포함한다. 실제 지연은 API 경로와 대기 초(쿼리·토큰 없음)를 기록하고 실패한다.
+- `test_ui3_request_probe.py` 합성 2건 통과 (정상 후속 폴링, 정리되지 않는 기존 요청 구분). 클라우드 Linux에서 Chromium 다운로드 경로가 열리지 않아 전체 브라우저 시험은 미실행. 다음은 동일 후보 SHA로 전체 Windows CI, 정확한 실패 증거 검토, 모두 통과한 경우에만 승인된 프리릴리스. main·정식 릴리스·메일 불변.
+
+## 2026-12-07 14:38 KST · Phase 5–6 · Windows #317 실패 · NOT_PUBLISHED
+
+- [Windows #317](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47755397743)은 정확한 후보 `baf8ff24216a40ccad98fa401496526eb2a73eaa`에서 Windows 및 설치·일반사용자·서비스·의존성 5개 작업 통과, browser-ui 실패. NOC 진행 중 `/api/history` 한 건이 10.016초 미완료, 종료된 요청 중 최대 3.782초. 이전 5초 종료 경계 실패와 달리 이번 실패는 진행 중 요청 수명 판정이다.
+- 이 로그만으로 DB·감사 저장·브라우저/전송 중 어느 단계가 지연됐는지는 확정할 수 없다. 합성 시험 내에서 이력 요청의 데스크톱 진입, 감사 기록, 조회·저장소 접근의 활성/최근 시간을 제한해서 기록한다. 값, 본문, 식별자, 토큰 및 예외 내용을 남기지 않는다. 운영 코드는 바꾸지 않았고, 10초 수명·5초 완료 대기·8개 동시 상한과 기존 통과 조건을 유지한다.
+- 구간 관측과 개인정보 비기록 포함 합성 단위시험 2개 및 기존 요청 시험 2개 통과. #317 결과를 새 후보 자격으로 재사용하지 않는다. 정확한 후속 후보로 Windows 6개 작업을 모두 검증하고 통과해야 게시한다. 실장비·메일·main 작업 없음.
+
+## 2026-12-07 15:04 KST · Phase 5–6 · 검증용 공개 게시 완료
+
+- [Windows #318](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47757871216) 시도 1의 6개 작업이 모두 같은 후보 `6347bdd42cc95a3bda100e03b4c1220cf8132d49`에서 통과했다. 브라우저 증거 `16032822964`의 관측·NOC를 각각 130초 이상 검증했다. 브라우저 오류 0, 최대 요청 수명 1.140초, 동시 3개, 수집 20,000개 중 누락·중복·저장 대기 0. 기준은 완화하지 않았다. #317 이력 지연은 재현되지 않았으며 원인은 미확정이다.
+- [게시 #175](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47760924165) 성공. [v1.0.30-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.30-rc.1)은 초안이 아닌 프리릴리스이고, 정확한 소스 태그와 [Windows x64 AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.30-rc.1/AWQM.exe)를 확인했다. 공개 파일 44,712,448바이트를 다시 내려받아 후보 증거의 SHA-256 `2080ea49f35d67dbf80d8da0da41d577021f96aa2be57a21cb487dcd144d9887`과 일치함을 확인했다.
+- 실장비·Windows 트레이 수동 확인은 미실행. 현장 NOC RF 이력 그래프 연속 갱신을 우선 확인한다. 정식 버전·main 병합·메일에는 변경이 없다.

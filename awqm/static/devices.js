@@ -44,7 +44,7 @@ function identityStatus(slot) {
 function syncDeviceMenus() {
   const devices = snapshot.slots;
   const labels = devices.map(deviceName);
-  for (const select of [$("slot"), $("observed-slot")]) {
+  for (const select of [$("slot"), $("observed-slot"), $("collection-slot")]) {
     if (!devices.length) {
       if (select.value !== "" || select.options.length !== 1 || select.options[0].text !== "등록된 장비 없음") {
         select.replaceChildren(new Option("등록된 장비 없음", ""));
@@ -79,10 +79,21 @@ function show(name) {
   if (unifiedShell && window.awqmNavigate) { window.awqmNavigate(name); return; }
   showDevicePanel(name);
 }
-function showDevicePanel(name) {
+function showDevicePanel(name, tab = "devices") {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
+  const settings = name === "settings";
+  const legacy = name === "operations";
+  $("settings").hidden = !settings || !["devices", "account", "groups"].includes(tab);
+  $("device-configuration").hidden = tab === "groups";
+  $("group-panel").hidden = !settings || tab !== "groups";
+  $("host-inputs").hidden = $("device-health").hidden = tab === "account";
+  $("operations").hidden = !legacy && !(settings && ["collection", "advanced", "data"].includes(tab));
+  for (const section of ["collection", "advanced", "data"]) {
+    $(section + "-settings").hidden = !legacy && tab !== section;
+  }
+  if (settings && tab === "groups") groupEditor.sync();
   if (!unifiedShell) $("heading").textContent=headings[name];
   if (!unifiedShell) for(const b of $("device-nav").querySelectorAll("[data-view]")) {
     if(b.dataset.view===name)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
@@ -134,6 +145,10 @@ function renderControls() {
   $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || active().running || !snapshot.account.has_password;
   $("stop").disabled = !active()?.running || busy;
   $("remove").disabled = !active()?.profile || busy || !!snapshot?.testing || edited;
+  $("configuration-draft").hidden = !edited;
+  $("collection-start").disabled = $("overview-start").disabled;
+  $("collection-stop").disabled = $("stop").disabled;
+  groupEditor.controls();
 }
 function renderTestResults() {
   const rows = $("test-results"), slots = snapshot.slots.filter(slot => slot.profile);
@@ -163,6 +178,7 @@ function renderTestResults() {
   else if (slots.some(slot => slot.running))
     summary = "점검 중인 장비 " + slots.filter(slot => slot.running).length + " / " + slots.length + "대";
   $("test-summary").textContent = summary;
+  window.AwqmDiagnosticDom?.configureTable?.(rows.closest("table"), "devices-status");
 }
 const sourceLabels = {
   parsed:"조회 성공", parse_error:"응답 해석 실패", permission_denied:"권한 부족", unsupported:"명령 미지원",
@@ -208,6 +224,11 @@ const diagAllowlist = [
   "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated","structure"
 ];
 const expandedDiagnostics = new Set();
+function deviceStructureLines(info) {
+  // Preserve the collected rows if the optional structure formatter failed to load.
+  return typeof cliStructureLines === "function" ? cliStructureLines(info)
+    : ["구조 진단을 불러오지 못했습니다. 브라우저를 새로고침하세요."];
+}
 function safeDiagnosticsCopy(diag) {
   const out = {};
   for (const key of diagAllowlist) out[key] = diag[key] ?? null;
@@ -270,7 +291,7 @@ function sourceStateText(slot, source) {
     }
   } else if (source.status === "parse_error") {
     const cause = diag?.structure?.reason_code;
-    if (structureReasons[cause]) {
+    if (typeof structureReasons !== "undefined" && structureReasons[cause]) {
       state = "응답 해석 실패 · " + cause + " · " + structureReasons[cause];
     } else if (code === "TABLE_ROW_COUNT_MISMATCH" && diag?.received_row_count != null && diag?.declared_row_count != null) {
       state = "응답 해석 실패 · 수신 " + diag.received_row_count + "행 / 합계 " + diag.declared_row_count + "행";
@@ -324,7 +345,7 @@ function diagnosticsCell(slotId, source) {
     "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
     "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
   ];
-  for (const text of items.concat(cliStructureLines(safe.structure))) list.append(el("li", text));
+  for (const text of items.concat(deviceStructureLines(safe.structure))) list.append(el("li", text));
   details.append(list);
   const copyBtn = el("button", "진단 정보 복사");
   copyBtn.type = "button";
@@ -442,6 +463,8 @@ function render() {
   $("enable-local").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   renderControls();
+  $("collection-ownership").textContent = $("local-ownership").textContent;
+  groupEditor.sync();
   renderTestResults();
   const cards=$("cards");cards.replaceChildren();
   if (!snapshot.slots.length) cards.append(el("p", "등록된 WLC가 없습니다."));
@@ -487,6 +510,10 @@ function render() {
     empty.colSpan = Math.max(1, data.headers.length);
     const tr = el("tr"); tr.append(empty); tbody.append(tr);
   }
+  const key = {장비:"wlc", AP:"ap", Radio:"radio", "SSID / BSSID":"bss", "명령 결과":"commands"}[data.name];
+  if (key && data.headers.length) {
+    window.AwqmDiagnosticDom?.configureTable?.(table, "devices-" + key + (data.scope === "all" ? "-all" : "-slot"));
+  }
   $("page").textContent=data.total+"행 · "+(page+1)+"/"+Math.max(1,Math.ceil(data.total/data.page_size));
   $("previous").disabled=page===0;$("next").disabled=(page+1)*data.page_size>=data.total;
 }
@@ -520,13 +547,14 @@ function discardSession() {
   scopeKey = null;
   bssOwner = null;
   snapshot = null;
+  groupEditor.reset();
   selected = null;
   displayedConfig = "";
   edited = false;
   for (const id of ["password", "username", "hosts"]) $(id).value = "";
   $("remember").checked = false;
-  for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot",
-                    "credential-note","service-setup-result"]) $(id).replaceChildren();
+  for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot","collection-slot",
+                    "credential-note","service-setup-result","desktop-storage","group-page"]) $(id).replaceChildren();
   renderControls();
 }
 function readRequest(table) {
@@ -652,6 +680,7 @@ async function act(data, message, after) {
     await api(data);
     if (["prepare_handoff", "enable_local"].includes(data.action)) $("service-setup-result").textContent = "";
     if (["configure", "configure_start", "prepare_handoff", "enable_local", "remove"].includes(data.action)) {
+      window.awqmDeviceScopeChanged?.(false);
       resetObservationScope();
       scopeKey = null;
     }
@@ -695,6 +724,181 @@ function configure(start) {
       start ? openObservations : null);
   } catch (error) { status(error.message); }
 }
+/* Display groups stay local to this Windows profile. Opening this editor never
+   changes monitoring, starts SSH, or promotes configured roles to observations. */
+const groupEditor = (() => {
+  let data = null, scope = null, current = "", dirty = false, pending = false, generation = 0;
+  let members = new Set(), pageIndex = 0;
+  const pageSize = 30;
+  const notify = (message, success = false) => {
+    $("group-status").dataset.success = String(success);
+    $("group-status").textContent = message;
+  };
+  function controls() {
+    const locked = !snapshot || pending || busy || !data || snapshot.handoff_pending || edited;
+    $("group-fields").disabled = locked || snapshot.slots.length < 2;
+    $("group-choice").disabled = locked;
+    $("group-delete").disabled = !current;
+    $("group-reload").disabled = pending || !snapshot || busy;
+  }
+  function renderMembers() {
+    const query = $("group-search").value.trim().toLowerCase();
+    const rows = snapshot.slots.filter(slot =>
+      (slot.id + " " + deviceName(slot)).toLowerCase().includes(query));
+    const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+    pageIndex = Math.min(pages - 1, Math.max(0, pageIndex));
+    const list = $("group-members");
+    list.replaceChildren();
+    const count = () => {
+      $("group-page").textContent = "선택 " + members.size + "대 · 검색 " + rows.length +
+        "대 · " + (pageIndex + 1) + " / " + pages;
+    };
+    for (const slot of rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)) {
+      const label = el("label"), box = el("input");
+      box.type = "checkbox";
+      box.value = slot.id;
+      box.checked = members.has(slot.id);
+      box.addEventListener("change", () => {
+        if (box.checked) members.add(slot.id);
+        else members.delete(slot.id);
+        count();
+      });
+      label.className = "check";
+      label.append(box, slot.id + " · " + deviceName(slot));
+      list.append(label);
+    }
+    count();
+    $("group-prev").disabled = !pageIndex;
+    $("group-next").disabled = pageIndex + 1 >= pages;
+  }
+  function kindChanged() {
+    const ha = $("group-type").value === "ha";
+    $("group-pair").hidden = !ha;
+    $("group-cluster").hidden = ha;
+    if (!ha) renderMembers();
+  }
+  function edit(id) {
+    const group = data.groups.find(item => item.id === id);
+    current = group?.id || "";
+    $("group-choice").value = current;
+    $("group-id").value = current;
+    $("group-name").value = group?.name || "";
+    $("group-type").value = group?.type || "ha";
+    for (const role of ["Active", "Standby"]) {
+      const menu = $("group-" + role.toLowerCase());
+      menu.replaceChildren(new Option("장비 선택", ""));
+      for (const slot of snapshot.slots) menu.append(new Option(slot.id + " · " + deviceName(slot), slot.id));
+      menu.value = group?.members.find(member => member.role === role)?.controller || "";
+    }
+    $("group-search").value = "";
+    members = new Set(group?.members.map(member => member.controller) || []);
+    pageIndex = 0;
+    dirty = false;
+    kindChanged();
+    controls();
+    notify("");
+  }
+  function reset() {
+    generation++;
+    data = scope = null;
+    pending = dirty = false;
+    current = "";
+    members.clear();
+    for (const id of ["group-members", "group-active", "group-standby", "group-choice"]) $(id).replaceChildren();
+    for (const id of ["group-id", "group-name", "group-search"]) $(id).value = "";
+    notify("");
+    controls();
+  }
+  async function load(id = "", success = "") {
+    if (pending || !snapshot) return;
+    const order = ++generation;
+    pending = true;
+    controls();
+    notify("등록된 그룹을 확인하는 중입니다.");
+    try {
+      const result = await api({action:"display_groups"});
+      if (generation !== order) return;
+      data = result;
+      scope = scopeKey;
+      const menu = $("group-choice");
+      menu.replaceChildren(new Option("새 그룹", ""));
+      for (const group of data.groups) {
+        menu.append(new Option(group.name + " · " + group.id, group.id));
+      }
+      edit(id);
+      notify(success, Boolean(success));
+    } catch (error) {
+      if (generation !== order) return;
+      if (error.sessionClosed) discardSession();
+      else notify(error.message);
+    } finally {
+      if (generation === order) {
+        pending = false;
+        controls();
+      }
+    }
+  }
+  function sync() {
+    if (scope !== null && scope !== scopeKey) reset();
+    if ($("group-panel").hidden || $("settings").hidden || !snapshot) return;
+    if (!data && !pending && !$("group-status").textContent) load();
+    controls();
+    if (snapshot.handoff_pending) notify("운영 서비스 전환 중에는 로컬 그룹을 편집할 수 없습니다.");
+    else if (edited) notify("장비 관리에서 계정과 장비 변경을 먼저 저장하세요.");
+    else if (snapshot.slots.length < 2) notify("장비 관리에서 WLC를 두 대 이상 등록하세요.");
+  }
+  async function save(remove) {
+    if (pending || $("group-fields").disabled || !data) return;
+    if (remove && (!current || !confirm("이 그룹 표시를 해제할까요? 장비와 수집은 유지됩니다."))) return;
+    const groups = data.groups.filter(group => group.id !== current);
+    const id = $("group-id").value.trim();
+    if (!remove) {
+      const type = $("group-type").value;
+      const selections = type === "ha"
+        ? [{controller:$("group-active").value,role:"Active"}, {controller:$("group-standby").value,role:"Standby"}]
+        : [...members].map(controller => ({controller,role:""}));
+      groups.push({id, type, name:$("group-name").value.trim(), members:selections});
+    }
+    const order = ++generation;
+    pending = true;
+    controls();
+    notify("저장 중입니다.");
+    try {
+      await api({action:"set_display_groups", groups, revision:data.revision});
+      if (generation !== order) return;
+      pending = dirty = false;
+      await load(remove ? "" : id, remove ? "그룹 표시를 해제했습니다." : "그룹을 저장했습니다.");
+    } catch (error) {
+      if (generation !== order) return;
+      if (error.sessionClosed) discardSession();
+      else notify(error.message);
+    } finally {
+      if (generation === order) {
+        pending = false;
+        controls();
+      }
+    }
+  }
+  const discard = () => !dirty || confirm("저장하지 않은 그룹 편집을 취소할까요?");
+  $("group-fields").addEventListener("input", event => {
+    if (event.target === $("group-search")) return;
+    dirty = true;
+    notify("저장하지 않은 그룹 변경이 있습니다.");
+  });
+  $("group-choice").addEventListener("change", event => {
+    if (discard()) edit(event.target.value);
+    else event.target.value = current;
+  });
+  $("group-search").addEventListener("input", () => { pageIndex = 0; renderMembers(); });
+  $("group-type").addEventListener("change", kindChanged);
+  $("group-prev").addEventListener("click", () => { pageIndex--; renderMembers(); });
+  $("group-next").addEventListener("click", () => { pageIndex++; renderMembers(); });
+  $("group-reload").addEventListener("click", () => { if (discard()) load(current); });
+  $("group-save").addEventListener("click", () => save(false));
+  $("group-delete").addEventListener("click", () => save(true));
+  return {sync, reset, controls};
+})();
+
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
   window.awqmDiagnosticsHelpers = {
@@ -706,6 +910,10 @@ if (unifiedShell) {
     getSnapshot: () => snapshot,
   };
   window.awqmDevicePanel = showDevicePanel;
+  window.awqmDisplayPreferences = {
+    read: () => api({action:"display_preferences"}),
+    save: preferences => api({action:"set_display_preferences", preferences}),
+  };
   window.awqmShowBss = ({controller,band,q,risk_status,freshness}) => {
     if(controller && !snapshot?.slots.some(slot=>slot.id===controller)){
       bssOwner=null;observationFilters.reset();
@@ -724,6 +932,9 @@ if (unifiedShell) {
   };
 }
 
+$("collection-slot").addEventListener("change",()=>select($("collection-slot").value));
+$("collection-start").addEventListener("click",()=>configure(true));
+$("collection-stop").addEventListener("click",()=>$("stop").click());
 $("slot").addEventListener("change",()=>select($("slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});

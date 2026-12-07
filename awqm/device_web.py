@@ -321,6 +321,7 @@ class DeviceWeb:
                 "isolation_reason": state.get("isolation_reason"),
                 "error_code": state.get("error_code"),
                 "sources": safe_sources,
+                "cluster_sources": self.operations.cluster_sources(slot),
             })
         origins = {}
         if query is None:
@@ -667,6 +668,18 @@ class DeviceWeb:
                     self.handoff_pending = False
                 return {"ok": True, "local_ownership": self._ownership(),
                         "handoff_pending": self.handoff_pending}
+            if action == "display_groups" and set(data) == {"action"}:
+                return self.profiles.display_groups()
+            if action == "set_display_groups" and set(data) == {"action", "groups", "revision"}:
+                if self.handoff_pending:
+                    raise CollectionBusy(reason="handoff_pending")
+                self.profiles.set_display_groups(data["groups"], data["revision"])
+                return {"ok": True}
+            if action == "display_preferences" and set(data) == {"action"}:
+                return self.profiles.display_preferences()
+            if action == "set_display_preferences" and set(data) == {"action", "preferences"}:
+                self.profiles.set_display_preferences(data["preferences"])
+                return {"ok": True}
             if action == "interval":
                 if set(data) != {"action", "seconds"}:
                     raise ValueError("수집 주기를 확인하세요.")

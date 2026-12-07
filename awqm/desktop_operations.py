@@ -3,9 +3,10 @@ from collections.abc import Mapping
 from threading import RLock
 
 from .audit import AuditLog
+from .display_settings import index_groups
 from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
-from .local_diagnostics import _safe_user_root
+from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
@@ -59,6 +60,9 @@ class DesktopOperations:
         with self.devices.lock:
             slots = tuple(self.devices._registered_ids)
             profiles_list = tuple(self.devices.profiles.list()) if hasattr(self.devices.profiles, "list") else ()
+            groups = {}
+            if profiles_list and hasattr(self.devices.profiles, "display_groups"):
+                groups = index_groups(self.devices.profiles.display_groups()["groups"], {p.id for p in profiles_list})
             scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
         if profiles_list:
             ordered_ids = tuple(p.id for p in profiles_list)
@@ -96,8 +100,11 @@ class DesktopOperations:
                 "stale": bool(item.get("stale", False)),
                 "hostname": item.get("hostname"),
                 "hostname_status": item.get("hostname_status"),
+                "display_group": groups.get(slot),
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
+                "cpu_observed_at": next((s.get("last_success_at") for s in sources
+                                         if s.get("command") == CPU), None),
                 "last_success_at": max(successes, default=None),
                 "next_due_at": item.get("next_poll_at") if item.get("running") else None,
                 "recent_error": latest_error.get("reason_code"),
@@ -106,14 +113,29 @@ class DesktopOperations:
         captures = getattr(self.devices, "captures", None)
         capture_lookup = None
         if captures is not None and hasattr(captures, "source_sidecar"):
-            def capture_lookup(owner, command, status):
-                return captures.source_sidecar(owner, command, source_status=status)
+            def capture_lookup(owner, command, status, run_id):
+                return captures.source_sidecar(owner, command, source_status=status, source_run_id=run_id)
         return summarize(
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
             capture_lookup=capture_lookup,
         )
+
+    def cluster_sources(self, slot):
+        """Only local, redacted capture metadata. No raw bytes or account identifiers."""
+        from .cluster import AP_LOAD, CLIENT_LOAD, MEMBERSHIP
+        captures = getattr(self.devices, "captures", None)
+        if not hasattr(captures, "recent_metadata"):
+            return []
+        rows = []
+        for command, label in ((MEMBERSHIP, "클러스터 멤버십"), (AP_LOAD, "클러스터 AP 부하"),
+                               (CLIENT_LOAD, "클러스터 단말 부하")):
+            meta = captures.recent_metadata(slot, command)
+            if meta is not None:
+                rows.append({"command": command, "label": label, "status": meta.parse_status,
+                             "run_id": meta.run_id, "capture": meta.to_sidecar()})
+        return rows
 
     def desktop_observation_cache(self):
         """Read-only snapshot of cached desktop DeviceMonitor AP/BSS/source tables (zero SSH)."""
@@ -177,6 +199,7 @@ class DesktopOperations:
                 "current_command": state.get("current_command"),
                 "observed_at": state.get("observed_at"),
                 "sources": safe_sources,
+                "cluster_sources": self.cluster_sources(slot),
             }
             ap_cols, ap_data = tables.get("AP", ((), ()))
             if ap_cols and ap_data:
