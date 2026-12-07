@@ -333,11 +333,14 @@ window.AwqmDiagnosticDom = (() => {
   function createRequest(hostFetch, onUnauthorized) {
     return async function request(path) {
       const r = await hostFetch(path, {cache: "no-store"});
-      if (r.status === 401) {
-        onUnauthorized();
-        throw Error("expired");
+      if (!r.ok) {
+        if (r.status === 401) onUnauthorized();
+        // Fetch resolves on headers, not after the body. Drain these small
+        // API error replies so Chromium can complete the request.
+        try { await r.arrayBuffer(); } catch { /* Preserve the original HTTP status. */ }
+        if (r.status === 401) throw Error("expired");
+        throw Object.assign(Error("unavailable"), {status: r.status});
       }
-      if (!r.ok) throw Object.assign(Error("unavailable"), {status: r.status});
       return r.json();
     };
   }

@@ -3,6 +3,8 @@ from pathlib import Path
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import patch
+from threading import Event, Thread, Timer
+from time import monotonic
 from awqm.storage import Store,day_start
 from awqm.model import Radio
 from awqm.diagnostic_view import DiagnosticView
@@ -26,6 +28,86 @@ class DiagnosticHistoryTests(unittest.TestCase):
     def radio(self,t,u):
         return Radio(self.rid,"site:02:00:00:00:00:01","DEMO-AP","w1","5GHz",44,t,u,10,-94,
                      source="aos8-cli-unvalidated",epoch="w1:5GHz:AP:44")
+    def test_history_waits_for_a_brief_writer_but_fails_closed_during_long_contention(self):
+        for brief in (True, False):
+            with self.subTest(brief=brief):
+                entered, release = Event(), Event()
+
+                def writer():
+                    with self.store.lock:
+                        entered.set()
+                        release.wait(3)
+
+                thread = Thread(target=writer, daemon=True)
+                thread.start()
+                timer = None
+                try:
+                    self.assertTrue(entered.wait(2))
+                    if brief:
+                        timer = Timer(0.05, release.set)
+                        timer.start()
+                        self.assertEqual(self.view.history(self.token, self.base, self.now)["count"], 9)
+                    else:
+                        start = monotonic()
+                        with self.assertRaisesRegex(RuntimeError, "storage busy"):
+                            self.view.history(self.token, self.base, self.now)
+                        self.assertLess(monotonic() - start, 1.5)
+                finally:
+                    release.set()
+                    if timer:
+                        timer.cancel()
+                        timer.join()
+                    thread.join(2)
+                self.assertFalse(thread.is_alive())
+
+    def test_desktop_reader_waits_for_real_staged_writer(self):
+        from awqm.local_diagnostics import _ReadStore
+        reader = _ReadStore(self.store.root)
+        view = DiagnosticView(reader, lambda: self.now, key=b"fixture")
+        view.publish({}, [])
+        staged, proceed = Event(), Event()
+        recover = self.store.recover
+        errors = []
+
+        def held_recovery():
+            staged.set()
+            if not proceed.wait(2):
+                raise RuntimeError("test writer did not resume")
+            return recover()
+
+        def write():
+            try:
+                self.store.save(self.radio(self.base + 180, 70))
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(self.store, "recover", held_recovery):
+            thread = Thread(target=write, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(staged.wait(2))
+                self.assertEqual(reader.pending_count(), 1)
+                # The deadline path must not read potentially partial history.
+                with patch("awqm.diagnostic_view._HISTORY_PENDING_WAIT_SECONDS", 0.02):
+                    with patch.object(reader, "history", wraps=reader.history) as fetch:
+                        with self.assertRaisesRegex(RuntimeError, "storage pending"):
+                            view.history(self.token, self.base, self.now)
+                        fetch.assert_not_called()
+                timer = Timer(0.08, proceed.set)
+                timer.start()
+                try:
+                    result = view.history(self.token, self.base, self.now)
+                    self.assertEqual(result["count"], 10)
+                    self.assertIn(70, [row["utilization"] for row in result["rows"]])
+                finally:
+                    proceed.set()
+                    timer.join()
+            finally:
+                proceed.set()
+                thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+
     def test_aggregate_windows_and_exports(self):
         for resolution in ("5m","1h"):
             h=self.view.history(self.token,self.base,self.now,resolution)

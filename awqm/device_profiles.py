@@ -182,6 +182,20 @@ class Profiles:
                 WHERE p.fingerprint='' OR p.fingerprint=n.fingerprint""")
             return {id: (name, at) for id, name, at in rows if valid_hostname(name)}
 
+    def host_key_fingerprints(self):
+        """Read verified SSH host key fingerprints keyed by normalized management IP."""
+        if not (self.root / "devices.sqlite3").exists():
+            return {}
+        with self._database() as db:
+            pins = {
+                host: fp
+                for host, fp in db.execute("SELECT host, fingerprint FROM ssh_host_keys WHERE port=22")
+                if fp
+            }
+            for host, fp in db.execute("SELECT host, fingerprint FROM profiles WHERE fingerprint<>''"):
+                pins.setdefault(host, fp)
+            return pins
+
     def record_hostname(self, profile, fingerprint, hostname, checked_at):
         """Only the still-configured endpoint with this authenticated SSH key may update its name."""
         if not fingerprint or not valid_hostname(hostname):

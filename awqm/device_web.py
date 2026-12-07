@@ -554,6 +554,9 @@ class DeviceWeb:
                     self.monitor.stop(id)
                 else:
                     self.monitor.forget(id)
+                    forget_rf = getattr(self.operations.diagnostics, "forget_rf_slot", None)
+                    if callable(forget_rf):
+                        forget_rf(id)
         return {"ok": True}
 
     def capture_request(self, data):
@@ -726,6 +729,9 @@ class DeviceWeb:
                     self.checks.pop(id, None)
                     self.unsaved_names.discard(id)
                     self.monitor.forget(id)
+                    forget_rf = getattr(self.operations.diagnostics, "forget_rf_slot", None)
+                    if callable(forget_rf):
+                        forget_rf(id)
                     self.profiles.remove(id)
                     self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)

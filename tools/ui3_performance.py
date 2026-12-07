@@ -5,11 +5,12 @@ The optional disk fixture applies only to this disposable diagnostic root.
 No SSH content, token, request body, endpoint parameters or real profile is logged.
 """
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from contextlib import closing
 import json
 import math
 import os
+import re
 from pathlib import Path
 import sqlite3
 import statistics
@@ -81,23 +82,68 @@ def integrity(root):
             "missing_latest": missing, "duplicates": duplicates, "pending": pending, "quick_check": "ok"}
 
 
-def execute(page, evidence, wires, cycles, soak_seconds, url, token):
+def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     probe=RequestProbe(time.monotonic)
     events, errors=probe.events,[]
+
+    live_history = {}
+    recent_history = deque(maxlen=16)
+    request_paths = {}
+    http_errors = Counter()
 
     def started(request):
         path = urlsplit(request.url).path
         if not path.startswith("/api/"):
             return
         if path == "/api/desktop/analysis":
-            path = urlsplit(request.post_data_json["source"]).path
+            source = request.post_data_json["source"]
+            path = urlsplit(source).path
+            label = trace.label(source)
+            if label:
+                live_history[request] = {"request": label, "started": time.monotonic(), "status": None}
+        request_paths[request] = path
         probe.start(request,path)
 
+    def headers(response):
+        endpoint = request_paths.get(response.request)
+        if endpoint and response.status >= 400:
+            # Only pathname categories from this fully synthetic trial, no URL
+            # parameters, origin, exception text or credentials.
+            http_errors[(endpoint, response.status)] += 1
+        if response.request in live_history:
+            live_history[response.request]["status"] = response.status
+
+    def ended(request, failed=False):
+        state = live_history.pop(request, None)
+        if state is not None:
+            recent_history.append({"request": state["request"], "status": state["status"],
+                                   "seconds": round(time.monotonic() - state["started"], 3),
+                                   "failed": failed})
+        request_paths.pop(request, None)
+        probe.end(request)
+
+    def browser_history():
+        active = [{"request": state["request"], "status": state["status"],
+                   "seconds": round(time.monotonic() - state["started"], 3),
+                   "timing_ms": {key: request.timing.get(key) for key in
+                                 ("connectStart", "connectEnd", "requestStart", "responseStart", "responseEnd")}}
+                  for request, state in live_history.items()]
+        return {"active": active, "recent": list(recent_history),
+                "non_success_responses": [{"endpoint": endpoint, "status": status, "count": count}
+                                          for (endpoint, status), count in sorted(http_errors.items())]}
+
     page.on("request", started)
-    page.on("requestfinished", probe.end)
-    page.on("requestfailed", probe.end)
+    page.on("response", headers)
+    page.on("requestfinished", ended)
+    page.on("requestfailed", lambda request: ended(request, failed=True))
     page.on("pageerror", lambda error: errors.append(type(error).__name__))
-    page.on("console", lambda msg: errors.append("console") if msg.type == "error" else None)
+    def console_error(msg):
+        if msg.type == "error":
+            # Normalized HTTP statuses distinguish browser resource errors
+            # from script errors. Keep the same zero-error release gate.
+            match = re.search(r"status of ([45][0-9]{2})\b", msg.text)
+            errors.append("console_http_" + match[1] if match else "console_error")
+    page.on("console", console_error)
     page.add_init_script(TIMERS)
     page.set_default_timeout(12000)
     cdp = page.context.new_cdp_session(page)
@@ -106,6 +152,8 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
         # A request that survives a whole socket timeout still fails, including
         # any request that starts after a phase's end-of-measurement cutoff.
         if max(probe.oldest(),probe.longest)>10:
+            print("Synthetic history browser timings: " + json.dumps(browser_history()),
+                  file=sys.stderr, flush=True)
             raise RuntimeError(f"{phase} exceeded HTTP lifetime: {probe.describe(probe.live)}, "
                                f"longest_completed={probe.longest:.3f}s")
 
@@ -186,6 +234,8 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
             check_lifetime(phase)
         pending=probe.waiting(boundary)
         if pending:
+            print("Synthetic history browser timings: " + json.dumps(browser_history()),
+                  file=sys.stderr, flush=True)
             raise RuntimeError(f"{phase} did not drain: {len(pending)} cutoff requests {probe.describe(pending)}")
         checks.append(sample(phase, count))
         duration = time.monotonic() - started_at
@@ -236,8 +286,12 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
     paint(page)
     check_lifetime("overview")
     evidence.update(requests=dict(events),peak_in_flight=probe.peak,
-                    longest_completed_request_seconds=round(probe.longest,3),browser_errors=errors)
-    assert not errors
+                    longest_completed_request_seconds=round(probe.longest,3),browser_errors=errors,
+                    history_browser_timings=browser_history())
+    if errors:
+        print("Synthetic history browser timings: " + json.dumps(browser_history()),
+              file=sys.stderr, flush=True)
+        raise RuntimeError(f"Unexpected browser errors: {dict(Counter(errors))}")
 
 
 def run(cycles, soak_seconds):
@@ -269,7 +323,7 @@ def run(cycles, soak_seconds):
             evidence["chromium"] = browser.version
             try:
                 page = browser.new_page(viewport={"width": 1366, "height": 768})
-                execute(page, evidence, wires, cycles, soak_seconds, url, token)
+                execute(page, evidence, wires, cycles, soak_seconds, url, token, trace)
             except Exception:
                 print("Synthetic history server timings: " + json.dumps(trace.snapshot()),
                       file=sys.stderr, flush=True)

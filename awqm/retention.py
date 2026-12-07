@@ -343,8 +343,16 @@ class Retention:
                     (now-365*86400,now-365*86400)).fetchone() is not None)
             except sqlite3.Error:
                 aged_cl02=False
+            try:
+                has_rf_tables=_has_tables(c,("rf_raw_v1","rf_rollup_summary_v1"))
+                aged_rf=(has_rf_tables and c.execute(
+                    "SELECT 1 FROM rf_raw_v1 WHERE sample_at<? LIMIT 1",
+                    (today-7*86400,)).fetchone() is not None)
+            except sqlite3.Error:
+                has_rf_tables=False
+                aged_rf=False
         name=common_backup_name or aggregate_backup_name
-        if (aged_parent or aged_cl02) and isinstance(name,str) and name.startswith(("core-","aggregate-")) and Path(name).name==name:
+        if (aged_parent or aged_cl02 or aged_rf) and isinstance(name,str) and name.startswith(("core-","aggregate-")) and Path(name).name==name:
             candidate=self.backup_root/name
             if candidate!=backup and candidate.is_dir() and not candidate.is_symlink() and candidate.resolve().parent==self.backup_root:
                 try:
@@ -450,6 +458,14 @@ class Retention:
                     retirement=_retire_common_parents(c,matched,cutoff,retained_days)
                     result["common_parent_retirement"]=retirement
                     result["incidents_deleted"]+=retirement["incidents_deleted"]
+            if has_rf_tables:
+                from .rf_store import RFStore
+                if common_backup is not None:
+                    with readonly(common_backup/"core.db") as rf_bak:
+                        result["rf_cluster_retention"]=RFStore(self.store).retire_expired(now,backup_db=rf_bak)
+                elif aged_rf:
+                    result["rf_cluster_retention"]={"status":"verified_backup_required",
+                        "raw_deleted":0,"rollup_5m_deleted":0,"rollup_1h_deleted":0,"held":{}}
         history=self.store.root/"association.db"
         if history.is_file():
             with self.store.lock,self.store._db(history) as c:

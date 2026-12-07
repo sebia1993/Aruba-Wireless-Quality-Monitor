@@ -4,20 +4,55 @@ from urllib.parse import urlsplit
 from .incident_reports import incident_csv, incident_html
 from .manual_investigation import manual_investigation_csv, manual_investigation_html, run_manual_investigation
 from .reporting import cl02_page_report, csv_report, html_report
+from .rf_service import query_rf_rankings, render_rf_report
 
 
 class ExportDenied(Exception):
     pass
 
 
-def prepare_export(source, role, view, parse_query, *, host_source="service", manual_available=None):
+def prepare_export(source, role, view, parse_query, *, host_source="service", manual_available=None, rf_context=None):
     path = urlsplit(source)
     if path.scheme or path.netloc or path.fragment or not source.startswith("/api/"):
         raise ValueError("Local export required")
     route, separator, fmt = path.path.rpartition(".")
-    if not separator or fmt not in ("csv", "html"):
+    if not separator or fmt not in ("csv", "html", "xlsx"):
+        raise ValueError("Unknown export format")
+    if route != "/api/rf/export" and fmt == "xlsx":
         raise ValueError("Unknown export format")
     target = None
+    if route == "/api/rf/export":
+        if fmt not in ("xlsx", "html"):
+            raise ValueError("Unknown export format")
+        q = parse_query(
+            path, {"group"},
+            ("band", "preset", "start", "end", "top", "order", "controller", "channel", "location", "threshold"),
+        )
+        ctx = rf_context() if callable(rf_context) else (rf_context or {})
+        ranked = query_rf_rankings(
+            view,
+            group=q["group"],
+            band=q.get("band") or "5GHz",
+            preset=q.get("preset") or "24h",
+            start=q.get("start") if q.get("start") not in ("", None) else None,
+            end=q.get("end") if q.get("end") not in ("", None) else None,
+            top=q.get("top") or 10,
+            order=q.get("order") or "max",
+            controller=q.get("controller", ""),
+            channel=q.get("channel", ""),
+            location=q.get("location", ""),
+            threshold=q.get("threshold") or 75,
+            display_groups=ctx.get("display_groups"),
+            display_group_error=bool(ctx.get("display_group_error")),
+            controller_status=ctx.get("controller_status", ()),
+            registered_controllers=ctx.get("registered_controllers"),
+            role=role,
+            source=host_source,
+        )
+        event, filename = "rf_export_" + fmt, "awqm-cluster-rf-report." + fmt
+        mime = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                if fmt == "xlsx" else "text/html; charset=utf-8")
+        return event, None, lambda: (mime, filename, render_rf_report(ranked, fmt))
     if route == "/api/history":
         query = parse_query(path, {"id", "start", "end"}, ("resolution",))
         target = query["id"]

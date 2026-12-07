@@ -35,7 +35,7 @@ from .cluster_load import verified_active_ap_fallback
 import json
 
 class Engine:
-    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None):
+    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None,rf_collector=None):
         self.workers={w.controller:w for w in workers}
         if not workers or len(self.workers)!=len(workers):
             raise ValueError("unique workers required")
@@ -73,6 +73,7 @@ class Engine:
         self.live_clients=live_clients
         self.live_details={};self.live_client_views=[]
         self.cluster_monitor=cluster_monitor;self.cluster_frames={};self.cluster_view=None;self.anchor_views={}
+        self.rf_collector=rf_collector;self.rf_last_ingest=None
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
         # One attempted frame per controller. No per-incident unbounded map.
         self.common_recovery_attempts={}
@@ -583,6 +584,17 @@ class Engine:
             if self.cluster_monitor:
                 self.cluster_monitor.choose(self.cluster_frames,int(self.wall()),self.inflight)
                 self.cluster_view=self.cluster_monitor.report(self.cluster_frames,int(self.wall()))
+                if self.rf_collector is not None and not self.error and not self.paused:
+                    try:
+                        self.rf_last_ingest=self.rf_collector.observe(
+                            cluster_frames=self.cluster_frames,
+                            active_snapshots=active,
+                            identity_snapshots=identity_snapshots,
+                            workers=self.workers,
+                            now=int(self.wall()),
+                        )
+                    except (sqlite3.Error,OSError,ValueError,TypeError) as exc:
+                        self.error=type(exc).__name__
                 self.anchor_views,summaries=reconcile_anchors(radios,self.cluster_frames,int(self.wall())) if not self.error and not self.paused else ({},{})
                 if not self.error and not self.paused:
                     try:
@@ -655,6 +667,7 @@ class Engine:
                 "operations":self.operation_status() if self.operation_requested else None,
                 "radio_observation":radio_observation,
                 "client_count":client_count,
+                "rf_ingest":self.rf_last_ingest,
                 "controllers":{k:self.outcomes.get(k,{"status":"waiting"}) for k in self.workers}}
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():

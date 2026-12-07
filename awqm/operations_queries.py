@@ -12,6 +12,7 @@ from .observations_view import (
     summarize_ssids,
     summarize_wlcs,
 )
+from .rf_service import list_rf_groups, query_rf_radio_detail, query_rf_rankings
 
 
 READ_PATHS = frozenset({
@@ -21,6 +22,7 @@ READ_PATHS = frozenset({
     "/api/incidents/manual-investigation",
     "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
     "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
+    "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio",
 })
 
 
@@ -49,7 +51,7 @@ def target_id(value):
 
 
 def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
-               source="service", role="operator", desktop_cache=None, manual_available=None):
+               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
@@ -176,10 +178,11 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         return 200, view.ap_radios(ident, int(q["page"]), ap_fingerprint=interests.ap_fingerprint if interests else None,
                                    controller=q.get("controller", ""))
     if route == "/api/history":
-        q = query_fields(path, {"id", "start", "end"}, ("resolution",))
+        q = query_fields(path, {"id", "start", "end"}, ("resolution", "controller"))
         ident = target_id(q["id"])
         record("history", ident)
-        return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"))
+        return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"),
+                                 controller=q.get("controller", ""))
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band"))
         return 200, view.incident_list(int(q["page"]), q["status"], int(q["start"]), int(q["end"]),
@@ -208,4 +211,71 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         )
         record("manual_investigation", f"{target_kind}:{tid[:32]}")
         return 200, result
+    if route == "/api/rf/groups":
+        q = query_fields(path, (), ("band", "window"))
+        ctx = rf_context() if callable(rf_context) else (rf_context or {})
+        band = q.get("band", "5GHz") or "5GHz"
+        win_raw = q.get("window", "86400") or "86400"
+        win_val = int(win_raw)
+        if not 300 <= win_val <= 30 * 86400:
+            raise ValueError("Invalid RF window")
+        return 200, list_rf_groups(
+            view,
+            display_groups=ctx.get("display_groups"),
+            display_group_error=bool(ctx.get("display_group_error")),
+            controller_status=ctx.get("controller_status", ()),
+            registered_controllers=ctx.get("registered_controllers"),
+            band=band,
+            window=win_val,
+        )
+    if route == "/api/rf/rankings":
+        q = query_fields(
+            path, {"group"},
+            ("band", "preset", "start", "end", "top", "order", "controller", "channel", "location", "threshold"),
+        )
+        ctx = rf_context() if callable(rf_context) else (rf_context or {})
+        return 200, query_rf_rankings(
+            view,
+            group=q["group"],
+            band=q.get("band") or "5GHz",
+            preset=q.get("preset") or "24h",
+            start=q.get("start") if q.get("start") not in ("", None) else None,
+            end=q.get("end") if q.get("end") not in ("", None) else None,
+            top=q.get("top") or 10,
+            order=q.get("order") or "max",
+            controller=q.get("controller", ""),
+            channel=q.get("channel", ""),
+            location=q.get("location", ""),
+            threshold=q.get("threshold") or 75,
+            display_groups=ctx.get("display_groups"),
+            display_group_error=bool(ctx.get("display_group_error")),
+            controller_status=ctx.get("controller_status", ()),
+            registered_controllers=ctx.get("registered_controllers"),
+            role=role,
+            source=source,
+        )
+    if route == "/api/rf/radio":
+        q = query_fields(path, {"group", "id"}, ("band", "preset", "start", "end", "threshold"))
+        ident = target_id(q["id"])
+        ctx = rf_context() if callable(rf_context) else (rf_context or {})
+        try:
+            detail = query_rf_radio_detail(
+                view,
+                group=q["group"],
+                radio_token=ident,
+                band=q.get("band") or "5GHz",
+                preset=q.get("preset") or "24h",
+                start=q.get("start") if q.get("start") not in ("", None) else None,
+                end=q.get("end") if q.get("end") not in ("", None) else None,
+                threshold=q.get("threshold") or 75,
+                display_groups=ctx.get("display_groups"),
+                display_group_error=bool(ctx.get("display_group_error")),
+                registered_controllers=ctx.get("registered_controllers"),
+                role=role,
+                source=source,
+            )
+        except LookupError:
+            return 404, {"error": "unknown_rf_radio"}
+        record("rf_radio_detail", ident)
+        return 200, detail
     return 404, {"error": "unknown_query"}

@@ -1,9 +1,13 @@
 import json
 import unittest
+from threading import Thread
+from types import SimpleNamespace
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 from awqm.audit import AuditLog
 from awqm.desktop_operations import DesktopOperations
+from awqm.desktop_web import desktop_server
 from awqm.diagnostic_view import DiagnosticView
 from tools.ui3_history_trace import HistoryTrace, observe_synthetic_history
 
@@ -54,3 +58,29 @@ class HistoryTraceTests(unittest.TestCase):
         self.assertEqual([row["stage"] for row in value["recent"]],
                          ["audit", "lookup_and_store", "desktop_dispatch"])
         self.assertNotIn("PRIVATE", json.dumps(value))
+
+    def test_correlates_http_response_write_without_logging_request_values(self):
+        trace = HistoryTrace()
+        source = "/api/history?id=PRIVATE-ID"
+        with (patch.object(DesktopOperations, "dispatch", return_value=(200, {"rows": []})),
+              observe_synthetic_history(trace),
+              desktop_server(0, settings_token="PRIVATE-KEY",
+                             devices=SimpleNamespace(operations=object.__new__(DesktopOperations))) as server):
+            server_thread = Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                request = Request(base + "/api/desktop/analysis",
+                                  data=json.dumps({"source": source}).encode(),
+                                  headers={"Origin": base, "X-AWQM-Settings": "PRIVATE-KEY",
+                                           "Content-Type": "application/json"})
+                with urlopen(request, timeout=3) as result:
+                    self.assertEqual(json.load(result), {"rows": []})
+            finally:
+                server.shutdown()
+                server_thread.join()
+        rows = trace.snapshot()["recent"]
+        self.assertEqual([r["stage"] for r in rows], ["desktop_dispatch", "response_write"])
+        self.assertEqual({r["request"] for r in rows}, {trace.label(source)})
+        self.assertNotIn("PRIVATE", json.dumps(rows))
+        self.assertIsNone(trace.label("/api/history.csv?id=PRIVATE-ID"))

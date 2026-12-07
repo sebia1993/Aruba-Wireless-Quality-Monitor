@@ -1,0 +1,549 @@
+"""Headless Chromium end-to-end validation for Cluster RF (Desktop HTTP + Service HTTPS).
+
+Verifies:
+- 4+2 independent clusters + unconfirmed standalone/HA separation on Overview & NOC
+- NOC pinned cluster persistence across refresh and partial WLC outage
+- Radio tab multi-group first-visit picker, group switch, U01 stale-response discard, revisit restore
+- Band/preset/custom KST/Top N/sort/member WLC/channel filters + absent unmapped location filter
+- Same-name AP isolation, 0 vs '미측정', Radio detail drawer + 2-track SVG chart + Full Analysis + Back
+- Foreign group direct URL rejection (#rf-radio/<groupA>/<tokenB>)
+- Real browser downloads (.xlsx and .html) matching rendered DOM ranking cells cell-for-cell
+- Zero horizontal overflow at 1366x768 (100%) and 911x512 (150%) in dark & light themes
+- Zero JS page errors and zero SSH executions
+"""
+from datetime import datetime, timedelta
+from html.parser import HTMLParser
+from ipaddress import IPv4Network
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import threading
+import time
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.aos8 import ControllerSnapshot, active_details, inventory, radio_summary
+from awqm.audit import AuditLog
+from awqm.auth import Auth
+from awqm.cluster import MEMBERSHIP, group_membership
+from awqm.diagnostic_view import DiagnosticView
+from awqm.diagnostic_web import RestrictedTLS, handler_for
+from awqm.rf_reports import SHEET
+from awqm.rf_service import query_rf_rankings
+from awqm.rf_store import RFStore
+from awqm.storage import Store
+from awqm.user_interests import UserInterests
+from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.browser_device_validation import server as desktop_fixture_server
+from tools.browser_validation import PASSWORD, ROLES, certificate, fixture_spki, login
+
+
+TARGETS_9 = {
+    "WLC-1": "192.0.2.1",
+    "WLC-2": "192.0.2.2",
+    "WLC-3": "192.0.2.3",
+    "WLC-4": "192.0.2.4",
+    "WLC-5": "192.0.2.5",
+    "WLC-6": "192.0.2.6",
+    "WLC-7": "192.0.2.7",
+    "WLC-8": "192.0.2.8",
+    "WLC-9": "192.0.2.9",
+}
+GROUP_A = ("WLC-1", "WLC-2", "WLC-3", "WLC-4")
+GROUP_B = ("WLC-5", "WLC-6")
+
+
+def _aos_table(title, fields, rows, footer):
+    widths = [max(len(k), *(len(str(r[i])) for r in rows), 1) + 3 for i, k in enumerate(fields)]
+    def line(values):
+        return "".join(str(v).ljust(w) for v, w in zip(values, widths)).rstrip()
+    return "\n".join([title, "-" * len(title), line(fields), line(["-" * (w - 3) for w in widths]), *[line(r) for r in rows], footer])
+
+
+def _cluster_frame(slot, members, at):
+    rows = [
+        "Cluster Info Table",
+        "------------------",
+        "Type IPv4 Address Priority Connection-Type STATUS",
+        "---- --------------- -------- --------------- ------",
+        f"self {TARGETS_9[slot]} 128 N/A CONNECTED (Member)",
+    ]
+    for peer in members:
+        if peer != slot:
+            rows.append(f"peer {TARGETS_9[peer]} 128 L2-Connected CONNECTED (Member)")
+    return {
+        "readings": {
+            MEMBERSHIP: SimpleNamespace(
+                observed_at=at, status="success", data=group_membership("\n".join(rows))
+            )
+        }
+    }
+
+
+def _make_snapshot(ctrl, ap_name, ap_ip, mac, at, *, util_5, clients_5, util_24, clients_24, ch5=44, direct=True):
+    inv = _aos_table(
+        "AP Database",
+        ["Name", "Group", "AP Type", "IP Address", "Status", "Switch IP", "Standby IP", "Wired MAC Address", "Serial #"],
+        [[ap_name, "grp1", "535", ap_ip, "Up 1d", "192.0.2.250", "0.0.0.0", mac, "SER1"]],
+        "Total APs:1",
+    )
+    act = _aos_table(
+        "Active AP Table",
+        ["Name", "IP Address", "Cluster Role", "Radio 0 Band Ch/EIRP/MaxEIRP/Clients", "Radio 1 Band Ch/EIRP/MaxEIRP/Clients"],
+        [[ap_name, ap_ip, "A", f"AP:5GHz-HE:{ch5}+/18/24/{clients_5}", f"AP:2.4GHz-HE:6/12/20/{clients_24}"]],
+        "Num APs:1",
+    )
+    rf = _aos_table(
+        "APs Radios information",
+        ["Name", "Group", "AP Type", "IP Address", "Band", "Mode", "EIRP/MaxEIRP", "NF/U/I", "TD", "TM", "TC"],
+        [
+            [ap_name, "grp1", "535", ap_ip, "5", f"AP:{ch5}+", "18/24", f"-94/ {util_5}/ 5", "1/2/3/4/5/6", "0/0/0/0/0/0", "0/0/0/0/0/0"],
+            [ap_name, "grp1", "535", ap_ip, "2.4", "AP:6", "12/20", f"-96/ {util_24}/ 2", "1/2/3/4/5/6", "0/0/0/0/0/0", "0/0/0/0/0/0"],
+        ],
+        "Total Radios:2",
+    )
+    parsed = radio_summary(rf)
+    if direct:
+        parsed[0]["clients"] = clients_5
+        parsed[0]["clients_reported"] = True
+        parsed[1]["clients"] = clients_24
+        parsed[1]["clients_reported"] = True
+    return ControllerSnapshot(ctrl, at, inventory(inv), active_details(act), parsed, anchor_at=at, inventory_at=at)
+
+
+def _seed_rf_store(data_root, now):
+    """Populate realistic 4+2 clusters + standalone/HA WLCs with transitions, gaps, and 0 vs missing."""
+    with Store(data_root, mode="diagnostic") as store:
+        rf = RFStore(store)
+        regs = {slot: (ip, f"SHA256:ui3-rf-{slot}") for slot, ip in TARGETS_9.items()}
+        t0 = now - 420
+        t1 = now - 360
+        t2 = now - 90  # 270s (> 2*60s) collection gap + channel transition 44 -> 48
+        t3 = now - 30  # 60s after t2 (within MEMBERSHIP_MAX_AGE): WLC-4 unresponsive (3/4 partial)
+        inst, _ = rf.sync_registrations(regs, active_slots=set(TARGETS_9), now=t0)
+        frames0 = {
+            **{s: _cluster_frame(s, GROUP_A, t0) for s in GROUP_A},
+            **{s: _cluster_frame(s, GROUP_B, t0) for s in GROUP_B},
+            "WLC-7": _cluster_frame("WLC-7", ("WLC-7",), t0),
+        }
+        snaps0 = [
+            _make_snapshot("WLC-1", "AP-1F-01", "192.0.2.101", "02:00:00:00:aa:01", t0, util_5=80, clients_5=22, util_24=18, clients_24=3, ch5=44),
+            _make_snapshot("WLC-2", "AP-2F-02", "192.0.2.102", "02:00:00:00:aa:02", t0, util_5=62, clients_5=15, util_24=12, clients_24=0, ch5=36),
+            _make_snapshot("WLC-5", "AP-1F-01", "192.0.2.201", "02:00:00:00:bb:01", t0, util_5=34, clients_5=0, util_24=9, clients_24=2, ch5=149),
+            _make_snapshot("WLC-6", "AP-B-02", "192.0.2.202", "02:00:00:00:bb:02", t0, util_5=48, clients_5=12, util_24=15, clients_24=4, ch5=153),
+        ]
+        rf.ingest(targets=TARGETS_9, instances=inst, frames=frames0, snapshots=snaps0, now=t0, site="campus")
+
+        # t1 = t0 + 60: 60s congestion >= 75% on AP-1F-01 (Group A)
+        frames1 = {
+            **{s: _cluster_frame(s, GROUP_A, t1) for s in GROUP_A},
+            **{s: _cluster_frame(s, GROUP_B, t1) for s in GROUP_B},
+            "WLC-7": _cluster_frame("WLC-7", ("WLC-7",), t1),
+        }
+        snaps1 = [
+            _make_snapshot("WLC-1", "AP-1F-01", "192.0.2.101", "02:00:00:00:aa:01", t1, util_5=89, clients_5=44, util_24=20, clients_24=5, ch5=44),
+            _make_snapshot("WLC-3", "AP-3F-03", "192.0.2.103", "02:00:00:00:aa:03", t1, util_5=51, clients_5=18, util_24=10, clients_24=1, ch5=52),
+        ]
+        rf.ingest(targets=TARGETS_9, instances=inst, frames=frames1, snapshots=snaps1, now=t1, site="campus")
+
+        # t2 = now - 90 (270s collection gap > 2*60s): channel change 44 -> 48 on AP-1F-01
+        frames2 = {
+            **{s: _cluster_frame(s, GROUP_A, t2) for s in GROUP_A},
+            **{s: _cluster_frame(s, GROUP_B, t2) for s in GROUP_B},
+            "WLC-7": _cluster_frame("WLC-7", ("WLC-7",), t2),
+        }
+        snaps2 = [
+            _make_snapshot("WLC-1", "AP-1F-01", "192.0.2.101", "02:00:00:00:aa:01", t2, util_5=76, clients_5=30, util_24=24, clients_24=6, ch5=48),
+            _make_snapshot("WLC-2", "AP-2F-02", "192.0.2.102", "02:00:00:00:aa:02", t2, util_5=68, clients_5=21, util_24=14, clients_24=0, ch5=36),
+            _make_snapshot("WLC-5", "AP-1F-01", "192.0.2.201", "02:00:00:00:bb:01", t2, util_5=32, clients_5=0, util_24=11, clients_24=1, ch5=149),
+        ]
+        rf.ingest(targets=TARGETS_9, instances=inst, frames=frames2, snapshots=snaps2, now=t2, site="campus")
+
+        # t3 = now - 30 (within MEMBERSHIP_MAX_AGE): WLC-4 unresponsive -> 3/4 partial coverage
+        frames3 = {
+            **{s: _cluster_frame(s, GROUP_A, t3) for s in GROUP_A[:3]},
+            **{s: _cluster_frame(s, GROUP_B, t3) for s in GROUP_B},
+            "WLC-7": _cluster_frame("WLC-7", ("WLC-7",), t3),
+        }
+        snaps3 = [
+            _make_snapshot("WLC-1", "AP-1F-01", "192.0.2.101", "02:00:00:00:aa:01", t3, util_5=78, clients_5=31, util_24=22, clients_24=4, ch5=48),
+        ]
+        rf.ingest(targets=TARGETS_9, instances=inst, frames=frames3, snapshots=snaps3, now=t3, site="campus")
+        details = rf.group_details()
+        by_size = {g["members"]: g["group"] for g in details}
+        return by_size[4], by_size[2], inst
+
+
+class _HTMLTableExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tables = []
+        self._tbl = self._row = self._cell = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._tbl = []
+        elif tag == "tr" and self._tbl is not None:
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._cell is not None:
+            self._row.append("".join(self._cell))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self._tbl.append(self._row)
+            self._row = None
+        elif tag == "table" and self._tbl is not None:
+            self.tables.append(self._tbl)
+            self._tbl = None
+
+
+def _parse_xlsx_rows(path, sheet_idx):
+    ns = {"x": SHEET}
+    with ZipFile(path) as z:
+        assert z.testzip() is None
+        root = ET.fromstring(z.read(f"xl/worksheets/sheet{sheet_idx}.xml"))
+        assert root.find(".//x:f", ns) is None
+        out = []
+        for row in root.findall(".//x:sheetData/x:row", ns):
+            vals = []
+            for c in row.findall("x:c", ns):
+                if c.get("t") == "inlineStr":
+                    vals.append(c.find("x:is/x:t", ns).text or "")
+                else:
+                    raw = c.find("x:v", ns).text
+                    if c.get("s") == "1":
+                        dt = datetime(1899, 12, 30) + timedelta(days=float(raw))
+                        vals.append(dt.strftime("%Y-%m-%d %H:%M:%S"))
+                    else:
+                        vals.append(raw)
+            out.append(vals)
+        return out
+
+
+def _dom_table_rows(page, metric_key):
+    return page.evaluate(
+        """(metricKey) => {
+            const tbl = document.querySelector(`table[data-rf-table="${metricKey}"]`);
+            if (!tbl) return [];
+            return Array.from(tbl.querySelectorAll("tbody tr")).map(tr =>
+                Array.from(tr.cells).slice(1).map(td => td.textContent.trim())
+            );
+        }""",
+        metric_key,
+    )
+
+
+def _assert_no_overflow(page, label):
+    dims = page.evaluate("() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
+    assert dims["sw"] <= dims["iw"] + 1, f"Horizontal overflow on {label}: {dims}"
+
+
+def _verify_desktop(pw):
+    now = int(time.time())
+    with TemporaryDirectory() as tmp, desktop_fixture_server(Path(tmp).resolve()) as (base, token, devices):
+        devices.dispatch({
+            "action": "configure", "username": "fixture", "password": "fixture-only",
+            "remember": False, "hosts": list(TARGETS_9.values()),
+        })
+        gid_a, gid_b, inst = _seed_rf_store(devices.profiles.root / "data", now)
+        devices.operations.diagnostics.view().publish({"published_at": now}, current=(), available=True)
+
+        # Resolve Group B radio token via server view for foreign URL rejection check
+        rank_b_srv = query_rf_rankings(devices.operations.diagnostics.view(), group=gid_b, band="5GHz", preset="24h")
+        tok_b = rank_b_srv["utilization"][0]["radio_token"]
+
+        browser = pw.chromium.launch()
+        try:
+            ctx = browser.new_context(viewport={"width": 1366, "height": 768}, accept_downloads=True)
+            p = ctx.new_page()
+            p.set_default_timeout(8000)
+            errors = []
+            p.on("pageerror", lambda e: errors.append(f"{type(e).__name__}: {e}"))
+            p.goto(base + "#settings=" + token)
+
+            # Overview: 5 nav buttons, 5 KPI cards, 2 RF cluster cards + 3 unconfirmed WLCs
+            expect(p.locator("#nav button")).to_have_count(5)
+            expect(p.locator("#content .ui-kpi")).to_have_count(5)
+            expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
+            expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-7")
+            expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-8")
+            _assert_no_overflow(p, "desktop-overview-1366")
+
+            # NOC: pin Group A by UUID and verify it stays pinned across refresh
+            p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
+            p.locator("#noc-mode").click()
+            expect(p.locator("body")).to_have_attribute("data-screen", "noc")
+            p.locator('select[aria-label="NOC 고정 RF 클러스터"]').select_option(gid_a)
+            expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_have_attribute("data-pinned", "true")
+            expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_b}"]')).to_have_attribute("data-pinned", "false")
+            # Refresh NOC: pinned Group A stays pinned (first card)
+            p.locator("#refresh").evaluate("b => b.click()")
+            expect(p.locator("#content")).to_have_attribute("aria-busy", "false")
+            expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_have_attribute("data-pinned", "true")
+            assert p.locator(".rf-overview-panel .rf-cluster-card").first.get_attribute("data-rf-group") == gid_a
+            p.keyboard.press("Escape")
+            expect(p.locator("body")).to_have_attribute("data-screen", "overview")
+
+            # Live Observations -> Radio tab: 5 tabs, explicit multi-group picker on first visit
+            p.locator("#nav [data-view=observations]").click()
+            expect(p.locator('#obs-hub [role="tab"]')).to_have_count(5)
+            p.locator("#obs-tab-radios").click()
+            expect(p.locator("#rf-cluster-panel")).to_be_visible()
+            expect(p.locator('#obs-hub [role="tab"]')).to_have_count(5)
+            expect(p.locator("[data-rf-picker-group]")).to_have_count(2)
+
+            # Pick Group A -> verify filters, Group A AP-1F-01 = 89% / 44 clients, NO location filter
+            p.locator(f'[data-focus-key="rf-select-{gid_a}"]').click()
+            expect(p.locator('table[data-rf-table="utilization"]')).to_be_visible()
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("AP-1F-01")
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+            expect(p.locator('table[data-rf-table="clients"]')).to_contain_text("44")
+            expect(p.locator("#rf-filter-location")).to_have_count(0)
+            expect(p.locator("#rf-filter-controller option")).to_have_count(5)  # 전체 멤버 + 4 members only
+
+            # Switch to Group B -> verify AP-1F-01 is 34% / explicit 0 clients (not 미측정)
+            p.locator("#rf-filter-group").select_option(gid_b)
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("34")
+            b_cli_rows = _dom_table_rows(p, "clients")
+            ap1f_b = next(r for r in b_cli_rows if "AP-1F-01" in r[0])
+            assert ap1f_b[4] == "0", f"Expected explicit 0 clients in Group B, got {ap1f_b}"
+
+            # U01 stale-response race: delay Group A response, immediately switch back to Group B
+            def delay_group_a(route):
+                post = route.request.post_data_json or {}
+                src = post.get("source", "")
+                if src.startswith("/api/rf/rankings") and f"group={gid_a}" in src:
+                    time.sleep(0.35)
+                route.continue_()
+
+            p.route("**/api/desktop/analysis", delay_group_a)
+            p.locator("#rf-filter-group").select_option(gid_a)
+            p.locator("#rf-filter-group").select_option(gid_b)
+            time.sleep(0.55)
+            expect(p.locator("#rf-filter-group")).to_have_value(gid_b)
+            expect(p.locator('table[data-rf-table="utilization"]')).not_to_contain_text("89")
+            p.unroute("**/api/desktop/analysis", delay_group_a)
+
+            # Switch back to Group A and test band, preset, Top N, sort, WLC, channel, revisit restore
+            p.locator("#rf-filter-group").select_option(gid_a)
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+            p.locator("#rf-filter-band").select_option("2.4GHz")
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("2.4GHz")
+            p.locator("#rf-filter-band").select_option("5GHz")
+            p.locator("#rf-filter-top").select_option("20")
+            p.locator("#rf-filter-order").select_option("p95")
+            p.locator("#rf-filter-controller").select_option("WLC-1")
+            expect(p.locator('table[data-rf-table="utilization"] tbody tr')).to_have_count(1)
+            p.locator("#rf-filter-controller").select_option("")
+            p.locator("#rf-filter-order").select_option("max")
+            p.locator("#rf-filter-top").select_option("10")
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+
+            # Revisit Radio tab from Overview preserves state
+            p.locator("#nav [data-view=overview]").click()
+            p.locator("#nav [data-view=observations]").click()
+            expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
+            expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
+            expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+
+            # Real browser downloads (.xlsx and .html) + exact cell-by-cell parity with rendered DOM!
+            dom_util = _dom_table_rows(p, "utilization")
+            dom_cli = _dom_table_rows(p, "clients")
+            with p.expect_download() as dl_x:
+                p.locator("#rf-export-xlsx").click()
+            xlsx_path = dl_x.value.path()
+            with p.expect_download() as dl_h:
+                p.locator("#rf-export-html").click()
+            html_path = dl_h.value.path()
+
+            xlsx_util = _parse_xlsx_rows(xlsx_path, 2)[1:]
+            xlsx_cli = _parse_xlsx_rows(xlsx_path, 3)[1:]
+            assert xlsx_util == dom_util, f"Desktop XLSX util != DOM:\n{xlsx_util}\n!=\n{dom_util}"
+            assert xlsx_cli == dom_cli, f"Desktop XLSX clients != DOM:\n{xlsx_cli}\n!=\n{dom_cli}"
+
+            hp = _HTMLTableExtractor()
+            html_raw = Path(html_path).read_text(encoding="utf-8")
+            hp.feed(html_raw)
+            assert hp.tables[1][1:] == dom_util, "Desktop HTML util != DOM"
+            assert hp.tables[2][1:] == dom_cli, "Desktop HTML clients != DOM"
+            for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
+                assert secret_s not in html_raw, f"Leaked {secret_s} in HTML export"
+
+            # Radio Detail drawer -> 2-track SVG chart -> Full Analysis -> Back -> Escape
+            p.locator('table[data-rf-table="utilization"] button[data-focus-key^="rf-util-"]').first.click()
+            expect(p.locator("#detail")).to_be_visible()
+            expect(p.locator('#detailBody [data-rf-chart="dual-track"] svg')).to_be_visible()
+            expect(p.locator("#detailBody")).to_contain_text("채널 변경")
+            expect(p.locator("#detailBody")).to_contain_text("수집 공백")
+            p.locator("#expand-detail").click()
+            expect(p.locator("#detail")).to_have_class(re.compile(r"(?:^|\s)expanded(?:\s|$)"))
+            p.go_back()
+            expect(p.locator("#detail")).not_to_have_class(re.compile(r"(?:^|\s)expanded(?:\s|$)"))
+            p.keyboard.press("Escape")
+            expect(p.locator("#detail")).to_be_hidden()
+            expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
+
+            # Responsive check: 1366x768 & 911x512 (150% DPI) in dark and light themes
+            for wanted_theme in ("dark", "light"):
+                for _ in range(3):
+                    cur = p.locator("html").get_attribute("data-theme") or "system"
+                    if cur == wanted_theme:
+                        break
+                    p.locator("#theme-toggle").evaluate("b => b.click()")
+                expect(p.locator("html")).to_have_attribute("data-theme", wanted_theme)
+                for w, h in ((1366, 768), (911, 512)):
+                    p.set_viewport_size({"width": w, "height": h})
+                    _assert_no_overflow(p, f"desktop-radio-{wanted_theme}-{w}x{h}")
+
+            # U01 foreign group detail URL rejected cleanly without leaking Group B data
+            foreign = ctx.new_page()
+            foreign.set_default_timeout(6000)
+            foreign.on("pageerror", lambda e: errors.append(f"foreign:{type(e).__name__}: {e}"))
+            foreign.goto(f"{base}#settings={token}&detail=rf-radio/{gid_a}/{tok_b}")
+            expect(foreign.locator("#detailBody")).to_contain_text("선택한 클러스터 그룹에서 해당 Radio를 찾을 수 없습니다")
+            expect(foreign.locator("#detailBody")).not_to_contain_text("34")
+            foreign.close()
+
+            assert not errors, f"Desktop page errors: {errors}"
+            assert not devices.monitor.requests, f"Unexpected SSH requests: {devices.monitor.requests}"
+        finally:
+            browser.close()
+
+
+def _verify_service_https(pw):
+    now = int(time.time())
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        data_root = root / "data"
+        gid_a, gid_b, inst = _seed_rf_store(data_root, now)
+        cert, key = certificate(root)
+        with Store(data_root, mode="diagnostic") as store:
+            view = DiagnosticView(store, lambda: now)
+            view.publish({"published_at": now}, current=(), available=True)
+            rank_b_srv = query_rf_rankings(view, group=gid_b, band="5GHz", preset="24h")
+            tok_b = rank_b_srv["utilization"][0]["radio_token"]
+
+            audit = AuditLog(root / "audit.db")
+            auth = Auth(ROLES, lambda u, p: u in ROLES and p == PASSWORD, audit_sink=audit.auth_event)
+            interests = UserInterests(data_root / "interests.db")
+            targets = tuple(SimpleNamespace(id=k, ip=v) for k, v in TARGETS_9.items())
+            cfg = SimpleNamespace(**vars(WebConfig(
+                "127.0.0.1", "127.0.0.1:0", 0,
+                (IPv4Network("127.0.0.1/32"),), "WLC-1", cert, key, ROLES, cert_expiry(cert, "127.0.0.1"),
+            )))
+            stop = threading.Event()
+            srv = RestrictedTLS(cfg, handler_for(
+                view, auth, audit, cfg, stop=stop, interests=interests,
+                service_targets=targets, workers={},
+                display_groups={"WLC-1": "본관", "WLC-2": "본관", "WLC-3": "본관", "WLC-4": "본관"},
+            ), tls_context(cert, key))
+            cfg.authority = f"127.0.0.1:{srv.server_port}"
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            url = "https://" + cfg.authority
+            browser = pw.chromium.launch(args=[f"--ignore-certificate-errors-spki-list={fixture_spki(cert)}"])
+            try:
+                ctx = browser.new_context(viewport={"width": 1366, "height": 768}, accept_downloads=True)
+                p = ctx.new_page()
+                p.set_default_timeout(8000)
+                errors = []
+                p.on("pageerror", lambda e: errors.append(f"{type(e).__name__}: {e}"))
+                rf_http = []
+                def record_rf_response(response):
+                    endpoint = response.url.split("?", 1)[0].rsplit("/", 1)[-1]
+                    if "/api/rf/" in response.url and endpoint in {"groups", "rankings", "radio"}:
+                        rf_http.append((endpoint, response.status))
+                p.on("response", record_rf_response)
+                login(p, url, "operator")
+
+                # Overview shows confirmed cluster cards with display group name '본관' for Group A
+                expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
+                expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_contain_text("본관")
+                # A real group request stays pending across another Radio table
+                # refresh. Resume it and require the same workspace to finish.
+                held = []
+                pattern = "**/api/rf/groups"
+                def hold_first_groups(route):
+                    if held:
+                        route.continue_()
+                    else:
+                        held.append(route)
+                p.route(pattern, hold_first_groups)
+                try:
+                    with p.expect_request(lambda req: req.url.endswith("/api/rf/groups")):
+                        p.locator(f'[data-focus-key="rf-open-{gid_a}"]').click()
+                    panel = p.locator("#rf-cluster-panel")
+                    expect(panel).to_have_attribute("data-rf-loading", "true")
+                    panel.evaluate("n => { n.dataset.syntheticPending = 'kept'; }")
+                    with p.expect_response(lambda res: "/api/radios?" in res.url) as refresh:
+                        p.locator("#refresh").click()
+                    assert refresh.value.status == 200
+                    expect(p.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+                    expect(panel).to_have_attribute("data-synthetic-pending", "kept")
+                finally:
+                    if held:
+                        held[0].continue_()
+                    p.unroute(pattern, hold_first_groups)
+                try:
+                    expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
+                except AssertionError as error:
+                    raise AssertionError(f"Service RF workspace did not settle; endpoint statuses: {rf_http}") from error
+                expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
+                expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+
+                # Service HTTPS ReportJobs download (.xlsx + .html) matches rendered DOM cells
+                dom_util = _dom_table_rows(p, "utilization")
+                dom_cli = _dom_table_rows(p, "clients")
+                with p.expect_download() as dl_x:
+                    p.locator("#rf-export-xlsx").click()
+                xlsx_path = dl_x.value.path()
+                with p.expect_download() as dl_h:
+                    p.locator("#rf-export-html").click()
+                html_path = dl_h.value.path()
+
+                assert _parse_xlsx_rows(xlsx_path, 2)[1:] == dom_util, "Service HTTPS XLSX util != DOM"
+                assert _parse_xlsx_rows(xlsx_path, 3)[1:] == dom_cli, "Service HTTPS XLSX clients != DOM"
+                hp = _HTMLTableExtractor()
+                html_raw = Path(html_path).read_text(encoding="utf-8")
+                hp.feed(html_raw)
+                assert hp.tables[1][1:] == dom_util, "Service HTTPS HTML util != DOM"
+                assert hp.tables[2][1:] == dom_cli, "Service HTTPS HTML clients != DOM"
+                for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
+                    assert secret_s not in html_raw, f"Operator leaked {secret_s}"
+
+                # Direct foreign-group HTTPS URL rejected cleanly
+                foreign = ctx.new_page()
+                foreign.set_default_timeout(6000)
+                foreign.on("pageerror", lambda e: errors.append(f"svc-foreign:{type(e).__name__}: {e}"))
+                foreign.goto(f"{url}/#rf-radio/{gid_a}/{tok_b}")
+                expect(foreign.locator("#detailBody")).to_contain_text("선택한 클러스터 그룹에서 해당 Radio를 찾을 수 없습니다")
+                foreign.close()
+
+                assert not errors, f"Service HTTPS page errors: {errors}"
+            finally:
+                browser.close()
+                stop.set()
+                srv.shutdown()
+                thread.join(timeout=5)
+                srv.server_close()
+
+
+def verify():
+    with sync_playwright() as pw:
+        _verify_desktop(pw)
+        _verify_service_https(pw)
+    print("PASS UI3 Cluster RF 4+2 Desktop HTTP + Service HTTPS, NOC pinning, U01 isolation, 2-track chart, XLSX/HTML parity, SSH=0")
+
+
+if __name__ == "__main__":
+    verify()

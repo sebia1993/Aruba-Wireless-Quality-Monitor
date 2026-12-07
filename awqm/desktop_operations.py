@@ -278,6 +278,24 @@ class DesktopOperations:
         except Exception:
             return False
 
+    def rf_context(self):
+        with self.devices.lock:
+            slots = tuple(self.devices._registered_ids)
+            profiles_list = tuple(self.devices.profiles.list()) if hasattr(self.devices.profiles, "list") else ()
+            groups = {}
+            group_error = False
+            if profiles_list and hasattr(self.devices.profiles, "display_groups"):
+                try:
+                    groups = index_groups(self.devices.profiles.display_groups()["groups"], {p.id for p in profiles_list})
+                except Exception:
+                    group_error = True
+        registered = tuple(p.id for p in profiles_list) if profiles_list else slots
+        return {
+            "display_groups": groups,
+            "display_group_error": group_error,
+            "registered_controllers": registered,
+        }
+
     def dispatch(self, request):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
@@ -329,15 +347,18 @@ class DesktopOperations:
                 source="desktop", role="operator",
                 desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
                 manual_available=manual_enabled,
+                rf_context=self.rf_context if path.path.startswith("/api/rf/") else None,
             )
         if path.path in {
             "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",
             "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html",
+            "/api/rf/export.xlsx", "/api/rf/export.html",
         }:
             manual_enabled = self._manual_available() if path.path.startswith("/api/incidents/manual-investigation.") else None
             event, target, render = prepare_export(
                 request["source"], "operator", view, query_fields,
                 host_source="desktop", manual_available=manual_enabled,
+                rf_context=self.rf_context if path.path.startswith("/api/rf/") else None,
             )
             self.record(event, target)
             return 200, render()
