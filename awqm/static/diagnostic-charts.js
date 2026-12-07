@@ -330,6 +330,10 @@ window.AwqmDiagnosticCharts = (() => {
       const end = Math.ceil(Date.now() / 60000) * 60 + 1;
       const q = new URLSearchParams({id: target.id, resolution: "raw", start: String(end - hours * 3600), end: String(end)});
       const overview = getOverviewData();
+      // Never mix samples from a WLC outside the selected dashboard cluster.
+      // The selected Radio's current source WLC is always a group member.
+      if (overview.service_ap_monitoring?.selected_group && target.controller)
+        q.set("controller", target.controller);
       const key = String(q) + "@" + overview.published_at;
       let cache = getTrendCache();
       if (cache?.key !== key) {

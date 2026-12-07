@@ -11,6 +11,7 @@ import sqlite3
 import shutil
 from .storage import disk_level
 from .aos8 import merge_radios,merge_association_tables
+from .service_ap_scope import wips_inventory_macs, wips_inventory_names
 from .durable_jobs import DurableJobs
 from .live_neighbors import COMMAND as NEIGHBOR
 from .ap_anchors import reconcile as reconcile_anchors
@@ -500,6 +501,9 @@ class Engine:
                 and (s:=w.identity_only_snapshot(wall)) is not None
             ]
             radios,unresolved=merge_radios(active,self.site,max_skew=None,identity_only=identity_snapshots)
+            ap_identity_sources=active+identity_snapshots
+            wips_macs=wips_inventory_macs(ap_identity_sources)
+            wips_names=wips_inventory_names(ap_identity_sources,wips_macs)
             inventory_clients,conflicts=merge_association_tables(inventory_tables)
             clients=inventory_clients
             if len(aligned_tables)!=len(inventory_tables):
@@ -620,7 +624,7 @@ class Engine:
                     self.error=type(exc).__name__
             self.published_radios=tuple((r.radio_id,r.observed_at) for r in radios if not self.error and self.accepted.get(r.radio_id)==r.observed_at)
             radio_observation=self._build_radio_observation_state(
-                wall,coherent,radios,unresolved,maintenance_blocked)
+                wall,coherent,radios,unresolved,maintenance_blocked,wips_names=wips_names)
             client_count=self._build_client_count_state(
                 wall,fresh_assoc_by_ctrl,inventory_clients,conflicts,maintenance_blocked)
             if not self.error and not self.paused:
@@ -643,6 +647,7 @@ class Engine:
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
+                "wips_ap_ids":tuple(sorted(f"{self.site}:{mac}" for mac in wips_macs)),
                 "association_coverage":len(inventory_tables),
                 "unresolved_radios":len(unresolved),"client_conflicts":len(conflicts),
                 "storage_error":self.error,"paused":self.paused or len(maintenance_blocked)==len(self.workers),"cluster":self.cluster_view,
@@ -664,7 +669,7 @@ class Engine:
                         self.next_tick[name]=now+.25
             return dict(self.last_result)
         finally:self.lock.release()
-    def _build_radio_observation_state(self,wall,coherent,radios,unresolved,maintenance_blocked):
+    def _build_radio_observation_state(self,wall,coherent,radios,unresolved,maintenance_blocked,*,wips_names=None):
         """Build separated Radio collection/identification/DB state without affecting strict paths."""
         identified_by_ctrl={}
         for r in radios:
@@ -682,7 +687,11 @@ class Engine:
             if name in maintenance_blocked:
                 pipeline["maintenance"]=True
                 pipeline["paused"]=True
-            raw_radios=pipeline.pop("raw_radios",())
+            # This rollup describes service candidates only. Leave the
+            # actual raw Radio / AP command tables unchanged.
+            excluded_names=(wips_names or {}).get(name,())
+            raw_radios=tuple(row for row in pipeline.pop("raw_radios",())
+                             if row.get("ap_name") not in excluded_names)
             raw_radio_at=pipeline.pop("raw_radio_at",None)
             cmds=dict(pipeline.get("commands") or {})
             radio_cmd=dict(cmds.get(RADIO_COMMAND) or {})

@@ -488,7 +488,8 @@ class DeviceMonitorTests(unittest.TestCase):
         item = meta[0]
         self.assertEqual(item["id"], "WLC-1")
         self.assertTrue(item["running"])
-        self.assertEqual(len(item["sources"]), 6)
+        self.assertEqual(len(item["sources"]), 7)
+        self.assertEqual(item["memory"]["data"]["percent"],60)
         # No tables, profiles, raw CLI, captures, or credentials in lightweight metadata.
         for forbidden in ("tables", "profile", "diagnostics", "host_key_fingerprint"):
             self.assertNotIn(forbidden, item)
@@ -502,9 +503,11 @@ class DeviceMonitorTests(unittest.TestCase):
         # Mutating returned copies must never mutate DeviceMonitor internal state.
         item["status"] = "MUTATED"
         item["sources"][0]["status"] = "MUTATED"
+        item["memory"]["data"]["percent"]=99
         fresh = monitor.tray_metadata(("WLC-1",))[0]
         self.assertNotEqual(fresh["status"], "MUTATED")
         self.assertNotEqual(fresh["sources"][0]["status"], "MUTATED")
+        self.assertEqual(fresh["memory"]["data"]["percent"],60)
 
         # Non-blocking acquisition returns None immediately while _lock is held.
         held = threading.Event()

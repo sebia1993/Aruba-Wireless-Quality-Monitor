@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from awqm import device_monitor
-from awqm.device_monitor import CPU, DeviceMonitor
+from awqm.device_monitor import CPU, MEMORY, DeviceMonitor
 from awqm.device_profiles import DeviceProfile
 from awqm.diagnostic import collect_readings
 from awqm.local_diagnostics import _BorrowedShell
@@ -39,7 +39,7 @@ class DesktopCadenceTests(unittest.TestCase):
         class Shell(FixtureSession):
             def run(self, name, **kwargs):
                 reading = timeline[-1]
-                clock.now += 1 if name in device_monitor.PERIODS else reading["optional_duration"]
+                clock.now += 1 if name in device_monitor.PERIODS or name==MEMORY else reading["optional_duration"]
                 reading["last_reply"] = clock.now
                 return self.responses.get(name,"fixture")
         shell = Shell(1)

@@ -130,6 +130,9 @@ class Profiles:
                 db.execute("""CREATE TABLE IF NOT EXISTS shared_account (
                     id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL,
                     revision BLOB NOT NULL, credential BLOB)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS memory_collection_off (
+                    host TEXT PRIMARY KEY
+                )""")
                 yield db
         except sqlite3.IntegrityError:
             raise ValueError("같은 관리 IP의 장비가 이미 등록되어 있습니다.") from None
@@ -144,6 +147,30 @@ class Profiles:
         with self._database() as db:
             return sorted((DeviceProfile(*row) for row in db.execute(f"SELECT {_COLUMNS} FROM profiles")),
                           key=_profile_order)
+
+    def memory_disabled_hosts(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return frozenset()
+        with self._database() as db:
+            return frozenset(r[0] for r in db.execute("SELECT host FROM memory_collection_off"))
+
+    def memory_enabled(self, profile):
+        if not (self.root / "devices.sqlite3").exists():
+            return True
+        with self._database() as db:
+            return db.execute("SELECT 1 FROM memory_collection_off WHERE host=?",(profile.host,)).fetchone() is None
+
+    def set_memory_enabled(self,profile,enabled):
+        if not isinstance(profile,DeviceProfile) or type(enabled) is not bool:
+            raise ValueError("메모리 수집 설정을 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM profiles WHERE id=? AND host=?",(profile.id,profile.host)).fetchone() is None:
+                raise ValueError("현재 등록된 WLC를 확인하세요.")
+            if enabled:
+                db.execute("DELETE FROM memory_collection_off WHERE host=?",(profile.host,))
+            else:
+                db.execute("INSERT OR IGNORE INTO memory_collection_off(host) VALUES(?)",(profile.host,))
 
     def hostnames(self):
         if not (self.root / "devices.sqlite3").exists():
@@ -312,6 +339,7 @@ class Profiles:
                                   revision, credential) VALUES(?,?,?,?,?,?,NULL)""", [
                     (p.id, p.host, username, p.fingerprint, p.known_hosts, revision) for p in updated])
                 db.execute("DELETE FROM controller_names WHERE host NOT IN (SELECT host FROM profiles)")
+                db.execute("DELETE FROM memory_collection_off WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, username, replace=True)
                 display_settings.discard_changed_groups(db)
                 encrypted = None
@@ -394,6 +422,7 @@ class Profiles:
         with self._lock:
             with self._database() as db:
                 db.execute("DELETE FROM controller_names WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
+                db.execute("DELETE FROM memory_collection_off WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
                 display_settings.discard_changed_groups(db)
             self._transient.pop(id, None)

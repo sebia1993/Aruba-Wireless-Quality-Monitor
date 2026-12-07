@@ -85,7 +85,8 @@ class DeviceWeb:
             diagnostics = LocalDiagnostics(self.profiles.root / "data", profiles=self.profiles.list)
         if monitor is None:
             self.captures = CaptureStore()
-            self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics)
+            self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
+                                         memory_policy=getattr(self.profiles,"memory_enabled",None))
         else:
             self.monitor = monitor
             existing = getattr(monitor, "captures", None)
@@ -723,6 +724,14 @@ class DeviceWeb:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
+            if action == "memory_collection":
+                if set(data)!={"action","id","enabled"} or type(data["enabled"]) is not bool:
+                    raise ValueError("메모리 수집 요청을 확인하세요.")
+                profile=self._saved().get(id)
+                if profile is None:
+                    raise ValueError("현재 등록된 WLC를 확인하세요.")
+                self.profiles.set_memory_enabled(profile,data["enabled"])
+                return {"ok":True}
             if action in ("configure", "configure_start"):
                 self._configure(data)
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}

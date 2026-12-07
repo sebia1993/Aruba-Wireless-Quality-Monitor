@@ -1,7 +1,7 @@
 import threading
 import unittest
 
-from awqm.device_monitor import DeviceMonitor
+from awqm.device_monitor import DeviceMonitor, MEMORY
 from awqm.device_profiles import DeviceProfile
 from awqm.diagnostic import COMMANDS
 from tools.fixtures.fixture_session import FixtureSession
@@ -30,6 +30,10 @@ class ObservationProgressTests(unittest.TestCase):
         self.assertIn("CPU만", state.get("observation", ""))
         self.assertIn("5개 해석 실패", state["observation"])
         for source in state["sources"][1:]:
+            if source["command"]==MEMORY:
+                self.assertEqual(source["status"],"parsed")
+                self.assertIsNotNone(source["last_success_at"])
+                continue
             self.assertIsNone(source["last_success_at"])
             self.assertIsNotNone(source["last_attempt_at"])
             self.assertIsNone(source["rows"])
