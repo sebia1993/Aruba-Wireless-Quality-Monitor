@@ -174,6 +174,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     controller, band = filters.get("controller", ""), filters.get("band", "")
     freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
     group_id = filters.get("cluster_group", "")
+    rf_band = filters.get("rf_band", "5GHz")
+    if rf_band not in ("5GHz", "2.4GHz"):
+        raise ValueError("unknown overview RF band")
+
     # Reuse the registered display configuration, never a coincidental name,
     # SSH response, AP configuration group, or observed peer link.
     groups = {}
@@ -498,6 +502,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             display_group_error=dgroup_err,
             controller_status=nodes,
             registered_controllers=ids,
+            band=rf_band,
         )
     except Exception:
         rf_clusters = {

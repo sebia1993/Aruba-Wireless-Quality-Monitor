@@ -927,6 +927,7 @@ if (unifiedShell) {
     timestamp,
     deviceName,
     getSnapshot: () => snapshot,
+    retryCollection: id => api({action:"retry_collection",id}),
   };
   window.awqmDevicePanel = showDevicePanel;
   window.awqmDisplayPreferences = {

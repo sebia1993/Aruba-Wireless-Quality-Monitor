@@ -497,7 +497,7 @@ class DeviceWeb:
                 return {"ok": True}
             raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
         saved = self._saved()
-        single = action == "test_one"
+        single = action in ("test_one","start_one")
         if single and id not in saved:
             raise ValueError("등록된 WLC를 선택하세요.")
         targets = [saved[id]] if single else list(saved.values())
@@ -754,6 +754,15 @@ class DeviceWeb:
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}
             if action in ("test_all", "start_all") and set(data) == {"action"}:
                 return self._begin_sequence(action, None)
+            if action == "retry_collection" and type(id) is str and set(data) == {"action", "id"}:
+                if id not in self._saved():
+                    raise ValueError("등록된 WLC를 선택하세요.")
+                state = self.monitor.state(id)
+                if state.get("running"):
+                    status = self.monitor.request_poll(id)
+                    return {"ok":True, "status":status or "existing_retry"}
+                self._begin_sequence("start_one", id)
+                return {"ok":True, "status":"requested"}
             if action == "test_one" and isinstance(id, str) and set(data) == {"action", "id"}:
                 return self._begin_sequence(action, id)
             raise ValueError("장비 설정 요청을 확인하세요.")

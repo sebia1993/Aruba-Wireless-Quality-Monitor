@@ -669,7 +669,92 @@ window.AwqmUnified = (() => {
     box.append(wrap);
     return box;
   }
-  function controllers(data, onSelect, navigate) {
+  function groupLoadEvidence(load, slots, fallback = false) {
+    const set = new Set(slots);
+    if (!load || !set.size) return null;
+    const exact = rows => rows?.length === set.size &&
+      new Set(rows.map(r => r.controller)).size === set.size &&
+      rows.every(r => set.has(r.controller));
+    const options = load.groups?.length ? load.groups : [load];
+    const block = load.data_source === "cluster_load" && options.find(g =>
+      g.registration_scope === "complete" && !g.is_filtered_slice &&
+      load.filter_scope !== "single_controller" && Number.isSafeInteger(g.observed_at) && exact(g.rows));
+    if (block) return {rows:block.rows, at:block.observed_at, membership:block.membership_at,
+      source:block.source, active:block.cluster_total_active ?? block.active_total,
+      standby:block.cluster_total_standby ?? block.standby_total, fallback:false};
+    const b=load.fallback;
+    // An AP-only fallback is usable only when its peer coverage proves this exact group.
+    if (fallback && b?.available && exact(b.rows) && b.coverage===set.size &&
+        b.expected_controllers===set.size && Number.isSafeInteger(b.verified_active_total) &&
+        b.rows.every(r=>Number.isSafeInteger(r.observed_at))){
+      return {rows:b.rows,at:Math.max(...b.rows.map(r=>r.observed_at)),active:b.verified_active_total,
+        standby:null,fallback:true};
+    }
+    return null;
+  }
+  function groupLoadLeader(evidence){
+    if (!evidence) return "미측정";
+    const values=evidence.rows.map(r=>r.active);
+    if (!Number.isSafeInteger(evidence.active) || values.some(v=>!Number.isSafeInteger(v)||v<0) ||
+        values.reduce((a,b)=>a+b,0)!==evidence.active) return "합계 미확인";
+    if (evidence.active===0) return "0대 · 비율 없음";
+    const highest=Math.max(...values);
+    const peers=evidence.rows.filter(r=>r.active===highest).map(r=>r.controller);
+    return (peers.length>1?"공동 최다 ":"")+peers.join(", ")+" "+number.format(highest)+"대 ("+
+      pct(Math.round(highest*1000/evidence.active)/10)+")";
+  }
+  function loadSummaryModel(data,slots){
+    const ap=groupLoadEvidence(data.load?.ap,slots,true);
+    let client=groupLoadEvidence(data.load?.client,slots);
+    // Do not pair a retained/other round with a currently observed group.
+    const sameRound=ap&&client&&!ap.fallback&&ap.source&&ap.source===client.source&&
+      Number.isSafeInteger(ap.membership)&&ap.membership===client.membership&&Math.abs(ap.at-client.at)<=30;
+    if(ap&&client&&!sameRound)client=null;
+    const last = (load) => {
+      const saved=load?.last_valid;
+      if(!saved)return null;
+      return groupLoadEvidence({...saved,data_source:"cluster_load",filter_scope:load.filter_scope},slots)?.at??null;
+    };
+    return {ap,client,apLeader:groupLoadLeader(ap),clientLeader:groupLoadLeader(client),
+      apLast:last(data.load?.ap),clientLast:last(data.load?.client)};
+  }
+  function renderGroupLoad(data,slots,noc,expanded,key){
+    const model=loadSummaryModel(data,slots), box=node("section",null,"group-load-summary");
+    const summary=node("p","Active AP 최다: "+model.apLeader+" · Active 단말 최다: "+model.clientLeader);
+    if(model.ap?.fallback)summary.append(document.createTextNode(" · AP 인벤토리 근거 (Standby 미측정)"));
+    const missing=[];
+    if(!model.ap&&model.apLast!=null)missing.push("AP 마지막 완전 표본 "+time(model.apLast));
+    if(!model.client&&model.clientLast!=null)missing.push("단말 마지막 완전 표본 "+time(model.clientLast));
+    box.append(summary);
+    if(missing.length&&!noc)box.append(node("small",missing.join(" · ")));
+    if(noc)return box;
+    const details=node("details",null,"group-load-details");
+    const opener=node("summary","부하 상세");
+    opener.dataset.focusKey="group-load-"+key;
+    details.open=expanded?.has(key)??false;
+    details.addEventListener("toggle",()=>{if(details.isConnected&&expanded){
+      if(details.open)expanded.add(key);else expanded.delete(key);
+    }});
+    details.append(opener);
+    const note=(a,kind)=>a?kind+" Active 분모 "+countOrUnknown(a.active)+"대 / Standby 분모 "+
+      countOrUnknown(a.standby)+"대 · "+time(a.at):kind+" 동일 그룹·회차 표본 미측정";
+    details.append(node("small",note(model.ap,"AP")+" · "+note(model.client,"단말")));
+    const wrap=node("div",null,"table-wrap"), t=node("table"), head=t.createTHead().insertRow();
+    for(const label of ["WLC","AP Active","AP Standby","단말 Active","단말 Standby"]){
+      const th=node("th",label);th.scope="col";head.append(th);
+    }
+    const body=t.createTBody();
+    const maps=[model.ap,model.client].map(e=>new Map((e?.rows||[]).map(r=>[r.controller,r])));
+    const format=(r,k)=>Number.isSafeInteger(r?.[k])?number.format(r[k])+"대"+
+      (Number.isFinite(r[k+"_share_percent"])?" ("+pct(r[k+"_share_percent"])+")":""):"미측정";
+    for(const slot of slots){
+      const tr=body.insertRow(), th=node("th",slot);th.scope="row";tr.append(th);
+      for(const map of maps)for(const k of ["active","standby"])tr.insertCell().textContent=format(map.get(slot),k);
+    }
+    wrap.append(t);details.append(wrap);box.append(details);
+    return box;
+  }
+  function controllers(data, onSelect, navigate, loadOptions=null) {
     const box = panel("WLC 구성 현황"), grid = node("div",null,"controller-grid");
     box.classList.add("wlc-cluster-panel");
     const topo = data.topology || {}, index = topologyIndex(data);
@@ -696,6 +781,11 @@ window.AwqmUnified = (() => {
       summary.title = summary.textContent;
       heading.append(name,node("small",g.rows.length + "대" + (g.type === "ha" ? " HA" : "")));
       group.append(heading,summary,nodes);
+      const diagnostics=node("div",null,"panel-tools collection-links");
+      if(loadOptions&&g.rows.length){
+        const slots=g.rows.map(r=>r.id);
+        group.append(renderGroupLoad(data,slots,loadOptions.noc,loadOptions.expanded,JSON.stringify(slots.slice().sort())));
+      }
       for (const row of g.rows) {
         const card = button("",()=>onSelect(row.id,controllerSnapshot(row,data),data),"wlc-"+row.id);
         card.className = "controller-card";
@@ -716,8 +806,15 @@ window.AwqmUnified = (() => {
         card.title = [host,role,state.text,second.textContent,summary.textContent].join(" · ");
         card.setAttribute("aria-description",card.title);
         card.append(first,second);
+        const radio=row.radio_observation_status;
+        const needsCheck=["auth_blocked","disconnected","reconnecting"].includes(row.ssh_connection?.status) ||
+          ["delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed"].includes(radio);
+        if(needsCheck&&loadOptions?.diagnostics){
+          diagnostics.append(button(host+" · 수집 확인 필요",()=>loadOptions.diagnostics(row.id),"wlc-diag-"+row.id));
+        }
         nodes.append(card);
       }
+      if(diagnostics.children.length)group.append(diagnostics);
       grid.append(group);
     }
     box.append(grid);
@@ -1104,6 +1201,16 @@ window.AwqmUnified = (() => {
     head.append(node("h3", v === "noc" ? "NOC 클러스터별 RF 요약" : "클러스터별 RF 요약"));
     const headTools = node("div", null, "panel-tools");
     const pinnedId = typeof actions.nocRfGroup === "function" ? actions.nocRfGroup() : "";
+    const band=actions.overviewBand||"5GHz";
+    const bandLabel=band.replace("GHz"," GHz");
+    const bandSelect=node("select");
+    bandSelect.setAttribute("aria-label","클러스터 RF 요약 대역");
+    bandSelect.dataset.focusKey="rf-overview-band";
+    bandSelect.append(new Option("5 GHz","5GHz"),new Option("2.4 GHz","2.4GHz"));
+    bandSelect.value=band;
+    bandSelect.addEventListener("change",()=>actions.setOverviewBand?.(bandSelect.value));
+    headTools.append(bandSelect);
+
     if (v === "noc" && groups.length > 0 && typeof actions.setNocRfGroup === "function") {
       const lbl = node("label", "고정 클러스터 ");
       const sel = node("select");
@@ -1118,7 +1225,7 @@ window.AwqmUnified = (() => {
       lbl.append(sel);
       headTools.append(lbl);
     }
-    headTools.append(node("small", "최근 24시간 · 5 GHz 기준 · 게시 " + time(rfClusters.published_at)));
+    headTools.append(node("small",  "최근 24시간 · " + bandLabel + " 기준 · 게시 " + time(rfClusters.published_at)));
     head.append(headTools);
     box.append(head);
     if (rfClusters.display_group_error) {
@@ -1162,13 +1269,13 @@ window.AwqmUnified = (() => {
         const metrics = node("div", null, "rf-card-metrics");
         const uBox = node("div", null, "rf-card-metric");
         uBox.append(
-          node("small", "5 GHz 최대 사용률"),
+          node("small", bandLabel + " 최대 사용률"),
           node("strong", g.top_utilization ? (g.top_utilization.max + "% · " + g.top_utilization.display_name) : "미측정"),
           node("small", g.top_utilization?.at_kst ? (g.top_utilization.at_kst + " KST · Ch " + (g.top_utilization.channel ?? "미측정")) : "관측 대기")
         );
         const cBox = node("div", null, "rf-card-metric");
         cBox.append(
-          node("small", "5 GHz 최대 Radio 단말"),
+          node("small", bandLabel + " 최대 Radio 단말"),
           node("strong", g.top_clients ? (g.top_clients.max + "대 · " + g.top_clients.display_name) : "미측정"),
           node("small", g.top_clients?.at_kst ? (g.top_clients.at_kst + " KST · " + (g.top_clients.controller || "미확인")) : "관측 대기")
         );
@@ -1192,7 +1299,7 @@ window.AwqmUnified = (() => {
         }
         const actRow = node("div", null, "rf-card-actions");
         if (typeof actions.openRfGroup === "function") {
-          actRow.append(button("Radio 탭에서 분석 열기", () => actions.openRfGroup(g.group, "24h"), "rf-open-" + g.group));
+          actRow.append(button("Radio 탭에서 분석 열기", () => actions.openRfGroup(g.group, "24h", band), "rf-open-" + g.group));
         }
         if (v === "noc" && typeof actions.setNocRfGroup === "function") {
           actRow.append(button(isPinned ? "NOC 고정 해제" : "이 클러스터 고정", () => actions.setNocRfGroup(isPinned ? "" : g.group), "rf-pin-" + g.group));
@@ -1248,7 +1355,7 @@ window.AwqmUnified = (() => {
         : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
       parent.append(node("p",statusText,"notice"));
     }
-    parent.append(controllers(data,actions.controller,actions.navigate));
+    parent.append(controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,diagnostics:actions.diagnosticsFor}));
     const rfBox = rfClusterSummaryPanel(data.rf_clusters, v, actions);
     if (rfBox) parent.append(rfBox);
     parent.append(riskTable(data.attention,actions,data.radio_attention));
@@ -1266,7 +1373,6 @@ window.AwqmUnified = (() => {
       actions.trend(target,active,display);
     } else trend.append(node("p","선택 범위에 시계열을 연결할 수 있는 최근 Radio가 없습니다."));
     grid.append(trend);
-    grid.append(loads(data));
     grid.append(distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band || "대역 미확인"));
     const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인"));
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
@@ -1291,7 +1397,7 @@ window.AwqmUnified = (() => {
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
       desktop, localResponse, detailHref, reportLink, renderView, storage, captureEvidence, time,
-      measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads,
+      measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,
     };

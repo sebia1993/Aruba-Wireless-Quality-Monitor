@@ -329,6 +329,8 @@ class _Slot:
     active_token: str | None = None
     stopped: Event = field(default_factory=Event)
     session: object = None
+    retry_poll: bool = False
+    last_retry_poll: float | None = None
 
     def cancel(self):
         self.stopped.set()
@@ -630,6 +632,28 @@ class DeviceMonitor:
                 stale=state["observed_at"] is not None)
         return token
 
+    def request_poll(self, id):
+        """Coalesce explicit retry for one already connected local WLC."""
+        with self._changed:
+            slot = self._slots.get(id)
+            state = self._states.get(id, {})
+            if (slot is None or slot.session is None or slot.stopped.is_set() or
+                    state.get("retry_at") is not None or not state.get("running")):
+                return None
+            if state.get("current_command") is not None or slot.retry_poll:
+                return "collecting"  # observe the existing command/queued retry
+            now = time.monotonic()
+            if slot.last_retry_poll is not None and now-slot.last_retry_poll < 60:
+                return "scheduled"  # do not accelerate repeatedly
+            slot.retry_poll = True
+            slot.last_retry_poll = now
+            self._changed.notify_all()
+            return "requested"
+
+    def _poll_retry_pending(self, id, stopped):
+        slot = self._slots.get(id)
+        return slot is not None and slot.stopped is stopped and slot.retry_poll
+
     def stop(self, id):
         with self._lock:
             token = self._stop_locked(id)
@@ -831,6 +855,8 @@ class DeviceMonitor:
                 slot.active_host = request[0].host
                 slot.active_token = request[7]
                 stopped = slot.stopped = Event()
+                slot.retry_poll = False
+                slot.last_retry_poll = None
             self._monitor_request(slot, stopped, *request)
             del request
 
@@ -997,6 +1023,14 @@ class DeviceMonitor:
         while not stopped.is_set():
             if self.diagnostics is not None:
                 self.diagnostics.check_ready()
+            with self._changed:
+                if self._poll_retry_pending(profile.id, stopped):
+                    self._slots[profile.id].retry_poll = False
+                    # An explicit retry only brings due ordinary commands forward.
+                    # Permission-denied/unsupported, existing memory policy and CPU
+                    # protection are enforced in the unchanged collection path.
+                    for cmd in PERIODS:
+                        due.pop(cmd, None)
             now = time.monotonic()
             commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
                 now >= due.get(entry[0], 0) and
@@ -1236,5 +1270,7 @@ class DeviceMonitor:
                     bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted))
                 return fields
             self._publish(profile.id, stopped, **fields)
-            stopped.wait(max(0, deadline - time.monotonic()))
+            with self._changed:
+                self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
+                                       timeout=max(0, deadline - time.monotonic()))
         return {}

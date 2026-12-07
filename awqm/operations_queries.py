@@ -63,7 +63,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             return 404, {"error": "periods_unavailable"}
         return 200, command_periods()
     if route == "/api/operations/overview":
-        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group"))
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band"))
         return 200, overview(view, query)
     if route == "/api/operations/preflight":
         query_fields(path, ())

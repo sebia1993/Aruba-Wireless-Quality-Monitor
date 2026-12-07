@@ -974,15 +974,26 @@ def summarize_diagnostics(view, overview_fn, *, controller="", desktop_cache=Non
         if isinstance(d, dict) and d.get("controller")
     }
 
+    confirmed = {}
+    for group in (overview.get("rf_clusters") or {}).get("groups") or ():
+        if not group.get("stale"):
+            for slot in group.get("member_slots") or ():
+                confirmed[slot] = {"id":group["group"], "name":group["label"]}
     controllers = []
     for node in overview.get("controllers") or ():
         cid = node.get("id")
         if not cid or (controller and cid != controller):
             continue
         slot_cache = cache_slots.get(cid) or {}
+        config = node.get("display_group")
+        display_cluster = confirmed.get(cid)
+        if (display_cluster is None and isinstance(config, dict) and config.get("type") == "cluster"
+                and not node.get("display_group_error")):
+            display_cluster = {"id":config["id"], "name":config["name"]}
         controllers.append({
             "controller": cid,
             "hostname": node.get("hostname"),
+            "display_cluster": display_cluster,
             "status": node.get("status"),
             "ssh_connection": node.get("ssh_connection"),
             "cpu": node.get("cpu"),

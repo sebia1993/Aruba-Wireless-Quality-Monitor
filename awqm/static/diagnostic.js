@@ -42,6 +42,8 @@ const deviceSection = v => desktopHost && ["observations","settings","operations
 const dom = window.AwqmDiagnosticDom;
 const {kst, scopeParams, el, table, metric, radioBoundaryLabel, portBoundaryLabel} = dom;
 let boardFilters={}, overviewError="", refreshPaused=false, trendCache=null, serviceRankingOpen=false;
+const expandedLoadGroups=new Set();
+let boardRfBand="5GHz";
 const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 RF 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상"};
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
@@ -74,7 +76,7 @@ function invalidate(){
   setExpanded(false);
   analysisTarget=null;
   sessionGeneration++;interestSyncSeq++;revision++;incidentVersion++;incidentsHubState.serial++;
-  clearObservationContext();resetRfViewState();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
+  clearObservationContext();resetRfViewState();expandedLoadGroups.clear();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
   knownServerUnloaded=0;boardFilters={};diagScope="";registeredWlcCatalog=[];deviceWlcCatalog=[];overviewWlcCatalog=[];
   overviewData=null;trendCache=null;snapshot=null;selected=null;incidentPanel=null;lastFocus=null;
   submittedSearch="";submittedFilters={};refreshSearchClients=null;
@@ -1716,6 +1718,17 @@ function openDiagnostics(controllerFilter=""){
   syncControllerScope(controllerFilter);
   if(view!=="diagnostics")navigate("diagnostics");else render();
 }
+let diagGroup="";
+function diagnosticStatus(row){
+  const connection=row.ssh_connection||{}, radio=row.radio||{};
+  if(connection.status==="auth_blocked")return {level:"check",text:connection.label||"인증 확인 필요"};
+  if(["waiting","connecting","paused"].includes(connection.status))
+    return {level:"waiting",text:connection.label||"수집 대기"};
+  if(connection.status==="connected"&&radio.observation_status==="observed"&&
+     !row.desktop_slot_state?.stale&&!row.recent_error)return {level:"ok",text:"예정 항목 수집·게시 확인"};
+  return {level:"check",text:unified?.radioObsLabels?.[radio.observation_status]||
+    connection.label||"최근 수집 상태 미확인"};
+}
 async function renderDiagnostics(controllerFilter=""){
   if(expired)return;
   const ticket={kind:"diagnostics",id:controllerFilter||"all"};
@@ -1730,9 +1743,22 @@ async function renderDiagnostics(controllerFilter=""){
     const pub=d.publication||{};
     const headerNote="게시 상태: "+(pub.status==="ok"?"정상":(unified?.radioObsLabels?.[pub.status]||pub.status||"미확인"))+
       " · 마지막 게시 "+kst(d.published_at)+" · 추가 SSH 실행 없음";
-    const rows=d.controllers||[];
-
+    const original=d.controllers||[];
+    const groups=new Map(original.filter(c=>c.display_cluster).map(c=>[c.display_cluster.id,c.display_cluster.name]));
+    if(!controllerFilter && diagGroup && !groups.has(diagGroup))diagGroup="";
+    const rows=(controllerFilter||!diagGroup)?original:original.filter(c=>c.display_cluster?.id===diagGroup);
+    const stateRows=rows.map(c=>({c,...diagnosticStatus(c)}));
+    stateRows.sort((a,b)=>({check:0,waiting:1,ok:2}[a.level]-{check:0,waiting:1,ok:2}[b.level])||
+      a.c.controller.localeCompare(b.c.controller,"ko"));
     const controls=el("div",null,"diag-drawer-controls");
+    if(!controllerFilter&&groups.size){
+      const lbl=el("label","클러스터 ");
+      const select=el("select");select.setAttribute("aria-label","수집 진단 클러스터");
+      select.append(new Option("전체 등록 클러스터",""));
+      for(const [id,name] of groups)select.append(new Option(name,id));
+      select.value=diagGroup;select.onchange=()=>{diagGroup=select.value;renderDiagnostics("");};
+      lbl.append(select);controls.append(lbl);
+    }
     const wlcLabel=el("label","진단 대상 WLC ");
     const wlcPick=el("select");
     wlcPick.id="diag-wlc-filter";
@@ -1751,29 +1777,54 @@ async function renderDiagnostics(controllerFilter=""){
     refreshDiag.addEventListener("click",()=>openDiagnostics(wlcPick.value));
     controls.append(wlcLabel,refreshDiag);
 
-    const summaryTable=rows.length?table(
-      ["WLC","SSH 연결","Radio 상태 / 사유","단말 Association / 사유","클러스터 AP Load","클러스터 단말 Load","다음 예정"],
-      rows.map(c=>{
-        const r=c.radio, a=c.association, cap=c.cluster_load?.ap, ccl=c.cluster_load?.client;
-        const fmtReason=code=>unified?.radioReasonLabel?unified.radioReasonLabel(code):(code||"—");
-        return [
-          c.controller+(c.hostname?" ("+c.hostname+")":""),
-          c.ssh_connection?.label||"미확인",
-          r?(unified?.radioObsLabels?.[r.observation_status]||r.observation_status)+" · "+fmtReason(r.reason):"미확인",
-          a?(unified?.radioObsLabels?.[a.status]||a.status)+" · "+fmtReason(a.reason):"미확인",
-          cap?(cap.status+" · "+fmtReason(cap.reason)):"미확인",
-          ccl?(ccl.status+" · "+fmtReason(ccl.reason)):"미확인",
-          kst(c.next_due_at),
-        ];
-      })
-    ):el("p","진단 대상 등록 WLC가 없습니다.");
-
+    const okCount=stateRows.filter(r=>r.level==="ok").length;
+    const waiting=stateRows.filter(r=>r.level==="waiting").length;
+    const check=stateRows.length-okCount-waiting;
+    const counters=el("p",stateRows.length&&okCount===stateRows.length?okCount+"대 모두 정상":
+      "정상 "+okCount+"대 · 수집 확인 필요 "+check+"대 · 대기 "+waiting+"대");
+    counters.setAttribute("role","status");
+    const summaryTable=stateRows.length?table(["장비명","수집 상태","최근 수집 결과"],[]):el("p","진단 대상 등록 WLC가 없습니다.");
+    const body=summaryTable.querySelector("tbody");
+    for(const {c,level,text} of stateRows){
+      const tr=el("tr"), name=el("td");
+      const open=el("button",c.hostname?c.hostname+" ("+c.controller+")":c.controller);
+      open.type="button";open.dataset.focusKey="diag-slot-"+c.controller;
+      open.onclick=()=>openDiagnostics(c.controller);
+      name.append(open);
+      tr.append(name,el("td",level==="ok"?"정상":level==="waiting"?"수집 대기":"확인 필요"),el("td",text));
+      body.append(tr);
+    }
+    const detailActions=[];
+    if(controllerFilter&&rows.length){
+      const c=rows[0], group=c.display_cluster?.name;
+      detailActions.push(el("p",(group?group+" · ":"")+"마지막 확인된 수집 "+kst(c.last_success_at)+
+        " · 연결 "+(c.ssh_connection?.label||"미확인")+" · 다음 예정 "+kst(c.next_due_at)));
+      if(desktopHost&&window.awqmDiagnosticsHelpers?.retryCollection){
+        const retry=el("button","다시 수집"), status=el("p",null);
+        status.setAttribute("role","status");
+        retry.type="button";retry.onclick=async()=>{
+          retry.disabled=true;
+          try{
+            const result=await window.awqmDiagnosticsHelpers.retryCollection(c.controller);
+            if(expired||!status.isConnected)return;
+            status.textContent=({
+              requested:"이 WLC의 재수집을 요청했습니다. 수집 완료 뒤 새로 고침으로 결과를 확인하세요.",
+              collecting:"이미 이 WLC를 수집 중입니다.",
+              scheduled:"최근 재수집을 요청했습니다. 다음 정기 수집을 기다립니다.",
+              existing_retry:"기존 연결·재접속이 진행 중입니다."
+            })[result.status]||"재수집 요청을 확인했습니다.";
+          }catch(e){if(!expired&&status.isConnected)status.textContent=e.message;}
+          finally{retry.disabled=false;}
+        };
+        detailActions.push(retry,status);
+      }
+    }
     const children=[
       el("h3","공통 수집 진단"+(controllerFilter?" · "+controllerFilter:"")),
       el("p",headerNote),
       el("p","화면 표시·수집·파싱 지연은 실제 장비 또는 무선 장애 판정이 아닙니다."),
-      controls,
-      summaryTable,
+      controls, counters,
+      summaryTable, ...detailActions,
     ];
     if(d.raw_capture_supported && desktopHost){
       const helpers=window.awqmDiagnosticsHelpers;
@@ -1902,7 +1953,13 @@ async function renderDiagnostics(controllerFilter=""){
       }else{
         capSec.append(el("p","보관 중인 로컬 명령별 진단·캡처 원문이 아직 없습니다."));
       }
-      children.push(capSec);
+      if(controllerFilter)children.push(capSec);
+      else{
+        const advanced=el("details");
+        advanced.id="diag-all-commands";
+        advanced.append(el("summary","명령별 근거 전체 보기"),capSec);
+        children.push(advanced);
+      }
     }else{
       children.push(el("p","수집 원문 보기 제한 · 서비스 호스트의 공개 화면에서는 원시 CLI 원문을 보관·표시하지 않습니다."));
     }
@@ -3287,16 +3344,22 @@ function renderBoard(c) {
   if(!overviewData){c.append(el("p",overviewError || "저장된 관측 조회 중"));return;}
   unified.renderView(c,view,overviewData,{
     navigate,radio:id=>openRadio(id,boardFilters.cluster_group?(overviewData.attention||[]).find(row=>row.id===id)?.controller||"":""),
-    incident:openIncident,diagnostics:()=>openDiagnostics(boardFilters.controller||""),
+    incident:openIncident,diagnostics:()=>openDiagnostics(boardFilters.controller||""),diagnosticsFor:openDiagnostics,
     notify:notice,limited:Object.values(boardFilters).some(Boolean),
     hours:()=>trendHours,setHours:value=>{trendHours=value;render();},trend:drawTrend,
-    paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
+    expandedLoad:expandedLoadGroups,paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
     controller:(id,row,data)=>openWlcDetail(row,data),
     kpi:openBoardKpi,
     nocRfGroup:()=>nocRfGroupId,
     setNocRfGroup:gid=>{nocRfGroupId=gid||"";render();},
-    openRfGroup:(gid,preset="24h")=>{
+    overviewBand:boardRfBand,
+    setOverviewBand:band=>{
+      if(!["5GHz","2.4GHz"].includes(band)||boardRfBand===band)return;
+      boardRfBand=band;refresh(true);
+    },
+    openRfGroup:(gid,preset="24h",band=boardRfBand)=>{
       rfViewState.groupId=gid||"";
+      rfViewState.band=band;
       rfViewState.preset=preset||"24h";
       rfViewState.controller="";
       rfViewState.channel="";
@@ -3402,6 +3465,7 @@ async function refresh(force=false){
   c.setAttribute("aria-busy","true");
   try {
     const params=scopeParams(boardFilters);
+    if(board&&boardRfBand!=="5GHz")params.set("rf_band",boardRfBand);
     if(!board){params.set("page",String(page));params.set("q",$("search").value || boardFilters.q || "");}
     const data=await request((board?"/api/operations/overview?":"/api/radios?")+params);
     if(serial!==revision||expired)return;

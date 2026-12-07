@@ -279,6 +279,14 @@ def _verify_desktop(pw):
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-8")
             _assert_no_overflow(p, "desktop-overview-1366")
 
+            band = p.get_by_label("클러스터 RF 요약 대역")
+            expect(band).to_have_value("5GHz")
+            band.select_option("2.4GHz")
+            expect(p.locator(".rf-overview-panel")).to_contain_text("2.4 GHz 최대 사용률")
+            expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
+            band.select_option("5GHz")
+            expect(p.locator(".rf-overview-panel")).to_contain_text("5 GHz 최대 사용률")
+
             # NOC: pin Group A by UUID and verify it stays pinned across refresh
             p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
             p.locator("#noc-mode").click()

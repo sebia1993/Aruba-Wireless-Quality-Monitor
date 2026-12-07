@@ -116,6 +116,7 @@ def diagnostics(p, devices):
         loc("#close").click()
         loc("#nav [data-view=diagnostics]").click()
         loc("#diag-wlc-filter").select_option("")
+        loc("#diag-all-commands summary").click()
 
         def row(command, owner="WLC-1"):
             return loc(f'#diag-source-results [data-slot="{owner}"][data-command="{command}"]')
