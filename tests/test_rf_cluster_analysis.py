@@ -181,3 +181,31 @@ class ObservationTests(unittest.TestCase):
                                   lambda x,t: x[0].lower())
         self.assertEqual(data,[])
         self.assertEqual({x["reason"] for x in withheld},{"cross_group_radio_conflict"})
+
+
+class RawHistoryTests(unittest.TestCase):
+    def test_replay_and_cross_scope(self):
+        from awqm.rf_history import RawHistory
+        with sqlite3.connect(":memory:") as db:
+            st=RawHistory(db)
+            a=row("clients",0,100)
+            b=row("utilization",99,100,group="B",controller="B2",radio="b",key="b")
+            f=lambda ctrl,_: "B" if ctrl.startswith("B") else "A"
+            self.assertEqual(st.save([a,b,a,replace(b,controller="A3")],membership_at=f),
+                             {"inserted":2,"duplicates":1,"withheld":1})
+            ares=st.rank(group="A",band="5GHz",start=0,end=101)
+            self.assertEqual(ares["clients"][0]["clients"]["max"],0)
+            self.assertFalse(ares["utilization"])
+            self.assertEqual(st.rank(group="B",band="5GHz",start=0,end=101)["utilization"][0]["utilization"]["max"],99)
+
+    def test_conflict_quarantined_and_atomic_abort(self):
+        from awqm.rf_history import RawHistory
+        with sqlite3.connect(":memory:") as db:
+            st=RawHistory(db)
+            f=lambda ctrl,_: "A"
+            a=row("clients",1,100)
+            with self.assertRaises(ValueError):
+                st.save([a,replace(a,metric="other")],membership_at=f)
+            self.assertEqual(list(st.read(group="A",band="5GHz",start=0,end=101)),[])
+            st.save([a,replace(a,value=2)],membership_at=f)
+            self.assertEqual(list(st.read(group="A",band="5GHz",start=0,end=101)),[])
