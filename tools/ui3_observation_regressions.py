@@ -131,6 +131,9 @@ def check_desktop(browser, root, view):
         other = context.new_page()
         other.goto(base + "#settings=" + token)
         other.locator('#nav [data-view="observations"]').click()
+        expect(other.locator('[data-obs-tab="radios"]')).to_have_attribute("aria-selected", "true")
+        # The second session edits the WLC schema; actually open WLC from the default Radio tab.
+        other.locator('[data-obs-tab="wlc"]').click()
         expect(other.locator('.column-settings[data-schema="obs-wlc"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
         change_column(other, "obs-wlc", "마지막 성공 / 다음 예정")
