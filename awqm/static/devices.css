@@ -246,8 +246,9 @@
 .capture-parsed th, .capture-parsed td { padding: .35rem .65rem; white-space: pre; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; }
 .capture-parsed th { position: sticky; top: 0; z-index: 1; background: #e2e8f0; color: #0f172a; }
 .capture-parsed tbody tr:nth-child(even) { color: #172338; background: #f1f5f9; }
+:root[data-theme="dark"] .capture-parsed tbody tr:nth-child(even) { color: var(--fg); background: #273648; }
 @media (prefers-color-scheme: dark) {
-  .capture-parsed tbody tr:nth-child(even) { color: var(--fg); background: #273648; }
+  :root:not([data-theme="light"]) .capture-parsed tbody tr:nth-child(even) { color: var(--fg); background: #273648; }
 }
 .capture-parsed .parsed-preview caption { color: #854d0e; background: #fef3c7; }
 .source-diagnostics-panel {

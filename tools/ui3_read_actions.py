@@ -16,6 +16,22 @@ from playwright.sync_api import expect, sync_playwright
 from tools.ui2_local_scale import ROWS, collected, local_server, paint, wire_counts
 
 
+def contrast(cell):
+    colors = cell.evaluate("""el => {
+        let bg = el;
+        while (bg && getComputedStyle(bg).backgroundColor === 'rgba(0, 0, 0, 0)') bg = bg.parentElement;
+        return [getComputedStyle(el).color, getComputedStyle(bg).backgroundColor]
+            .map(x => x.match(/[0-9]+/g).map(Number));
+    }""")
+    def luminance(rgb):
+        assert len(rgb) == 3
+        def linear(x):
+            return x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4
+        return sum(w * linear(c / 255) for w, c in zip((.2126, .7152, .0722), rgb))
+    low, high = sorted(map(luminance, colors))
+    return (high + .05) / (low + .05)
+
+
 def verify():
     with tempfile.TemporaryDirectory() as temp, local_server(Path(temp) / "profile") as (devices, wires, url, token):
         fixture = os.environ.get("AWQM_BENCH_FIXTURE_DISK") == "1"
@@ -84,6 +100,18 @@ def verify():
                     stage = page.locator("#capture-data " + selector).filter(has_text="DEMO-AP-0001").first
                     expect(stage).to_be_visible()
                 expect(page.locator("#capture-meta")).to_contain_text("show ap radio-summary")
+                contrasts = {}
+                for mode in ("dark", "light", "system"):
+                    assert (page.locator("html").get_attribute("data-theme") or "system") == mode
+                    for os_theme in ("dark", "light"):
+                        page.emulate_media(color_scheme=os_theme)
+                        for parity in ("even", "odd"):
+                            cell = page.locator(f".capture-parsed tbody tr:nth-child({parity}) td").first
+                            expect(cell).to_be_visible()
+                            key = f"{mode}/{os_theme}/{parity}"
+                            contrasts[key] = round(contrast(cell), 3)
+                            assert contrasts[key] >= 4.5, (key, contrasts[key])
+                    page.locator("#theme-toggle").evaluate("button => button.click()")
                 page.keyboard.press("Escape")
                 expect(page.locator("#capture-view")).to_be_hidden()
                 page.locator("#nav [data-view=overview]").click()
@@ -109,7 +137,7 @@ def verify():
         after = wire_counts(wires)
         assert before == after, (before, after)
         return {"synthetic": True, "disk_simulated": fixture, "wire_before": before, "wire_after": after,
-                "additional_ssh": 0, "report_bytes": downloads, "capture_stages": 3, "browser_errors": errors,
+                "additional_ssh": 0, "report_bytes": downloads, "capture_stages": 3, "contrast": contrasts, "browser_errors": errors,
                 "elapsed_seconds": round(time.monotonic() - started, 3)}
 
 

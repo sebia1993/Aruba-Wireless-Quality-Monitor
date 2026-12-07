@@ -47,7 +47,9 @@ def run():
                 page.locator("#group-save").click()
                 expect(page.locator("#group-choice")).to_have_value("pair-1")
                 show("data")
-                expect(page.locator("#desktop-storage")).to_be_attached()
+                expect(page.locator("#desktop-storage")).to_contain_text("산정 기준")
+                expect(page.locator("#data-settings")).to_contain_text("복구")
+                expect(page.locator("#storage-policy")).to_contain_text("유지보수 상태")
                 show("advanced")
                 expect(page.locator("#prepare-handoff")).to_be_visible()
                 show("collection")
@@ -106,6 +108,40 @@ def run():
                 expect(page.locator("#device-health th").nth(1)).to_be_hidden()
                 if reopened.monitor.requests or errors:
                     raise AssertionError("Profile restore initiated collection or raised a browser error")
+                page.close()
+
+                # The menu can be changed while the saved theme is still in flight.
+                page = browser.new_context().new_page()
+                held = []
+                def hold(route):
+                    if route.request.post_data_json.get("action") == "display_preferences":
+                        held.append(route)
+                    else:
+                        route.continue_()
+                page.route("**/api/desktop/devices", hold)
+                page.goto(base + "#settings=" + token)
+                expect(page.locator(".controller-card")).to_have_count(4)
+                page.locator("#menu-toggle").click()
+                assert len(held) == 1
+                held.pop().continue_()
+                expect(page.locator("html")).to_have_attribute("data-theme", "light")
+                expect(page.locator("#menu-toggle")).to_have_attribute("aria-expanded", "false")
+                second = page.context.new_page()
+                second.goto(base + "#settings=" + token)
+                for tab in (page, second):
+                    expect(tab.locator(".controller-card")).to_have_count(4)
+                    tab.locator("#global-wlc").select_option("WLC-1")
+                page.locator("#nav [data-view=settings]").click()
+                page.locator("#slot").select_option("WLC-1")
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.locator("#remove").click()
+                expect(page.locator("#slot option")).to_have_count(3)
+                second.evaluate("window.awqmRefreshDevices()")
+                for tab in (page, second):
+                    expect(tab.locator("#global-wlc option")).to_have_count(4)
+                    expect(tab.locator("#global-wlc option[value=WLC-1]")).to_have_count(0)
+                    expect(tab.locator("#global-wlc")).to_have_value("")
+                second.close()
                 page.close()
                 print("PASS UI3 settings: HA validation, edit/delete, cluster label, draft, tabs, "
                       "fresh session theme/menu/columns, SSH=0")

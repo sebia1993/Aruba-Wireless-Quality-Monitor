@@ -2,7 +2,29 @@
 const $=id=>document.getElementById(id);
 const unified = window.AwqmUnified;
 const desktopHost = unified?.desktop === true;
-const hostFetch = (...args) => desktopHost ? unified.localResponse(...args) : fetch(...args);
+const sessionView = document.body.dataset.sessionView;
+async function hostFetch(path, options = {}) {
+  if (desktopHost) return unified.localResponse(path, options);
+  if (expired) throw Error("expired");
+  const headers = new Headers(options.headers);
+  if (sessionView) headers.set("X-AWQM-View", sessionView);
+  const response = await fetch(path, {...options, headers});
+  if (response.status === 401) invalidate();
+  else if (response.status === 403 && sessionView) await checkSession();
+  if (expired) throw Error("expired");
+  return response;
+}
+async function checkSession() {
+  if (expired) return false;
+  if (desktopHost || !sessionView) return true;
+  try {
+    const r = await fetch("/api/ui-session", {cache:"no-store", headers:{"X-AWQM-View":sessionView},
+      signal:AbortSignal.timeout(5000)});
+    if (r.status === 401 || r.status === 403) invalidate();
+    return !expired && r.status === 204;
+  } catch { return false; }
+}
+window.awqmCheckSession = checkSession;
 const boardView = v => ["overview","noc"].includes(v);
 const listView = v => v==="incidents";
 let overviewData=null, trendHours=1, lastFocus=null;
@@ -19,7 +41,19 @@ const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(desktopDetail || location.hash.slice(1));
 function notice(s){$("notice").textContent=s;}
 function invalidate(){
+  if(expired)return;
   expired=true;
+  if(!desktopHost){
+    $("role").textContent="인증 만료";
+    $("theme-toggle").disabled=$("menu-toggle").disabled=true;
+    document.body.removeAttribute("data-preference-scope");
+    document.body.removeAttribute("data-session-view");
+    document.querySelector(".service-signout")?.replaceChildren();
+    document.querySelectorAll("[inert]").forEach(n=>n.inert=false);
+    document.querySelectorAll("#nav button").forEach(n=>n.disabled=true);
+    $("current-location").textContent=$("heading").textContent="로그인 필요";
+    document.body.classList.remove("compact-menu");
+  }
   sessionGeneration++;interestSyncSeq++;revision++;incidentVersion++;incidentsHubState.serial++;
   clearObservationContext();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
   knownServerUnloaded=0;boardFilters={};diagScope="";registeredWlcCatalog=[];deviceWlcCatalog=[];overviewWlcCatalog=[];
@@ -37,9 +71,13 @@ function invalidate(){
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
   window.awqmDevicePanel?.("expired");
   $("desktop-storage")?.replaceChildren();
+  $("storage-policy")?.replaceChildren();
   document.body.dataset.screen="expired";
   setWsStatus("세션 만료");
   $("content").replaceChildren(el("p","인증 만료. 새로고침 후 다시 로그인하세요."));
+  if(!desktopHost){
+    const login=el("a","다시 로그인");login.href="/";$("content").append(login);
+  }
   notice("인증 세션 만료");
 }
 const request = dom.createRequest(hostFetch, invalidate);
@@ -2591,9 +2629,16 @@ function showSettings(c){
     c.append(panel);return;
   }
   if(desktopHost){
-    if(settingsTab==="data")request("/api/operations/overview").then(d=>{
-      if(view==="settings"&&settingsTab==="data"&&!expired)unified.storage(d.storage);
-    }).catch(()=>{if(!expired&&settingsTab==="data")unified.storage(null);});
+    if(settingsTab==="data"){
+      const generation=sessionGeneration;
+      const showStorage=info=>{
+        if(view!=="settings"||settingsTab!=="data"||expired||generation!==sessionGeneration)return;
+        unified.storage(info);
+        $("storage-policy").replaceChildren(maintenancePanel(info,true));
+      };
+      showStorage(null);
+      request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
+    }
     return;
   }
   if(settingsTab==="groups"||settingsTab==="devices"){
@@ -2606,7 +2651,21 @@ function showSettings(c){
       if(d.controllers_truncated)box.append(el("p","조회 상한에 도달했습니다."));
     }).catch(()=>{if(box.isConnected)box.textContent="서비스 등록 정보를 조회할 수 없습니다.";});
   }else if(settingsTab==="account")c.append(el("p","서비스 개인 계정으로 로그인했습니다. 장비 인증 정보는 승인된 서비스 호스트에서 관리합니다."));
-  else if(settingsTab==="data")c.append(el("p","서비스 저장소의 보존·백업·복구 정책을 사용합니다. 정책 조회는 고급 설정에서 관리자에게 제공됩니다."),unified.button("고급 설정 열기",()=>selectSettings("advanced")));
+  else if(settingsTab==="data"){
+    c.append(el("p","서비스 저장 경로는 호스트에서 보호합니다. 복구는 관리자가 수집을 중지하고 검증한 백업을 새 위치에 복원한 뒤 확인합니다."));
+    if($("role").textContent.trim()==="권한: admin"){
+      const box=el("div");
+      const read=unified.button("백업 상태 및 보존 정책 조회",async()=>{
+        read.disabled=true;
+        try{
+          const d=await request("/api/admin/status");
+          if(!expired&&box.isConnected)box.replaceChildren(maintenancePanel(d.maintenance),selectedHistoryCapacityPanel(d.selected_history_capacity));
+        }catch{if(!expired)box.textContent="관리자 상태 조회 불가";}
+        finally{read.disabled=false;}
+      });
+      c.append(read,box,unified.button("고급 설정 열기",()=>selectSettings("advanced")));
+    }else c.append(el("p","백업 상태와 보존 정책은 관리자만 조회할 수 있습니다."));
+  }
 }
 function rememberRoute(replace=false){
   if(!unified||detailRoute||restoring||expired)return;
@@ -2994,7 +3053,8 @@ function automaticRefresh(committedPublication=false){
 }
 function setWsStatus(text){const n=$("ws-status");if(n)n.textContent="실시간 갱신: "+text;}
 const themeOrder=["system","dark","light"],themeLabels={system:"시스템",dark:"다크",light:"라이트"};
-let themeMode="dark", preferencesRevision=0;
+let themeMode="dark";
+const displayChanges=new Map();
 const prefScope=desktopHost?"desktop":document.body.dataset.preferenceScope;
 const themeKey="awqm-theme-v3-"+prefScope, menuKey="awqm-menu-v3-"+prefScope;
 function readLocal(key){try{return localStorage.getItem(key);}catch{return null;}}
@@ -3010,8 +3070,15 @@ function applyCollapse(value){
   $("menu-toggle").setAttribute("aria-expanded",String(!value));
   $("menu-toggle").setAttribute("aria-label",value?"메뉴 펼치기":"메뉴 접기");
 }
-function saveDisplay(key,value){
-  preferencesRevision++;
+async function saveDisplay(key,value){
+  if(expired)return;
+  const change=(displayChanges.get(key)||0)+1;
+  displayChanges.set(key,change);
+  if(!desktopHost && !await checkSession()){
+    if(!expired)notice("세션을 확인할 수 없어 화면 설정을 저장하지 않았습니다.");
+    return;
+  }
+  if(expired||displayChanges.get(key)!==change)return;
   try{localStorage.setItem(key==="theme"?themeKey:menuKey,String(value));}catch{
     if(!desktopHost)notice("이 브라우저에서는 화면 설정을 저장할 수 없습니다.");
   }
@@ -3028,10 +3095,8 @@ applyCollapse(readLocal(menuKey)==="true");
 if(desktopHost&&window.awqmDisplayPreferences){
   window.awqmDisplayPreferences.read().then(prefs=>{
     if(expired)return;
-    if(!preferencesRevision){
-      if(prefs.theme)applyTheme(prefs.theme);
-      if(typeof prefs.collapsed==="boolean")applyCollapse(prefs.collapsed);
-    }
+    if(!displayChanges.has("theme")&&prefs.theme)applyTheme(prefs.theme);
+    if(!displayChanges.has("collapsed")&&typeof prefs.collapsed==="boolean")applyCollapse(prefs.collapsed);
     dom.setColumnStore(prefs.columns||{},columns=>window.awqmDisplayPreferences.save({columns}));
   }).catch(error=>{if(!expired&&!error.sessionClosed)notice("기존 화면 설정을 읽을 수 없습니다. 기본 표시를 사용합니다.");});
 }
@@ -3078,9 +3143,31 @@ function connectUpdates(){
   });
   s.addEventListener("error",()=>{try{s.close();}catch(e){}});
 }
-document.addEventListener("visibilitychange",()=>{
+if(!desktopHost && sessionView){
+  // Notify only that credentials may have changed. No session material
+  // or account identifiers are sent to other tabs or persisted here.
+  const key="awqm-session-event";
+  let channel;
+  const receive=kind=>{if(kind==="logout")invalidate();else checkSession();};
+  try{
+    channel=new BroadcastChannel(key);
+    channel.onmessage=event=>receive(event.data);
+  }catch{}
+  window.addEventListener("storage",e=>{
+    if(e.key===key&&e.newValue)receive(e.newValue.split("/")[0]);
+  });
+  function announce(kind){
+    if(channel)channel.postMessage(kind);
+    else try{localStorage.setItem(key,kind+"/"+Date.now());}catch{}
+  }
+  document.querySelector(".service-signout")?.addEventListener("submit",()=>announce("logout"));
+  window.addEventListener("focus",checkSession);
+  announce("check");
+}
+document.addEventListener("visibilitychange",async()=>{
+  if(expired)return;
   if(document.hidden){closeUpdates();setWsStatus("일시 중지");}
-  else{lastSignal=0;automaticRefresh();connectUpdates();}
+  else if(await checkSession()){lastSignal=0;automaticRefresh();connectUpdates();}
 });
 window.addEventListener("pagehide",closeUpdates);
 if(desktopHost)setWsStatus("저장 관측 주기 조회");
@@ -3088,6 +3175,7 @@ connectUpdates();
 // Independent fallback also enforces expiry/staleness during a stalled WS.
 setInterval(()=>{
   if(expired||document.hidden)return;
+  if(!desktopHost && sessionView)checkSession();
   if(Date.now()-lastSignal>12000)automaticRefresh();
   if(!updateSocket&&updateTimer===null)connectUpdates();
 },10000);

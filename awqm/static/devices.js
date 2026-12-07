@@ -675,6 +675,7 @@ async function act(data, message, after) {
     await api(data);
     if (["prepare_handoff", "enable_local"].includes(data.action)) $("service-setup-result").textContent = "";
     if (["configure", "configure_start", "prepare_handoff", "enable_local", "remove"].includes(data.action)) {
+      window.awqmDeviceScopeChanged?.(false);
       resetObservationScope();
       scopeKey = null;
     }
