@@ -25,3 +25,17 @@
 - 2026-12-07 12:40 KST Codex · 동기화 확인 77a1d64, Phase 1 VERIFIED (d362c9bc7ff9ef1b8e8fabb3dc95692e64f451a0). [시안](../design-previews/awqm-ui3-simplification.html) file:// Chromium 159, 1366×768 및 1920×1080 × dark/light 4/4. 6가지 그룹 조합, 드로어·전체 분석, NOC, 메뉴·탭과 열 숨김, 페이지 오류·외부 요청 0. [합성 화면](../ui3-screens/). 시안의 상태·추세는 합성이며 제품과 분리한다.
 - 기준 122e139 격리 Git 작업 트리에서 LocalDiagnostics의 usage 인자만 100/500 GiB로 모의하고 동일 unittest 재실행. 1,131 중 1,092 성공, 오류·실패 0, Windows 39 제외. Git 정보 없는 archive에서는 후보 영수증 시험이 별도로 실패하므로 Git checkout에서 실행한다.
 - Phase 2 IN_PROGRESS. 다음 변경은 diagnostic.html의 메뉴 5개, diagnostic.js의 이전 경로·선택 복구, unified.js의 등록 WLC 그룹과 상세, HA 설정 시험이다. 후보·CI 미시작.
+
+### 2026-12-07 12:50 KST · Codex · 진행 중
+
+마지막 원격 대조 14ab8f3913cc0615910a05be372d7c4e767f2c8b. 전용 브랜치에서만 작업했다. 통합 구현은 의존하는 화면·탭·설정이 동시에 로드되므로 하나의 셸 커밋으로 묶었다.
+
+|단계|상태|구현·증거|남은 확인|
+|---|---|---|---|
+|2 / T01–07·T11|IMPLEMENTED|c86f9a3acfb20148412a0f75d12724d78e618124 설정·권한, 8c1a8be5f49a21671c0e901b652b6068058796db 셸·그룹. 합성 배치 96개와 그룹 설정 CRUD 검사. b7ebb9866c50e22d5b788848fc54ff97f830d0ae SSH 인증 성공과 연결 종료 구분, 관련 unittest 21/21|최종 SHA 회귀|
+|3 / T08–13|IMPLEMENTED|8c1a8be 관측 5탭·열·장애 전체 분석. Chromium에서 이전 요청 지연, 사용자 분리와 재실행 검사|서버·브라우저 전체 검증|
+|4 / T07·T14–16|IMPLEMENTED|8c1a8be 진단·고정 CLI 단계·설정·NOC, 9d895facc77b32cd963357fc7f4e760144eeafc8 범위·포커스·만료·갱신 보완|설치본·서비스 게이트|
+|5 / T01–22|IN_PROGRESS|fffe5be67641e026f02518e29a905a0fb5dd31d0 브라우저 검증 도구 및 Windows browser-ui 연결. UI 2 기존 7메뉴 검사 실패 후 5개 주 메뉴와 3개 이동 경로를 각각 검사. ui2_browser_validation 실제 12조합 통과. 설치본 T20 대기|전체 unittest, 통합 브라우저·성능·보안 증거 정리|
+|6|NOT_STARTED|정식 v1.0.21, 다른 작업의 v1.0.28-rc.1 확인. v1.0.29-rc.1 미사용|버전·노트·후보 고정 전. NOT_PUBLISHED|
+
+독립 검토에서 확인한 세션 만료 후 범위·저장 위치 잔류, 관측·진단 및 카드의 WLC 선택 불일치, 마지막 장비 삭제 후 선택지 잔류, 자동 갱신 중 카드·열 설정 포커스 유실, 범위 변경 후 상세 잔류, 로컬 관측 자동 갱신 누락을 수정했다. 합성 Chromium에서 각각 재확인했다. 다음은 `python -m tools.ui3_navigation`, `python -m tools.ui3_read_actions`, `python -m tools.ui3_performance --cycles 120 --soak-seconds 130` 및 전체 검증 보고를 대조하고 후보를 고정하는 작업이다. 실장비·Windows 11 인수는 미실행.
