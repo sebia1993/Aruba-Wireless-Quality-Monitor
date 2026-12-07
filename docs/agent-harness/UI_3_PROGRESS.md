@@ -39,3 +39,9 @@
 |6|NOT_STARTED|정식 v1.0.21, 다른 작업의 v1.0.28-rc.1 확인. v1.0.29-rc.1 미사용|버전·노트·후보 고정 전. NOT_PUBLISHED|
 
 독립 검토에서 확인한 세션 만료 후 범위·저장 위치 잔류, 관측·진단 및 카드의 WLC 선택 불일치, 마지막 장비 삭제 후 선택지 잔류, 자동 갱신 중 카드·열 설정 포커스 유실, 범위 변경 후 상세 잔류, 로컬 관측 자동 갱신 누락을 수정했다. 합성 Chromium에서 각각 재확인했다. 다음은 `python -m tools.ui3_navigation`, `python -m tools.ui3_read_actions`, `python -m tools.ui3_performance --cycles 120 --soak-seconds 130` 및 전체 검증 보고를 대조하고 후보를 고정하는 작업이다. 실장비·Windows 11 인수는 미실행.
+
+### 2026-12-07 12:54 KST · Codex · 후보 고정
+
+마지막 원격 대조 f913dd76c6b9c1740b24d6793da2e000932eeede. Phase 0–4 구현 및 로컬 검증 완료. Phase 5 로컬 검증 완료, 설치본 T20–22와 Windows 부하·보안은 Phase 6으로 이어진다. [검증표 T01–22](../UI_3_VALIDATION.md)와 [성능 비교](../UI_3_PERFORMANCE.md), [운영 안내](../UI_3_OPERATIONS.md), [릴리스 노트](../releases/v1.0.29-rc.1.md)를 추가했다. 통합 fffe5be에서 unittest 1,112 성공, 39 Windows 제외, 0 실패·오류. 합성 12,000건 누락·중복 0, 탐색 SSH 추가 0.
+
+Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미사용을 확인했다. 이 항목이 추가된 커밋을 후보로 고정하고 origin과 일치하는지 확인한 뒤 windows-build.yml을 수동 실행한다. 실행 중 별도 푸시는 하지 않는다. 교대 시 동일 SHA의 run 및 태그부터 확인해 중복 dispatch를 방지한다. Windows 11 및 현장 미검증 유지.

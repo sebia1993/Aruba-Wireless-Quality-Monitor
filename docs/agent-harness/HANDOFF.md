@@ -1,6 +1,6 @@
 # AWQM UI 3.0 · 전용 브랜치 인계
 
-[공통 진행 원장](UI_3_PROGRESS.md)의 마지막 기록과 실제 원격 브랜치, CI 및 게시 결과를 대조한다. [기능 추적표](../UI_3_FEATURE_MAP.md)와 [실행 지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md)를 따른다. 아래는 이전 작업 이력이다.
+[공통 진행 원장](UI_3_PROGRESS.md)의 마지막 기록과 실제 원격 브랜치, CI 및 게시 결과를 대조한다. [기능 추적표](../UI_3_FEATURE_MAP.md)와 [실행 지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md)를 따른다. 제품 1.0.29 후보의 [검증표](../UI_3_VALIDATION.md) 및 [운영 안내](../UI_3_OPERATIONS.md)를 기록했다. Windows 판정은 정확한 후보의 수동 전체 실행을 기준으로 한다. 아래는 이전 작업 이력이다.
 
 ---
 
