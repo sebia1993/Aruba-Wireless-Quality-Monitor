@@ -32,6 +32,9 @@ COMMANDS = frozenset((
     "show cpuload", "show ap radio-summary", "show ap database long",
     "show ap active details", "show ap bss-table", "show ap association",
     "show ap debug client-table", "show ap arm neighbors",
+    "show lc-cluster group-membership",
+    "show lc-cluster load distribution ap",
+    "show lc-cluster load distribution client",
 ))
 DETAIL_COMMANDS = frozenset(("show ap debug client-table", "show ap arm neighbors"))
 TRANSPORT = frozenset((

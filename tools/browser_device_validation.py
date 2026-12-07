@@ -206,8 +206,11 @@ def verify_capture(browser):
                 expect(started).to_have_attribute("data-observation", "ok")
             requests_after_start = len(devices.monitor.requests)
             assert requests_after_start == 2, devices.monitor.requests
-            # Raw marker must NOT appear in main page before opening modal.
+            # Raw marker must NOT appear in main page before opening modal, and source diagnostics starts collapsed.
             expect(page.locator("body")).not_to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
+            expect(page.locator("#source-diagnostics-panel")).to_have_attribute("open", "")
 
             opener = page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open')
             opener.click()
@@ -239,6 +242,8 @@ def verify_capture(browser):
             # Reload tab and reopen -> still readable without precision mode or SSH.
             page.reload()
             page.locator("#device-nav [data-view=observations]").click()
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
             opener.click()
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
             assert len(devices.monitor.requests) == requests_after_start
@@ -310,6 +315,8 @@ def verify_capture(browser):
                       if req.url.endswith("/api/desktop/local-capture") and req.post_data_json["action"] == "open" else None)
             second.goto(base + "devices#settings=" + token)
             second.locator("#device-nav [data-view=observations]").click()
+            expect(second.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            second.locator("#source-diagnostics-panel > summary").click()
             second.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open').click()
             expect(second.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
             assert second_open_keys and second_open_keys[-1] not in [k for _, k in open_keys]
@@ -387,6 +394,8 @@ def verify_capture(browser):
             assert not devices.captures._views
             marker = "ROUTINE-WLC-1-RADIO-V1"
             expect(page.locator("body")).not_to_contain_text(marker)
+            if page.locator("#source-diagnostics-panel").get_attribute("open") is None:
+                page.locator("#source-diagnostics-panel > summary").click()
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("부분 수집")
             expect(page.locator("#capture-data pre").first).to_contain_text(marker + "\\x1b")
@@ -405,14 +414,18 @@ def verify_capture(browser):
             assert events.count("view") == reads
             save_password(second, "fixture-only-password")
             expect(second.locator("#save")).to_be_disabled()
-            # After account change, old recent captures were revoked.
+            # After account change, old recent captures were revoked and diagnostics panel collapsed.
             page.locator("#refresh").click()
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("폐기")
             page.locator("#capture-close").click()
 
             # Re-populate routine capture, hold an in-flight 'open' response, then change account in second tab.
             start_routine(page)
+            if page.locator("#source-diagnostics-panel").get_attribute("open") is None:
+                page.locator("#source-diagnostics-panel > summary").click()
             expect(page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"]')).to_be_visible()
             delayed = []
             def hold_open(route):
@@ -442,6 +455,8 @@ def verify_capture(browser):
             devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
             page.locator("#refresh").click()
             start_routine(page)
+            if page.locator("#source-diagnostics-panel").get_attribute("open") is None:
+                page.locator("#source-diagnostics-panel > summary").click()
             opener.click()
             expect(page.locator("#capture-data pre").first).to_contain_text(marker)
             page.goto("about:blank")
@@ -465,6 +480,8 @@ def verify_capture_interaction(browser):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(base + "devices#settings=" + token)
             page.locator("#start").click()
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
             command = "show ap radio-summary"
             opener = page.locator(f'#source-results tr[data-command="{command}"] .raw-open')
             dialog = page.locator("#capture-view")
@@ -722,6 +739,8 @@ def verify(output):
                 ])
             page.locator("#refresh").click()
             expect(page.locator("#observed")).to_contain_text("무선 명령 5개 해석 실패")
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
             expect(page.locator("#source-results")).to_contain_text("응답 해석 실패 · 수신 1행 / 합계 3행 · 이전 값")
             expect(page.locator("#source-results")).to_contain_text("조회 성공 · 2건 확인 · 반복 머리글 처리 1회")
             requests_before_diag = list(devices.monitor.requests)

@@ -2,6 +2,15 @@
 
 소유자가 1.0.21의 main 병합, 정식 릴리스 및 단일 EXE 링크 발송을 승인했다. 정식 배포 파일과 해당 파일의 빌드 SHA·SHA-256·전체 Windows 검증 기록은 버전별 릴리스 페이지에서 확인한다. 아래 후보의 파일 해시 및 다운로드 만료 시각은 후보 빌드에 해당한다. [v1.0.21 정식 릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.21) · [릴리스 노트](../releases/v1.0.21.md)
 
+## 확정 기능 개편 순차 개발 인계 (`feature/awqm-sequential-reform-20261204`)
+
+2026-12-04 확정된 RE-001~RE-009 순차 기능 개편 작업(기준선 `9c67b237fe1c018734a2edd3264ef305bcc067cf`)이 v1.2 자동 순차 개발 절차에 따라 **`S00`~`S10` 전체 `VERIFIED` / `COMPLETED`**로 완료됐다(최종 제품 코드 SHA `4474234db901decd36ead2271f6ea787f8d4a542`, Windows Full CI 검증 후보 SHA `582dee692847fd39b101406fa0ddd8b817b91f64`, [Windows Full CI #47652828315](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47652828315) 6/6 Job 성공, `AWQM.exe` SHA-256 `b5fbd1152fd7714d7da3aa7d9039d8eefc989973284c7c4d867bf8b4304438b4`). `main` 병합·태그·공개 릴리스·배포 메일은 미실행이며 현장 검증은 `FIELD_UNVERIFIED` / `WINDOWS_TRAY_UNVERIFIED` 상태를 유지한다.
+
+- [작업지시서 현행 (v1.2)](../reform/WORK_ORDER_KO.md)
+- [단일 진행 상태 (PROGRESS)](../reform/PROGRESS.md)
+- [최종 작업 인계 (HANDOFF)](../reform/HANDOFF.md)
+- [S10 통합 회귀 검증·CI·현장 인수 체크리스트](../reform/evidence/S10.md) · [S00 기준선](../reform/evidence/S00.md)
+
 ## AWQM 바탕화면 바로가기 수정 후보 1.0.21
 
 작업 브랜치는 `fix/ui2-desktop-shortcut-icon`이다. 빌드 소스는 `5a003cdc3767ba5c1ec93c4f91f3f4c934741649`, 설치 검증 도구의 커밋은 `4f68fbd63561aaa4f74e79c791ffc700de1d8861`이다. 설치 프로그램이 만드는 바탕화면 바로가기에 실행 아이콘과 같은 `_internal\awqm\assets\app.ico`를 지정했다. 기존 1.0.20의 반복 표 수정도 포함한다.

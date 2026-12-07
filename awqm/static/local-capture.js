@@ -3,7 +3,10 @@
   const commands = new Map([
     ["show cpuload", "cpu"], ["show ap radio-summary", "radio"], ["show ap database long", "inventory"],
     ["show ap active details", "active"], ["show ap bss-table", "bss"], ["show ap association", "association"],
-    ["show ap debug client-table", "client"], ["show ap arm neighbors", "neighbors"]
+    ["show ap debug client-table", "client"], ["show ap arm neighbors", "neighbors"],
+    ["show lc-cluster group-membership", "cluster-membership"],
+    ["show lc-cluster load distribution ap", "cluster-ap-load"],
+    ["show lc-cluster load distribution client", "cluster-client-load"]
   ]);
   const detailCommands = new Set(["show ap debug client-table", "show ap arm neighbors"]);
   const transport = {complete:"수신 완료", timeout:"타임아웃", disconnected:"연결 종료", cancelled:"수집 취소",
@@ -413,8 +416,12 @@
     const menu = $("capture-command");
     const slotId = menu.dataset.slot;
     const command = menu.value;
-    const ownerSlot = snapshot?.slots.find(s => s.id === slotId);
-    const ownerSource = ownerSlot?.sources.find(s => s.command === command);
+    const ownerSlot = snapshot?.slots.find(s => s.id === slotId) || (
+      evidenceIdentity && evidenceIdentity.owner === slotId
+        ? {id: slotId, profile: {host: menu.dataset.host || ""}, sources: []}
+        : null
+    );
+    const ownerSource = ownerSlot?.sources?.find(s => s.command === command) || null;
     $("capture-data").replaceChildren();
     $("capture-meta").textContent = ownerSlot ? deviceName(ownerSlot) + " · " + command : command;
     $("capture-notice").textContent = "";
@@ -520,15 +527,15 @@
       }
     }
   }
-  function open(slot, source, binding = null) {
+  function open(slot, source, binding = null, pinnedSnapshotId = null) {
     evidenceIdentity=binding;
-    openerIdentity = {slotId:slot.id, command:source.command,element:binding?document.activeElement:null};
+    openerIdentity = {slotId:slot.id, command:source.command,element:document.activeElement};
     const menu = $("capture-command");
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;
     menu.replaceChildren();
-    menu.disabled=Boolean(binding);
-    const candidates = binding ? [source] : (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
+    menu.disabled=Boolean(binding || pinnedSnapshotId);
+    const candidates = (binding || pinnedSnapshotId) ? [source] : (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
     for (const item of candidates) {
       const stamp=binding?.captured_at ?? item.capture?.captured_at;
       const capAt = stamp ? formatKst(stamp) : null;
@@ -539,7 +546,7 @@
     }
     menu.value = source.command;
     if (!dialog.open) dialog.showModal();
-    load(binding?.snapshot_id);
+    load(binding?.snapshot_id || pinnedSnapshotId);
   }
   function openLatest() {
     if (!viewer || evidenceIdentity) return;
@@ -560,7 +567,51 @@
     open(slot, source, binding);
     return true;
   }
-  window.localCapture = {open, openEvidence, clear:clearDialog, update, checkLease};
+  function openRecentCapture(binding) {
+    if (!binding || !binding.owner || !binding.command || !commands.has(binding.command)
+        || !binding.snapshot_id || !binding.run_id || !Number.isSafeInteger(binding.captured_at)) return false;
+    const slot = snapshot?.slots.find(item => item.id === binding.owner);
+    const liveSource = slot?.sources?.find(item => item.command === binding.command);
+    if (slot && liveSource && liveSource.capture?.snapshot_id === binding.snapshot_id) {
+      open(slot, liveSource, null);
+      return true;
+    }
+    const targetSlot = slot || {id: binding.owner, profile: {host: ""}, sources: []};
+    const source = {
+      command: binding.command,
+      label: binding.label || binding.command,
+      run_id: binding.run_id,
+      capture: {snapshot_id: binding.snapshot_id, run_id: binding.run_id, captured_at: binding.captured_at, availability: "available"},
+    };
+    open(targetSlot, source, null, binding.snapshot_id);
+    return true;
+  }
+  function openDiagnosticCapture(ownerId, command, fallbackSource = null) {
+    if (!ownerId || !command) return false;
+    const slot = snapshot?.slots.find(item => item.id === ownerId);
+    const liveSource = slot?.sources?.find(item => item.command === command);
+    if (slot && liveSource) {
+      open(slot, liveSource, null);
+      return true;
+    }
+    const cap = fallbackSource?.capture;
+    if (cap && cap.snapshot_id && cap.run_id && Number.isSafeInteger(cap.captured_at)) {
+      return openRecentCapture({
+        owner: ownerId,
+        command,
+        label: fallbackSource?.label || command,
+        snapshot_id: cap.snapshot_id,
+        run_id: cap.run_id,
+        captured_at: cap.captured_at,
+      });
+    }
+    if (slot && fallbackSource) {
+      open(slot, fallbackSource, null);
+      return true;
+    }
+    return false;
+  }
+  window.localCapture = {open, openEvidence, openRecentCapture, openDiagnosticCapture, clear:clearDialog, update, checkLease};
   $("capture-retry").addEventListener("click", retryRead);
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());

@@ -250,3 +250,20 @@
   .capture-parsed tbody tr:nth-child(even) { color: var(--fg); background: #273648; }
 }
 .capture-parsed .parsed-preview caption { color: #854d0e; background: #fef3c7; }
+.source-diagnostics-panel {
+  margin: 10px 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--field, var(--panel));
+}
+.source-diagnostics-panel > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: .86rem;
+  color: var(--muted);
+}
+.source-diagnostics-panel[open] > summary {
+  margin-bottom: 8px;
+  color: var(--fg);
+}

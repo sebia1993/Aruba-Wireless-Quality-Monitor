@@ -38,11 +38,17 @@ def check_layout(browser, url, output, size, scale, theme):
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
-        for view in ("overview", "noc", "radios", "clients", "rf", "workbench", "history", "observations", "settings", "operations"):
+        for removed in ("radios", "clients", "rf", "workbench", "history"):
+            expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
+        for view in ("overview", "noc", "observations", "incidents", "settings", "operations"):
             page.locator('#nav [data-view="' + view + '"]').click()
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", view)
-            if view in ("overview", "noc", "rf"):
+            if view in ("overview", "noc"):
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
+            if view == "observations":
+                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_count(3)
+            if view == "incidents":
+                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
             if view in ("overview", "noc"):
                 if view == "noc":
@@ -68,10 +74,14 @@ def states_and_exports(browser, url):
         page = context.new_page()
         page.goto(url)
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
-        page.locator("#global-wlc").fill("MISSING")
-        page.locator("#apply-scope").click()
-        expect(page.locator("#content")).to_contain_text("이 범위에서 관측한 WLC가 없습니다.")
-        page.locator("#reset-scope").click()
+        for removed in ("apply-scope", "reset-scope", "scope-ssid"):
+            expect(page.locator(f"#{removed}")).to_have_count(0)
+        expect(page.locator("#global-wlc")).to_be_visible()
+        page.locator("#global-wlc").select_option("WLC-1")
+        expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-1")
+        expect(page.locator("#clear-global-wlc")).to_be_visible()
+        page.locator("#clear-global-wlc").click()
+        expect(page.locator("#clear-global-wlc")).to_be_hidden()
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
         page.get_by_role("button", name="장애 근거", exact=True).first.click()
         drawer = page.locator("#detail")
@@ -133,21 +143,20 @@ def context_and_scope(browser, url, devices):
         expect(page.get_by_role("button",name="3시간",exact=True)).to_have_attribute("aria-pressed","true")
         page.locator('#nav [data-view="overview"]').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
-        page.locator("#global-wlc").fill("WLC-2")
-        page.locator("#global-band").select_option("5GHz")
-        page.locator("#apply-scope").click()
-        page.locator("#scope-ssid").click()
-        expect(page.locator("#table")).to_have_value("SSID / BSSID")
-        expect(page.locator("#observed-slot")).to_have_value("WLC-2")
-        expect(page.locator('#band-choices [data-band="5GHz"]')).to_have_attribute("aria-pressed","true")
+        page.locator("#global-wlc").select_option("WLC-2")
+        expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-2")
+        page.locator('#nav [data-view="observations"]').click()
+        expect(page.locator('#obs-hub button[data-obs-tab="ap"]')).to_be_visible()
+        page.locator('#obs-hub button[data-obs-tab="ap"]').click()
+        page.locator('#obs-hub button[data-ap-subview="ssids"]').click()
+        page.locator("#obs-hub-wlc").select_option("WLC-2")
+        page.locator("#obs-hub-band").select_option("5GHz")
+        expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-2")
+        expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
+        expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, hosts[:1])
-        expect(page.locator("#observations")).to_be_hidden(timeout=10000)
-        expect(page.locator("#scope-note")).to_contain_text("사라졌습니다")
-        page.locator("#global-wlc").fill("WLC-2")
-        page.locator("#apply-scope").click()
-        page.locator("#scope-ssid").click()
-        expect(page.locator("#scope-note")).to_contain_text("범위에 없습니다.")
-        expect(page.locator("#observations")).to_be_hidden()
+        expect(page.locator("#global-wlc")).to_have_value("", timeout=10000)
+        expect(page.locator('#global-wlc option[value="WLC-2"]')).to_have_count(0)
     finally:
         context.close()
 
