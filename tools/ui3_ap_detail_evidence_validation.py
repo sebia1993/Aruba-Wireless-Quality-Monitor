@@ -89,8 +89,42 @@ def verify(base, token, devices, browser):
     panel.get_by_role("button",name="상세 수집 해제").click()
     expect(panel).to_contain_text("상세 수집 전")
     assert calls==[100,160]
+
+    # The AP-wide star reaches the same approved provider through a durable episode.
+    devices.operations.focus._clock=lambda:at[0]
+    page.locator("#close").click()
+    page.locator('[data-obs-tab="radios"]').click()
+    star=page.locator(f'[data-focus-key="focus-{radio}"]')
+    expect(star).to_have_attribute("aria-pressed","false")
+    star.click()
+    expect(star).to_have_attribute("aria-pressed","true")
+    assert calls==[100,160]
+    page.locator("#nav [data-view=incidents]").click()
+    expect(page.locator('[data-inc-tab=focus]')).to_have_attribute("aria-selected","true")
+    page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
+    expect(panel).to_contain_text("지정됨 · 수집 대기")
+    at[0]=220
+    devices.poll_ap_detail()
+    panel.get_by_role("button",name="측정값 새로 조회").click()
+    expect(panel).to_contain_text("첫 표본")
+    at[0]=280
+    devices.poll_ap_detail()
+    panel.get_by_role("button",name="측정값 새로 조회").click()
+    expect(panel).to_contain_text("AP 송신 6.4 Mbps")
+    expect(panel).to_contain_text("AP 수신 0.16 Mbps")
+    page.get_by_label("증상·조치 메모").fill("fixture symptom")
+    page.get_by_role("button",name="메모 추가",exact=True).click()
+    expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
+    page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
+    page.locator('[data-inc-tab=ended]').click()
+    page.get_by_label("AP명 · 설치 위치 · 메모").fill("fixture symptom")
+    page.get_by_role("button",name="검색",exact=True).click()
+    page.get_by_role("button",name="상세 열기",exact=True).click()
+    expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
+    expect(page.locator("#incidents-hub")).to_contain_text("마지막 유효 구간")
+    assert calls==[100,160,220,280] and not errors
     page.close()
-    return {"synthetic":True,"field_validated":False,"samples":calls,
+    return {"focus_episode":True,"synthetic":True,"field_validated":False,"samples":calls,
             "installed_app":False,"browser":browser.version,"default_disabled":True,
             "radio_filter":True,"byte_ranking":True,"overlap_candidate":True,
             "cancel":True,"page_errors":errors}

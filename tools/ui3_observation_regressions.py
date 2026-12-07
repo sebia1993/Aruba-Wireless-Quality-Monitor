@@ -109,7 +109,7 @@ def check_desktop(browser, root, view):
         tab("radios")
         radio = page.locator('table[data-column-schema="obs-radios"] tbody tr')
         query = page.locator("#obs-hub-query")
-        expect(query).to_have_attribute("placeholder", "AP명 · WLC · 대역 · 채널 · Radio ID")
+        expect(query).to_have_attribute("placeholder", "AP명 · 설치 위치 · WLC · 대역")
         # Same event loop turn: global scope changes before the search debounce.
         page.evaluate("""() => {
             const query = document.getElementById('obs-hub-query'), wlc = document.getElementById('global-wlc');

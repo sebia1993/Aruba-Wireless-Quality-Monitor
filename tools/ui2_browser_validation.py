@@ -65,7 +65,9 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "observations":
                 expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_count(5)
             if view == "incidents":
-                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
+                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(5)
+                expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
+                expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
             if view not in ("overview", "noc"):
                 page.screenshot(path=output / f"{view}-{width}x{height}-{scale}-{theme}.png")
