@@ -2356,7 +2356,8 @@ async function renderObservationsHub(parent){
   function renderObsApRadiosBody(target,data){
     const out=[];
     const existingRf=target.querySelector("#rf-cluster-panel");
-    const keepRf=existingRf&&existingRf.contains(document.activeElement);
+    // Keep a pending RF workspace connected across live Radio redraws.
+    const keepRf=existingRf&&(existingRf.dataset.rfLoading==="true"||existingRf.contains(document.activeElement));
     out.push(keepRf?existingRf:rfClusterWorkspace(rfViewState,{
       openRfRadio:(gid,tok,opts)=>openRfRadioDetail(gid,tok,opts),
       onStateChange:()=>{},

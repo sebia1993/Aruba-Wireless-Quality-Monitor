@@ -458,14 +458,46 @@ def _verify_service_https(pw):
                 p.set_default_timeout(8000)
                 errors = []
                 p.on("pageerror", lambda e: errors.append(f"{type(e).__name__}: {e}"))
+                rf_http = []
+                def record_rf_response(response):
+                    endpoint = response.url.split("?", 1)[0].rsplit("/", 1)[-1]
+                    if "/api/rf/" in response.url and endpoint in {"groups", "rankings", "radio"}:
+                        rf_http.append((endpoint, response.status))
+                p.on("response", record_rf_response)
                 login(p, url, "operator")
 
                 # Overview shows confirmed cluster cards with display group name '본관' for Group A
                 expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
                 expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_contain_text("본관")
-                # Click Overview group card -> opens Live Observations Radio tab with Group A pre-selected
-                p.locator(f'[data-focus-key="rf-open-{gid_a}"]').click()
-                expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
+                # A real group request stays pending across another Radio table
+                # refresh. Resume it and require the same workspace to finish.
+                held = []
+                pattern = "**/api/rf/groups"
+                def hold_first_groups(route):
+                    if held:
+                        route.continue_()
+                    else:
+                        held.append(route)
+                p.route(pattern, hold_first_groups)
+                try:
+                    with p.expect_request(lambda req: req.url.endswith("/api/rf/groups")):
+                        p.locator(f'[data-focus-key="rf-open-{gid_a}"]').click()
+                    panel = p.locator("#rf-cluster-panel")
+                    expect(panel).to_have_attribute("data-rf-loading", "true")
+                    panel.evaluate("n => { n.dataset.syntheticPending = 'kept'; }")
+                    with p.expect_response(lambda res: "/api/radios?" in res.url) as refresh:
+                        p.locator("#refresh").click()
+                    assert refresh.value.status == 200
+                    expect(p.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+                    expect(panel).to_have_attribute("data-synthetic-pending", "kept")
+                finally:
+                    if held:
+                        held[0].continue_()
+                    p.unroute(pattern, hold_first_groups)
+                try:
+                    expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
+                except AssertionError as error:
+                    raise AssertionError(f"Service RF workspace did not settle; endpoint statuses: {rf_http}") from error
                 expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
                 expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
 
