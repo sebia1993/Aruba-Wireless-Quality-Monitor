@@ -60,6 +60,54 @@ class DiagnosticHistoryTests(unittest.TestCase):
                     thread.join(2)
                 self.assertFalse(thread.is_alive())
 
+    def test_desktop_reader_waits_for_real_staged_writer(self):
+        from awqm.local_diagnostics import _ReadStore
+        reader = _ReadStore(self.store.root)
+        view = DiagnosticView(reader, lambda: self.now, key=b"fixture")
+        view.publish({}, [])
+        staged, proceed = Event(), Event()
+        recover = self.store.recover
+        errors = []
+
+        def held_recovery():
+            staged.set()
+            if not proceed.wait(2):
+                raise RuntimeError("test writer did not resume")
+            return recover()
+
+        def write():
+            try:
+                self.store.save(self.radio(self.base + 180, 70))
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(self.store, "recover", held_recovery):
+            thread = Thread(target=write, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(staged.wait(2))
+                self.assertEqual(reader.pending_count(), 1)
+                # The deadline path must not read potentially partial history.
+                with patch("awqm.diagnostic_view._HISTORY_PENDING_WAIT_SECONDS", 0.02):
+                    with patch.object(reader, "history", wraps=reader.history) as fetch:
+                        with self.assertRaisesRegex(RuntimeError, "storage pending"):
+                            view.history(self.token, self.base, self.now)
+                        fetch.assert_not_called()
+                timer = Timer(0.08, proceed.set)
+                timer.start()
+                try:
+                    result = view.history(self.token, self.base, self.now)
+                    self.assertEqual(result["count"], 10)
+                    self.assertIn(70, [row["utilization"] for row in result["rows"]])
+                finally:
+                    proceed.set()
+                    timer.join()
+            finally:
+                proceed.set()
+                thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+
     def test_aggregate_windows_and_exports(self):
         for resolution in ("5m","1h"):
             h=self.view.history(self.token,self.base,self.now,resolution)

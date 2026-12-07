@@ -5,6 +5,7 @@ identifiers contain wired MACs internally and are replaced by opaque tokens.
 No client MAC, username, SSID or raw CLI data is included in this interface.
 """
 import hashlib,hmac,secrets,re,sqlite3,ipaddress
+from time import monotonic, sleep
 from copy import deepcopy
 from threading import RLock
 from .reporting import csv_report,html_report,WINDOWS,timestamp
@@ -29,6 +30,7 @@ _AP_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.A
 # presentation order only, not Radio identity, capability or quality ranking.
 _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
 _HISTORY_READ_LOCK_WAIT_SECONDS = 0.35
+_HISTORY_PENDING_WAIT_SECONDS = 2.0
 _POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
                             "RECOVERING", "RESOLVED", "UNKNOWN"))
 
@@ -591,14 +593,26 @@ class DiagnosticView:
         # Covers a full ordinary 30-day/365-day series without unbounded
         # export. Multiple configuration epochs per bucket can hit the cap.
         limit=2000 if resolution=="raw" else 9000
-        # A dashboard refresh can land during a brief scheduled write.
-        # Wait only for that short handoff, and never read a partial commit.
-        if not self.store.lock.acquire(timeout=_HISTORY_READ_LOCK_WAIT_SECONDS):
-            raise RuntimeError("storage busy")
-        try:
-            if self.store.pending_count():raise RuntimeError("storage pending")
-            samples=self.store.history(rid,start,end,resolution,limit+1,controller=controller)
-        finally:self.store.lock.release()
+        # The desktop read-only Store and the scheduled writer use separate
+        # locks. A reader can see the committed staging receipt before the
+        # writer publishes raw/latest. Wait briefly for that receipt to clear;
+        # never read partial history or recover from a read request.
+        deadline = monotonic() + _HISTORY_PENDING_WAIT_SECONDS
+        lock_wait = _HISTORY_READ_LOCK_WAIT_SECONDS
+        while True:
+            if not self.store.lock.acquire(timeout=lock_wait):
+                raise RuntimeError("storage busy")
+            try:
+                if not self.store.pending_count():
+                    samples=self.store.history(rid,start,end,resolution,limit+1,controller=controller)
+                    break
+            finally:
+                self.store.lock.release()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise RuntimeError("storage pending")
+            sleep(min(0.05, remaining))
+            lock_wait = min(_HISTORY_READ_LOCK_WAIT_SECONDS, max(0.0, deadline - monotonic()))
         if any(r.get("source")!="aos8-cli-unvalidated" for r in samples):raise ValueError("invalid diagnostic provenance")
         if resolution=="raw":
             fields=("ap_name","controller","band","channel","observed_at","observed_at_kst","utilization","interference","noise","context_id","source")
