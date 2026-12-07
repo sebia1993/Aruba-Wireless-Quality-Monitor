@@ -1,0 +1,136 @@
+"""Exercise the production WLC renderer with deterministic synthetic inventories."""
+import argparse
+import json
+import math
+from itertools import combinations
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+STATIC = Path(__file__).resolve().parents[1] / "awqm" / "static"
+
+
+def fixture(sizes):
+    rows, edges = [], []
+    for i, n in enumerate(sizes):
+        ids = [f"WLC-{len(rows) + j + 1:02d}" for j in range(n)]
+        for j, cid in enumerate(ids):
+            item = {"id": cid, "hostname": "Synthetic-" + cid, "hostname_status": "confirmed",
+                    "status": "정상 관측", "matches_filter": bool(j), "cpu": j * 8,
+                    "resource_collection": {"memory_status": "not_collected", "cpu_status": "observed"}}
+            if n == 2:
+                item["display_group"] = {"type": "ha", "id": str(i), "name": f"HA {i + 1}",
+                                         "role": "Standby" if not j else "Active"}
+            elif n > 2:
+                item["membership"] = {"role": "leader" if j == n - 1 else "member", "state": "connected_observed"}
+            rows.append(item)
+        if n > 2:
+            edges.extend({"from": a, "to": b, "state": "connected_observed", "observed_at": 1800000000}
+                         for a, b in combinations(ids, 2))
+    return {"available": True, "controllers": rows,
+            "topology": {"links": edges, "filter_active": True,
+                         "matching_controllers": [r["id"] for r in rows if r["matches_filter"]]}}
+
+
+def validate(page, sizes):
+    data = fixture(sizes)
+    page.evaluate("""data => {
+        window.snapshot = data;
+        const ui = window.AwqmUnified;
+        document.getElementById('content').replaceChildren(ui.controllers(data, (id, row) => {
+            document.getElementById('evidence').replaceChildren(ui.controllerDetail(row,data));
+        }));
+    }""", data)
+    cards = page.locator(".controller-card")
+    expect(cards).to_have_count(sum(sizes))
+    if not sizes:
+        expect(page.locator("#content")).to_contain_text("장비 등록")
+        return
+    result = page.evaluate("""() => {
+      const groups = [...document.querySelectorAll('.wlc-group')];
+      const rects = groups.map(el => el.getBoundingClientRect());
+      const items = [...document.querySelectorAll('.controller-card')];
+      const overlap = (a,b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return {
+        fits:document.documentElement.scrollWidth <= innerWidth + 1 &&
+          items.every(el => [...el.children].every(line => line.scrollWidth <= line.clientWidth + 1 &&
+            line.getBoundingClientRect().right <= el.getBoundingClientRect().right &&
+            line.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom) &&
+            el.children.length === 2 && el.querySelector('.wlc-line strong').clientWidth > 8 &&
+            el.querySelector('.wlc-values').textContent.includes('MEM —')),
+        disjoint:rects.every((a,i) => rects.slice(i+1).every(b => !overlap(a,b))),
+        layout:groups.map((el,i) => {
+          const nodes=[...el.querySelectorAll('.controller-card')];
+          return {type:el.dataset.type, size:nodes.length, height:rects[i].height, width:rects[i].width,
+                  role:nodes[0].querySelector('.wlc-role').textContent,
+                  columns:nodes.filter(n=>n.offsetTop===nodes[0].offsetTop).length};
+        })
+      };
+    }""")
+    assert result["fits"] and result["disjoint"], (result, page.viewport_size)
+    standard = {g["height"] for g in result["layout"] if g["size"] <= 4}
+    assert len(standard) <= 1, result
+    for group in result["layout"]:
+        if group["type"] == "cluster":
+            assert group["role"] == "Leader" and group["columns"] == 2, result
+        if group["type"] == "ha":
+            assert group["role"] == "설정 Active" and group["columns"] == 1, result
+    if 4 in sizes and 2 in sizes:
+        widths = {g["type"]: g["width"] for g in result["layout"]}
+        assert abs(widths["cluster"] - 2 * widths["ha"] - 12) < 1, result
+    cards.first.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#evidence")).to_contain_text("논리 멤버십")
+    if sizes[0] == 4:
+        expect(page.locator("#evidence tbody tr")).to_have_count(3)
+
+
+def verify(output):
+    output.mkdir(parents=True, exist_ok=True)
+    errors, requests, runs = [], [], []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        for width, height in [(1366, 768), (1920, 1080)]:
+            for scale in (1, 1.25, 1.5):
+                for theme in ("dark", "light"):
+                    page = browser.new_page(viewport={"width": math.ceil(width/scale), "height": math.ceil(height/scale)},
+                                            device_scale_factor=scale, color_scheme=theme)
+                    page.on("pageerror", lambda e: errors.append(str(e)))
+                    page.on("request", lambda req: requests.append(req.url))
+                    page.set_content('<aside class="sidebar">AWQM · 합성 시험</aside><main id="workspace">'
+                                     '<div class="workspace-body"><div id="content"></div><div id="evidence"></div></div></main>')
+                    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+                    for name in ("diagnostic.css", "unified.css"):
+                        page.add_style_tag(path=str(STATIC / name))
+                    page.add_script_tag(path=str(STATIC / "unified.js"))
+                    for sizes in [(), (1,), (3,), (5,), (4, 4), (4, 2), (2, 2, 2), (4, 4, 2)]:
+                        validate(page, sizes)
+                    runs.append([width, height, scale, theme])
+                    page.screenshot(path=output / f"mixed-{width}-{height}-{scale}-{theme}.png")
+                    page.evaluate("""() => {
+                      const data=window.snapshot, row=data.controllers[0];
+                      row.hostname='<img src=x onerror=alert(1)>';
+                      row.resource_collection.cpu_status='stale';
+                      data.controllers_truncated = true;
+                      data.controller_count=101;
+                      document.getElementById('content').replaceChildren(AwqmUnified.controllers(data,()=>{}));
+                    }""")
+                    expect(page.locator("#content")).to_contain_text("조회 상한")
+                    expect(page.locator("#content img")).to_have_count(0)
+                    target = page.locator('[data-controller="WLC-01"]')
+                    expect(target).to_have_attribute("data-filter-match", "false")
+                    expect(target).to_contain_text("자원 지연")
+                    expect(target).to_contain_text("CPU —")
+                    expect(target).to_contain_text("<img src=x")
+                    page.close()
+        browser.close()
+    assert not errors and not requests, (errors, requests)
+    return {"synthetic": True, "browser": "Chromium", "matrix": runs, "layouts": len(runs)*8,
+            "page_errors": errors, "requests": requests, "windows_dpi_verified": False}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.output)))

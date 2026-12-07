@@ -404,6 +404,27 @@
       runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
     renderPageContext();
     section(panel, "③ 파싱된 표", wrap);
+    // Keep all three original nodes and the pinned lease when switching stages.
+    const panes=Array.from(panel.querySelectorAll(":scope > details"));
+    const stages=el("div");
+    stages.id="capture-stages";
+    stages.className="actions";
+    stages.setAttribute("role","group");
+    stages.setAttribute("aria-label","CLI 표시 단계");
+    for(const [i,title] of ["① SSH 수신 원문","② 정규화 후 텍스트","③ 파싱된 표","전체 보기"].entries()){
+      const button=el("button",title);
+      button.type="button";
+      button.setAttribute("aria-pressed",String(i===3));
+      button.onclick=()=>{
+        for(const control of stages.children)control.setAttribute("aria-pressed",String(control===button));
+        panes.forEach((pane,index)=>{
+          pane.hidden=i!==3&&i!==index;
+          if(!pane.hidden)pane.open=true;
+        });
+      };
+      stages.append(button);
+    }
+    panel.prepend(stages);
   }
   async function load(explicitSnapshotId = null, retryContext = null) {
     captureEditor.clearHighlights();

@@ -267,3 +267,17 @@
   margin-bottom: 8px;
   color: var(--fg);
 }
+#configuration-draft, #group-status:not(:empty) { color: var(--warn); overflow-wrap: anywhere; }
+#group-status[data-success="true"] { color: var(--good); }
+#group-members {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+#group-members label { min-width: 0; overflow-wrap: anywhere; }
+#group-members input { flex: none; }
+#group-panel :is(input, select), #collection-slot { min-width: 0; max-width: 100%; box-sizing: border-box; }
+#group-panel input:not([type="checkbox"]) { padding: 10px; }
+#group-panel .device-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+#operations #alerts-enabled { width: auto; margin: 0; }

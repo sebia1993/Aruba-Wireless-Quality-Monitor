@@ -8,7 +8,9 @@
 <!-- DEVICE WORKSPACE -->
 <section id="overview" hidden><h3>등록 장비 점검</h3><button type="button" class="primary" id="overview-start" disabled>점검 시작</button><div id="cards" class="kpis"></div><p>브라우저를 닫아도 AWQM 실행 중에는 조회가 유지됩니다.</p></section>
 <section id="settings">
+  <div id="device-configuration">
   <h3>장비 및 계정 설정</h3>
+  <p id="configuration-draft" role="status" hidden>저장하지 않은 변경이 있습니다. 저장하면 계정과 장비 목록이 함께 적용됩니다.</p>
   <fieldset class="config-group" id="account-inputs" disabled>
     <legend>공통 조회 계정</legend>
     <div class="device-grid">
@@ -27,6 +29,7 @@
     <button type="button" class="primary" id="start" disabled>저장하고 점검 시작</button>
     <button type="button" id="save">설정만 저장</button>
   </div>
+  <div id="device-health">
   <h3>장비별 점검 상태</h3>
   <p id="test-summary" role="status"></p>
   <div class="table-wrap"><table>
@@ -38,6 +41,40 @@
     <button type="button" id="retry">선택 장비 연결 진단</button>
     <button type="button" id="stop">점검 중지</button>
     <button type="button" id="remove">등록 삭제</button>
+  </div>
+  </div>
+  </div>
+  <div id="group-panel" hidden>
+    <h3>WLC 그룹 관리</h3>
+    <p>이 Windows 사용자에게만 적용됩니다. 설정 역할은 실제 역할이나 전환 상태를 나타내지 않습니다. 피어가 확인된 클러스터 관측이 우선합니다.</p>
+    <div class="actions">
+      <label>편집할 그룹<select id="group-choice" disabled></select></label>
+      <button type="button" id="group-reload">새로 불러오기</button>
+    </div>
+    <fieldset class="config-group" id="group-fields" disabled>
+      <legend>표시 정보</legend>
+      <div class="device-grid">
+        <label>유형<select id="group-type"><option value="ha">스탠드얼론 HA</option><option value="cluster">클러스터 표시명</option></select></label>
+        <label>그룹 ID<input id="group-id" maxlength="32" autocomplete="off" placeholder="예) ha-01" aria-describedby="group-id-hint"></label>
+        <label>표시명<input id="group-name" maxlength="48" autocomplete="off" placeholder="예) 본관"></label>
+      </div>
+      <p id="group-id-hint">ID는 영문 또는 숫자로 시작하고 마침표, 하이픈, 밑줄을 포함할 수 있습니다. 한 장비는 한 그룹에만 지정하세요.</p>
+      <div id="group-pair" class="device-grid">
+        <label>설정상 Active<select id="group-active"></select></label>
+        <label>설정상 Standby<select id="group-standby"></select></label>
+      </div>
+      <div id="group-cluster" hidden>
+        <p>관측된 클러스터와 동일한 장비를 선택하세요. 설정만으로 피어 관계를 만들지 않습니다.</p>
+        <label>등록 장비 찾기<input id="group-search" type="search" maxlength="128" autocomplete="off"></label>
+        <div id="group-members" role="group" aria-label="클러스터 장비 선택"></div>
+        <div class="actions"><button type="button" id="group-prev">이전</button><span id="group-page"></span><button type="button" id="group-next">다음</button></div>
+      </div>
+      <div class="actions">
+        <button type="button" id="group-save" class="primary">그룹 저장</button>
+        <button type="button" id="group-delete" disabled>그룹 해제</button>
+      </div>
+    </fieldset>
+    <p id="group-status" role="status"></p>
   </div>
 </section>
 <section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
@@ -64,12 +101,26 @@
   </div>
 </fieldset>
 <p id="observed" role="status"></p><details id="source-diagnostics-panel" class="source-diagnostics-panel" hidden><summary>수집 출처 · 구조 진단 · 최근 원문 (세부 진단)</summary><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div></details><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
-<section id="operations" hidden><h3>수집 설정</h3><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div><h3>수집 소유권과 Windows 서비스</h3><p id="local-ownership" role="status">수집 소유권 확인 중</p><p>로컬 조회와 운영 서비스는 동시에 시작할 수 없습니다. 서비스 전환 준비는 모든 로컬 WLC 조회를 중지하고 새 조회를 차단합니다. 로컬 SSH 종료 확인 후 트레이 서비스 관리 창에서 운영 서비스를 시작하세요.</p>
+<section id="operations" hidden>
+<div id="collection-settings">
+<h3>수집 설정</h3>
+<p id="collection-ownership"></p>
+<div class="actions">
+  <button type="button" id="collection-start" disabled>등록 장비 점검 시작</button>
+  <label>중지할 WLC<select id="collection-slot"></select></label>
+  <button type="button" id="collection-stop" disabled>선택 장비 점검 중지</button>
+</div>
+<p>장비나 계정을 편집했다면 먼저 장비 관리에서 변경 사항을 저장하세요.</p><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+<div id="advanced-settings">
+<h3>수집 소유권과 Windows 서비스</h3>
+<p>서비스의 설치, 시작, 중지와 프로그램 업데이트는 이 PC의 AWQM 트레이 관리 창에서 진행하세요.</p><p id="local-ownership" role="status">수집 소유권 확인 중</p><p>로컬 조회와 운영 서비스는 동시에 시작할 수 없습니다. 서비스 전환 준비는 모든 로컬 WLC 조회를 중지하고 새 조회를 차단합니다. 로컬 SSH 종료 확인 후 트레이 서비스 관리 창에서 운영 서비스를 시작하세요.</p>
 <p>관리자는 서비스 전용 조회 계정과 WLC Host Key, 신뢰할 HTTPS 인증서와 사용자별 권한을 서비스 호스트에 설정하세요. 다른 PC에서 운영할 때는 관리자가 배포한 승인 주소를 사용합니다.</p>
 
 <button type="button" id="check-service-setup">서비스 준비 상태 확인</button>
 <p id="service-setup-result" role="status"></p>
-<div class="actions"><button type="button" id="prepare-handoff">운영 서비스 전환 준비</button><button type="button" id="enable-local">로컬 조회 허용</button><button type="button" id="open-service-dashboard" disabled>승인된 서비스 주소 열기</button></div><p>전환 준비 완료 후 승인된 HTTPS 운영 화면을 열 수 있습니다. 운영 화면에서는 기존 Aruba 개인 계정으로 별도 인증해야 하며, 로컬 조회 데이터나 계정은 전송되지 않습니다. 승인 주소가 있어도 실제 접속 가능 여부는 브라우저에서 확인해야 합니다.</p><p id="handoff-status" role="status">전환 상태 확인 중</p><p>로컬 조회로 돌아갈 때는 운영 서비스를 완전히 중지한 후 로컬 조회 허용을 선택하세요. 조회 허용은 자동 재접속 또는 서비스 중지가 아닙니다.</p><h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl></section>
+<div class="actions"><button type="button" id="prepare-handoff">운영 서비스 전환 준비</button><button type="button" id="enable-local">로컬 조회 허용</button><button type="button" id="open-service-dashboard" disabled>승인된 서비스 주소 열기</button></div><p>전환 준비 완료 후 승인된 HTTPS 운영 화면을 열 수 있습니다. 운영 화면에서는 기존 Aruba 개인 계정으로 별도 인증해야 하며, 로컬 조회 데이터나 계정은 전송되지 않습니다. 승인 주소가 있어도 실제 접속 가능 여부는 브라우저에서 확인해야 합니다.</p><p id="handoff-status" role="status">전환 상태 확인 중</p><p>로컬 조회로 돌아갈 때는 운영 서비스를 완전히 중지한 후 로컬 조회 허용을 선택하세요. 조회 허용은 자동 재접속 또는 서비스 중지가 아닙니다.</p></div>
+<div id="data-settings">
+<h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl></div></section>
 <dialog id="capture-view" aria-labelledby="capture-title">
   <div class="actions"><h2 id="capture-title">수집 원문 보기</h2><button type="button" id="capture-close">닫기</button></div>
   <label>명령별 최근 수집<select id="capture-command"></select></label>

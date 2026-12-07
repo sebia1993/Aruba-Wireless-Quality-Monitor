@@ -71,7 +71,8 @@ window.AwqmUnified = (() => {
     return true;
   }
   function kpi(label, value, caption, tone, formatted=false) {
-    const item = node("div",null,"ui-kpi");
+    const item = node("button",null,"ui-kpi");
+    item.type = "button";
     item.dataset.tone = tone || "";
     item.append(node("small",label),node("strong",formatted ? value : measure(value)),node("div",caption,"basis"));
     return item;
@@ -316,6 +317,7 @@ window.AwqmUnified = (() => {
         tr.insertCell().textContent = time(c.next_radio_due_at);
       }
       wrap.append(t);
+      window.AwqmDiagnosticDom?.configureTable?.(t,"overview-radio");
       box.append(wrap);
     }
 
@@ -342,6 +344,7 @@ window.AwqmUnified = (() => {
         }
       }
       wrap.append(t);
+      window.AwqmDiagnosticDom?.configureTable?.(t,"overview-unidentified");
       refBox.append(wrap);
       box.append(refBox);
     }
@@ -425,6 +428,7 @@ window.AwqmUnified = (() => {
         tr.insertCell().textContent = time(c.next_due_at);
       }
       wrap.append(t);
+      window.AwqmDiagnosticDom?.configureTable?.(t,"overview-clients");
       box.append(wrap);
     }
     return box;
@@ -446,98 +450,242 @@ window.AwqmUnified = (() => {
     const box=node("section",null,"ui-panel"); box.append(node("h3",title)); return box;
   }
   function definition(parent,label,value) {parent.append(node("dt",label),node("dd",value));}
-  function controllers(data, onSelect) {
-    const box = panel("WLC 클러스터 관측"), grid = node("div",null,"controller-grid");
+  // A peer is current only after the server's reciprocal, 30-second check.
+  // Keep historical and withheld evidence disjoint from confirmed components.
+  function topologyIndex(data) {
+    const topo = data.topology || {}, rows = new Map(), pairs = new Map();
+    for (const row of data.controllers || topo.nodes || []) {
+      if (typeof row?.id === "string" && row.id.trim() && !rows.has(row.id)) rows.set(row.id, row);
+    }
+    const add = (edges, kind) => {
+      for (const edge of edges || []) {
+        if (!rows.has(edge?.from) || !rows.has(edge?.to) || edge.from === edge.to) continue;
+        if (kind === "current" && (data.available !== true || data.paused || edge.current_confirmed === false ||
+            edge.state !== "connected_observed" || !Number.isFinite(edge.observed_at))) continue;
+        const key = JSON.stringify([edge.from, edge.to].sort());
+        if (!pairs.has(key)) pairs.set(key, {...edge, kind});
+      }
+    };
+    add(topo.links, "current");
+    add(topo.withheld_links, "held");
+    add(topo.last_confirmed_links, "previous");
+    return {rows, edges: [...pairs.values()]};
+  }
+  const byId = (a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  function roleOf(row) {
+    const role = String(row.membership?.role || "").toLowerCase();
+    return role === "leader" ? "Leader" : role === "member" ? "Member" : "";
+  }
+  function controllerGroups(data, index=topologyIndex(data)) {
+    const {rows, edges} = index, groups = [], assigned = new Map(), configs = new Map();
+    const graph = new Map([...rows.keys()].map(id => [id, []]));
+    for (const row of rows.values()) {
+      const cfg = row.display_group;
+      if (!cfg?.id) continue;
+      const key = cfg.type + "/" + cfg.id;
+      if (!configs.has(key)) configs.set(key, []);
+      configs.get(key).push(row);
+    }
+    function group(type, members) {
+      members.sort(byId);
+      const g = {type, rows:members, id:members[0].id, confirmed:0, held:0, conflicts:0, internalHeld:0};
+      groups.push(g);
+      for (const row of members) assigned.set(row.id,g);
+    }
+    function components(kind, type) {
+      for (const adjacent of graph.values()) adjacent.length = 0;
+      for (const edge of edges) {
+        if (edge.kind !== kind || assigned.has(edge.from) || assigned.has(edge.to)) continue;
+        graph.get(edge.from).push(edge.to);
+        graph.get(edge.to).push(edge.from);
+      }
+      for (const [id, adjacent] of graph) {
+        if (!adjacent.length || assigned.has(id)) continue;
+        const ids = new Set([id]);
+        for (const member of ids) for (const peer of graph.get(member)) ids.add(peer);
+        group(type, [...ids].map(key => rows.get(key)));
+      }
+    }
+    components("current", "cluster");
+    for (const members of configs.values()) {
+      if (members[0].display_group.type !== "ha") continue;
+      const remaining = members.filter(r => !assigned.has(r.id));
+      if (remaining.length) group("ha", remaining);
+    }
+    // A held edge may describe a candidate, never a bridge into either type above.
+    components("held", "candidate");
+    for (const row of rows.values()) if (!assigned.has(row.id)) group("single", [row]);
+    for (const edge of edges) {
+      const a = assigned.get(edge.from), b = assigned.get(edge.to);
+      if (edge.kind === "current") a.confirmed++;
+      if (edge.kind !== "held") continue;
+      for (const g of new Set([a,b])) {
+        if (edge.reason === "peer_disagreement") g.conflicts++;
+        else g.held++;
+        if (a === b) g.internalHeld++;
+      }
+    }
+    for (const g of groups) {
+      const members = g.rows, n = members.length, cfg = members[0].display_group;
+      const cluster = g.type === "cluster", ha = g.type === "ha";
+      const aligned = cfg && cfg.type === g.type && configs.get(cfg.type + "/" + cfg.id)?.length === n &&
+        members.every(r => r.display_group?.id === cfg.id && r.display_group.type === cfg.type && r.display_group.name === cfg.name);
+      g.name = aligned ? (cfg.name || cfg.id) : ({cluster:"클러스터", candidate:"구성 후보", single:"미소속", ha:"HA"})[g.type] + " · " + g.id;
+      g.configIssue = Boolean(members.some(r => r.display_group) && !aligned);
+      g.possible = cluster || g.type === "candidate" ? n * (n-1) / 2 : 0;
+      g.missing = Math.max(0, g.possible - g.confirmed - g.internalHeld);
+      if (ha) {
+        const roles = members.map(r => r.display_group.role);
+        if (n !== 2 || !roles.includes("Active") || !roles.includes("Standby")) g.configIssue = true;
+        if (!g.configIssue) members.sort((a,b) => Number(b.display_group.role === "Active") - Number(a.display_group.role === "Active"));
+      }
+      if (cluster) {
+        const leaders = members.filter(r => roleOf(r) === "Leader");
+        g.roleIssue = leaders.length > 1 ? "역할 상충" : leaders.length !== 1 || members.some(r => !roleOf(r)) ? "역할 미확인" : "";
+        if (leaders.length === 1) members.sort((a,b) => Number(b === leaders[0]) - Number(a === leaders[0]));
+      }
+      g.review = Boolean(g.configIssue || g.roleIssue || g.missing || g.held || g.conflicts ||
+        members.some(r => r.recent_error || r.membership?.unknown_peer_count || cardState(r,data).tone === "warn"));
+      g.rank = g.review ? 0 : cluster ? 1 : ha ? 2 : 3;
+    }
+    return groups.sort((a,b) => a.rank - b.rank || byId(a,b));
+  }
+  function cardState(row, data) {
+    const ssh = row.ssh_connection?.status;
+    if (data.paused || ssh === "paused") return {text:"일시 중지",tone:"warn"};
+    if (ssh === "auth_blocked") return {text:"인증 보류",tone:"warn"};
+    if (ssh === "disconnected" || ssh === "reconnecting") return {text:"SSH 중단",tone:"warn"};
+    if (row.radio_db_status === "commit_failed") return {text:"저장 실패",tone:"warn"};
+    if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:"warn"};
+    if (row.resource_collection?.cpu_status === "stale" || row.resource_collection?.memory_status === "stale")
+      return {text:"자원 지연",tone:"warn"};
+    if (row.recent_error) return {text:"오류 기록",tone:"warn"};
+    if (row.membership?.state === "peer_disagreement") return {text:"피어 상충",tone:"warn"};
+    if (["observed","fresh","정상 관측"].includes(row.status)) return {text:"관측",tone:"good"};
+    if (row.status === "connected_observed") return {text:"멤버십",tone:"good"};
+    if (ssh === "connected" && row.status === "unknown") return {text:"SSH 연결",tone:""};
+    return {text:stateLabel(row.status), tone:["unknown","pending","수집 대기"].includes(row.status) ? "" : "warn"};
+  }
+  function groupSummary(g) {
+    const parts = [];
+    if (g.type === "cluster" || g.type === "candidate") parts.push("피어 확인 " + g.confirmed + "/" + g.possible);
+    if (g.type === "ha") parts.push("실제 역할·전환 미확인");
+    if (g.type === "single") parts.push("소속 미확인");
+    if (g.held) parts.push("보류 " + g.held);
+    if (g.conflicts) parts.push("상충 " + g.conflicts);
+    if (g.missing) parts.push("미관측 " + g.missing);
+    if (g.roleIssue) parts.push(g.roleIssue);
+    if (g.configIssue) parts.push(g.type === "ha" ? "설정 검토" : "설정 상충");
+    return parts.join(" · ");
+  }
+  function controllerSnapshot(row, data) {
+    const find = items => items?.find(item => item.controller === row.id);
+    function load(kind) {
+      const block = data.load?.[kind];
+      if (block?.data_source === "cluster_load") {
+        for (const section of block.status === "multi_cluster" ? block.groups || [] : [block]) {
+          const item = find(section.rows);
+          if (item) return {...item, official:true, data_source:"cluster_load", observed_at:section.observed_at};
+        }
+      }
+      const active = block?.fallback?.available && find(block.fallback.rows);
+      if (active) return {...active, standby:null, official:false, data_source:"active_ap_fallback"};
+      return {data_source:"unavailable",reason:block?.reason || "not_run"};
+    }
+    return {...row, radio_observation:find(data.radio_observation?.controllers?.items),
+      client_count:find(data.client_count?.controllers), ap_load:load("ap"), client_load:load("client")};
+  }
+  function controllerDetail(row, data) {
+    const box = node("div",null,"wlc-peer-detail");
+    if (!data) return box;
+    const index = topologyIndex(data), current = index.rows.get(row.id);
+    if (!current) return box;
+    const g = controllerGroups(data,index).find(group => group.rows.some(r => r.id === row.id));
+    const cfg = current.display_group;
+    box.append(node("h4","논리 멤버십 · " + g.name),node("p",groupSummary(g)));
+    if (cfg) box.append(node("p","사용자 설정 · " + (cfg.name || cfg.id) + (cfg.type === "ha"
+      ? " · 설정상 " + (cfg.role || "역할 미지정") + " · 실제 HA 역할 및 전환 미확인" : " · 클러스터 표시명")));
+    box.append(node("p","게시 시각 " + time(data.published_at) + " · 멤버십 마지막 성공 " + time(current.membership?.last_success_at)));
+    const stale = ["cpu","memory"].filter(key => current.resource_collection?.[key + "_status"] === "stale");
+    if (stale.length) box.append(node("p",stale.map(k => k === "cpu" ? "CPU" : "메모리").join(" · ") +
+      " 갱신 지연 · 이전 관측은 현재값으로 사용할 수 없습니다.","warn"));
+    const peers = new Map();
+    if (["cluster","candidate"].includes(g.type)) {
+      for (const peer of g.rows) if (peer.id !== row.id) peers.set(peer.id,null);
+    }
+    for (const edge of index.edges) {
+      if (edge.from === row.id || edge.to === row.id) peers.set(edge.from === row.id ? edge.to : edge.from,edge);
+    }
+    if (!peers.size) { box.append(node("p","현재 확인할 수 있는 피어 근거가 없습니다.")); return box; }
+    const wrap = node("div",null,"table-wrap"), t = node("table"), head = t.createTHead().insertRow();
+    for (const label of ["상대 WLC","피어 상태","관측 / 마지막 확인 시각","사유"]) {
+      const th = node("th",label); th.scope="col"; head.append(th);
+    }
+    const body = t.createTBody();
+    for (const [id,edge] of peers) {
+      const status = !edge ? "미관측" : edge.kind === "current" ? "상호 확인" : edge.kind === "previous" ? "과거 확인 · 현재 미확인" :
+        edge.reason === "peer_disagreement" ? "상충" : "보류";
+      const tr = body.insertRow();
+      for (const value of [id,status,time(edge?.observed_at ?? edge?.last_confirmed_at),
+          edge?.reason ? radioReasonLabel(edge.reason) : "—"]) tr.insertCell().textContent=value;
+    }
+    wrap.append(t);
+    window.AwqmDiagnosticDom?.configureTable?.(t,"overview-peers");
+    box.append(wrap);
+    return box;
+  }
+  function controllers(data, onSelect, navigate) {
+    const box = panel("WLC 구성 현황"), grid = node("div",null,"controller-grid");
     box.classList.add("wlc-cluster-panel");
-    const topo = data.topology || {};
-    const filterActive = Boolean(topo.filter_active);
-    const allCtrls = data.controllers || [];
-    if (allCtrls.length) {
-      const noteText = filterActive
-        ? "등록 WLC " + measure(data.controller_count ?? allCtrls.length) + "대 고정 표시 · 선택 범위 일치 " + measure((topo.matching_controllers || []).length) + "대 (관측 신선도·필터로 등록 카드를 숨기지 않습니다. 미확인·연결 끊김은 실제 장비 장애 판정이 아닙니다.)"
-        : "등록 WLC " + measure(data.controller_count ?? allCtrls.length) + "대 고정 표시 (미확인·연결 끊김은 실제 장비 장애 판정이 아닙니다.)";
-      box.append(node("p", noteText, "obs-note"));
-      if (filterActive && !(topo.matching_controllers || []).length) {
-        box.append(node("p", "이 범위에서 관측한 WLC가 없습니다. 아래 등록 WLC 카드는 고정 표시됩니다.", "obs-note"));
-      }
+    const topo = data.topology || {}, index = topologyIndex(data);
+    if (!index.rows.size) {
+      box.append(node("p","이 범위에서 관측한 WLC가 없습니다. 환경 설정에서 장비 등록을 확인하세요."));
+      if (desktop) box.append(button("장비 등록 열기",()=>navigate("settings"),"register-wlc"));
+      return box;
     }
-    for (const row of allCtrls) {
-      const card=node("article",null,"controller-card");
-      card.dataset.controller = row.id;
-      card.dataset.filterMatch = row.matches_filter === false ? "false" : "true";
-      const name=button(row.id,() => onSelect(row.id),"wlc-"+row.id);
-      name.setAttribute("aria-label",row.id + " 관측 조회");
-      const heading=node("h4"); heading.append(name);
-      if (filterActive) {
-        heading.append(node("span", row.matches_filter === false ? "범위 외" : "선택 범위", "card-scope-badge"));
+    const total = measure(data.controller_count ?? index.rows.size);
+    const scope = topo.filter_active ? " · 집계 범위 " + measure(topo.matching_controllers?.length) + "대" : "";
+    box.append(node("p","등록 WLC " + total + "대 고정 표시" + scope +
+      " · 실선은 논리 멤버십, 점선은 보류 또는 HA 설정입니다. 물리 연결과 장비 장애는 판정하지 않습니다.","obs-note"));
+    if (data.controllers_truncated) box.append(node("p","조회 상한으로 전체 " + total + "대 중 " + index.rows.size + "대를 표시합니다.","warn"));
+    if (Array.from(index.rows.values()).some(r => r.display_group_error))
+      box.append(node("p","설정 검토 · 서비스 그룹 파일을 읽을 수 없어 관측 정보만 표시합니다.","warn"));
+    if (topo.unknown_member_observations > 0) box.append(node("p","미등록 Peer 관측 " + measure(topo.unknown_member_observations) + "건 · 자동 등록 안 함","warn"));
+    for (const g of controllerGroups(data,index)) {
+      const group = node("div",null,"wlc-group"), nodes = node("div",null,"wlc-nodes");
+      group.dataset.type = g.type;
+      group.dataset.review = String(g.review);
+      group.dataset.size = g.rows.length;
+      const heading = node("h4"), name = node("span",g.name), summary = node("p",groupSummary(g),"wlc-summary");
+      name.title = g.name;
+      summary.title = summary.textContent;
+      heading.append(name,node("small",g.rows.length + "대" + (g.type === "ha" ? " HA" : "")));
+      group.append(heading,summary,nodes);
+      for (const row of g.rows) {
+        const card = button("",()=>onSelect(row.id,controllerSnapshot(row,data),data),"wlc-"+row.id);
+        card.className = "controller-card";
+        card.dataset.controller = row.id;
+        card.dataset.filterMatch = String(row.matches_filter !== false);
+        card.setAttribute("aria-label",row.id + " 관측 조회");
+        const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
+        const role = g.type === "ha" ? "설정 " + (row.display_group.role || "미정") :
+          g.roleIssue === "역할 상충" && roleOf(row) === "Leader" ? "역할 상충" : roleOf(row) || "미확인";
+        const state = cardState(row,data), mark = node("span",state.text,"observation-state");
+        mark.dataset.tone = state.tone;
+        const first = node("span",null,"wlc-line");
+        first.append(node("strong",host),node("span",role,"wlc-role"),mark);
+        const resources = row.resource_collection || {};
+        const value = key => !data.available || data.paused || ["stale","not_collected","unavailable"].includes(resources[key+"_status"]) || !Number.isFinite(row[key]) ? "—" : pct(row[key]);
+        const second = node("span", "CPU " + value("cpu") + " · MEM " + value("memory"),"wlc-values");
+        if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
+        card.title = [host,role,state.text,second.textContent,summary.textContent].join(" · ");
+        card.setAttribute("aria-description",card.title);
+        card.append(first,second);
+        nodes.append(card);
       }
-      card.append(heading);
-      const idParts = [];
-      if (row.hostname) idParts.push(row.hostname);
-      if (row.management_ip) idParts.push(row.management_ip);
-      if (idParts.length) card.append(node("p", idParts.join(" · "), "card-identity"));
-      card.append(stateMark(row.status));
-      const details=node("dl");
-      if (row.ssh_connection?.label) definition(details,"SSH 연결",row.ssh_connection.label);
-      definition(details,"CPU",measure(row.cpu,"%"));
-      definition(details,"메모리",row.resource_collection?.memory_status==="not_collected" ? "미수집 (로컬)" : measure(row.memory,"%"));
-      if (row.membership) {
-        const roleText = row.membership.role ? " (" + row.membership.role + ")" : "";
-        definition(details,"멤버십",stateLabel(row.membership.state || "unknown") + roleText);
-      }
-      if (row.cross_check) {
-        definition(details,"교차 확인",crossCheckLabels[row.cross_check.status] || "미관측");
-      }
-      definition(details,"최근 수집 오류",row.recent_error || "보고 없음");
-      definition(details,"마지막 성공",time(row.last_success_at));
-      definition(details,"다음 예정",time(row.next_due_at));
-      card.append(details); grid.append(card);
+      grid.append(group);
     }
-    if (!grid.childElementCount) grid.append(node("p","이 범위에서 관측한 WLC가 없습니다."));
-    if(data.controllers_truncated)grid.append(node("p","전체 "+data.controller_count+"대 중 "+data.controllers.length+"대를 표시합니다."));
-    box.append(grid,node("h4","논리 멤버십"));
-
-    const links = topo.links || [];
-    const linked = node("ul",null,"logical-links");
-    for (const edge of links) {
-      if(edge.state === "connected_observed" && typeof edge.from==="string" && typeof edge.to==="string" && Number.isFinite(edge.observed_at)) {
-        const link=node("li");
-        link.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),node("small","현재 상호 확인 · "+time(edge.observed_at)));
-        linked.append(link);
-      }
-    }
-    const withheld = topo.withheld_links || [];
-    const lastConfirmed = topo.last_confirmed_links || [];
-    if (linked.childElementCount) box.append(linked);
-    if (withheld.length) {
-      box.append(node("h5","정합성 보류 / 상충 링크 (현재 연결 미확정)","link-subheading"));
-      const list = node("ul",null,"logical-links logical-links-withheld");
-      for (const edge of withheld) {
-        const li = node("li");
-        const suffix = Number.isFinite(edge.last_confirmed_at) ? " · 마지막 확인 " + time(edge.last_confirmed_at) : "";
-        li.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),
-          node("small",radioReasonLabel(edge.reason) + suffix));
-        list.append(li);
-      }
-      box.append(list);
-    }
-    if (lastConfirmed.length) {
-      box.append(node("h5","최근 확인 링크 (마지막 확인 / 현재 미확인)","link-subheading"));
-      const list = node("ul",null,"logical-links logical-links-stale");
-      for (const edge of lastConfirmed) {
-        const li = node("li");
-        li.append(node("span",edge.from,"member"),node("span","↔"),node("span",edge.to,"member"),
-          node("small","마지막 확인 " + time(edge.last_confirmed_at) + " · 현재 미확인 (" + radioReasonLabel(edge.reason) + ")"));
-        list.append(li);
-      }
-      box.append(list);
-    }
-    if (!linked.childElementCount && !withheld.length && !lastConfirmed.length) {
-      box.append(node("p","현재 범위와 시각에서 확인된 WLC 간 연결이 없습니다."));
-    }
-    if (Number.isFinite(topo.unknown_member_observations) && topo.unknown_member_observations > 0) {
-      box.append(node("p","미등록 Peer 관측 " + measure(topo.unknown_member_observations) + "건 감지됨 (임의 등록하지 않음).","obs-note"));
-    }
+    box.append(grid);
     return box;
   }
   function pct(value) {
@@ -576,6 +724,7 @@ window.AwqmUnified = (() => {
       }
     }
     wrap.append(t);
+    window.AwqmDiagnosticDom?.configureTable?.(t,isFallback ? "overview-fallback" : "overview-load");
     return wrap;
   }
   function loadBlockMeta(entry, unitLabel) {
@@ -647,6 +796,7 @@ window.AwqmUnified = (() => {
       }
     }
     wrap.append(t);
+    window.AwqmDiagnosticDom?.configureTable?.(t,"overview-diagnostics");
     details.append(wrap);
     return details;
   }
@@ -784,6 +934,8 @@ window.AwqmUnified = (() => {
       if (obs && obs.candidate_total != null) {
         caption += " · 관측 참고 후보 " + measure(obs.candidate_total) + "건";
       }
+      if (!att.truncated && Array.isArray(att.items) && att.items.length === att.candidate_total)
+        caption += " · 지속 위험 " + measure(att.items.filter(r => r.risk_status === "PERSISTENT").length);
       return kpi("확인 대상", att.candidate_total, caption, (att.candidate_total || 0) > 0 ? "warn" : "");
     }
     if (obs && obs.candidate_total != null) {
@@ -849,6 +1001,7 @@ window.AwqmUnified = (() => {
             : "현장 미승인";
         }
         wrap.append(t);
+        window.AwqmDiagnosticDom?.configureTable?.(t,"overview-reference");
         obsSec.append(wrap);
       } else if (obs.candidate_total === 0) {
         obsSec.append(node("p", "완전 평가된 " + measure(obs.complete_metric_rows) + "개 Radio 모두 기준선 임계치 이내입니다 (확인 후보 0건 · 현장 미검증 참고)." + (obs.coverage_status === "partial" ? " 일부 Radio는 미확인 또는 지표 누락 상태입니다." : "")));
@@ -887,6 +1040,7 @@ window.AwqmUnified = (() => {
         else last.textContent = "연결 이력 없음";
       }
       wrap.append(t);
+      window.AwqmDiagnosticDom?.configureTable?.(t,"overview-policy");
       attSec.append(wrap);
     }
     box.append(attSec);
@@ -916,7 +1070,6 @@ window.AwqmUnified = (() => {
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
     } else {
       if (actions.diagnostics) right.append(button("수집 진단", () => actions.diagnostics(), "open-diagnostics"));
-      right.append(button("NOC 상황판 열기",()=>actions.navigate("noc"),"noc"));
     }
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
@@ -925,6 +1078,11 @@ window.AwqmUnified = (() => {
     const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
     kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,radioCaption),
       clientCountKpi(k, data.client_count),attentionKpi(k, data.radio_attention));
+    const routes = ["wlc","ap","radios","client","incidents"];
+    Array.from(kpis.children).forEach((item,i) => {
+      item.dataset.focusKey = "kpi-" + routes[i];
+      item.addEventListener("click",()=>actions.kpi(routes[i]));
+    });
     parent.append(kpis);
     if(!data.available) {
       const reason = data.radio_observation?.publication?.reason;
@@ -933,12 +1091,10 @@ window.AwqmUnified = (() => {
         : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
       parent.append(node("p",statusText,"notice"));
     }
+    parent.append(controllers(data,actions.controller,actions.navigate),riskTable(data.attention,actions,data.radio_attention));
     const radioObsBox = radioObservationPanel(data.radio_observation);
-    if (radioObsBox) parent.append(radioObsBox);
     const clientBox = clientCountPanel(data.client_count);
-    if (clientBox) parent.append(clientBox);
     const grid=node("div",null,"ui-panels");
-    grid.append(controllers(data,actions.controller));
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
     if(target?.id) {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
@@ -955,7 +1111,9 @@ window.AwqmUnified = (() => {
     const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인"));
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
     grid.append(channels);
-    parent.append(grid,riskTable(data.attention,actions,data.radio_attention));
+    parent.append(grid);
+    if (radioObsBox) parent.append(radioObsBox);
+    if (clientBox) parent.append(clientBox);
     storage(data.storage);
   }
   function captureEvidence(info, callback) {
@@ -971,6 +1129,7 @@ window.AwqmUnified = (() => {
     callback(box);
   }
     return {
+      controllerGroups, controllerDetail, controllerSnapshot, controllers,
       desktop, localResponse, detailHref, reportLink, renderView, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText,

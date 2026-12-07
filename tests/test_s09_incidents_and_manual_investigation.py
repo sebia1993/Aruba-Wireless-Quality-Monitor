@@ -97,13 +97,19 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
         self.r1_token = self.view.token(self.samples_r1[-1].radio_id)
         self.r2_token = self.view.token(self.samples_r2[-1].radio_id)
 
-    def test_final_seven_main_menus_and_removed_duplicates(self):
+    def test_five_main_menus_preserve_secondary_routes_without_duplicates(self):
         for desktop, role in ((True, "operator"), (False, "operator"), (False, "admin")):
             html = operations_shell(desktop=desktop, role=role, csrf="fixture-csrf").decode("utf-8")
-            nav_views = re.findall(r'data-view="([^"]+)"', html)
+            navigation = html.split('<nav id="nav"', 1)[1].split("</nav>", 1)[0]
+            nav_views = re.findall(r'data-view="([^"]+)"', navigation)
+            self.assertEqual(re.findall(r'data-view="([^"]+)"', html),
+                             ["overview", "observations", "incidents", "diagnostics", "settings", "noc", "operations", "admin"])
+            self.assertIn('data-settings-tab="collection" data-view="operations"', html)
+            self.assertIn('data-settings-tab="advanced" data-view="admin"', html)
+            self.assertIn('id="noc-mode" data-view="noc"', html)
             self.assertEqual(
                 nav_views,
-                ["overview", "noc", "observations", "incidents", "settings", "operations", "admin"],
+                ["overview", "observations", "incidents", "diagnostics", "settings"],
             )
             for removed in ("workbench", "history", "radios", "clients", "rf"):
                 self.assertNotIn(f'data-view="{removed}"', html)
