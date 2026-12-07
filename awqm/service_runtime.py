@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from threading import Lock
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
-import hashlib,time,shutil,threading,sqlite3
+import hashlib,ipaddress,json,time,shutil,threading,sqlite3
 from .web_config import load_web_config
 from .field_validation import load_approvals
 from .quality_ledger import QualityLedger
@@ -11,6 +11,7 @@ from .live_clients import LiveClients,load_client_approvals
 from .station_validation import load_station_approvals
 from .client_correlation import load_correlation_approvals
 from .cluster import ClusterMonitor
+from .rf_store import RFCollector
 from .controller_resources import load_resource_approvals
 from .ap_anchors import load_anchor_approvals
 from .live_ap_ports import load_port_approvals
@@ -183,7 +184,14 @@ class DashboardPublication:
             fb_obs.get("verified_active_total"),
             fb_obs.get("observed_at"),
         ) if isinstance(fb_obs, dict) else None
-        signature = available, current if available else (), obs_sig, client_sig, cluster_sig, fb_sig
+        rf_obs = result.get("rf_ingest")
+        rf_sig = (
+            rf_obs.get("groups_confirmed"),
+            rf_obs.get("inserted"),
+            rf_obs.get("ambiguous_groups"),
+            rf_obs.get("unknown_members"),
+        ) if isinstance(rf_obs, dict) else None
+        signature = available, current if available else (), obs_sig, client_sig, cluster_sig, fb_sig, rf_sig
         if signature == self.previous and now - self.last_publish < 5:
             return False
         self.view.publish(result, current, available=available,
@@ -297,9 +305,63 @@ class DiagnosticRuntime:
     archive_days: object
 
 
-def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None):
+def load_cluster_aliases(cfg):
+    """Load optional non-secret WLC cluster self-IP aliases (fail-closed on malformed config)."""
+    p = safe_path(cfg.root, "config/cluster-aliases.json")
+    if not p.exists():
+        return {}
+    if p.stat().st_size > 16384:
+        raise ValueError("cluster alias configuration too large")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or set(data) != {"version", "aliases"} or data["version"] != 1:
+        raise ValueError("invalid cluster alias configuration")
+    raw = data["aliases"]
+    if not isinstance(raw, dict):
+        raise ValueError("invalid cluster alias mapping")
+    target_ips = {t.id: str(ipaddress.ip_address(t.ip)) for t in cfg.targets}
+    used = {ip: slot for slot, ip in target_ips.items()}
+    aliases = {}
+    for slot, value in raw.items():
+        if slot not in target_ips or not isinstance(value, str) or "%" in value:
+            raise ValueError("invalid cluster alias target")
+        addr = ipaddress.ip_address(value)
+        if addr.is_unspecified or addr.is_multicast or str(addr) == "255.255.255.255":
+            raise ValueError("invalid cluster alias address")
+        norm = str(addr)
+        owner = used.get(norm)
+        if owner is not None and owner != slot:
+            raise ValueError("duplicate cluster alias address")
+        used[norm] = slot
+        aliases[slot] = norm
+    return aliases
+
+
+def _service_proof_provider(cfg):
+    """Derive deterministic SSH host-key proofs from cfg.known_hosts without storing raw keys."""
+    kh = getattr(cfg, "known_hosts", None)
+    if not kh:
+        return None
+    path = Path(kh)
+    if not path.is_file() or path.is_symlink():
+        return None
+    def _lookup(slot, ip):
+        try:
+            import paramiko
+            keys = paramiko.HostKeys(str(path))
+            entry = keys.lookup(ip)
+            if not entry:
+                return ""
+            return ",".join(sorted(k.fingerprint for k in entry.values()))
+        except Exception:
+            return ""
+    return _lookup
+
+
+def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
+                             rf_proof_provider=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
     profile=load_profile(cfg)
+    cluster_aliases=load_cluster_aliases(cfg)
     manual_enabled=load_manual_policy(cfg)
     retention_enabled=load_retention(cfg)
     cl02_retention_enabled=load_cl02_retention(cfg)
@@ -336,11 +398,19 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
     live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
     cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors)
+    targets_map={t.id:t.ip for t in cfg.targets}
+    rf_collector=RFCollector(
+        store, targets_map, site=cfg.site, aliases=cluster_aliases,
+        proof_provider=rf_proof_provider if rf_proof_provider is not None else _service_proof_provider(cfg),
+    )
+    if rf_collector._active_initialized:
+        rf_collector.sync(active_slots=set(targets_map), now=int(time.time()))
     engine=Engine(workers,store,site=cfg.site,
                   quality_ledger=quality,live_clients=live_clients,
-                  cluster_monitor=ClusterMonitor({t.id:t.ip for t in cfg.targets}),
+                  cluster_monitor=ClusterMonitor(targets_map),
                   live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
-                  normalized_cause_inputs=cause_input_provider)
+                  normalized_cause_inputs=cause_input_provider,
+                  rf_collector=rf_collector)
     resources.callback(engine.close)
     backup_root=safe_path(cfg.root,"backup");audit_path=safe_path(cfg.root,"logs/web-audit.db")
     maintenance=BackgroundMaintenance(Maintenance(store,backup_root,

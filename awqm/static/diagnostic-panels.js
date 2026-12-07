@@ -1125,6 +1125,619 @@ window.AwqmDiagnosticPanels = (() => {
       return root;
     }
 
+    function fmtRfNum(value) {
+      if (typeof value !== "number" || !Number.isFinite(value)) return "미측정";
+      const r = Math.round(value * 100) / 100;
+      return Object.is(r, -0) ? "0" : String(r);
+    }
+
+    function drawRfDualTrackChart(detail) {
+      const NS = "http://www.w3.org/2000/svg";
+      const s = (tag, attrs = {}, text = null) => {
+        const n = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+        if (text != null) n.textContent = text;
+        return n;
+      };
+      const wrap = el("div", null, "rf-dual-chart");
+      wrap.dataset.rfChart = "dual-track";
+      const uPts = detail?.series?.utilization || [];
+      const cPts = detail?.series?.clients || [];
+      const start = detail.start, end = detail.end, span = Math.max(1, end - start);
+      const W = 760, H = 324, L = 52, R = 18, plotW = W - L - R;
+      const xOf = ts => L + ((Math.max(start, Math.min(end, ts)) - start) / span) * plotW;
+
+      const svg = s("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "채널 사용률(%) 및 동시 단말 수(대) 2-트랙 시계열"});
+      const t1Top = 24, t1H = 108, t2Top = 176, t2H = 108;
+      // Track 1: Channel Utilization (%)
+      svg.append(s("text", {x: L, y: 15, fill: "currentColor", "font-size": 11, "font-weight": 600}, "트랙 1 · 채널 사용률 (%) — 단위 분리 (0~100%)"));
+      svg.append(s("rect", {x: L, y: t1Top, width: plotW, height: t1H, fill: "none", stroke: "var(--line, #465a69)", "stroke-width": 1}));
+      for (const pct of [0, 50, 75, 100]) {
+        const y = t1Top + t1H - (pct / 100) * t1H;
+        const isThresh = pct === detail.threshold;
+        svg.append(s("line", {
+          x1: L, y1: y, x2: L + plotW, y2: y,
+          stroke: isThresh ? "var(--warn, #fbbf24)" : "var(--line, #465a69)",
+          "stroke-dasharray": isThresh ? "4 3" : "2 3",
+          "stroke-opacity": isThresh ? 0.9 : 0.45,
+        }));
+        svg.append(s("text", {x: L - 6, y: y + 4, "text-anchor": "end", fill: "var(--muted, #8ea3b5)", "font-size": 10}, pct + "%"));
+      }
+      // Shade explicit non-bridged gaps in Track 1
+      for (const gap of detail.gaps || []) {
+        const gx1 = xOf(gap.start), gx2 = xOf(gap.end);
+        if (gx2 > gx1) {
+          svg.append(s("rect", {
+            x: gx1, y: t1Top, width: Math.max(2, gx2 - gx1), height: t1H,
+            fill: "var(--warn, #fbbf24)", "fill-opacity": 0.14,
+          }));
+        }
+      }
+      // Vertical transition markers (WLC / channel / epoch)
+      for (const tr of (detail.transitions || []).slice(0, 24)) {
+        const tx = xOf(tr.at);
+        svg.append(s("line", {
+          x1: tx, y1: t1Top, x2: tx, y2: t2Top + t2H,
+          stroke: "var(--warn, #fbbf24)", "stroke-dasharray": "3 3", "stroke-opacity": 0.7,
+        }));
+      }
+      // Segment utilization line without bridging gaps or missing values
+      let seg = [];
+      const flushUtil = () => {
+        if (seg.length >= 2) {
+          svg.append(s("polyline", {
+            fill: "none", stroke: "var(--accent, #13e5cf)", "stroke-width": 2,
+            points: seg.map(p => `${xOf(p.at).toFixed(1)},${(t1Top + t1H - (p.value / 100) * t1H).toFixed(1)}`).join(" "),
+          }));
+        }
+        for (const p of seg) {
+          svg.append(s("circle", {
+            cx: xOf(p.at).toFixed(1), cy: (t1Top + t1H - (p.value / 100) * t1H).toFixed(1),
+            r: 2.5, fill: "var(--accent, #13e5cf)",
+          }));
+        }
+        seg = [];
+      };
+      for (const pt of uPts) {
+        if (typeof pt.value !== "number" || !Number.isFinite(pt.value)) {
+          flushUtil();
+          continue;
+        }
+        if (seg.length) {
+          const prev = seg[seg.length - 1];
+          const maxGap = Math.min(1800, 2 * (prev.expected_interval || 60));
+          if (pt.at - prev.at > maxGap || pt.controller !== prev.controller || pt.channel !== prev.channel || pt.epoch !== prev.epoch) {
+            flushUtil();
+          }
+        }
+        seg.push(pt);
+      }
+      flushUtil();
+
+      // Track 2: Concurrent Clients (대) — strictly separate Y-axis
+      const validClients = cPts.filter(p => typeof p.value === "number" && Number.isFinite(p.value));
+      const maxCli = Math.max(4, ...validClients.map(p => p.value));
+      const yMaxCli = Math.ceil(maxCli / 4) * 4;
+      svg.append(s("text", {x: L, y: t2Top - 9, fill: "currentColor", "font-size": 11, "font-weight": 600}, "트랙 2 · 동시 접속 단말 수 (대) — 별도 Y축 (0~" + yMaxCli + "대)"));
+      svg.append(s("rect", {x: L, y: t2Top, width: plotW, height: t2H, fill: "none", stroke: "var(--line, #465a69)", "stroke-width": 1}));
+      for (const frac of [0, 0.5, 1]) {
+        const val = Math.round(yMaxCli * frac);
+        const y = t2Top + t2H - frac * t2H;
+        svg.append(s("line", {x1: L, y1: y, x2: L + plotW, y2: y, stroke: "var(--line, #465a69)", "stroke-dasharray": "2 3", "stroke-opacity": 0.45}));
+        svg.append(s("text", {x: L - 6, y: y + 4, "text-anchor": "end", fill: "var(--muted, #8ea3b5)", "font-size": 10}, val + "대"));
+      }
+      let cseg = [];
+      const flushCli = () => {
+        if (cseg.length >= 2) {
+          svg.append(s("polyline", {
+            fill: "none", stroke: "#60a5fa", "stroke-width": 2,
+            points: cseg.map(p => `${xOf(p.at).toFixed(1)},${(t2Top + t2H - (p.value / yMaxCli) * t2H).toFixed(1)}`).join(" "),
+          }));
+        }
+        for (const p of cseg) {
+          const isAnchor = p.source === "active_details";
+          svg.append(s("circle", {
+            cx: xOf(p.at).toFixed(1), cy: (t2Top + t2H - (p.value / yMaxCli) * t2H).toFixed(1),
+            r: isAnchor ? 3.2 : 2.5,
+            fill: isAnchor ? "var(--panel, #0b131c)" : "#60a5fa",
+            stroke: "#60a5fa", "stroke-width": 1.6,
+          }));
+        }
+        cseg = [];
+      };
+      for (const pt of cPts) {
+        if (typeof pt.value !== "number" || !Number.isFinite(pt.value)) {
+          flushCli();
+          continue;
+        }
+        if (cseg.length) {
+          const prev = cseg[cseg.length - 1];
+          const maxGap = Math.min(1800, 2 * (prev.expected_interval || 60));
+          if (pt.at - prev.at > maxGap || pt.controller !== prev.controller || pt.channel !== prev.channel || pt.epoch !== prev.epoch) {
+            flushCli();
+          }
+        }
+        cseg.push(pt);
+      }
+      flushCli();
+
+      // Shared KST X-axis labels
+      const mid = Math.floor((start + end) / 2);
+      svg.append(s("text", {x: L, y: H - 10, fill: "var(--muted, #8ea3b5)", "font-size": 10}, detail.start_kst || kst(start)));
+      svg.append(s("text", {x: L + plotW / 2, y: H - 10, "text-anchor": "middle", fill: "var(--muted, #8ea3b5)", "font-size": 10}, kst(mid)));
+      svg.append(s("text", {x: L + plotW, y: H - 10, "text-anchor": "end", fill: "var(--muted, #8ea3b5)", "font-size": 10}, detail.end_kst || kst(end)));
+      wrap.append(svg, el("p", "실선: 연속 관측 구간 · 음영 구간: 수집 공백/결측(선 미연결) · 수직 점선: WLC·채널·Epoch 전환 · 빈 원: active-details 앵커 표본", "rf-note"));
+      return wrap;
+    }
+
+    function rfClusterWorkspace(state, callbacks) {
+      const root = el("section", null, "rf-workspace");
+      root.id = "rf-cluster-panel";
+      root.dataset.rfLoading = "true";
+      const head = el("div", null, "rf-workspace-head");
+      head.append(el("h3", "클러스터별 RF 분석 (Radio 단위)"));
+      const headStatus = el("small", "클러스터 목록 확인 중…");
+      head.append(headStatus);
+      const body = el("div");
+      root.append(head, body);
+
+      const reasonMap = window.AwqmUnified?.radioReasonLabel || (c => c || "미확인");
+      const presetLabels = {
+        live: "실시간 (15분)",
+        "1h": "1시간",
+        "24h": "24시간",
+        "7d": "7일",
+        "30d": "30일",
+        custom: "사용자 지정 (KST)",
+      };
+      const orderLabels = {max: "최대", mean: "평균", p95: "P95", current: "종료 시점 최근값"};
+
+      function buildParams(extra = {}) {
+        const q = new URLSearchParams({
+          group: state.groupId,
+          band: state.band || "5GHz",
+          preset: state.preset || "24h",
+          top: String(state.top || 10),
+          order: state.order || "max",
+          threshold: String(state.threshold ?? 75),
+        });
+        if (state.preset === "custom" && state.customStart != null && state.customEnd != null) {
+          q.set("start", String(state.customStart));
+          q.set("end", String(state.customEnd));
+        }
+        if (state.controller) q.set("controller", state.controller);
+        if (state.channel) q.set("channel", String(state.channel));
+        for (const [k, v] of Object.entries(extra)) {
+          if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+        }
+        return q;
+      }
+
+      function renderRankingTable(rows, metricKey, title, peerLabel) {
+        const sec = el("div", null, "rf-table-section");
+        sec.append(el("h4", title + " (" + rows.length + "개)"));
+        if (!rows.length) {
+          sec.append(el("p", "선택한 조건에서 집계된 Radio 표본이 없습니다.", "rf-note"));
+          return sec;
+        }
+        const headers = [
+          "순위", "Radio", "표본 수", "종료 시점 최근값", "평균", "최대",
+          "피크 시각(KST)", "당시 채널", peerLabel, "상대 시각(KST)",
+          "P95", "피크 관측 WLC", "피크 출처", "상대 출처", "혼잡 지속(초)", "관측 가능(초)",
+        ];
+        const wrap = el("div", null, "table-wrap");
+        const tbl = el("table");
+        tbl.dataset.rfTable = metricKey;
+        const thead = tbl.createTHead().insertRow();
+        for (const h of headers) {
+          const th = el("th", h);
+          th.scope = "col";
+          thead.append(th);
+        }
+        const tbody = tbl.createTBody();
+        for (const row of rows) {
+          const tr = tbody.insertRow();
+          const m = row[metricKey] || {};
+          const pk = m.peak || null;
+          const peer = pk?.peer || null;
+          tr.insertCell().textContent = String(row.rank);
+          const radioBtn = el("button", row.display_name || "Radio");
+          radioBtn.type = "button";
+          radioBtn.dataset.focusKey = (metricKey === "utilization" ? "rf-util-" : "rf-client-") + row.radio_token;
+          radioBtn.addEventListener("click", () => callbacks.openRfRadio(state.groupId, row.radio_token, {
+            band: state.band, preset: state.preset, start: state.customStart, end: state.customEnd, threshold: state.threshold,
+          }));
+          tr.insertCell().append(radioBtn);
+          const vals = [
+            fmtRfNum(m.count),
+            fmtRfNum(m.current),
+            fmtRfNum(m.mean),
+            fmtRfNum(m.max),
+            pk?.at_kst || "미측정",
+            pk?.channel == null ? "미측정" : String(pk.channel),
+            fmtRfNum(peer?.value),
+            peer?.at_kst || "미측정",
+            fmtRfNum(m.p95),
+            pk?.controller || "미측정",
+            pk?.source_label || "미측정",
+            peer?.source_label || "미측정",
+            fmtRfNum(row.congested_seconds),
+            fmtRfNum(row.observed_seconds),
+          ];
+          for (const v of vals) tr.insertCell().textContent = v;
+        }
+        wrap.append(tbl);
+        sec.append(wrap);
+        return sec;
+      }
+
+      async function loadRankings() {
+        if (isExpired() || !root.isConnected || !state.groupId) return;
+        const reqSeq = ++state.seq;
+        const wantedGroup = state.groupId;
+        root.dataset.rfLoading = "true";
+        const resultsHost = root.querySelector(".rf-results-host");
+        if (resultsHost) {
+          resultsHost.setAttribute("aria-busy", "true");
+          resultsHost.replaceChildren(el("p", "선택한 클러스터 RF 순위를 조회하는 중…"));
+        }
+        try {
+          const q = buildParams();
+          const data = await request("/api/rf/rankings?" + q);
+          // U01: discard stale or mismatched group responses deterministically
+          if (isExpired() || !root.isConnected || reqSeq !== state.seq || data.group !== state.groupId || wantedGroup !== state.groupId) {
+            return;
+          }
+          state.lastRanking = data;
+          headStatus.textContent = data.label + " · " + data.band + " · " + (presetLabels[data.preset] || data.preset) + " · 해상도 " + (data.resolution || "raw");
+          renderControlsAndResults(state.groupsData, data);
+        } catch (err) {
+          if (isExpired() || !root.isConnected || reqSeq !== state.seq) return;
+          if (resultsHost) {
+            resultsHost.replaceChildren(el("p", err?.status === 400
+              ? "조회 조건을 확인하세요 (다른 클러스터 WLC 또는 허용 범위를 벗어난 기간은 조회할 수 없습니다)."
+              : "클러스터 RF 순위를 불러오지 못했습니다.", "notice"));
+          }
+        } finally {
+          const host = root.querySelector(".rf-results-host");
+          if (host && reqSeq === state.seq) host.setAttribute("aria-busy", "false");
+          if (reqSeq === state.seq) root.dataset.rfLoading = "false";
+        }
+      }
+
+      function renderGroupPicker(groupsData) {
+        const groups = groupsData.groups || [];
+        headStatus.textContent = "확인된 클러스터 " + groups.length + "개 · 분석할 그룹을 선택하세요";
+        const out = [
+          el("p", "여러 클러스터가 독립 확인되었습니다. 서로 다른 클러스터를 자동 합산하지 않으며, 먼저 분석할 클러스터를 선택해야 합니다.", "rf-note"),
+        ];
+        const cards = el("div", null, "rf-cluster-cards");
+        for (const g of groups) {
+          const card = el("article", null, "rf-cluster-card");
+          card.dataset.rfPickerGroup = g.group;
+          const title = el("div", null, "rf-card-title");
+          title.append(el("strong", g.label || g.confirmed_label));
+          const badge = el("span", "확인 " + g.confirmed_members + "대 · 수집 " + g.observed_members + "/" + g.confirmed_members, "rf-badge");
+          badge.dataset.tone = g.stale || g.observed_members < g.confirmed_members ? "warn" : "ok";
+          title.append(badge);
+          card.append(title);
+          card.append(el("p", "멤버 WLC: " + (g.member_slots || []).join(", ") + " · 5 GHz 최대 사용률: " + (g.top_utilization ? g.top_utilization.max + "%" : "미측정") + " · 최대 단말: " + (g.top_clients ? g.top_clients.max + "대" : "미측정"), "rf-note"));
+          const pick = el("button", "이 클러스터 분석 열기");
+          pick.type = "button";
+          pick.dataset.focusKey = "rf-select-" + g.group;
+          pick.addEventListener("click", () => {
+            state.groupId = g.group;
+            state.controller = "";
+            state.channel = "";
+            callbacks.onStateChange?.();
+            renderControlsAndResults(groupsData, null);
+            loadRankings();
+          });
+          card.append(pick);
+          cards.append(card);
+        }
+        out.push(cards);
+        if (groupsData.unconfirmed_controllers?.length) {
+          const ubox = el("div", null, "rf-unconfirmed-box");
+          ubox.append(el("strong", "미확정 / 단독 WLC (" + groupsData.unconfirmed_controllers.length + "대 · 장애 확정 아님): "));
+          ubox.append(document.createTextNode(groupsData.unconfirmed_controllers.map(u => u.slot + " (" + reasonMap(u.reason) + ")").join(" · ")));
+          out.push(ubox);
+        }
+        body.replaceChildren(...out);
+      }
+
+      function renderControlsAndResults(groupsData, ranking) {
+        const groups = groupsData?.groups || [];
+        const activeGroup = groups.find(g => g.group === state.groupId) || null;
+        const bar = el("div", null, "rf-filter-bar");
+
+        // 1. 그룹
+        const gLabel = el("label", "그룹");
+        const gSel = el("select");
+        gSel.id = "rf-filter-group";
+        gSel.setAttribute("aria-label", "RF 클러스터 그룹");
+        for (const g of groups) gSel.append(new Option(g.label || g.confirmed_label, g.group));
+        gSel.value = state.groupId;
+        gSel.addEventListener("change", () => {
+          state.groupId = gSel.value;
+          state.controller = "";
+          state.channel = "";
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        gLabel.append(gSel);
+        bar.append(gLabel);
+
+        // 2. 대역
+        const bLabel = el("label", "대역");
+        const bSel = el("select");
+        bSel.id = "rf-filter-band";
+        bSel.setAttribute("aria-label", "RF 대역");
+        for (const [val, txt] of [["5GHz", "5 GHz"], ["2.4GHz", "2.4 GHz"]]) bSel.append(new Option(txt, val));
+        bSel.value = state.band;
+        bSel.addEventListener("change", () => {
+          state.band = bSel.value;
+          state.channel = "";
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        bLabel.append(bSel);
+        bar.append(bLabel);
+
+        // 3. 기간
+        const pLabel = el("label", "기간");
+        const pSel = el("select");
+        pSel.id = "rf-filter-preset";
+        pSel.setAttribute("aria-label", "RF 조회 기간");
+        for (const [val, txt] of Object.entries(presetLabels)) pSel.append(new Option(txt, val));
+        pSel.value = state.preset;
+        pLabel.append(pSel);
+        bar.append(pLabel);
+
+        // 사용자 지정 KST 입력
+        const customBox = el("div", null, "rf-custom-range");
+        customBox.hidden = state.preset !== "custom";
+        const sLbl = el("label", "시작 (KST)");
+        const sIn = el("input");
+        sIn.id = "rf-custom-start";
+        sIn.type = "datetime-local";
+        sIn.step = "60";
+        const eLbl = el("label", "종료 (KST, 미포함)");
+        const eIn = el("input");
+        eIn.id = "rf-custom-end";
+        eIn.type = "datetime-local";
+        eIn.step = "60";
+        const toKstInput = ts => new Date((ts + 32400) * 1000).toISOString().slice(0, 16);
+        const nowSec = Math.floor(Date.now() / 1000);
+        sIn.value = state.startInput || toKstInput((ranking?.start ?? (nowSec - 86400)));
+        eIn.value = state.endInput || toKstInput((ranking?.end ?? nowSec));
+        const applyCustom = el("button", "구간 적용");
+        applyCustom.type = "button";
+        applyCustom.id = "rf-custom-apply";
+        applyCustom.addEventListener("click", () => {
+          const st = Math.floor(Date.parse(sIn.value + ":00+09:00") / 1000);
+          const en = Math.floor(Date.parse(eIn.value + ":00+09:00") / 1000);
+          if (!Number.isSafeInteger(st) || !Number.isSafeInteger(en) || en <= st) {
+            headStatus.textContent = "시작·종료 KST 시각을 올바르게 입력하세요.";
+            return;
+          }
+          state.startInput = sIn.value;
+          state.endInput = eIn.value;
+          state.customStart = st;
+          state.customEnd = en;
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        sLbl.append(sIn);
+        eLbl.append(eIn);
+        customBox.append(sLbl, eLbl, applyCustom);
+        bar.append(customBox);
+
+        pSel.addEventListener("change", () => {
+          state.preset = pSel.value;
+          customBox.hidden = state.preset !== "custom";
+          callbacks.onStateChange?.();
+          if (state.preset !== "custom") loadRankings();
+        });
+
+        // 4. 하위 필터: Top N, 정렬, 멤버 WLC, 관측 채널
+        const tLabel = el("label", "Top N");
+        const tSel = el("select");
+        tSel.id = "rf-filter-top";
+        tSel.setAttribute("aria-label", "RF Top N");
+        for (const n of [10, 20, 50, 100]) tSel.append(new Option("Top " + n, String(n)));
+        tSel.value = String(state.top);
+        tSel.addEventListener("change", () => {
+          state.top = Number(tSel.value);
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        tLabel.append(tSel);
+        bar.append(tLabel);
+
+        const oLabel = el("label", "사용률 정렬");
+        const oSel = el("select");
+        oSel.id = "rf-filter-order";
+        oSel.setAttribute("aria-label", "RF 정렬 기준");
+        for (const [val, txt] of Object.entries(orderLabels)) oSel.append(new Option(txt, val));
+        oSel.value = state.order;
+        oSel.addEventListener("change", () => {
+          state.order = oSel.value;
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        oLabel.append(oSel);
+        bar.append(oLabel);
+
+        const cLabel = el("label", "그룹 멤버 WLC");
+        const cSel = el("select");
+        cSel.id = "rf-filter-controller";
+        cSel.setAttribute("aria-label", "RF 멤버 WLC");
+        cSel.append(new Option("전체 멤버", ""));
+        const memberSlots = ranking?.member_slots || activeGroup?.member_slots || [];
+        for (const slot of memberSlots) cSel.append(new Option(slot, slot));
+        cSel.value = memberSlots.includes(state.controller) ? state.controller : "";
+        cSel.addEventListener("change", () => {
+          state.controller = cSel.value;
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        cLabel.append(cSel);
+        bar.append(cLabel);
+
+        const chLabel = el("label", "관측 채널");
+        const chSel = el("select");
+        chSel.id = "rf-filter-channel";
+        chSel.setAttribute("aria-label", "RF 관측 채널");
+        chSel.append(new Option("전체 채널", ""));
+        const channels = ranking?.channels || [];
+        for (const ch of channels) chSel.append(new Option("Ch " + ch, String(ch)));
+        if (state.channel && !channels.map(String).includes(String(state.channel))) {
+          chSel.append(new Option("Ch " + state.channel, String(state.channel)));
+        }
+        chSel.value = state.channel ? String(state.channel) : "";
+        chSel.addEventListener("change", () => {
+          state.channel = chSel.value;
+          callbacks.onStateChange?.();
+          loadRankings();
+        });
+        chLabel.append(chSel);
+        bar.append(chLabel);
+
+        if (groups.length >= 2) {
+          const backBtn = el("button", "클러스터 목록");
+          backBtn.type = "button";
+          backBtn.id = "rf-back-picker";
+          backBtn.addEventListener("click", () => {
+            state.groupId = "";
+            state.controller = "";
+            state.channel = "";
+            state.seq++;
+            callbacks.onStateChange?.();
+            renderGroupPicker(groupsData);
+          });
+          bar.append(backBtn);
+        }
+
+        const resultsHost = el("div", null, "rf-results-host");
+        if (ranking) {
+          const cov = ranking.coverage || {};
+          const gcp = ranking.group_client_peak || {};
+          const strip = el("div", null, "rf-summary-strip");
+          const addItem = (k, v) => {
+            const box = el("div", null, "rf-summary-item");
+            box.append(el("small", k), el("strong", v));
+            strip.append(box);
+          };
+          addItem("확인 / 수집 WLC", "확인 " + (cov.members ?? 0) + "대 · 수집 " + (cov.observed_members ?? 0) + "/" + (cov.members ?? 0) + " (등록 전체 " + (cov.registered_controllers ?? cov.members ?? 0) + "대)");
+          addItem("조회 구간 (KST · 종료 미포함)", (ranking.start_kst || "미확인") + " ~ " + (ranking.end_kst || "미확인") + " · " + (ranking.resolution || "raw"));
+          let gcpText = "미측정";
+          if (gcp.status === "complete" && gcp.max != null) {
+            gcpText = gcp.max + "대 (" + (gcp.at_kst || "미확인") + " · " + gcp.observed_members + "/" + gcp.expected_members + " WLC)";
+          } else if (gcp.partial_max != null) {
+            gcpText = "부분 최대 " + gcp.partial_max + "대 (전체 미확정 · " + gcp.observed_members + "/" + gcp.expected_members + " WLC)";
+          }
+          addItem("그룹 동시 접속 피크 (M05)", gcpText);
+          addItem("분석 Radio / 최근 확인", fmtRfNum(ranking.analyzed_radios) + "개 · " + (cov.last_confirmed_kst || "미확인") + " KST");
+          resultsHost.append(strip);
+
+          if (cov.withhold_reasons?.length) {
+            resultsHost.append(el("p", "결측·보류·주의 안내: " + cov.withhold_reasons.map(reasonMap).join(" · "), "rf-note"));
+          }
+          if (ranking.display_group_error) {
+            resultsHost.append(el("p", "표시 그룹 설정 오류로 확인 클러스터 기본 이름만 표시합니다.", "rf-note"));
+          }
+
+          const expBar = el("div", null, "rf-export-bar");
+          const expQuery = buildParams();
+          const xlsxLink = el("a", "Excel(.xlsx) 다운로드");
+          xlsxLink.id = "rf-export-xlsx";
+          xlsxLink.href = "/api/rf/export.xlsx?" + expQuery;
+          xlsxLink.download = "awqm-cluster-rf-report.xlsx";
+          queueReportDownload(xlsxLink);
+          const htmlLink = el("a", "HTML 보고서 다운로드");
+          htmlLink.id = "rf-export-html";
+          htmlLink.href = "/api/rf/export.html?" + expQuery;
+          htmlLink.download = "awqm-cluster-rf-report.html";
+          queueReportDownload(htmlLink);
+          expBar.append(xlsxLink, htmlLink, el("small", "표시 중인 동일 순위 스냅샷에서 내보냅니다 (추가 SSH 없음)."));
+          resultsHost.append(expBar);
+
+          resultsHost.append(
+            renderRankingTable(ranking.utilization || [], "utilization", "채널 사용률(%) Top " + ranking.top, "상대 지표(단말 수)"),
+            renderRankingTable(ranking.clients || [], "clients", "최대 동시 단말 수(대) Top " + ranking.top, "상대 지표(사용률 %)")
+          );
+        } else {
+          resultsHost.append(el("p", "선택한 클러스터 RF 순위를 조회하는 중…"));
+        }
+        body.replaceChildren(bar, resultsHost);
+      }
+
+      function applyGroupsData(groupsData, allowCachedRanking) {
+        state.groupsData = groupsData;
+        const groups = groupsData.groups || [];
+        if (!groups.length) {
+          headStatus.textContent = "확인된 클러스터 없음";
+          const items = [el("p", "확인된 클러스터별 RF 그룹이 아직 없습니다. 2대 이상 WLC가 상호 CONNECTED 멤버십을 보고하면 자동으로 분리 생성됩니다.", "rf-note")];
+          if (groupsData.unconfirmed_controllers?.length) {
+            const ubox = el("div", null, "rf-unconfirmed-box");
+            ubox.append(el("strong", "미확정 / 단독 WLC (" + groupsData.unconfirmed_controllers.length + "대): "));
+            ubox.append(document.createTextNode(groupsData.unconfirmed_controllers.map(u => u.slot + " (" + reasonMap(u.reason) + ")").join(" · ")));
+            items.push(ubox);
+          }
+          body.replaceChildren(...items);
+          root.dataset.rfLoading = "false";
+          return;
+        }
+        if (groups.length === 1 && !state.groupId) {
+          state.groupId = groups[0].group;
+        }
+        if (state.groupId && !groups.some(g => g.group === state.groupId)) {
+          state.groupId = groups.length === 1 ? groups[0].group : "";
+          state.controller = "";
+          state.channel = "";
+        }
+        if (!state.groupId) {
+          renderGroupPicker(groupsData);
+          root.dataset.rfLoading = "false";
+        } else {
+          const cached = state.lastRanking?.group === state.groupId ? state.lastRanking : null;
+          renderControlsAndResults(groupsData, cached);
+          if (allowCachedRanking && cached) {
+            root.dataset.rfLoading = "false";
+          } else {
+            loadRankings();
+          }
+        }
+      }
+
+      const pubAt = callbacks.publishedAt ?? null;
+      const cacheFresh = Boolean(
+        state.groupsData && state.lastPublishedAt === pubAt && (Date.now() - (state.fetchedAt || 0)) < 15000
+      );
+      if (cacheFresh) {
+        applyGroupsData(state.groupsData, true);
+      } else {
+        (async () => {
+          const initSeq = ++state.seq;
+          try {
+            const groupsData = await request("/api/rf/groups");
+            if (isExpired() || !root.isConnected || initSeq !== state.seq) return;
+            state.fetchedAt = Date.now();
+            state.lastPublishedAt = pubAt;
+            applyGroupsData(groupsData, false);
+          } catch (err) {
+            if (isExpired() || !root.isConnected) return;
+            headStatus.textContent = "조회 실패";
+            body.replaceChildren(el("p", "클러스터별 RF 그룹 목록을 불러오지 못했습니다.", "rf-note"));
+            root.dataset.rfLoading = "false";
+          }
+        })();
+      }
+
+      return root;
+    }
+
     return {
       clusterPanel,
       associationPanel,
@@ -1132,7 +1745,9 @@ window.AwqmDiagnosticPanels = (() => {
       selectedHistoryPanel,
       operationsPanel,
       selectedHistoryCapacityPanel,
-      maintenancePanel
+      maintenancePanel,
+      rfClusterWorkspace,
+      drawRfDualTrackChart
     };
   }
 

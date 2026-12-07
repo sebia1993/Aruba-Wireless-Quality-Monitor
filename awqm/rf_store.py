@@ -1,27 +1,73 @@
 """RF repository backed by the owning AWQM Store, not a shared/global database."""
-from .cluster import MEMBERSHIP_MAX_AGE
+import hashlib
+import hmac
+import secrets
+import sqlite3
+
+from .cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE
 from .rf_history import RawHistory
 from .rf_identity import Generations
-from .rf_membership import Ledger, discover
-from .rf_metrics import INTERVAL_PAD, rankings
-from .rf_observations import observations
+from .rf_membership import Ledger, diagnose_discovery
+from .rf_metrics import INTERVAL_PAD, _valid, rankings
+from .rf_observations import observations_with_catalog
 from .rf_rollup import Rollups
 
-RF_SCHEMA=1
+RF_SCHEMA = 1
+RF_EXT_SCHEMA = 2
 
 
 class RFStore:
-    def __init__(self,store):
-        self.store=store
-        self.path=store.root/"core.db"
+    def __init__(self, store):
+        self.store = store
+        self.path = store.root / "core.db"
+
+    def _exists(self):
+        return self.path.is_file()
 
     def _available(self, db):
-        row=db.execute("SELECT value FROM metadata WHERE key='rf_cluster_schema'").fetchone()
+        row = db.execute("SELECT value FROM metadata WHERE key='rf_cluster_schema'").fetchone()
         if row is None:
             return False
-        if row[0]!=str(RF_SCHEMA):
+        if row[0] != str(RF_SCHEMA):
             raise ValueError("unsupported cluster RF schema")
         return True
+
+    @staticmethod
+    def _has_table(db, name):
+        return bool(db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone())
+
+    @staticmethod
+    def _ensure_extensions(db):
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS rf_retired_generations_v1 (
+                generation TEXT PRIMARY KEY, slot TEXT NOT NULL, retired_at INTEGER NOT NULL
+            ) WITHOUT ROWID
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS rf_controller_catalog_v1 (
+                generation TEXT PRIMARY KEY, slot TEXT NOT NULL,
+                first_at INTEGER NOT NULL, last_at INTEGER NOT NULL
+            ) WITHOUT ROWID
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS rf_radio_catalog_v1 (
+                group_id TEXT NOT NULL, radio TEXT NOT NULL, ap_id TEXT NOT NULL,
+                ap_name TEXT NOT NULL, radio_slot INTEGER, last_controller TEXT NOT NULL,
+                last_at INTEGER NOT NULL,
+                PRIMARY KEY (group_id, radio)
+            ) WITHOUT ROWID
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS rf_discovery_state_v1 (
+                slot TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT NOT NULL,
+                unregistered_peers INTEGER NOT NULL, observed_at INTEGER,
+                updated_at INTEGER NOT NULL
+            ) WITHOUT ROWID
+        """)
+        if db.execute("SELECT 1 FROM metadata WHERE key='rf_proof_salt'").fetchone() is None:
+            db.execute("INSERT INTO metadata VALUES(?,?)", ("rf_proof_salt", secrets.token_hex(32)))
 
     def initialize(self):
         """Idempotent additive migration; don't attribute existing samples retroactively."""
@@ -32,44 +78,191 @@ class RFStore:
                     Ledger(db)
                     Generations(db)
                     Rollups(RawHistory(db))
-                    db.execute("INSERT INTO metadata VALUES(?,?)",("rf_cluster_schema",str(RF_SCHEMA)))
+                    self._ensure_extensions(db)
+                    db.execute("INSERT INTO metadata VALUES(?,?)", ("rf_cluster_schema", str(RF_SCHEMA)))
+                    db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", ("rf_cluster_ext", str(RF_EXT_SCHEMA)))
+                elif db.execute("SELECT value FROM metadata WHERE key='rf_cluster_ext'").fetchone() != (str(RF_EXT_SCHEMA),):
+                    Rollups(RawHistory(db))
+                    self._ensure_extensions(db)
+                    db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", ("rf_cluster_ext", str(RF_EXT_SCHEMA)))
             except BaseException:
                 db.execute("ROLLBACK TO rf_migrate")
                 raise
             finally:
                 db.execute("RELEASE rf_migrate")
 
+    def _proof_salt(self, db):
+        row = db.execute("SELECT value FROM metadata WHERE key='rf_proof_salt'").fetchone()
+        if row is None:
+            salt = secrets.token_hex(32)
+            db.execute("INSERT INTO metadata VALUES(?,?)", ("rf_proof_salt", salt))
+            return salt.encode("ascii")
+        return row[0].encode("ascii")
+
     def generations(self, verified_identities):
         """Use verified, opaque registration evidence before projecting observations."""
         self.initialize()
         with self.store.lock, self.store._db(self.path) as db:
-            return Generations(db,initialize=False).reconcile(verified_identities)
+            return Generations(db, initialize=False).reconcile(verified_identities)
 
-    def ingest(self, *, targets,instances,frames,snapshots,now,aliases=None,labels=None,
-               retired=(),identity_only=(),site="default"):
-        """The existing collection coordinator supplies verified instance IDs."""
-        if set(targets)!=set(instances) or len(set(instances.values()))!=len(instances):
-            raise ValueError("missing or duplicate controller generation")
-        generation_targets={instances[k]:v for k,v in targets.items()}
-        evidence=discover(generation_targets,{instances[k]:v for k,v in frames.items() if k in instances},
-                          now,{instances[k]:v for k,v in (aliases or {}).items()})
+    def sync_registrations(self, registrations, *, active_slots=None, now=0):
+        """Reconcile controller registrations into opaque generations and persist retirements.
+
+        registrations maps slot -> (host, device_proof). Raw IPs and SSH fingerprints
+        are HMAC-keyed with a local store salt before storage in rf_generations_v1.
+        Missing entries are only forgotten when active_slots explicitly asserts the
+        complete registered set.
+        """
         self.initialize()
+        now_int = int(now)
+        with self.store.lock, self.store._db(self.path) as db:
+            db.execute("SAVEPOINT rf_sync_reg")
+            try:
+                salt = self._proof_salt(db)
+                proof_map = {}
+                for slot, spec in registrations.items():
+                    if isinstance(spec, tuple) and len(spec) == 2:
+                        host, device_proof = spec
+                        payload = f"rf-gen-v1|{slot}|{host}|{device_proof or ''}".encode("utf-8")
+                    else:
+                        payload = f"rf-gen-v1|{slot}|{spec}".encode("utf-8")
+                    proof_map[slot] = hmac.new(salt, payload, hashlib.sha256).hexdigest()
+                instances, retired = Generations(db, initialize=False).reconcile(proof_map)
+                retired_set = set(retired)
+                if active_slots is not None:
+                    active = set(active_slots)
+                    removed = db.execute("SELECT slot, generation FROM rf_generations_v1").fetchall()
+                    for slot, gen in removed:
+                        if slot not in active:
+                            db.execute("DELETE FROM rf_generations_v1 WHERE slot=?", (slot,))
+                            retired_set.add(gen)
+                            db.execute("""
+                                INSERT OR IGNORE INTO rf_retired_generations_v1(generation, slot, retired_at)
+                                VALUES(?,?,?)
+                            """, (gen, slot, now_int))
+                for gen in retired:
+                    slot_row = db.execute(
+                        "SELECT slot FROM rf_controller_catalog_v1 WHERE generation=?", (gen,)
+                    ).fetchone()
+                    slot_name = slot_row[0] if slot_row else ""
+                    db.execute("""
+                        INSERT OR IGNORE INTO rf_retired_generations_v1(generation, slot, retired_at)
+                        VALUES(?,?,?)
+                    """, (gen, slot_name, now_int))
+                for slot, gen in instances.items():
+                    db.execute("""
+                        INSERT INTO rf_controller_catalog_v1(generation, slot, first_at, last_at)
+                        VALUES(?,?,?,?)
+                        ON CONFLICT(generation) DO UPDATE SET
+                            slot=excluded.slot, last_at=MAX(last_at, excluded.last_at)
+                    """, (gen, slot, now_int, now_int))
+            except BaseException:
+                db.execute("ROLLBACK TO rf_sync_reg")
+                raise
+            finally:
+                db.execute("RELEASE rf_sync_reg")
+        return instances, retired_set
+
+    def forget_slot(self, slot, *, now=0):
+        """Explicitly retire one removed controller slot's active generation."""
+        if not self._exists():
+            return None
+        self.initialize()
+        now_int = int(now)
+        with self.store.lock, self.store._db(self.path) as db:
+            db.execute("SAVEPOINT rf_forget_slot")
+            try:
+                old = db.execute(
+                    "DELETE FROM rf_generations_v1 WHERE slot=? RETURNING generation", (slot,)
+                ).fetchone()
+                if old:
+                    db.execute("""
+                        INSERT OR IGNORE INTO rf_retired_generations_v1(generation, slot, retired_at)
+                        VALUES(?,?,?)
+                    """, (old[0], slot, now_int))
+                db.execute("DELETE FROM rf_discovery_state_v1 WHERE slot=?", (slot,))
+            except BaseException:
+                db.execute("ROLLBACK TO rf_forget_slot")
+                raise
+            finally:
+                db.execute("RELEASE rf_forget_slot")
+        return old[0] if old else None
+
+    def ingest(self, *, targets, instances, frames, snapshots, now, aliases=None, labels=None,
+               retired=(), identity_only=(), site="default"):
+        """The existing collection coordinator supplies verified instance IDs."""
+        if set(targets) != set(instances) or len(set(instances.values())) != len(instances):
+            raise ValueError("missing or duplicate controller generation")
+        generation_targets = {instances[k]: v for k, v in targets.items()}
+        gen_to_slot = {gen: slot for slot, gen in instances.items()}
+        evidence, details = diagnose_discovery(
+            generation_targets,
+            {instances[k]: v for k, v in frames.items() if k in instances},
+            now,
+            {instances[k]: v for k, v in (aliases or {}).items() if k in instances},
+        )
+        self.initialize()
+        now_int = int(now)
         with self.store.lock, self.store._db(self.path) as db:
             db.execute("SAVEPOINT rf_ingest")
             try:
-                ledger=Ledger(db,initialize=False)
-                groups,ambiguous=ledger.reconcile(evidence.groups,labels,departed=retired)
+                for slot, gen in instances.items():
+                    db.execute("""
+                        INSERT INTO rf_controller_catalog_v1(generation, slot, first_at, last_at)
+                        VALUES(?,?,?,?)
+                        ON CONFLICT(generation) DO UPDATE SET
+                            slot=excluded.slot, last_at=MAX(last_at, excluded.last_at)
+                    """, (gen, slot, now_int, now_int))
+                for gen, info in details.items():
+                    slot = gen_to_slot[gen]
+                    db.execute("""
+                        INSERT INTO rf_discovery_state_v1(slot, state, reason, unregistered_peers, observed_at, updated_at)
+                        VALUES(?,?,?,?,?,?)
+                        ON CONFLICT(slot) DO UPDATE SET
+                            state=excluded.state, reason=excluded.reason,
+                            unregistered_peers=excluded.unregistered_peers,
+                            observed_at=excluded.observed_at, updated_at=excluded.updated_at
+                    """, (slot, info["state"], info["reason"], int(info["unregistered_peers"]),
+                          info["observed_at"], now_int))
+                persisted_retired = {
+                    row[0] for row in db.execute("SELECT generation FROM rf_retired_generations_v1")
+                }
+                all_retired = set(retired) | persisted_retired
+                ledger = Ledger(db, initialize=False)
+                groups, ambiguous = ledger.reconcile(evidence.groups, labels, departed=all_retired)
                 # Permit identified members without recent membership replies
                 # only while other fresh evidence confirms their known grouping.
-                latest=self._current(db)
-                unsafe=evidence.conflicting.union(*map(set,ambiguous))
-                trusted={gid:{m for m in v["members"] if m not in unsafe}
-                         for gid,v in latest.items() if v["last_at"]<=now<=v["last_at"]+MEMBERSHIP_MAX_AGE}
+                latest = self._current(db)
+                unsafe = evidence.conflicting.union(*map(set, ambiguous))
+                trusted = {
+                    gid: {m for m in v["members"] if m not in unsafe}
+                    for gid, v in latest.items()
+                    if v["last_at"] <= now <= v["last_at"] + MEMBERSHIP_MAX_AGE
+                }
                 # Current unconfirmed/expired groups never lend history to new samples.
-                samples,withheld=observations(trusted,snapshots,instances,ledger.at,site=site,identity_only=identity_only)
-                saved=RawHistory(db,initialize=False).save(samples,membership_at=ledger.at)
-                result={"groups_confirmed":len(groups),"withheld_observations":len(withheld),
-                        "ambiguous_groups":len(ambiguous),"unknown_members":len(evidence.unconfirmed),**saved}
+                samples, withheld, catalog = observations_with_catalog(
+                    trusted, snapshots, instances, ledger.at, site=site, identity_only=identity_only
+                )
+                saved = RawHistory(db, initialize=False).save(samples, membership_at=ledger.at)
+                if catalog:
+                    db.executemany("""
+                        INSERT INTO rf_radio_catalog_v1(group_id, radio, ap_id, ap_name, radio_slot, last_controller, last_at)
+                        VALUES(?,?,?,?,?,?,?)
+                        ON CONFLICT(group_id, radio) DO UPDATE SET
+                            ap_id=excluded.ap_id,
+                            ap_name=excluded.ap_name,
+                            radio_slot=COALESCE(excluded.radio_slot, rf_radio_catalog_v1.radio_slot),
+                            last_controller=CASE WHEN excluded.last_at>=rf_radio_catalog_v1.last_at
+                                THEN excluded.last_controller ELSE rf_radio_catalog_v1.last_controller END,
+                            last_at=MAX(rf_radio_catalog_v1.last_at, excluded.last_at)
+                    """, catalog)
+                result = {
+                    "groups_confirmed": len(groups),
+                    "withheld_observations": len(withheld),
+                    "ambiguous_groups": len(ambiguous),
+                    "unknown_members": len(evidence.unconfirmed),
+                    **saved,
+                }
             except BaseException:
                 db.execute("ROLLBACK TO rf_ingest")
                 raise
@@ -79,40 +272,594 @@ class RFStore:
 
     @staticmethod
     def _current(db):
-        result={}
-        for gid,label,last,controller in db.execute("""
+        result = {}
+        for gid, label, last, controller in db.execute("""
             SELECT g.id,g.label,g.last_at,m.controller FROM rf_group_v1 g
             LEFT JOIN rf_membership_v1 m ON m.group_id=g.id AND m.end_at IS NULL
             ORDER BY g.label,g.id,m.controller
         """):
-            item=result.setdefault(gid,{"group":gid,"label":label,"last_at":last,"members":[]})
+            item = result.setdefault(gid, {"group": gid, "label": label, "last_at": last, "members": []})
             if controller is not None:
                 item["members"].append(controller)
         return result
 
+    @classmethod
+    def _controller_slot_map(cls, db):
+        mapping = {}
+        if cls._has_table(db, "rf_controller_catalog_v1"):
+            for gen, slot in db.execute("SELECT generation, slot FROM rf_controller_catalog_v1"):
+                if slot:
+                    mapping[gen] = slot
+        if cls._has_table(db, "rf_generations_v1"):
+            for slot, gen in db.execute("SELECT slot, generation FROM rf_generations_v1"):
+                if slot:
+                    mapping[gen] = slot
+        if cls._has_table(db, "rf_retired_generations_v1"):
+            for gen, slot in db.execute("SELECT generation, slot FROM rf_retired_generations_v1"):
+                if slot and gen not in mapping:
+                    mapping[gen] = slot
+        return mapping
+
+    def controller_slots(self):
+        if not self._exists():
+            return {}
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db):
+                return {}
+            return self._controller_slot_map(db)
+
+    def discovery_states(self):
+        if not self._exists():
+            return {}
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db) or not self._has_table(db, "rf_discovery_state_v1"):
+                return {}
+            return {
+                slot: {
+                    "state": state,
+                    "reason": reason,
+                    "unregistered_peers": unreg,
+                    "observed_at": obs_at,
+                    "updated_at": upd_at,
+                }
+                for slot, state, reason, unreg, obs_at, upd_at in db.execute("""
+                    SELECT slot, state, reason, unregistered_peers, observed_at, updated_at
+                    FROM rf_discovery_state_v1 ORDER BY slot
+                """)
+            }
+
     def groups(self, *, allowed_groups):
         """Leave device-generation internals out of this display projection."""
-        allowed=frozenset(allowed_groups)
+        if not self._exists():
+            return []
+        allowed = frozenset(allowed_groups)
         with self.store.lock, self.store._db(self.path) as db:
             if not self._available(db):
                 return []
-            return [{"group":key,"label":v["label"],"last_at":v["last_at"],"members":len(v["members"])}
-                    for key,v in self._current(db).items() if key in allowed]
+            return [
+                {"group": key, "label": v["label"], "last_at": v["last_at"], "members": len(v["members"])}
+                for key, v in self._current(db).items()
+                if key in allowed
+            ]
 
-    def build_bucket(self, *, group,band,bucket,step,watermark):
-        with self.store.lock,self.store._db(self.path) as db:
+    def group_details(self, *, allowed_groups=None):
+        """Return confirmed RF group metadata with member slot mapping and sample bounds."""
+        if not self._exists():
+            return []
+        allowed = None if allowed_groups is None else frozenset(allowed_groups)
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db):
+                return []
+            slot_map = self._controller_slot_map(db)
+            current = self._current(db)
+            has_summary = self._has_table(db, "rf_rollup_summary_v1")
+            has_retired = self._has_table(db, "rf_retired_raw_v1")
+            out = []
+            for gid, v in current.items():
+                if allowed is not None and gid not in allowed:
+                    continue
+                gens = tuple(v["members"])
+                slots = tuple(sorted({slot_map.get(g, g) for g in gens}))
+                raw_bounds = db.execute(
+                    "SELECT MIN(sample_at), MAX(sample_at) FROM rf_raw_v1 WHERE group_id=? AND conflict=0",
+                    (gid,),
+                ).fetchone()
+                first_at, last_at = raw_bounds if raw_bounds else (None, None)
+                if has_summary:
+                    sum_bounds = db.execute(
+                        "SELECT MIN(bucket_at), MAX(bucket_at + step) FROM rf_rollup_summary_v1 WHERE group_id=?",
+                        (gid,),
+                    ).fetchone()
+                    if sum_bounds and sum_bounds[0] is not None:
+                        first_at = sum_bounds[0] if first_at is None else min(first_at, sum_bounds[0])
+                    if sum_bounds and sum_bounds[1] is not None:
+                        last_at = sum_bounds[1] if last_at is None else max(last_at, sum_bounds[1])
+                retired_map = {}
+                if has_retired:
+                    for b, cut in db.execute(
+                        "SELECT band, retired_before FROM rf_retired_raw_v1 WHERE group_id=?", (gid,)
+                    ):
+                        retired_map[b] = cut
+                out.append({
+                    "group": gid,
+                    "label": v["label"],
+                    "last_at": v["last_at"],
+                    "members": len(gens),
+                    "member_generations": gens,
+                    "member_slots": slots,
+                    "first_sample_at": first_at,
+                    "last_sample_at": last_at,
+                    "retired_before": retired_map,
+                })
+            return out
+
+    def slot_generations(self, group, slot, start, end):
+        """Resolve a display slot to controller generations belonging to group in [start, end)."""
+        if not self._exists():
+            return ()
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db):
+                return ()
+            slot_map = self._controller_slot_map(db)
+            rows = db.execute("""
+                SELECT DISTINCT controller FROM rf_membership_v1
+                WHERE group_id=? AND start_at<? AND (end_at IS NULL OR end_at>?)
+            """, (group, end, start)).fetchall()
+            matched = []
+            for (gen,) in rows:
+                mapped = slot_map.get(gen, gen)
+                if mapped == slot or gen == slot:
+                    matched.append(gen)
+            return tuple(sorted(matched))
+
+    def radio_catalog(self, group):
+        if not self._exists():
+            return {}
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db) or not self._has_table(db, "rf_radio_catalog_v1"):
+                return {}
+            slot_map = self._controller_slot_map(db)
+            return {
+                radio: {
+                    "ap_id": ap_id,
+                    "ap_name": ap_name,
+                    "radio_slot": radio_slot,
+                    "last_controller": last_ctrl,
+                    "last_slot": slot_map.get(last_ctrl, last_ctrl),
+                    "last_at": last_at,
+                }
+                for radio, ap_id, ap_name, radio_slot, last_ctrl, last_at in db.execute("""
+                    SELECT radio, ap_id, ap_name, radio_slot, last_controller, last_at
+                    FROM rf_radio_catalog_v1 WHERE group_id=?
+                """, (group,))
+            }
+
+    def build_bucket(self, *, group, band, bucket, step, watermark):
+        with self.store.lock, self.store._db(self.path) as db:
             if not self._available(db):
                 return False
-            return Rollups(RawHistory(db,initialize=False),initialize=False).build(
-                group=group,band=band,bucket=bucket,step=step,watermark=watermark)
+            return Rollups(RawHistory(db, initialize=False), initialize=False).build(
+                group=group, band=band, bucket=bucket, step=step, watermark=watermark
+            )
 
-    def rank(self, *, group,allowed_groups,band,start,end,max_step=3600,**options):
+    def maintain_rollups(self, now, *, max_buckets=64, cancel=None):
+        """Build closed 5m, 1h, and 1d RF rollup buckets within bounded budget per tick."""
+        if not self._exists():
+            return {"built_5m": 0, "built_1h": 0, "built_1d": 0, "remaining": 0}
+        watermark = int(now)
+        built = {"built_5m": 0, "built_1h": 0, "built_1d": 0, "remaining": 0}
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db):
+                return built
+            if not self._has_table(db, "rf_rollup_summary_v1"):
+                Rollups(RawHistory(db))
+                self._ensure_extensions(db)
+                db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", ("rf_cluster_ext", str(RF_EXT_SCHEMA)))
+            rollups = Rollups(RawHistory(db, initialize=False), initialize=False)
+            scopes = db.execute("SELECT DISTINCT group_id, band FROM rf_raw_v1 ORDER BY group_id, band").fetchall()
+            budget = max_buckets
+            for group, band in scopes:
+                for step, key in ((300, "built_5m"), (3600, "built_1h")):
+                    limit_ts = (watermark // step) * step
+                    if limit_ts <= 0:
+                        continue
+                    needed_rows = db.execute("""
+                        SELECT DISTINCT (sample_at / ?) * ? AS b
+                        FROM rf_raw_v1
+                        WHERE group_id=? AND band=? AND sample_at<?
+                        ORDER BY b
+                    """, (step, step, group, band, limit_ts)).fetchall()
+                    if not needed_rows:
+                        continue
+                    existing_ev = {
+                        r[0] for r in db.execute("""
+                            SELECT bucket_at FROM rf_rollup_v1
+                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
+                        """, (group, band, step, limit_ts))
+                    }
+                    existing_sum = {
+                        r[0] for r in db.execute("""
+                            SELECT bucket_at FROM rf_rollup_summary_v1
+                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
+                        """, (group, band, step, limit_ts))
+                    }
+                    missing = [b for (b,) in needed_rows if b not in existing_ev or b not in existing_sum]
+                    for b in missing:
+                        if cancel is not None and cancel.is_set():
+                            built["remaining"] += len(missing)
+                            return built
+                        if budget <= 0:
+                            built["remaining"] += 1
+                            continue
+                        if rollups.build(group=group, band=band, bucket=b, step=step, watermark=watermark):
+                            built[key] += 1
+                        budget -= 1
+                # Build closed daily (86400s) summaries from completed hourly summaries
+                day_limit = (watermark // 86400) * 86400
+                if day_limit > 0:
+                    hourly_days = db.execute("""
+                        SELECT DISTINCT (bucket_at / 86400) * 86400 AS d
+                        FROM rf_rollup_summary_v1
+                        WHERE group_id=? AND band=? AND step=3600 AND bucket_at<?
+                        ORDER BY d
+                    """, (group, band, day_limit)).fetchall()
+                    existing_days = {
+                        r[0] for r in db.execute("""
+                            SELECT bucket_at FROM rf_rollup_summary_v1
+                            WHERE group_id=? AND band=? AND step=86400 AND bucket_at<?
+                        """, (group, band, day_limit))
+                    }
+                    missing_days = [d for (d,) in hourly_days if d not in existing_days]
+                    for d in missing_days:
+                        if cancel is not None and cancel.is_set():
+                            built["remaining"] += len(missing_days)
+                            return built
+                        if budget <= 0:
+                            built["remaining"] += 1
+                            continue
+                        if rollups.build_summary(group=group, band=band, bucket=d, step=86400, watermark=watermark):
+                            built["built_1d"] += 1
+                        budget -= 1
+        return built
+
+    def retire_expired(self, now, *, raw_days=7, five_min_days=30, hourly_days=365, backup_db=None):
+        """Retire expired RF tiers only after rollups (and optional backup) are verified."""
+        result = {"raw_deleted": 0, "rollup_5m_deleted": 0, "rollup_1h_deleted": 0, "held": {}}
+        if not self._exists():
+            return result
+        now_int = int(now)
+        raw_cutoff = ((now_int - raw_days * 86400) // 86400) * 86400
+        five_min_cutoff = ((now_int - five_min_days * 86400) // 86400) * 86400
+        hourly_cutoff = ((now_int - hourly_days * 86400) // 86400) * 86400
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db) or not self._has_table(db, "rf_rollup_summary_v1"):
+                return result
+            raw_hist = RawHistory(db, initialize=False)
+            scopes = db.execute(
+                "SELECT DISTINCT group_id, band FROM rf_raw_v1 WHERE sample_at<? ORDER BY group_id, band",
+                (raw_cutoff,),
+            ).fetchall()
+            for group, band in scopes:
+                scope_key = f"{group}:{band}"
+                # Verify every 5m, 1h, and 1d bucket covering raw < raw_cutoff exists
+                incomplete = False
+                for step, table in ((300, "rf_rollup_v1"), (300, "rf_rollup_summary_v1"),
+                                    (3600, "rf_rollup_summary_v1"), (86400, "rf_rollup_summary_v1")):
+                    req = {
+                        r[0] for r in db.execute("""
+                            SELECT DISTINCT (sample_at / ?) * ? FROM rf_raw_v1
+                            WHERE group_id=? AND band=? AND sample_at<?
+                        """, (step, step, group, band, raw_cutoff))
+                    }
+                    have = {
+                        r[0] for r in db.execute(f"""
+                            SELECT bucket_at FROM {table}
+                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
+                        """, (group, band, step, raw_cutoff))
+                    }
+                    if not req <= have:
+                        incomplete = True
+                        break
+                if incomplete:
+                    result["held"][scope_key] = "rf_rollups_incomplete"
+                    continue
+                if backup_db is not None:
+                    if not self._has_table(backup_db, "rf_rollup_summary_v1"):
+                        result["held"][scope_key] = "rf_backup_schema_missing"
+                        continue
+                    backup_ok = True
+                    for step in (300, 3600, 86400):
+                        live_rows = db.execute("""
+                            SELECT bucket_at, size, summary FROM rf_rollup_summary_v1
+                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
+                            ORDER BY bucket_at
+                        """, (group, band, step, raw_cutoff)).fetchall()
+                        bak_rows = backup_db.execute("""
+                            SELECT bucket_at, size, summary FROM rf_rollup_summary_v1
+                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
+                            ORDER BY bucket_at
+                        """, (group, band, step, raw_cutoff)).fetchall()
+                        if live_rows != bak_rows:
+                            backup_ok = False
+                            break
+                    if not backup_ok:
+                        result["held"][scope_key] = "rf_backup_behind"
+                        continue
+                result["raw_deleted"] += raw_hist.retire_before(group=group, band=band, cutoff=raw_cutoff)
+
+            # Prune expired 5m (>30d) and 1h (>365d) buckets ONLY within retired raw horizon
+            # and where coarser rollups (1h/1d) preserve long-range queries.
+            db.execute("SAVEPOINT rf_retire_rollups")
+            try:
+                retired_rows = db.execute(
+                    "SELECT group_id, band, retired_before FROM rf_retired_raw_v1"
+                ).fetchall() if self._has_table(db, "rf_retired_raw_v1") else []
+                for group, band, retired_before in retired_rows:
+                    eff_5m = min(five_min_cutoff, retired_before)
+                    if eff_5m > 0:
+                        del_ev = db.execute("""
+                            DELETE FROM rf_rollup_v1
+                            WHERE group_id=? AND band=? AND step=300 AND bucket_at+300<=?
+                            AND EXISTS (
+                                SELECT 1 FROM rf_rollup_summary_v1 s
+                                WHERE s.group_id=rf_rollup_v1.group_id AND s.band=rf_rollup_v1.band
+                                AND s.step=3600 AND s.bucket_at=(rf_rollup_v1.bucket_at/3600)*3600
+                            )
+                            AND EXISTS (
+                                SELECT 1 FROM rf_rollup_summary_v1 d
+                                WHERE d.group_id=rf_rollup_v1.group_id AND d.band=rf_rollup_v1.band
+                                AND d.step=86400 AND d.bucket_at=(rf_rollup_v1.bucket_at/86400)*86400
+                            )
+                        """, (group, band, eff_5m)).rowcount
+                        del_sum = db.execute("""
+                            DELETE FROM rf_rollup_summary_v1
+                            WHERE group_id=? AND band=? AND step=300 AND bucket_at+300<=?
+                            AND EXISTS (
+                                SELECT 1 FROM rf_rollup_summary_v1 s
+                                WHERE s.group_id=rf_rollup_summary_v1.group_id AND s.band=rf_rollup_summary_v1.band
+                                AND s.step=3600 AND s.bucket_at=(rf_rollup_summary_v1.bucket_at/3600)*3600
+                            )
+                            AND EXISTS (
+                                SELECT 1 FROM rf_rollup_summary_v1 d
+                                WHERE d.group_id=rf_rollup_summary_v1.group_id AND d.band=rf_rollup_summary_v1.band
+                                AND d.step=86400 AND d.bucket_at=(rf_rollup_summary_v1.bucket_at/86400)*86400
+                            )
+                        """, (group, band, eff_5m)).rowcount
+                        result["rollup_5m_deleted"] += del_ev + del_sum
+                    eff_1h = min(hourly_cutoff, retired_before)
+                    if eff_1h > 0:
+                        del_1h_ev = db.execute("""
+                            DELETE FROM rf_rollup_v1
+                            WHERE group_id=? AND band=? AND step=3600 AND bucket_at+3600<=?
+                        """, (group, band, eff_1h)).rowcount
+                        del_1h_sum = db.execute("""
+                            DELETE FROM rf_rollup_summary_v1
+                            WHERE group_id=? AND band=? AND step=3600 AND bucket_at+3600<=?
+                            AND EXISTS (
+                                SELECT 1 FROM rf_rollup_summary_v1 d
+                                WHERE d.group_id=rf_rollup_summary_v1.group_id AND d.band=rf_rollup_summary_v1.band
+                                AND d.step=86400 AND d.bucket_at=(rf_rollup_summary_v1.bucket_at/86400)*86400
+                            )
+                        """, (group, band, eff_1h)).rowcount
+                        result["rollup_1h_deleted"] += del_1h_ev + del_1h_sum
+            except BaseException:
+                db.execute("ROLLBACK TO rf_retire_rollups")
+                raise
+            finally:
+                db.execute("RELEASE rf_retire_rollups")
+        return result
+
+    def rank(self, *, group, allowed_groups, band, start, end, max_step=86400, **options):
         """No implicit 'all groups'; caller provides authorized groups for this store."""
-        if group not in allowed_groups:
+        if group not in allowed_groups or not self._exists():
             raise ValueError("RF group unavailable")
-        with self.store.lock,self.store._db(self.path) as db:
-            if not self._available(db) or not db.execute("SELECT 1 FROM rf_group_v1 WHERE id=?",(group,)).fetchone():
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db) or not db.execute("SELECT 1 FROM rf_group_v1 WHERE id=?", (group,)).fetchone():
                 raise ValueError("RF group unavailable")
-            all_rows=Rollups(RawHistory(db,initialize=False),initialize=False).read(
-                group=group,band=band,start=start-INTERVAL_PAD,end=end+INTERVAL_PAD,max_step=max_step)
-            return rankings(all_rows,group=group,band=band,start=start,end=end,**options)
+            return Rollups(RawHistory(db, initialize=False), initialize=False).rank(
+                group=group, band=band, start=start, end=end, max_step=max_step, **options
+            )
+
+    def radio_detail(self, *, group, allowed_groups, radio, band, start, end,
+                     threshold=75, pairing_seconds=30, freshness_seconds=120):
+        """Return single-group physical Radio detail, dual-metric series, gaps, and transitions."""
+        if group not in allowed_groups or not self._exists():
+            raise ValueError("RF group unavailable")
+        if not radio or band not in ("5GHz", "2.4GHz") or type(start) is not int or type(end) is not int or start >= end:
+            raise ValueError("invalid RF radio query")
+        with self.store.lock, self.store._db(self.path) as db:
+            if not self._available(db) or not db.execute("SELECT 1 FROM rf_group_v1 WHERE id=?", (group,)).fetchone():
+                raise ValueError("RF group unavailable")
+            slot_map = self._controller_slot_map(db)
+            cat_row = None
+            if self._has_table(db, "rf_radio_catalog_v1"):
+                cat_row = db.execute("""
+                    SELECT ap_id, ap_name, radio_slot, last_controller, last_at
+                    FROM rf_radio_catalog_v1 WHERE group_id=? AND radio=?
+                """, (group, radio)).fetchone()
+            rollups = Rollups(RawHistory(db, initialize=False), initialize=False)
+            rows = rollups.read_radio_samples(group=group, band=band, radio=radio, start=start, end=end)
+            if cat_row is None and not rows:
+                in_group = db.execute(
+                    "SELECT 1 FROM rf_raw_v1 WHERE radio=? AND group_id=? LIMIT 1", (radio, group)
+                ).fetchone()
+                if not in_group:
+                    raise LookupError("RF radio unavailable")
+            ranked = rankings(
+                rows, group=group, band=band, start=start, end=end, top=10, order="max",
+                threshold=threshold, pairing_seconds=pairing_seconds, freshness_seconds=freshness_seconds,
+            )
+            entry = None
+            if ranked["utilization"]:
+                entry = ranked["utilization"][0]
+            elif ranked["clients"]:
+                entry = ranked["clients"][0]
+            else:
+                empty_m = {"count": 0, "current": None, "max": None, "mean": None, "p95": None, "peak": None}
+                entry = {
+                    "radio": radio, "utilization": dict(empty_m), "clients": dict(empty_m),
+                    "observed_seconds": 0, "congested_seconds": 0,
+                }
+            util_pts = sorted(
+                (r for r in rows if r.metric == "utilization" and start <= r.at < end),
+                key=lambda s: (s.at, s.key),
+            )
+            cli_pts = sorted(
+                (r for r in rows if r.metric == "clients" and start <= r.at < end),
+                key=lambda s: (s.at, s.key),
+            )
+            gaps = []
+            transitions = []
+            for a, b in zip(util_pts, util_pts[1:]):
+                gap = b.at - a.at
+                if not _valid(a) or not _valid(b):
+                    gaps.append({"start": a.at, "end": b.at, "duration": gap, "reason": "invalid_or_missing_value"})
+                elif gap > 2 * a.expected_interval or gap > INTERVAL_PAD:
+                    gaps.append({"start": a.at, "end": b.at, "duration": gap, "reason": "collection_gap"})
+                if _valid(a) and _valid(b):
+                    if a.controller != b.controller:
+                        transitions.append({
+                            "at": b.at, "kind": "controller",
+                            "from": slot_map.get(a.controller, a.controller),
+                            "to": slot_map.get(b.controller, b.controller),
+                        })
+                    if a.channel != b.channel:
+                        transitions.append({"at": b.at, "kind": "channel", "from": a.channel, "to": b.channel})
+                    if a.epoch != b.epoch:
+                        transitions.append({"at": b.at, "kind": "epoch", "from": a.epoch, "to": b.epoch})
+            retired = rollups.raw.retired_before(group, band)
+            retired_notice = None
+            if retired is not None and start < retired:
+                retired_notice = "raw_retired_within_window"
+            return {
+                "group": group,
+                "band": band,
+                "start": start,
+                "end": end,
+                "threshold": threshold,
+                "radio": radio,
+                "catalog": None if cat_row is None else {
+                    "ap_id": cat_row[0], "ap_name": cat_row[1], "radio_slot": cat_row[2],
+                    "last_slot": slot_map.get(cat_row[3], cat_row[3]), "last_at": cat_row[4],
+                },
+                "summary": entry,
+                "series": {
+                    "utilization": [
+                        {
+                            "at": r.at, "value": r.value if _valid(r) else None,
+                            "channel": r.channel, "controller": slot_map.get(r.controller, r.controller),
+                            "epoch": r.epoch, "source": r.source, "expected_interval": r.expected_interval,
+                        }
+                        for r in util_pts
+                    ],
+                    "clients": [
+                        {
+                            "at": r.at, "value": r.value if _valid(r) else None,
+                            "channel": r.channel, "controller": slot_map.get(r.controller, r.controller),
+                            "epoch": r.epoch, "source": r.source, "expected_interval": r.expected_interval,
+                        }
+                        for r in cli_pts
+                    ],
+                },
+                "gaps": gaps,
+                "transitions": transitions,
+                "retired_notice": retired_notice,
+            }
+
+
+class RFCollector:
+    """Change-gated live adapter from Engine frames into RFStore with zero extra SSH."""
+
+    def __init__(self, store, targets, *, site="default", aliases=None, proof_provider=None):
+        self.rf = RFStore(store)
+        self.targets = dict(targets)
+        self.site = site
+        self.aliases = dict(aliases or {})
+        self.proof_provider = proof_provider
+        self._last_sig = None
+        self._last_result = None
+        self._active_initialized = self._has_existing_schema()
+
+    def _has_existing_schema(self):
+        if not self.rf._exists():
+            return False
+        try:
+            with self.rf.store.lock, self.rf.store._db(self.rf.path) as db:
+                return self.rf._available(db)
+        except (sqlite3.Error, OSError, ValueError):
+            return False
+
+    def _resolve_proof(self, slot, ip, workers=None):
+        if workers is not None:
+            worker = workers.get(slot)
+            session = getattr(worker, "session", None) if worker is not None else None
+            if session is not None:
+                for candidate in (
+                    getattr(session, "host_key_fingerprint", None),
+                    getattr(getattr(session, "source", None), "host_key_fingerprint", None),
+                    getattr(getattr(session, "transport", None), "host_key_fingerprint", None),
+                ):
+                    if isinstance(candidate, str) and candidate:
+                        return candidate
+        if self.proof_provider is not None:
+            try:
+                proof = self.proof_provider(slot, ip)
+                if isinstance(proof, str) and proof:
+                    return proof
+            except Exception:
+                pass
+        return ""
+
+    def sync(self, *, workers=None, active_slots=None, now=0):
+        """Reconcile controller registration generations; retire removed/changed slots."""
+        if not self._active_initialized and not self.targets:
+            return {}, set()
+        if not self._active_initialized and active_slots is not None and not self.rf._exists():
+            return {}, set()
+        regs = {slot: (ip, self._resolve_proof(slot, ip, workers)) for slot, ip in self.targets.items()}
+        instances, retired = self.rf.sync_registrations(regs, active_slots=active_slots, now=now)
+        self._active_initialized = True
+        return instances, retired
+
+    def observe(self, *, cluster_frames, active_snapshots, identity_snapshots, workers, now):
+        any_mem = False
+        mem_sig = []
+        for slot in sorted(self.targets):
+            reading = (cluster_frames.get(slot) or {}).get("readings", {}).get(MEMBERSHIP)
+            if reading is not None:
+                any_mem = True
+                data_len = len(reading.data) if reading.data is not None else 0
+                mem_sig.append((slot, reading.status, reading.observed_at, data_len))
+            else:
+                mem_sig.append((slot, None, None, 0))
+        if not any_mem and not self._active_initialized:
+            return None
+        regs = {slot: (ip, self._resolve_proof(slot, ip, workers)) for slot, ip in self.targets.items()}
+        reg_sig = tuple(sorted(regs.items()))
+        snap_sig = tuple(sorted(
+            (s.controller, s.observed_at, s.anchor_at, len(s.radios))
+            for s in active_snapshots
+        ))
+        id_sig = tuple(sorted(
+            (s.controller, s.observed_at, s.anchor_at)
+            for s in identity_snapshots
+        ))
+        sig = (reg_sig, tuple(mem_sig), snap_sig, id_sig)
+        if sig == self._last_sig:
+            return self._last_result
+        instances, retired = self.rf.sync_registrations(regs, active_slots=set(self.targets), now=now)
+        result = self.rf.ingest(
+            targets=self.targets,
+            instances=instances,
+            frames=cluster_frames,
+            snapshots=active_snapshots,
+            now=now,
+            aliases=self.aliases,
+            retired=retired,
+            identity_only=identity_snapshots,
+            site=self.site,
+        )
+        self._active_initialized = True
+        self._last_sig = sig
+        self._last_result = result
+        return result

@@ -40,3 +40,38 @@ git diff --check
 - `rf_reports.py`: 동일 순위 데이터를 사용한 독립 XLSX/HTML 생성기를 추가했다. 저장소 밖 도구인 openpyxl 3.1.5로 생성한 XLSX를 다시 열어 숫자·날짜·문자·0을 확인했다. 실제 화면의 필드 권한·마스킹에 연결한 대조는 미실행이다.
 - Linux 관련 시험: RF 29 + AOS8 14 + 스케줄러 10 + 고정 카드 5 + 클러스터 부하 7 + 유지보수 4 + 저장 수명주기 14 = 83건. 명령: `python -m unittest discover -s tests -p '<해당 test_*.py>' -q`. 전체/Windows/현장 시험, 화면, 배포·main 병합 없음.
 - 다음: 실제 등록 세대 수명주기 → 기존 수집 회차 입력(SSH 추가 0) → 보존·집계 배치 및 30일 규모 검증 → 모드별 조회 권한/마스킹 → Radio/NOC·상세와 보고서 연동 → 후보 정확 SHA 검증. 승인된 운영 호스트·실장비는 연결하지 않는다.
+
+## 16:20 통합 · `origin/main` (UI 3.0) 병합 및 기준선 검증
+
+- 기준 대조: `origin/feature/awqm-cluster-rf-analysis` `921b46ca5b8c779ebb1940c3b8d272c6a6f422bf`, `origin/main` `5230f3bb227a5872f82b4aa89085528ca2136a1e` (UI 3.0 PR #6 병합), 공통 조상 `8b3f5f04db911cc9c1df82dabdf4afa3dc259ba1` (`4 3` 커밋 차이).
+- `feature/awqm-cluster-rf-analysis`에 `origin/main`을 `--no-ff` 병합(`99669b30367eb57e683195e49e4d86e3a1cea5ad`, 충돌 0건). RF 3개 커밋과 UI 3.0 셸·요청/이력 진단 방어를 모두 보존했다.
+- 통합 직후 대표 시험(macOS Python 3.13.18 venv, 실경로 TMPDIR): `test_rf_*.py` 29/29 통과, `test_ui3_*.py` 24/24 통과(Node 미설치로 6건 제외), `git diff --check` 통과.
+- 다음: Step 2 실제 수집 경로(데스크톱·서비스) 및 등록 세대 연결 → Step 3 집계·보존·공통 조회 API 및 30일 4,000 Radio 규모 검증 → Step 4 UI 3.0 및 XLSX/HTML 연동 → Step 5 전체 회귀·브라우저·Windows Full CI 검증.
+
+## 19:36 후보 구현 완료 · 수집·집계·공통 API·UI 3.0·규모/브라우저 로컬 검증
+
+|단계|상태|증거와 제한|
+|---|---|---|
+|1 기준 통합|완료|`origin/main` `5230f3bb` (UI 3.0 PR #6) `--no-ff` 병합(`99669b30`), 버전 `1.0.30` → `1.0.31` 상향.|
+|2 실제 수집·세대|완료|`RFCollector`를 `build_diagnostic_runtime` + `Engine.pulse`에 연결(데스크톱·서비스 공통, 추가 SSH 0건, 변경 게이팅). `sync_registrations`/`forget_slot`으로 영속 세대·HMAC proof·하드웨어 키 교체·슬롯 재사용·`cluster-aliases.json` 검증 연결.|
+|3 집계·보존·API·규모|완료|`rf_rollup_summary_v1`(5m/1h/1d 무손실 요약) 및 `rf_retired_raw_v1` 보호 삭제 트리거, `Maintenance`/`Retention` 백업 선행 7일 원본 만료, `awqm/rf_service.py` 단일 조회·상세·마스킹·내보내기 계층, `rf_reports.py` 확장 열(`J..O`, `A..I` 호환), HTTP/Export/Audit 라우트 연결. 2,000 AP / 4,000 Radio / 4+2 WLC · 30일 · Top 100 실측(`tools/rf_scale_validation.py`) 통과.|
+|4 UI 3.0·보고서|완료|종합 현황·NOC 클러스터 RF 카드 및 NOC `group_id` UUID 고정, 실시간 관측 Radio 탭(`#rf-cluster-panel`) 다중 그룹 첫 진입 선택·필터 순서(그룹→대역→기간→Top/정렬/멤버 WLC/채널)·U01 지연 응답 폐기, Radio 상세·전체 분석 2-트랙 단위 분리 SVG 차트·전환/공백 표, 외래 그룹 URL 404 차단, DOM↔XLSX↔HTML 셀 단위 일치 확인(정적 파일 추가 0건, `innerHTML` 0건).|
+|5 로컬 회귀·브라우저|완료|전체 unittest·T04·SSH·규모·신규 RF 브라우저(Desktop HTTP + Service HTTPS)·기존 UI 3.0 브라우저 11종 통과.|
+|6 Windows Full CI|진행 예정|푸시 후 `.github/workflows/windows-build.yml` 정확 후보 SHA 6/6 잡 검증 예정.|
+
+### 2,000 AP / 4,000 Radio / 4+2 WLC · 30일 · Top 100 실측 (`tools/rf_scale_validation.py`)
+- 정합성: 원본(`max_step=0`) ↔ 집계 요약(`max_step=86400`) Top 100 **완전 일치**, 7일 초과 원본 **160,000행** 만료 후 30일 Top 100 불변, `verified_backup`(449.37 ms) + `restore_new`(264.29 ms) 복원 일치, 추가 SSH **0건**.
+- 10회 반복 응답 지연 (중앙값 / P95): `live Top 10` 400.29 / 426.69 ms, `1h Top 100` 355.60 / 385.71 ms, `24h Top 100` 694.37 / 755.67 ms, `7d Top 100` 779.42 / 812.02 ms, `30d Top 10` 1,031.30 / 1,054.03 ms, `30d Top 100` 1,028.34 / 1,058.57 ms, `30d Top 100 (WLC+채널)` 720.42 / 731.21 ms, `Radio Detail 24h` 180.33 / 198.36 ms, `30d Top 100 .xlsx` 1,011.17 ms (17.4 KB), `.html` 1,014.76 ms (57.0 KB), `list_rf_groups` 893.38 / 917.71 ms.
+- 최대 Python 추적 메모리: **95.21 MiB**.
+- SQLite `EXPLAIN QUERY PLAN`: `rf_raw_v1` (`USING INDEX rf_scope_v1`, `USING INDEX rf_identity_v1`), `rf_rollup_summary_v1` (`USING PRIMARY KEY`).
+- 저장 용량 실측: 30일 요약(`rf_rollup_summary_v1`) **26.98 MiB** (365일 추정 **328 MiB**), 1시간 원본(4,000 Radio @ 180s safe) **59.14 MiB** (7일 원본 추정 9.7 GiB safe / 29.1 GiB standard, 7일 후 보호 만료).
+
+### 로컬 회귀 및 브라우저 검증 요약 (합성 환경 · macOS Python 3.13.18 / Chromium 159)
+- `git diff --check`: 통과.
+- `python -m unittest discover -s tests -p "test_rf_*.py" -v`: **34/34 PASS** (`test_rf_live_integration.py` 5건 포함).
+- `python -m unittest discover -s tests -v`: **1,198건** 실행, 실패 **0건**, 스킵 **49건**(Windows 전용/Node 미설치), 로컬 macOS 호스트 여유 디스크 3.3%(`<= 5% critical` 가드)로 발생한 데스크톱 디스크 가드 오류 15건은 정상 디스크 픽스처로 해당 5개 모듈 재검증 **39/39 PASS** 확인(`disk_level()` 5% 임계치 미변경).
+- `python tests/t04_evidence.py`: **PASS** (`B` 28/28, `M` 11/11, 오탐 0건).
+- `python -m tools.ssh_validation`: **PASS** (5/5).
+- `python -m tools.ui3_rf_cluster_validation`: **PASS** (Desktop HTTP + Service HTTPS, 4+2 분리, NOC 고정 유지, U01 지연 응답·타 그룹 URL 404 차단, 2-트랙 SVG 차트, 실제 `.xlsx`/`.html` 다운로드 DOM 셀 단위 일치, 1366×768 & 911×512 다크/라이트 가로 넘침 0, 추가 SSH 0).
+- 기존 UI 3.0 브라우저 11종 (`ui3_navigation`, `ui3_columns_validation`, `ui3_topology_validation` 96레이아웃, `ui3_settings_validation`, `ui3_session_validation`, `ui3_incident_diagnostics`, `ui3_read_actions`, `ui2_browser_validation` 12조합, `browser_device_validation`, `aos810_replay_validation`, `ui3_performance --cycles 30 --soak-seconds 0` `observations 18/28`, `noc 32/75`, `live_dom/nodes/listeners growth 0`, `extra_ssh 0`): **11/11 PASS**.
+- 미완료/현장 구분: `FIELD_UNVERIFIED` (실장비 WLC·사내 4+2 클러스터·72시간 운영 인수), `WINDOWS_TRAY_UNVERIFIED` (실제 Windows 11 100%/150% DPI 트레이·설치·업그레이드 수동 확인). Windows Full CI는 푸시 직후 실행.

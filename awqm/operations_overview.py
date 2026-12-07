@@ -450,6 +450,24 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         attested_assessed_rows=assessed_count,
         display_limit=ATTENTION_LIMIT,
     )
+    try:
+        from .rf_service import list_rf_groups
+        dgroups = {n["id"]: n["display_group"] for n in nodes if n.get("display_group")}
+        dgroup_err = any(n.get("display_group_error") for n in nodes)
+        rf_clusters = list_rf_groups(
+            view,
+            display_groups=dgroups,
+            display_group_error=dgroup_err,
+            controller_status=nodes,
+            registered_controllers=ids,
+        )
+    except Exception:
+        rf_clusters = {
+            "groups": [], "group_count": 0, "registered_controllers": len(ids),
+            "unconfirmed_controllers": [], "display_group_error": False,
+            "published_at": meta.get("published_at"), "timezone": "Asia/Seoul",
+            "location_filter_available": False, "field_validated": False,
+        }
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
             "storage": storage or {}, "field_validated": False, "total": total, "paused": paused_view,
             "kpis": {"wlcs": len(matching_ids) if limited else (len(ids) if (registered_controllers is not None or expected is None and ids) else expected),
@@ -487,6 +505,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "rf": {"bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
+            "rf_clusters": rf_clusters,
             "attention": attested_top,
             "radio_attention": radio_attention,
             "trend_radio": newest,

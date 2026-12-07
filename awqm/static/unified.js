@@ -195,6 +195,18 @@ window.AwqmUnified = (() => {
     no_cached_bss_for_ap: "이 AP의 캐시된 SSID/BSSID 관측 없음",
     stored_radio_without_verified_physical_ap_id: "저장된 Radio에 검증된 물리 AP 식별자(Wired MAC) 없음",
     desktop_cached_ap_without_verified_physical_mapping: "로컬 캐시 출처 AP 관측 (물리 AP 매핑 미확정)",
+    membership_stale: "멤버십 유효기간 만료 (기존 확인 이력만 읽기 전용 유지)",
+    unregistered_cluster_peers: "미등록 클러스터 Peer 존재 (등록 WLC만 집계)",
+    self_address_mismatch: "클러스터 자체 IP와 등록 IP 불일치 (alias 미구성)",
+    duplicate_address_alias: "중복 관리 IP 또는 alias 충돌",
+    peer_address_conflict: "Peer 주소 매핑 충돌",
+    one_way_peer: "단방향 Peer 보고 (상호 확인 보류)",
+    single_report_only: "단독 WLC 보고 (2대 이상 클러스터 미확인)",
+    peer_unresponsive: "동료 WLC 응답 미수신 (상호 확인 대기)",
+    peer_unconfirmed: "동료 WLC 멤버십 미확정",
+    self_not_connected: "자체 클러스터 상태 CONNECTED 아님",
+    membership_unconfirmed: "클러스터 멤버십 미확정",
+    raw_retired_hourly_boundary_required: "원본 7일 만료 구간 포함 (1시간/1일 집계 경계 기준 조회 권장)",
   };
   const crossCheckLabels = {
     confirmed: "상호 확인",
@@ -1078,6 +1090,128 @@ window.AwqmUnified = (() => {
     definition(dl,"예상 Radio 이력 용량",bytes(info?.estimated_bytes));
     definition(dl,"산정 기준",info?.estimate_basis || "현재 범위에 적용할 용량 자료가 없습니다.");
   }
+  function rfReasonText(code) {
+    return radioReasonLabels[code] || code || "미확인";
+  }
+  function rfClusterSummaryPanel(rfClusters, v, actions) {
+    if (!rfClusters || typeof rfClusters !== "object") return null;
+    const groups = Array.isArray(rfClusters.groups) ? rfClusters.groups : [];
+    const unconfirmed = Array.isArray(rfClusters.unconfirmed_controllers) ? rfClusters.unconfirmed_controllers : [];
+    if (!groups.length && !unconfirmed.length) return null;
+    const box = node("section", null, "rf-overview-panel");
+    box.dataset.rfOverview = "true";
+    const head = node("div", null, "rf-overview-head");
+    head.append(node("h3", v === "noc" ? "NOC 클러스터별 RF 요약" : "클러스터별 RF 요약"));
+    const headTools = node("div", null, "panel-tools");
+    const pinnedId = typeof actions.nocRfGroup === "function" ? actions.nocRfGroup() : "";
+    if (v === "noc" && groups.length > 0 && typeof actions.setNocRfGroup === "function") {
+      const lbl = node("label", "고정 클러스터 ");
+      const sel = node("select");
+      sel.setAttribute("aria-label", "NOC 고정 RF 클러스터");
+      sel.append(new Option("전체 카드 표시", ""));
+      for (const g of groups) sel.append(new Option(g.label || g.confirmed_label, g.group));
+      if (pinnedId && !groups.some(g => g.group === pinnedId)) {
+        sel.append(new Option("고정 그룹 (현재 미확인 · " + pinnedId.slice(0, 8) + ")", pinnedId));
+      }
+      sel.value = pinnedId || "";
+      sel.addEventListener("change", () => actions.setNocRfGroup(sel.value));
+      lbl.append(sel);
+      headTools.append(lbl);
+    }
+    headTools.append(node("small", "최근 24시간 · 5 GHz 기준 · 게시 " + time(rfClusters.published_at)));
+    head.append(headTools);
+    box.append(head);
+    if (rfClusters.display_group_error) {
+      box.append(node("p", "표시 그룹 설정 오류로 확인된 클러스터 기본 이름을 표시합니다.", "rf-note"));
+    }
+    if (v === "noc" && pinnedId && !groups.some(g => g.group === pinnedId)) {
+      box.append(node("p", "고정된 클러스터(" + pinnedId.slice(0, 8) + ")를 현재 확인할 수 없습니다. 다른 클러스터로 자동 전환하지 않습니다.", "notice"));
+    }
+    if (groups.length) {
+      const ordered = (v === "noc" && pinnedId)
+        ? [...groups].sort((a, b) => (a.group === pinnedId ? -1 : b.group === pinnedId ? 1 : 0))
+        : groups;
+      const cards = node("div", null, "rf-cluster-cards");
+      for (const g of ordered) {
+        const isPinned = v === "noc" && pinnedId === g.group;
+        const card = node("article", null, "rf-cluster-card");
+        card.dataset.rfGroup = g.group;
+        card.dataset.pinned = String(isPinned);
+        card.dataset.stale = String(Boolean(g.stale));
+        const titleRow = node("div", null, "rf-card-title");
+        titleRow.append(node("strong", g.label || g.confirmed_label));
+        const covBadge = node("span", "확인 " + g.confirmed_members + "대 · 수집 " + g.observed_members + "/" + g.confirmed_members + " (전체 등록 " + g.registered_controllers + "대)", "rf-badge");
+        covBadge.dataset.tone = g.stale || g.observed_members < g.confirmed_members ? "warn" : "ok";
+        titleRow.append(covBadge);
+        if (isPinned) {
+          const pb = node("span", "NOC 고정", "rf-badge");
+          pb.dataset.tone = "ok";
+          titleRow.append(pb);
+        }
+        if (g.stale) {
+          const sb = node("span", "멤버십 갱신 지연", "rf-badge");
+          sb.dataset.tone = "warn";
+          titleRow.append(sb);
+        }
+        if (g.unregistered_peers > 0) {
+          const ub = node("span", "미등록 Peer " + g.unregistered_peers + "대", "rf-badge");
+          ub.dataset.tone = "warn";
+          titleRow.append(ub);
+        }
+        card.append(titleRow);
+        const metrics = node("div", null, "rf-card-metrics");
+        const uBox = node("div", null, "rf-card-metric");
+        uBox.append(
+          node("small", "5 GHz 최대 사용률"),
+          node("strong", g.top_utilization ? (g.top_utilization.max + "% · " + g.top_utilization.display_name) : "미측정"),
+          node("small", g.top_utilization?.at_kst ? (g.top_utilization.at_kst + " KST · Ch " + (g.top_utilization.channel ?? "미측정")) : "관측 대기")
+        );
+        const cBox = node("div", null, "rf-card-metric");
+        cBox.append(
+          node("small", "5 GHz 최대 Radio 단말"),
+          node("strong", g.top_clients ? (g.top_clients.max + "대 · " + g.top_clients.display_name) : "미측정"),
+          node("small", g.top_clients?.at_kst ? (g.top_clients.at_kst + " KST · " + (g.top_clients.controller || "미확인")) : "관측 대기")
+        );
+        const gcp = g.group_client_peak || {};
+        const pBox = node("div", null, "rf-card-metric");
+        let pMain = "미측정", pSub = "동시 접속 표본 대기";
+        if (gcp.status === "complete" && gcp.max != null) {
+          pMain = gcp.max + "대";
+          pSub = (gcp.at_kst || "미확인") + " KST · " + gcp.observed_members + "/" + gcp.expected_members + " WLC";
+        } else if (gcp.partial_max != null) {
+          pMain = "부분 " + gcp.partial_max + "대";
+          pSub = "전체 피크 미확정 · " + gcp.observed_members + "/" + gcp.expected_members + " WLC";
+        }
+        pBox.append(node("small", "그룹 동시 접속 피크"), node("strong", pMain), node("small", pSub));
+        metrics.append(uBox, cBox, pBox);
+        card.append(metrics);
+        const metaLine = "멤버: " + (g.member_slots || []).join(", ") + " · 최근 확인 " + (g.last_confirmed_kst ? g.last_confirmed_kst + " KST" : "미확인");
+        card.append(node("p", metaLine, "rf-note"));
+        if (g.withhold_reasons?.length) {
+          card.append(node("p", "보류·주의 사유: " + g.withhold_reasons.map(rfReasonText).join(" · "), "rf-note"));
+        }
+        const actRow = node("div", null, "rf-card-actions");
+        if (typeof actions.openRfGroup === "function") {
+          actRow.append(button("Radio 탭에서 분석 열기", () => actions.openRfGroup(g.group, "24h"), "rf-open-" + g.group));
+        }
+        if (v === "noc" && typeof actions.setNocRfGroup === "function") {
+          actRow.append(button(isPinned ? "NOC 고정 해제" : "이 클러스터 고정", () => actions.setNocRfGroup(isPinned ? "" : g.group), "rf-pin-" + g.group));
+        }
+        card.append(actRow);
+        cards.append(card);
+      }
+      box.append(cards);
+    } else {
+      box.append(node("p", "확인된 RF 클러스터 그룹이 아직 없습니다. 2대 이상 WLC가 상호 CONNECTED 멤버십을 보고하면 자동으로 분리 생성됩니다.", "rf-note"));
+    }
+    if (unconfirmed.length) {
+      const ubox = node("div", null, "rf-unconfirmed-box");
+      ubox.append(node("strong", "미확정 / 단독 WLC (" + unconfirmed.length + "대 · 장비 장애 확정 아님): "));
+      ubox.append(document.createTextNode(unconfirmed.map(u => u.slot + " (" + rfReasonText(u.reason) + ")").join(" · ")));
+      box.append(ubox);
+    }
+    return box;
+  }
   function renderView(parent,v,data,actions) {
     parent.replaceChildren();
     const k=data.kpis || {};
@@ -1114,7 +1248,10 @@ window.AwqmUnified = (() => {
         : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
       parent.append(node("p",statusText,"notice"));
     }
-    parent.append(controllers(data,actions.controller,actions.navigate),riskTable(data.attention,actions,data.radio_attention));
+    parent.append(controllers(data,actions.controller,actions.navigate));
+    const rfBox = rfClusterSummaryPanel(data.rf_clusters, v, actions);
+    if (rfBox) parent.append(rfBox);
+    parent.append(riskTable(data.attention,actions,data.radio_attention));
     const radioObsBox = radioObservationPanel(data.radio_observation);
     const clientBox = clientCountPanel(data.client_count);
     const grid=node("div",null,"ui-panels");

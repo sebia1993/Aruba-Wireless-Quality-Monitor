@@ -47,7 +47,15 @@ let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,exp
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
 let publicationTimer=null,publicationPending=false;
 const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).get("detail") : null;
-const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(desktopDetail || location.hash.slice(1));
+const rawDetailHash = desktopDetail || location.hash.slice(1);
+const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
+  || /^(rf-radio)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{32})$/i.exec(rawDetailHash);
+let nocRfGroupId="";
+const rfViewState={groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:0,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null};
+function resetRfViewState(){
+  nocRfGroupId="";
+  Object.assign(rfViewState,{groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:rfViewState.seq+1,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null});
+}
 function notice(s){$("notice").textContent=s;}
 function invalidate(){
   if(expired)return;
@@ -66,7 +74,7 @@ function invalidate(){
   setExpanded(false);
   analysisTarget=null;
   sessionGeneration++;interestSyncSeq++;revision++;incidentVersion++;incidentsHubState.serial++;
-  clearObservationContext();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
+  clearObservationContext();resetRfViewState();dom.clearColumnSession();closeUpdates();viewContext.clear();interestTargets.clear();
   knownServerUnloaded=0;boardFilters={};diagScope="";registeredWlcCatalog=[];deviceWlcCatalog=[];overviewWlcCatalog=[];
   overviewData=null;trendCache=null;snapshot=null;selected=null;incidentPanel=null;lastFocus=null;
   submittedSearch="";submittedFilters={};refreshSearchClients=null;
@@ -121,7 +129,8 @@ const {neighborPanel,jobsPanel,historyChart,physicalApPanel,drawTrend}=window.Aw
 });
 const {
   clusterPanel,associationPanel,cl02HistoryPanel,selectedHistoryPanel,
-  operationsPanel,selectedHistoryCapacityPanel,maintenancePanel
+  operationsPanel,selectedHistoryCapacityPanel,maintenancePanel,
+  rfClusterWorkspace,drawRfDualTrackChart
 }=window.AwqmDiagnosticPanels.createPanels({
   el,table,kst,request,hostFetch,invalidate,
   isExpired:()=>expired,
@@ -146,6 +155,82 @@ async function openRadio(id){
     if(!expired&&selected===ticket)openHistory(row);
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","Radio 정보를 찾을 수 없습니다. 목록에서 다시 선택하세요."));
+  }
+}
+async function openRfRadioDetail(groupId,radioToken,opts={}){
+  const composite=groupId+"/"+radioToken;
+  const ticket={kind:"rf-radio",id:composite,groupId,radioToken,opts},out=$("detailBody");
+  selected=ticket;incidentPanel=null;$("detail").hidden=false;
+  out.replaceChildren(el("p","클러스터 RF Radio 상세 분석 조회 중…"));
+  const band=opts.band||rfViewState.band||"5GHz";
+  const preset=opts.preset||rfViewState.preset||"24h";
+  const threshold=opts.threshold??rfViewState.threshold??75;
+  const q=new URLSearchParams({group:groupId,id:radioToken,band,preset,threshold:String(threshold)});
+  if(preset==="custom"&&opts.start!=null&&opts.end!=null){
+    q.set("start",String(opts.start));
+    q.set("end",String(opts.end));
+  }
+  try{
+    const d=await request("/api/rf/radio?"+q);
+    if(expired||selected!==ticket)return;
+    const fmtVal=(v,suffix="")=>typeof v==="number"&&Number.isFinite(v)?String(Math.round(v*100)/100)+suffix:"미측정";
+    const u=d.summary?.utilization||{},c=d.summary?.clients||{};
+    const uPk=u.peak,cPk=c.peak;
+    const head=el("h3",(d.display_name||"Radio")+" · "+(d.label||"RF 그룹"));
+    const sub=el("p",(d.start_kst||"미확인")+" ~ "+(d.end_kst||"미확인")+" KST (종료 미포함) · 혼잡 기준 "+d.threshold+"% · 현장 검증 전 · 실제 서비스 장애 확정 아님","rf-note");
+    const grid=el("div",null,"rf-detail-grid");
+    const card=(title,main,detailText)=>{
+      const box=el("div",null,"rf-detail-card");
+      box.append(el("small",title),el("strong",main),el("small",detailText));
+      grid.append(box);
+    };
+    card(
+      "채널 사용률 피크 (%)",
+      fmtVal(u.max,"%")+" (평균 "+fmtVal(u.mean,"%")+" · P95 "+fmtVal(u.p95,"%")+")",
+      uPk?(uPk.at_kst+" KST · Ch "+(uPk.channel??"미측정")+" · "+(uPk.controller||"미확인")+" · 당시 단말 "+(uPk.peer?fmtVal(uPk.peer.value,"대")+" ("+uPk.peer.at_kst+", "+(uPk.peer.source_label||"미확인")+")":"미측정")):"유효 사용률 표본 없음"
+    );
+    card(
+      "동시 접속 단말 피크 (대)",
+      fmtVal(c.max,"대")+" (평균 "+fmtVal(c.mean,"대")+" · P95 "+fmtVal(c.p95,"대")+")",
+      cPk?(cPk.at_kst+" KST · Ch "+(cPk.channel??"미측정")+" · "+(cPk.controller||"미확인")+" · 당시 사용률 "+(cPk.peer?fmtVal(cPk.peer.value,"%")+" ("+cPk.peer.at_kst+", "+(cPk.peer.source_label||"미확인")+")":"미측정")):"유효 단말 표본 없음"
+    );
+    card(
+      "혼잡 지속 / 관측 가능 시간",
+      fmtVal(d.summary?.congested_seconds,"초")+" / "+fmtVal(d.summary?.observed_seconds,"초"),
+      "표본 수: 사용률 "+fmtVal(u.count,"건")+" · 단말 "+fmtVal(c.count,"건")+" (결측 구간 미연결)"
+    );
+    card(
+      "최근 관측 WLC / 전환·공백",
+      d.last_controller||"미확인",
+      "전환 "+(d.transitions?.length||0)+"건 · 수집 공백/결측 "+(d.gaps?.length||0)+"건"
+    );
+    const items=[head,sub,detailLink("rf-radio",composite),grid,drawRfDualTrackChart(d)];
+    if(d.retired_notice){
+      items.push(el("p","안내: 선택 구간에 7일 원본 만료 구간이 포함되어 있습니다 (5분/집계 기준 유지).","rf-note"));
+    }
+    if(d.transitions?.length){
+      const kindLabels={controller:"소유 WLC 전환",channel:"채널 변경",epoch:"Epoch 변경"};
+      items.push(
+        el("h4","관측 중 WLC·채널·Epoch 전환 ("+d.transitions.length+"건)"),
+        table(["전환 시각 (KST)","구분","이전","이후"],d.transitions.map(t=>[t.at_kst||kst(t.at),kindLabels[t.kind]||t.kind,t.from??"미측정",t.to??"미측정"]))
+      );
+    }
+    if(d.gaps?.length){
+      const gapReasons={collection_gap:"수집 공백 (2×예정 주기 초과)",invalid_or_missing_value:"결측 또는 무효 측정값"};
+      items.push(
+        el("h4","수집 공백 및 결측 구간 ("+d.gaps.length+"건 · 직선 연결 안 함)"),
+        table(["시작 (KST)","종료 (KST)","공백(초)","사유"],d.gaps.map(g=>[g.start_kst||kst(g.start),g.end_kst||kst(g.end),g.duration,gapReasons[g.reason]||g.reason]))
+      );
+    }
+    out.replaceChildren(...items);
+  }catch(e){
+    if(expired||selected!==ticket)return;
+    out.replaceChildren(
+      el("h3","클러스터 RF Radio 상세 조회 불가"),
+      el("p",e?.status===404
+        ?"선택한 클러스터 그룹에서 해당 Radio를 찾을 수 없습니다 (다른 그룹에 속하거나 보존 범위를 벗어났습니다)."
+        :"Radio 상세 정보를 불러오지 못했습니다. 조회 기간과 그룹을 확인하세요.","notice")
+    );
   }
 }
 function openInterestedAP(item){
@@ -2050,12 +2135,19 @@ async function renderObservationsHub(parent){
 
   function renderObsApRadiosBody(target,data){
     const out=[];
+    const existingRf=target.querySelector("#rf-cluster-panel");
+    const keepRf=existingRf&&existingRf.contains(document.activeElement);
+    out.push(keepRf?existingRf:rfClusterWorkspace(rfViewState,{
+      openRfRadio:(gid,tok,opts)=>openRfRadioDetail(gid,tok,opts),
+      onStateChange:()=>{},
+      publishedAt:data.published_at??null
+    }));
     out.push(el("p","전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
     if(desktopHost){
       const searchSsids=el("button","SSID·BSSID 탭에서 검색");
       searchSsids.type="button";
       searchSsids.onclick=()=>$("obs-tab-ssids").click();
-      out[0].append(" ",searchSsids);
+      out[1].append(" ",searchSsids);
     }
     const rows=data.rows||[];
     if(!rows.length){
@@ -2898,7 +2990,16 @@ function renderBoard(c) {
     hours:()=>trendHours,setHours:value=>{trendHours=value;render();},trend:drawTrend,
     paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
     controller:(id,row,data)=>openWlcDetail(row,data),
-    kpi:openBoardKpi
+    kpi:openBoardKpi,
+    nocRfGroup:()=>nocRfGroupId,
+    setNocRfGroup:gid=>{nocRfGroupId=gid||"";render();},
+    openRfGroup:(gid,preset="24h")=>{
+      rfViewState.groupId=gid||"";
+      rfViewState.preset=preset||"24h";
+      rfViewState.controller="";
+      rfViewState.channel="";
+      jumpObservation("radios","");
+    }
   });
 }
 function render(){
@@ -3053,7 +3154,7 @@ function navigate(v,push=true,internal=false){
   const c=$("content");
   viewContext.set(view,{page,incidentPage,query:$("search").value,
     scroll:window.scrollY,tableScroll:Array.from(c.querySelectorAll(".table-wrap"),n=>[n.scrollLeft,n.scrollTop]),
-    target:incidentPanel?{kind:"incident",id:incidentPanel.id}:selected?.id&&["radio","client","ap","diagnostics"].includes(selected.kind)?{kind:selected.kind,id:selected.id}:selected?.id&&!selected.kind?{kind:"radio",id:selected.id}:null});
+    target:incidentPanel?{kind:"incident",id:incidentPanel.id}:selected?.id&&["radio","rf-radio","client","ap","diagnostics"].includes(selected.kind)?{kind:selected.kind,id:selected.id}:selected?.id&&!selected.kind?{kind:"radio",id:selected.id}:null});
   revision++;incidentVersion++;obsHubState.serial++;incidentsHubState.serial++;busy=false;clearDetail();
   refreshSearchClients=null;view=v;
   if(push)rememberRoute();
@@ -3096,7 +3197,7 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   if(closed){invalidate();return;}
   overviewWlcCatalog=[];deviceWlcCatalog=[];registeredWlcCatalog=[];
   $("global-wlc").replaceChildren(new Option("전체 WLC",""));
-  clearObservationContext();diagScope="";analysisTarget=null;sessionGeneration++;interestSyncSeq++;interestTargets.clear();knownServerUnloaded=0;
+  clearObservationContext();resetRfViewState();diagScope="";analysisTarget=null;sessionGeneration++;interestSyncSeq++;interestTargets.clear();knownServerUnloaded=0;
   boardFilters={};page=incidentPage=1;
   submittedSearch="";submittedFilters={};refreshSearchClients=null;incidentCutoff=null;
   for(const key of ["search","global-query","global-wlc","global-band","global-radio-risk","global-radio-freshness","global-incident-status"])$(key).value="";
@@ -3166,7 +3267,7 @@ if(unified){
   });
   $("restore-target").addEventListener("click",()=>{
     const previous=viewContext.get(view)?.target;
-    if(previous)({radio:openRadio,client:openClient,incident:openIncident,ap:openApDetail,diagnostics:id=>openDiagnostics(id==="all"?"":id)})[previous.kind]?.(previous.id);
+    if(previous)({radio:openRadio,"rf-radio":id=>{const [g,t]=id.split("/");if(g&&t)openRfRadioDetail(g,t);},client:openClient,incident:openIncident,ap:openApDetail,diagnostics:id=>openDiagnostics(id==="all"?"":id)})[previous.kind]?.(previous.id);
   });
   document.querySelector(".skip-link").addEventListener("click",e=>{e.preventDefault();$("workspace").focus();});
   document.addEventListener("focusin",e=>{if($("detail").hidden)lastFocus=e.target;});
@@ -3211,7 +3312,7 @@ if(unified){
       if(e.state.analysis&&view===e.state.awqm){
         const target=analysisTarget;
         if(target?.id&&target.view===view&&target.generation===sessionGeneration&&target.scope===(boardFilters.controller||"")){
-          const reopen={incident:openIncident,radio:openRadio,ap:openApDetail,client:openClient}[target.kind];
+          const reopen={incident:openIncident,radio:openRadio,"rf-radio":id=>{const [g,t]=id.split("/");if(g&&t)openRfRadioDetail(g,t);},ap:openApDetail,client:openClient}[target.kind];
           if(reopen)reopen(target.id);
           if(!$("detail").hidden)setExpanded(true);
           return;
@@ -3228,10 +3329,10 @@ if(unified){
     .observe($("detail"),{attributes:true,attributeFilter:["hidden"]});
   document.addEventListener("fullscreenchange",()=>{if(view==="noc"&&!expired){if(!document.fullscreenElement)leaveNoc();else render();}});
 }
-async function showDetailPage(kind,id){
+async function showDetailPage(kind,id,extra){
   view="detail";
   document.body.classList.add("detail-page");
-  const title={radio:"Radio 관측 상세",client:"단말 관측 상세",incident:"위험 이력 상세"}[kind];
+  const title={radio:"Radio 관측 상세","rf-radio":"클러스터 RF Radio 상세",client:"단말 관측 상세",incident:"위험 이력 상세"}[kind];
   $("heading").textContent=title;
   document.title=title+" · AWQM";
   $("detail").hidden=false;
@@ -3241,10 +3342,12 @@ async function showDetailPage(kind,id){
     await openIncident(id);
   }else if(kind==="client"){
     await openClient(id);
+  }else if(kind==="rf-radio"){
+    await openRfRadioDetail(id,extra);
   }else{
     await openRadio(id);
   }
-  if(!expired&&!out.querySelector('a[href="/"]'))out.append(detailLink(kind,id));
+  if(!expired&&!out.querySelector('a[href="/"]'))out.append(detailLink(kind,kind==="rf-radio"?id+"/"+extra:id));
 }
 window.addEventListener("hashchange",()=>location.reload());
 function closeUpdates(){
@@ -3327,7 +3430,7 @@ if(desktopHost&&window.awqmDisplayPreferences){
     dom.setColumnStore(prefs.columns||{},columns=>window.awqmDisplayPreferences.save({columns}));
   }).catch(error=>{if(!expired&&!error.sessionClosed)notice("기존 화면 설정을 읽을 수 없습니다. 기본 표시를 사용합니다.");});
 }
-if(detailRoute)showDetailPage(detailRoute[1],detailRoute[2]);
+if(detailRoute)showDetailPage(detailRoute[1],detailRoute[2],detailRoute[3]);
 else{
   const hash=location.hash.slice(1), route=new URLSearchParams(hash);
   const initial=route.get("view")||hash.split("/")[0];

@@ -232,7 +232,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             try:
                 expected = self._view_id()
                 s=auth.session(self._token(),view_id=expected,
-                               touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
+                               touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html","/api/rf/groups","/api/rf/rankings","/api/rf/radio","/api/rf/export.xlsx","/api/rf/export.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
@@ -280,10 +280,16 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         return summarize(active_view, filters, source="service", storage={"scope":"service"},
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
+                    rf_ctx = {
+                        "display_groups": display_groups or {},
+                        "display_group_error": bool(display_group_error),
+                        "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                    }
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview,
                                               source="service", role=s.role, desktop_cache=None,
-                                              manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())))
+                                              manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") else None)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]
@@ -300,10 +306,17 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     except ReportNotReady:self._json(409,{"error":"report_not_ready"})
                 elif path.path in ("/api/history.csv","/api/history.html","/api/incident/report.csv",
                                     "/api/incident/report.html","/api/incidents/manual-investigation.csv",
-                                    "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"):
+                                    "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html",
+                                    "/api/rf/export.xlsx","/api/rf/export.html"):
+                    rf_ctx = {
+                        "display_groups": display_groups or {},
+                        "display_group_error": bool(display_group_error),
+                        "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                    }
                     event,target,render=prepare_export(
                         self.path,s.role,view,self._query,
                         host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                        rf_context=rf_ctx if path.path.startswith("/api/rf/") else None,
                     )
                     audit.record(s.username,event,target)
                     self._attachment(render())
@@ -375,9 +388,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     d=self._form({"csrf","source"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):
                         self._json(403,{"error":"invalid_request"});return
+                    rf_ctx = {
+                        "display_groups": display_groups or {},
+                        "display_group_error": bool(display_group_error),
+                        "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                    }
                     event,target,render=prepare_export(
                         d["source"],s.role,view,self._query,
                         host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
+                        rf_context=rf_ctx if d["source"].startswith("/api/rf/") else None,
                     )
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)

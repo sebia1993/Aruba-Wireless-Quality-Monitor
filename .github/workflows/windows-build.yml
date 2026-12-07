@@ -535,6 +535,8 @@ jobs:
         run: python -m tools.ui3_incident_diagnostics
       - name: Verify CLI stages and downloads without initiating SSH
         run: python -m tools.ui3_read_actions
+      - name: Verify Cluster RF 4+2 flow, NOC pinning, 2-track chart and XLSX/HTML parity
+        run: python -m tools.ui3_rf_cluster_validation
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table

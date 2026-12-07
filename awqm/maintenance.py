@@ -311,6 +311,10 @@ class Maintenance:
             if days:
                 self.store.aggregate_day(days[0],now,cancel=self.stop_requested)
                 self.state["last_aggregated_day"]=days[0]
+            from .rf_store import RFStore
+            rf_rollups=RFStore(self.store).maintain_rollups(now,max_buckets=64,cancel=self.stop_requested)
+            if any(rf_rollups.values()):
+                self.state["rf_rollups"]=rf_rollups
             weekly=now-self.state.get("last_aggregate_backup",-10**12)>=7*86400
             daily=now-self.state.get("last_core_backup",-10**12)>=86400
             if (weekly or daily) and backup_level not in ("limited","critical"):

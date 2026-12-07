@@ -5,8 +5,10 @@ from .cluster import PEER_ALIGNMENT
 from .rf_metrics import Sample
 
 
-def observations(groups, snapshots, instances, group_at, *, site="default", identity_only=()):
-    """groups maps group IDs to allowed controller generations; group_at is the
+def observations_with_catalog(groups, snapshots, instances, group_at, *, site="default", identity_only=()):
+    """Normalize accepted Radio snapshots per confirmed RF group plus physical Radio catalog.
+
+    groups maps group IDs to allowed controller generations; group_at is the
     time-aware membership lookup. Untrusted or unclassified rows are withheld.
     Does not alter the existing aggregate or multiply SSH commands.
     """
@@ -33,13 +35,23 @@ def observations(groups, snapshots, instances, group_at, *, site="default", iden
             peer_scope[gid].append(s)
     accepted=defaultdict(list)
     withheld=[]
+    indexed_radios={}
     for gid,frames in scope.items():
         rows,unresolved=merge_radios(frames,site,max_skew=None,identity_only=peer_scope[gid])
         withheld.extend({"group":gid,"reason":r["reason"]} for r in unresolved)
-        controller_snap={s.controller:s for s in frames}
+        controller_snap={}
+        for s in frames:
+            controller_snap[s.controller]=s
+            if id(s) not in indexed_radios:
+                by_key=defaultdict(list)
+                for x in s.radios:
+                    if x.get("service"):
+                        by_key[(x["name"],x["band"],x["channel"])].append(x)
+                indexed_radios[id(s)]=by_key
         for radio in rows:
             accepted[radio.radio_id].append((gid,radio,controller_snap[radio.controller]))
     samples=[]
+    catalog=[]
     for rid,claims in accepted.items():
         for gid,r,s in claims:
             if any(g!=gid and abs(other.observed_at-r.observed_at)<=PEER_ALIGNMENT
@@ -47,8 +59,7 @@ def observations(groups, snapshots, instances, group_at, *, site="default", iden
                 withheld.append({"group":gid,"reason":"cross_group_radio_conflict"})
                 continue
             instance=instances[r.controller]
-            matching=[x for x in s.radios if x["service"] and x["name"]==r.ap_name
-                      and x["band"]==r.band and x["channel"]==r.channel]
+            matching=indexed_radios[id(s)].get((r.ap_name,r.band,r.channel),())
             if len(matching)!=1:
                 withheld.append({"group":gid,"reason":"summary_sample_ambiguous"})
                 continue
@@ -56,7 +67,9 @@ def observations(groups, snapshots, instances, group_at, *, site="default", iden
             direct=summary.get("clients_reported",False)
             at=r.observed_at
             cycle=f"{instance}:{rid}:{at}"
-            common=dict(group=gid,radio=rid,controller=instance,band=r.band,channel=r.channel,epoch=r.epoch)
+            expected_interval=180 if getattr(s,"field_profile",None)=="safe" else 60
+            common=dict(group=gid,radio=rid,controller=instance,band=r.band,channel=r.channel,
+                        epoch=r.epoch,expected_interval=expected_interval)
             samples.append(Sample(**common,metric="utilization",value=r.utilization,at=at,key=cycle,
                                   cycle=cycle,source="radio_summary"))
             if direct:
@@ -68,4 +81,17 @@ def observations(groups, snapshots, instances, group_at, *, site="default", iden
                 # each later summary's cycle or re-counted in averages.
                 samples.append(Sample(**common,metric="clients",value=r.clients,at=s.anchor_at,key=key,
                                       cycle=f"{instance}:{rid}:{s.anchor_at}",source="active_details"))
+            slot_tail=rid.rsplit(":",1)[-1]
+            radio_slot=int(slot_tail) if slot_tail.isdigit() else None
+            catalog.append((gid,rid,r.ap_id,r.ap_name,radio_slot,instance,at))
+    return samples,withheld,catalog
+
+
+def observations(groups, snapshots, instances, group_at, *, site="default", identity_only=()):
+    """groups maps group IDs to allowed controller generations; group_at is the
+    time-aware membership lookup. Untrusted or unclassified rows are withheld.
+    Does not alter the existing aggregate or multiply SSH commands.
+    """
+    samples,withheld,_=observations_with_catalog(
+        groups,snapshots,instances,group_at,site=site,identity_only=identity_only)
     return samples,withheld

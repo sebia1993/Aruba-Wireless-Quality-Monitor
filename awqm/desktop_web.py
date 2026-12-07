@@ -50,7 +50,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
 
     def _send(self, status, content_type, body, *, filename=None):
         self.send_response(status)
-        mime = content_type if ";" in content_type or content_type.startswith("image/") else content_type + "; charset=utf-8"
+        binary = content_type.startswith(("image/", "application/vnd.", "application/octet-stream"))
+        mime = content_type if ";" in content_type or binary else content_type + "; charset=utf-8"
         self.send_header("Content-Type", mime)
         if filename:
             self.send_header("Content-Disposition", 'attachment; filename="' + filename + '"')

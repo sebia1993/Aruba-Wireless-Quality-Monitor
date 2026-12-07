@@ -209,8 +209,19 @@ class LocalDiagnostics:
                 if self.root.exists():
                     for entry in self.root.iterdir():
                         safe_path(self.root, entry.name)
+                def _desktop_proof(slot, ip):
+                    owner = getattr(self._profiles, "__self__", None)
+                    if owner is not None and hasattr(owner, "host_key_fingerprints"):
+                        fp = owner.host_key_fingerprints().get(ip)
+                        if fp:
+                            return fp
+                    for item in self._profiles():
+                        if item.id == slot and item.host == ip and getattr(item, "fingerprint", ""):
+                            return item.fingerprint
+                    return ""
                 with ExitStack() as setup:
-                    runtime = build_diagnostic_runtime(cfg,setup,_no_connection,self._stop,store_factory=_LocalStore)
+                    runtime = build_diagnostic_runtime(cfg,setup,_no_connection,self._stop,store_factory=_LocalStore,
+                                                       rf_proof_provider=_desktop_proof)
                     for worker in runtime.engine.workers.values():
                         # The native monitor has already scheduled and parsed these six commands.
                         worker.schedule.polls = {k:p for k,p in worker.schedule.polls.items() if k not in DIAGNOSTIC_COMMANDS}
@@ -467,6 +478,20 @@ class LocalDiagnostics:
         with self._lock:
             self.check_ready()
             return self._runtime.quality.incidents.review(ident,revision,request_id,actor,verdict,reason,candidate)
+
+    def forget_rf_slot(self, slot_id):
+        """Retire a removed controller slot generation while the owned writer is active."""
+        with self._lock:
+            runtime = self._runtime
+            if runtime is None or self._error:
+                return None
+            collector = getattr(runtime.engine, "rf_collector", None)
+            if collector is None or not collector._active_initialized:
+                return None
+            try:
+                return collector.rf.forget_slot(slot_id, now=int(time.time()))
+            except (sqlite3.Error, OSError, ValueError):
+                return None
 
     def disconnect(self, slot_id, session):
         with self._lock:
