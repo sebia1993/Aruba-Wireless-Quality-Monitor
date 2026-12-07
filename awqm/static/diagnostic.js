@@ -1253,7 +1253,8 @@ function wlcMemoryPanel(id,stillCurrent){
 
 function openWlcDetail(row,data=overviewData){
   if(!row||expired)return;
-  selected={kind:"wlc",id:row.id};incidentPanel=null;$("detail").hidden=false;
+  const detailTicket={kind:"wlc",id:row.id};
+  selected=detailTicket;incidentPanel=null;$("detail").hidden=false;
   const out=$("detailBody");
   const crossLabels=unified?.crossCheckLabels||{confirmed:"상호 확인",peer_disagreement:"Peer 관측 상충",time_unaligned:"시각 불일치 (>30초)",self_only:"자체 관측만",peer_only:"Peer 관측만",issue_observed:"상태 이상 관측",not_observed:"미관측"};
   const fmtCount=v=>unified?.countOrUnknown?unified.countOrUnknown(v):(v==null?"미확인":String(v));

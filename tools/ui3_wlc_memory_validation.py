@@ -29,7 +29,7 @@ def run():
             try:
                 page=br.new_page()
                 errors=[]
-                page.on("pageerror",lambda e:errors.append(type(e).__name__))
+                page.on("pageerror",lambda e:errors.append(e.message))
                 page.goto(base+"/#settings="+token)
                 page.locator("#nav [data-view=observations]").click()
                 wlc=page.locator('[data-focus-key="obs-wlc-WLC-1"]')
@@ -49,7 +49,7 @@ def run():
                 expect(panel).not_to_contain_text("1000 Kb")
                 assert not devices.profiles.memory_enabled(devices.profiles.list()[0])
                 assert sum(any(x.startswith(MEMORY+"\n") for x in w.sent) for w in wires)>=1
-                assert not errors
+                assert not errors, errors
                 return dict(synthetic=True,browser=br.version,desktop=True,installed=False,
                             memory_percent=60,unit="Kb",persistent_opt_out=True,field_validated=False)
             finally:
