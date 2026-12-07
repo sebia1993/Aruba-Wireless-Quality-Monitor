@@ -13,6 +13,7 @@ from .http_bounds import (
     DEFAULT_LOCAL_MAX_CONNECTIONS,
     DEFAULT_LOCAL_SOCKET_TIMEOUT,
 )
+from . import local_bssid_analysis
 from .local_observation_filters import ObservationIntegrityError
 from .operations_shell import APP_ICON, operations_shell
 from .diagnostic_exports import ExportDenied
@@ -27,6 +28,7 @@ _ROUTES = {
     "/devices": ("devices.html", "text/html"),
     "/devices.css": ("devices.css", "text/css"),
     "/observation-filters.js": ("observation-filters.js", "text/javascript"),
+    "/local-bssid.js": ("local-bssid.js", "text/javascript"),
     "/devices.js": ("devices.js", "text/javascript"),
     "/local-capture.js": ("local-capture.js", "text/javascript"),
     "/capture-editor.js": ("capture-editor.js", "text/javascript"),
@@ -128,7 +130,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         capture_route = self.path == "/api/desktop/local-capture"
         analysis_route = self.path == "/api/desktop/analysis"
-        if not analysis_route and not capture_route and self.path != "/api/desktop/devices":
+        bssid_route = self.path == "/api/desktop/external-bssid"
+        if not analysis_route and not capture_route and not bssid_route and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
@@ -145,7 +148,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             media = self.headers.get_content_type()
             if self.path == "/api/desktop/devices" and media == "application/x-ndjson" and length > 0:
                 request = self._read_inventory(length)
-            elif media == "application/json" and 1 <= length <= 32768:
+            elif media == "application/json" and 1 <= length <= (local_bssid_analysis.MAX_BODY if bssid_route else 32768):
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError
@@ -155,6 +158,12 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RecursionError):
             return self._json(400, {"error": "요청 형식과 크기를 확인하세요."})
         try:
+            if bssid_route:
+                devices = self.server.devices
+                if devices.closed:
+                    raise RuntimeError("closed")
+                result = local_bssid_analysis.local_bssid_analysis(request, devices.operations.desktop_observation_cache)
+                return self._json(200, result)
             if analysis_route:
                 status, data = self.server.devices.operations.dispatch(request)
                 if isinstance(data, tuple):
@@ -180,6 +189,10 @@ class DesktopHandler(BaseHTTPRequestHandler):
         except ReviewConflict:
             return self._json(409, {"error": "evidence_revision_changed"})
         except ValueError as error:
+            if bssid_route:
+                msg = (str(error) if isinstance(error, local_bssid_analysis.LocalBssidInputError)
+                       else "AP 이름과 입력한 명령 결과의 형식을 확인하세요.")
+                return self._json(400, {"error": msg})
             if analysis_route:
                 return self._json(400, {"error": "invalid_analysis_request"})
             if capture_route:

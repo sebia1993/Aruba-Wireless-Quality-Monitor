@@ -49,6 +49,17 @@ class MonitorAPTests(unittest.TestCase):
             with self.subTest(length=len(case)), self.assertRaises(ParseError):
                 monitor_ap_list(case, AP)
 
+    def test_terminal_capture_with_wide_ssid_and_controller_node_prompt(self):
+        prompt = "(TEST-MM) *[mynode] #"
+        row = ROW.replace(" DEMO-SSID ", "     이웃 AP 5G      ").replace("75 74", "-75 -74")
+        raw = prompt + fixture((row,)) + prompt
+        observed, = monitor_ap_list(raw, AP)["rows"]
+        self.assertEqual(observed["essid"], "이웃 AP 5G")
+        self.assertEqual(observed["curr_rssi_raw"], -74)
+        for bad in (raw.replace(AP, "OTHER"), raw + " trailing", raw.replace("이웃", "이\u202e웃")):
+            with self.assertRaises(ParseError):
+                monitor_ap_list(bad, AP)
+
     def test_probe_redaction_and_no_live_gate(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "monitor.txt"

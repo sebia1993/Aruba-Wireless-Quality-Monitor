@@ -38,7 +38,7 @@ from .arm_history import arm_history
 from .live_arm_history import ARMHistory, COMMAND as ARM_HISTORY
 from .radio_stats import radio_stats
 from .live_radio_stats import RadioStats, COMMAND as RADIO_STATS
-from .monitor_ap_list import monitor_ap_list
+from .monitor_ap_list import monitor_ap_reply, monitor_reply_matches
 from .live_monitor_ap import MonitorApList, COMMAND as MONITOR_AP_LIST
 from .cluster_history import COMMAND as CLUSTER_HISTORY, cluster_history
 from .cluster_peer_observations import HEARTBEAT as CLUSTER_HEARTBEAT, VLAN_PROBE as CLUSTER_VLAN_PROBE, heartbeat_counters, vlan_probe_status
@@ -840,7 +840,7 @@ class ControllerWorker:
         key_fp=fingerprint(self.session)
         wall_now=int(self.wall())
         candidates=[]
-        for idx,(path,parser) in enumerate(((self.ap_ports,port_status),(self.rf_summary,rf_summary),(self.arm_history,arm_history),(self.radio_stats,radio_stats),(self.monitor_ap_list,monitor_ap_list))):
+        for idx,(path,parser) in enumerate(((self.ap_ports,port_status),(self.rf_summary,rf_summary),(self.arm_history,arm_history),(self.radio_stats,radio_stats),(self.monitor_ap_list,monitor_ap_reply))):
             if path:candidates.append(("ap:"+path.command,"ap",path,parser,idx))
         if self.cluster_peer_obs:
             candidates.append(("cluster_peer","cluster",self.cluster_peer_obs,None,10))
@@ -883,20 +883,36 @@ class ControllerWorker:
         receipt=None
         try:
             cli_target=(target[0],target[2]) if cmd==RADIO_STATS else target[0]
-            raw=self.session.run(cmd,target=cli_target,timeout=min(10,available),idle_timeout=min(10,available))
+            timeout = min(10, available)
+            if cmd == MONITOR_AP_LIST:
+                reply = receive_reply(self.session, cmd, target=cli_target, timeout=timeout, idle_timeout=timeout)
+                # A structured SSH provider cannot downgrade a scoped response to a legacy transcript.
+                structured = callable(getattr(self.session, "run_response", None)) or reply.evidence.source != "legacy"
+                if structured and not monitor_reply_matches(reply, cli_target):
+                    return Reading(cmd, "withheld", int(self.wall()), generation=self.generation)
+                raw = reply.text
+            else:
+                raw = self.session.run(cmd, target=cli_target, timeout=timeout, idle_timeout=timeout)
             if DENIED.search(raw) or UNSUPPORTED.search(raw):
                 self.detail_disabled.add(cmd)
                 path.clear()
                 status="permission_denied" if DENIED.search(raw) else "unsupported"
             else:
-                try:value=parser(raw,target[0],target[2]) if cmd==RADIO_STATS else parser(raw,target[0])
+                try:
+                    if cmd == RADIO_STATS:
+                        value = parser(raw, target[0], target[2])
+                    else:
+                        value = parser(reply if cmd == MONITOR_AP_LIST else raw, target[0])
                 except (ValueError,TypeError):status="parse_error"
                 else:
                     at=int(self.wall())
                     if path.context(self,target,fingerprint(self.session),at)!=context:
                         status="withheld"
                     else:
-                        path.record(target,context,at,value)
+                        if cmd == MONITOR_AP_LIST:
+                            path.record_observation(self, target, context, at, value, key_fp)
+                        else:
+                            path.record(target,context,at,value)
                         status="success"
                         if self.retain_selected_history and cmd in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS):
                             receipt=capture_selected_history(self,path,target,fingerprint(self.session),started,at)

@@ -193,6 +193,9 @@ class CliReply:
 
     text: str
     evidence: ReceiveEvidence
+    # Scoped wire echo for parsers that require an exact target. It is ephemeral
+    # and separate from target-free ReceiveEvidence and public diagnostics.
+    matched_command: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if not isinstance(self.text, str):

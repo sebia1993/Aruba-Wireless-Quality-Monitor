@@ -54,13 +54,20 @@ The [official AOS 8 client trail reference](https://arubanetworking.hpe.com/tech
 
 ## D06 offline parser contract
 
-The [AOS 8 CLI reference](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-mon-list.htm) documents the AOS 8.9+ Monitored AP Table and Start/Length/Total/capacity footer. Use `python -m awqm.probe monitor-ap-list local.txt --ap-name DEMO-AP`. Preserve the exact command echo in the local capture; this binds the expected textual target, not a verified physical observer. This bounded contract accepts a complete single page with unambiguous single-token or blank ESSID and known column layout. It refuses other versions, wrapped rows, duplicate BSSIDs and inconsistent pagination. Reported SNR/RSSI, timer ticks, classification and channel fields remain raw; no RF occupancy, current interferer, coverage or cause claim. Default output is identity-free; --detail is sensitive and for local review only. Empty data does not prove absence. No live CLI admission or scheduler integration.
+The [AOS 8 CLI reference](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-mon-list.htm) documents the AOS 8.9+ Monitored AP Table and Start/Length/Total/capacity footer. Use `python -m awqm.probe monitor-ap-list local.txt --ap-name DEMO-AP`. Preserve the exact command echo in the local capture; this binds the expected textual target, not a verified physical observer. This bounded contract accepts a complete single page with the documented columns. Blank, single-token, and unambiguous padded multiword ESSIDs (including Korean names) are supported. A command echo can include an AOS node prompt, and its matching closing prompt is optional. It refuses other versions, wrapped rows, duplicate BSSIDs and inconsistent pagination. Reported SNR/RSSI, timer ticks, classification and channel fields remain raw; no RF occupancy, current interferer, coverage or cause claim. Default output is identity-free; --detail is sensitive and for local review only. Empty data does not prove absence. No live CLI admission or scheduler integration.
 
 
 ### D06 protected conditional service collection
 
-Optional default-off service collection is gated by `config/monitor-ap-validation.json` (`aos8-monitor-ap-list-v1`), reusing the selected physical AP preflight, unique RF anomaly trigger (`RFSummary`), shared 60-second WLC selected-detail cooldown, 180-second per-AP cooldown, and standard-profile-only protection. Raw neighbor BSSIDs and ESSIDs are never retained or exposed in the admin operations projection (`monitor_ap_list_evidence`); only bounded band/AP-type counts, non-transmitted count, raw SNR maxima, and unverified provenance flags are reported.
+Optional default-off service collection is gated by `config/monitor-ap-validation.json` (`aos8-monitor-ap-list-v1`), reusing the selected physical AP preflight, unique RF anomaly trigger (`RFSummary`), shared 60-second WLC selected-detail cooldown, 180-second per-AP cooldown, and standard-profile-only protection. Raw neighbor BSSIDs and ESSIDs are never retained or exposed in the admin operations projection (`monitor_ap_list_evidence`); the projection includes category counts and a bounded, session-pseudonymous shortlist for each triggering radio.
 
+
+#### 외부 BSSID 영향 후보 확인
+
+- **서비스 관리자**는 실시간 관측에서 대상 AP 상세를 열고 **이 AP의 외부 BSSID 후보 조회**를 누른다. 기존 D06 수집이 설정된 AP에서 RF 이상을 관측하면, 해당 WLC·물리 AP의 라디오 표본과 D06 수신 시각을 함께 표시한다. 같은 세션의 후속 조사에서도 같은 외부 BSSID를 식별 코드로 비교한다. 수집 보호·점검 상태에서도 D06 결과를 조회한다.
+- **데스크톱**은 실시간 관측이나 Radio 상세에서 **외부 AP 영향 후보 대조**를 연다. 고사용률을 보인 라디오의 대역·주 채널·폭과 관측 시각을 확인하고, 같은 AP에서 수집한 `show ap monitor ap-list ap-name <AP이름>`의 명령행부터 전체 표 하단까지 붙여 넣는다. Radio 상세에서 열면 해당 RF 수치와 시각이 채워진다. 현장 화면에서 실제 BSSID와 SSID를 확인할 수 있고, 다른 관리망의 BSSID를 추가로 입력할 수 있다. 사내 원문은 현장 PC에 둔다.
+- **판독 예시**. 우리 AP가 5 GHz 36번·80 MHz라면 외부 44번·20 MHz와 주파수 범위가 겹친다. 외부 149번·20 MHz는 이 비교에서 제외한다. 장비 분류와 확보한 관리 BSSID 목록을 대조하며, 수신 이력과 현재 SNR은 조사 순서를 정하는 데 쓴다. `ut/it`의 두 번째 수는 마지막 프레임을 들은 뒤의 장비 틱이다. 채널 폭·분류·SNR이 확인되지 않은 행은 그 한계를 반영한다.
+- **점유 시간 확인**. 라디오 전체의 채널 사용률·간섭률과 후보별 SNR은 서로 다른 측정값이다. 높은 SNR이나 반복 탐지만으로 특정 외부 BSSID가 점유한 비율을 계산할 수 없다. 기여도를 조사하려면 문제 위치와 시간에 해당 채널에서 별도로 관측한 BSSID별 무선 프레임 점유 시간과 비교한다. 이 기능의 서비스 측 D06 결과는 최근 관측을 제공하며 과거 날짜의 외부 BSSID를 복원하지 않는다.
 
 ### C08/C09/C11 protected conditional cluster peer collection
 

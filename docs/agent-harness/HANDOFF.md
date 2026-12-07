@@ -1,3 +1,11 @@
+# 외부 BSSID 영향 후보 · 2026-12-07
+
+작업 브랜치는 `feature/external-bssid-evidence`이며 클러스터 RF 개발 브랜치의 `921b46ca5b8c779ebb1940c3b8d272c6a6f422bf`에서 분기했다. [현장 조회 방법](../CLI_VALIDATION.md#외부-bssid-영향-후보-확인)을 참고한다. 교대 시 이 분기의 최신 SHA와 대상 브랜치의 추가 진행 내역을 먼저 확인한다.
+
+- D06 대상 에코 검증과 SSH 정규화 경로, 라디오별 채널 중첩 판정, 사이트 관리 BSSID 제외, 수신 시점 RF 값과 조건부 반복 관측, 관리자별 읽기 화면, 데스크톱의 실제 BSSID·SSID 대조를 구현했다. 현장 조회를 추가로 발송하지 않고 기존 선택 AP 수집 및 권한을 사용한다.
+- 합성 검증은 `python -m unittest discover -s tests -q`로 실행한다. 기능별 회귀는 `test_live_monitor_ap.py`, `test_external_bssid.py`, `test_monitor_ap_list.py`, `test_local_bssid_analysis.py`에 있다. Linux Chromium에서 AP·Radio 상세, 관리자 관측, 현장 대조, 다른 시점의 결과 분리와 원문 폐기를 점검했다. Windows full CI 상태는 해당 PR의 후보 커밋과 대조한다.
+- 실장비 검증은 남아 있다. AP-535/AOS 8.10에서 혼잡 시각의 같은 채널과 비중첩 대조 채널, 다른 WLC의 사내 BSSID, D06 공백을 확인한다. 정밀 귀속에는 독립적인 채널 캡처로 BSSID별 프레임 점유 시간을 비교한다. 과거 날짜의 D06 이력·BSSID별 airtime 계측은 이번 변경 범위 밖이다.
+
 # AWQM UI 3.0 · 2026-12-07 13:45 KST · Codex · Phase 5–6 재검증 · 후보 교체 · CI_PENDING
 
 82a2573326d217c1b35c42dc0e1c36cb6b73b33c는 [47750737273](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47750737273) browser-ui에서 수집 출처가 표시되지 않아 FAILED·STALE이다. 이 빌드의 게시·재사용을 금지한다. 별도로 macOS에서 관측→현황 전환 대기 초과가 1회 있었다. 최초 실패 원인은 미확정이다. Chromium에서 구조 진단 또는 편집기 요청을 각각 차단해 두 증상을 재현했다. 이제 구조 진단을 제공하지 못하면 안내와 함께 기본 수집 표를 보존하며, 편집기가 없으면 원문 요청을 차단하고 메뉴 이동을 유지한다. 루프백의 대기열을 24로 지정하고 처리 한도·시간 제한은 유지했다. 결함 주입 전 실패, 보완 후 browser_device_validation·ui3_incident_diagnostics·런타임 안정성 5건 통과.

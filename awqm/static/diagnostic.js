@@ -50,6 +50,7 @@ const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(desktopDetail || location.hash.slice(1));
 function notice(s){$("notice").textContent=s;}
 function invalidate(){
+  if(desktopHost)window.awqmBssidCompare?.close();
   if(expired)return;
   expired=true;
   if(!desktopHost){
@@ -121,7 +122,7 @@ const {neighborPanel,jobsPanel,historyChart,physicalApPanel,drawTrend}=window.Aw
 });
 const {
   clusterPanel,associationPanel,cl02HistoryPanel,selectedHistoryPanel,
-  operationsPanel,selectedHistoryCapacityPanel,maintenancePanel
+  operationsPanel,externalApPanel,selectedHistoryCapacityPanel,maintenancePanel
 }=window.AwqmDiagnosticPanels.createPanels({
   el,table,kst,request,hostFetch,invalidate,
   isExpired:()=>expired,
@@ -169,6 +170,7 @@ function openHistory(r){
   const obsText=unified?.radioObservationText?unified.radioObservationText(r):(r.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가");
   const attText=unified?.radioAttestationText?unified.radioAttestationText(r):(r.quality==="local_operator_attested"?"현장 승인 평가":"현장 미승인");
   d.append(el("p",(r.controller || "WLC 미확인")+" · "+kst(r.observed_at)+" KST · 관측: "+obsText+" · 검증: "+attText),measures);
+  if(desktopHost && window.awqmBssidCompare) d.append(window.awqmBssidCompare.button(r));
   if(r.observation_attention){
     const oaText=unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status;
     d.append(el("p","관측 기반 기준선 참고: "+oaText+" · 기준선(사용률 50/75%, 간섭률 10/30%, NF >-90/>-80 dBm) · 현장 미검증 참고 (정식 품질 평가·장애 이력과 별개)"));
@@ -1350,6 +1352,9 @@ async function openApDetail(apToken){
         neighborHost.append(neighborPanel(d.radios[0]));
         radioSec.append(neighborHost);
       }
+      if (!desktopHost && d.available && $("role").textContent.trim() === "권한: admin") {
+        radioSec.append(externalApPanel(d.radios));
+      }
     }else{
       radioSec.append(el("p","연결된 Radio 관측이 없습니다."));
     }
@@ -1647,6 +1652,7 @@ async function renderObservationsHub(parent){
   const reloadBtn=el("button","관측 갱신");
   reloadBtn.addEventListener("click",()=>loadObsTab());
   topTools.append(diagBtn,reloadBtn);
+  if(desktopHost && window.awqmBssidCompare) topTools.append(window.awqmBssidCompare.button());
   top.append(topTools);
 
   const statusLine=el("p","실시간 관측 자료를 불러오는 중…","obs-hub-status");
@@ -3088,6 +3094,7 @@ function navigate(v,push=true,internal=false){
 if(unified)window.awqmNavigate=navigate;
 if(unified)window.awqmSyncRegisteredWlcs=slots=>syncGlobalWlcOptions(slots,{source:"devices"});
 if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
+  window.awqmBssidCompare?.close();
   if(expired)return;
   if(obsHubState.debounceTimer){clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;}
   revision++;incidentVersion++;busy=false;

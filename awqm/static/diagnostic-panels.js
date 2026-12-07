@@ -738,6 +738,83 @@ window.AwqmDiagnosticPanels = (() => {
       return panel;
     }
 
+    function externalRadioEvidence(radio) {
+      const section = el("section");
+      const percent = value => value == null ? "미측정" : value + "%";
+      section.append(el("h5", radio.band + " · 채널 " + radio.channel),
+        el("p", "Radio 관측 " + kst(radio.radio_received_at) + " · 사용률 " +
+          percent(radio.utilization_pct) + " · 간섭률 " + percent(radio.interference_pct)));
+      if (radio.rf_detail_received_at != null) {
+        section.append(el("p", "송신 " + percent(radio.tx_pct) + " · 수신 " + percent(radio.rx_pct) +
+          " · " + radio.rf_detail_source + " 관측 " + kst(radio.rf_detail_received_at)));
+      }
+      section.append(el("p", radio.infrastructure_inventory_available
+        ? "관리 BSSID 대조 범위 " + radio.inventory_wlc_count + " / " + radio.inventory_expected_wlcs + " WLC"
+        : "관리 BSSID 목록 미확인 · 장비의 AP 분류로 선별했습니다."));
+      const excluded = radio.summary;
+      if (excluded) section.append(el("p", "관리 대상 제외 " + excluded.managed +
+        " · 분류 미확인 " + excluded.unknown_class + " · 채널 중첩 미확인 " +
+        excluded.unknown_geometry + " · 현재 SNR 미확인 " + excluded.no_current_snr));
+      if (!radio.target_valid || radio.candidate_count == null) {
+        section.append(el("p", "대상 Radio의 대역과 채널을 검증할 수 없어 후보 판정을 보류했습니다."));
+        return section;
+      }
+      const candidates = radio.candidates || [];
+      if (!candidates.length) {
+        section.append(el("p", "이 관측에서 채널 중첩과 신호를 함께 확인한 외부 BSSID 후보가 없습니다."));
+        return section;
+      }
+      section.append(el("p", "후보 " + radio.candidate_count + "개 중 " + candidates.length +
+        "개 표시 · 비콘만 송신하는 AP도 포함됩니다."),
+        table(["BSSID 식별 코드", "분류", "주 채널 / 폭", "우리 채널과의 관계", "현재 / 평균 SNR", "최근 프레임", "직전 관측"],
+          candidates.map(c => [
+            c.candidate_id, c.ap_type, c.channel + " / " + (c.width_mhz ?? "미확인") + " MHz",
+            (c.relationship === "same_primary" ? "동일 주 채널" : "대역 중첩") +
+              (c.overlap_mhz == null ? "" : " · " + c.overlap_mhz + " MHz"),
+            (c.curr_snr ?? "—") + " / " + (c.avg_snr ?? "—") + " dB",
+            c.freshness === "current_tick" ? "이번 장비 틱" :
+              c.idle_ticks == null ? "시점 미확인" : c.idle_ticks + "틱 전",
+            c.previous_match ? "연속 관측" : "연속 근거 없음"
+          ])));
+      return section;
+    }
+
+    function externalApPanel(radios) {
+      const section = el("section"), output = el("div");
+      const button = el("button", "이 AP의 외부 BSSID 후보 조회");
+      section.append(button, output);
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          const data = await request("/api/admin/collection");
+          if (isExpired() || !section.isConnected) return;
+          output.replaceChildren();
+          const controllers = data.applied?.current ? data.applied.state?.controllers || [] : [];
+          for (const radio of radios) {
+            if (radio.freshness !== "observed") continue;
+            const controller = controllers.find(c => c.controller === radio.controller);
+            const matches = (controller?.monitor_ap_list_evidence?.rows || [])
+              .filter(item => item.ap_name === radio.ap_name)
+              .flatMap(item => (item.trigger_radios || [])
+                .filter(r => r.band === radio.band && r.channel === radio.channel &&
+                  Number.isFinite(r.radio_received_at) && Number.isFinite(radio.observed_at) &&
+                  Math.abs(r.radio_received_at - radio.observed_at) <= 90)
+                .map(r => ({item, r})));
+            if (matches.length !== 1) continue;
+            const {item, r} = matches[0];
+            output.append(el("p", radio.controller + " · " + item.ap_name + " · 주변 목록 수신 " + kst(item.received_at)),
+              externalRadioEvidence(r));
+          }
+          if (!output.childElementCount) output.append(el("p", "이 AP·채널의 RF 관측과 시간대가 일치하는 주변 목록이 없습니다. 상세 다시 조회로 현재 관측을 확인하세요."));
+        } catch {
+          if (section.isConnected) output.textContent = "주변 AP 관측을 조회하지 못했습니다.";
+        } finally {
+          button.disabled = false;
+        }
+      });
+      return section;
+    }
+
     function operationsPanel() {
       const panel = el("section"), out = el("div"), msg = el("p"), confirm = el("div"), refresh = el("button", "수집 보호·점검 상태 조회");
       let state = null, loading = false;
@@ -945,8 +1022,8 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(stats);
           const mon = el("details");
-          mon.append(el("summary", "승인 AP 주변 관측 요약 (D06)"),
-            el("p", "승인된 AP의 주변 AP 집계 요약입니다. 원문 BSSID·ESSID는 저장·표시하지 않으며 실제 간섭 원인이나 RF 커버리지로 해석하지 않습니다."));
+          mon.append(el("summary", "외부 AP 영향 후보 (D06)"),
+            el("p", "채널 사용률·간섭률 상승 시 같은 대역에서 채널이 겹친 주변 BSSID를 표시합니다. 식별 코드는 같은 수집 세션에서 비교할 수 있습니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.monitor_ap_list_evidence;
             if (!evidence?.configured) continue;
@@ -958,6 +1035,11 @@ window.AwqmDiagnosticPanels = (() => {
               Object.entries(item.by_ap_type || {}).map(([k, v]) => k + ":" + v).join(", ") || "-",
               item.non_transmitted_count, item.max_curr_snr_raw ?? "-", item.max_avg_snr_raw ?? "-"
             ])));
+            for (const item of evidence.rows) {
+              if (!item.trigger_radios?.length) continue;
+              mon.append(el("h4", item.ap_name + " · 주변 목록 수신 " + kst(item.received_at)));
+              for (const radio of item.trigger_radios) mon.append(externalRadioEvidence(radio));
+            }
           }
           out.append(mon);
           const cpeer = el("details");
@@ -1131,6 +1213,7 @@ window.AwqmDiagnosticPanels = (() => {
       cl02HistoryPanel,
       selectedHistoryPanel,
       operationsPanel,
+      externalApPanel,
       selectedHistoryCapacityPanel,
       maintenancePanel
     };

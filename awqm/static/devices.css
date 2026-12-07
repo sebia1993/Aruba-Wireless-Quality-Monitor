@@ -282,3 +282,7 @@
 #group-panel input:not([type="checkbox"]) { padding: 10px; }
 #group-panel .device-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 #operations #alerts-enabled { width: auto; margin: 0; }
+
+#bssid-compare { width: min(54rem, 92vw); max-height: 88vh; overflow: auto; }
+#bssid-compare textarea { display: block; box-sizing: border-box; width: 100%; }
+#bssid-compare label { display: block; margin-block: .5rem; }

@@ -734,7 +734,8 @@ class ShellSession:
                 echo_status=echo_status,
                 no_paging_status=self.no_paging_status,
             )
-            reply = CliReply(text=final_text, evidence=evidence)
+            matched_command = cmd if name == "show ap monitor ap-list" and echo_status == "matched" else None
+            reply = CliReply(text=final_text, evidence=evidence, matched_command=matched_command)
             if tap is not None:
                 tap.emit(final_text, "complete" if echo_status != "mismatch" else "unavailable",
                          len(adjusted_offsets), True, evidence)

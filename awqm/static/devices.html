@@ -134,5 +134,24 @@
   <div id="capture-data" aria-busy="false"></div>
   <p>창을 닫아도 보관 중인 일반 점검 원문은 추가 연결 없이 다시 열 수 있습니다.</p>
 </dialog>
+<dialog id="bssid-compare" aria-labelledby="bssid-title">
+  <div class="actions"><h2 id="bssid-title">외부 AP 영향 후보 대조</h2><button type="button" id="bssid-close">닫기</button></div>
+  <p id="bssid-context"></p>
+  <form id="bssid-form" autocomplete="off">
+    <div class="device-grid">
+      <label>관측한 사내 AP 이름<input name="ap_name" required maxlength="80" spellcheck="false"></label>
+      <label>대역<select name="band"><option>5GHz</option><option>2.4GHz</option><option>6GHz</option></select></label>
+      <label>주 채널<input name="channel" required type="number" min="1" max="233" step="1"></label>
+      <label>운용 채널 폭<select name="width"><option value="">미확인</option><option value="20">20 MHz</option><option value="40">40 MHz</option><option value="80">80 MHz</option><option value="160">160 MHz</option></select></label>
+      <label>40 MHz 확장 방향<select name="secondary" disabled><option value="">미확인</option><option value="+">위쪽 (+)</option><option value="-">아래쪽 (−)</option></select></label>
+      <label>주변 AP 조회 시각 (KST, 선택)<input name="seen_at" type="datetime-local" step="1"></label>
+    </div>
+    <p>해당 Radio의 혼잡 관측 시각과 같은 때 수집한 <code>show ap monitor ap-list ap-name &lt;AP이름&gt;</code> 결과를 입력하세요.</p>
+    <label>주변 AP 조회 결과 (명령행부터 Current max monitor size와 그 아래 범례까지)<textarea name="capture" rows="5" maxlength="512000" required spellcheck="false"></textarea></label>
+    <label>추가로 제외할 사내 관리 BSSID (선택, 한 줄에 MAC 주소 하나)<textarea name="managed" rows="2" maxlength="100000" spellcheck="false"></textarea></label>
+    <div class="actions"><button type="submit" class="primary">후보 대조</button></div>
+  </form>
+  <p id="bssid-status" role="status"></p><div id="bssid-result" class="table-wrap"></div>
+</dialog>
 <!-- END DEVICE WORKSPACE -->
-</main><script src="/cli-structure.js" defer></script><script src="/observation-filters.js" defer></script><script src="/devices.js" defer></script><script src="/capture-editor.js" defer></script><script src="/local-capture.js" defer></script></body></html>
+</main><script src="/cli-structure.js" defer></script><script src="/observation-filters.js" defer></script><script src="/devices.js" defer></script><script src="/capture-editor.js" defer></script><script src="/local-capture.js" defer></script><script src="/local-bssid.js" defer></script></body></html>
