@@ -51,10 +51,10 @@ const rawDetailHash = desktopDetail || location.hash.slice(1);
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
   || /^(rf-radio)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{32})$/i.exec(rawDetailHash);
 let nocRfGroupId="";
-const rfViewState={groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:0,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null};
+const rfViewState={groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:0,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null,inFlightGroups:null};
 function resetRfViewState(){
   nocRfGroupId="";
-  Object.assign(rfViewState,{groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:rfViewState.seq+1,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null});
+  Object.assign(rfViewState,{groupId:"",band:"5GHz",preset:"24h",startInput:"",endInput:"",customStart:null,customEnd:null,top:10,order:"max",controller:"",channel:"",threshold:75,seq:rfViewState.seq+1,groupsData:null,lastRanking:null,fetchedAt:0,lastPublishedAt:null,inFlightGroups:null});
 }
 function notice(s){$("notice").textContent=s;}
 function invalidate(){

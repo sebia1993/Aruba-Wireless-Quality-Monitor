@@ -5,7 +5,7 @@ SQLite query plans, exact raw-vs-rollup parity, 7-day raw retirement preserving
 30-day queries, verified_backup/restore_new, and zero extra SSH invocations.
 """
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 from math import ceil
 from pathlib import Path
@@ -298,7 +298,7 @@ def run_scale_validation(*, aps_a=1400, aps_b=600, days=30, runs=10, output_json
             pre_30d = query_rf_rankings(view, group=gid_a, band="5GHz", preset="30d", top=100, order="max")
 
             # Retire >7d raw (Day 22) using verified backup and confirm rollups survive intact!
-            with sqlite3.connect((backup_dir / "core.db").as_uri() + "?mode=ro&immutable=1", uri=True) as bak_db:
+            with closing(sqlite3.connect((backup_dir / "core.db").as_uri() + "?mode=ro&immutable=1", uri=True)) as bak_db:
                 retire_result = rf.retire_expired(now, raw_days=7, backup_db=bak_db)
             if retire_result["raw_deleted"] <= 0:
                 raise AssertionError(f"Expected Day 22 raw rows retired, got {retire_result}")

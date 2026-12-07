@@ -1720,14 +1720,23 @@ window.AwqmDiagnosticPanels = (() => {
       } else {
         (async () => {
           const initSeq = ++state.seq;
+          let inflight = state.inFlightGroups && state.inFlightGroups.pubAt === pubAt ? state.inFlightGroups : null;
+          if (!inflight) {
+            const entry = {pubAt, promise: null};
+            entry.promise = request("/api/rf/groups").finally(() => {
+              if (state.inFlightGroups === entry) state.inFlightGroups = null;
+            });
+            state.inFlightGroups = entry;
+            inflight = entry;
+          }
           try {
-            const groupsData = await request("/api/rf/groups");
+            const groupsData = await inflight.promise;
             if (isExpired() || !root.isConnected || initSeq !== state.seq) return;
             state.fetchedAt = Date.now();
             state.lastPublishedAt = pubAt;
             applyGroupsData(groupsData, false);
           } catch (err) {
-            if (isExpired() || !root.isConnected) return;
+            if (isExpired() || !root.isConnected || initSeq !== state.seq) return;
             headStatus.textContent = "조회 실패";
             body.replaceChildren(el("p", "클러스터별 RF 그룹 목록을 불러오지 못했습니다.", "rf-note"));
             root.dataset.rfLoading = "false";

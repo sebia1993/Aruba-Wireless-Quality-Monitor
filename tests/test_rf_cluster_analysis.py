@@ -1,4 +1,5 @@
 """Synthetic examples from RF requirements; no live targets."""
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
@@ -40,15 +41,14 @@ class MembershipTests(unittest.TestCase):
     def test_g03_read_only_during_outage_and_reopen_keeps_uuid(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/"state.db"
-            db=sqlite3.connect(path)
-            ledger=Ledger(db)
-            gid=ledger.reconcile([Evidence(A,100,0)])[0][A]
-            frames={x:frame(x,A,130) for x in A[:-1]}
-            self.assertEqual(discover(TARGETS,frames,130).groups,())
-            ledger.reconcile([])
-            self.assertEqual(ledger.at("A4",141),gid)
-            db.close()
-            with sqlite3.connect(path) as db2:
+            with closing(sqlite3.connect(path)) as db, db:
+                ledger=Ledger(db)
+                gid=ledger.reconcile([Evidence(A,100,0)])[0][A]
+                frames={x:frame(x,A,130) for x in A[:-1]}
+                self.assertEqual(discover(TARGETS,frames,130).groups,())
+                ledger.reconcile([])
+                self.assertEqual(ledger.at("A4",141),gid)
+            with closing(sqlite3.connect(path)) as db2, db2:
                 again=Ledger(db2)
                 self.assertEqual(again.reconcile([Evidence(A,150,0)],{frozenset(A):"Main"})[0][A],gid)
                 self.assertEqual(again.at("A4",150),gid)
@@ -64,7 +64,7 @@ class MembershipTests(unittest.TestCase):
         self.assertEqual([g.members for g in got.groups],[A,B])
 
     def test_g04_slot_generation_requires_new_instance(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             ledger=Ledger(db)
             gid=ledger.reconcile([Evidence(A,100,0)])[0][A]
             updated=("A1","A2","A3","A4-gen2")
@@ -76,7 +76,7 @@ class MembershipTests(unittest.TestCase):
             self.assertEqual(ledger.at("A4-gen2",120),gid)
 
     def test_g05_ambiguous_split_does_not_relabel_history(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             ledger=Ledger(db)
             gid=ledger.reconcile([Evidence(A,100,0)])[0][A]
             self.assertEqual(ledger.reconcile([Evidence(A[:2],120,0),Evidence(A[2:],120,0)]),
@@ -186,7 +186,7 @@ class ObservationTests(unittest.TestCase):
 class RawHistoryTests(unittest.TestCase):
     def test_replay_and_cross_scope(self):
         from awqm.rf_history import RawHistory
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             st=RawHistory(db)
             a=row("clients",0,100)
             b=row("utilization",99,100,group="B",controller="B2",radio="b",key="b")
@@ -200,7 +200,7 @@ class RawHistoryTests(unittest.TestCase):
 
     def test_conflict_quarantined_and_atomic_abort(self):
         from awqm.rf_history import RawHistory
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             st=RawHistory(db)
             f=lambda ctrl,_: "A"
             a=row("clients",1,100)

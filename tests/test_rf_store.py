@@ -1,3 +1,4 @@
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 import tempfile
@@ -65,11 +66,11 @@ class StoreRFTests(unittest.TestCase):
         from awqm.rf_identity import Generations
         with tempfile.TemporaryDirectory() as root:
             p=Path(root)/"rf.db"
-            with sqlite3.connect(p) as db:
+            with closing(sqlite3.connect(p)) as db, db:
                 reg=Generations(db)
                 a,_=reg.reconcile({"WLC-1":"fixture-old"})
                 self.assertEqual(reg.reconcile({}),({},set()))
-            with sqlite3.connect(p) as db:
+            with closing(sqlite3.connect(p)) as db, db:
                 reg=Generations(db)
                 again,retired=reg.reconcile({"WLC-1":"fixture-old"})
                 self.assertEqual(again,a)

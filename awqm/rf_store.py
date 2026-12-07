@@ -1,4 +1,5 @@
 """RF repository backed by the owning AWQM Store, not a shared/global database."""
+from contextlib import contextmanager
 import hashlib
 import hmac
 import secrets
@@ -11,6 +12,7 @@ from .rf_membership import Ledger, diagnose_discovery
 from .rf_metrics import INTERVAL_PAD, _valid, rankings
 from .rf_observations import observations_with_catalog
 from .rf_rollup import Rollups
+from .service_config import safe_path
 
 RF_SCHEMA = 1
 RF_EXT_SCHEMA = 2
@@ -23,6 +25,20 @@ class RFStore:
 
     def _exists(self):
         return self.path.is_file()
+
+    @contextmanager
+    def _read_db(self):
+        """Open a dedicated read-only SQLite handle without contending on store.lock."""
+        path = safe_path(self.store.root, "core.db")
+        for suffix in ("-wal", "-shm", "-journal"):
+            safe_path(self.store.root, "core.db" + suffix)
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        try:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA query_only=ON")
+            yield db
+        finally:
+            db.close()
 
     def _available(self, db):
         row = db.execute("SELECT value FROM metadata WHERE key='rf_cluster_schema'").fetchone()
@@ -303,37 +319,42 @@ class RFStore:
     def controller_slots(self):
         if not self._exists():
             return {}
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db):
                 return {}
             return self._controller_slot_map(db)
 
+    def _discovery_states_map(self, db):
+        if not self._has_table(db, "rf_discovery_state_v1"):
+            return {}
+        return {
+            slot: {
+                "state": state,
+                "reason": reason,
+                "unregistered_peers": unreg,
+                "observed_at": obs_at,
+                "updated_at": upd_at,
+            }
+            for slot, state, reason, unreg, obs_at, upd_at in db.execute("""
+                SELECT slot, state, reason, unregistered_peers, observed_at, updated_at
+                FROM rf_discovery_state_v1 ORDER BY slot
+            """)
+        }
+
     def discovery_states(self):
         if not self._exists():
             return {}
-        with self.store.lock, self.store._db(self.path) as db:
-            if not self._available(db) or not self._has_table(db, "rf_discovery_state_v1"):
+        with self._read_db() as db:
+            if not self._available(db):
                 return {}
-            return {
-                slot: {
-                    "state": state,
-                    "reason": reason,
-                    "unregistered_peers": unreg,
-                    "observed_at": obs_at,
-                    "updated_at": upd_at,
-                }
-                for slot, state, reason, unreg, obs_at, upd_at in db.execute("""
-                    SELECT slot, state, reason, unregistered_peers, observed_at, updated_at
-                    FROM rf_discovery_state_v1 ORDER BY slot
-                """)
-            }
+            return self._discovery_states_map(db)
 
     def groups(self, *, allowed_groups):
         """Leave device-generation internals out of this display projection."""
         if not self._exists():
             return []
         allowed = frozenset(allowed_groups)
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db):
                 return []
             return [
@@ -342,62 +363,79 @@ class RFStore:
                 if key in allowed
             ]
 
+    def _group_details_rows(self, db, *, allowed=None, slot_map=None):
+        if slot_map is None:
+            slot_map = self._controller_slot_map(db)
+        current = self._current(db)
+        has_summary = self._has_table(db, "rf_rollup_summary_v1")
+        has_retired = self._has_table(db, "rf_retired_raw_v1")
+        out = []
+        for gid, v in current.items():
+            if allowed is not None and gid not in allowed:
+                continue
+            gens = tuple(v["members"])
+            slots = tuple(sorted({slot_map.get(g, g) for g in gens}))
+            raw_bounds = db.execute(
+                "SELECT MIN(sample_at), MAX(sample_at) FROM rf_raw_v1 WHERE group_id=? AND conflict=0",
+                (gid,),
+            ).fetchone()
+            first_at, last_at = raw_bounds if raw_bounds else (None, None)
+            if has_summary:
+                sum_bounds = db.execute(
+                    "SELECT MIN(bucket_at), MAX(bucket_at + step) FROM rf_rollup_summary_v1 WHERE group_id=?",
+                    (gid,),
+                ).fetchone()
+                if sum_bounds and sum_bounds[0] is not None:
+                    first_at = sum_bounds[0] if first_at is None else min(first_at, sum_bounds[0])
+                if sum_bounds and sum_bounds[1] is not None:
+                    last_at = sum_bounds[1] if last_at is None else max(last_at, sum_bounds[1])
+            retired_map = {}
+            if has_retired:
+                for b, cut in db.execute(
+                    "SELECT band, retired_before FROM rf_retired_raw_v1 WHERE group_id=?", (gid,)
+                ):
+                    retired_map[b] = cut
+            out.append({
+                "group": gid,
+                "label": v["label"],
+                "last_at": v["last_at"],
+                "members": len(gens),
+                "member_generations": gens,
+                "member_slots": slots,
+                "first_sample_at": first_at,
+                "last_sample_at": last_at,
+                "retired_before": retired_map,
+            })
+        return out
+
     def group_details(self, *, allowed_groups=None):
         """Return confirmed RF group metadata with member slot mapping and sample bounds."""
         if not self._exists():
             return []
         allowed = None if allowed_groups is None else frozenset(allowed_groups)
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db):
                 return []
+            return self._group_details_rows(db, allowed=allowed)
+
+    def overview_snapshot(self, *, allowed_groups=None):
+        """Read confirmed group details, discovery states, and controller slots in one pass."""
+        if not self._exists():
+            return [], {}, {}
+        allowed = None if allowed_groups is None else frozenset(allowed_groups)
+        with self._read_db() as db:
+            if not self._available(db):
+                return [], {}, {}
             slot_map = self._controller_slot_map(db)
-            current = self._current(db)
-            has_summary = self._has_table(db, "rf_rollup_summary_v1")
-            has_retired = self._has_table(db, "rf_retired_raw_v1")
-            out = []
-            for gid, v in current.items():
-                if allowed is not None and gid not in allowed:
-                    continue
-                gens = tuple(v["members"])
-                slots = tuple(sorted({slot_map.get(g, g) for g in gens}))
-                raw_bounds = db.execute(
-                    "SELECT MIN(sample_at), MAX(sample_at) FROM rf_raw_v1 WHERE group_id=? AND conflict=0",
-                    (gid,),
-                ).fetchone()
-                first_at, last_at = raw_bounds if raw_bounds else (None, None)
-                if has_summary:
-                    sum_bounds = db.execute(
-                        "SELECT MIN(bucket_at), MAX(bucket_at + step) FROM rf_rollup_summary_v1 WHERE group_id=?",
-                        (gid,),
-                    ).fetchone()
-                    if sum_bounds and sum_bounds[0] is not None:
-                        first_at = sum_bounds[0] if first_at is None else min(first_at, sum_bounds[0])
-                    if sum_bounds and sum_bounds[1] is not None:
-                        last_at = sum_bounds[1] if last_at is None else max(last_at, sum_bounds[1])
-                retired_map = {}
-                if has_retired:
-                    for b, cut in db.execute(
-                        "SELECT band, retired_before FROM rf_retired_raw_v1 WHERE group_id=?", (gid,)
-                    ):
-                        retired_map[b] = cut
-                out.append({
-                    "group": gid,
-                    "label": v["label"],
-                    "last_at": v["last_at"],
-                    "members": len(gens),
-                    "member_generations": gens,
-                    "member_slots": slots,
-                    "first_sample_at": first_at,
-                    "last_sample_at": last_at,
-                    "retired_before": retired_map,
-                })
-            return out
+            details = self._group_details_rows(db, allowed=allowed, slot_map=slot_map)
+            disc = self._discovery_states_map(db)
+            return details, disc, slot_map
 
     def slot_generations(self, group, slot, start, end):
         """Resolve a display slot to controller generations belonging to group in [start, end)."""
         if not self._exists():
             return ()
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db):
                 return ()
             slot_map = self._controller_slot_map(db)
@@ -415,7 +453,7 @@ class RFStore:
     def radio_catalog(self, group):
         if not self._exists():
             return {}
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db) or not self._has_table(db, "rf_radio_catalog_v1"):
                 return {}
             slot_map = self._controller_slot_map(db)
@@ -653,7 +691,7 @@ class RFStore:
         """No implicit 'all groups'; caller provides authorized groups for this store."""
         if group not in allowed_groups or not self._exists():
             raise ValueError("RF group unavailable")
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db) or not db.execute("SELECT 1 FROM rf_group_v1 WHERE id=?", (group,)).fetchone():
                 raise ValueError("RF group unavailable")
             return Rollups(RawHistory(db, initialize=False), initialize=False).rank(
@@ -667,7 +705,7 @@ class RFStore:
             raise ValueError("RF group unavailable")
         if not radio or band not in ("5GHz", "2.4GHz") or type(start) is not int or type(end) is not int or start >= end:
             raise ValueError("invalid RF radio query")
-        with self.store.lock, self.store._db(self.path) as db:
+        with self._read_db() as db:
             if not self._available(db) or not db.execute("SELECT 1 FROM rf_group_v1 WHERE id=?", (group,)).fetchone():
                 raise ValueError("RF group unavailable")
             slot_map = self._controller_slot_map(db)
@@ -784,7 +822,7 @@ class RFCollector:
         if not self.rf._exists():
             return False
         try:
-            with self.rf.store.lock, self.rf.store._db(self.rf.path) as db:
+            with self.rf._read_db() as db:
                 return self.rf._available(db)
         except (sqlite3.Error, OSError, ValueError):
             return False

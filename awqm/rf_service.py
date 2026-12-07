@@ -6,6 +6,7 @@ stay strictly aligned across hosts and roles.
 """
 from datetime import datetime, timedelta, timezone
 import re
+import sqlite3
 
 from .cluster import MEMBERSHIP_MAX_AGE
 from .model import number
@@ -121,7 +122,7 @@ def _resolve_group_radio(view, rf, group, radio_token):
         if view.token(rid) == radio_token:
             return rid
     if rf._exists():
-        with rf.store.lock, rf.store._db(rf.path) as db:
+        with rf._read_db() as db:
             if rf._available(db):
                 for (rid,) in db.execute("SELECT DISTINCT radio FROM rf_raw_v1 WHERE group_id=?", (group,)):
                     if view.token(rid) == radio_token:
@@ -185,9 +186,10 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
     rf = RFStore(view.store)
     now = int(view.clock())
     published_at = view.meta.get("published_at") if isinstance(getattr(view, "meta", None), dict) else None
-    details = rf.group_details()
-    disc = rf.discovery_states()
-    slot_map = rf.controller_slots()
+    try:
+        details, disc, slot_map = rf.overview_snapshot()
+    except (sqlite3.OperationalError, OSError):
+        details, disc, slot_map = [], {}, {}
     reg_list = list(dict.fromkeys(
         registered_controllers if registered_controllers is not None
         else (
@@ -277,7 +279,7 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
                     "at_kst": _kst_str(group_client_peak.get("at")),
                     "partial_at_kst": _kst_str(group_client_peak.get("partial_at")),
                 }
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, sqlite3.OperationalError, OSError):
             pass
 
         groups_out.append({

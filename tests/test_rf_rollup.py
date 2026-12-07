@@ -1,3 +1,4 @@
+from contextlib import closing
 from dataclasses import replace
 import sqlite3
 import unittest
@@ -20,7 +21,7 @@ class RollupTests(unittest.TestCase):
 
     def test_exact_percentile_counterexample(self):
         for b_high,answer in ((0,10),(1,90)):
-            with self.subTest(b_high=b_high),sqlite3.connect(":memory:") as db:
+            with self.subTest(b_high=b_high), closing(sqlite3.connect(":memory:")) as db, db:
                 raw=RawHistory(db)
                 roll=Rollups(raw)
                 fr=[row("utilization",v,t) for t,v in enumerate([10]*18+[90]*2)]
@@ -33,7 +34,7 @@ class RollupTests(unittest.TestCase):
                 self._query(roll,5,350)
 
     def test_late_observation_invalidates_and_rebuilds_both_levels(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             raw=RawHistory(db)
             roll=Rollups(raw)
             args=dict(group="A",band="5GHz",bucket=0,watermark=3600)
@@ -49,7 +50,7 @@ class RollupTests(unittest.TestCase):
             self.assertEqual(self._query(roll,0,3600)["utilization"][0]["congested_seconds"],60)
 
     def test_conflict_invalidates_stored_winner_and_remains_withheld(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             raw=RawHistory(db)
             roll=Rollups(raw)
             first=row("utilization",80,250)
@@ -59,7 +60,7 @@ class RollupTests(unittest.TestCase):
             self.assertFalse(self._query(roll,0,3600)["utilization"])
 
     def test_partial_future_and_wrong_resolution_refused(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db, db:
             roll=Rollups(RawHistory(db))
             for at,step,watermark in ((0,300,299),(5,300,305),(0,60,3600)):
                 with self.assertRaises(ValueError):
