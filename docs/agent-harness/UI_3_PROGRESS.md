@@ -98,3 +98,9 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 - [Windows #317](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47755397743)은 정확한 후보 `baf8ff24216a40ccad98fa401496526eb2a73eaa`에서 Windows 및 설치·일반사용자·서비스·의존성 5개 작업 통과, browser-ui 실패. NOC 진행 중 `/api/history` 한 건이 10.016초 미완료, 종료된 요청 중 최대 3.782초. 이전 5초 종료 경계 실패와 달리 이번 실패는 진행 중 요청 수명 판정이다.
 - 이 로그만으로 DB·감사 저장·브라우저/전송 중 어느 단계가 지연됐는지는 확정할 수 없다. 합성 시험 내에서 이력 요청의 데스크톱 진입, 감사 기록, 조회·저장소 접근의 활성/최근 시간을 제한해서 기록한다. 값, 본문, 식별자, 토큰 및 예외 내용을 남기지 않는다. 운영 코드는 바꾸지 않았고, 10초 수명·5초 완료 대기·8개 동시 상한과 기존 통과 조건을 유지한다.
 - 구간 관측과 개인정보 비기록 포함 합성 단위시험 2개 및 기존 요청 시험 2개 통과. #317 결과를 새 후보 자격으로 재사용하지 않는다. 정확한 후속 후보로 Windows 6개 작업을 모두 검증하고 통과해야 게시한다. 실장비·메일·main 작업 없음.
+
+## 2026-12-07 15:04 KST · Phase 5–6 · 검증용 공개 게시 완료
+
+- [Windows #318](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47757871216) 시도 1의 6개 작업이 모두 같은 후보 `6347bdd42cc95a3bda100e03b4c1220cf8132d49`에서 통과했다. 브라우저 증거 `16032822964`의 관측·NOC를 각각 130초 이상 검증했다. 브라우저 오류 0, 최대 요청 수명 1.140초, 동시 3개, 수집 20,000개 중 누락·중복·저장 대기 0. 기준은 완화하지 않았다. #317 이력 지연은 재현되지 않았으며 원인은 미확정이다.
+- [게시 #175](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47760924165) 성공. [v1.0.30-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.30-rc.1)은 초안이 아닌 프리릴리스이고, 정확한 소스 태그와 [Windows x64 AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.30-rc.1/AWQM.exe)를 확인했다. 공개 파일 44,712,448바이트를 다시 내려받아 후보 증거의 SHA-256 `2080ea49f35d67dbf80d8da0da41d577021f96aa2be57a21cb487dcd144d9887`과 일치함을 확인했다.
+- 실장비·Windows 트레이 수동 확인은 미실행. 현장 NOC RF 이력 그래프 연속 갱신을 우선 확인한다. 정식 버전·main 병합·메일에는 변경이 없다.
