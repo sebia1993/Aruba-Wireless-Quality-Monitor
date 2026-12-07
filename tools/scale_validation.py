@@ -40,6 +40,7 @@ def scale_fixtures(index,aps=500,clients_per_ap=10,*,anomaly_stride=10):
       "show ap radio-summary":table("APs Radios information",["Name","Group","AP Type","IP Address","Band","Mode","EIRP/MaxEIRP","NF/U/I","TD","TM","TC"],radios,f"Total Radios:{len(radios)}"),
       "show ap association":table("Association Table",["Name","bssid","mac","auth","assoc","essid","Flags"],association,f"Num Clients:{len(association)}"),
       "show ap bss-table":table("Aruba AP BSS Table",["bss","ess","ip","band/ht-mode/bandwidth","ch/EIRP/max-eirp","type","cur-cl","ap name","fm","cluster"],bss,f"Num APs:{len(bss)}"),
+      "show memory":"Memory (Kb): total: 1000, used: 600, free: 400",
       "show cpuload":"user 10%, system 10%, idle 80%"
     }
 

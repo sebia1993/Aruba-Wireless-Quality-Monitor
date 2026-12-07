@@ -39,6 +39,9 @@ class Monitor:
     def state(self, id):
         return self.states.get(id, {})
 
+    def tray_metadata(self, ids):
+        return tuple({"id": dev_id, "memory": self.state(dev_id).get("memory")} for dev_id in ids)
+
     def publish_recent(self, owner, command, *, marker, status="parsed", transport="complete",
                        mode="routine", diagnostics=None, blocks=None, truncated=False):
         epoch = self.captures.identity_epoch(owner)

@@ -76,7 +76,7 @@ class _LoginBatch:
 
 class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
-    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None):
+    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None, ap_detail=None):
         self.profiles = profiles if profiles is not None else Profiles()
         from .desktop_operations import DesktopOperations
         from .local_diagnostics import LocalDiagnostics
@@ -85,11 +85,13 @@ class DeviceWeb:
             diagnostics = LocalDiagnostics(self.profiles.root / "data", profiles=self.profiles.list)
         if monitor is None:
             self.captures = CaptureStore()
-            self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics)
+            self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
+                                         memory_policy=getattr(self.profiles,"memory_enabled",None))
         else:
             self.monitor = monitor
             existing = getattr(monitor, "captures", None)
             self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
+        self.ap_detail = ap_detail
         self.operations = DesktopOperations(self, diagnostics)
         self.lock = RLock()
         self.closed = False
@@ -118,12 +120,21 @@ class DeviceWeb:
             self.captures.close()
             self._cancel_batch()
             self._oneshot_kinds.clear()
+        if self.ap_detail is not None:
+            self.ap_detail.close()
         # A reconnect callback can be waiting for this lock on the very slot
         # whose SSH transport and diagnostic writer the monitor must drain.
         try:
             self.monitor.close()
         finally:
             self.profiles.forget_session()
+
+    def poll_ap_detail(self):
+        """Run an opted-in, lease-bound local provider from a background collector."""
+        with self.lock:
+            host=None if self.closed or self.handoff_pending else self.ap_detail
+        if host is not None:
+            host.tick()
 
     def poll_alerts(self):
         """Called by the desktop timer independently of browser activity.
@@ -723,6 +734,14 @@ class DeviceWeb:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
+            if action == "memory_collection":
+                if set(data)!={"action","id","enabled"} or type(data["enabled"]) is not bool:
+                    raise ValueError("메모리 수집 요청을 확인하세요.")
+                profile=self._saved().get(id)
+                if profile is None:
+                    raise ValueError("현재 등록된 WLC를 확인하세요.")
+                self.profiles.set_memory_enabled(profile,data["enabled"])
+                return {"ok":True}
             if action in ("configure", "configure_start"):
                 self._configure(data)
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}

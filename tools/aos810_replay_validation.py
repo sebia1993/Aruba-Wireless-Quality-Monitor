@@ -117,11 +117,16 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_blocks=Fal
 
 
 def wait_for_routine(page):
-    page.wait_for_function("""() => {
+    # The legacy raw viewer covers these six commands. Memory is separately
+    # projected as a structured WLC reading, not a seventh raw snapshot.
+    page.wait_for_function("""commands => {
         const sources = snapshot?.slots[0]?.sources;
-        return !busy && sources?.length && sources.every(s => s.run_id &&
-            s.capture?.snapshot_id && s.capture.run_id === s.run_id);
-    }""")
+        return !busy && sources?.length && commands.every(command => {
+            const source = sources.find(s => s.command === command);
+            return source?.run_id && source.capture?.snapshot_id &&
+                source.capture.run_id === source.run_id;
+        });
+    }""", arg=[CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS])
 
 
 def verify(browser):

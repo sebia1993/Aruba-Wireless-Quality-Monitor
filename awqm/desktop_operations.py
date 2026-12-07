@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from threading import RLock
 
 from .audit import AuditLog
+from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIGNATE, CANCEL as AP_DETAIL_CANCEL
 from .display_settings import index_groups
 from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
@@ -81,6 +82,8 @@ class DesktopOperations:
             profiles_by_id = {}
             registered = None
         status = []
+        disabled = (self.devices.profiles.memory_disabled_hosts()
+                    if hasattr(self.devices.profiles,"memory_disabled_hosts") else ())
         # tray_metadata copies fixed fields only, never polls a controller or loads table bodies.
         monitor = self.devices.monitor
         metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
@@ -103,6 +106,8 @@ class DesktopOperations:
                 "display_group": groups.get(slot),
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
+                "desktop_memory": ({"status":"disabled"} if prof and prof.host in disabled else
+                                   item.get("memory")),
                 "cpu_observed_at": next((s.get("last_success_at") for s in sources
                                          if s.get("command") == CPU), None),
                 "last_success_at": max(successes, default=None),
@@ -281,10 +286,33 @@ class DesktopOperations:
             raise RuntimeError("Local session closed")
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):
             raise ExportDenied("Service administrator controls require an authorized service session")
+        if path.path in {AP_DETAIL_READ,AP_DETAIL_DESIGNATE,AP_DETAIL_CANCEL}:
+            host=getattr(self.devices,"ap_detail",None)
+            if host is None or self.devices.handoff_pending:
+                if path.path==AP_DETAIL_READ and "fields" not in request:
+                    return 200,{"phase":"field_approval_required","enabled":False}
+                raise ExportDenied("Local AP detail provider not approved")
+            if path.path==AP_DETAIL_READ and "fields" in request:
+                raise ValueError("AP detail read does not accept action fields")
+            return host.dispatch(path,request.get("fields"))
         if "fields" in request:
             if path.query:
                 raise ValueError("Invalid form")
             return self._change(path.path, request["fields"])
+        if path.path == "/api/controller-memory":
+            if self.devices.handoff_pending:
+                raise ExportDenied("Local collection is handing off")
+            q=query_fields(path,{"id"})
+            with self.devices.lock:
+                profile=self.devices._saved().get(q["id"])
+                if profile is None:
+                    return 404,{"error":"unknown_controller"}
+                enabled=self.devices.profiles.memory_enabled(profile)
+            metadata=self.devices.monitor.tray_metadata((profile.id,))
+            state=metadata[0].get("memory") if metadata else None
+            if not enabled:
+                state={"status":"disabled","data":None,"observed_at":None}
+            return 200,{"enabled":enabled,**(state or {"status":"not_run","data":None,"observed_at":None})}
         if path.path == "/api/manual-jobs" and not path.query:
             return self._manual("list", {})
         view = self.diagnostics.view()
@@ -318,6 +346,11 @@ class DesktopOperations:
     def _change(self, route, fields):
         if not isinstance(fields, dict) or not all(isinstance(v, str) for v in fields.values()):
             raise ValueError("Invalid form")
+        if route == "/api/controller-memory/configure":
+            if set(fields)!={"id","enabled"} or fields["enabled"] not in {"on","off"}:
+                raise ValueError("invalid memory collection preference")
+            return 200,self.devices.dispatch(dict(action="memory_collection",id=fields["id"],
+                                                  enabled=fields["enabled"]=="on"))
         if route in {"/api/manual-jobs/reserve", "/api/manual-jobs/cancel"}:
             action = route.rsplit("/",1)[-1]
             expected = {"epoch","request_id","id"} if action == "reserve" else {"epoch","receipt_id"}

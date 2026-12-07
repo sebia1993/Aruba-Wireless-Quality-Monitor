@@ -24,7 +24,7 @@ import win32process
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from awqm.cluster import MEMBERSHIP, LOAD_COMMANDS
-from awqm.diagnostic import COMMANDS
+from awqm.diagnostic import COMMANDS, LOCAL_MEMORY_POLL
 from tools.fixtures.fixture_session import fixtures
 from tools.ssh_validation import FixtureInterface, PASSWORD, USER
 from tools.installed_app_validation import wait_for
@@ -34,6 +34,7 @@ HOSTS = [f"127.0.0.{index}" for index in range(1, 7)]
 HOSTNAME_COMMAND = "show hostname"
 RADIO_COMMAND = "show ap radio-summary"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
+DESKTOP_MONITOR_COMMANDS = [*READ_ONLY_COMMANDS, LOCAL_MEMORY_POLL[0]]
 
 
 def send_paged_radio(channel, body, prompt):
@@ -126,7 +127,7 @@ def controller(host, paging_mode, *, key=None):
                                         body = "" if interface.paging_disabled else "% Permission denied"
                                     elif name == HOSTNAME_COMMAND:
                                         body = "Permission denied" if state["deny_name"] else "hostname is " + state["name"]
-                                    elif name in READ_ONLY_COMMANDS:
+                                    elif name in DESKTOP_MONITOR_COMMANDS:
                                         if name == "show cpuload" and state.pop("drop_next_cpu", False):
                                             raise EOFError()
                                         body = replies[name].replace("\n", "\r\n")
@@ -201,7 +202,7 @@ def running(entry, env):
 
 def collected(sessions, index, description):
     session = wait_for(description, lambda: sessions[index] if len(sessions) > index else None)
-    expected = [*session.expected_probe, *READ_ONLY_COMMANDS]
+    expected = [*session.expected_probe, *DESKTOP_MONITOR_COMMANDS]
     wait_for(description, lambda: session.commands[:len(expected)] == expected)
     if session.attempts != [USER] or session.shell_requests != 1:
         raise RuntimeError("Unexpected SSH authentication or shell count")
@@ -390,7 +391,7 @@ def verify(entry, report, wait_for_refresh=False):
             for id, mode, session in zip(ids, modes, monitors, strict=True):
                 wait_for("A registered WLC did not provide observations", lambda: read(call, id)["table"]["total"] == 1)
                 results = read(call, id, "명령 결과")["table"]["rows"]
-                if [(r[0], r[1]) for r in results] != [(name, "조회 성공") for name in READ_ONLY_COMMANDS]:
+                if [(r[0], r[1]) for r in results] != [(name, "조회 성공") for name in DESKTOP_MONITOR_COMMANDS]:
                     raise RuntimeError("Expected every command after the pager to succeed on the same session")
                 radios = read(call, id, "Radio")["table"]["rows"]
                 if {r[6] for r in radios} != {"-94", "-96"} or len(radios) != 2:
