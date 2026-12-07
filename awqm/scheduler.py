@@ -103,6 +103,7 @@ class Scheduler:
         self.running=None
         self.protection=Protection()
         self.skipped=0
+        self.last_skipped={}
         self.paused=False
     def interval(self,p,now):
         base=p.interval
@@ -118,6 +119,8 @@ class Scheduler:
         ready=sorted((p for p in self.polls.values() if self.due[p.name]<=now),key=lambda p:(0 if p.priority==0 else max(1,p.priority-int(max(0,now-self.due[p.name])//120)),self.due[p.name],p.priority))
         for p in ready:
             if not self.protection.allowed(p,now):
+                skip_reason="cpu_protection" if self.protection.level=="critical" else "budget_deferred"
+                self.last_skipped[p.name]=(now,skip_reason)
                 self.due[p.name]=now+self.interval(p,now)
                 self.skipped+=1
                 continue
@@ -141,4 +144,5 @@ class Scheduler:
         # Do not erase recent CLI budget on reconnect/maintenance.
         self.protection.history=prior.history
         if prior.level in ("limited","critical"):self.protection.level=prior.level
+        self.last_skipped.clear()
         self.due={name:now for name in self.polls}

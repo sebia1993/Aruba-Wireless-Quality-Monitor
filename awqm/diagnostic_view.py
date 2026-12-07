@@ -7,14 +7,20 @@ No client MAC, username, SSID or raw CLI data is included in this interface.
 import hashlib,hmac,secrets,re,sqlite3,ipaddress
 from copy import deepcopy
 from threading import RLock
-from .analysis import explain_radio_metrics
-from .field_validation import approval_status
-from .model import number
 from .reporting import csv_report,html_report,WINDOWS,timestamp
-from .search_filters import ATTENTION_RISK_STATES, validate_filters, matches
+from .search_filters import band_matches, validate_filters, matches
 from .cluster_transition_archive import history_page as cl02_history_page
 from .selected_history import (COMMAND_IDS, MAX_DISCLOSURE_DAYS, MAX_TIMESTAMP,
                                receipt_summary, validate_disclosure_days)
+from .radio_observation_status import (
+    MAX_UNIDENTIFIED_REFERENCES,
+    build_radio_observation_summary,
+    classify_radio_row,
+    evaluate_controller_radio_status,
+    evaluate_publication_status,
+)
+from .client_count_aggregation import evaluate_client_count_view
+from .radio_attention import evaluate_radio_observation_attention
 
 # The live merger assigns site:wired-MAC and appends the physical Radio ID.
 # Never group legacy or malformed identities by display name or IP.
@@ -24,54 +30,6 @@ _AP_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.A
 _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
 _POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
                             "RECOVERING", "RESOLVED", "UNKNOWN"))
-_RISK_ORDER = {"PERSISTENT":0, "DETECTED":1, "WATCH":2, "RECOVERING":3, "UNKNOWN":4, "NORMAL":5, "RESOLVED":5}
-_RF_METRICS = (("utilization", 0, 100), ("interference", 0, 100), ("noise", -130, 0))
-
-
-def _rf_assessment(row, complete, counts, evidence, checked_at, published_at, stale):
-    """Explain this stored sample at read time without advancing its policy state."""
-    now = int(checked_at)
-    status = approval_status(evidence, now, not stale)
-    if not evidence and row.get("approval_until") and not stale:
-        # Pre-existing publishers can supply an actual ledger evaluation without
-        # a separate current identity receipt. Its own deadline still applies.
-        status = "verified" if now < row["approval_until"] else "expired"
-    result = dict(mode="withheld", score=None, reason=None, fields=[], dominant=None,
-                  risk_evidence=None, checked_at=checked_at, valid_until=None, approval_status=status)
-    max_age = 360 if evidence.get("sample_max_age") == 360 else 90
-    attested = (status == "verified" and _quality_visible(row, stale, now)
-                and row.get("quality_score") is not None)
-    if stale or row["freshness"] != "observed" or not 0 <= now - row["observed_at"] <= max_age:
-        result["reason"] = "stale"
-    elif row["radio_slot"] is None and not attested:
-        result["reason"] = "identity_unconfirmed"
-    else:
-        missing = [key for key, _, _ in _RF_METRICS if row[key] is None]
-        invalid = [key for key, low, high in _RF_METRICS
-                   if row[key] is not None and number(row[key], low, high) is None]
-        if missing:
-            result.update(reason="metrics_missing", fields=missing)
-        elif invalid:
-            result.update(reason="metrics_invalid", fields=invalid)
-        elif not complete:
-            result["reason"] = "incomplete"
-        else:
-            score, dominant = explain_radio_metrics(row["utilization"], row["interference"], row["noise"])
-            deadline = min(published_at + 21, row["observed_at"] + max_age + 1)
-            # Manifest expiry is exclusive; identity age and sample age include
-            # their final second. Bound all displayed reasons to that evidence.
-            if type(evidence.get("valid_until")) is int and now < evidence["valid_until"]:
-                deadline = min(deadline, evidence["valid_until"])
-            if type(evidence.get("identity_until")) is int and now <= evidence["identity_until"]:
-                deadline = min(deadline, evidence["identity_until"] + 1)
-            result.update(mode="reference", score=score, dominant=dominant, valid_until=deadline)
-            if attested:
-                result.update(mode="attested", score=row["quality_score"],
-                              valid_until=min(deadline, row["approval_until"]))
-                if row["risk_status"] in _POLICY_STATES and row["risk_status"] != "UNKNOWN":
-                    result["risk_evidence"] = dict(state=row["risk_status"],
-                                                   consecutive_bad=counts[0], consecutive_good=counts[1])
-    return result
 
 def _quality_visible(row, stale, now):
     return (not stale and row["freshness"]=="observed"
@@ -84,24 +42,6 @@ def _physical_ap(row):
         return ap
     return None
 
-
-def _ap_summary(members, stale, now):
-    """Summarize only the Radio rows included by this request, before AP pagination."""
-    controllers = sorted({row["controller"] for row in members})
-    bands = sorted({row["band"] for row in members})
-    observed = sum(not stale and row["freshness"] == "observed" for row in members)
-    stamps = {row["observed_at"] for row in members}
-    counts = [row["clients"] for row in members]
-    comparable = (observed == len(members) and len(controllers) == 1 and len(stamps) == 1
-                  and 0 <= now - members[0]["observed_at"] <= 90 and None not in counts)
-    total_clients = sum(counts) if comparable else None
-    if total_clients is not None and total_clients > 2**53-1:
-        total_clients = None
-    states = [row["risk_status"] if _quality_visible(row, stale, now) else "UNKNOWN" for row in members]
-    state = min(states, key=lambda key:_RISK_ORDER.get(key, 4))
-    return {"radio_count":len(members), "observed_radio_count":observed, "controllers":controllers,
-            "bands":bands, "risk_status":state, "client_sum":total_clients}
-
 class DiagnosticView:
     def __init__(self,store,clock,key=None,incidents=None,association_history=None,
                  selected_history=None, selected_controllers=(),
@@ -110,7 +50,12 @@ class DiagnosticView:
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.neighbor_views={};self.neighbor_enabled=False
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
-        self.rf_approvals={}
+        self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
+        self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
+        self.last_cluster_links={}
+        self.last_cluster_timing={}
+        self.last_cluster_load={"ap":None,"client":None}
+        self.active_ap_fallback=None
         if selected_history is not None and selected_history.store is not store:
             raise ValueError("selected history store mismatch")
         self.selected_history=selected_history
@@ -132,13 +77,14 @@ class DiagnosticView:
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
-            self.rf_approvals=dict(result.get("rf_approvals") or {})
+            self.pending_writes_blocked=False
             if available:
                 snapshot=self.store.snapshot()
                 if snapshot["pending_writes"]:
                     # A multi-file write has not completed. Do not publish a new
                     # coherent view or treat prior observations as current.
                     self.rows=[dict(r,freshness="stale_or_unconfirmed") for r in self.rows]
+                    self.pending_writes_blocked=True
                     available=False
                 current=set(current) if available else set()
                 rows=[];index={};ap_index={}
@@ -158,16 +104,12 @@ class DiagnosticView:
                             addr,group,until,_=claim
                             self.inventory_filters[token]=(self.token("inventory-ip\0"+addr),
                                 self.token("inventory-group\0"+group) if group else None,min(until,q["valid_until"]))
-                    clients = r.get("clients")
                     rows.append(dict(id=token,ap_name=r["ap_name"],controller=r["controller"],band=r["band"],
-                        radio_slot=r["radio_id"][len(physical)+1:] if physical else None,
-                        clients=clients if type(clients) is int and 0 <= clients <= 2**53-1 else None,
                         channel=r["channel"],utilization=r["utilization"],interference=r["interference"],
                         noise=r["noise"],observed_at=r["observed_at"],
                         freshness="observed" if live else "stale_or_unconfirmed",
                         quality="local_operator_attested" if approved else "unvalidated",
                         quality_score=q.get("score") if approved else None,
-                        _rf_complete=r["complete"], _rf_counts=(q.get("consecutive_bad"),q.get("consecutive_good")),
                         risk_status=q.get("status") if approved else "UNKNOWN",
                         approval=q.get("approval") if approved else None,
                         approval_until=q.get("valid_until") if approved else None,
@@ -188,6 +130,90 @@ class DiagnosticView:
             self.neighbor_views=dict(neighbor_views or {}) if available else {}
             self.client_enabled=bool(client_enabled)
             self.client_rows=[dict(r) for r in client_views] if available else []
+            if "radio_observation" in result:
+                self.radio_observation=deepcopy(result["radio_observation"])
+            elif available:
+                self.radio_observation=None
+            if "client_count" in result:
+                self.client_count_state=deepcopy(result["client_count"])
+            elif available:
+                self.client_count_state=None
+            # Preserve stable registered controller order and last confirmed cluster links
+            # across stale/paused cycles without disguising them as currently confirmed.
+            self.active_ap_fallback=(
+                deepcopy(result["active_ap_fallback"])
+                if available and isinstance(result.get("active_ap_fallback"),dict)
+                else None
+            )
+            cluster_in=result.get("cluster") if available else None
+            if isinstance(cluster_in,dict):
+                c_load=cluster_in.get("load")
+                if isinstance(c_load,dict):
+                    for kind in ("ap","client"):
+                        l_entry=c_load.get(kind)
+                        if not isinstance(l_entry,dict):continue
+                        l_status=l_entry.get("status")
+                        has_rows=bool(l_entry.get("rows")) or any(
+                            isinstance(g,dict) and g.get("rows") for g in (l_entry.get("groups") or ())
+                        )
+                        if l_status in ("single_source","crosschecked","multi_cluster") and has_rows:
+                            snap={k:deepcopy(v) for k,v in l_entry.items() if k not in ("last_valid","command_diagnostics")}
+                            self.last_cluster_load[kind]=snap
+                        elif isinstance(l_entry.get("last_valid"),dict):
+                            lv=l_entry["last_valid"]
+                            prev_lv=self.last_cluster_load.get(kind)
+                            lv_at=lv.get("observed_at")
+                            prev_at=prev_lv.get("observed_at") if isinstance(prev_lv,dict) else None
+                            if prev_lv is None or (isinstance(lv_at,(int,float)) and (prev_at is None or lv_at>=prev_at)):
+                                self.last_cluster_load[kind]={k:deepcopy(v) for k,v in lv.items() if k not in ("stale","command_diagnostics")}
+                c_nodes=cluster_in.get("nodes") or ()
+                if c_nodes:
+                    ordered=tuple(dict.fromkeys(n["controller"] for n in c_nodes if isinstance(n,dict) and n.get("controller")))
+                    if ordered:
+                        self.registered_controllers=ordered
+                for n in c_nodes:
+                    if not isinstance(n,dict) or not n.get("controller"):continue
+                    cid=n["controller"]
+                    prev_t=dict(self.last_cluster_timing.get(cid) or {})
+                    ct=n.get("collection_timing") or {}
+                    if ct.get("last_success_at") is not None:
+                        prev_t["last_success_at"]=max(ct["last_success_at"], prev_t.get("last_success_at", ct["last_success_at"]))
+                    m_ok=n.get("last_membership_success_at") or n.get("observed_at")
+                    if m_ok is not None:
+                        prev_t["last_membership_success_at"]=max(m_ok, prev_t.get("last_membership_success_at", m_ok))
+                    if prev_t:
+                        self.last_cluster_timing[cid]=prev_t
+                lh=cluster_in.get("link_history")
+                if isinstance(lh,list):
+                    for entry in lh:
+                        if not isinstance(entry,dict):continue
+                        a,b=entry.get("from"),entry.get("to")
+                        at=entry.get("last_confirmed_at")
+                        if isinstance(a,str) and isinstance(b,str) and a!=b and isinstance(at,(int,float)):
+                            key=(min(a,b),max(a,b))
+                            prev_l=self.last_cluster_links.get(key)
+                            if prev_l is None or at>=prev_l["last_confirmed_at"]:
+                                self.last_cluster_links[key]={"from":key[0],"to":key[1],"link":entry.get("link"),"last_confirmed_at":at}
+                else:
+                    # Fallback for legacy cluster fixtures publishing nodes+links without link_history.
+                    node_map={n["controller"]:n for n in c_nodes if isinstance(n,dict) and n.get("controller")}
+                    dir_links={(l["from"],l["to"]):l for l in (cluster_in.get("links") or ())
+                               if isinstance(l,dict) and l.get("from") in node_map and l.get("to") in node_map and l.get("state")=="CONNECTED"}
+                    for (a,b),fwd in dir_links.items():
+                        if a>=b or (b,a) not in dir_links:continue
+                        na,nb=node_map[a],node_map[b]
+                        if na.get("state")!="connected_observed" or nb.get("state")!="connected_observed":continue
+                        times=[na.get("observed_at"),nb.get("observed_at"),fwd.get("observed_at"),dir_links[(b,a)].get("observed_at")]
+                        if all(isinstance(t,(int,float)) and 0<=now-t<=120 for t in times) and max(times)-min(times)<=30:
+                            at=min(times)
+                            prev_l=self.last_cluster_links.get((a,b))
+                            if prev_l is None or at>=prev_l["last_confirmed_at"]:
+                                self.last_cluster_links[(a,b)]={"from":a,"to":b,"link":fwd.get("link") or dir_links[(b,a)].get("link"),"last_confirmed_at":at}
+            elif not self.registered_controllers:
+                if isinstance(self.client_count_state,dict) and self.client_count_state.get("controllers"):
+                    self.registered_controllers=tuple(sorted(self.client_count_state["controllers"]))
+                elif isinstance(self.radio_observation,dict) and self.radio_observation.get("controllers"):
+                    self.registered_controllers=tuple(sorted(self.radio_observation["controllers"]))
             self.meta={"published_at":now,"field_validated":False,"mode":"diagnostic",
                 "coherent_controllers":result.get("coherent_controllers"),
                 "expected_controllers":result.get("expected_controllers"),
@@ -205,18 +231,102 @@ class DiagnosticView:
             at=self.meta.get("published_at");now=int(self.clock())
             return {"type":"publication","revision":self.publication_revision,
                     "available":bool(self.meta.get("available") and at is not None and 0<=now-at<=20)}
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",
-             channel="",sort="name",grain="radio",export=False):
+    def cluster_continuity(self):
+        """Read-only snapshot of registered controllers and last confirmed links preserved across stale cycles."""
+        with self.lock:
+            return (
+                self.registered_controllers,
+                {k: dict(v) for k, v in self.last_cluster_links.items()},
+                {k: dict(v) for k, v in self.last_cluster_timing.items()},
+            )
+
+    def cluster_load_context(self, now):
+        """Return preserved last valid cluster loads and freshness-checked Active AP fallback."""
+        with self.lock:
+            last_loads = {k: deepcopy(v) for k, v in self.last_cluster_load.items()}
+            live = bool(
+                self.meta.get("available")
+                and not self.meta.get("paused")
+                and 0 <= now - self.meta.get("published_at", 0) <= 20
+            )
+            fallback = None
+            if live and isinstance(self.active_ap_fallback, dict) and self.active_ap_fallback.get("available"):
+                fb = deepcopy(self.active_ap_fallback)
+                fresh_rows = [
+                    r for r in (fb.get("rows") or ())
+                    if isinstance(r.get("observed_at"), (int, float)) and 0 <= now - r["observed_at"] <= 150
+                ]
+                if fresh_rows:
+                    if len(fresh_rows) != len(fb.get("rows") or ()):
+                        fb["rows"] = fresh_rows
+                        fb["coverage"] = len(fresh_rows)
+                        fb["observed_controllers"] = [r["controller"] for r in fresh_rows]
+                        fb["verified_active_total"] = None
+                        fb["total_withheld_reason"] = "incomplete_coverage"
+                        fb["active_spread"] = {"max": None, "min": None, "spread": None, "max_controllers": [], "min_controllers": []}
+                        for r in fb["rows"]:
+                            r["active_share_percent"] = None
+                    fallback = fb
+            return last_loads, fallback
+    def _radio_observation_context(self, now, *, controller="", band="", query=""):
+        """Evaluate publication, per-controller 9-state status, and bounded reference-only rows at read time."""
+        pub_state=evaluate_publication_status(self.meta, now, pending_writes=self.pending_writes_blocked)
+        ctrl_map={}
+        raw_obs=self.radio_observation if isinstance(self.radio_observation, dict) else None
+        if raw_obs is not None:
+            for cname, info in sorted((raw_obs.get("controllers") or {}).items()):
+                ctrl_map[cname]=evaluate_controller_radio_status(
+                    cname,
+                    info.get("pipeline"),
+                    now=now,
+                    strict_fresh=bool(info.get("strict_fresh")),
+                    identified_count=int(info.get("identified_count") or 0),
+                    unidentified_count=int(info.get("unidentified_count") or 0),
+                    raw_service_count=int(info.get("raw_service_count") or 0),
+                    identification_reason=info.get("identification_reason"),
+                    db_status=info.get("db_status", "not_applicable"),
+                    last_db_commit_at=info.get("last_db_commit_at"),
+                    storage_error=self.meta.get("storage_error") or ("pending_writes" if self.pending_writes_blocked else None),
+                    publication_state=pub_state,
+                )
+        if controller:
+            ctrl_items=[ctrl_map[controller]] if controller in ctrl_map else []
+            ctrl_basis="filtered_controllers"
+        else:
+            ctrl_items=[ctrl_map[k] for k in sorted(ctrl_map)]
+            ctrl_basis="registered_controllers"
+        # Reference-only unidentified rows are exposed only while publication is healthy,
+        # never mixed into confirmed physical AP/Radio rows, Store, or QualityLedger.
+        unidentified={"count":0,"basis":"raw_radio_summary_not_physically_identified","truncated":False,"rows":[]}
+        if raw_obs is not None and pub_state["status"]=="ok":
+            ref=raw_obs.get("unidentified_reference") or {}
+            ref_rows=list(ref.get("rows") or ())
+            if controller:
+                ref_rows=[r for r in ref_rows if r.get("controller")==controller]
+            if band:
+                ref_rows=[r for r in ref_rows if band_matches(r.get("band"), band)]
+            if query:
+                ref_rows=[r for r in ref_rows if any(
+                    query in str(r.get(k) if r.get(k) is not None else "").casefold()
+                    for k in ("ap_name","controller","band","channel","identification_reason")
+                )]
+            filtered_out=bool(controller or band or query)
+            total_ref=len(ref_rows) if filtered_out else int(ref.get("count", len(ref_rows)))
+            unidentified={
+                "count":total_ref,
+                "basis":"raw_radio_summary_not_physically_identified",
+                "truncated":bool(len(ref_rows)>MAX_UNIDENTIFIED_REFERENCES or (not filtered_out and ref.get("truncated"))),
+                "rows":[dict(r) for r in ref_rows[:MAX_UNIDENTIFIED_REFERENCES]],
+            }
+        return pub_state, ctrl_map, ctrl_items, ctrl_basis, unidentified
+
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group=""):
         validate_filters(controller,band)
         if not isinstance(freshness,str) or freshness not in ("","observed","stale_or_unconfirmed"):
             raise ValueError("invalid Radio freshness filter")
-        if not isinstance(risk_status,str) or (risk_status not in ("", "attention") and risk_status not in _POLICY_STATES):
+        if not isinstance(risk_status,str) or (risk_status and risk_status not in _POLICY_STATES):
             raise ValueError("invalid Radio policy status filter")
-        if channel and (not isinstance(channel,str) or not re.fullmatch(r"[1-9][0-9]{0,2}",channel) or int(channel)>255):
-            raise ValueError("invalid channel")
-        if sort not in ("name","risk","utilization","interference","recent") or grain not in ("radio","ap"):
-            raise ValueError("invalid observation order or grouping")
-        if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=(5000 if export else 100):
+        if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
         ip_token=self.token("inventory-ip\0"+str(ipaddress.ip_address(inventory_ip))) if inventory_ip else None
@@ -224,10 +334,10 @@ class DiagnosticView:
             raise ValueError("invalid AP group")
         group_token=self.token("inventory-group\0"+ap_group) if ap_group else None
         with self.lock:
-            meta=dict(self.meta);meta.pop("operations",None)
-            checked_at=self.clock()
-            now=int(checked_at)
+            meta=dict(self.meta);meta.pop("operations",None);now=int(self.clock())
             stale=not meta.get("available") or not 0<=now-meta.get("published_at",0)<=20
+            pub_state,ctrl_map,ctrl_items,ctrl_basis,unidentified=self._radio_observation_context(
+                now,controller=controller,band=band,query=query)
             if ap_radio_token is not None:
                 physical=self.ap_index.get(ap_radio_token)
                 rows=[r for r in self.rows if physical is not None and self.ap_index.get(r["id"])==physical]
@@ -236,8 +346,6 @@ class DiagnosticView:
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
-            if channel:
-                rows=[r for r in rows if str(r["channel"])==channel]
             if ip_token or group_token:
                 eligible={token for token,(ip,group,until) in self.inventory_filters.items()
                           if not stale and now<until and (not ip_token or ip_token==ip)
@@ -252,33 +360,23 @@ class DiagnosticView:
             if risk_status:
                 # Match the same expiry-masked state as the public response,
                 # not a retained internal score or historical Incident state.
-                wanted = ATTENTION_RISK_STATES if risk_status=="attention" else {risk_status}
                 rows=[r for r in rows if
-                      (r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN") in wanted]
-            if sort=="risk":
-                rows.sort(key=lambda r:_RISK_ORDER.get(r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN",4))
-            elif sort!="name":
-                metric="observed_at" if sort=="recent" else sort
-                rows.sort(key=lambda r: (r[metric] is None, -(r[metric] or 0)))
-            if grain=="ap":
-                # Only the physical identity recorded at collection can group Radios.
-                # The public row carries an opaque Radio anchor, never the hardware ID.
-                groups={}
-                for row in rows:
-                    physical=self.ap_index.get(row["id"])
-                    if physical:
-                        groups.setdefault(physical,[]).append(row)
-                rows=[group[0] for group in groups.values()]
+                      (r["risk_status"] if _quality_visible(r,stale,now) else "UNKNOWN")==risk_status]
+            all_classifications=[
+                classify_radio_row(
+                    r,
+                    now=now,
+                    strict_fresh=not stale and r["freshness"]=="observed",
+                    publication_state=pub_state,
+                    controller_state=ctrl_map.get(r["controller"]),
+                    attested=_quality_visible(r,stale,now),
+                )
+                for r in rows
+            ]
             data=[]
-            for r in rows[(page-1)*size:page*size]:
+            start=(page-1)*size
+            for r,row_cls in zip(rows[start:start+size],all_classifications[start:start+size]):
                 x=dict(r)
-                complete=x.pop("_rf_complete")
-                counts=x.pop("_rf_counts")
-                if not export:
-                    x["rf_assessment"]=_rf_assessment(r,complete,counts,self.rf_approvals.get(r["controller"],{}),
-                                                      checked_at,meta.get("published_at",0),stale or meta.get("paused"))
-                if grain=="ap":
-                    x["ap_summary"]=_ap_summary(groups[self.ap_index[r["id"]]],stale,now)
                 if stale:x["freshness"]="stale_or_unconfirmed"
                 anchor=x.pop("ap_anchor",None)
                 if not stale and x["freshness"]=="observed" and anchor:
@@ -288,7 +386,37 @@ class DiagnosticView:
                 else:x["ap_anchor"]=None
                 if not _quality_visible(r,stale,now):
                     x.update(quality="unvalidated",quality_score=None,risk_status="UNKNOWN",approval=None,approval_until=None,incident_id=None)
+                x.update(row_cls)
+                x["observation_attention"]=evaluate_radio_observation_attention(
+                    x,
+                    eligible=not stale and bool(row_cls.get("display_fresh")),
+                    unavailable_reason=row_cls.get("observation_reason"),
+                )
+                if token is not None and r["controller"] in ctrl_map:
+                    x["controller_radio_status"]=dict(ctrl_map[r["controller"]])
                 data.append(x)
+            radio_summary=build_radio_observation_summary(
+                publication_state=pub_state,
+                controller_items=ctrl_items,
+                row_classifications=all_classifications,
+                unidentified_reference=unidentified if token is None and ap_radio_token is None and not freshness and not risk_status else {
+                    "count":0,"basis":"raw_radio_summary_not_physically_identified","truncated":False,"rows":[]
+                },
+                controller_basis=ctrl_basis,
+            )
+            client_count=evaluate_client_count_view(
+                self.client_count_state,
+                self.meta,
+                now,
+                pending_writes=self.pending_writes_blocked,
+                controller=controller,
+                band=band,
+                query=query,
+                freshness=freshness,
+                risk_status=risk_status,
+                inventory_ip=inventory_ip,
+                ap_group=ap_group,
+            )
             if stale:
                 for k in ("coherent_controllers","mapped_radios","active_clients","unresolved_radios","client_conflicts"):meta[k]=None
                 meta["available"]=False;meta["cluster"]=None
@@ -323,7 +451,8 @@ class DiagnosticView:
                         if resource.get("status")=="observed" and (until is None or now>=until
                             or not 0<=now-resource["observed_at"]<=(360 if label=="memory" else 240)):
                             resource.update(status="stale",data=None)
-            return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows)}
+            return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows),
+                    "radio_observation":radio_summary,"client_count":client_count}
     def physical_interest_target(self, anchor):
         """Return a private identity only for a Radio with a validated AP mapping."""
         with self.lock:

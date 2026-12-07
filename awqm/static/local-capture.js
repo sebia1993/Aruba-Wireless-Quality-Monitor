@@ -3,7 +3,10 @@
   const commands = new Map([
     ["show cpuload", "cpu"], ["show ap radio-summary", "radio"], ["show ap database long", "inventory"],
     ["show ap active details", "active"], ["show ap bss-table", "bss"], ["show ap association", "association"],
-    ["show ap debug client-table", "client"], ["show ap arm neighbors", "neighbors"]
+    ["show ap debug client-table", "client"], ["show ap arm neighbors", "neighbors"],
+    ["show lc-cluster group-membership", "cluster-membership"],
+    ["show lc-cluster load distribution ap", "cluster-ap-load"],
+    ["show lc-cluster load distribution client", "cluster-client-load"]
   ]);
   const detailCommands = new Set(["show ap debug client-table", "show ap arm neighbors"]);
   const transport = {complete:"수신 완료", timeout:"타임아웃", disconnected:"연결 종료", cancelled:"수집 취소",
@@ -131,8 +134,7 @@
     $("capture-notice").dataset.incomplete = "false";
     $("capture-notice").textContent = "열람 권한이 만료되었습니다. 최근 원문 열기를 누르거나 다시 열어 확인하세요.";
     if (evidenceIdentity) {
-      $("capture-notice").textContent = "이 시점의 원문 열람이 만료되었습니다. " +
-        (evidenceIdentity.radioSource ? "선택한 AP 상세에서 다시 여세요." : "장애 근거에서 다시 여세요.");
+      $("capture-notice").textContent = "이 시점의 원문 열람이 만료되었습니다. 장애 근거에서 다시 여세요.";
       return;
     }
     const ownerSlot = snapshot?.slots.find(s => s.id === viewer.slotId);
@@ -259,7 +261,6 @@
     details.open = true;
     details.append(el("summary", title), content);
     parent.append(details);
-    return details;
   }
   function renderRawConsole(result) {
     const consoleBox = el("div");
@@ -355,8 +356,7 @@
 
     let lead = "";
     if (evidenceIdentity) {
-      lead = (evidenceIdentity.radioSource ? "선택한 AP의 수집 원문" : "선택한 장애 근거의 수집 원문") +
-        (capturedText ? " · 수집 시각 " + capturedText : "");
+      lead = "선택한 장애 근거의 수집 원문" + (capturedText ? " · 수집 시각 " + capturedText : "");
     } else if (metaContext?.availability === "unattributable" && isPrev) {
       lead = "해당 명령의 응답인지 확인할 수 없어 이 시도의 원문은 제공되지 않습니다. 아래 원문은 이전 실행입니다.";
     } else if (metaContext?.availability === "capacity_limited" && isPrev) {
@@ -388,29 +388,22 @@
       result.command
     ].filter(Boolean).join(" · ");
 
-    function fullParsed() {
-      const wrap = renderParsedTables(result);
-      const fixedDiag = el("div");
-      fixedDiag.id = "capture-snapshot-diagnostics";
-      const bssMismatchNote = renderBssTotals(fixedDiag, result);
-      for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
-      wrap.append(fixedDiag);
-      const contextNode = el("p");
-      contextNode.id = "capture-page-context";
-      contextNode.hidden = true;
-      wrap.append(contextNode);
-      shownSnapshot = {slotId: ownerSlot?.id || viewer?.slotId, command: result.command,
-        runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
-      renderPageContext();
-      return wrap;
-    }
-    if (evidenceIdentity?.radioSource) {
-      apCapture.render(panel,result,{section,renderRawConsole,fullParsed});
-    } else {
-      section(panel, "① SSH 수신 원문", renderRawConsole(result));
-      section(panel, "② 정규화 후 텍스트", captureEditor.renderNormalizedText(result));
-      section(panel, "③ 파싱된 표", fullParsed());
-    }
+    section(panel, "① SSH 수신 원문", renderRawConsole(result));
+    section(panel, "② 정규화 후 텍스트", captureEditor.renderNormalizedText(result));
+    const wrap = renderParsedTables(result);
+    const fixedDiag = el("div");
+    fixedDiag.id = "capture-snapshot-diagnostics";
+    const bssMismatchNote = renderBssTotals(fixedDiag, result);
+    for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
+    wrap.append(fixedDiag);
+    const contextNode = el("p");
+    contextNode.id = "capture-page-context";
+    contextNode.hidden = true;
+    wrap.append(contextNode);
+    shownSnapshot = {slotId: ownerSlot?.id || viewer?.slotId, command: result.command,
+      runId: result.run_id, structure: result.diagnostics?.structure, contextNode, bssMismatchNote, previous: isPrev};
+    renderPageContext();
+    section(panel, "③ 파싱된 표", wrap);
   }
   async function load(explicitSnapshotId = null, retryContext = null) {
     captureEditor.clearHighlights();
@@ -423,8 +416,12 @@
     const menu = $("capture-command");
     const slotId = menu.dataset.slot;
     const command = menu.value;
-    const ownerSlot = snapshot?.slots.find(s => s.id === slotId);
-    const ownerSource = ownerSlot?.sources.find(s => s.command === command);
+    const ownerSlot = snapshot?.slots.find(s => s.id === slotId) || (
+      evidenceIdentity && evidenceIdentity.owner === slotId
+        ? {id: slotId, profile: {host: menu.dataset.host || ""}, sources: []}
+        : null
+    );
+    const ownerSource = ownerSlot?.sources?.find(s => s.command === command) || null;
     $("capture-data").replaceChildren();
     $("capture-meta").textContent = ownerSlot ? deviceName(ownerSlot) + " · " + command : command;
     $("capture-notice").textContent = "";
@@ -491,8 +488,7 @@
       viewer.grantExpires = Date.now() + opened.expires_in_ms;
       grantTimer = setTimeout(() => expireRecentGrant(grantKey), Math.max(0, opened.expires_in_ms));
       const {capture} = await request({action:"view", id:ownerSlot.id, command:opened.command,
-        run_id:opened.run_id, snapshot_id:opened.snapshot_id, view:grantKey,
-        ...(evidenceIdentity?.radioSource && evidenceIdentity.selection ? {selection:evidenceIdentity.selection} : {})});
+        run_id:opened.run_id, snapshot_id:opened.snapshot_id, view:grantKey});
       if (!current()) return;
       if (!capture || !capture.expires_in_ms) {
         expireRecentGrant(grantKey);
@@ -510,7 +506,7 @@
       }
       const sourceAtCapture=evidenceIdentity && ownerSource?.run_id!==capture.run_id ? null : ownerSource;
       showData(capture, ownerSlot, sourceAtCapture, viewer);
-      if(evidenceIdentity) $("capture-meta").prepend(evidenceIdentity.revision?"선택한 장애 근거 시점 · ":"선택한 Radio 관측 시점 · ");
+      if(evidenceIdentity) $("capture-meta").prepend("선택한 장애 근거 시점 · ");
     } catch (e) {
       if (!current()) return;
       releaseViewerGrant();
@@ -531,15 +527,15 @@
       }
     }
   }
-  function open(slot, source, binding = null) {
+  function open(slot, source, binding = null, pinnedSnapshotId = null) {
     evidenceIdentity=binding;
-    openerIdentity = {slotId:slot.id, command:source.command,element:binding?document.activeElement:null};
+    openerIdentity = {slotId:slot.id, command:source.command,element:document.activeElement};
     const menu = $("capture-command");
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;
     menu.replaceChildren();
-    menu.disabled=Boolean(binding);
-    const candidates = binding ? [source] : (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
+    menu.disabled=Boolean(binding || pinnedSnapshotId);
+    const candidates = (binding || pinnedSnapshotId) ? [source] : (slot.sources || []).filter(s => s.command === source.command || commands.has(s.command));
     for (const item of candidates) {
       const stamp=binding?.captured_at ?? item.capture?.captured_at;
       const capAt = stamp ? formatKst(stamp) : null;
@@ -550,7 +546,7 @@
     }
     menu.value = source.command;
     if (!dialog.open) dialog.showModal();
-    load(binding?.snapshot_id);
+    load(binding?.snapshot_id || pinnedSnapshotId);
   }
   function openLatest() {
     if (!viewer || evidenceIdentity) return;
@@ -571,7 +567,51 @@
     open(slot, source, binding);
     return true;
   }
-  window.localCapture = {open, openEvidence, clear:clearDialog, update, checkLease};
+  function openRecentCapture(binding) {
+    if (!binding || !binding.owner || !binding.command || !commands.has(binding.command)
+        || !binding.snapshot_id || !binding.run_id || !Number.isSafeInteger(binding.captured_at)) return false;
+    const slot = snapshot?.slots.find(item => item.id === binding.owner);
+    const liveSource = slot?.sources?.find(item => item.command === binding.command);
+    if (slot && liveSource && liveSource.capture?.snapshot_id === binding.snapshot_id) {
+      open(slot, liveSource, null);
+      return true;
+    }
+    const targetSlot = slot || {id: binding.owner, profile: {host: ""}, sources: []};
+    const source = {
+      command: binding.command,
+      label: binding.label || binding.command,
+      run_id: binding.run_id,
+      capture: {snapshot_id: binding.snapshot_id, run_id: binding.run_id, captured_at: binding.captured_at, availability: "available"},
+    };
+    open(targetSlot, source, null, binding.snapshot_id);
+    return true;
+  }
+  function openDiagnosticCapture(ownerId, command, fallbackSource = null) {
+    if (!ownerId || !command) return false;
+    const slot = snapshot?.slots.find(item => item.id === ownerId);
+    const liveSource = slot?.sources?.find(item => item.command === command);
+    if (slot && liveSource) {
+      open(slot, liveSource, null);
+      return true;
+    }
+    const cap = fallbackSource?.capture;
+    if (cap && cap.snapshot_id && cap.run_id && Number.isSafeInteger(cap.captured_at)) {
+      return openRecentCapture({
+        owner: ownerId,
+        command,
+        label: fallbackSource?.label || command,
+        snapshot_id: cap.snapshot_id,
+        run_id: cap.run_id,
+        captured_at: cap.captured_at,
+      });
+    }
+    if (slot && fallbackSource) {
+      open(slot, fallbackSource, null);
+      return true;
+    }
+    return false;
+  }
+  window.localCapture = {open, openEvidence, openRecentCapture, openDiagnosticCapture, clear:clearDialog, update, checkLease};
   $("capture-retry").addEventListener("click", retryRead);
   $("capture-close").addEventListener("click", closeViewer);
   $("capture-command").addEventListener("change", () => load());

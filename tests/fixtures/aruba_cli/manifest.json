@@ -485,6 +485,125 @@
       "expected_count": null,
       "expected_reason": "UNEXPECTED_TRAILING_DATA",
       "expected_warnings": []
+    },
+    {
+      "id": "radio_long_ap_name_01",
+      "file": "radio_long_ap_name_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "52-character synthetic AP names with properly widened columns to verify zero truncation"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "db_long_ap_name_01",
+      "file": "db_long_ap_name_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_long",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "52-character synthetic AP names in wide AP Database table"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "db_long_ap_overflow_neg_01",
+      "file": "db_long_ap_overflow_neg_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_long",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Overlong AP name colliding across fixed Group column without separator must fail closed"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "AMBIGUOUS_COLUMN_BOUNDARY",
+      "expected_warnings": []
+    },
+    {
+      "id": "bss_special_ssid_01",
+      "file": "bss_special_ssid_01.txt",
+      "command": "show ap bss-table",
+      "format_family": "aos8_bss_8_9_8_10",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-bss-table.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic SSIDs containing spaces and special characters (parentheses, #, &, -, _)"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "assoc_special_ssid_01",
+      "file": "assoc_special_ssid_01.txt",
+      "command": "show ap association",
+      "format_family": "aos8_association",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-assoc.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Synthetic association rows with SSIDs containing spaces, brackets, parentheses, and &"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": []
+    },
+    {
+      "id": "radio_async_syslog_neg_01",
+      "file": "radio_async_syslog_neg_01.txt",
+      "command": "show ap radio-summary",
+      "format_family": "aos8_radio_summary",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-radio-sum.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Async syslog line injected mid-table must fail closed instead of dropping or corrupting rows"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_ROW_COUNT_MISMATCH",
+      "expected_warnings": []
+    },
+    {
+      "id": "assoc_async_banner_neg_01",
+      "file": "assoc_async_banner_neg_01.txt",
+      "command": "show ap association",
+      "format_family": "aos8_association",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-assoc.htm"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Async console banner notice injected mid-table must fail closed"
+      ],
+      "expected_status": "parse_error",
+      "expected_count": null,
+      "expected_reason": "TABLE_ROW_COUNT_MISMATCH",
+      "expected_warnings": []
     }
   ]
 }

@@ -3,7 +3,6 @@ import json
 import math
 from pathlib import Path
 
-from tools.browser_navigation import open_view
 from playwright.sync_api import expect
 
 
@@ -29,7 +28,8 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
-        menu = open_view(page, view)
+        menu = page.locator(f'nav button[data-view="{view}"]')
+        menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.
@@ -52,21 +52,24 @@ def check_page(page, views, width, height, dpi, zoom, theme):
         }""")
         if issues:
             raise AssertionError(f"Layout {width}x{height}/{dpi}/{zoom}/{view}: {issues}")
-    open_view(page, "radios")
-    page.locator("#search").fill("DEMO-BROWSER-0001")
-    page.get_by_role("button", name="DEMO-BROWSER-0001", exact=True).click()
+    page.locator('[data-view="observations"]').click()
+    page.locator('#obs-hub button[data-obs-tab="ap"]').click()
+    page.locator('#obs-hub button[data-ap-subview="radios"]').click()
+    page.locator("#obs-hub-query").fill("DEMO-BROWSER-0001")
+    page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+    page.locator("#obs-hub").get_by_role("button", name="DEMO-BROWSER-0001", exact=True).click()
     expect(page.locator("#detailBody")).to_contain_text("DEMO-BROWSER-0001")
     page.locator("#close").click()
     expect(page.locator("#detail")).to_be_hidden()
-    page.locator("#search").fill("")
+    page.locator("#obs-hub-query").fill("")
+    page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     return {"physical_pixels":[width,height], "display_scale":dpi, "browser_zoom":zoom,
             "system_theme":theme, "css_viewport":observed[:2], "device_pixel_ratio":observed[2]}
 
 
 def display_matrix(playwright, channels, root, url, spki, cookies):
-    views = {"overview":"#content .kpis", "radios":"#content .table-wrap tbody tr",
-             "clients":"#content .table-wrap tbody tr", "history":"#content .pager",
-             "admin":"#content button"}
+    views = {"overview":"#content .kpis", "observations":"#obs-hub .obs-hub-body .table-wrap tbody tr",
+             "incidents":"#incidents-hub .inc-tabs", "admin":"#content button"}
     results = {}
     for channel in channels:
         results[channel] = {"cases":[]}

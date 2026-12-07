@@ -19,10 +19,23 @@ import sys
 import time
 
 from . import dpapi
-from .collector import HostKeyUnapproved, PinnedSSH
+from .collector import (
+    HostKeyUnapproved,
+    PinnedSSH,
+    SSH_AUTH_TIMEOUT,
+    SSH_BANNER_TIMEOUT,
+    SSH_CHANNEL_TIMEOUT,
+    SSH_CONNECT_TIMEOUT,
+)
 from .controller_identity import valid_hostname
 from .service_config import ID, USER
-from .ssh_shell import ShellPromptTimeout, ShellSession, is_ssh_disconnect
+from .ssh_shell import (
+    SSHAlgorithmIncompatible,
+    ShellPromptTimeout,
+    ShellSession,
+    is_ssh_algorithm_incompatible,
+    is_ssh_disconnect,
+)
 
 
 def _validate_username(username):
@@ -515,12 +528,12 @@ class _DeviceSocket(socket.socket):
             self.close()
             raise ConnectionAbortedError(errno.ECONNABORTED, "장비 연결을 중지했습니다.")
 
-    def connect_device(self, host, port):
+    def connect_device(self, host, port, timeout=SSH_CONNECT_TIMEOUT):
         self._check()
         self.setblocking(False)
         result = self.connect_ex((host, port))
         if result in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, errno.EINTR):
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + timeout
             while True:
                 self._check()
                 remaining = deadline - time.monotonic()
@@ -532,7 +545,7 @@ class _DeviceSocket(socket.socket):
                     break
         if result:
             raise OSError(result, os.strerror(result))
-        self.settimeout(10)
+        self.settimeout(timeout)
 
     def send(self, data, flags=0):
         # Paramiko writes each encrypted packet here, including authentication.
@@ -550,8 +563,8 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped):
-        super().__init__(profile.host, profile.known_hosts, port=port)
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT):
+        super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
         self.stopped = stopped
         self._device_socket = None
@@ -591,9 +604,10 @@ class _DeviceSSH(PinnedSSH):
         self._device_socket = sock
         try:
             if sock is not None:
-                sock.connect_device(self.host, self.port)
+                sock.connect_device(self.host, self.port, timeout=self.connect_timeout)
             client.connect(self.host, port=self.port, username=username, sock=sock,
-                           timeout=10, banner_timeout=15, auth_timeout=15, channel_timeout=15,
+                           timeout=self.connect_timeout, banner_timeout=SSH_BANNER_TIMEOUT,
+                           auth_timeout=SSH_AUTH_TIMEOUT, channel_timeout=SSH_CHANNEL_TIMEOUT,
                            auth_strategy=Password(username, verified_password))
         except BaseException:
             if sock is not None:
@@ -613,19 +627,21 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped)
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:
         raise HostKeyMismatch("장비의 SSH 키가 known_hosts 항목과 일치하지 않습니다.") from None
-    except Exception:
+    except Exception as exc:
         if stopped is not None and stopped.is_set():
             raise ConnectionAbortedError("장비 연결을 중지했습니다.") from None
+        if is_ssh_algorithm_incompatible(exc) and not isinstance(exc, SSHAlgorithmIncompatible):
+            raise SSHAlgorithmIncompatible("장비의 SSH 알고리즘(KEX/호스트키/암호화)이 보안 정책과 호환되지 않습니다.") from None
         raise
     session = ShellSession(transport)
     try:

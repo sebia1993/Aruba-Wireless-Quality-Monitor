@@ -4,43 +4,11 @@ from .model import Radio, number, delta
 def risk(v, warn, danger):
     return 100 if v >= danger else 50 if v >= warn else 0
 
-
-# Metric, warning threshold, danger threshold, maximum point deduction, inclusive.
-# Noise uses strict bounds: exactly -80 dBm is in the warning band.
-_RADIO_SCORE_BANDS = (("utilization", 50, 75, 50, True),
-                      ("interference", 10, 30, 30, True),
-                      ("noise", -90, -80, 20, False))
-
-
-def _radio_deductions(utilization, interference, noise):
-    points = []
-    for value, (_, warning, danger, weight, inclusive) in zip((utilization, interference, noise), _RADIO_SCORE_BANDS):
-        if value > danger or inclusive and value == danger:
-            points.append(weight)
-        elif value > warning or inclusive and value == warning:
-            points.append(weight // 2)
-        else:
-            points.append(0)
-    return points
-
-
-def explain_radio_metrics(utilization, interference, noise):
-    """Balanced score and its largest deduction for already validated values."""
-    points = _radio_deductions(utilization, interference, noise)
-    score = 100 - sum(points)
-    peak = max(points)
-    if peak == 0:
-        return score, None
-    metric, warning, danger, weight, inclusive = _RADIO_SCORE_BANDS[points.index(peak)]
-    high = peak == weight
-    return score, {"metric":metric, "level":"danger" if high else "warning",
-                   "threshold":danger if high else warning, "inclusive":inclusive, "points":peak}
-
-
 def radio_score(row: Radio):
     if not row.valid:
         return None
-    return 100 - sum(_radio_deductions(row.utilization, row.interference, row.noise))
+    nf = 100 if row.noise > -80 else 50 if row.noise > -90 else 0
+    return int(100 - .5*risk(row.utilization,50,75) - .3*risk(row.interference,10,30) - .2*nf)
 
 def retry_ratio(sent, retried):
     if sent is None or retried is None or sent < 100 or not 0 <= retried <= sent:

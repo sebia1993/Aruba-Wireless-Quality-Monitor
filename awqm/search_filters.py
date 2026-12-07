@@ -3,8 +3,8 @@ from collections import Counter, defaultdict
 import re
 
 _CONTROLLER = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
-_BANDS = frozenset(("2.4GHz", "5GHz", "6GHz"))
-ATTENTION_RISK_STATES = frozenset(("WATCH", "DETECTED", "PERSISTENT", "RECOVERING"))
+_KNOWN_BANDS = frozenset(("2.4GHz", "5GHz", "6GHz"))
+_BANDS = frozenset(("2.4GHz", "5GHz", "6GHz", "unknown"))
 
 
 def validate_filters(controller="", band=""):
@@ -14,8 +14,16 @@ def validate_filters(controller="", band=""):
         raise ValueError("invalid band filter")
 
 
+def band_matches(value, band=""):
+    if not band:
+        return True
+    if band == "unknown":
+        return not value or value not in _KNOWN_BANDS
+    return value == band
+
+
 def matches(row, controller="", band=""):
-    return (not controller or row["controller"] == controller) and (not band or row["band"] == band)
+    return (not controller or row["controller"] == controller) and band_matches(row.get("band"), band)
 
 
 def inventory_search_claims(snapshots, workers, now):

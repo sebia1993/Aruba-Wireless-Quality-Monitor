@@ -14,30 +14,6 @@ CHECKS=frozenset(("nf_dbm","utilization_percent","interference_percent",
     "service_radio_mode","observation_timing"))
 VERSION=re.compile(r"^8\.\d+\.\d+\.\d+$")
 FINGERPRINT=re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
-IDENTITY_MAX_AGE = 660
-IDENTITY_RESULTS = frozenset(("verified", "firmware_mismatch", "model_mismatch", "host_key_mismatch"))
-
-
-def approval_status(evidence, now, publication_current=True):
-    """Display the current approval reason without exposing protected attestation data."""
-    if not isinstance(evidence, dict):
-        return "unavailable"
-    status = evidence.get("status")
-    if status == "unconfigured":
-        return status
-    valid_until = evidence.get("valid_until")
-    if type(valid_until) is not int:
-        return "unavailable"
-    if now >= valid_until:
-        return "expired"
-    identity_until = evidence.get("identity_until")
-    # A pinned-key rejection can block login before a version can be read.
-    if status == "host_key_mismatch" and identity_until is None and publication_current:
-        return status
-    if (status in IDENTITY_RESULTS and publication_current
-            and type(identity_until) is int and now <= identity_until):
-        return status
-    return "identity_pending"
 
 def version_identity(text):
     # AOS 8 documented model/version line; ambiguous or different format
@@ -78,7 +54,7 @@ class Approval:
     def permits(self,identity,key,observed_at,now,version_at):
         return (identity==(self.model,self.firmware) and key==self.host_key
                 and self.approved_at<=version_at<=observed_at<=now<self.valid_until
-                and now-version_at<=IDENTITY_MAX_AGE)
+                and now-version_at<=660)
 
 def load_approvals(cfg,now=None):
     path=safe_path(cfg.root,"config/radio-validation.json")
@@ -111,3 +87,9 @@ def load_approvals(cfg,now=None):
         tag=hashlib.sha256(json.dumps({"site":cfg.site,"contract":CONTRACT,"record":d},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         out[target.id]=Approval(target.id,target.ip,d["model"],d["firmware"],d["host_key"],d["approved_at"],d["valid_until"],tag)
     return out
+
+
+def preflight_summary(root, *, now=None):
+    """Evaluate all local field-approval and service config manifests under ``root``."""
+    from .preflight import evaluate_preflight
+    return evaluate_preflight(root, now=now)

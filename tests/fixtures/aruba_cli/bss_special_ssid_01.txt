@@ -1,0 +1,10 @@
+fm (forward mode): T-Tunnel, S-Split, D-Decrypt Tunnel, B-Bridge (s-standard, p-persistent, b-backup, a-always), n-anyspot
+cluster (cluster role): U-UAC, A-AAC, sU-Standby UAC, sA-Standby AAC
+Aruba AP BSS Table
+------------------
+bss                ess                    port  ip          band/ht-mode/bandwidth  ch/EIRP/max-EIRP  type  cur-cl  ap name     in-t(s)  tot-t           mtu   acl-state  acl  fm  flags  cluster  datazone
+---                ---                    ----  --          ----------------------  ----------------  ----  ------  -------     -------  -----           ---   ---------  ---  --  -----  -------  --------
+02:d4:7e:e6:17:50  Corp Guest Wi-Fi (2F)  N/A   192.0.2.40  5GHz/VHT/80MHz          52E/18.0/23.0     ap    2       LAB-AP-225  0        8d:13h:30m:28s  1300  -          95   T   D               no
+02:88:c7:41:64:60  Lab_Dev #1 & IoT-5G    N/A   192.0.2.41  6GHz/HE/160MHz          37S/15.0/21.8     ap    1       LAB-AP-635  0        8d:12h:44m:31s  1500  -          92   T   DTWx3           no
+Num APs:2
+Num Associations:3

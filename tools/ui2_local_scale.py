@@ -12,7 +12,6 @@ from threading import Thread
 import time
 from urllib.parse import urlsplit
 
-from tools.browser_navigation import open_stored_tables
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.desktop_web import desktop_server
@@ -114,8 +113,6 @@ def measure_view(browser, base, token, dimensions, zoom, unified, distribution):
         page.goto(base + ("/" if unified else "/devices") + "#settings=" + token)
         nav = "#nav" if unified else "#device-nav"
         page.locator(nav + " [data-view=observations]").click()
-        if unified and page.locator("#local-observation-pane").count():
-            open_stored_tables(page)
         page.locator("#table").select_option("Radio")
         rows = page.locator("#readings tbody tr")
         expect(rows).to_have_count(100, timeout=20000)

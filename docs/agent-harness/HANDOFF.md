@@ -1,66 +1,76 @@
-# 1.0.25 후보 · AP 추세 확대와 선택한 AP의 CLI 원문
+# AWQM 지속 개선 통합 후보 인계 (`feature/awqm-continuous-improvement` · `1.0.28`)
 
-작업 브랜치는 `feature/ui2-four-screen-console`이다. 1.0.24 후보를 기준으로 수집 원문과 Radio의 연결을 `589cb76196be88039571af11b2dddf06bf6524a4`, 추세 확대·원문 탐색·설치 검증을 `2f86bb2f77cc686fd073ba2c0c12b22d12d3b4d6`에 반영했다. 기존 캡처 처리와 동명 AP 회귀 시험을 포함한 빌드 SHA는 `e25aa9846077ae86fd8f23db76c3ffb547b32c54`다. [사용법과 실제 화면](../UI_2_OPERATIONS.md#1025에서-한-ap의-추세와-수집-원문-확인하기)
+- **작업 브랜치**: `feature/awqm-continuous-improvement` (통합 기준 `origin/main`: `122e139b95295c9047fef61fd1e43f730c389598`, `v1.0.27` · `main` 직접 수정 없음)
+- **통합 구성**: `origin/main`의 7메뉴 개편(`RE-001~RE-009`) 및 안정성·동시성·유지보수성 개선(`Phase 1~4`)을 100% 보존하고, 지속 개선 브랜치의 고유 변경만 병합했다(구형 4화면 콘솔 UI 기반 계층 및 `tests/test_ap_capture_scope.py` 제외).
+  - `awqm/maintenance.py`: `Maintenance(..., *, cadence_clock=time.monotonic)` 및 `due()` 적용으로 벽시계/NTP 보정에 독립적인 5분 쿨다운 보장 (`main`의 `restore_new` `with Store(...)` 정리 유지).
+  - 데이터 무결성·수명주기 회귀 테스트 8종 통합: `test_background_maintenance.py`, `test_maintenance.py`, `test_diagnostic_history.py`, `test_operations_overview_client_coverage.py`, `test_private_bss_totals.py`, `test_report_jobs.py`, `test_storage_lifecycle.py`, `test_update_snapshot.py` 및 [지속 개선 기록](../CONTINUOUS_IMPROVEMENT_LOG.md).
+  - 후보 버전 `1.0.28` 상향(`VERSION.txt`, `awqm/__init__.py`).
+- **절대 불변 계약 유지**: `paramiko==5.1.0` / `cryptography==50.0.2`, SSH 호스트 키 변경 시 비밀번호 전송 전 차단, 공통 계정 인증 거부 시 신규 로그인 즉시 중단, 단일 WLC 내부 세션 1개·명령 1개 직렬 실행, CLI 합계 불일치·부분 실패 시 기존 최신 정상값 보존, 외부 CDN 0건·`innerHTML` 0건, `tools/windows_runtime.py:WEB_ASSETS` 일치.
+- **승인 범위 및 남은 현장 인수 항목**: Windows Full CI(6/6 Job) 및 `v1.0.28-rc.1` 현장 검증용 프리릴리스 발행까지 진행하며, `main` 병합·정식 릴리스는 현장 확인 후 별도 승인 대상이다. 실제 사내 Aruba AOS 8.10 WLC·AAA 연동 및 72시간 연속 운영(`FIELD_UNVERIFIED`), 실제 Windows 11 PC 트레이·배율 확인(`WINDOWS_TRAY_UNVERIFIED`)은 현장 인수 항목으로 남아 있다.
 
-| 확인한 내용 | 실행 결과 |
+---
+
+# AWQM 안정성·동시성·유지보수성 개선 인계 (`feature/awqm-stability-hardening`)
+
+- **작업 브랜치**: `feature/awqm-stability-hardening` (기준 `origin/main`: `9c67b237fe1c018734a2edd3264ef305bcc067cf`, `main` 직접 수정 없음)
+- **승인 범위**: 소유자 승인으로 `v1.0.22-rc.1` 현장 테스트용 **프리릴리스(Pre-release)** 게시 및 지정 수신자 배포 메일 발송까지 완료했다. `main` 병합과 정식 릴리스 전환은 현장 검증 후 별도 승인 대상이다.
+- **프리릴리스 산출물**: [v1.0.22-rc.1 프리릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.22-rc.1) · 빌드 소스 SHA `cbc027ccdd7bbd79287dca0f622f5994e633d155` · 단일 `AWQM.exe` (44,294,656 bytes) SHA-256 `03bea7993ddea946ea1e8f8d0fbbd53fef6d652b10562b5c1d662887ce34b233` (공개 다운로드 링크 재다운로드 바이트 대조 일치).
+- **절대 불변 계약 확인**: `paramiko==5.1.0` / `cryptography==50.0.2` 유지(레거시 RSA/SHA-1 비허용), SSH 호스트 키 불일치 시 비밀번호 전송 전 차단 유지, 공통 계정 `AuthenticationException` 시 신규 로그인 즉시 중단 유지, 단일 WLC 내부 SSH 세션 1개·명령 1개 직렬 실행 유지, CLI 합계 불일치·부분 실패 시 기존 최신 정상값 보존 유지, 프런트엔드 외부 CDN 0건·`innerHTML` 0건 유지, 단일 `AWQM.exe` 패키지 자원 목록(`tools/windows_runtime.py:WEB_ASSETS`) 일치 확인.
+
+## Phase별 커밋 기록
+
+| 단계 | 커밋 SHA | 주요 변경 |
+|---|---|---|
+| Phase 1 | `0198f047817e2848a2aa564a91e0997f9f732ec7` | 2단계 SSH 접속(1대 직렬 AAA 검증 → 제한 병렬 `BoundedSemaphore(4)` / 연결 타임아웃 6초 분리 / 세션 상한 64), `session.close()` 실패 시 장비 단위 격리(`isolated`/`close_failed`), `ssh_algorithm_incompatible` 분류 및 비식별 내부 예외 카운터(`awqm/internal_diagnostics.py`). |
+| Phase 2 | `f96dbb443112c214a1dc229d42d5f85e287053a0` | SQLite 연결 풀/WAL 튜닝(`busy_timeout=15000`, `synchronous=NORMAL`, 백업·체크포인트 시 `FULL`, `_same()` 정규화 JSON 문자열 빠른 비교), `BoundedLocalHTTPServer`(최대 동시 연결 24 / 소켓 타임아웃 10초), 데스크톱 안전 종료(`_ShutdownCoordinator`, `join(timeout=5.0)`, Windows `WM_QUERYENDSESSION`/`WM_ENDSESSION`). |
+| Phase 3 | `0f3f648cdbe7a7de52269a9ef99011602281e0ab` | `ssh_shell.py` 수신 대기(`select` 준비 대기 + 적응형 백오프 폴백), 비표준 CLI 양성/음성 fixture 7종(`tests/fixtures/aruba_cli/`) 추가, 현장 승인 설정 프리플라이트 진단(`awqm/preflight.py`, `launcher.py --preflight`, `/api/operations/preflight`). |
+| 통합 회귀 수정 | `362ab8610c86d97ef3304db3e726a36ff8dc145a` | 전체 1,074건 회귀 시험에서 발견한 두 경계 수정: `ssh_shell._receive()` 부동소수점 데드라인 비교·취소 우선순위 정리, `Store` 기본 스코프 기반 풀 해제 + 서비스/데스크톱 런타임 영구 풀(`pooled=True`) 및 명시적 `close()` 연결로 비활성 DB WAL 사이드카 및 Windows 핸들 잠금 방지. |
+| Phase 4 | `a20d9e345b57d53eea26c654458a678f62b77d94` | `cli_tables.py` 4단계 모듈 분리(`cli_table_blocks`, `cli_table_columns`, `cli_table_policies`), `cause_candidates.py` 4개 서브모듈 분리(`cause_rules`, `cause_inputs`, `cause_attestation`, `cause_provider`), `static/diagnostic.js` 역할별 분리(`diagnostic-dom.js`, `diagnostic-charts.js`, `diagnostic-panels.js`, 외부 CDN·`innerHTML` 없음) 및 패키지·웹 라우트 등록. |
+| 후보 버전 및 Windows CI 수정 | `632b54187696a4ef67420111fc7b54ce3e364cbf`, `cbc027ccdd7bbd79287dca0f622f5994e633d155` | 후보 버전 `1.0.22` 상향(`VERSION.txt`, `awqm/__init__.py`) 및 Windows 비-UTF-8(`cp1252`) 콘솔 stdout 인코딩 오류 수정(`awqm/preflight.py`). |
+
+## 검증 실행 증거 (Windows Full CI 및 프리릴리스 기준 SHA: `cbc027ccdd7bbd79287dca0f622f5994e633d155`)
+
+- **Windows Full CI (`windows-build.yml`, 6/6 Job 1차 성공)**: [실행 #47726408045](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47726408045)
+  - `windows`: Python 3.14.10 / SQLite 3.54.1 / `unittest` **1,073/1,074 통과** (1건 비Windows 제외, Node 기반 `test_interest_ui_race.py` 4건 포함), `scale_validation` 5종, DPAPI, 네이티브 Windows 트레이(`Shell_NotifyIcon`), 단일 `AWQM.exe`, SBOM, `ui2_resilience`, `t04_evidence` (`analysis_and_test_sources_clean: true`, Group B 28/28 · Group M 11/11 오탐 0).
+  - `standard-user-launch`: 일반 사용자 새 설치 및 `v0.47.0` / `v1.0.13` / `v1.0.18` 업그레이드 설정·호스트 키·DB 보존 검증 통과.
+  - `installed-app`: 현재 사용자 설치·시작 메뉴·중복 실행 방지·패키징 SSH 정기 갱신·제거 통과.
+  - `service-lifecycle`: 실제 Windows SCM 등록·재시작·업그레이드·롤백 통과.
+  - `dependency-audit`: `pip-audit --strict` 취약점 0건(`paramiko==5.1.0`, `cryptography==50.0.2`).
+  - `browser-ui`: 실제 Chromium 디스플레이 매트릭스, UI2 8화면, 장비 설정 28항목, AOS 8.10 재생, 10동시 Chromium 부하 통과.
+
+로컬 검증 환경: macOS (Python 3.13 venv, `paramiko==5.1.0`, `cryptography==50.0.2`, Headless Chromium `159.0.8154.6`, SHA `a20d9e345b57d53eea26c654458a678f62b77d94`). 검증 산출물은 저장소 루트 외부 `../awqm-evidence/`에 저장해 저장소 작업 트리를 깨끗하게 유지했다.
+
+| 검증 명령 | 결과 |
 |---|---|
-| 추세 확대 | 로컬과 서비스 Chromium에서 그래프 클릭·터치·키보드 조작, 15분·1시간·6시간 범위, 실제 저장 시점의 값 표시, 상세 이력의 동일 Radio·기간·종료 시각, 원래 AP와 포커스 복귀를 확인했다. |
-| 선택 AP 원문 | 반복 머리글을 포함한 합성 Radio 622행에서 마지막 물리 AP의 5GHz·2.4GHz 행을 각각 정확한 머리글과 원문·정규화 줄까지 대조했다. 브라우저에서는 이름 앞부분이 같은 다른 AP를 포함한 3행 중 2행을 발췌하고 선택 Radio만 강조했다. 전체 응답 전환과 다음 일치 행 이동 시 추가 장비 명령은 0건이었다. |
-| 근거가 부족한 경우 | 보관 한도를 넘긴 1,502행 응답, 같은 이름과 다른 관리 주소, 편집된 원문 줄, 교체된 수집 회차, 권한 만료를 시험했다. 원문 위치가 불확실한 경우 발췌를 보류했다. |
-| Windows와 설치 | GitHub 6개 작업이 첫 실행에 모두 성공했다. Windows 단위 시험 1,084개 중 1,083개 통과, 플랫폼 조건 1개 제외. 화면 8개 조합 및 4,000개 Radio·동시 세션 10개를 확인했다. 일반 사용자 설치본에서 선택 AP의 두 행과 원문·정규화 위치를 확인했고 v1.0.21 업데이트에서 설정·SSH 호스트 키·바탕화면 아이콘이 보존됐다. [빌드 및 검증 기록](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47282351194) |
+| `python -m unittest discover -s tests -v` | 총 1,074건 실행: **1,021건 통과, 0건 실패**, 43건 플랫폼 조건(Windows 전용 39건 + Node 미설치 4건) 제외. 호스트 macOS SSD 여유 공간 3.7%(<=5% `critical` 디스크 보호 기준)로 인해 `test_local_diagnostics`(5건)·`test_local_manual_jobs`(5건) 10건이 의도된 디스크 보호 오류(`진단 저장 공간 부족 · 수집 중지`) 발생. |
+| `test_local_diagnostics` + `test_local_manual_jobs` (정상 디스크 100GB/500GB 모의 조건 별도 검증, 제품 임계값 무변경) | **12건 중 12건 통과** (`0.232s`). 즉 비제외 1,031건 전원 통과 확인. |
+| `python tests/t04_evidence.py` | **pass** (`analysis_and_test_sources_clean: true`, `source_sha: a20d9e345b57d53eea26c654458a678f62b77d94`, Group B 28/28 일치·오탐 0, Group M 11/11 일치·오탐 0). |
+| `python -m tools.ssh_validation` | **pass** (`paramiko: 5.1.0`, `cryptography: 50.0.2`, 루프백 RSA-SHA2·호스트 키 변경 차단·잘못된 비밀번호 거부·미등록 키 거부 전부 통과). |
+| `python -m tools.scale_validation lifecycle --output ../awqm-evidence/lifecycle` | **pass** (`write_cycle_p95_seconds: 0.002474`, `backup_restore_verified: true`, `raw_retirement_guard_verified: true`). |
+| `python -m tools.browser_device_validation --output ../awqm-evidence/device.json` | **pass** (28개 데스크톱·모바일·원문 뷰어·필터·로컬 인계 항목 전원 통과). |
+| `python -m tools.browser_validation --output ../awqm-evidence/web` | **pass** (`1440x900` 라이트 / `390x844` 다크, 상세 페이지, CSV 다운로드, 관리자 수집 재인증, UAC/선택 이력/CL02 이력 등 14개 시나리오 전원 통과). |
+| `python -m tools.ui2_browser_validation --output ../awqm-evidence/ui2` | **pass** (8개 해상도·배율·테마 조합, 키보드·빈/지연/거부 상태·인증 데스크톱 CSV 통과). |
+| `python -m tools.aos810_replay_validation` | **pass** (`first_mismatch: null`, 정규화·표 분리·SQLite·API·브라우저 일치, 합계 불일치 시 반영 Radio 0행 확인). |
 
-배포 파일을 GitHub에서 다시 내려받아 Windows PE 형식과 일반 사용자 시험에 사용한 EXE의 해시를 대조했다. 파일은 44,301,312바이트이며 SHA-256은 `327aa45627ea913a8304d83134465a7c9d8f54b9be99ae1d40b0b018b63fee3c`이다. GitHub 로그인 후 2026-12-11 15:48:40 KST까지 내려받을 수 있다. 지정 수신자에게 동일 링크를 한 차례 메일로 전달하고 보낸편지함에서 확인했다. [단일 AWQM.exe 후보](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47282351194/artifacts/15816757634)
+## 남은 검증 및 현장 인수 항목
 
-현장 인수 항목은 실제 사내 WLC·AAA를 사용한 대조와 72시간 연속 운영이다. 이 SHA에서 `python -m unittest discover -s tests`와 `python -m tools.ui2_browser_validation --output <검증폴더>`로 재검증할 수 있다.
+- **실제 Windows 11 트레이·배율 시각 확인 (`WINDOWS_TRAY_UNVERIFIED`)**: GitHub Windows Server 러너에서 `Shell_NotifyIcon` 및 일반 사용자 설치·업그레이드를 검증했으나, 실제 현장 Windows 11 PC에서의 다중 모니터 배율 및 밝은/어두운 테마 트레이 시각 확인은 현장 확인 항목이다.
+- **실장비·현장 운영 미검증 (`FIELD_UNVERIFIED`)**: 실제 사내 Aruba WLC(AOS 8.10.x) SSH 연결 및 알고리즘 협상, 사내 AAA 계정 인증·잠금 보호, 실제 다수 WLC 환경의 2단계 병렬 접속 성능, 현장 승인 매니페스트 `--preflight` 점검, 단일 `AWQM.exe` 설치/업데이트/트레이 종료 및 **72시간 연속 운영**은 소유자 현장 인수 항목이다.
 
-## 1.0.24 후보 · AP 상세의 RF 품질 점수와 위험 상태
+---
 
-작업 브랜치는 `feature/ui2-four-screen-console`이다. 점수와 승인 근거는 `03399d29dd64f3289f1148e10a18f14c2d4a791e`에서 구현했고, 화면·검증·설치 후보의 소스는 `f284587c8f55e47846a40b6fcbb82aa7f17d004e`다. 1.0.23 후보 위에서 개발했으며 정식 v1.0.21에서 업데이트를 시험했다. [현장 사용법과 화면 예시](../UI_2_OPERATIONS.md#1024에서-ap의-rf-품질-읽기)
-
-| 확인한 내용 | 실행 결과 |
-|---|---|
-| AP 상세 | 합성 장비에서 사용률 78%, 간섭률 5%, 잡음 −95 dBm일 때 참고 50/100, 채널 사용률에 따른 50점 감점, 현장 승인 전 상태가 함께 표시됐다. 필수 지표 누락, 범위 오류, 물리 Radio 식별 불가, 관측 만료를 구분했다. 유효시간이 지난 열린 상세 화면에서도 점수가 보류됐다. |
-| 정식 위험 판정 | 승인 전 같은 위험 수치를 3회 관측한 시험에서 주의 목록과 장애 이력은 비어 있었다. 승인된 관측의 연속 위험·회복 횟수와 원장 재시작을 확인했다. 설치한 EXE가 표시한 승인 점수와 위험 상태는 실제 합성 관측의 정책 원장 값과 일치했다. |
-| 장비 설정과 화면 | 수집 표의 AP에서 해당 등록 WLC의 승인 상태로 이동했고 추가 장비 명령은 0건이었다. Windows Chromium에서 화면 크기·배율·테마 8조합과 4,000개 Radio를 조회하는 동시 접속 10개가 통과했다. |
-| Windows 설치·회귀 | 동일 소스의 GitHub 검증 6개 작업이 첫 실행에서 모두 성공했다. 단위 시험 1,075개 중 1,074개 통과, 플랫폼 조건 1개 제외. 일반 사용자 설치, v1.0.21에서 장비 설정·SSH 호스트 키·바탕화면 바로가기 아이콘 보존, 정지 후 재시작 시 이전 점수 보류를 확인했다. [GitHub 검증 기록](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47277703790) |
-
-GitHub 단일 실행 파일을 내려받아 Windows PE 형식과 설치·업데이트 시험에 사용한 파일의 SHA-256을 대조했다. 파일 크기는 44,268,544바이트, SHA-256은 `9c4e28ad4e3509546906cbe25e71d42a294cf9997346057651abc2f070a8f0b2`이다. GitHub 로그인 후 2026-12-11 15:12:27 KST까지 다운로드할 수 있다. 동일 링크를 소유자가 지정한 메일 주소로 한 번 발송한 뒤 보낸편지함에서 확인했다. [AWQM.exe 후보 다운로드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47277703790/artifacts/15814368721)
-
-남은 현장 인수는 실제 사내 WLC·AAA에서 수집한 RF 지표와 승인 상태 대조, 72시간 연속 운영이다. 재검증은 이 빌드 SHA에서 `python -m unittest discover -s tests`와 `python -m tools.ui2_browser_validation --output <검증폴더>`로 시작한다.
-
-## 1.0.23 후보 · 네 화면의 시각 표현과 점검 제어
-
-작업 브랜치는 `feature/ui2-four-screen-console`, 빌드 SHA는 `55277079cdb6c224c12aff8272a1f47e9e2ce4c2`다. 기준은 1.0.22 후보와 정식 v1.0.21이다. 고객이 승인한 HTML의 네 화면을 실제 저장 관측과 연결했다. [메뉴별 사용법과 화면](../UI_2_OPERATIONS.md)
-
-| 확인한 내용 | 실행 결과 |
-|---|---|
-| 화면과 관측 | KPI 아이콘·비율, 상호 관측된 WLC 연결도, CPU·활성 AP 막대, Radio 상태 도넛과 채널 사용률 강조를 확인했다. RF 이력은 관측 당시 WLC·대역과 선택 기간을 기준으로 Radio별 평균을 집계한다. 근거가 없는 시각과 지표는 결측으로 처리한다. |
-| 실제 조회 경로 | 합성 CLI를 수집한 뒤 채널 44 → Radio 1건 → 같은 물리 AP의 Radio 2개 → 같은 회차의 원문과 파싱된 표 2행을 확인했다. 행의 원문 버튼, 0·미측정·오래된 값, 필터를 적용한 AP별 Radio 수와 장애 타임라인·CSV도 검증했다. 이 조회 경로에서 추가 장비 명령은 0건이었다. |
-| 점검과 회귀 | 로컬 헤더에서 전체 WLC 시작·중지·재시작, NOC 전체 화면, 서비스 전환 보호를 확인했다. Windows 단위 시험 1,063개 중 1,062개 통과, 플랫폼 조건 1개 제외. 통합 화면의 해상도·배율·테마 8조합과 합성 Radio 4,000개·동시 브라우저 세션 10개 조회가 통과했다. |
-| Windows 배포 | 동일 SHA의 6개 작업이 모두 첫 시도에 성공했다. 정식 v1.0.21 → 1.0.23 일반 사용자 업데이트에서 장비 설정, SSH 호스트 키, 바탕화면 바로가기 아이콘을 확인했다. 최초 검증에서 누락된 v1.0.21 기준 해시를 정식 EXE와 대조해 검증 도구에 등록했다. [전체 Windows 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47272867200) |
-
-GitHub 단일 파일을 다시 내려받아 Windows PE 형식과 검증 설치 파일의 SHA-256 일치를 확인했다. 파일 크기는 44,248,064바이트, SHA-256은 `b14b0f48c3e1cfa948d58abe040a1eaf93449476aee18b9e001e63278a5e82a7`이다. GitHub 로그인 후 2026-12-11 14:32:24 KST까지 다운로드할 수 있다. 소유자에게 동일 링크를 한 차례 메일로 전달하고 보낸편지함에서 확인했다. [AWQM.exe 후보 다운로드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47272867200/artifacts/15811868673)
-
-현장 확인은 사내 WLC·AAA에서 실제 수치·원문·장비 연결 관계 대조와 72시간 연속 운영이다. `FIELD_UNVERIFIED`. 로컬 재현은 `python -m unittest discover -s tests`, `python -m tools.ui2_browser_validation --output <증거폴더>`, `python -m tools.browser_device_validation --output <증거폴더>/devices.json`, `python -m tools.aos810_replay_validation`을 사용한다.
-
-## 1.0.22 후보 · 네 화면으로 구성한 운영 콘솔
-
-작업 브랜치는 `feature/ui2-four-screen-console`, 빌드 소스는 `3375100bc5f3f46d9aa6e3f24ac6fa6cae177571`다. v1.0.21을 기반으로 첨부 HTML의 종합 현황, 실시간 관측, NOC 상황판, 장애 분석 순서를 적용했다. 하단 설정은 기존 장비·운영 설정으로 연결하며, 등록 장비가 없는 로컬 사용자는 종합 현황에서 장비 등록을 연다. [화면 예시와 사용법](../UI_2_OPERATIONS.md)
-
-단일 Windows x64 설치 파일은 44,223,488바이트, SHA-256은 `c22f7799fa9433911ac1e0cf3098808a6d54db259e26eaa78f858bd2714d543d`다. GitHub 로그인 후 2026-12-11 13:25:39 KST까지 받을 수 있다. [AWQM.exe 후보 다운로드](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47266349386/artifacts/15809216403)
-
-| 검증 | 실행 결과 |
-|---|---|
-| 소스 및 브라우저 | 후보 SHA에서 Windows 단위 시험 1,057개 중 1,056개 통과, 플랫폼 조건 1개 제외. Chrome·Edge 각 14개 표시 조건, 통합 UI의 해상도·테마·배율 8조합을 확인했다. |
-| 네 화면 운영 | 5개 KPI와 WLC·채널별 이동, 범위별 Radio CSV, 로컬 원문과 파싱된 표, 권한에 따른 서비스 조회, 장애 선택·근거·CSV, 계정 변경 시 이전 관측 폐기를 합성 데이터로 확인했다. 통합 UI 시험의 장비 접속은 0건이다. |
-| Windows 패키지 | Windows·브라우저·설치·일반 사용자·서비스·의존성 등 6개 작업이 성공했다. [전체 실행](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47264451473) |
-| 정식 v1.0.21에서 업데이트 | 일반 사용자 권한으로 정식 v1.0.21에서 후보 v1.0.22로 업데이트해 장비 설정·SSH 호스트 키·바탕화면 바로가기를 확인했다. [업데이트 및 EXE 전달 검증](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47266349386) |
-
-현장 인수에는 실제 사내 WLC의 표시값과 CLI 원문 대조, 장시간 연속 운영이 남아 있다. RF 추세에는 선택한 실제 Radio의 시계열을 표시한다. 서비스에서 보관하지 않는 로컬 CLI 원문과 승인되지 않은 단말 자료는 해당 범위를 화면에 안내한다.
-
-## AWQM v1.0.21 정식 배포
+# AWQM v1.0.21 정식 배포
 
 소유자가 1.0.21의 main 병합, 정식 릴리스 및 단일 EXE 링크 발송을 승인했다. 정식 배포 파일과 해당 파일의 빌드 SHA·SHA-256·전체 Windows 검증 기록은 버전별 릴리스 페이지에서 확인한다. 아래 후보의 파일 해시 및 다운로드 만료 시각은 후보 빌드에 해당한다. [v1.0.21 정식 릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.21) · [릴리스 노트](../releases/v1.0.21.md)
+
+## 확정 기능 개편 순차 개발 인계 (`feature/awqm-sequential-reform-20261204`)
+
+2026-12-04 확정된 RE-001~RE-009 순차 기능 개편 작업(기준선 `9c67b237fe1c018734a2edd3264ef305bcc067cf`)이 v1.2 자동 순차 개발 절차에 따라 **`S00`~`S10` 전체 `VERIFIED` / `COMPLETED`**로 완료됐다(최종 제품 코드 SHA `4474234db901decd36ead2271f6ea787f8d4a542`, Windows Full CI 검증 후보 SHA `582dee692847fd39b101406fa0ddd8b817b91f64`, [Windows Full CI #47652828315](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47652828315) 6/6 Job 성공, `AWQM.exe` SHA-256 `b5fbd1152fd7714d7da3aa7d9039d8eefc989973284c7c4d867bf8b4304438b4`). `main` 병합·태그·공개 릴리스·배포 메일은 미실행이며 현장 검증은 `FIELD_UNVERIFIED` / `WINDOWS_TRAY_UNVERIFIED` 상태를 유지한다.
+
+- [작업지시서 현행 (v1.2)](../reform/WORK_ORDER_KO.md)
+- [단일 진행 상태 (PROGRESS)](../reform/PROGRESS.md)
+- [최종 작업 인계 (HANDOFF)](../reform/HANDOFF.md)
+- [S10 통합 회귀 검증·CI·현장 인수 체크리스트](../reform/evidence/S10.md) · [S00 기준선](../reform/evidence/S00.md)
 
 ## AWQM 바탕화면 바로가기 수정 후보 1.0.21
 

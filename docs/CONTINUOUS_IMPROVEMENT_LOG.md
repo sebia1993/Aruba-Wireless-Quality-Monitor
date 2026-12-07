@@ -13,6 +13,16 @@
 - 같은 근본 원인에 3회 연속 실패하면 해당 과제를 보류한다. 무개선 2회에서 탐색 관점을 전환한다. 전환 이후 완료 회차 3회 연속 무개선 또는 적격 과제 소진 시 반복을 종료한다. INTERRUPTED·환경 대기·예산 초과는 완료/실패 회차와 분리하며 동일 환경 BLOCKED 3회에서 대기한다. 기본 브랜치 대비 미병합 15커밋 이상 또는 순변경 1,000줄 이상이면 안정화 및 통합 검증만 수행한다. 소유자 중단은 명시 재개로만 풀린다.
 - 프리릴리스는 별도 요청 시에만, 검증된 후보 SHA·자산 기준으로 준비한다. 사용자 검증과 명시적 병합 승인 없이는 main에 합치지 않는다. 실제 데이터 및 내부 자료는 기록하지 않는다.
 
+### 2026-12-07 · main(v1.0.27) 통합 및 v1.0.28 후보 검증 준비
+
+- 상태: INTEGRATED_FOR_PRERELEASE (`origin/main` `122e139b95295c9047fef61fd1e43f730c389598` 기준 `v1.0.27` 통합 완료, Windows Full CI 및 `v1.0.28-rc.1` 프리릴리스 검증 진행).
+- 통합 범위: 소유자 확인에 따라 `main`의 7메뉴 개편(`RE-001~RE-009`) 및 안정성·동시성·유지보수성 개선(`Phase 1~4`, `v1.0.27`)을 그대로 유지하고, 기존 하위 기반 계층(`feature/ui2-four-screen-console` 4화면 콘솔 UI `1.0.22~1.0.25` 및 종속 시험 `tests/test_ap_capture_scope.py`)은 제외했다.
+- 반영된 지속 개선 항목:
+  - `awqm/maintenance.py` (`6066089`): 백그라운드 유지보수 5분 쿨다운을 시스템 시각 보정(NTP 점프·역행)에 독립적인 `time.monotonic` 경과 시간 기준(`cadence_clock`, `Maintenance.due()`)으로 전환하면서 `main`의 `restore_new` 스코프 정리(`with Store(...)`)를 보존.
+  - `main` 호환 무결성·수명주기 회귀 테스트 8종 통합: `tests/test_background_maintenance.py`, `tests/test_maintenance.py`, `tests/test_diagnostic_history.py`(5건 추가), `tests/test_operations_overview_client_coverage.py`(신규), `tests/test_private_bss_totals.py`, `tests/test_report_jobs.py`, `tests/test_storage_lifecycle.py`, `tests/test_update_snapshot.py`.
+  - 후보 버전 `1.0.28` 상향(`VERSION.txt`, `awqm/__init__.py`)으로 기존 `v1.0.21`~`v1.0.27-rc.1`에서 다운그레이드 거부 없이 직접 업데이트 가능.
+- 승인 범위: 프리릴리스(`v1.0.28-rc.1`) 발행 및 소유자 지정 알림까지만 수행하며 `main` 병합과 정식 릴리스 전환은 현장 검증 후 별도 승인 대상이다.
+
 ### 체크포인트 · 2026-12-05 KST
 
 - 상태: STABILIZING / BLOCKED (정확한 후보의 Windows 자격 검증 대기). 소유자 요청으로 기존 브랜치에서 재개 후 안정화 회귀를 실행했다. 기준 main `9c67b237fe1c018734a2edd3264ef305bcc067cf` 확인. 개선 계보 시작 및 19:00 회차는 아래 참조.

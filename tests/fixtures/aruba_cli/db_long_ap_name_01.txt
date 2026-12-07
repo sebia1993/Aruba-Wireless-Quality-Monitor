@@ -1,0 +1,7 @@
+AP Database
+-----------
+Name                                                   Group          AP Type  IP Address  Status             Flags  Switch IP     Standby IP    Wired MAC Address  Serial #   Port  FQLN       Outer IP  User
+----                                                   -----          -------  ----------  ------             -----  ---------     ----------    -----------------  --------   ----  ----       --------  ----
+BLDG-NORTH-FLOOR12-WING-EAST-CONFERENCE-ROOM-AP-0042   CORP-HQ-NORTH  635      192.0.2.42  Up 10d:8h:8m:6s    2p     198.51.100.1  198.51.100.2  02:00:00:00:00:42  LABSN0042  N/A   N/A        N/A
+CAMPUS-LAB-ANNEX-03-RACK-B-EDGE-CORRIDOR-AP-0099       CORP-HQ-LAB    535      192.0.2.99  Up 33d:14h:1m:37s         198.51.100.1  0.0.0.0       02:00:00:00:00:99  LABSN0099        LAB-BLDG2  N/A
+Total APs:2

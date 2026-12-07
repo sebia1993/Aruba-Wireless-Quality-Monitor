@@ -11,8 +11,13 @@ import time
 
 from .association_history import AssociationHistory
 from .cli_response import receive_reply
+from .cluster import (
+    CLUSTER_COMMANDS,
+    LOAD_COMMANDS,
+    cluster_parsed_table,
+    redact_cluster_output,
+)
 from .diagnostic_view import DiagnosticView
-from .field_validation import approval_status, load_approvals
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
@@ -40,21 +45,17 @@ def _safe_user_root(root):
 
 class _LocalStore(Store):
     def _save_observations(self, rows, max_items):
-        observations = {}
-        def track_observations():
-            for row in rows:
-                observations[row.radio_id, row.observed_at] = row
-                yield row
-        def committed(keys):
-            self.new_samples = {key: observations[key] for key in keys}
-        return super()._save_observations(track_observations(), max_items, on_commit=committed)
+        return super()._save_observations(rows,max_items,on_commit=self._commit_keys)
+
+    def _commit_keys(self, keys):
+        self.new_sample_keys = frozenset(keys)
 
     @contextmanager
-    def _db(self, path):
+    def _db(self, path, **kwargs):
         path = safe_path(self.root, Path(path).name)
         for suffix in ("-wal", "-shm", "-journal"):
             safe_path(self.root, path.name + suffix)
-        with super()._db(path) as db:
+        with super()._db(path, **kwargs) as db:
             yield db
 
 
@@ -66,7 +67,7 @@ class _ReadStore(Store):
         self.mode = "diagnostic"
 
     @contextmanager
-    def _db(self, path):
+    def _db(self, path, **kwargs):
         path = safe_path(self.root, Path(path).name)
         db = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=2)
         try:
@@ -154,31 +155,6 @@ class LocalDiagnostics:
     def view(self):
         return self._view
 
-    def _desktop_config(self, wanted):
-        root = self.root.parent
-        targets = tuple(Target(name, host, user, root / "unused")
-                        for name, (host, user) in wanted.items())
-        return Config(root, "desktop", "desktop", root / "unused", targets)
-
-    def approval_statuses(self, profiles):
-        """Read the current registrations and in-memory identity evidence without opening a collector."""
-        wanted = {p.id:(p.host, p.username) for p in profiles}
-        if not wanted:
-            return {}
-        now = int(time.time())
-        runtime = self._runtime
-        if runtime and self._targets == wanted:
-            statuses = {name:approval_status(worker.rf_approval_evidence(now), now, not self._error)
-                        for name, worker in runtime.engine.workers.items() if name in wanted}
-            if self._runtime is runtime:
-                return statuses
-        try:
-            grants = load_approvals(self._desktop_config(wanted), now)
-        except (OSError, ValueError, TypeError, RecursionError):
-            return dict.fromkeys(wanted, "unavailable")
-        return {name:approval_status({"status":"identity_pending", "valid_until":grants[name].valid_until}, now)
-                if name in grants else "unconfigured" for name in wanted}
-
     def status(self):
         with self._lock:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
@@ -223,7 +199,10 @@ class LocalDiagnostics:
                 self._error = None
                 self._targets = wanted
                 self._manual = None
-                cfg = self._desktop_config(wanted)
+                root = self.root.parent
+                targets = tuple(Target(name, host, user, root / "unused")
+                                for name, (host,user) in wanted.items())
+                cfg = Config(root, "desktop", "desktop", root / "unused", targets)
                 if self._stop is None:
                     self._stop = threading.Event()
                 # Reject existing reparse points in every database and local maintenance state file.
@@ -273,7 +252,7 @@ class LocalDiagnostics:
 
     def _publish_frames(self, frames):
         engine = self._runtime.engine
-        engine.store.new_samples = {}
+        engine.store.new_sample_keys = frozenset()
         result = engine.pulse(external_frames=frames)
         if engine.error:
             self._fail(engine.error)
@@ -282,10 +261,10 @@ class LocalDiagnostics:
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
-        return engine.store.new_samples
+        return engine.store.new_sample_keys
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
-               *, started, stopped, supplemental):
+               *, started, stopped, supplemental, schedule=None, attempts=None, visible_outcomes=None):
         """Return connection loss and the last supplemental SSH completion in this round."""
         with self._lock:
             self.check_ready()
@@ -306,33 +285,111 @@ class LocalDiagnostics:
                     continue
                 status = item["status"]
                 last = worker._record(cmd, "success" if status == "parsed" else status,
-                                      readings.get(cmd), diagnostics=item.get("diagnostics"),
+                                      readings.get(cmd), reason=item.get("reason_code") or "",
+                                      diagnostics=item.get("diagnostics"),
                                       observed_at=at.get(cmd))
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
+            worker.sync_desktop_observation(schedule=schedule, attempts=attempts, visible_outcomes=visible_outcomes)
             worker.schedule.protection.account(started,worker.clock())
+            next_round_due = None
+            if isinstance(schedule, dict):
+                cpu_sched = schedule.get(CPU) or {}
+                if isinstance(cpu_sched, dict) and cpu_sched.get("next_due_at") is not None:
+                    next_round_due = int(cpu_sched["next_due_at"])
+            if next_round_due is None:
+                next_round_due = int(time.time() + 60)
+            cpu_val = readings.get(CPU) if CPU in readings else None
+            cpu_ok = cpu_val is not None and 0 <= cpu_val < 70
+            prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
+            budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
+            time_ok = time.monotonic() + 1 < started + 30
+            if not cpu_ok or not prot_ok:
+                worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="cpu_protection", next_due_at=next_round_due)
+            elif supplemental and (not budget_ok or not time_ok):
+                worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="budget_deferred", next_due_at=next_round_due)
             committed = self._pulse({slot_id:engine.observation_frame(worker,last)})
             radio = next((s for s in sources if s["command"] == RADIO),None)
             if radio and RADIO in at and radio["status"] == "parsed":
                 self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
-            if (not supplemental or stopped.is_set() or worker.schedule.protection.effective(worker.clock()) != "normal"
-                    or not 0 <= (readings.get(CPU) if CPU in readings else 100) < 70
-                    or time.monotonic() + 1 >= started + 30):
+            if not supplemental or stopped.is_set() or not prot_ok or not cpu_ok or not budget_ok or not time_ok:
                 return False, None
             shell.deadline, shell.stopped, shell.last_reply_at = started + 30, stopped, None
-            representative = slot_id == engine.cluster_monitor.representative
+            representative = (engine.cluster_monitor.is_representative(slot_id)
+                              if engine.cluster_monitor is not None else False)
+
+        def _capture_cluster(cmd, reply, *, status, parsed, diagnostics):
+            if captures is None or reply is None or cmd not in CLUSTER_COMMANDS or stopped.is_set():
+                return
+            try:
+                run = captures.begin_recent(
+                    slot_id, identity_epoch, f"cluster-{slot_id}-{int(started * 1000)}", mode="routine",
+                )
+                redacted = redact_cluster_output(cmd, reply.text)
+                ev = reply.evidence
+                run.receive(
+                    cmd,
+                    raw=redacted.encode("utf-8", "replace"),
+                    normalized=redacted,
+                    status="complete",
+                    page_transitions=len(getattr(ev, "pager_break_offsets", ())),
+                    prompt_seen=(getattr(ev, "prompt_status", None) == "matched"),
+                    truncated=bool(getattr(ev, "truncated", False)),
+                )
+                run.finish(
+                    cmd,
+                    redacted,
+                    cluster_parsed_table(cmd, parsed),
+                    diagnostics or {"command_key": cmd},
+                    status=status,
+                )
+                captures.publish_recent(run, is_cancelled=stopped.is_set)
+            except Exception:
+                pass
+
         # Only the device's existing slot thread executes supplementary, protected commands.
         # Never hold the coordinator lock across network I/O.
-        reading = worker.tick(cluster_load=representative, prefer_manual=True)
-        with self._lock:
-            if self._runtime is None or self._runtime.engine is not engine or stopped.is_set():
-                return False, shell.last_reply_at
-            self.check_ready()
-            if reading is not None:
-                self._pulse({slot_id:engine.observation_frame(worker,reading)})
-                if radio and RADIO in at and radio["status"] == "parsed":
-                    self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
-            return bool(reading and reading.status == "transport_error"), shell.last_reply_at
+        # On a representative WLC, allow up to 3 serial ticks within the strict 30s
+        # round budget ONLY to complete the paired membership -> AP/Client load chain.
+        lost = False
+        max_ticks = 3
+        for tick_idx in range(max_ticks):
+            reading = worker.tick(
+                cluster_load=representative,
+                prefer_manual=True,
+                capture_cluster=_capture_cluster if captures is not None else None,
+            )
+            with self._lock:
+                if self._runtime is None or self._runtime.engine is not engine or stopped.is_set():
+                    return False, shell.last_reply_at
+                self.check_ready()
+                if reading is not None:
+                    self._pulse({slot_id:engine.observation_frame(worker,reading)})
+                    if radio and RADIO in at and radio["status"] == "parsed":
+                        self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
+                if reading is not None and reading.status == "transport_error":
+                    lost = True
+                    break
+                if reading is None or reading.command not in CLUSTER_COMMANDS or reading.status != "success":
+                    break
+                representative = (engine.cluster_monitor.is_representative(slot_id)
+                                  if engine.cluster_monitor is not None else False)
+                if not representative:
+                    break
+                due_loads = worker.has_due_cluster_load()
+                if not due_loads:
+                    break
+                if tick_idx + 1 >= max_ticks:
+                    break
+                still_prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
+                still_budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
+                still_time_ok = time.monotonic() + 2 < started + 30
+                if not still_prot_ok or not still_budget_ok or not still_time_ok:
+                    defer_reason = "cpu_protection" if not still_prot_ok else "budget_deferred"
+                    worker.record_cluster_deferred(due_loads, reason=defer_reason, next_due_at=next_round_due)
+                    self._pulse({slot_id:engine.observation_frame(worker,None)})
+                    break
+        return lost, shell.last_reply_at
 
     def _bind(self, engine, slot, source, captures, epoch, at, committed):
         # A different run can share the same Radio ID, second and connection.
@@ -345,42 +402,36 @@ class LocalDiagnostics:
         diag = source.get("diagnostics") or {}
         if (not meta or not run or run != side.get("run_id") or side.get("relation") != "same_attempt"
                 or side.get("availability") != "available" or not side.get("snapshot_id")
-                or meta.snapshot_id != side["snapshot_id"] or meta.run_id != run
-                or meta.transport_status not in ("complete", "capture_limit") or meta.parse_status != "parsed"
+                or meta.snapshot_id != side["snapshot_id"] or meta.run_id != run or meta.truncated
+                or meta.transport_status != "complete" or meta.parse_status != "parsed"
                 or diag.get("source_kind") != "ssh" or diag.get("prompt_status") != "matched"
                 or captures.identity_epoch(slot) != epoch):
             return
         self._captures = captures
         binding = dict(slot_id=slot,command=RADIO,run_id=run,snapshot_id=side["snapshot_id"],
                        identity_epoch=epoch,captured_at=side["captured_at"],observed_at=at,scope="radio",schema=1)
-        # Any confirmed Radio row can identify its own raw source. Incident
-        # evidence additionally requires the original attested policy context.
+        # Only exact committed, attested observations may supply an Incident source.
         snapshot = engine.snapshots.get(slot)
-        if not snapshot or snapshot.observed_at != at:
+        if not snapshot or not snapshot.field_tag or snapshot.observed_at != at:
             return
-        selected = [row for (_, stamp), row in committed.items() if row.controller == slot and stamp == at]
-        rows = {row.radio_id:None for row in selected}
-        if snapshot.field_tag and not meta.truncated and meta.transport_status == "complete":
-            prefix = snapshot.field_tag+"|"+snapshot.field_connection+"|"
-            rows.update({rid:context for rid,(context,q) in engine.quality_ledger.cache.items()
-                         if rid in rows and q["observed_at"] == at and context.startswith(prefix)})
+        prefix = snapshot.field_tag+"|"+snapshot.field_connection+"|"
+        rows = {rid:context for rid,(context,q) in engine.quality_ledger.cache.items()
+                if (rid,at) in committed and q["observed_at"] == at and context.startswith(prefix)}
         if rows:
-            captures.bind_radio_source(meta, slot, epoch, snapshot, selected, self._view.token)
             self._bindings[slot] = (binding,rows)
             if len(self._bindings) > RECENT_MAX_SNAPSHOTS:
                 self._bindings.pop(next(iter(self._bindings)))
 
-    def capture_evidence(self, physical_radio_id, observed_at, *, observation=False):
+    def capture_evidence(self, physical_radio_id, observed_at):
         with self._lock:
             for slot,(binding,rows) in self._bindings.items():
                 context = rows.get(physical_radio_id)
-                if (physical_radio_id not in rows or (not observation and not context)
-                        or binding["observed_at"] != observed_at or self._captures.identity_epoch(slot) != binding["identity_epoch"]):
+                if not context or binding["observed_at"] != observed_at or self._captures.identity_epoch(slot) != binding["identity_epoch"]:
                     continue
                 current = self._captures.source_sidecar(slot,RADIO,source_run_id=binding["run_id"],source_status="parsed")
                 if (current.get("availability") == "available" and current.get("relation") == "same_attempt"
                         and current.get("snapshot_id") == binding["snapshot_id"] and current.get("run_id") == binding["run_id"]):
-                    return dict(binding, radio_id=physical_radio_id, epoch=context.rsplit("|",1)[-1] if context else None, context=context)
+                    return dict(binding, radio_id=physical_radio_id, epoch=context.rsplit("|",1)[-1],context=context)
             return None
 
     def manual_jobs(self, action, fields, audit_log, *, collecting):
@@ -446,12 +497,14 @@ class LocalDiagnostics:
                 if self._runtime and not self._error:
                     store = self._runtime.engine.store
                     store.recover()
-                    with store._db(self.root / "core.db") as db:
+                    with store._db(self.root / "core.db", full_sync=True) as db:
                         db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except Exception as exc:
                 self._fail(type(exc).__name__)
                 raise
             finally:
+                if self._runtime is not None:
+                    self._runtime.engine.store.close()
                 self._runtime = self._resources = self._stop = self._heartbeat = None
                 self._config = self._manual = None
                 self._view.publish({"paused":True, "storage_error":self._error}, available=False)

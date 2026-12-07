@@ -1,6 +1,7 @@
 """Capability-scoped current-user device settings and observations for the local browser."""
 from collections import deque
-from dataclasses import dataclass
+from concurrent.futures import FIRST_COMPLETED, wait as wait_futures
+from dataclasses import dataclass, field
 import re
 from threading import RLock, Thread
 import time
@@ -57,8 +58,9 @@ def _search_rows(states, names, table, query):
                 matches.append(item)
     return ("출처 WLC", "관측 WLC IP", "수집 상태", *headers), matches, origins
 # Collection failure is not evidence of AP Down or a service outage.
-FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "인증 실패", "CLI 열기 실패",
-                      "설정 확인 필요", "SSH 연결 실패", "조회 실패", "CLI 통신 실패",
+FAILURES = frozenset(("SSH 키 불일치", "SSH 키 미확인", "SSH 알고리즘 불일치", "SSH 종료 확인 실패",
+                      "인증 실패", "CLI 열기 실패", "설정 확인 필요", "SSH 연결 실패",
+                      "조회 실패", "CLI 통신 실패",
                       "호스트네임 조회 중 CLI 연결 종료", "호스트네임 응답 처리 실패"))
 
 
@@ -67,6 +69,9 @@ class _LoginBatch:
     remaining: deque
     probe: bool
     current: str = ""
+    verified: bool = False
+    active: dict = field(default_factory=dict)
+    max_parallel: int = 4
 
 
 class DeviceWeb:
@@ -262,7 +267,6 @@ class DeviceWeb:
         states = {}
         names = {}
         cached = self.profiles.hostnames()
-        approvals = self.operations.diagnostics.approval_statuses(saved.values())
         for slot, p in saved.items():
             state = self.monitor.state(slot)
             states[slot] = state
@@ -302,9 +306,6 @@ class DeviceWeb:
                 safe_sources.append(item)
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
-                "radio_approval": ("host_key_mismatch" if name_status == "key_changed" and
-                                   approvals.get(slot) in ("identity_pending", "verified")
-                                   else approvals.get(slot, "unavailable")),
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
@@ -315,7 +316,11 @@ class DeviceWeb:
                 "connection": state.get("connection", "미연결"), "cli": state.get("cli", "미실행"),
                 "observation": state.get("observation") or "미측정",
                 "current_command": state.get("current_command"), "retry_at": state.get("retry_at"),
-                "next_poll_at": state.get("next_poll_at"), "sources": safe_sources,
+                "next_poll_at": state.get("next_poll_at"),
+                "isolated": bool(state.get("isolated", False)),
+                "isolation_reason": state.get("isolation_reason"),
+                "error_code": state.get("error_code"),
+                "sources": safe_sources,
             })
         origins = {}
         if query is None:
@@ -350,15 +355,7 @@ class DeviceWeb:
                         and trace["projected_rows"] is not None):
                     trace["displayed_rows"] = projected_row_count(source.get("command"), table,
                                                                   page_by_slot.get(entry["id"], ()))
-        inspected = [entry for entry in entries if entry["id"] in self.monitored]
-        inspection = {
-            "starting": self.batch is not None and not self.batch.probe,
-            "running": sum(bool(entry["running"]) for entry in inspected),
-            "failed": sum(not entry["running"] and (entry["status"] in FAILURES or
-                          entry["test_status"] in ("auth_failed", "auth_blocked", "key_changed", "failed", "unreachable"))
-                          for entry in inspected),
-        }
-        return {"local_ownership": self._ownership(), "collector_version": __version__, "inspection": inspection,
+        return {"local_ownership": self._ownership(), "collector_version": __version__,
                 "observation_scope_revision": self.observation_scope_revision,
                 "handoff_pending": self.handoff_pending,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
@@ -385,9 +382,12 @@ class DeviceWeb:
     def _cancel_batch(self):
         batch, self.batch = self.batch, None
         if batch is not None:
-            self.monitor.stop(batch.current)
-            self.checks.pop(batch.current, None)
-            self._oneshot_kinds.pop(batch.current, None)
+            active_ids = tuple(batch.active) if batch.active else ((batch.current,) if batch.current else ())
+            for dev_id in active_ids:
+                self.monitor.stop(dev_id)
+                self.checks.pop(dev_id, None)
+                self._oneshot_kinds.pop(dev_id, None)
+            batch.active.clear()
             for p in batch.remaining:
                 self.checks[p.id] = "skipped"
 
@@ -398,6 +398,7 @@ class DeviceWeb:
         if not password or username != profile.username:
             raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
         login = self.monitor.start(profile, password, probe=batch.probe)
+        batch.active[profile.id] = login
         self.checks[profile.id] = "testing"
         self.unsaved_names.discard(profile.id)
         self.alert_conditions.pop(profile.id, None)
@@ -409,28 +410,50 @@ class DeviceWeb:
             self._oneshot_kinds.pop(profile.id, None)
         return login
 
-    def _finish_sequence(self, batch, login):
+    def _finish_sequence(self, batch, login=None):
         while True:
-            result = login.result()
             with self.lock:
                 if self.batch is not batch:
                     return
-                self._save_identity(batch.current, result)
-                self.checks[batch.current] = result if result != "cancelled" else "untested"
-                if result in ("auth_failed", "auth_blocked") or self._ownership() == "close_unconfirmed":
-                    for p in batch.remaining:
-                        self.checks[p.id] = "skipped"
+                inflight = list(batch.active.items())
+                if not inflight:
                     self.batch = None
                     return
-                if not batch.remaining:
-                    self.batch = None
+            futures = [fut for _, fut in inflight]
+            done, _ = wait_futures(futures, return_when=FIRST_COMPLETED)
+            with self.lock:
+                if self.batch is not batch:
                     return
-                try:
-                    login = self._next_login(batch)
-                except (ValueError, OSError, RuntimeError):
-                    self.checks[batch.current] = "failed"
+                abort = False
+                for dev_id, fut in inflight:
+                    if fut not in done:
+                        continue
+                    batch.active.pop(dev_id, None)
+                    result = fut.result()
+                    self._save_identity(dev_id, result)
+                    self.checks[dev_id] = result if result != "cancelled" else "untested"
+                    if result == "success":
+                        batch.verified = True
+                    if result in ("auth_failed", "auth_blocked") or getattr(self.monitor, "owner_failed", False):
+                        abort = True
+                if abort:
                     for p in batch.remaining:
                         self.checks[p.id] = "skipped"
+                    batch.remaining.clear()
+                else:
+                    limit = max(1, batch.max_parallel) if batch.verified else 1
+                    while batch.remaining and len(batch.active) < limit:
+                        next_id = batch.remaining[0].id
+                        try:
+                            self._next_login(batch)
+                        except (ValueError, OSError, RuntimeError, CollectionBusy):
+                            self.checks[next_id] = "failed"
+                            for p in batch.remaining:
+                                self.checks[p.id] = "skipped"
+                            batch.remaining.clear()
+                            break
+                batch.current = next(iter(batch.active), "")
+                if not batch.active and not batch.remaining:
                     self.batch = None
                     return
 
@@ -471,8 +494,13 @@ class DeviceWeb:
             if saved and action == "start_all":
                 return {"ok": True}
             raise ValueError("연결할 장비를 등록하거나 진행 중인 점검을 중지하세요.")
-        self.monitor.reset_login_block()
-        batch = _LoginBatch(deque(targets), probe)
+        begin_verify = getattr(self.monitor, "begin_login_verification", None)
+        if callable(begin_verify):
+            begin_verify()
+        else:
+            self.monitor.reset_login_block()
+        max_parallel = getattr(self.monitor, "_max_concurrent_logins", 4)
+        batch = _LoginBatch(deque(targets), probe, max_parallel=max_parallel)
         login = self._next_login(batch)
         for p in batch.remaining:
             self.checks[p.id] = "pending"
@@ -550,20 +578,12 @@ class DeviceWeb:
                     return {"active": self.captures.active_recent(owner, key, data["snapshot_id"], data["run_id"])}
                 raise ValueError("로컬 진단 요청을 확인하세요.")
             if action == "view" and valid_key:
-                base = {"action", "view", "id", "command", "run_id", "snapshot_id"}
-                if set(data) in (base, base | {"selection"}):
+                if set(data) == {"action", "view", "id", "command", "run_id", "snapshot_id"}:
                     if (not isinstance(data["run_id"], str) or not isinstance(data["command"], str)
                             or not isinstance(data["snapshot_id"], str)):
                         raise ValueError("실행과 명령을 확인하세요.")
-                    selection = data.get("selection")
-                    if "selection" in data and (
-                            data["command"] != "show ap radio-summary" or type(selection) is not dict
-                            or set(selection) != {"radio_id", "observed_at"}
-                            or not isinstance(selection["radio_id"], str) or not SNAPSHOT_ID.fullmatch(selection["radio_id"])
-                            or type(selection["observed_at"]) is not int or not 0 <= selection["observed_at"] < 10**11):
-                        raise ValueError("선택한 Radio와 관측 시각을 확인하세요.")
                     return {"capture": self.captures.read_recent(
-                        owner, key, data["snapshot_id"], data["run_id"], data["command"], selection=selection,
+                        owner, key, data["snapshot_id"], data["run_id"], data["command"],
                     )}
                 raise ValueError("로컬 진단 요청을 확인하세요.")
             raise ValueError("로컬 진단 요청을 확인하세요.")
@@ -693,19 +713,6 @@ class DeviceWeb:
             if action in ("configure", "configure_start"):
                 self._configure(data)
                 return self._begin_sequence("start_all", None) if action == "configure_start" else {"ok": True}
-            if action == "stop_all" and set(data) == {"action"}:
-                # Stop regular inspections and queued logins under the same lock as start.
-                # An independent connection probe and previously published evidence keep their lifetimes.
-                current = self.batch.current if self.batch and not self.batch.probe else None
-                if current is not None:
-                    self._cancel_batch()
-                for owner in self.monitored:
-                    self.captures.stop_device(owner)
-                    if owner != current:
-                        self.monitor.stop(owner)
-                    self.alert_conditions.pop(owner, None)
-                self.monitored.clear()
-                return {"ok": True}
             if action in ("test_all", "start_all") and set(data) == {"action"}:
                 return self._begin_sequence(action, None)
             if action == "test_one" and isinstance(id, str) and set(data) == {"action", "id"}:

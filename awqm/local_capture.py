@@ -17,7 +17,7 @@ from time import monotonic, time as wall_time
 import unicodedata
 
 from .cli_response import sanitize_diagnostics
-from .ap_capture_source import COMMAND as RADIO_COMMAND, RadioSource, empty_scope
+from .internal_diagnostics import record_suppressed_exception
 
 
 RAW_LIMIT = 128 * 1024
@@ -33,6 +33,9 @@ COMMANDS = frozenset((
     "show cpuload", "show ap radio-summary", "show ap database long",
     "show ap active details", "show ap bss-table", "show ap association",
     "show ap debug client-table", "show ap arm neighbors",
+    "show lc-cluster group-membership",
+    "show lc-cluster load distribution ap",
+    "show lc-cluster load distribution client",
 ))
 DETAIL_COMMANDS = frozenset(("show ap debug client-table", "show ap arm neighbors"))
 TRANSPORT = frozenset((
@@ -157,16 +160,6 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
     # Preview only the transport-attested text, including when a caller supplies a replacement.
     same_reply = normalized is None or normalized == entry["normalized"]
     safe_diag = diagnostics if isinstance(diagnostics, dict) else {}
-    source = parsed_table.get("_radio_source") if isinstance(parsed_table, dict) else None
-    if (command == RADIO_COMMAND and status == "parsed" and safe_diag.get("source_kind") == "ssh"
-            and safe_diag.get("prompt_status") == "matched" and safe_diag.get("echo_status") != "mismatch"
-            and safe_diag.get("command_key") == command and entry["prompt_seen"]
-            and entry["transport"] in ("complete", "capture_limit") and isinstance(normalized, str)
-            and (same_reply or (entry["truncated"] and normalized.startswith(entry["normalized"])))
-            and isinstance(source, RadioSource)):
-        source.prepare(entry["normalized"], entry["raw"], clipped_tail=len(normalized) > len(entry["normalized"]),
-                       clipped_raw=entry["truncated"] and len(entry["raw"]) >= RAW_LIMIT, visible=_visible)
-        entry["radio_source"] = source
     entry["bss_client_totals"] = None
     if (command == "show ap bss-table" and status in ("parsed", "partial") and
             entry["transport"] in ("complete", "capture_limit") and entry["prompt_seen"] and
@@ -182,11 +175,11 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
                 if (safe_diag.get("secondary_consistency", state) == state and
                         (status == "parsed" or state in ("not_comparable", "not_present"))):
                     entry["bss_client_totals"] = totals
-        except Exception:
+        except Exception as exc:
             # An optional observer must not turn a successful read into a capture failure.
-            pass
+            record_suppressed_exception("local_capture.bss_totals", exc)
     # The transport's normalized prefix is authoritative on incomplete receives.
-    if normalized and entry["transport"] == "complete" and command != "show ap bss-table" and source is None:
+    if normalized and entry["transport"] == "complete" and command != "show ap bss-table":
         entry["normalized"] = normalized[:TEXT_LIMIT]
         entry["truncated"] |= len(normalized) > TEXT_LIMIT
     if (preview_rows is not None and same_reply and status in ("partial", "parse_error")
@@ -196,9 +189,10 @@ def _complete_entry(entry, command, normalized, parsed_table, diagnostics, *, st
             and safe_diag.get("reason_code") not in ("CLI_RESPONSE_MIXED", "CLI_BOUNDARY_UNCONFIRMED")):
         try:
             preview = preview_rows(entry["normalized"])
-        except Exception:
+        except Exception as exc:
             if not isolate_preview:
                 raise
+            record_suppressed_exception("local_capture.preview_rows", exc)
             preview = None
         if preview is not None:
             parsed_table = preview
@@ -215,8 +209,8 @@ def _invoke_callbacks(callbacks):
     for callback in callbacks:
         try:
             callback()
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("local_capture.discard_callback", exc)
 
 
 @dataclass(frozen=True)
@@ -299,7 +293,6 @@ class _RecentSnapshot:
     bss_client_totals: dict | None
     size_bytes: int
     last_accessed: float
-    radio_source: RadioSource | None = None
     detail_target: str | None = None
 
     def to_payload(self, *, expires_in_ms):
@@ -455,7 +448,8 @@ class RecentCaptureRun:
                     invoke = True
                 else:
                     self._discard_callbacks.add(callback)
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("local_capture.on_discard", exc)
             invoke = True
         if invoke:
             _invoke_callbacks((callback,))
@@ -464,8 +458,8 @@ class RecentCaptureRun:
         try:
             with self._lock:
                 self._discard_callbacks.discard(callback)
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("local_capture.remove_discard_callback", exc)
 
     def receive(self, command, *, raw, normalized, status, page_transitions, prompt_seen, truncated=False):
         try:
@@ -494,14 +488,15 @@ class RecentCaptureRun:
                 self._unattributable.pop(command, None)
                 self._failed_commands.pop(command, None)
                 self._entries[command] = staged
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("local_capture.receive", exc)
             try:
                 with self._lock:
                     if not self._cancelled and not self._published and command in COMMANDS:
                         self._entries.pop(command, None)
                         self._failed_commands[command] = "capacity_limited"
-            except Exception:
-                pass
+            except Exception as inner_exc:
+                record_suppressed_exception("local_capture.receive_rollback", inner_exc)
 
     def finish(self, command, normalized, parsed_table, diagnostics, *, status, preview_rows=None, bss_client_totals=None):
         try:
@@ -528,14 +523,15 @@ class RecentCaptureRun:
                 if self._cancelled or self._published or self._entries.get(command) is not staged:
                     return
                 self._entries[command] = working
-        except Exception:
+        except Exception as exc:
+            record_suppressed_exception("local_capture.finish", exc)
             try:
                 with self._lock:
                     if not self._cancelled and not self._published and command in COMMANDS:
                         self._entries.pop(command, None)
                         self._failed_commands[command] = "capacity_limited"
-            except Exception:
-                pass
+            except Exception as inner_exc:
+                record_suppressed_exception("local_capture.finish_rollback", inner_exc)
 
     def finalize_diagnostics(self, command, diagnostics):
         try:
@@ -548,8 +544,8 @@ class RecentCaptureRun:
                 entry = self._entries.get(command)
                 if entry and "status" in entry:
                     entry["diagnostics"] = safe
-        except Exception:
-            pass
+        except Exception as exc:
+            record_suppressed_exception("local_capture.finalize_diagnostics", exc)
 
     def _take_for_publish(self):
         with self._lock:
@@ -589,9 +585,6 @@ def _prepare_snapshot(owner, identity_epoch, run_id, mode, command, entry, *, ca
     if bss_client_totals is not None:
         retained["bss_client_totals"] = bss_client_totals
     size_bytes = len(json.dumps(retained, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    radio_source = entry.get("radio_source")
-    if radio_source is not None:
-        size_bytes += radio_source.size()
     transport = entry["transport"]
     prompt_seen = bool(entry["prompt_seen"])
     truncated = bool(entry["truncated"])
@@ -616,7 +609,6 @@ def _prepare_snapshot(owner, identity_epoch, run_id, mode, command, entry, *, ca
         bss_client_totals=bss_client_totals,
         size_bytes=size_bytes,
         last_accessed=accessed_at,
-        radio_source=radio_source,
     )
 
 
@@ -839,23 +831,17 @@ class CaptureStore:
 
     def _install_snapshot_locked(self, snap):
         owner, command = snap.owner, snap.command
+        if snap.size_bytes > self._recent_max_bytes or self._recent_max_snapshots < 1:
+            return self._record_failed_attempt_locked(
+                owner, command, snap.run_id, snap.mode, "capacity_limited",
+                parse_status=snap.parse_status, transport_status=snap.transport_status,
+            )
         old_same_id = self._latest.get((owner, command))
         reclaim_same = (
             self._snapshots[old_same_id]
             if old_same_id in self._snapshots and not self._pins.get(old_same_id)
             else None
         )
-        available = self._recent_max_bytes - self._recent_bytes + (reclaim_same.size_bytes if reclaim_same else 0)
-        if snap.radio_source is not None and snap.size_bytes > available:
-            # Retain the established command capture in preference to optional
-            # navigation coordinates when the configured store budget is tight.
-            snap.size_bytes -= snap.radio_source.size()
-            snap.radio_source = None
-        if snap.size_bytes > self._recent_max_bytes or self._recent_max_snapshots < 1:
-            return self._record_failed_attempt_locked(
-                owner, command, snap.run_id, snap.mode, "capacity_limited",
-                parse_status=snap.parse_status, transport_status=snap.transport_status,
-            )
         projected_bytes = self._recent_bytes - (reclaim_same.size_bytes if reclaim_same else 0) + snap.size_bytes
         projected_count = len(self._snapshots) - (1 if reclaim_same else 0) + 1
         evict_victims = []
@@ -957,7 +943,8 @@ class CaptureStore:
                     run.owner, run.identity_epoch, run.run_id, run.mode, command, entry,
                     captured_at=captured_at, accessed_at=accessed_at,
                 )
-            except Exception:
+            except Exception as exc:
+                record_suppressed_exception("local_capture.prepare_snapshot", exc)
                 failed_cmds[command] = "capacity_limited"
 
         published = {}
@@ -1113,24 +1100,7 @@ class CaptureStore:
                 return "revoked"
             return "unavailable"
 
-    def bind_radio_source(self, meta, owner, epoch, observation, committed, token):
-        """Bind only a newly committed collection to its private, still-current snapshot."""
-        with self._lock:
-            snap = self._snapshots.get(meta.snapshot_id)
-            if (self._closed or self._latest.get((owner, RADIO_COMMAND)) != meta.snapshot_id or snap is None
-                    or (snap.owner, snap.identity_epoch, snap.run_id, snap.command) != (owner, epoch, meta.run_id, RADIO_COMMAND)
-                    or observation.controller != owner or snap.radio_source is None):
-                return
-            source = snap.radio_source
-            bound = source.bind(observation, committed, token)
-            if bound is not None:
-                bindings, groups, cost = bound
-                if self._recent_bytes + cost <= self._recent_max_bytes:
-                    source.bindings, source.groups, source.observed_at = bindings, groups, observation.observed_at
-                    snap.size_bytes += cost
-                    self._recent_bytes += cost
-
-    def read_recent(self, owner, key, snapshot_id, run_id, command, *, selection=None):
+    def read_recent(self, owner, key, snapshot_id, run_id, command):
         with self._lock:
             self._prune_expired_grants_locked()
             grant = self._grants.get(key)
@@ -1144,11 +1114,7 @@ class CaptureStore:
                 return None
             now = self._clock()
             snap.last_accessed = now
-            result = snap.to_payload(expires_in_ms=max(0, int((grant.expires - now) * 1000)))
-            if selection is not None:
-                result["ap_scope"] = (snap.radio_source.project(selection, snap)
-                                      if snap.radio_source is not None else empty_scope())
-            return result
+            return snap.to_payload(expires_in_ms=max(0, int((grant.expires - now) * 1000)))
 
     def active_recent(self, owner, key, snapshot_id, run_id):
         with self._lock:

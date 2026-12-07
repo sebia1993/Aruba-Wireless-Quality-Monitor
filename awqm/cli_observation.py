@@ -20,7 +20,6 @@ class LocalTable:
         self.truncated = False
         self.current = None
         self.preview_rows = None
-        self.radio_source = None
         capture.on_discard(self.discard)
 
     def discard(self):
@@ -28,7 +27,6 @@ class LocalTable:
             self.active = False
             self.current = None
             self.blocks.clear()
-            self.radio_source = None
 
     def _cells(self, cells):
         size = len(cells) + sum(len(cell) for cell in cells)
@@ -63,10 +61,7 @@ class LocalTable:
                 self.current["rows"].append(values)
 
     def view(self):
-        view = {"blocks": self.blocks, "truncated": self.truncated}
-        if self.radio_source is not None:
-            view["_radio_source"] = self.radio_source
-        return view
+        return {"blocks": self.blocks, "truncated": self.truncated}
 
 
 def public_trace(diag, structure):

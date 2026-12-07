@@ -29,7 +29,7 @@ root cause, production readiness or the 72-hour release gate.
 4. Restart. show version is scheduled only for attested controllers.
    A mismatched firmware/host key, stale version result, changed SSH
    generation, expired approval, invalid Radio mapping or incomplete
-   observations withhold the attested score. Raw source remains
+   observations withhold the current score. Raw source remains
    aos8-cli-unvalidated. Approval is never generated automatically.
 
 Separate core DB tables radio_quality_latest and radio_quality_events
@@ -40,11 +40,7 @@ uses a 270-second maximum interval gap (180-second polling target).
 Different contexts begin a new evidence sequence without closing old
 events. Missing data is UNKNOWN, not recovery. Cached results are not
 reprocessed at each coordinator pulse. The authenticated diagnostic web
-view labels a current policy score as attested. Separately, the AP detail
-can show a display-only reference score for a recent, identified physical
-Radio with complete valid metrics. It uses the same balanced formula.
-Only the attested evaluation updates policy state, incidents or alerts.
-Incomplete or stale samples have a displayed reason. Raw history and
-exports remain field-unvalidated observations.
+view exposes current locally attested scores only; stale/expired results
+are hidden. Raw history and exports remain field-unvalidated observations.
 Automatic real client-detail investigation, complete incident lifecycle,
 validated client quality/Airtime and production release are still pending.

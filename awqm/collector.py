@@ -62,12 +62,21 @@ class TaskQueue:
                 raise ValueError("task not running")
             self._running=None
 
+SSH_CONNECT_TIMEOUT = 6
+SSH_BANNER_TIMEOUT = 8
+SSH_AUTH_TIMEOUT = 10
+SSH_CHANNEL_TIMEOUT = 10
+
+
 class HostKeyUnapproved(RuntimeError):pass
 
 class PinnedSSH:
     """Pinned SSH transport used by the interactive collection shell."""
-    def __init__(self, host, known_hosts, port=22):
+    def __init__(self, host, known_hosts, port=22, *, connect_timeout=SSH_CONNECT_TIMEOUT):
+        if isinstance(connect_timeout, bool) or not isinstance(connect_timeout, (int, float)) or not 1 <= connect_timeout <= 30:
+            raise ValueError("invalid SSH connect timeout")
         self.host,self.known_hosts,self.port=host,known_hosts,port
+        self.connect_timeout=connect_timeout
         self.client=None
     def _configure_trust(self, client):
         import paramiko
@@ -82,7 +91,8 @@ class PinnedSSH:
 
     def _connect_client(self, client, username, password, *, sock=None):
         client.connect(self.host,port=self.port,username=username,password=password,
-                       timeout=10,auth_timeout=15,banner_timeout=15,channel_timeout=15,
+                       timeout=self.connect_timeout,auth_timeout=SSH_AUTH_TIMEOUT,
+                       banner_timeout=SSH_BANNER_TIMEOUT,channel_timeout=SSH_CHANNEL_TIMEOUT,
                        look_for_keys=False,allow_agent=False,sock=sock)
 
     def connect(self, username,password):
@@ -96,8 +106,11 @@ class PinnedSSH:
             if transport is None or not transport.is_authenticated():
                 raise paramiko.AuthenticationException("SSH authentication incomplete")
             transport.set_keepalive(30)
-        except Exception:
+        except Exception as exc:
             client.close()
+            from .ssh_shell import SSHAlgorithmIncompatible, is_ssh_algorithm_incompatible
+            if is_ssh_algorithm_incompatible(exc) and not isinstance(exc, SSHAlgorithmIncompatible):
+                raise SSHAlgorithmIncompatible("장비의 SSH 알고리즘(KEX/호스트키/암호화)이 보안 정책과 호환되지 않습니다.") from None
             raise
         self.client=client
     def close(self):

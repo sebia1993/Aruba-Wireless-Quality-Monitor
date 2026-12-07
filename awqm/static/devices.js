@@ -12,11 +12,12 @@ const searchSources = {
 };
 const searchable = Object.keys(searchSources);
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
-let edited = false, displayedConfig = "", pollTimer, inspectionPending = "";
+let edited = false, displayedConfig = "", pollTimer;
 const testLabels = {
   untested: "미연결", pending: "연결 대기", testing: "연결 확인 중", success: "연결 성공",
-  unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경", failed: "연결 실패",
-  skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
+  unreachable: "응답 없음", auth_failed: "인증 실패", key_changed: "SSH 키 변경",
+  ssh_algorithm_incompatible: "SSH 알고리즘 불일치", close_failed: "세션 격리 (종료 실패)",
+  failed: "연결 실패", skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
 };
 function status(message) { $("notice").textContent = message; }
 function el(tag, value) {const node=document.createElement(tag);if(value!==undefined)node.textContent=String(value??"—");return node;}
@@ -120,37 +121,8 @@ function noteEdit() {
   edited = true;
   renderControls();
 }
-function renderInspection() {
-  if (!unifiedShell) return;
-  const group = $("inspection-control"), state = $("inspection-state"), toggle = $("inspection-toggle");
-  group.hidden = !token;
-  const inspection = snapshot?.inspection;
-  const active = Boolean(inspection?.starting || inspection?.running);
-  const action = active ? "stop_all" : "start_all";
-  let label = "점검 중지", disabled = busy || !!inspectionPending;
-  if (!inspection || loading) {label = loading ? "점검 상태 확인 불가" : "점검 상태 확인 중"; disabled = true;}
-  else if (snapshot.handoff_pending) {label = "서비스 전환 준비"; disabled = true;}
-  else if (snapshot.local_ownership === "close_unconfirmed") {label = "SSH 종료 미확인"; disabled = true;}
-  else if (inspectionPending) label = inspectionPending === "start_all" ? "점검 시작 요청 중" : "점검 중지 요청 중";
-  else if (inspection.starting) label = "점검 시작 중";
-  else if (inspection.running) label = "점검 중 " + inspection.running + "/" + snapshot.slots.length +
-    (inspection.failed ? " · 실패 " + inspection.failed + "대" : "");
-  else if (snapshot.local_ownership === "draining") {label = "점검 중지 중"; disabled = true;}
-  else if (snapshot.testing) {label = "연결 시험 중"; disabled = true;}
-  else if (!snapshot.slots.length) {label = "장비 미등록"; disabled = true;}
-  else if (edited) {label = "설정 저장 필요"; disabled = true;}
-  else if (!snapshot.account.has_password) {label = "조회 계정 확인 필요"; disabled = true;}
-  else if (inspection.failed) label = "점검 실패 " + inspection.failed + "대";
-  if (state.textContent !== label) state.textContent = label;
-  group.dataset.active = String(active && !loading && !snapshot?.handoff_pending);
-  toggle.textContent = active ? "점검 중지" : "점검 시작";
-  toggle.title = "등록된 전체 WLC " + toggle.textContent;
-  toggle.dataset.action = action;
-  toggle.disabled = disabled;
-}
 function renderControls() {
   window.localCapture?.update();
-  renderInspection();
   const blocked = !snapshot || busy || snapshot.handoff_pending;
   for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
   $("save").disabled = blocked || !edited;
@@ -158,7 +130,6 @@ function renderControls() {
   $("start").textContent = newSettings ? "저장하고 점검 시작" : "점검 시작";
   const ready = !!snapshot && snapshot.slots.some(s => s.can_start);
   $("start").disabled = blocked || snapshot.testing || (newSettings ? !hostLines().length : !ready);
-  $("overview-start").hidden = unifiedShell;
   $("overview-start").disabled = blocked || edited || snapshot.testing || !ready;
   $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || active().running || !snapshot.account.has_password;
   $("stop").disabled = !active()?.running || busy;
@@ -166,11 +137,10 @@ function renderControls() {
 }
 function renderTestResults() {
   const rows = $("test-results"), slots = snapshot.slots.filter(slot => slot.profile);
-  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.approvalOwner : null;
   rows.replaceChildren();
   if (!slots.length) {
     const row = el("tr"), cell = el("td", "등록된 WLC가 없습니다.");
-    cell.colSpan = 5;
+    cell.colSpan = 4;
     row.append(cell); rows.append(row);
   }
   for (const slot of slots) {
@@ -184,12 +154,7 @@ function renderTestResults() {
     const connection = pending ? testLabels[slot.test_status] : connectionText(slot);
     for (const value of [deviceName(slot), identityStatus(slot), connection, observationText(slot)])
       row.append(el("td",value));
-    const approval = el("td",window.AwqmUnified.approvalLabel(slot.radio_approval));
-    approval.dataset.approvalOwner = slot.id;
-    approval.tabIndex = -1;
-    row.append(approval);
     rows.append(row);
-    if (focused === slot.id) approval.focus({preventScroll:true});
   }
   let summary = slots.length ? "점검할 장비가 준비되었습니다." : "";
   if (snapshot.testing) summary = "장비를 차례로 연결하고 있습니다.";
@@ -374,6 +339,8 @@ function timestamp(value) {
   return value ? new Date(value * 1000).toLocaleString("ko-KR") : "—";
 }
 function connectionText(slot) {
+  if (slot.isolated) return slot.connection || "세션 격리 · 재시도 또는 AWQM 종료로 정리";
+  if (slot.error_code === "ssh_algorithm_incompatible") return slot.connection || "SSH 알고리즘 불일치";
   if (slot.retry_at) return "연결 끊김 · 재접속 예정 " + timestamp(slot.retry_at);
   if (slot.status === "CLI 열기 실패") return slot.connection + " · CLI 열기 실패";
   return slot.connection;
@@ -447,7 +414,10 @@ function renderSources(slot, data) {
     const sources = searching ? origin.sources.filter(s => searchSources[data.name].includes(s.command)) : origin.sources;
     appendSourceRows(body, origin, sources, searching);
   }
-  $("source-summary").hidden = !body.childElementCount;
+  const hasRows = Boolean(body.childElementCount);
+  const panel = $("source-diagnostics-panel");
+  if (panel) panel.hidden = !hasRows;
+  $("source-summary").hidden = !hasRows;
 }
 function emptyMessage(slot, table) {
   const byTable = {"AP":["활성 AP","AP 목록"],"Radio":["Radio"],"SSID / BSSID":["단말","SSID / BSSID"]};
@@ -509,26 +479,7 @@ function render() {
     return;
   }
   const thead=el("thead"), h=el("tr");for(const title of data.headers)h.append(el("th",title));thead.append(h);table.append(thead);
-  const tbody=el("tbody");
-  const apIndex=data.headers.indexOf("AP 이름");
-  for(const row of data.rows){
-    const tr=el("tr");
-    row.forEach((value,i)=>{
-      const td=el("td",value);
-      if(i===apIndex&&window.AwqmObservation){
-        const detail=el("button",value);detail.type="button";detail.className="observation-link";
-        const origins=data.scope==="slot"?[]:snapshot.slots.filter(origin=>
-          data.source_slots.includes(origin.id) && (origin.observed_host||origin.profile.host)===row[1] &&
-          (origin.hostname||origin.id)===row[0]);
-        const controller=data.scope==="slot" ? data.id : origins.length===1 ? origins[0].id : null;
-        detail.onclick=()=>window.AwqmObservation.localRow(data.headers,row,data.name,controller);
-        td.replaceChildren(detail);
-      }
-      tr.append(td);
-    });
-    tbody.append(tr);
-  }
-  table.append(tbody);
+  const tbody=el("tbody");for(const row of data.rows){const tr=el("tr");for(const value of row)tr.append(el("td",value));tbody.append(tr);}table.append(tbody);
   if (!data.rows.length) {
     const filtered = data.filters.band !== "all" || data.filters.ssid.kind === "exact";
     const empty = el("td", filtered ? "필터 조건에 맞는 관측이 없습니다." :
@@ -546,12 +497,16 @@ function observationPending(message) {
   $("next").disabled = true;
   $("readings").replaceChildren();
   $("source-results").replaceChildren();
+  const diagPanel = $("source-diagnostics-panel");
+  if (diagPanel) diagPanel.hidden = true;
   $("source-summary").hidden = true;
   $("observed").textContent = "";
   observationFilters.render($("table").value, null);
 }
 function resetObservationScope() {
   window.localCapture?.clear();
+  const diagPanel = $("source-diagnostics-panel");
+  if (diagPanel) diagPanel.open = false;
   ++sequence;
   displayedRequest = null;
   page = 0;
@@ -560,7 +515,6 @@ function resetObservationScope() {
   observationPending("관측 결과 조회 중");
 }
 function discardSession() {
-  if($("first-register"))$("first-register").hidden=true;
   window.awqmDeviceScopeChanged?.(true);
   resetObservationScope();
   scopeKey = null;
@@ -611,7 +565,6 @@ async function refresh() {
     observationMessage = "";
     const initial = snapshot === null;
     snapshot = data;
-    if($("first-register"))$("first-register").hidden=data.slots.some(slot=>slot.profile);
     selected = data.table.scope === "slot" ? data.table.id :
       (data.slots.some(s => s.id === selected) ? selected : data.slots[0]?.id || null);
     page = data.table.page;
@@ -621,14 +574,13 @@ async function refresh() {
       fill();
       displayedConfig = configKey;
     }
+    window.awqmSyncRegisteredWlcs?.(data.slots || []);
     if (initial) {
       const first = data.slots.find(s => s.profile);
       if (!unifiedShell) show(location.pathname === "/devices" || !first || !data.account.has_password ? "settings" : "overview");
     }
-    const recovered = loading;
-    loading = false;
     render();
-    if ((initial || recovered) && (!unifiedShell || ["settings","observations","operations"].includes(view))) {
+    if ((initial || loading) && (!unifiedShell || ["settings","observations","operations"].includes(view))) {
       const registered = data.slots.filter(slot => slot.profile);
       if (!registered.length) status("공통 조회 계정과 WLC 관리 IP를 입력하세요.");
       else if (!data.account.has_password) status("등록된 WLC에 사용할 공통 비밀번호를 입력하세요.");
@@ -637,11 +589,10 @@ async function refresh() {
       else if (registered.some(slot => slot.running)) status("WLC의 첫 관측을 기다리고 있습니다.");
       else status("점검 시작을 누르면 등록된 WLC에 연결합니다.");
     }
+    loading=false;
   } catch(error) {
     if(order===sequence) {
       loading=true;
-      renderInspection();
-      if($("first-register"))$("first-register").hidden=true;
       if (error.sessionClosed) discardSession();
       displayedRequest = null;
       observationPending("관측 결과를 조회할 수 없습니다.");
@@ -746,63 +697,29 @@ function configure(start) {
 }
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
-  $("inspection-toggle").addEventListener("click", async event => {
-    const control = event.currentTarget;
-    if (control.disabled || busy || inspectionPending || !snapshot) return;
-    inspectionPending = control.dataset.action;
-    try {
-      await act({action:inspectionPending}, inspectionPending === "start_all" ?
-        "등록된 WLC 점검을 시작했습니다." : "등록된 WLC 점검 중지를 요청했습니다.");
-    } finally {
-      inspectionPending = "";
-      renderInspection();
-    }
-  });
+  window.awqmDiagnosticsHelpers = {
+    sourceStateText,
+    diagnosticsCell,
+    captureSummaryText,
+    timestamp,
+    deviceName,
+    getSnapshot: () => snapshot,
+  };
   window.awqmDevicePanel = showDevicePanel;
-  window.awqmCanOpenApproval = controller => Boolean(token && !loading && !document.body.classList.contains("detail-page")
-    && snapshot?.slots.some(slot => slot.profile && slot.id === controller));
-  window.awqmOpenApproval = controller => {
-    if (!window.awqmCanOpenApproval(controller)) return false;
-    const cell = Array.from($("test-results").querySelectorAll("[data-approval-owner]"))
-      .find(item => item.dataset.approvalOwner === controller);
-    if (!cell) return false;
-    show("settings");
-    cell.focus();
-    return document.activeElement === cell;
-  };
-  window.awqmSelectObservedTable = ({table,controller,...filters}) => {
-    if(table==="SSID / BSSID"){
-      const issue=prepareBss({controller,...filters});
-      if(!issue)refresh();
-      return issue;
-    }
-    if(controller && !snapshot?.slots.some(slot=>slot.id===controller))
-      return "선택한 WLC가 현재 장비 등록 범위에 없습니다.";
-    if(controller)selected=controller;
-    bssOwner=null;observationFilters.reset();
-    resetSearch();$("table").value=table;page=0;refresh();return "";
-  };
-  function prepareBss({controller,band,q,risk_status,freshness,channel}) {
+  window.awqmShowBss = ({controller,band,q,risk_status,freshness}) => {
     if(controller && !snapshot?.slots.some(slot=>slot.id===controller)){
       bssOwner=null;observationFilters.reset();
       return "선택한 WLC가 현재 장비 등록 범위에 없습니다. WLC를 다시 선택하세요.";
     }
     if(controller && q)return "SSID 검색어는 전체 WLC 검색에 적용됩니다. 선택한 WLC의 SSID 목록을 보려면 검색어를 지우세요.";
     if(risk_status || freshness)return "SSID 표에는 Radio 정책·관측 상태가 연결되지 않습니다. 해당 범위를 해제한 뒤 조회하세요.";
-    if(channel)return "SSID 표에서는 채널 범위를 해제한 뒤 조회하세요.";
     if(!observationFilters.applyBand(band || "all"))return "SSID 표에는 선택한 대역의 관측 필터가 없습니다.";
     bssOwner=controller || null;
     if(bssOwner)selected=bssOwner;
     $("table").value="SSID / BSSID";
     resetSearch();
     if(q){searchQuery=q;$("observation-query").value=q;}
-    return "";
-  }
-  window.awqmShowBss = filters => {
-    const issue=prepareBss(filters);
-    if(issue)return issue;
-    if(window.AwqmObservation)window.AwqmObservation.open("ssid",filters);
-    else show("observations");
+    show("observations");
     return "";
   };
 }

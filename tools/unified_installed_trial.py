@@ -70,23 +70,12 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
             return analysis(f"/api/incidents?page=1&status=all&start={at-3600}&end={at}")["rows"]
         incidents = wait_for("No incident for the synthetic attested high-utilization Radio", list_incidents, timeout=240)
         ident = incidents[0]["incident_id"]
-        observed = analysis("/api/radio?id=" + radio["id"])
-        assessment = observed["rf_assessment"]
-        if restarted:
-            if (assessment["mode"] != "withheld" or assessment["score"] is not None
-                    or assessment["reason"] != "stale" or observed["quality_score"] is not None):
-                raise RuntimeError("Stopped installation presented an old Radio score as current")
-        elif (assessment["mode"] != "attested" or assessment["approval_status"] != "verified"
-              or assessment["score"] is None or assessment["score"] != observed["quality_score"]
-              or not assessment["risk_evidence"] or assessment["risk_evidence"]["state"] != observed["risk_status"]):
-            raise RuntimeError("Installed Radio detail did not match the attested policy evidence")
         detail = analysis("/api/incident?id="+ident)
         if not detail["timeline"] or detail.get("service_impact") != "unverified":
             raise RuntimeError("Missing evidence timeline or service-impact safeguard")
         evidence = analysis(f"/api/incident/evidence?id={ident}&revision={detail['revision']}")
-        radio_source = analysis(f"/api/radio/evidence?id={observed['id']}&at={observed['observed_at']}")
         if restarted:
-            if radio_source["available"] or evidence["available"] or saved["incident"] != ident or detail["current_observation"]:
+            if evidence["available"] or saved["incident"] != ident or detail["current_observation"]:
                 raise RuntimeError("An expired raw capture or current status was reused after restart")
         else:
             if not evidence.get("available"):
@@ -100,27 +89,6 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
             if not raw["capture"] or "DEMO-AP-001" not in json.dumps(raw["capture"]):
                 raise RuntimeError("No matching captured Radio table")
             post("local-capture", {"action":"close", "view":viewkey})
-            if not radio_source["available"] or radio_source.get("selection") != {
-                    "radio_id":observed["id"], "observed_at":observed["observed_at"]}:
-                raise RuntimeError("Selected Radio has no observation-bound source")
-            key = secrets.token_hex(32)
-            target = {"id":radio_source["owner"], "snapshot_id":radio_source["snapshot_id"], "view":key}
-            post("local-capture", dict(target, action="open"))
-            try:
-                selected = post("local-capture", dict(target, action="view", run_id=radio_source["run_id"],
-                                command=radio_source["command"], selection=radio_source["selection"]))
-                scope = selected["capture"]["ap_scope"]
-                if (scope["status"] != "available" or scope["ap_name"] != observed["ap_name"] or len(scope["rows"]) != 2
-                        or sum(row["selected"] is True for row in scope["rows"]) != 1):
-                    raise RuntimeError("Installed AP detail did not isolate the two fixture Radios")
-                for pane in ("raw", "normalized"):
-                    lines = selected["capture"][pane].split("\n")
-                    for row in scope["rows"]:
-                        span = row[pane]
-                        if not span or lines[span["line"][0]-1].split()[0] != observed["ap_name"]:
-                            raise RuntimeError("Installed AP source does not point to its retained fixture line")
-            finally:
-                post("local-capture", {"action":"close", "view":key})
         at = int(time.time())
         qs = f"?id={radio['id']}&start={at-3600}&end={at+1}"
         history = analysis("/api/history"+qs)
@@ -167,6 +135,4 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
     return {"standard_user_binary_rollback_and_reupgrade": bool(rollback), "service_missing":True,"actual_registered_controller":1,"observed_radios":2,
             "persisted_samples":len(saved["samples"]), "restart_unchanged":True,
             "incident_timeline":True,"exact_recent_capture":True,"restart_capture_unavailable":True,
-            "history_and_incident_csv_html":True, "attested_rf_detail":True, "stopped_rf_score_withheld":True,
-            "ap_scoped_capture":True,
-            "policy":"synthetic loopback key only"}
+            "history_and_incident_csv_html":True,"policy":"synthetic loopback key only"}

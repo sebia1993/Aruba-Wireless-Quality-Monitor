@@ -2,9 +2,11 @@
 from collections import Counter
 from heapq import nsmallest
 
+from .cluster_load import build_overview_load
 from .diagnostic_view import _quality_visible
-from .model import number
-from .search_filters import ATTENTION_RISK_STATES, matches
+from .radio_attention import evaluate_radio_observation_attention, summarize_radio_attention
+from .radio_observation_status import OBSERVATION_STATUSES, classify_radio_row
+from .search_filters import matches
 
 
 ATTENTION_LIMIT = 12
@@ -31,25 +33,92 @@ def _confirmed_links(cluster, now, allowed):
     return links
 
 
-def selected_radios(view, filters, available, now):
-    """Yield the same public search, freshness and policy population on both boards."""
-    query = filters.get("q", "").casefold()
-    freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
-    for row in view.rows:
-        if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
-            continue
-        current = available and row["freshness"] == "observed"
-        state = row["risk_status"] if _quality_visible(row, not available, now) else "UNKNOWN"
-        if freshness and freshness != ("observed" if current else "stale_or_unconfirmed"):
-            continue
-        if risk == "attention" and state not in ATTENTION_RISK_STATES:
-            continue
-        if risk and risk != "attention" and state != risk:
-            continue
-        yield row, current, state
+def _ssh_connection_state(timing, source_node, rc, *, paused=False):
+    raw_conn = timing.get("connection")
+    if isinstance(raw_conn, str) and raw_conn:
+        if raw_conn == "연결 성공":
+            return {"status": "connected", "label": "연결 성공"}
+        if raw_conn in ("재접속 중", "연결 중"):
+            return {"status": "connecting", "label": raw_conn}
+        if raw_conn in ("인증 실패", "키 불일치", "신뢰한 장비 키 확인 필요") or "키 불일치" in raw_conn:
+            return {"status": "auth_blocked", "label": raw_conn}
+        if raw_conn in ("연결 끊김", "SSH 인증 성공 · 연결 종료"):
+            reconn = timing.get("status") in ("재접속 대기", "재접속 중")
+            return {"status": "reconnecting" if reconn else "disconnected", "label": "재접속 대기" if reconn else raw_conn}
+        if raw_conn == "미연결":
+            return {"status": "waiting", "label": "미연결 (수집 대기)"}
+        return {"status": "disconnected", "label": raw_conn}
+    if timing.get("blocked"):
+        return {"status": "auth_blocked", "label": "인증·호스트 키 확인 필요"}
+    if timing.get("paused") or paused:
+        return {"status": "paused", "label": "수집 일시 중지"}
+    connected = bool(timing.get("connected") or source_node.get("connected") or rc.get("connected"))
+    if connected:
+        return {"status": "connected", "label": "SSH 연결됨"}
+    retry = timing.get("retry_after_seconds")
+    if isinstance(retry, (int, float)) and retry > 0:
+        return {"status": "reconnecting", "label": "재접속 대기"}
+    if timing.get("connection_error") or timing.get("recent_error"):
+        return {"status": "disconnected", "label": "SSH 연결 끊김 (장비 장애 확정 아님)"}
+    return {"status": "waiting", "label": "연결 대기"}
 
 
-def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True):
+def _topology_links_summary(cluster, now, visible_slots, last_cluster_links, *, available, pub_reason, paused):
+    confirmed = _confirmed_links(cluster, now, visible_slots) if (available and cluster) else []
+    confirmed_pairs = {(min(l["from"], l["to"]), max(l["from"], l["to"])) for l in confirmed}
+    withheld = []
+    last_confirmed = []
+    seen_non_confirmed = set()
+
+    if available and isinstance(cluster, dict):
+        for entry in cluster.get("link_history") or ():
+            if not isinstance(entry, dict):
+                continue
+            a, b = entry.get("from"), entry.get("to")
+            if a not in visible_slots or b not in visible_slots or a == b:
+                continue
+            pair = (min(a, b), max(a, b))
+            if pair in confirmed_pairs or pair in seen_non_confirmed:
+                continue
+            seen_non_confirmed.add(pair)
+            record = {
+                "from": pair[0],
+                "to": pair[1],
+                "link": entry.get("link"),
+                "status": entry.get("status") or "last_confirmed_unconfirmed",
+                "current_confirmed": False,
+                "observed_at": None,
+                "last_confirmed_at": entry.get("last_confirmed_at"),
+                "reason": entry.get("reason") or "membership_stale_or_unconfirmed",
+            }
+            if record["status"] == "last_confirmed_unconfirmed" and record["last_confirmed_at"] is not None:
+                last_confirmed.append(record)
+            else:
+                withheld.append(record)
+
+    fallback_reason = "paused" if paused else (pub_reason if not available else "membership_stale_or_unconfirmed")
+    for pair in sorted(last_cluster_links):
+        a, b = pair
+        if a not in visible_slots or b not in visible_slots or pair in confirmed_pairs or pair in seen_non_confirmed:
+            continue
+        entry = last_cluster_links[pair]
+        seen_non_confirmed.add(pair)
+        last_confirmed.append({
+            "from": a,
+            "to": b,
+            "link": entry.get("link"),
+            "status": "last_confirmed_unconfirmed",
+            "current_confirmed": False,
+            "observed_at": None,
+            "last_confirmed_at": entry.get("last_confirmed_at"),
+            "reason": fallback_reason,
+        })
+
+    return confirmed, last_confirmed, withheld
+
+
+def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
+              registered_controllers=None, capture_lookup=None):
     query = filters.get("q", "").casefold()
     controller, band = filters.get("controller", ""), filters.get("band", "")
     freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
@@ -59,20 +128,57 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         meta = view.page(query, 1, 1, controller=controller, band=band, freshness=freshness, risk_status=risk)
         now = int(view.clock())
         available = bool(meta.get("available"))
+        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(
+            now, controller=controller, band=band, query=query
+        )
+        view_registered, last_cluster_links, last_cluster_timing = view.cluster_continuity()
+        last_cluster_load, active_ap_fallback = view.cluster_load_context(now)
         current_count = assessed_count = 0
         aps, controllers_with_rows = set(), set()
         bands, channels, last = Counter(), Counter(), {}
-        utilization_sum, utilization_samples, radio_states = Counter(), Counter(), Counter()
         newest = None
         attention = []
-        for row, current, state in selected_radios(view, filters, available, now):
+        scoped_records = []
+        for row in view.rows:
             if not matches(row, controller, band):
                 continue
+            if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
+                continue
+            current = available and row["freshness"] == "observed"
+            attested = _quality_visible(row, not available, now)
+            state = row["risk_status"] if attested else "UNKNOWN"
+            if freshness and freshness != ("observed" if current else "stale_or_unconfirmed"):
+                continue
+            if risk and state != risk:
+                continue
+            row_cls = classify_radio_row(
+                row,
+                now=now,
+                strict_fresh=current,
+                publication_state=pub_state,
+                controller_state=ctrl_map.get(row["controller"]),
+                attested=attested,
+            )
+            obs_eval = evaluate_radio_observation_attention(
+                row,
+                eligible=available and bool(row_cls.get("display_fresh")),
+                unavailable_reason=row_cls.get("observation_reason"),
+            )
+            scoped_records.append(
+                (
+                    {
+                        **row,
+                        "effective_risk_status": state,
+                        "effective_incident_id": row.get("incident_id") if attested else None,
+                    },
+                    row_cls,
+                    obs_eval,
+                )
+            )
             slot = row["controller"]
             controllers_with_rows.add(slot)
             at = row["observed_at"]
             last[slot] = max(at, last.get(slot, at))
-            radio_states[state if current else "stale_or_unconfirmed"] += 1
             if not current:
                 continue
             current_count += 1
@@ -83,15 +189,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 aps.add(physical)
             bands[row["band"]] += 1
             if row["channel"] not in ("", None):
-                channel_key = (row["band"], row["channel"])
-                channels[channel_key] += 1
-                utilization = number(row["utilization"], 0, 100)
-                # One stored latest row per physical Radio; a missing metric is not a zero.
-                if (physical is not None and utilization is not None and 0 <= now - at <= 90
-                        and row["band"] in ("2.4GHz", "5GHz", "6GHz")
-                        and type(row["channel"]) is int and row["channel"] > 0):
-                    utilization_sum[channel_key] += utilization
-                    utilization_samples[channel_key] += 1
+                channels[row["band"], row["channel"]] += 1
             if newest is None or at > newest["observed_at"]:
                 newest = {k: row[k] for k in ("id", "ap_name", "band", "controller", "observed_at")}
             if state in PRIORITY:
@@ -101,58 +199,227 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     cluster = meta.get("cluster") or {}
     inventory = {n["controller"]: n for n in cluster.get("nodes", ())}
     timings = {s["id"]: s for s in controller_status}
-    ids = sorted(inventory.keys() | timings.keys() | controllers_with_rows)
-    if controller:
-        ids = [item for item in ids if item == controller]
+    radio_obs = meta.get("radio_observation") or {}
+    radio_ctrl_items = {item["controller"]: item for item in (radio_obs.get("controllers") or {}).get("items", ())}
     population_filter = bool(query or band or freshness or risk)
+    limited = bool(population_filter or controller)
+
+    # Fixed registered inventory baseline: never remove registered WLC cards due to
+    # stale publications, startup wait, collection failures, or observation filters.
+    if registered_controllers is not None:
+        ids = list(dict.fromkeys(registered_controllers))
+    else:
+        ordered = []
+        for candidate_id in (
+            *(s["id"] for s in controller_status),
+            *(n["controller"] for n in cluster.get("nodes", ()) if isinstance(n, dict) and n.get("controller")),
+            *view_registered,
+            *sorted(radio_ctrl_items.keys() | controllers_with_rows),
+        ):
+            if candidate_id not in ordered:
+                ordered.append(candidate_id)
+        ids = ordered
+
+    matching_ids = set(ids)
+    if controller:
+        matching_ids = {item for item in matching_ids if item == controller}
     if population_filter:
-        ids = [item for item in ids if item in controllers_with_rows]
+        matching_ids &= controllers_with_rows
+
+    paused_view = bool(meta.get("paused"))
     nodes = []
     for slot in ids[:CONTROLLER_LIMIT]:
-        source_node, timing = inventory.get(slot, {}), timings.get(slot, {})
+        source_node, raw_timing = inventory.get(slot, {}), timings.get(slot, {})
+        prev_timing = last_cluster_timing.get(slot, {})
         mem = source_node.get("resources", {}).get("memory", {})
-        timing = {**source_node.get("collection_timing", {}), **{k:v for k,v in timing.items() if v is not None}}
+        timing = {**source_node.get("collection_timing", {}), **{k: v for k, v in raw_timing.items() if v is not None}}
         latest = timing.get("last_success_at")
         if latest is None:
+            latest = prev_timing.get("last_success_at")
+        if latest is None:
             latest = last.get(slot)
-        nodes.append({"id": slot, "controller": slot, "status": timing.get("status") or source_node.get("state") or "unknown",
-                      "cpu": source_node.get("cpu"), "memory": (mem.get("data") or {}).get("reported_used_percent"),
-                      "last_success_at": latest, "next_due_at": timing.get("next_due_at"),
-                      "recent_error": timing.get("recent_error"), "observed_at": source_node.get("observed_at")})
+        rc = radio_ctrl_items.get(slot, {})
+        cpu_val = source_node.get("cpu") if source_node.get("cpu") is not None else raw_timing.get("cpu")
+        mem_val = (mem.get("data") or {}).get("reported_used_percent")
+        ssh_state = _ssh_connection_state(raw_timing, source_node, rc, paused=paused_view)
+        mem_state = source_node.get("state") or ("unknown" if not available else "unknown")
+        cross_check_state = source_node.get("cross_check_status") or (
+            "confirmed" if mem_state == "connected_observed" else (
+                mem_state if mem_state in ("peer_disagreement", "time_unaligned", "self_only", "peer_only") else (
+                    "issue_observed" if mem_state in ("self_issue_observed", "peer_issue_observed") else "not_observed"
+                )
+            )
+        )
+        last_mem_at = source_node.get("last_membership_success_at") or source_node.get("observed_at") or prev_timing.get("last_membership_success_at")
+        nodes.append({
+            "id": slot,
+            "controller": slot,
+            "registered": True,
+            "matches_filter": slot in matching_ids,
+            "hostname": raw_timing.get("hostname"),
+            "hostname_status": raw_timing.get("hostname_status"),
+            "management_ip": raw_timing.get("management_ip"),
+            "status": timing.get("status") or source_node.get("state") or ("paused" if paused_view else "unknown"),
+            "cpu": cpu_val,
+            "memory": mem_val,
+            "last_success_at": latest,
+            "next_due_at": timing.get("next_due_at"),
+            "recent_error": timing.get("recent_error"),
+            "observed_at": source_node.get("observed_at"),
+            "ssh_connection": ssh_state,
+            "resource_collection": {
+                "cpu": cpu_val,
+                "memory": mem_val,
+                "cpu_status": "observed" if cpu_val is not None else "unavailable",
+                "memory_status": "observed" if mem_val is not None else ("not_collected" if source == "desktop" else "unavailable"),
+            },
+            "membership": {
+                "state": mem_state,
+                "self_state": source_node.get("self_state"),
+                "role": source_node.get("role"),
+                "peer_observations": source_node.get("peer_observations", 0),
+                "aligned_peer_observations": source_node.get("aligned_peer_observations"),
+                "observed_at": source_node.get("observed_at"),
+                "last_success_at": last_mem_at,
+                "unknown_peer_count": source_node.get("unknown_peer_count", 0),
+            },
+            "cross_check": {
+                "status": cross_check_state,
+                "aligned_peers": source_node.get("aligned_peer_observations"),
+            },
+            "timing": {
+                "last_success_at": latest,
+                "next_due_at": timing.get("next_due_at"),
+                "recent_error": timing.get("recent_error"),
+            },
+            "outage_inferred": False,
+            "radio_observation_status": rc.get("observation_status"),
+            "radio_observation_reason": rc.get("reason"),
+            "radio_last_success_at": rc.get("last_radio_success_at"),
+            "radio_next_due_at": rc.get("next_radio_due_at"),
+            "radio_identification_status": rc.get("identification_status"),
+            "radio_db_status": rc.get("db_status"),
+            "radio_last_db_commit_at": rc.get("last_db_commit_at"),
+        })
     visible_slots = {n["id"] for n in nodes}
-    limited = bool(population_filter or controller)
+    radio_ctrl_scope_ids = [slot for slot in ids if slot in matching_ids] if limited else ids
+    if radio_obs and isinstance(radio_obs.get("controllers"), dict):
+        pub_status = (radio_obs.get("publication") or {}).get("status", "ok")
+        pub_reason = (radio_obs.get("publication") or {}).get("reason", "ok")
+        merged_items = []
+        counts = {s: 0 for s in OBSERVATION_STATUSES}
+        for slot in radio_ctrl_scope_ids:
+            item = radio_ctrl_items.get(slot)
+            if item is None:
+                timing = timings.get(slot, {})
+                fallback_status = "storage_failed" if pub_status == "storage_failed" else (
+                    "publication_delayed" if pub_status == "publication_delayed" else (
+                        "failed" if timing.get("recent_error") else (
+                            "delayed" if timing.get("last_success_at") is not None else "not_run")))
+                fallback_reason = pub_reason if pub_status != "ok" else (
+                    timing.get("recent_error") or ("stale_or_unconfirmed" if timing.get("last_success_at") is not None else "awaiting_first_collection"))
+                item = {
+                    "controller": slot,
+                    "observation_status": fallback_status,
+                    "reason": fallback_reason,
+                    "connected": False,
+                    "generation": 0,
+                    "strict_fresh": False,
+                    "display_fresh": False,
+                    "last_radio_attempt_at": None,
+                    "last_radio_success_at": timing.get("last_success_at") or last.get(slot),
+                    "next_radio_due_at": timing.get("next_due_at"),
+                    "scheduled_radio_interval": None,
+                    "display_freshness_window_seconds": None,
+                    "identification_status": "not_applicable",
+                    "identification_reason": None,
+                    "identified_radios": 0,
+                    "unidentified_radios": 0,
+                    "db_status": "commit_failed" if pub_status == "storage_failed" else "not_applicable",
+                    "last_db_commit_at": last.get(slot),
+                    "storage_error": (radio_obs.get("publication") or {}).get("storage_error"),
+                    "commands": {},
+                }
+            counts[item["observation_status"] if item["observation_status"] in counts else "delayed"] += 1
+            merged_items.append(item)
+        radio_obs = {
+            **radio_obs,
+            "controllers": {
+                "denominator": len(merged_items),
+                "basis": "filtered_controllers" if limited else "registered_controllers",
+                "by_observation_status": counts,
+                "items": merged_items[:CONTROLLER_LIMIT],
+            },
+        }
+    confirmed_links, last_confirmed_links, withheld_links = _topology_links_summary(
+        cluster, now, visible_slots, last_cluster_links,
+        available=available, pub_reason=pub_state.get("reason", "ok"), paused=paused_view,
+    )
     expected = meta.get("expected_controllers")
+    if expected is None and registered_controllers is not None:
+        expected = len(ids)
     counted = available and bool(meta.get("coherent_controllers")) and meta.get("mapped_radios") is not None
     association_coverage = meta.get("association_coverage") if available else None
-    all_clients_observed = bool(association_coverage and association_coverage == expected)
+    client_count = meta.get("client_count") or {}
+    full_clients = (client_count.get("full") or {}).get("active_clients")
+    if client_count.get("mode") == "full" and full_clients is not None and not limited:
+        kpi_clients = full_clients
+    else:
+        kpi_clients = None
     total = meta["total"]
     storage = dict(storage or {})
     if capacity:
         count = meta.get("mapped_radios") if available and expected and meta.get("coherent_controllers") == expected else None
         storage.update(capacity.report(count, show_path=show_path))
+    attested_top = nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"]))
+    radio_attention = summarize_radio_attention(
+        scoped_records,
+        available=available,
+        publication_reason=pub_state.get("reason", "ok"),
+        attested_items_all=attention,
+        attested_items_top=attested_top,
+        attested_assessed_rows=assessed_count,
+        display_limit=ATTENTION_LIMIT,
+    )
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
-            "storage": storage or {}, "field_validated": False, "total": total, "paused": bool(meta.get("paused")),
-            "kpis": {"wlcs": len(ids) if limited or expected is None and ids else expected,
+            "storage": storage or {}, "field_validated": False, "total": total, "paused": paused_view,
+            "kpis": {"wlcs": len(matching_ids) if limited else (len(ids) if (registered_controllers is not None or expected is None and ids) else expected),
                      "aps": len(aps) if counted else None, "radios": current_count if counted else None,
-                     "clients": meta.get("active_clients") if all_clients_observed and not limited else None,
-                     "attention": len(attention) if assessed_count else None},
+                     "clients": kpi_clients,
+                     "attention": len(attention) if assessed_count else None,
+                     "observation_candidates": radio_attention["observation_candidates"]["candidate_total"]},
             "scope": "confirmed_physical_aps_and_current_radio_observations",
-            "freshness_filter": freshness, "risk_filter": risk,
             "association_coverage": association_coverage, "expected_controllers": expected,
             "coherent_controllers": meta.get("coherent_controllers"),
             "controllers": nodes, "controller_count": len(ids), "controllers_truncated": len(ids)>len(nodes),
-            "topology": {"nodes": nodes, "links": _confirmed_links(cluster, now, visible_slots)},
-            "load": {key: {**value, "rows": [r for r in value.get("rows", ()) if r.get("controller") in visible_slots]}
-                     for key,value in cluster.get("load", {}).items()} if not limited else {},
+            "topology": {
+                "nodes": nodes,
+                "links": confirmed_links,
+                "last_confirmed_links": last_confirmed_links,
+                "withheld_links": withheld_links,
+                "unknown_member_observations": int(cluster.get("unknown_member_observations") or 0) if available else 0,
+                "filter_active": limited,
+                "matching_controllers": [slot for slot in ids if slot in matching_ids],
+                "outage_inferred": False,
+            },
+            "load": build_overview_load(
+                cluster,
+                available=available,
+                paused=paused_view,
+                pub_reason=pub_state.get("reason", "ok"),
+                visible_slots=visible_slots,
+                limited=limited,
+                population_filter=population_filter,
+                controller_filter=controller,
+                last_cluster_load=last_cluster_load,
+                active_ap_fallback=active_ap_fallback,
+                capture_lookup=capture_lookup,
+            ),
             "rf": {"bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
-                   "channel_utilization": [
-                       {"band": b, "channel": ch, "observed": n, "samples": utilization_samples[b, ch],
-                        "percent": (round(utilization_sum[b, ch] / utilization_samples[b, ch], 1)
-                                    if utilization_samples[b, ch] else None)}
-                       for (b, ch), n in channels.most_common(CHANNEL_LIMIT)
-                       if b in ("2.4GHz", "5GHz", "6GHz") and type(ch) is int and ch > 0],
-                   "states": dict(radio_states),
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
-            "attention": nsmallest(ATTENTION_LIMIT, attention, key=lambda r: (PRIORITY[r["risk_status"]], -r["observed_at"], r["id"])),
-            "trend_radio": newest}
+            "attention": attested_top,
+            "radio_attention": radio_attention,
+            "trend_radio": newest,
+            "radio_observation": radio_obs,
+            "client_count": client_count}

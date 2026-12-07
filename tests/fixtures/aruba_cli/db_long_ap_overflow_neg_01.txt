@@ -1,0 +1,6 @@
+AP Database
+-----------
+Name       Group      AP Type  IP Address  Status           Flags  Switch IP     Standby IP    Wired MAC Address  Serial #
+----       -----      -------  ----------  ------           -----  ---------     ----------    -----------------  --------
+BLDG-NORTH-FLOOR12-WING-EAST-AP-0042-OVERFLOW  535  192.0.2.42  Up 10d:8h:8m:6s  2p  198.51.100.1  198.51.100.2  02:00:00:00:00:42  LABSN0042
+Total APs:1

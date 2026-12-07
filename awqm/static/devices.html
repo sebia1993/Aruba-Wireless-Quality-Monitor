@@ -30,7 +30,7 @@
   <h3>장비별 점검 상태</h3>
   <p id="test-summary" role="status"></p>
   <div class="table-wrap"><table>
-    <thead><tr><th>장비 이름 (관리 IP)</th><th>호스트네임 확인</th><th>SSH 연결</th><th>관측 상태</th><th>RF 현장 승인</th></tr></thead>
+    <thead><tr><th>장비 이름 (관리 IP)</th><th>호스트네임 확인</th><th>SSH 연결</th><th>관측 상태</th></tr></thead>
     <tbody id="test-results"></tbody>
   </table></div>
   <div class="actions">
@@ -40,7 +40,7 @@
     <button type="button" id="remove">등록 삭제</button>
   </div>
 </section>
-<section id="observations" hidden><details id="local-observation-pane" open><summary>WLC별 수집 표 · 원문</summary><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
+<section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
 <fieldset id="observation-filters" class="config-group">
   <legend>관측 필터</legend>
   <div class="filter-controls">
@@ -63,7 +63,7 @@
     </div>
   </div>
 </fieldset>
-<p id="observed" role="status"></p><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></details></section>
+<p id="observed" role="status"></p><details id="source-diagnostics-panel" class="source-diagnostics-panel" hidden><summary>수집 출처 · 구조 진단 · 최근 원문 (세부 진단)</summary><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div></details><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
 <section id="operations" hidden><h3>수집 설정</h3><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div><h3>수집 소유권과 Windows 서비스</h3><p id="local-ownership" role="status">수집 소유권 확인 중</p><p>로컬 조회와 운영 서비스는 동시에 시작할 수 없습니다. 서비스 전환 준비는 모든 로컬 WLC 조회를 중지하고 새 조회를 차단합니다. 로컬 SSH 종료 확인 후 트레이 서비스 관리 창에서 운영 서비스를 시작하세요.</p>
 <p>관리자는 서비스 전용 조회 계정과 WLC Host Key, 신뢰할 HTTPS 인증서와 사용자별 권한을 서비스 호스트에 설정하세요. 다른 PC에서 운영할 때는 관리자가 배포한 승인 주소를 사용합니다.</p>
 
@@ -81,4 +81,4 @@
   <p>창을 닫아도 보관 중인 일반 점검 원문은 추가 연결 없이 다시 열 수 있습니다.</p>
 </dialog>
 <!-- END DEVICE WORKSPACE -->
-</main><script src="/cli-structure.js" defer></script><script src="/observation-filters.js" defer></script><script src="/devices.js" defer></script><script src="/capture-editor.js" defer></script><script src="/ap-capture.js" defer></script><script src="/local-capture.js" defer></script></body></html>
+</main><script src="/cli-structure.js" defer></script><script src="/observation-filters.js" defer></script><script src="/devices.js" defer></script><script src="/capture-editor.js" defer></script><script src="/local-capture.js" defer></script></body></html>

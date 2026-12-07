@@ -131,14 +131,62 @@ class DashboardPublication:
     def publish_if_due(self, engine, result, level, now, wall):
         available = level != "critical" and not result.get("storage_error") and not result.get("paused")
         current = getattr(engine, "published_radios", ())
-        observed_at = int(wall())
-        approvals = {owner: worker.rf_approval_evidence(observed_at)
-                     for owner, worker in getattr(engine, "workers", {}).items()
-                     if hasattr(worker, "rf_approval_evidence")}
-        signature = available, current if available else (), approvals
+        radio_obs = result.get("radio_observation")
+        obs_sig = None
+        if isinstance(radio_obs, dict):
+            obs_sig = tuple(
+                (
+                    ctrl,
+                    (info.get("pipeline") or {}).get("generation"),
+                    ((info.get("pipeline") or {}).get("commands") or {}).get("show ap radio-summary", {}).get("status"),
+                    ((info.get("pipeline") or {}).get("commands") or {}).get("show ap radio-summary", {}).get("last_success_at"),
+                    info.get("identified_count"),
+                    info.get("unidentified_count"),
+                    info.get("db_status"),
+                    info.get("last_db_commit_at"),
+                )
+                for ctrl, info in sorted((radio_obs.get("controllers") or {}).items())
+            )
+        client_obs = result.get("client_count")
+        client_sig = None
+        if isinstance(client_obs, dict):
+            client_sig = (
+                tuple(client_obs.get("cohort_controllers") or ()),
+                client_obs.get("cohort_active_clients"),
+                client_obs.get("cohort_conflicting_clients"),
+                client_obs.get("cohort_observed_at"),
+                (client_obs.get("last_full_success") or {}).get("observed_at"),
+            )
+        cluster_obs = result.get("cluster")
+        cluster_sig = None
+        if isinstance(cluster_obs, dict):
+            c_load = cluster_obs.get("load") or {}
+            cluster_sig = tuple(
+                (
+                    kind,
+                    (c_load.get(kind) or {}).get("status"),
+                    (c_load.get(kind) or {}).get("reason"),
+                    (c_load.get(kind) or {}).get("observed_at"),
+                    (c_load.get(kind) or {}).get("active_total"),
+                    (c_load.get(kind) or {}).get("standby_total"),
+                    tuple(
+                        (d.get("controller"), d.get("status"), d.get("reason"), d.get("next_due_at"))
+                        for d in ((c_load.get(kind) or {}).get("command_diagnostics") or ())
+                    ),
+                )
+                for kind in ("ap", "client")
+            )
+        fb_obs = result.get("active_ap_fallback")
+        fb_sig = (
+            fb_obs.get("available"),
+            fb_obs.get("coverage"),
+            fb_obs.get("verified_active_total"),
+            fb_obs.get("observed_at"),
+        ) if isinstance(fb_obs, dict) else None
+        signature = available, current if available else (), obs_sig, client_sig, cluster_sig, fb_sig
         if signature == self.previous and now - self.last_publish < 5:
             return False
-        self.view.publish(dict(result, rf_approvals=approvals), current, available=available,
+        self.view.publish(result, current, available=available,
                           quality=getattr(engine,"field_quality",{}),
                           client_views=getattr(engine,"live_client_views",()),
                           client_enabled=bool(getattr(engine,"live_clients",None)),
@@ -146,7 +194,7 @@ class DashboardPublication:
                           neighbor_enabled=bool(getattr(engine,"live_neighbors",None)),
                           anchor_views=getattr(engine,"anchor_views",{}),
                           inventory_claims=inventory_search_claims(getattr(engine,"snapshots",{}),
-                              getattr(engine,"workers",{}),observed_at) if available else {})
+                              getattr(engine,"workers",{}),int(wall())) if available else {})
         self.previous = signature
         self.last_publish = now
         return True
@@ -277,7 +325,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     load_cause_input_approvals(cfg,approvals)
     if before_store:
         before_store()
-    store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic")
+    store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic",pooled=True)
+    resources.callback(store.close)
     workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
     configure_detail_jobs(cfg,workers,store,time.time(),stop)
     # Always open the local history ledger so old incidents remain

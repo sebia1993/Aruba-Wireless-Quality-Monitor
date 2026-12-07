@@ -11,6 +11,7 @@ from pathlib import Path
 from .update_snapshot import (_path,_walk,_state_inventory,_check_manifest_records,
     _validate_program,_safe_part,verify)
 from .package_stage import stage,digest
+from .internal_diagnostics import record_suppressed_exception
 
 ID=re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 FORMAT="awqm-program-switch-v1"
@@ -121,7 +122,7 @@ def apply(installed,state_root,bundle,ident,archive,expected_sha256,guard,progra
         # occupies it and the original tree is intact. No destructive cleanup.
         if not installed.exists() and _matches(old,m["old_program"],program_protect):
             try:guard();rename(old,installed)
-            except Exception:pass
+            except Exception as exc:record_suppressed_exception("program_switch.rollback_rename", exc)
         raise
     guard()
     if _layout(installed,new,old,m,program_protect)!="candidate_installed":

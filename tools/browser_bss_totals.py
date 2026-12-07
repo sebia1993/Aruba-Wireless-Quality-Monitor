@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tools.browser_navigation import open_stored_tables
 from playwright.sync_api import expect
 
 from awqm.cli_observation import LocalTable
@@ -52,7 +51,6 @@ def verify_bss_totals(browser, server):
             page.goto(base + "devices#settings=" + token)
             page.locator("#start").click()
             expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 1 / 1대")
-            open_stored_tables(page)
             calls = list(devices.monitor.requests)
             fixture = FIXTURE.read_text(encoding="utf-8")
             source = page.locator('#source-results tr[data-command="show ap bss-table"]')
@@ -62,6 +60,8 @@ def verify_bss_totals(browser, server):
             def open_fixture(text, *, keep_totals=True):
                 _publish(devices, text, keep_totals=keep_totals)
                 page.evaluate("refresh()")
+                if page.locator("#source-diagnostics-panel").get_attribute("open") is None:
+                    page.locator("#source-diagnostics-panel > summary").click()
                 source.locator(".raw-open").click()
                 expect(box).to_be_visible()
 

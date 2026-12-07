@@ -81,8 +81,6 @@ class LocalDiagnosticsTests(unittest.TestCase):
         finger = "SHA256:"+base64.b64encode(hashlib.sha256(key).digest()).decode().rstrip("=")
         now = int(time.time())
         controller = profile()
-        self.assertEqual(self.diag.approval_statuses([controller]), {controller.id:"unconfigured"})
-        self.assertFalse(self.root.exists())
         conf = self.root.parent / "config"
         conf.mkdir(parents=True)
         (conf / "radio-validation.json").write_text(json.dumps({
@@ -91,8 +89,6 @@ class LocalDiagnosticsTests(unittest.TestCase):
                                 host_key=finger, approved_at=now-1800, valid_until=now+3600,
                                 reviewed_by="fixture", checks=dict.fromkeys(CHECKS,True))]
         }),encoding="utf8")
-        self.assertEqual(self.diag.approval_statuses([controller]), {controller.id:"identity_pending"})
-        self.assertFalse(self.root.exists())
         class Shell(Session):
             transport = SimpleNamespace(client=SimpleNamespace(get_transport=lambda:SimpleNamespace(
                 is_authenticated=lambda:True,get_remote_server_key=lambda:SimpleNamespace(asbytes=lambda:key))))
@@ -108,14 +104,10 @@ class LocalDiagnosticsTests(unittest.TestCase):
         monitor = DeviceMonitor(lambda *a,**k:shell,interval=.1,diagnostics=self.diag)
         self.addCleanup(monitor.close)
         monitor.start(profile(),"synthetic")
-        until(lambda: self.diag.approval_statuses([controller]).get(controller.id) == "verified")
-        # A matching CLI capture can already back a plain observation while
-        # the worker completes the policy attestation for Incident evidence.
-        until(lambda: bool(self.diag._bindings.get(controller.id)) and
-              any(self.diag._bindings[controller.id][1].values()))
+        until(lambda: bool(self.diag._bindings))
         with self.diag._lock:
             binding, rows = self.diag._bindings[controller.id]
-            rid = next(key for key, context in rows.items() if context)
+            rid = next(iter(rows))
             evidence = self.diag.capture_evidence(rid, binding["observed_at"])
             self.assertEqual(evidence["context"],rows[rid])
             self.assertEqual(evidence["slot_id"],controller.id)

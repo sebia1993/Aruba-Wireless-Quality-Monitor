@@ -7,7 +7,6 @@ import tempfile
 from threading import Thread
 from unittest.mock import patch
 
-from tools.browser_navigation import open_stored_tables
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.aos8 import merge_radios
@@ -133,7 +132,6 @@ def verify(browser):
             page.goto(url)
             page.locator("#start").click()
             wait_for_routine(page)
-            open_stored_tables(page)
             page.wait_for_function("""() => snapshot?.slots[1]?.sources.some(
                 s => s.command === 'show ap radio-summary' && s.status === 'parsed')""")
             with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/devices") and
@@ -144,6 +142,8 @@ def verify(browser):
             trace = source["diagnostics"]["structure"]["trace"]
             assert (trace.get("stored_rows"), trace.get("projected_rows"), trace.get("displayed_rows")) == (2, 2, 2)
             assert (trace["expected_rows"], trace["separated_rows"], trace["converted_rows"]) == (2, 2, 2)
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
             expect(page.locator(f'#source-results tr[data-command="{RADIO}"]')).to_contain_text("Total Radios 일치")
             assert source["status"] == "parsed" and source["rows"] == 2
             assert source["diagnostics"]["page_transition_count"] == 0
@@ -299,7 +299,8 @@ def verify_private_preview(browser, *, mismatched_total=False):
             page.goto(url)
             page.locator("#start").click()
             wait_for_routine(page)
-            open_stored_tables(page)
+            expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            page.locator("#source-diagnostics-panel > summary").click()
             source = page.locator(f'#source-results tr[data-slot="WLC-1"][data-command="{RADIO}"]')
             expect(source).to_contain_text("해석 실패")
             with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and

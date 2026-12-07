@@ -547,7 +547,10 @@ def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
                         or ips[key[1]]!=1 or local_macs[wired]!=1
                         or active_names[key[0]]!=1 or active_ips[key[1]]!=1):
                     unresolved.append(dict(controller=s.controller,name=r["name"],
-                                           reason="local AP identity ambiguous or missing"))
+                                           reason="local AP identity ambiguous or missing",
+                                           band=r["band"],channel=r["channel"],mode=r["mode"],
+                                           utilization=r["utilization"],interference=r["interference"],
+                                           noise=r["noise"],clients=r.get("clients"),observed_at=s.observed_at))
                     continue
                 # A fresh peer can report the same wired MAC with a different
                 # name or IP even without claiming AAC. Withhold until the
@@ -555,7 +558,10 @@ def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
                 if (len(names_by_mac[wired])!=1 or len(ips_by_mac[wired])!=1
                         or len(ips_by_name[key[0]])!=1 or len(names_by_ip[key[1]])!=1):
                     unresolved.append(dict(controller=s.controller,name=r["name"],
-                                           reason="cross-controller inventory identity conflict"))
+                                           reason="cross-controller inventory identity conflict",
+                                           band=r["band"],channel=r["channel"],mode=r["mode"],
+                                           utilization=r["utilization"],interference=r["interference"],
+                                           noise=r["noise"],clients=r.get("clients"),observed_at=s.observed_at))
                     continue
                 radios=[x for x in claims[0][1]["radios"] if x["band"]==r["band"] and x["channel"]==r["channel"]]
                 if len(radios)!=1:
@@ -570,13 +576,23 @@ def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
                                         source="aos8-cli-unvalidated",
                                         epoch=f'{s.controller}:{r["band"]}:{r["mode"]}'))
             if why:
-                unresolved.append(dict(controller=s.controller,name=r["name"],reason=why))
+                unresolved.append(dict(controller=s.controller,name=r["name"],reason=why,
+                                       band=r["band"],channel=r["channel"],mode=r["mode"],
+                                       utilization=r["utilization"],interference=r["interference"],
+                                       noise=r["noise"],clients=r.get("clients"),observed_at=s.observed_at))
     counts={}
+    by_rid={}
     for r in result:
         counts[r.radio_id]=counts.get(r.radio_id,0)+1
+        by_rid.setdefault(r.radio_id,r)
     for rid,n in counts.items():
         if n>1:
-            unresolved.append(dict(radio_id=rid,reason="duplicate physical radio"))
+            sample=by_rid[rid]
+            unresolved.append(dict(radio_id=rid,reason="duplicate physical radio",
+                                   controller=sample.controller,name=sample.ap_name,
+                                   band=sample.band,channel=sample.channel,
+                                   utilization=sample.utilization,interference=sample.interference,
+                                   noise=sample.noise,clients=sample.clients,observed_at=sample.observed_at))
     return [r for r in result if counts[r.radio_id]==1],unresolved
 
 def merge_associations(snapshots,max_skew=45):
