@@ -6,7 +6,7 @@ from .audit import AuditLog
 from .display_settings import index_groups
 from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
-from .local_diagnostics import _safe_user_root
+from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
@@ -103,6 +103,8 @@ class DesktopOperations:
                 "display_group": groups.get(slot),
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
+                "cpu_observed_at": next((s.get("last_success_at") for s in sources
+                                         if s.get("command") == CPU), None),
                 "last_success_at": max(successes, default=None),
                 "next_due_at": item.get("next_poll_at") if item.get("running") else None,
                 "recent_error": latest_error.get("reason_code"),

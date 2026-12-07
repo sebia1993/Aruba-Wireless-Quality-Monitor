@@ -1,9 +1,44 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
+
+
+def verify_kpi_scope(p):
+    # Returning through the menu keeps local list state. A KPI opens its own population.
+    p.locator("#global-wlc").select_option("WLC-1")
+    expect(p.locator('.controller-card[data-filter-match="false"]')).to_have_count(1)
+    overview = p.locator("#nav [data-view=overview]")
+    radio = p.locator('[data-focus-key="kpi-radios"]')
+    radio.click()
+    for key, value in (("band", "5GHz"), ("freshness", "observed"), ("risk", "WATCH")):
+        p.locator("#obs-hub-" + key).select_option(value)
+    overview.click()
+    p.locator("#nav [data-view=observations]").click()
+    expect(p.locator("#obs-hub-risk")).to_have_value("WATCH")
+    overview.click()
+    with p.expect_request(lambda r: r.url.endswith("/api/desktop/analysis")
+                          and r.post_data_json["source"].startswith("/api/radios?")) as request:
+        radio.click()
+    params = parse_qs(urlsplit(request.value.post_data_json["source"]).query)
+    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"]}, params
+    for key in ("band", "freshness", "risk"):
+        expect(p.locator("#obs-hub-" + key)).to_have_value("")
+    p.locator("#nav [data-view=incidents]").click()
+    p.locator("[data-inc-tab=manual]").click()
+    overview.click()
+    p.locator('[data-focus-key="kpi-incidents"]').click()
+    expect(p.locator("[data-inc-tab=current]")).to_have_attribute("aria-selected", "true")
+    expect(p.locator("#global-wlc")).to_have_value("WLC-1")
+    overview.click()
+    p.locator("#global-wlc").select_option("")
+    expect(p.locator('.controller-card[data-filter-match="true"]')).to_have_count(2)
+    p.locator('[data-focus-key="kpi-wlc"]').click()
+    expect(p.locator('[data-focus-key^="obs-wlc-"]')).to_have_count(2)
+    overview.click()
 
 
 def verify():
@@ -21,6 +56,7 @@ def verify():
             cards = p.locator(".controller-card")
             expect(cards).to_have_count(2)
             expect(p.locator("html")).to_have_attribute("data-theme", "dark")
+            verify_kpi_scope(p)
             second = p.locator(".controller-card[data-controller=WLC-2]")
             second.click()
             expect(p.locator("#close")).to_be_focused()

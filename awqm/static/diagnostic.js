@@ -1212,7 +1212,7 @@ function openWlcDetail(row,data=overviewData){
   const clusterSec=el("section",null,"obs-detail-section");
   const m=row.membership||{};
   clusterSec.append(el("h4","클러스터 멤버십 · 부하"),table(["항목","관측값"],[
-    ["멤버십 상태",(unified?.stateLabel?unified.stateLabel(m.state||"unknown"):m.state||"미확인")+(m.role?" ("+m.role+")":"")],
+    ["멤버십 상태",(unified?.stateLabel?unified.stateLabel(m.state||"unknown"):m.state||"미확인")+(m.role?" ("+unified.observedRole(row)+")":"")],
     ["교차 확인",crossLabels[row.cross_check?.status]||"미관측"],
     ["동시 Peer / 전체",(m.aligned_peer_observations??"미확인")+" / "+(m.peer_observations??0)],
     ["멤버십 시각 KST",kst(m.observed_at)],
@@ -1902,7 +1902,7 @@ async function renderObservationsHub(parent){
           const rObs=r.radio_observation?(unified?.radioObsLabels?.[r.radio_observation.observation_status]||r.radio_observation.observation_status):"미확인";
           const cpu=(r.cpu==null?"미측정":r.cpu+"%")+(r.resource_collection?.cpu_status==="stale"?" (오래됨)":"");
           const memory=memTxt+(r.resource_collection?.memory_status==="stale"?" (오래됨)":"");
-          return [b,idLine,r.membership?.role||"역할 미확인",r.ssh_connection?.label||"미확인",cpu+" / "+memory,mState,apL,clL,rObs,kst(r.last_success_at)+" / "+kst(r.next_due_at)];
+          return [b,idLine,unified.observedRole(r),r.ssh_connection?.label||"미확인",cpu+" / "+memory,mState,apL,clL,rObs,kst(r.last_success_at)+" / "+kst(r.next_due_at)];
         }), "obs-wlc", rows.map(r=>r.id)
       ));
       out.push(renderObsPager(data.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
@@ -2708,7 +2708,7 @@ function showSettings(c){
     const box=el("div","등록 장비 조회 중");c.append(box);
     request("/api/operations/overview").then(d=>{
       if(expired||!box.isConnected)return;
-      const rows=(d.controllers||[]).map(r=>[r.id,r.hostname||"미확인",r.display_group_error?"설정 검토 필요":r.display_group?.name||"미지정",r.display_group?.role||"—",r.membership?.role||"미확인"]);
+      const rows=(d.controllers||[]).map(r=>[r.id,r.hostname||"미확인",r.display_group_error?"설정 검토 필요":r.display_group?.name||"미지정",r.display_group?.role||"—",unified.observedRole(r,"미확인")]);
       box.replaceChildren(rows.length?table(["장비","이름","설정 그룹","설정 역할","관측 역할"],rows):el("p","등록된 장비가 없습니다."));
       if(d.controllers_truncated)box.append(el("p","조회 상한에 도달했습니다."));
     }).catch(()=>{if(box.isConnected)box.textContent="서비스 등록 정보를 조회할 수 없습니다.";});
@@ -2735,8 +2735,18 @@ function rememberRoute(replace=false){
   const state={awqm:view,tab:isSettings(view)?settingsTab:null};
   history[replace?"replaceState":"pushState"](state,"");
 }
+function openBoardKpi(kind){
+  // A KPI is scoped to the board. Menu navigation still restores the list's own filters.
+  if(kind==="incidents"){
+    incidentsHubState.tab="current";
+    incidentsHubState.autoRun=false;
+    navigate("incidents");
+    return;
+  }
+  Object.assign(obsHubState,{band:"",freshness:"",risk_status:""});
+  jumpObservation(kind);
+}
 function jumpObservation(kind,controller=boardFilters.controller||""){
-  if(kind==="incidents"){navigate("incidents");return;}
   obsHubState.tabQueries[observationKey()]=obsHubState.q;
   obsHubState.tab=["radios","ssids"].includes(kind)?"ap":kind;
   obsHubState.apSubView=["radios","ssids"].includes(kind)?kind:"physical";
@@ -2763,7 +2773,7 @@ function renderBoard(c) {
     hours:()=>trendHours,setHours:value=>{trendHours=value;render();},trend:drawTrend,
     paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
     controller:(id,row,data)=>openWlcDetail(row,data),
-    kpi:kind=>jumpObservation(kind)
+    kpi:openBoardKpi
   });
 }
 function render(){

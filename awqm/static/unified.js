@@ -472,8 +472,14 @@ window.AwqmUnified = (() => {
     return {rows, edges: [...pairs.values()]};
   }
   const byId = (a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  function observedRole(row, fallback="역할 미확인") {
+    return row.membership?.role_conflicts?.length ? "역할 상충" : roleOf(row) || fallback;
+  }
   function roleOf(row) {
-    const role = String(row.membership?.role || "").toLowerCase();
+    return roleLabel(row.membership?.role);
+  }
+  function roleLabel(value) {
+    const role = String(value || "").toLowerCase();
     return role === "leader" ? "Leader" : role === "member" ? "Member" : "";
   }
   function controllerGroups(data, index=topologyIndex(data)) {
@@ -539,10 +545,15 @@ window.AwqmUnified = (() => {
         if (n !== 2 || !roles.includes("Active") || !roles.includes("Standby")) g.configIssue = true;
         if (!g.configIssue) members.sort((a,b) => Number(b.display_group.role === "Active") - Number(a.display_group.role === "Active"));
       }
+      const conflicting = members.some(r => r.membership?.role_conflicts?.length);
+      if (conflicting) g.roleIssue = "역할 상충";
       if (cluster) {
         const leaders = members.filter(r => roleOf(r) === "Leader");
-        g.roleIssue = leaders.length > 1 ? "역할 상충" : leaders.length !== 1 || members.some(r => !roleOf(r)) ? "역할 미확인" : "";
-        if (leaders.length === 1) members.sort((a,b) => Number(b === leaders[0]) - Number(a === leaders[0]));
+        g.multipleLeaders = leaders.length > 1;
+        if (g.multipleLeaders) g.roleIssue = "역할 상충";
+        else if (!conflicting) g.roleIssue = leaders.length !== 1 || members.some(r => !roleOf(r)) ? "역할 미확인" : "";
+        if (leaders.length === 1 && !leaders[0].membership?.role_conflicts?.length)
+          members.sort((a,b) => Number(b === leaders[0]) - Number(a === leaders[0]));
       }
       g.review = Boolean(g.configIssue || g.roleIssue || g.missing || g.held || g.conflicts ||
         members.some(r => r.recent_error || r.membership?.unknown_peer_count || cardState(r,data).tone === "warn"));
@@ -610,6 +621,14 @@ window.AwqmUnified = (() => {
     if (cfg) box.append(node("p","사용자 설정 · " + (cfg.name || cfg.id) + (cfg.type === "ha"
       ? " · 설정상 " + (cfg.role || "역할 미지정") + " · 실제 HA 역할 및 전환 미확인" : " · 클러스터 표시명")));
     box.append(node("p","게시 시각 " + time(data.published_at) + " · 멤버십 마지막 성공 " + time(current.membership?.last_success_at)));
+    for (const target of index.rows.values()) {
+      for (const evidence of target.membership?.role_conflicts || []) {
+        if (target.id !== row.id && evidence.observer !== row.id) continue;
+        box.append(node("p", "역할 상충 · " + target.id + " 자체 보고 " + roleOf(target) +
+          " (" + time(target.membership.observed_at) + ") · " + evidence.observer + " 보고 " +
+          roleLabel(evidence.role) + " (" + time(evidence.observed_at) + ") · 연결 상태와 별도", "warn"));
+      }
+    }
     const stale = ["cpu","memory"].filter(key => current.resource_collection?.[key + "_status"] === "stale");
     if (stale.length) box.append(node("p",stale.map(k => k === "cpu" ? "CPU" : "메모리").join(" · ") +
       " 갱신 지연 · 이전 관측은 현재값으로 사용할 수 없습니다.","warn"));
@@ -673,7 +692,7 @@ window.AwqmUnified = (() => {
         card.setAttribute("aria-label",row.id + " 관측 조회");
         const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
         const role = g.type === "ha" ? "설정 " + (row.display_group.role || "미정") :
-          g.roleIssue === "역할 상충" && roleOf(row) === "Leader" ? "역할 상충" : roleOf(row) || "미확인";
+          g.multipleLeaders && roleOf(row) === "Leader" ? "역할 상충" : observedRole(row,"미확인");
         const state = cardState(row,data), mark = node("span",state.text,"observation-state");
         mark.dataset.tone = state.tone;
         const first = node("span",null,"wlc-line");
@@ -1133,7 +1152,7 @@ window.AwqmUnified = (() => {
     callback(box);
   }
     return {
-      controllerGroups, controllerDetail, controllerSnapshot, controllers,
+      controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
       desktop, localResponse, detailHref, reportLink, renderView, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText,

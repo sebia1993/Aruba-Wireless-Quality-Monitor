@@ -85,6 +85,29 @@ def validate(page, sizes):
         expect(page.locator("#evidence tbody tr")).to_have_count(3)
 
 
+def verify_peer_evidence(page):
+    data = fixture((3,))
+    member = data["controllers"][0]
+    member["membership"].update(observed_at=1800000000, role_conflicts=[
+        {"observer": "WLC-03", "role": "leader", "observed_at": 1799999990}
+    ])
+    page.evaluate("""data => {
+        const ui = window.AwqmUnified;
+        document.getElementById('content').replaceChildren(ui.controllers(data, (id, row) => {
+            document.getElementById('evidence').replaceChildren(ui.controllerDetail(row,data));
+        }));
+    }""", data)
+    expect(page.locator(".wlc-summary")).to_contain_text("피어 확인 3/3")
+    expect(page.locator(".wlc-summary")).to_contain_text("역할 상충")
+    target = page.locator('[data-controller="WLC-01"]')
+    expect(target.locator(".wlc-role")).to_have_text("역할 상충")
+    expect(page.locator('[data-controller="WLC-03"] .wlc-role')).to_have_text("Leader")
+    target.click()
+    expect(page.locator("#evidence")).to_contain_text("자체 보고 Member")
+    expect(page.locator("#evidence")).to_contain_text("WLC-03 보고 Leader")
+    expect(page.locator("#evidence")).to_contain_text("상호 확인")
+
+
 def verify(output):
     output.mkdir(parents=True, exist_ok=True)
     errors, requests, runs = [], [], []
@@ -122,6 +145,7 @@ def verify(output):
                     expect(target).to_contain_text("자원 지연")
                     expect(target).to_contain_text("CPU —")
                     expect(target).to_contain_text("<img src=x")
+                    verify_peer_evidence(page)
                     page.close()
         browser.close()
     assert not errors and not requests, (errors, requests)

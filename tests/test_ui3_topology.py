@@ -138,3 +138,100 @@ class DesktopConnectionDisplayTests(unittest.TestCase):
             with self.subTest(status=status, label=label):
                 self.assertEqual(_ssh_connection_state({"connection": label}, {}, {}),
                                  {"status": status, "label": label})
+
+
+class PublicationBoundaryTests(unittest.TestCase):
+    """Exercise parser → coordinator → published API while the snapshot itself is fresh."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.now = 1000
+        self.view = DiagnosticView(Store(Path(folder.name), mode="diagnostic"), lambda: self.now,
+                                   key=b"ui3-publication")
+        self.targets = {"w1": "192.0.2.1", "w2": "192.0.2.2"}
+
+    def publish(self, *, at=1000, peer_role="Member", other_at=None, cpu_at=1000):
+        from awqm.cluster import ClusterMonitor, MEMBERSHIP, group_membership
+        from awqm.worker import Reading
+
+        frames = {}
+        for cid, other, own, reported, stamp in (
+            ("w1", "w2", "Leader", peer_role, at), ("w2", "w1", "Member", "Leader", other_at or at)
+        ):
+            text = ("Cluster Info Table\n------------------\nType IPv4 Address Priority Connection-Type STATUS\n"
+                    "---- --------------- -------- --------------- ------\n"
+                    f"self {self.targets[cid]} 128 N/A CONNECTED ({own})\n"
+                    f"peer {self.targets[other]} 128 L2-Connected CONNECTED ({reported})\n")
+            frames[cid] = {"connected": True, "readings": {
+                MEMBERSHIP: Reading(MEMBERSHIP, "success", stamp, group_membership(text)),
+                "show cpuload": Reading("show cpuload", "success", cpu_at, 20),
+            }}
+        report = ClusterMonitor(self.targets).report(frames, self.now)
+        self.view.publish({"expected_controllers": 2, "coherent_controllers": 2,
+                           "mapped_radios": 0, "cluster": report}, ())
+
+    def read(self, seconds=0, registered=("w1", "w2")):
+        self.now = 1000 + seconds
+        data = summarize(self.view, {}, source="service", registered_controllers=registered)
+        self.assertTrue(data["available"])
+        return data
+
+    def test_aligned_role_disagreement_is_separate_from_reciprocal_connectivity(self):
+        for role, offset, conflict in (("Member", 0, False), ("Leader", 0, True),
+                                       ("Leader", 30, True), ("Leader", 31, False)):
+            with self.subTest(role=role, offset=offset):
+                self.publish(peer_role=role, other_at=1000-offset)
+                data = self.read()
+                self.assertEqual(len(data["topology"]["links"]), int(offset <= 30))
+                member = data["controllers"][1]["membership"]
+                self.assertEqual(member["role"], "member")
+                expected = [{"observer": "w1", "role": "leader", "observed_at": 1000}] if conflict else []
+                self.assertEqual(member.get("role_conflicts", []), expected)
+                self.assertFalse(data["controllers"][1]["outage_inferred"])
+                self.assertFalse(self.read(registered=("w2",))["controllers"][0]["membership"].get("role_conflicts"))
+
+    def test_confirmed_link_expires_to_history_without_a_new_publication(self):
+        self.publish(at=885, peer_role="Leader")
+        self.assertEqual(len(self.read(5)["topology"]["links"]), 1)
+        expired = self.read(6)
+        topo = expired["topology"]
+        self.assertFalse(topo["links"])
+        self.assertFalse(topo["withheld_links"])
+        edge, = topo["last_confirmed_links"]
+        self.assertEqual(edge["last_confirmed_at"], 885)
+        self.assertEqual(edge["reason"], "membership_stale_or_unconfirmed")
+        self.assertFalse(edge["current_confirmed"])
+        for row in expired["controllers"]:
+            self.assertEqual(row["membership"]["state"], "stale")
+            self.assertIsNone(row["membership"]["role"])
+            self.assertFalse(row["membership"]["role_conflicts"])
+            self.assertNotEqual(row["cross_check"]["status"], "confirmed")
+
+    def test_old_peer_cannot_keep_the_fresher_endpoint_cross_checked(self):
+        self.publish(at=885, other_at=900)
+        self.assertEqual(self.read(5)["controllers"][1]["cross_check"]["status"], "confirmed")
+        data = self.read(6)
+        self.assertEqual(len(data["topology"]["last_confirmed_links"]), 1)
+        newer = data["controllers"][1]
+        self.assertEqual(newer["membership"]["role"], "member")
+        self.assertEqual(newer["membership"]["state"], "self_only")
+        self.assertEqual(newer["membership"]["aligned_peer_observations"], 0)
+        self.assertEqual(newer["cross_check"]["status"], "self_only")
+
+    def test_cpu_expires_independently_of_membership_and_publication(self):
+        self.publish(cpu_at=914)
+        for elapsed, status in ((4, "observed"), (5, "stale"), (8, "stale")):
+            data = self.read(elapsed)
+            self.assertEqual(len(data["topology"]["links"]), 1)
+            resource = data["controllers"][0]["resource_collection"]
+            self.assertEqual(resource["cpu_status"], status)
+        self.assertEqual(resource.get("cpu_observed_at"), 914)
+
+    def test_desktop_cpu_fallback_uses_its_own_timestamp_not_latest_radio(self):
+        self.view.publish({"expected_controllers": 1, "coherent_controllers": 1, "mapped_radios": 0}, ())
+        for stamp, status in ((910, "observed"), (909, "stale"), (1010, "stale")):
+            data = summarize(self.view, {}, source="desktop", registered_controllers=["w1"],
+                             controller_status=[{"id": "w1", "cpu": 0, "cpu_observed_at": stamp,
+                                                 "last_success_at": 1000}])
+            self.assertEqual(data["controllers"][0]["resource_collection"]["cpu_status"], status)
