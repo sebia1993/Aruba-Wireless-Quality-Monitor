@@ -394,6 +394,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
         raise RuntimeError("RC upgrade requires a fresh standard-user database")
     profile = {"id": "WLC-1", "host": "192.0.2.5"}
     pinned_releases = {
+        "c5fc85b2761035e2b57d11d25637a474af6b8ff04a214665ab4b06a43c1790cb": "1.0.29",
         "d8ef3bf614b6e7d3d79398134c6ae43035683832a0968d4e2227aed9b8f10eb1": "1.0.12",
         "dce1923b7f00c8a283af4868bc4cd3ed690ce3408f0110ae6fb80ca243279a6c": "1.0.13",
         "5fa501d8645d2652db66264bdfabee84ad51603a284f54d7cef828f9fb65a35b": "1.0.18",
@@ -406,19 +407,32 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
     if tuple(map(int, candidate_version.split("."))) <= tuple(map(int, prior_version.split("."))):
         raise RuntimeError("Candidate must be newer than the previous release")
 
+    ui3 = prior_version == "1.0.29"
+    hosts = [profile["host"], "192.0.2.6"] if ui3 else [profile["host"]]
+    groups = [{"id": "ha-preview", "name": "Preview HA", "type": "ha",
+               "members": [{"controller": "WLC-1", "role": "Active"},
+                           {"controller": "WLC-2", "role": "Standby"}]}]
+
     def check_settings(opener, base, token, expected, *, seed=False):
         api = desktop_api(opener, base, token)
         if seed:
             api({"action": "configure", "username": "fixture-rc-upgrade", "password": secrets.token_urlsafe(24),
-                 "remember": True, "hosts": [expected["host"]]})
+                 "remember": True, "hosts": hosts})
             api({"action": "interval", "seconds": 137})
             api({"action": "alerts", "enabled": True})
+            if ui3:
+                api({"action": "set_display_groups", "revision": api({"action": "display_groups"})["revision"],
+                     "groups": groups})
+                api({"action": "set_display_preferences", "preferences": {"theme": "light", "collapsed": True}})
+        if ui3 and (api({"action": "display_groups"})["groups"] != groups or
+                    api({"action": "display_preferences"}) != {"theme": "light", "collapsed": True}):
+            raise RuntimeError("Installed UI 3 preview lost its HA group or display preferences")
         state = api({"action": "read", "id": expected["id"], "table": "AP", "page": 0})
         if (state["collector_version"] != (prior_version if seed else candidate_version)
                 or state["interval"] != 137 or state["alerts_enabled"] is not True
                 or state["account"] != {"username": "fixture-rc-upgrade", "remember": True, "has_password": True}
-                or len(state["slots"]) != 1 or state["slots"][0]["profile"]["host"] != expected["host"]
-                or state["slots"][0]["running"]):
+                or [slot["profile"]["host"] for slot in state["slots"]] != hosts
+                or any(slot["running"] for slot in state["slots"])):
             raise RuntimeError("Installed release identity or saved user settings differ")
 
     progress(f"opening prior release {prior_version} and saving settings")
@@ -448,7 +462,7 @@ def verify_previous_rc_upgrade(previous, installer, application, db_path, candid
             or subprocess.check_output([application, "--version"], text=True).strip() != candidate_version):
         raise RuntimeError("Prior release upgrade changed device trust or installed an unexpected version")
     return {"from_version": prior_version, "to_version": candidate_version, "baseline_sha256": prior_digest,
-            "settings_preserved": True, "host_keys_preserved": True}
+            "settings_preserved": True, "host_keys_preserved": True, "ui3_ha_and_display_checked": ui3}
 
 
 def standard_user_trial(installer, receipt, username, *, full=False, previous=None, prior_rc=None, candidate_version=None, legacy_baseline=False,

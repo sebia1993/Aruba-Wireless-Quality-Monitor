@@ -162,7 +162,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
             timings.append(time.perf_counter() - t)
             if tick % max(1, count // 4) == 0 or tick == count:
                 checks.append(sample(phase, tick))
-            if phase == "noc" and soak_seconds:
+            if soak_seconds:
                 delay = started_at + soak_seconds * (tick + 1) / (count + 1) - time.monotonic()
                 if delay > 0:
                     page.wait_for_timeout(delay * 1000)
@@ -181,7 +181,10 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
     expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000", timeout=15000)
     expect(page.locator("#content .ui-kpi strong").nth(1)).to_have_text("2,000")
     search()
+    evidence["wire_before_soak"] = wire_counts(wires)
+    assert evidence["wire_before_soak"] == evidence["wire_before_ui"]
     refresh("observations", max(8, cycles // 4))
+    evidence["wire_after_observations"] = wire_counts(wires)
     page.locator("#nav [data-view=overview]").click()
     expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
     toggle = page.locator("#noc-mode")
@@ -194,8 +197,6 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
     pause.click()
     expect(pause).to_have_text("화면 갱신 일시 중지")
     expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
-    evidence["wire_before_soak"] = wire_counts(wires)
-    assert evidence["wire_before_soak"] == evidence["wire_before_ui"]
     refresh("noc", cycles)
     (toggle if toggle.count() else page.locator("#nav [data-view=overview]")).click()
     expect(page.locator("body")).to_have_attribute("data-screen", "overview")
@@ -244,14 +245,20 @@ def run(cycles, soak_seconds):
             evidence["extra_ssh"] = 0
         else:
             evidence["extra_ssh"] = None  # The scheduler remains active across actual 60s boundaries.
-            assert evidence["after"]["samples_each"] >= 1 + soak_seconds // 60
+            assert evidence["after"]["samples_each"] >= 1 + (2 * soak_seconds) // 60
+            for phase in ("observations", "noc"):
+                assert evidence[phase]["duration_seconds"] >= soak_seconds
+                assert evidence[phase]["samples"][-1]["outstanding"] <= 3
+            if soak_seconds >= 120:
+                assert (evidence["wire_before_ui"]["commands"] <
+                        evidence["wire_after_observations"]["commands"] < evidence["wire_after_ui"]["commands"])
         return evidence
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cycles", type=int, default=80)
-    parser.add_argument("--soak-seconds", type=int, default=0)
+    parser.add_argument("--soak-seconds", type=int, default=0, help="Minimum seconds per screen, twice this overall")
     args = parser.parse_args()
     if not 8 <= args.cycles <= 1200 or not 0 <= args.soak_seconds <= 3600:
         parser.error("Use 8–1200 refresh cycles and a 0–3600 second soak.")
