@@ -190,6 +190,8 @@ def summarize_wlcs(view, overview_fn, *, source="service", role="operator", quer
         rows.append({
             "id": cid,
             "controller": cid,
+            "display_group": node.get("display_group"),
+            "display_group_error": bool(node.get("display_group_error")),
             "hostname": node.get("hostname"),
             "hostname_status": node.get("hostname_status"),
             "management_ip": node.get("management_ip") if allow_mgmt_ip else None,

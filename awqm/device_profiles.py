@@ -18,7 +18,7 @@ import sqlite3
 import sys
 import time
 
-from . import dpapi
+from . import dpapi, display_settings
 from .collector import (
     HostKeyUnapproved,
     PinnedSSH,
@@ -174,6 +174,32 @@ class Profiles:
             db.execute("DELETE FROM controller_names WHERE host=? AND EXISTS (SELECT 1 FROM profiles WHERE id=? AND host=?)",
                        (profile.host, profile.id, profile.host))
 
+    def display_groups(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return {"groups": [], "revision": ""}
+        with self._lock, self._database() as db:
+            return display_settings.read_groups(db)
+
+    def set_display_groups(self, groups, revision):
+        with self._lock, self._database() as db:
+            display_settings.replace_groups(db, groups, revision)
+
+    def display_preferences(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return {}
+        with self._lock, self._database() as db:
+            return display_settings.read_preferences(db)
+
+    def set_display_preferences(self, patch):
+        display_settings.validate_preferences(patch)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            prefs = {**display_settings.read_preferences(db), **patch}
+            db.execute("""CREATE TABLE IF NOT EXISTS display_preferences (
+                id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL)""")
+            db.execute("""INSERT INTO display_preferences(id,preferences) VALUES(1,?)
+                ON CONFLICT(id) DO UPDATE SET preferences=excluded.preferences""", (json.dumps(prefs),))
+
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():
             return 60
@@ -281,6 +307,7 @@ class Profiles:
                     (p.id, p.host, username, p.fingerprint, p.known_hosts, revision) for p in updated])
                 db.execute("DELETE FROM controller_names WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, username, replace=True)
+                display_settings.discard_changed_groups(db)
                 encrypted = None
                 if remember:
                     payload = {"scope":"shared-controller-account", "username":username,
@@ -323,6 +350,7 @@ class Profiles:
                     (profile.id, profile.host, profile.username, profile.fingerprint, profile.known_hosts,
                      revision, encrypted))
                 _store_default_account(db, profile.username)
+                display_settings.discard_changed_groups(db)
             self._transient.pop(profile.id, None)
             if password and not remember:
                 self._transient[profile.id] = (revision, password)
@@ -361,6 +389,7 @@ class Profiles:
             with self._database() as db:
                 db.execute("DELETE FROM controller_names WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
+                display_settings.discard_changed_groups(db)
             self._transient.pop(id, None)
 
 

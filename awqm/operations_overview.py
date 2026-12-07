@@ -240,7 +240,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             latest = last.get(slot)
         rc = radio_ctrl_items.get(slot, {})
         cpu_val = source_node.get("cpu") if source_node.get("cpu") is not None else raw_timing.get("cpu")
+        cpu_stale = not available or paused_view or (source_node.get("cpu") is None and raw_timing.get("stale"))
         mem_val = (mem.get("data") or {}).get("reported_used_percent")
+        if mem.get("status") == "stale" or (mem_val is not None and paused_view):
+            memory_status = "stale"
+        elif mem_val is not None:
+            memory_status = "observed"
+        else:
+            memory_status = "not_collected" if source == "desktop" else "unavailable"
         ssh_state = _ssh_connection_state(raw_timing, source_node, rc, paused=paused_view)
         mem_state = source_node.get("state") or ("unknown" if not available else "unknown")
         cross_check_state = source_node.get("cross_check_status") or (
@@ -255,6 +262,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "id": slot,
             "controller": slot,
             "registered": True,
+            "display_group": raw_timing.get("display_group"),
+            "display_group_error": bool(raw_timing.get("display_group_error")),
             "matches_filter": slot in matching_ids,
             "hostname": raw_timing.get("hostname"),
             "hostname_status": raw_timing.get("hostname_status"),
@@ -270,8 +279,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "resource_collection": {
                 "cpu": cpu_val,
                 "memory": mem_val,
-                "cpu_status": "observed" if cpu_val is not None else "unavailable",
-                "memory_status": "observed" if mem_val is not None else ("not_collected" if source == "desktop" else "unavailable"),
+                "cpu_status": "unavailable" if cpu_val is None else ("stale" if cpu_stale else "observed"),
+                "memory_status": memory_status,
             },
             "membership": {
                 "state": mem_state,

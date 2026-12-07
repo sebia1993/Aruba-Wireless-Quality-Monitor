@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from threading import RLock
 
 from .audit import AuditLog
+from .display_settings import index_groups
 from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
 from .local_diagnostics import _safe_user_root
@@ -59,6 +60,9 @@ class DesktopOperations:
         with self.devices.lock:
             slots = tuple(self.devices._registered_ids)
             profiles_list = tuple(self.devices.profiles.list()) if hasattr(self.devices.profiles, "list") else ()
+            groups = {}
+            if profiles_list and hasattr(self.devices.profiles, "display_groups"):
+                groups = index_groups(self.devices.profiles.display_groups()["groups"], {p.id for p in profiles_list})
             scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
         if profiles_list:
             ordered_ids = tuple(p.id for p in profiles_list)
@@ -96,6 +100,7 @@ class DesktopOperations:
                 "stale": bool(item.get("stale", False)),
                 "hostname": item.get("hostname"),
                 "hostname_status": item.get("hostname_status"),
+                "display_group": groups.get(slot),
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
                 "last_success_at": max(successes, default=None),
