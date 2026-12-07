@@ -1824,6 +1824,11 @@ async function renderDiagnostics(controllerFilter=""){
       const c=rows[0], group=c.display_cluster?.name;
       detailActions.push(el("p",(group?group+" · ":"")+"마지막 확인된 수집 "+kst(c.last_success_at)+
         " · 연결 "+(c.ssh_connection?.label||"미확인")+" · 다음 예정 "+kst(c.next_due_at)));
+      if(desktopHost&&window.awqmSelectWlcAccount){
+        const account=el("button","장비 계정 설정");account.type="button";
+        account.onclick=()=>{navigate("settings");window.awqmSelectWlcAccount(c.controller);};
+        detailActions.push(account);
+      }
       if(desktopHost&&window.awqmDiagnosticsHelpers?.retryCollection){
         const retry=el("button","다시 수집"), status=el("p",null);
         status.setAttribute("role","status");
@@ -3759,6 +3764,7 @@ function navigate(v,push=true,internal=false){
   }
 }
 if(unified)window.awqmNavigate=navigate;
+if(desktopHost)window.awqmOpenWlcDiagnostics=openDiagnostics;
 if(unified)window.awqmSyncRegisteredWlcs=slots=>syncGlobalWlcOptions(slots,{source:"devices"});
 if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   if(expired)return;

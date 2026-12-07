@@ -71,6 +71,7 @@ class _LoginBatch:
     current: str = ""
     verified: bool = False
     active: dict = field(default_factory=dict)
+    exception_ids: set = field(default_factory=set)
     max_parallel: int = 4
 
 
@@ -106,6 +107,8 @@ class DeviceWeb:
         self.alert_history = deque(maxlen=50)
         self.batch = None
         self.checks = {}
+        self._exception_probe = None
+        self._exception_status = {}
         self.unsaved_names = set()
         self.invalid_names = set()
         self._registered_ids = tuple(p.id for p in self.profiles.list())
@@ -124,6 +127,7 @@ class DeviceWeb:
             self.closed = True
             self.captures.close()
             self._cancel_batch()
+            self._cancel_exception_probe()
             self._oneshot_kinds.clear()
         self._ap_stop.set()
         if self.ap_detail is not None:
@@ -285,6 +289,7 @@ class DeviceWeb:
             filters = all_filters()
         saved = self._saved()
         username, password, remember = self.profiles.shared_credentials()
+        exception_map=getattr(self.profiles,"exception_metadata",lambda:{})()
         entries = []
         states = {}
         names = {}
@@ -331,7 +336,11 @@ class DeviceWeb:
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
-                "can_start": not state.get("running") and bool(password),
+                "can_start": not state.get("running") and (exception_map[slot]["has_password"] if slot in exception_map else bool(password)),
+                "account_exception": exception_map.get(slot),
+                "exception_status": self._exception_status.get(slot),
+                "can_set_exception": not state.get("running") and (slot in exception_map or
+                    self.checks.get(slot)=="auth_failed" or state.get("status")=="인증 실패"),
                 "observed_host": observed.host if observed else None,
                 "status": state.get("status", "대기"), "running": state.get("running", False),
                 "stale": state.get("stale", False), "observed_at": state.get("observed_at"),
@@ -385,6 +394,10 @@ class DeviceWeb:
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
                 "command_periods": local_period_plan(self.interval),
+                "supplemental_periods": (self.operations.diagnostics.supplemental_periods()
+                                          if hasattr(self.operations.diagnostics,"supplemental_periods") else []),
+                "focus_periods": (self.ap_detail.policy_view() if self.ap_detail is not None and not self.handoff_pending
+                                  else {"active":0,"seconds":None}),
                 "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
                 "rows": page_rows, "source_slots": [slot for slot, values in page_by_slot.items() if values],
                 "filters": filters, "filter_capabilities": filter_capabilities(table),
@@ -418,10 +431,18 @@ class DeviceWeb:
     def _next_login(self, batch):
         profile = batch.remaining.popleft()
         batch.current = profile.id
-        username, password, _ = self.profiles.shared_credentials()
-        if not password or username != profile.username:
-            raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
-        login = self.monitor.start(profile, password, probe=batch.probe)
+        override=getattr(self.profiles,"account_override",lambda _:None)(profile)
+        if override is not None:
+            candidate,password,_=override
+            if not password:
+                raise ValueError("해당 WLC의 개별 계정을 다시 확인하세요.")
+            login=self.monitor.start(candidate,password,probe=batch.probe,isolated_account=True)
+            batch.exception_ids.add(profile.id)
+        else:
+            username,password,_=self.profiles.shared_credentials()
+            if not password or username!=profile.username:
+                raise ValueError("공통 조회 계정과 비밀번호를 다시 입력하세요.")
+            login=self.monitor.start(profile,password,probe=batch.probe)
         batch.active[profile.id] = login
         self.checks[profile.id] = "testing"
         self.unsaved_names.discard(profile.id)
@@ -456,9 +477,10 @@ class DeviceWeb:
                     result = fut.result()
                     self._save_identity(dev_id, result)
                     self.checks[dev_id] = result if result != "cancelled" else "untested"
-                    if result == "success":
+                    if result == "success" and dev_id not in batch.exception_ids:
                         batch.verified = True
-                    if result in ("auth_failed", "auth_blocked") or getattr(self.monitor, "owner_failed", False):
+                    if ((result in ("auth_failed","auth_blocked") and dev_id not in batch.exception_ids)
+                            or getattr(self.monitor,"owner_failed",False)):
                         abort = True
                 if abort:
                     for p in batch.remaining:
@@ -519,10 +541,12 @@ class DeviceWeb:
                 return {"ok": True}
             raise ValueError("연결할 장비를 등록하거나 진행 중인 점검을 중지하세요.")
         begin_verify = getattr(self.monitor, "begin_login_verification", None)
-        if callable(begin_verify):
-            begin_verify()
-        else:
-            self.monitor.reset_login_block()
+        only_exception=single and getattr(self.profiles,"account_override",lambda _:None)(targets[0]) is not None
+        if not only_exception:
+            if callable(begin_verify):
+                begin_verify()
+            else:
+                self.monitor.reset_login_block()
         max_parallel = getattr(self.monitor, "_max_concurrent_logins", 4)
         batch = _LoginBatch(deque(targets), probe, max_parallel=max_parallel)
         login = self._next_login(batch)
@@ -536,19 +560,71 @@ class DeviceWeb:
             raise
         return {"ok": True}
 
+    def _cancel_exception_probe(self):
+        if self._exception_probe is not None:
+            token,self._exception_probe=self._exception_probe,None
+            self._exception_status[token[0]]="cancelled"
+            self.monitor.stop(token[0])
+
+    def _verify_exception(self, data, profile):
+        if self.batch is not None or self._exception_probe is not None or self.monitor.state(profile.id).get("running"):
+            raise ValueError("해당 장비의 기존 연결 작업을 마친 뒤 확인하세요.")
+        prior=self.profiles.exception_metadata().get(profile.id)
+        if (prior is None and self.checks.get(profile.id)!="auth_failed"
+                and self.monitor.state(profile.id).get("status")!="인증 실패"):
+            raise ValueError("공통 계정 인증이 보류된 장비에만 개별 계정을 지정하세요.")
+        if type(data["remember"]) is not bool:
+            raise ValueError("저장 대상을 확인하세요.")
+        candidate,revision=self.profiles.exception_candidate(profile,data["username"],data["password"])
+        login=self.monitor.start(candidate,data["password"],probe=True,isolated_account=True)
+        ticket=(profile.id,object())
+        self._exception_probe=ticket
+        self._exception_status[profile.id]="testing"
+        self.checks[profile.id]="testing"
+        def finish():
+            result=login.result()
+            with self.lock:
+                if self._exception_probe is not ticket:
+                    return
+                self._exception_probe=None
+                if self.closed or self.handoff_pending:
+                    return
+                if result=="success":
+                    try:
+                        self.profiles.save_verified_exception(profile,candidate,data["password"],data["remember"],revision)
+                    except (ValueError,RuntimeError,OSError):
+                        result="unsaved"
+                self._save_identity(profile.id,result)
+                self._exception_status[profile.id]="collect_waiting" if result=="success" else result
+                self.checks[profile.id]=result
+        try:
+            Thread(target=finish,name="AWQM-single-WLC-auth",daemon=True).start()
+        except BaseException:
+            self._cancel_exception_probe()
+            raise
+        return {"ok":True,"status":"testing"}
+
     def _configure(self, data):
         if set(data) != {"action","username","password","remember","hosts"}:
             raise ValueError("공통 계정과 WLC 목록을 확인하세요.")
         if data["action"] == "configure_start" and not data["hosts"]:
             raise ValueError("점검할 WLC 관리 IP를 하나 이상 입력하세요.")
         before = self._saved()
+        before_exceptions=getattr(self.profiles,"exception_metadata",lambda:{})()
         account_changed = self.profiles.configure_shared(data["username"], data["password"], data["remember"], data["hosts"])
         after = self._saved()
+        after_exceptions=getattr(self.profiles,"exception_metadata",lambda:{})()
         if account_changed or before != after:
+            self._cancel_exception_probe()
             self.observation_scope_revision += 1
         if account_changed:
             self._cancel_batch()
-            self.captures.clear()
+            if not before_exceptions:
+                self.captures.clear()
+            else:
+                for id in before:
+                    if id not in before_exceptions or id not in after_exceptions:
+                        self.captures.invalidate_owner(id)
         elif before != after:
             self._cancel_batch()
             for id in set(before) | set(after):
@@ -556,6 +632,9 @@ class DeviceWeb:
                     self.captures.invalidate_owner(id)
         for id, old in before.items():
             current = after.get(id)
+            if (current is not None and id in before_exceptions and id in after_exceptions and
+                    all(getattr(current,k)==getattr(old,k) for k in ("host","fingerprint","known_hosts"))):
+                continue
             if current != old or account_changed:
                 self.checks.pop(id, None)
                 self.unsaved_names.discard(id)
@@ -677,6 +756,7 @@ class DeviceWeb:
                     self.handoff_pending = True
                     self.captures.clear()
                     self._cancel_batch()
+                    self._cancel_exception_probe()
                     self.checks.clear()
                     self.monitored.clear()
                     self._oneshot_kinds.clear()
@@ -726,6 +806,8 @@ class DeviceWeb:
             if action in ("stop", "remove"):
                 if not isinstance(id, str) or id not in self._saved() or set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
+                if self._exception_probe is not None and self._exception_probe[0]==id:
+                    self._cancel_exception_probe()
                 if self.batch:
                     self.batch.remaining = deque(p for p in self.batch.remaining if p.id != id)
                     if self.checks.get(id) == "pending":
@@ -752,6 +834,22 @@ class DeviceWeb:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
+            if action in ("test_wlc_exception","revert_wlc_exception"):
+                profile=self._saved().get(id) if type(id) is str else None
+                if profile is None:
+                    raise ValueError("현재 등록된 WLC를 선택하세요.")
+                if action=="test_wlc_exception" and set(data)=={"action","id","username","password","remember"}:
+                    return self._verify_exception(data,profile)
+                if action=="revert_wlc_exception" and set(data)=={"action","id"}:
+                    if self._exception_probe or self.batch:
+                        raise ValueError("진행 중인 연결 작업을 기다려 주세요.")
+                    self.profiles.revert_exception(profile)
+                    self._exception_status.pop(id,None)
+                    self.monitor.stop(id)
+                    self.monitored.discard(id)
+                    self.checks.pop(id,None)
+                    return {"ok":True,"status":"common"}
+                raise ValueError("개별 계정 요청을 확인하세요.")
             if action == "memory_collection":
                 if set(data)!={"action","id","enabled"} or type(data["enabled"]) is not bool:
                     raise ValueError("메모리 수집 요청을 확인하세요.")

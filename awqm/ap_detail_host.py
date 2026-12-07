@@ -36,6 +36,9 @@ class LocalAPDetailHost:
         self._cycle.cancel(binding.ap,generation=generation,controller=binding.controller)
         return final
 
+    def policy_view(self):
+        return self._cycle.policy_view()
+
     def tick(self):
         self._cycle.tick()
 

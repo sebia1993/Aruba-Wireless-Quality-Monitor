@@ -414,7 +414,7 @@ class DeviceMonitor:
         with self._lock:
             self._interval = seconds
 
-    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False):
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
@@ -447,7 +447,10 @@ class DeviceMonitor:
                 stale_isolated = isolated_entry.get("session")
             previous = self._states.get(profile.id)
             initial = _initial(profile)
-            if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
+            before=(previous or {}).get("profile")
+            same_target=before is not None and all(getattr(before,k)==getattr(profile,k)
+                                                  for k in ("id","host","fingerprint","known_hosts"))
+            if previous and same_target and previous.get("observed_at") is not None:
                 initial.update(tables=previous["tables"], row_filter_keys=previous["row_filter_keys"],
                                observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
@@ -455,7 +458,7 @@ class DeviceMonitor:
                                             isolated=False, isolation_reason=None, error_code=None)
             login = Future()
             request_token = secrets.token_hex(16)
-            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account)
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
@@ -753,15 +756,15 @@ class DeviceMonitor:
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
-    def _connect(self, profile, password, stopped, generation):
+    def _connect(self, profile, password, stopped, generation, isolated_account=False):
         stage_serial = False
         with self._changed:
             while True:
                 if stopped.is_set():
                     raise InterruptedError()
-                if self._login_disallowed(generation):
+                if not isolated_account and self._login_disallowed(generation):
                     raise _LoginBlocked()
-                verified = self._login_verified_generation == generation
+                verified = not isolated_account and self._login_verified_generation == generation
                 if not verified:
                     if not self._login_busy and self._login_inflight == 0:
                         if self._login_semaphore.acquire(blocking=False):
@@ -777,7 +780,7 @@ class DeviceMonitor:
         try:
             session = self._factory(profile, password, stopped=stopped)
             with self._changed:
-                if not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
+                if not isolated_account and not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
                     self._login_verified_generation = generation
             return session
         except paramiko.AuthenticationException as exc:
@@ -785,7 +788,7 @@ class DeviceMonitor:
             if str(exc) in ("Authentication timeout.", "Authentication failed: transport shut down or saw EOF"):
                 raise ConnectionError("SSH connection lost before authentication completed") from None
             with self._changed:
-                if not stopped.is_set() and generation == self._login_generation:
+                if not isolated_account and not stopped.is_set() and generation == self._login_generation:
                     self._login_blocked = True
                     self._login_verified_generation = None
             raise
@@ -860,7 +863,7 @@ class DeviceMonitor:
             self._monitor_request(slot, stopped, *request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False):
         id = profile.id
         if stale_isolated is not None:
             try:
@@ -883,7 +886,8 @@ class DeviceMonitor:
             try:
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
-                session = self._connect(profile, password, stopped, generation)
+                session = (self._connect(profile,password,stopped,generation,True) if isolated_account
+                           else self._connect(profile,password,stopped,generation))
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -997,7 +1001,7 @@ class DeviceMonitor:
             if result != "success" or not login.done():
                 report(result)
             with self._changed:
-                self._changed.wait_for(lambda: stopped.is_set() or self._login_disallowed(generation), timeout=delay)
+                self._changed.wait_for(lambda: stopped.is_set() or (not isolated_account and self._login_disallowed(generation)), timeout=delay)
             self._publish(id, stopped, status="재접속 중", connection="재접속 중", retry_at=None)
         if not login.done():
             login.set_result("cancelled")

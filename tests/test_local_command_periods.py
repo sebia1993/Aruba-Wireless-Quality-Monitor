@@ -24,6 +24,29 @@ class LocalCommandPeriodsTest(unittest.TestCase):
                     self.assertEqual(base * row["factor"], row["seconds"])
             self.assertIsNone(rows[-1]["factor"])
 
+    def test_supplemental_policy_reads_real_scheduler_without_ssh(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace
+        from awqm.local_diagnostics import LocalDiagnostics
+        from awqm.worker import ControllerWorker
+        with TemporaryDirectory() as root:
+            controller=LocalDiagnostics(Path(root)/"data",profiles=lambda: [])
+            dormant=controller.supplemental_periods()
+            self.assertEqual({row["seconds"] for row in dormant},{60,120})
+            self.assertTrue(all(not r["controllers"] for r in dormant))
+            opens=[]
+            worker=ControllerWorker("WLC-2",lambda:opens.append(True),clock=lambda:100,
+                                    wall=lambda:500,mode="safe",enable_cluster=True)
+            engine=SimpleNamespace(workers={"WLC-2":worker},cluster_monitor=SimpleNamespace(is_representative=lambda _:False))
+            controller._runtime=SimpleNamespace(engine=engine)
+            plan=controller.supplemental_periods()
+            representative=[row for row in plan if row["condition"]=="representative"]
+            self.assertEqual(len(representative),2)
+            self.assertTrue(all(row["controllers"]==[{"id":"WLC-2","effective_seconds":240,
+                                               "status":"representative_only"}] for row in representative))
+            self.assertEqual(opens,[])
+
     def test_limits_are_the_persisted_interval_limits(self):
         self.assertEqual(local_period_plan(600)[0]["seconds"], 600)
         for value in (59, 601, 60.0, True, "", None):

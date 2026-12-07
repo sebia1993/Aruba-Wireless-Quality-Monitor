@@ -13,6 +13,7 @@ from .association_history import AssociationHistory
 from .cli_response import receive_reply
 from .cluster import (
     CLUSTER_COMMANDS,
+    MEMBERSHIP, AP_LOAD, CLIENT_LOAD,
     LOAD_COMMANDS,
     cluster_parsed_table,
     redact_cluster_output,
@@ -25,7 +26,7 @@ from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path
 from .service_runtime import DashboardPublication, build_diagnostic_runtime
 from .storage import Store, disk_level
-from .worker import DIAGNOSTIC_COMMANDS
+from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
 RADIO = "show ap radio-summary"
 CPU = "show cpuload"
@@ -155,6 +156,31 @@ class LocalDiagnostics:
     def view(self):
         return self._view
 
+    def supplemental_periods(self):
+        """Read current policy without waiting on SSH or creating a worker."""
+        runtime=None
+        if self._lock.acquire(blocking=False):
+            try:
+                runtime=self._runtime
+            finally:
+                self._lock.release()
+        plans={}
+        if runtime is not None:
+            for slot,worker in runtime.engine.workers.items():
+                plan=worker.collection_period_plan()
+                if plan is not None:
+                    rep=runtime.engine.cluster_monitor
+                    plans[slot]={r["command"]:{
+                        "effective_seconds":r["effective_seconds"],
+                        "status":("representative_only" if r["representative"] and
+                                  (rep is None or not rep.is_representative(slot)) else r["status"]),
+                    } for r in plan["commands"]}
+        return [{"command":p.name,"seconds":p.interval,"factor":None,
+                 "label":{MEMBERSHIP:"클러스터 멤버십",AP_LOAD:"클러스터 AP 부하",CLIENT_LOAD:"클러스터 단말 부하"}[p.name],
+                 "condition":"cluster_member" if p.name==MEMBERSHIP else "representative",
+                 "controllers":[{"id":slot,**plan[p.name]} for slot,plan in sorted(plans.items()) if p.name in plan]}
+                for p in CLUSTER_PERIOD_POLLS]
+
     def status(self):
         with self._lock:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
@@ -186,7 +212,8 @@ class LocalDiagnostics:
         """DeviceMonitor calls this only after entering its machine-wide collection lease."""
         with self._lock:
             wanted = {p.id:(p.host,p.username) for p in self._profiles()}
-            wanted[profile.id] = (profile.host,profile.username)
+            if profile.id not in wanted or wanted[profile.id][0]!=profile.host:
+                wanted[profile.id]=(profile.host,profile.username)
             if self._runtime and self._targets == wanted:
                 self.check_ready()
                 return

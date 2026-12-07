@@ -79,6 +79,12 @@ class DetailCycle:
         with self._lock:
             return not self._closed and bool(self._permitted(ap,controller))
 
+    def policy_view(self):
+        now=self._clock()
+        with self._lock:
+            count=sum(not self._closed and job.expires_at>now for job in self._jobs.values())
+            return {"active":count,"seconds":self._p.cadence if not self._closed else None}
+
     def close(self):
         with self._lock:
             self._closed=True

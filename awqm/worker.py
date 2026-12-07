@@ -119,6 +119,10 @@ class _IdentityFrame(NamedTuple):
     generation: int
 
 
+CLUSTER_LOAD_POLLS = (Poll(AP_LOAD,120,20,2),Poll(CLIENT_LOAD,120,20,2))
+CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + CLUSTER_LOAD_POLLS
+
+
 class ControllerWorker:
     def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None):
         self.controller=controller;self.session_factory=session_factory
@@ -137,7 +141,7 @@ class ControllerWorker:
         self.selected_detail_deferred=0
         self.retain_selected_history=False
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
-        if enable_cluster:polls=polls+(Poll(AP_LOAD,120,20,2),Poll(CLIENT_LOAD,120,20,2))
+        if enable_cluster:polls=polls+CLUSTER_LOAD_POLLS
         if field_approval is not None:polls=polls+(Poll("show version",600,30,0),)
         self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode)
         self.session=None;self.next_connect=clock()+offset;self.failures=0

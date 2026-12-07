@@ -42,6 +42,19 @@
     <button type="button" id="stop">점검 중지</button>
     <button type="button" id="remove">등록 삭제</button>
   </div>
+  <details id="wlc-exception-panel">
+    <summary>선택 WLC 개별 계정</summary>
+    <p id="wlc-exception-scope" role="status"></p>
+    <fieldset id="wlc-exception-fields" disabled>
+      <legend>선택 장비의 인증 확인</legend>
+      <label>개별 사용자<input id="wlc-exception-user" autocomplete="off" maxlength="128"></label>
+      <label>개별 비밀번호<input id="wlc-exception-password" type="password" autocomplete="new-password" maxlength="1024"></label>
+      <label><input id="wlc-exception-remember" type="checkbox">이 Windows 계정에 저장</label>
+      <button id="wlc-exception-apply" type="button">선택 WLC 인증 확인 후 적용</button>
+    </fieldset>
+    <button id="wlc-exception-revert" type="button" disabled>공통 계정으로 복귀</button>
+    <button id="wlc-exception-diag" type="button" disabled>수집 진단에서 확인</button>
+  </details>
   </div>
   </div>
   <div id="group-panel" hidden>

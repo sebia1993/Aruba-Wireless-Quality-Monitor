@@ -119,6 +119,59 @@ class SharedAccountTests(unittest.TestCase):
             web.close()
             until(lambda: monitor.ownership_state() == "idle")
 
+    def test_wlc_exception_probe_isolated_preserves_scope_and_reverts(self):
+        self.store.configure_shared("common","shared-password",False,HOSTS[:2])
+        attempts=[]
+        def connect(profile,password,*,stopped):
+            attempts.append((profile.id,profile.host,profile.username,password))
+            if profile.id=="WLC-1" and profile.username=="common" or password=="bad-new":
+                raise paramiko.AuthenticationException("denied")
+            return FixtureSession(int(profile.id[4:]))
+        mon=DeviceMonitor(connect)
+        web=DeviceWeb(self.store,mon)
+        reader=lambda:web.dispatch(READ)
+        def probe(password):
+            return web.dispatch({"action":"test_wlc_exception","id":"WLC-1","username":"exception",
+                                 "password":password,"remember":False})
+        try:
+            web.dispatch({"action":"start_all"})
+            until(lambda:not reader()["testing"])
+            self.assertEqual(len(attempts),1)
+            self.assertTrue(reader()["slots"][0]["can_set_exception"])
+            probe("bad-new")
+            until(lambda:reader()["slots"][0]["exception_status"]=="auth_failed")
+            self.assertIsNone(reader()["slots"][0]["account_exception"])
+            probe("valid-new")
+            until(lambda:reader()["slots"][0]["exception_status"]=="collect_waiting")
+            self.assertEqual(reader()["slots"][0]["account_exception"]["username"],"exception")
+            self.assertIsNone(reader()["slots"][0]["observed_at"])
+            self.assertIsNone(reader()["slots"][1]["account_exception"])
+            web.dispatch({"action":"retry_collection","id":"WLC-1"})
+            until(lambda: not reader()["testing"] and mon.state("WLC-1")["observed_at"] is not None)
+            first=mon.state("WLC-1")["observed_at"]
+            web.dispatch({"action":"stop","id":"WLC-1"})
+            probe("valid-new")
+            until(lambda:reader()["slots"][0]["exception_status"]=="collect_waiting")
+            self.assertEqual(reader()["slots"][0]["observed_at"],first)
+            self.assertTrue(reader()["slots"][0]["stale"])
+            self.assertTrue(all(x[0]=="WLC-1" and x[1]==HOSTS[0] for x in attempts))
+            web.dispatch({"action":"test_one","id":"WLC-2"})
+            until(lambda:not reader()["testing"])
+            self.assertEqual(attempts[-1],("WLC-2",HOSTS[1],"common","shared-password"))
+            web.dispatch({"action":"revert_wlc_exception","id":"WLC-1"})
+            self.assertIsNone(reader()["slots"][0]["account_exception"])
+        finally:
+            web.close()
+
+    def test_verified_exception_requires_exact_registration_generation(self):
+        self.store.configure_shared("common","shared-password",False,HOSTS[:2])
+        wlc=self.store.list()[0]
+        candidate,rev=self.store.exception_candidate(wlc,"new-user","test-secret")
+        self.store.configure_shared("changed","another-password",False,HOSTS[:2])
+        with self.assertRaises(ValueError):
+            self.store.save_verified_exception(wlc,candidate,"test-secret",False,rev)
+        self.assertEqual(self.store.exception_metadata(),{})
+
     def test_first_start_attempts_each_host_until_shared_account_rejection(self):
         calls = []
         failures = {HOSTS[0]:TimeoutError(), HOSTS[1]:paramiko.AuthenticationException()}
