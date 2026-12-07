@@ -88,11 +88,12 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache,
         )
     if route == "/api/observations/ap":
-        q = query_fields(path, {"id"})
+        q = query_fields(path, {"id"}, ("controller",))
         ident = target_id(q["id"])
         record("ap_radio_view", ident)
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
-        detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests)
+        detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests,
+                           controller=q.get("controller", ""))
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
@@ -169,10 +170,11 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             return 200, {"text": summary(detail), "service_impact": "unverified"}
         return 200, detail
     if route == "/api/ap-radios":
-        q = query_fields(path, {"id", "page"})
+        q = query_fields(path, {"id", "page"}, ("controller",))
         ident = target_id(q["id"])
         record("ap_radio_view", ident)
-        return 200, view.ap_radios(ident, int(q["page"]), ap_fingerprint=interests.ap_fingerprint if interests else None)
+        return 200, view.ap_radios(ident, int(q["page"]), ap_fingerprint=interests.ap_fingerprint if interests else None,
+                                   controller=q.get("controller", ""))
     if route == "/api/history":
         q = query_fields(path, {"id", "start", "end"}, ("resolution",))
         ident = target_id(q["id"])
@@ -184,17 +186,19 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
                                        query=q.get("q", ""), size=int(q.get("size", 50)),
                                        controller=q.get("controller", ""), band=q.get("band", ""))
     if route == "/api/incidents/as-of":
-        q = query_fields(path, {"at", "page", "status"}, ("size",))
+        q = query_fields(path, {"at", "page", "status"}, ("size", "controller"))
         record("incident_as_of")
-        return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)))
+        return 200, view.incidents_as_of(int(q["at"]), int(q["page"]), q["status"], int(q.get("size", 50)),
+                                         controller=q.get("controller", ""))
     if route == "/api/incidents/manual-investigation":
-        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution",))
+        q = query_fields(path, {"target_kind", "target_id", "start", "end"}, ("resolution", "controller"))
         target_kind = q["target_kind"]
         tid = q["target_id"]
         result = run_manual_investigation(
             view,
             target_kind=target_kind,
             target_id=tid,
+            controller=q.get("controller", ""),
             start=int(q["start"]),
             end=int(q["end"]),
             resolution=q.get("resolution", "raw"),

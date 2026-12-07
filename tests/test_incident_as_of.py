@@ -63,6 +63,17 @@ class IncidentAsOfTests(unittest.TestCase):
         self.assertEqual((closed["ended_at"], closed["state"]), (1300, "RESOLVED"))
         self.assertEqual(self.incidents.list_as_of(1300, status="open")["total"], 0)
 
+    def test_controller_scope_precedes_count_and_pagination(self):
+        first = self.observe(1000)
+        second = self.observe(1060, suffix="02")
+        with self.store._db(self.store.root / "core.db") as db:
+            db.execute("UPDATE rf_incidents SET controller=? WHERE incident_id=?", ("second", second))
+        page = self.incidents.list_as_of(1060, size=1, controller="wlc")
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["rows"][0]["incident_id"], first)
+        self.assertEqual(self.incidents.list_as_of(1060, controller="absent")["total"], 0)
+        self.assertEqual(self.incidents.list_as_of(1060)["total"], 2)
+
     def test_same_second_ties_and_backdated_revisions(self):
         ident = self.observe(1000)
         with self.store._db(self.store.root / "core.db") as db:

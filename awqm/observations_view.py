@@ -268,7 +268,7 @@ def _index_desktop_aps_and_bsses(desktop_cache):
     return ap_by_ctrl_name, source_ap_list, bsses_by_ctrl_ap, all_bsses
 
 
-def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None):
+def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None, controller_filter=""):
     """Group stored view.rows strictly by verified physical AP identity (site:wired_mac).
 
     Never groups rows lacking a verified physical AP ID; those are returned
@@ -279,6 +279,9 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
     unidentified_stored = []
 
     for row in view.rows:
+        # Bound identity, alias selection and RF extrema to the same controller before grouping.
+        if controller_filter and row["controller"] != controller_filter:
+            continue
         current = available and row["freshness"] == "observed"
         attested = _quality_visible(row, not available, now)
         eff_risk = row["risk_status"] if attested else "UNKNOWN"
@@ -430,7 +433,8 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             "basis": "desktop_source_ap_unidentified",
         }
         for item in source_ap_list
-        if (item["controller"], item["ap_name"]) not in matched_desktop_keys
+        if (not controller_filter or item["controller"] == controller_filter)
+        and (item["controller"], item["ap_name"]) not in matched_desktop_keys
     ]
     return physical_records, unidentified_stored, unidentified_desktop_aps
 
@@ -455,21 +459,21 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             now, controller=controller, band=band, query=q.casefold(),
         )
         reg_ids, _, _ = view.cluster_continuity()
+        ap_controllers = dict.fromkeys(r["controller"] for r in view.rows if view.ap_index.get(r["id"]) is not None)
         records, unid_stored, unid_desktop = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
+            controller_filter=controller,
         )
 
     registered_controllers = list(dict.fromkeys([
         *(reg_ids or ()),
         *((effective_cache or {}).get("slots") or {}).keys(),
-        *(c for ap in records for c in ap["controllers"]),
+        *ap_controllers,
     ]))
 
     folded = q.casefold()
     matched = []
     for ap in records:
-        if controller and controller not in ap["controllers"]:
-            continue
         if band:
             if band == "unknown":
                 if ap["bands"] and not any(band_matches(b, "unknown") for b in ap["bands"]):
@@ -536,16 +540,18 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     }
 
 
-def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None):
+def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller=""):
     """Detailed read model for one verified physical AP (inventory, radios/RF, SSID/BSSID, clients, history)."""
+    validate_filters(controller, "")
     effective_cache = desktop_cache if source == "desktop" else None
     with view.lock:
         now = int(view.clock())
         meta = dict(view.meta)
         available = bool(meta.get("available") and 0 <= now - meta.get("published_at", 0) <= 20)
-        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(now)
+        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(now, controller=controller)
         records, _, _ = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
+            controller_filter=controller,
         )
         target = next((r for r in records if r["id"] == ap_token), None)
         if target is None:
@@ -990,6 +996,7 @@ def summarize_diagnostics(view, overview_fn, *, controller="", desktop_cache=Non
                 "client": cl_diag_by_ctrl.get(cid),
             },
             "desktop_sources": list(slot_cache.get("sources") or ()),
+            "cluster_sources": list(slot_cache.get("cluster_sources") or ()),
             "desktop_slot_state": {
                 "running": bool(slot_cache.get("running")),
                 "stale": bool(slot_cache.get("stale")),

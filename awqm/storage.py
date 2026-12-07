@@ -543,20 +543,25 @@ class Store:
                 raise RuntimeError("aggregate coverage mismatch")
             return total
 
-    def history(self,radio_id,start,end,resolution="raw",limit=1000):
+    def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller=""):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:
             raise ValueError("invalid history bounds")
         rows=[]
         with self.lock, self._connection_scope():
             if resolution=="raw":
+                query = "SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at>=? AND observed_at<?"
+                args = (radio_id, start, end)
+                if controller:
+                    query += " AND json_extract(payload, '$.controller')=?"
+                    args += (controller,)
+                query += " ORDER BY observed_at LIMIT ?"
                 for path in sorted(self.root.glob("radio_*.db")):
                     m=DAY.fullmatch(path.name)
                     if not m:continue
                     d=day_start(m[1])
                     if d>=end or d+86400<=start:continue
                     with self._db(path) as c:
-                        for p, in c.execute("SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at>=? AND observed_at<? ORDER BY observed_at LIMIT ?",
-                                              (radio_id,start,end,limit-len(rows))):
+                        for p, in c.execute(query, (*args, limit-len(rows))):
                             rows.append(json.loads(p))
                     if len(rows)>=limit:break
             elif resolution in ("5m","1h"):

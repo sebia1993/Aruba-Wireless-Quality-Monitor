@@ -113,14 +113,29 @@ class DesktopOperations:
         captures = getattr(self.devices, "captures", None)
         capture_lookup = None
         if captures is not None and hasattr(captures, "source_sidecar"):
-            def capture_lookup(owner, command, status):
-                return captures.source_sidecar(owner, command, source_status=status)
+            def capture_lookup(owner, command, status, run_id):
+                return captures.source_sidecar(owner, command, source_status=status, source_run_id=run_id)
         return summarize(
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
             capture_lookup=capture_lookup,
         )
+
+    def cluster_sources(self, slot):
+        """Only local, redacted capture metadata. No raw bytes or account identifiers."""
+        from .cluster import AP_LOAD, CLIENT_LOAD, MEMBERSHIP
+        captures = getattr(self.devices, "captures", None)
+        if not hasattr(captures, "recent_metadata"):
+            return []
+        rows = []
+        for command, label in ((MEMBERSHIP, "클러스터 멤버십"), (AP_LOAD, "클러스터 AP 부하"),
+                               (CLIENT_LOAD, "클러스터 단말 부하")):
+            meta = captures.recent_metadata(slot, command)
+            if meta is not None:
+                rows.append({"command": command, "label": label, "status": meta.parse_status,
+                             "run_id": meta.run_id, "capture": meta.to_sidecar()})
+        return rows
 
     def desktop_observation_cache(self):
         """Read-only snapshot of cached desktop DeviceMonitor AP/BSS/source tables (zero SSH)."""
@@ -184,6 +199,7 @@ class DesktopOperations:
                 "current_command": state.get("current_command"),
                 "observed_at": state.get("observed_at"),
                 "sources": safe_sources,
+                "cluster_sources": self.cluster_sources(slot),
             }
             ap_cols, ap_data = tables.get("AP", ((), ()))
             if ap_cols and ap_data:

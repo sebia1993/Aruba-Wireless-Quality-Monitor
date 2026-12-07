@@ -321,6 +321,7 @@ class DeviceWeb:
                 "isolation_reason": state.get("isolation_reason"),
                 "error_code": state.get("error_code"),
                 "sources": safe_sources,
+                "cluster_sources": self.operations.cluster_sources(slot),
             })
         origins = {}
         if query is None:

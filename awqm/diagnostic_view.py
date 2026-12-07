@@ -477,7 +477,7 @@ class DiagnosticView:
                         anchors[fingerprint] = (row["id"], row["ap_name"], observed)
         return anchors
 
-    def ap_radios(self,token,page=1,size=20,*,ap_fingerprint=None):
+    def ap_radios(self,token,page=1,size=20,*,ap_fingerprint=None,controller=""):
         """Resolve an opaque Radio token to stored physical AP identity.
 
         Reuse freshness/attestation masking, including stale retained rows.
@@ -486,7 +486,7 @@ class DiagnosticView:
         if not isinstance(token,str) or not re.fullmatch(r"[0-9a-f]{32}",token):
             raise ValueError("invalid Radio")
         with self.lock:
-            result=self.page(page=page,size=size,ap_radio_token=token)
+            result=self.page(page=page,size=size,ap_radio_token=token,controller=controller)
             physical=self.ap_index.get(token)
             # Domain-separated, process-scoped opaque group key; not an
             # address, inventory identifier or additional lookup capability.
@@ -576,7 +576,8 @@ class DiagnosticView:
     def association_page(self,ident,page,**filters):
         if self.association_history is None:return {"enabled":False,"rows":[],"total":0,"page":page,"size":50}
         return self.association_history.page(int(self.clock()),ident,page,**filters)
-    def history(self,token,start,end,resolution="raw"):
+    def history(self,token,start,end,resolution="raw",*,controller=""):
+        validate_filters(controller,"")
         if (not isinstance(token,str) or len(token)!=32 or resolution not in WINDOWS
             or type(start) is not int or type(end) is not int or not 0<=start<end or end-start>WINDOWS[resolution]):
             raise ValueError("invalid history request")
@@ -588,7 +589,7 @@ class DiagnosticView:
         if not self.store.lock.acquire(blocking=False):raise RuntimeError("storage busy")
         try:
             if self.store.pending_count():raise RuntimeError("storage pending")
-            samples=self.store.history(rid,start,end,resolution,limit+1)
+            samples=self.store.history(rid,start,end,resolution,limit+1,controller=controller)
         finally:self.store.lock.release()
         if any(r.get("source")!="aos8-cli-unvalidated" for r in samples):raise ValueError("invalid diagnostic provenance")
         if resolution=="raw":
@@ -633,7 +634,8 @@ class DiagnosticView:
         return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query,
                                    controller=controller,band=band)
 
-    def incidents_as_of(self,at,page,status,size=50):
+    def incidents_as_of(self,at,page,status,size=50,*,controller=""):
+        validate_filters(controller,"")
         now=int(self.clock())
         if (type(at) is not int or not max(0,now-365*86400)<=at<=now
                 or not 1<=page<=10000 or not 1<=size<=100 or status not in ("all","open","closed")):
@@ -641,7 +643,7 @@ class DiagnosticView:
         if self.incidents is None:
             return {"as_of":at,"rows":[],"total":0,"page":page,"size":size,
                     "scope":"ledger_unavailable","service_impact":"unverified"}
-        return self.incidents.list_as_of(at,page=page,status=status,size=size)
+        return self.incidents.list_as_of(at,page=page,status=status,size=size,controller=controller)
 
     def incident_detail(self,ident):
         if self.incidents is None:raise ValueError("incident ledger unavailable")

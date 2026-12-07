@@ -343,7 +343,9 @@ class LocalDiagnostics:
                     diagnostics or {"command_key": cmd},
                     status=status,
                 )
-                captures.publish_recent(run, is_cancelled=stopped.is_set)
+                published = captures.publish_recent(run, is_cancelled=stopped.is_set)
+                # Return the attempted run, even when capacity retained a prior snapshot.
+                return run.run_id if cmd in published else None
             except Exception:
                 pass
 
