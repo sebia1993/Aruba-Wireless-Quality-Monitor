@@ -1,7 +1,8 @@
 # AWQM 안정성·동시성·유지보수성 개선 인계 (`feature/awqm-stability-hardening`)
 
 - **작업 브랜치**: `feature/awqm-stability-hardening` (기준 `origin/main`: `9c67b237fe1c018734a2edd3264ef305bcc067cf`, `main` 직접 수정 없음)
-- **승인 범위**: `feature/awqm-stability-hardening` 브랜치 내 Phase 1~4 구현·검증·인계 기록까지. `main` 병합, 태그 생성, GitHub Release 게시 및 배포 메일 발송은 별도 소유자 승인 전까지 수행하지 않았다.
+- **승인 범위**: 소유자 승인으로 `v1.0.22-rc.1` 현장 테스트용 **프리릴리스(Pre-release)** 게시 및 지정 수신자 배포 메일 발송까지 완료했다. `main` 병합과 정식 릴리스 전환은 현장 검증 후 별도 승인 대상이다.
+- **프리릴리스 산출물**: [v1.0.22-rc.1 프리릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.22-rc.1) · 빌드 소스 SHA `cbc027ccdd7bbd79287dca0f622f5994e633d155` · 단일 `AWQM.exe` (44,294,656 bytes) SHA-256 `03bea7993ddea946ea1e8f8d0fbbd53fef6d652b10562b5c1d662887ce34b233` (공개 다운로드 링크 재다운로드 바이트 대조 일치).
 - **절대 불변 계약 확인**: `paramiko==5.1.0` / `cryptography==50.0.2` 유지(레거시 RSA/SHA-1 비허용), SSH 호스트 키 불일치 시 비밀번호 전송 전 차단 유지, 공통 계정 `AuthenticationException` 시 신규 로그인 즉시 중단 유지, 단일 WLC 내부 SSH 세션 1개·명령 1개 직렬 실행 유지, CLI 합계 불일치·부분 실패 시 기존 최신 정상값 보존 유지, 프런트엔드 외부 CDN 0건·`innerHTML` 0건 유지, 단일 `AWQM.exe` 패키지 자원 목록(`tools/windows_runtime.py:WEB_ASSETS`) 일치 확인.
 
 ## Phase별 커밋 기록
@@ -13,10 +14,19 @@
 | Phase 3 | `0f3f648cdbe7a7de52269a9ef99011602281e0ab` | `ssh_shell.py` 수신 대기(`select` 준비 대기 + 적응형 백오프 폴백), 비표준 CLI 양성/음성 fixture 7종(`tests/fixtures/aruba_cli/`) 추가, 현장 승인 설정 프리플라이트 진단(`awqm/preflight.py`, `launcher.py --preflight`, `/api/operations/preflight`). |
 | 통합 회귀 수정 | `362ab8610c86d97ef3304db3e726a36ff8dc145a` | 전체 1,074건 회귀 시험에서 발견한 두 경계 수정: `ssh_shell._receive()` 부동소수점 데드라인 비교·취소 우선순위 정리, `Store` 기본 스코프 기반 풀 해제 + 서비스/데스크톱 런타임 영구 풀(`pooled=True`) 및 명시적 `close()` 연결로 비활성 DB WAL 사이드카 및 Windows 핸들 잠금 방지. |
 | Phase 4 | `a20d9e345b57d53eea26c654458a678f62b77d94` | `cli_tables.py` 4단계 모듈 분리(`cli_table_blocks`, `cli_table_columns`, `cli_table_policies`), `cause_candidates.py` 4개 서브모듈 분리(`cause_rules`, `cause_inputs`, `cause_attestation`, `cause_provider`), `static/diagnostic.js` 역할별 분리(`diagnostic-dom.js`, `diagnostic-charts.js`, `diagnostic-panels.js`, 외부 CDN·`innerHTML` 없음) 및 패키지·웹 라우트 등록. |
+| 후보 버전 및 Windows CI 수정 | `632b54187696a4ef67420111fc7b54ce3e364cbf`, `cbc027ccdd7bbd79287dca0f622f5994e633d155` | 후보 버전 `1.0.22` 상향(`VERSION.txt`, `awqm/__init__.py`) 및 Windows 비-UTF-8(`cp1252`) 콘솔 stdout 인코딩 오류 수정(`awqm/preflight.py`). |
 
-## 검증 실행 증거 (검증 기준 제품·시험 SHA: `a20d9e345b57d53eea26c654458a678f62b77d94`)
+## 검증 실행 증거 (Windows Full CI 및 프리릴리스 기준 SHA: `cbc027ccdd7bbd79287dca0f622f5994e633d155`)
 
-실행 환경: macOS (Python 3.13 venv, `paramiko==5.1.0`, `cryptography==50.0.2`, Headless Chromium `159.0.8154.6`). 검증 산출물은 저장소 루트 외부 `../awqm-evidence/`에 저장해 저장소 작업 트리를 깨끗하게 유지했다.
+- **Windows Full CI (`windows-build.yml`, 6/6 Job 1차 성공)**: [실행 #47726408045](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47726408045)
+  - `windows`: Python 3.14.10 / SQLite 3.54.1 / `unittest` **1,073/1,074 통과** (1건 비Windows 제외, Node 기반 `test_interest_ui_race.py` 4건 포함), `scale_validation` 5종, DPAPI, 네이티브 Windows 트레이(`Shell_NotifyIcon`), 단일 `AWQM.exe`, SBOM, `ui2_resilience`, `t04_evidence` (`analysis_and_test_sources_clean: true`, Group B 28/28 · Group M 11/11 오탐 0).
+  - `standard-user-launch`: 일반 사용자 새 설치 및 `v0.47.0` / `v1.0.13` / `v1.0.18` 업그레이드 설정·호스트 키·DB 보존 검증 통과.
+  - `installed-app`: 현재 사용자 설치·시작 메뉴·중복 실행 방지·패키징 SSH 정기 갱신·제거 통과.
+  - `service-lifecycle`: 실제 Windows SCM 등록·재시작·업그레이드·롤백 통과.
+  - `dependency-audit`: `pip-audit --strict` 취약점 0건(`paramiko==5.1.0`, `cryptography==50.0.2`).
+  - `browser-ui`: 실제 Chromium 디스플레이 매트릭스, UI2 8화면, 장비 설정 28항목, AOS 8.10 재생, 10동시 Chromium 부하 통과.
+
+로컬 검증 환경: macOS (Python 3.13 venv, `paramiko==5.1.0`, `cryptography==50.0.2`, Headless Chromium `159.0.8154.6`, SHA `a20d9e345b57d53eea26c654458a678f62b77d94`). 검증 산출물은 저장소 루트 외부 `../awqm-evidence/`에 저장해 저장소 작업 트리를 깨끗하게 유지했다.
 
 | 검증 명령 | 결과 |
 |---|---|
@@ -32,7 +42,7 @@
 
 ## 남은 검증 및 현장 인수 항목
 
-- **Windows 11 x64 전체 CI 미실행 (`WINDOWS_CI_UNVERIFIED`)**: macOS 환경에서 수행했으므로 Windows 전용 시험 39건(DPAPI, 트레이, 서비스/SCM, 설치·업데이트·롤백 EXE 수명주기)과 Node 기반 `test_interest_ui_race.py` 4건은 `feature/awqm-stability-hardening` 푸시 후 GitHub Actions [Windows full CI](../CI_WORKFLOW.md)에서 정확히 동일 SHA로 검증해야 한다.
+- **실제 Windows 11 트레이·배율 시각 확인 (`WINDOWS_TRAY_UNVERIFIED`)**: GitHub Windows Server 러너에서 `Shell_NotifyIcon` 및 일반 사용자 설치·업그레이드를 검증했으나, 실제 현장 Windows 11 PC에서의 다중 모니터 배율 및 밝은/어두운 테마 트레이 시각 확인은 현장 확인 항목이다.
 - **실장비·현장 운영 미검증 (`FIELD_UNVERIFIED`)**: 실제 사내 Aruba WLC(AOS 8.10.x) SSH 연결 및 알고리즘 협상, 사내 AAA 계정 인증·잠금 보호, 실제 다수 WLC 환경의 2단계 병렬 접속 성능, 현장 승인 매니페스트 `--preflight` 점검, 단일 `AWQM.exe` 설치/업데이트/트레이 종료 및 **72시간 연속 운영**은 소유자 현장 인수 항목이다.
 
 ---
