@@ -7,6 +7,7 @@ or controller IP addresses.
 import argparse
 import json
 from pathlib import Path
+import sys
 import time
 
 from .ap_anchors import load_anchor_approvals
@@ -541,10 +542,26 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     target_root = args.root if args.root is not None else default_root()
     report = evaluate_preflight(target_root)
-    if args.as_json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        print(format_preflight_text(report))
+    text = json.dumps(report, ensure_ascii=False, indent=2) if args.as_json else format_preflight_text(report)
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+    try:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+    except UnicodeEncodeError:
+        payload = (json.dumps(report, ensure_ascii=True, indent=2) if args.as_json else text).encode(
+            "utf-8", errors="replace"
+        )
+        buf = getattr(sys.stdout, "buffer", None)
+        if buf is not None:
+            buf.write(payload + b"\n")
+            buf.flush()
+        else:
+            sys.stdout.write(payload.decode("ascii", errors="replace") + "\n")
     if report["summary"]["overall"] == "error":
         raise SystemExit(2)
     return 0
