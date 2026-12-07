@@ -1,3 +1,9 @@
+# AWQM UI 3.0 · 전용 브랜치 인계
+
+[공통 진행 원장](UI_3_PROGRESS.md)의 마지막 기록과 실제 원격 브랜치, CI 및 게시 결과를 대조한다. [기능 추적표](../UI_3_FEATURE_MAP.md)와 [실행 지시서](AWQM_UI_3.0_REDESIGN_INSTRUCTION_v1.1.0_KO.md)를 따른다. 아래는 이전 작업 이력이다.
+
+---
+
 # AWQM 안정성·동시성·유지보수성 개선 인계 (`feature/awqm-stability-hardening`)
 
 - **작업 브랜치**: `feature/awqm-stability-hardening` (기준 `origin/main`: `9c67b237fe1c018734a2edd3264ef305bcc067cf`, `main` 직접 수정 없음)
