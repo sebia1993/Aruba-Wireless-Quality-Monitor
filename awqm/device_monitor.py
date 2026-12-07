@@ -1270,7 +1270,13 @@ class DeviceMonitor:
                     bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted))
                 return fields
             self._publish(profile.id, stopped, **fields)
+            remaining = max(0, deadline - time.monotonic())
             with self._changed:
-                self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
-                                       timeout=max(0, deadline - time.monotonic()))
+                slot = self._slots.get(profile.id)
+                managed = slot is not None and slot.stopped is stopped
+                if managed:
+                    self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
+                                           timeout=remaining)
+            if not managed:
+                stopped.wait(remaining)
         return {}
