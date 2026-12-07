@@ -75,3 +75,11 @@ git diff --check
 - `python -m tools.ui3_rf_cluster_validation`: **PASS** (Desktop HTTP + Service HTTPS, 4+2 분리, NOC 고정 유지, U01 지연 응답·타 그룹 URL 404 차단, 2-트랙 SVG 차트, 실제 `.xlsx`/`.html` 다운로드 DOM 셀 단위 일치, 1366×768 & 911×512 다크/라이트 가로 넘침 0, 추가 SSH 0).
 - 기존 UI 3.0 브라우저 11종 (`ui3_navigation`, `ui3_columns_validation`, `ui3_topology_validation` 96레이아웃, `ui3_settings_validation`, `ui3_session_validation`, `ui3_incident_diagnostics`, `ui3_read_actions`, `ui2_browser_validation` 12조합, `browser_device_validation`, `aos810_replay_validation`, `ui3_performance --cycles 30 --soak-seconds 0` `observations 18/28`, `noc 32/75`, `live_dom/nodes/listeners growth 0`, `extra_ssh 0`): **11/11 PASS**.
 - 미완료/현장 구분: `FIELD_UNVERIFIED` (실장비 WLC·사내 4+2 클러스터·72시간 운영 인수), `WINDOWS_TRAY_UNVERIFIED` (실제 Windows 11 100%/150% DPI 트레이·설치·업그레이드 수동 확인). Windows Full CI는 푸시 직후 실행.
+
+## 20:28 인계 후 · main 통합 및 지연 재현 준비
+
+- 착수 당시 원격 RF `21ed35ca8834e0cc217206fc5d5757a9aaa57cb2` (앞 6 / 뒤 8), main `cb891430119c7c1feb0977df35a25e477c158030`. 이 main을 RF 브랜치에 충돌 없이 병합했다. 기존 클라우드 체크아웃 두 곳의 staged 변경은 그대로 보존했으며, 연결 목록에서 오프라인인 사용자 컴퓨터의 Antigravity 작업 폴더는 확인하지 못했다.
+- [Windows Full #325](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47805813417): 5/6 통과. NOC 장시간 단계에서 브라우저가 `/api/history` 1건을 10.688초 동안 미완료로 관측했다. 서버 표본에는 해당 시점의 실행 중인 history 단계가 없었고, 마지막 완료 dispatch는 0.031초였다. 브라우저와 서버에 공통 요청 식별자가 없던 로그만으로 SQLite·대기열·응답 송신 중 어느 단계가 원인인지는 확정할 수 없다.
+- 진단은 합성 하니스에서만 켜며, 실행별 일회성 익명 라벨로 브라우저의 연결·헤더·완료 상태와 서버의 dispatch·audit·lookup·response write를 대조한다. 장비 주소·원문·토큰·쿼리 값은 기록하지 않는다. 10초 상한, cutoff drain, 120회·화면당 130초 및 Chromium 10세션 시나리오를 그대로 유지한다.
+- WLC 메모리, AP 상세 트래픽·외부 AP 후보 및 RF 브라우저 검증 단계를 함께 유지했다. RF 순위는 공통 서비스 Radio 판정을 사용하며 합성 회귀에서 AP-505·AM 원본 관측을 건드리지 않고 서비스 표본에서 제외하는지 검증했다.
+- 새 후보 버전 `1.0.32` (`v1.0.32-rc.1` 예정). 설치·현장 검증과 프리릴리스 승인, 이후 main 병합은 별도이며 현재 단계에서 태그·게시·main 병합을 하지 않는다.

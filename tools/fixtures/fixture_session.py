@@ -43,6 +43,7 @@ def fixtures(index,round_no=0):
                  "UAPSD:(VO,VI,BK,BE,Max SP,Q Len)\nHT_State shows client's original capabilities (not operational capabilities)")
     bss=table("Aruba AP BSS Table",["bss","ess","ip","band/ht-mode/bandwidth","ch/EIRP/max-EIRP","type","cur-cl","ap name","fm","cluster"],bssrows,"Num APs:4")
     return name,{"show hostname":f"hostname is fixture-{index}",
+        "show memory":"Memory (Kb): total: 1000, used: 600, free: 400",
         "show ap bss-table":bss,"show cpuload":"user 10%, system 10%, idle 80%","show ap radio-summary":rf,
         "show ap active details":act,"show ap database long":inv,"show ap association":assoc,
         "show ap debug client-table":detail,

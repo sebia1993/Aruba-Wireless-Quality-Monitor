@@ -87,12 +87,16 @@ class DiagnosticView:
                     self.pending_writes_blocked=True
                     available=False
                 current=set(current) if available else set()
+                excluded_aps=set(result.get("wips_ap_ids") or ())
                 rows=[];index={};ap_index={}
                 for r in snapshot["radios"]:
                     if r["source"]!="aos8-cli-unvalidated":continue
+                    physical=_physical_ap(r)
+                    # Pre-upgrade records lack a model. Keep them on disk,
+                    # but do not project currently identified WIPS history.
+                    if physical in excluded_aps:continue
                     token=self.token(r["radio_id"])
                     index[token]=r["radio_id"]
-                    physical=_physical_ap(r)
                     if physical is not None:ap_index[token]=physical
                     live=(r["radio_id"],r["observed_at"]) in current
                     q=(quality or {}).get(r["radio_id"],{})

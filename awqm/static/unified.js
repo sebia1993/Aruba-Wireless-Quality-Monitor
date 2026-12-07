@@ -1233,7 +1233,7 @@ window.AwqmUnified = (() => {
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
     const pubStatus=data.radio_observation?.publication?.status;
     const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
-    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("AP 인벤토리",k.aps,"확인된 물리 AP"),kpi("Radio",k.radios,radioCaption),
+    kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("서비스 AP",k.aps,"확인된 서비스 물리 AP"),kpi("서비스 Radio",k.radios,radioCaption),
       clientCountKpi(k, data.client_count),attentionKpi(k, data.radio_attention));
     const routes = ["wlc","ap","radios","client","incidents"];
     Array.from(kpis.children).forEach((item,i) => {

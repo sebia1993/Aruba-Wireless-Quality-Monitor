@@ -173,6 +173,26 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(out["utilization"][0]["utilization"]["count"],2)
         self.assertIsNone(out["utilization"][0]["utilization"]["peak"]["peer"])
 
+    def test_service_radio_ranking_excludes_ap505_and_am_without_removing_raw_rows(self):
+        from awqm.rf_observations import observations_with_catalog
+        from test_service_ap_scope import snapshot
+
+        service = snapshot("A1", 100, bands=("AP", "AM:6"))
+        # The inventory, not the name/mode label of the Radio, identifies WIPS.
+        wips = snapshot("A2", 100, suffix="11", model="AP-505", name="WIPS")
+        am = snapshot("A3", 100, suffix="12", bands=("Monitor", "AM"), name="MONITOR")
+        frames = (service, wips, am)
+        instances = {frame.controller: frame.controller for frame in frames}
+        samples, withheld, catalog = observations_with_catalog(
+            {"a": set(instances)}, frames, instances, lambda slot, at: "a",
+        )
+        self.assertFalse(withheld)
+        self.assertEqual(len({s.radio for s in samples}), 1)
+        self.assertEqual({s.band for s in samples}, {"5GHz"})
+        self.assertEqual([row[3] for row in catalog], ["SYNTHETIC"])
+        self.assertEqual([len(frame.radios) for frame in frames], [2, 2, 2])
+        self.assertEqual(wips.inventory[0]["model"], "AP-505")
+
     def test_cross_group_wire_identity_is_held(self):
         from awqm.rf_observations import observations
         a=self._snap("A3","192.0.2.10","02:00:00:00:00:10",120,100)

@@ -3,6 +3,7 @@ from collections import defaultdict
 from .aos8 import merge_radios
 from .cluster import PEER_ALIGNMENT
 from .rf_metrics import Sample
+from .service_ap_scope import is_service_radio
 
 
 def observations_with_catalog(groups, snapshots, instances, group_at, *, site="default", identity_only=()):
@@ -45,7 +46,7 @@ def observations_with_catalog(groups, snapshots, instances, group_at, *, site="d
             if id(s) not in indexed_radios:
                 by_key=defaultdict(list)
                 for x in s.radios:
-                    if x.get("service"):
+                    if is_service_radio(x):
                         by_key[(x["name"],x["band"],x["channel"])].append(x)
                 indexed_radios[id(s)]=by_key
         for radio in rows:

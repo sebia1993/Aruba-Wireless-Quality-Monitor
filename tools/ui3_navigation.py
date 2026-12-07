@@ -51,7 +51,7 @@ def verify():
             p = browser.new_page(viewport={"width":1366, "height":768}, color_scheme="light")
             p.set_default_timeout(5000)
             errors = []
-            p.on("pageerror", lambda e: errors.append(type(e).__name__))
+            p.on("pageerror", lambda e: errors.append(e.message))
             p.goto(base + "#settings=" + token)
             cards = p.locator(".controller-card")
             expect(cards).to_have_count(2)
@@ -104,7 +104,8 @@ def verify():
             p.evaluate("window.awqmRefreshDevices()")
             expect(p.locator("#desktop-storage")).to_be_hidden()
             expect(p.locator("#desktop-storage")).to_be_empty()
-            assert not errors and not devices.monitor.requests
+            assert not errors, errors
+            assert not devices.monitor.requests, devices.monitor.requests
             print("PASS UI3 navigation, focus, controller removal, fullscreen fallback, history, SSH=0")
         finally:
             browser.close()

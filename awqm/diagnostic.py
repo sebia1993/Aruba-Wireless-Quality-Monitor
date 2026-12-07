@@ -18,6 +18,7 @@ import warnings
 
 from .cli_observation import LocalTable, new_run_id
 from .collector import AP, PinnedSSH
+from .controller_resources import MEMORY, local_memory
 from .cli_response import (
     PARSE_REASON_LABELS,
     ParseContext,
@@ -41,6 +42,7 @@ COMMANDS=(
     ("show ap association",associations,60),
     ("show ap bss-table",bss_table,60),
 )
+LOCAL_MEMORY_POLL = (MEMORY, local_memory, 5)
 LOCAL_DETAIL = {"show ap debug client-table": client_table, "show ap arm neighbors": arm_neighbors}
 
 
@@ -71,7 +73,7 @@ class Result:
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
                      commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None, capture=None, detail=None):
     """One CPU-gated, bounded round. Each successful command is independent evidence."""
-    if not commands or commands[0] != COMMANDS[0] or any(cmd not in COMMANDS for cmd in commands):
+    if not commands or commands[0] != COMMANDS[0] or any(cmd not in (*COMMANDS,LOCAL_MEMORY_POLL) for cmd in commands):
         raise ValueError("CPU must precede supported read-only commands")
     start=clock()
     results={};at={};out=[]
