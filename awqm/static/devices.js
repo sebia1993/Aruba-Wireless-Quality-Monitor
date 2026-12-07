@@ -224,6 +224,11 @@ const diagAllowlist = [
   "elapsed_ms","attempt_at","last_success_at","source_kind","field_validated","structure"
 ];
 const expandedDiagnostics = new Set();
+function deviceStructureLines(info) {
+  // Preserve the collected rows if the optional structure formatter failed to load.
+  return typeof cliStructureLines === "function" ? cliStructureLines(info)
+    : ["구조 진단을 불러오지 못했습니다. 브라우저를 새로고침하세요."];
+}
 function safeDiagnosticsCopy(diag) {
   const out = {};
   for (const key of diagAllowlist) out[key] = diag[key] ?? null;
@@ -286,7 +291,7 @@ function sourceStateText(slot, source) {
     }
   } else if (source.status === "parse_error") {
     const cause = diag?.structure?.reason_code;
-    if (structureReasons[cause]) {
+    if (typeof structureReasons !== "undefined" && structureReasons[cause]) {
       state = "응답 해석 실패 · " + cause + " · " + structureReasons[cause];
     } else if (code === "TABLE_ROW_COUNT_MISMATCH" && diag?.received_row_count != null && diag?.declared_row_count != null) {
       state = "응답 해석 실패 · 수신 " + diag.received_row_count + "행 / 합계 " + diag.declared_row_count + "행";
@@ -340,7 +345,7 @@ function diagnosticsCell(slotId, source) {
     "수신 상태: 프롬프트 " + (safe.prompt_status || "미확인") + " · 에코 " + (safe.echo_status || "미확인") + " · no paging " + (safe.no_paging_status || "미확인"),
     "출처: " + (safe.source_kind || "미확인") + " · 현장 검증: 미검증(false)"
   ];
-  for (const text of items.concat(cliStructureLines(safe.structure))) list.append(el("li", text));
+  for (const text of items.concat(deviceStructureLines(safe.structure))) list.append(el("li", text));
   details.append(list);
   const copyBtn = el("button", "진단 정보 복사");
   copyBtn.type = "button";

@@ -165,6 +165,41 @@ def diagnostics(p, devices):
         dg.close_writer()
 
 
+def missing_capture_editor(browser, url):
+    """A failed editor asset must not interrupt the observation-to-overview transition."""
+    page = browser.new_page()
+    loc = page.locator
+    errors, private_requests = [], []
+    page.on("pageerror", lambda error: errors.append(type(error).__name__))
+    page.on("request", lambda req: private_requests.append(req.method)
+            if req.url.endswith("/api/desktop/local-capture") else None)
+    page.route("**/capture-editor.js", lambda route: route.abort())
+    try:
+        with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/capture-editor.js")):
+            page.goto(url)
+        loc("#nav [data-view=observations]").click()
+        expect(loc("#heading")).to_have_text("실시간 관측")
+        loc("#nav [data-view=overview]").click()
+        expect(loc("#current-location")).to_have_text("종합 현황")
+        expect(loc("#heading")).to_have_text("종합 현황")
+        expect(loc("#observations")).to_be_hidden()
+        expect(loc("#content .ui-kpi").first).to_be_visible()
+        loc("#nav [data-view=diagnostics]").click()
+        opener = loc('#diag-source-results [data-slot="WLC-1"][data-command="show cpuload"] .diag-raw-open')
+        opener.click()
+        expect(loc("#capture-notice")).to_be_visible()
+        expect(loc("#capture-notice")).to_contain_text("새로고침")
+        expect(loc("#capture-data")).to_be_empty()
+        expect(loc("#capture-command")).to_be_disabled()
+        page.keyboard.press("Escape")
+        expect(loc("#capture-view")).to_be_hidden()
+        loc("#nav [data-view=overview]").click()
+        expect(loc("#content .ui-kpi").first).to_be_visible()
+        assert not private_requests and not errors, (private_requests, errors)
+    finally:
+        page.close()
+
+
 def verify():
     with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp) / "desktop") as (base, token, devices):
         devices.dispatch(dict(action="configure", username="fixture", password="fixture-only-password",
@@ -180,6 +215,7 @@ def verify():
             source.mkdir()
             view = fixture(source)
             with patch.object(devices.operations.diagnostics, "view", return_value=view):
+                missing_capture_editor(browser, base + "#settings=" + token)
                 p.goto(base + "#settings=" + token)
                 incidents(p, view)
             diagnostics(p, devices)

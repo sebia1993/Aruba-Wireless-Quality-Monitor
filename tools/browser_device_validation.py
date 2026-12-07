@@ -139,6 +139,36 @@ def server(root):
             devices.close()
 
 
+def verify_missing_structure(browser):
+    """A missing formatter must not suppress known observations or their source rows."""
+    with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
+        page = browser.new_page(viewport={"width": 1150, "height": 800})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(error.name))
+        page.route("**/cli-structure.js", lambda route: route.abort())
+        try:
+            with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/cli-structure.js")):
+                page.goto(base + "devices#settings=" + token)
+            page.locator("#start").click()
+            expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 2 / 2대", timeout=10000)
+            panel = page.locator("#source-diagnostics-panel > summary")
+            expect(panel).to_be_visible()
+            panel.click()
+            row = page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"]')
+            expect(row).to_be_visible()
+            row.locator(".diag-details > summary").click()
+            expect(row.locator(".diag-list")).to_contain_text("새로고침")
+            row.locator(".raw-open").click()
+            expect(page.locator("#capture-data pre.cli-raw-output")).to_contain_text("ROUTINE-WLC-1-RADIO-V1")
+            expect(page.locator("#capture-data")).to_contain_text("새로고침")
+            page.keyboard.press("Escape")
+            expect(page.locator("#capture-view")).to_be_hidden()
+            assert not errors and len(devices.monitor.requests) == 2
+        finally:
+            page.close()
+
+
 def verify_capture(browser):
     def action_response(response, endpoint, action):
         request = response.request
@@ -190,6 +220,10 @@ def verify_capture(browser):
             page.on("request", track_request)
             page.goto(base + "devices#settings=" + token)
 
+            # Fail on incomplete delivery even when the degraded panel can still be used.
+            assert page.evaluate("""() => typeof cliStructureLines === 'function' &&
+                typeof captureEditor !== 'undefined' && typeof renderParsedTables === 'function' &&
+                !!window.localCapture"""), "missing desktop diagnostic script"
             # A routine start supplies reopenable observations without extra SSH.
             page.locator("#start").click()
             expect(page.locator("#heading")).to_have_text("실시간 관측")
@@ -668,6 +702,7 @@ def verify(output):
             verify_normalized(browser, base+"devices#settings="+token)
             verify_grids(browser, base+"devices#settings="+token)
             verify_filters(browser, server)
+            verify_missing_structure(browser)
             verify_capture(browser)
             page = browser.new_page(viewport={"width":1280,"height":800})
             errors = []

@@ -79,3 +79,10 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 [리뷰 22건](../UI_3_REVIEW.md) 구현 통합 완료. d01eae9·c173ea9 세션, f7fce83 요청량과 큐, c3e8cf7 0행 BSS·서비스 용량, b4c585f 과거 장애·수동 조사·원문·분석 복귀를 반영했다. 9aa02a2에 1.0.30과 릴리스 노트 및 세부 추적표가 있다. [재검증](../UI_3_VALIDATION.md)에서 macOS 전체 1,163건 중 1,124건 성공·39건 제외·실패 0, 실제 브라우저 회귀 통과. 새 후보에서 두 화면 장기 갱신과 동일 조건 성능 비교를 다시 수행한다.
 
 다음 작업은 이 문서를 포함해 고정한 전용 브랜치 원격 HEAD에서 windows-build.yml workflow_dispatch의 SHA·6개 작업·동일 시도를 확인하고, 로컬 비교·설치 파일·출처 검사까지 성공하면 qualified-release.yml로 v1.0.30-rc.1을 게시하는 것이다. 후보 고정 후에는 원격 실행을 먼저 조회하고 게시·재다운로드 검증 전에는 HEAD를 이동하지 않는다. 기존 프리릴리스, main·latest는 유지한다.
+
+
+## 2026-12-07 13:45 KST · Codex · Phase 5–6 재검증 · 후보 교체 · CI_PENDING
+
+82a2573326d217c1b35c42dc0e1c36cb6b73b33c는 [47750737273](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47750737273) browser-ui에서 수집 출처가 표시되지 않아 FAILED·STALE이다. 이 빌드의 게시·재사용을 금지한다. 별도로 macOS에서 관측→현황 전환 대기 초과가 1회 있었다. 최초 실패 원인은 미확정이다. Chromium에서 구조 진단 또는 편집기 요청을 각각 차단해 두 증상을 재현했다. 이제 구조 진단을 제공하지 못하면 안내와 함께 기본 수집 표를 보존하며, 편집기가 없으면 원문 요청을 차단하고 메뉴 이동을 유지한다. 루프백의 대기열을 24로 지정하고 처리 한도·시간 제한은 유지했다. 결함 주입 전 실패, 보완 후 browser_device_validation·ui3_incident_diagnostics·런타임 안정성 5건 통과.
+
+다음은 이 기록을 포함한 전용 브랜치 새 HEAD로 전체 Windows 6개 작업과 로컬 검사를 재실행하는 것이다. 새 후보를 고정하고 해당 실행과 artifact만 판정한다. 모두 통과하면 v1.0.30-rc.1을 게시하고 재다운로드를 대조한다. 현장·Windows 셸 수동 확인은 별도다.

@@ -17,6 +17,8 @@
     budget_deferred:"시간 한도 보류"};
   const modeLabels = {routine:"일반 점검", once:"1회 실행"};
   const dialog = $("capture-view");
+  // The editor and parsed-table renderer come from a separate, deferred script.
+  const editorReady = typeof captureEditor !== "undefined" && typeof renderParsedTables === "function";
   let viewer = null, grantTimer = null;
   let requestOrder = 0, evidenceIdentity = null;
   let shownSnapshot = null, openerIdentity = null, outsidePointer = null;
@@ -68,7 +70,7 @@
     $("capture-update-text").textContent = "";
   }
   function clearDialog() {
-    captureEditor.reset();
+    if (editorReady) captureEditor.reset();
     ++requestOrder;
     releaseViewerGrant();
     shownSnapshot = viewer = openerIdentity = outsidePointer = evidenceIdentity = null;
@@ -419,7 +421,7 @@
     const fixedDiag = el("div");
     fixedDiag.id = "capture-snapshot-diagnostics";
     const bssMismatchNote = renderBssTotals(fixedDiag, result);
-    for (const line of cliStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
+    for (const line of deviceStructureLines(result.diagnostics?.structure)) fixedDiag.append(el("p", line));
     wrap.append(fixedDiag);
     const contextNode = el("p");
     contextNode.id = "capture-page-context";
@@ -452,6 +454,7 @@
     panel.prepend(stages);
   }
   async function load(explicitSnapshotId = null, retryContext = null, pinned = null) {
+    if (!editorReady) return;
     captureEditor.clearHighlights();
     const order = ++requestOrder;
     releaseViewerGrant();
@@ -581,6 +584,13 @@
     menu.dataset.slot = slot.id;
     menu.dataset.host = slot.profile.host;
     menu.replaceChildren();
+    if (!editorReady) {
+      // Keep the failure visible even inside full analysis. Never acquire a raw-data grant.
+      menu.disabled = true;
+      $("capture-notice").textContent = "원문 화면을 불러오지 못했습니다. 브라우저를 새로고침한 뒤 다시 시도하세요.";
+      if (!dialog.open) dialog.showModal();
+      return;
+    }
     menu.disabled=Boolean(binding);
     const candidates = binding ? [source] : sources(slot)
       .filter(s => s.command === source.command || commands.has(s.command))
