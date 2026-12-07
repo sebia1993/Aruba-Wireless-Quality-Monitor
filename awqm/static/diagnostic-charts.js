@@ -334,7 +334,9 @@ window.AwqmDiagnosticCharts = (() => {
       // The selected Radio's current source WLC is always a group member.
       if (overview.service_ap_monitoring?.selected_group && target.controller)
         q.set("controller", target.controller);
-      const key = String(q) + "@" + overview.published_at;
+      // The overview heartbeat can advance without another Radio sample.
+      // Reuse the identical time window/scope until the radio or minute changes.
+      const key = String(q) + "@" + (target.observed_at ?? overview.published_at);
       let cache = getTrendCache();
       if (cache?.key !== key) {
         const pending = request("/api/history?" + q);
@@ -347,7 +349,7 @@ window.AwqmDiagnosticCharts = (() => {
         if (report.rows?.length) out.replaceChildren(historyChart(report));
         else out.replaceChildren(el("p", "이 기간에 저장된 RF 지표가 없습니다."));
       } catch {
-        if (getTrendCache()?.key === key) setTrendCache(null);
+        if (getTrendCache() === cache) setTrendCache(null);
         if (out.isConnected && !isExpired()) out.replaceChildren(el("p", "저장 이력 조회 실패 · 새로 고침으로 다시 확인하세요."));
       }
     }

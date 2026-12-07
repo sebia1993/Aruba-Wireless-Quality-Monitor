@@ -178,10 +178,11 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         return 200, view.ap_radios(ident, int(q["page"]), ap_fingerprint=interests.ap_fingerprint if interests else None,
                                    controller=q.get("controller", ""))
     if route == "/api/history":
-        q = query_fields(path, {"id", "start", "end"}, ("resolution",))
+        q = query_fields(path, {"id", "start", "end"}, ("resolution", "controller"))
         ident = target_id(q["id"])
         record("history", ident)
-        return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"))
+        return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"),
+                                 controller=q.get("controller", ""))
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band"))
         return 200, view.incident_list(int(q["page"]), q["status"], int(q["start"]), int(q["end"]),
