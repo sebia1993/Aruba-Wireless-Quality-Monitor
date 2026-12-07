@@ -21,3 +21,7 @@
 - macOS Python 3.13.18 · Playwright 1.65.2 · Chromium 159.0.8154.6. `python -m unittest discover -s tests -v` 기준선의 기본 임시 경로가 심볼릭 링크라 경로 보호 정책으로 실패했다. 실경로 TMPDIR 재실행에서 1,131건 중 1,077 성공, 15개 저장 공간 보호 오류, Windows 39 제외. 시스템 여유 공간 약 3.5%. 제품 임계값 변경 없음.
 - 기준 main 합성 4 WLC / 2,000 AP / 4,000 Radio. 로컬 진단 저장소의 디스크 여유만 100/500 GiB 모의. 수집 슬롯 중앙 1.1820초, P95 1.5092초, 검색 16회 화면 P95 64.6ms, 분석 API 21회 P95 36.5ms. SSH 세션 4, 명령 36으로 탐색 전후 동일. 반복 측정과 무결성·장시간 시험은 Phase 5에서 수행한다.
 - 다음 세션은 원격 HEAD와 이 파일의 마지막 항목, HANDOFF, CI 및 릴리스를 먼저 대조한다. 현장 시험은 FIELD_UNVERIFIED / WINDOWS_TRAY_UNVERIFIED.
+
+- 2026-12-07 12:40 KST Codex · 동기화 확인 77a1d64, Phase 1 VERIFIED (d362c9bc7ff9ef1b8e8fabb3dc95692e64f451a0). [시안](../design-previews/awqm-ui3-simplification.html) file:// Chromium 159, 1366×768 및 1920×1080 × dark/light 4/4. 6가지 그룹 조합, 드로어·전체 분석, NOC, 메뉴·탭과 열 숨김, 페이지 오류·외부 요청 0. [합성 화면](../ui3-screens/). 시안의 상태·추세는 합성이며 제품과 분리한다.
+- 기준 122e139 격리 Git 작업 트리에서 LocalDiagnostics의 usage 인자만 100/500 GiB로 모의하고 동일 unittest 재실행. 1,131 중 1,092 성공, 오류·실패 0, Windows 39 제외. Git 정보 없는 archive에서는 후보 영수증 시험이 별도로 실패하므로 Git checkout에서 실행한다.
+- Phase 2 IN_PROGRESS. 다음 변경은 diagnostic.html의 메뉴 5개, diagnostic.js의 이전 경로·선택 복구, unified.js의 등록 WLC 그룹과 상세, HA 설정 시험이다. 후보·CI 미시작.
