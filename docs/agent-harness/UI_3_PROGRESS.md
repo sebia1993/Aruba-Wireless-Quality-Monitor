@@ -86,3 +86,21 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 82a2573326d217c1b35c42dc0e1c36cb6b73b33c는 [47750737273](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47750737273) browser-ui에서 수집 출처가 표시되지 않아 FAILED·STALE이다. 이 빌드의 게시·재사용을 금지한다. 별도로 macOS에서 관측→현황 전환 대기 초과가 1회 있었다. 최초 실패 원인은 미확정이다. Chromium에서 구조 진단 또는 편집기 요청을 각각 차단해 두 증상을 재현했다. 이제 구조 진단을 제공하지 못하면 안내와 함께 기본 수집 표를 보존하며, 편집기가 없으면 원문 요청을 차단하고 메뉴 이동을 유지한다. 루프백의 대기열을 24로 지정하고 처리 한도·시간 제한은 유지했다. 결함 주입 전 실패, 보완 후 browser_device_validation·ui3_incident_diagnostics·런타임 안정성 5건 통과.
 
 다음은 이 기록을 포함한 전용 브랜치 새 HEAD로 전체 Windows 6개 작업과 로컬 검사를 재실행하는 것이다. 새 후보를 고정하고 해당 실행과 artifact만 판정한다. 모두 통과하면 v1.0.30-rc.1을 게시하고 재다운로드를 대조한다. 현장·Windows 셸 수동 확인은 별도다.
+
+## 2026-12-07 14:17 KST · 작업 재개 · NOC 시험 확인
+
+- 기준 `8b3f5f04db911cc9c1df82dabdf4afa3dc259ba1`의 [Windows #316](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47751535335)은 5개 작업 성공, browser-ui 한 개 실패. 장시간 NOC 갱신 끝에서 `noc did not drain: 3 requests`. 실패 로그가 요청별 경로나 시작 시간을 남기지 않아 제품 요청 지연인지, 경계 이후 생긴 정상 폴링인지 아직 확정할 수 없다.
+- 사용자 화면/운영 코드 불변. 검증에서 실행 중 수집과 화면 자동 폴링을 끄지 않고, 종료 기준점 전 요청들이 기존 5초 안에 모두 완료하는지 개별 추적한다. 이후 새 폴링도 전체 건수/동시 8개 한도와 10초 요청 상한 검사에 포함한다. 실제 지연은 API 경로와 대기 초(쿼리·토큰 없음)를 기록하고 실패한다.
+- `test_ui3_request_probe.py` 합성 2건 통과 (정상 후속 폴링, 정리되지 않는 기존 요청 구분). 클라우드 Linux에서 Chromium 다운로드 경로가 열리지 않아 전체 브라우저 시험은 미실행. 다음은 동일 후보 SHA로 전체 Windows CI, 정확한 실패 증거 검토, 모두 통과한 경우에만 승인된 프리릴리스. main·정식 릴리스·메일 불변.
+
+## 2026-12-07 14:38 KST · Phase 5–6 · Windows #317 실패 · NOT_PUBLISHED
+
+- [Windows #317](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47755397743)은 정확한 후보 `baf8ff24216a40ccad98fa401496526eb2a73eaa`에서 Windows 및 설치·일반사용자·서비스·의존성 5개 작업 통과, browser-ui 실패. NOC 진행 중 `/api/history` 한 건이 10.016초 미완료, 종료된 요청 중 최대 3.782초. 이전 5초 종료 경계 실패와 달리 이번 실패는 진행 중 요청 수명 판정이다.
+- 이 로그만으로 DB·감사 저장·브라우저/전송 중 어느 단계가 지연됐는지는 확정할 수 없다. 합성 시험 내에서 이력 요청의 데스크톱 진입, 감사 기록, 조회·저장소 접근의 활성/최근 시간을 제한해서 기록한다. 값, 본문, 식별자, 토큰 및 예외 내용을 남기지 않는다. 운영 코드는 바꾸지 않았고, 10초 수명·5초 완료 대기·8개 동시 상한과 기존 통과 조건을 유지한다.
+- 구간 관측과 개인정보 비기록 포함 합성 단위시험 2개 및 기존 요청 시험 2개 통과. #317 결과를 새 후보 자격으로 재사용하지 않는다. 정확한 후속 후보로 Windows 6개 작업을 모두 검증하고 통과해야 게시한다. 실장비·메일·main 작업 없음.
+
+## 2026-12-07 15:04 KST · Phase 5–6 · 검증용 공개 게시 완료
+
+- [Windows #318](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47757871216) 시도 1의 6개 작업이 모두 같은 후보 `6347bdd42cc95a3bda100e03b4c1220cf8132d49`에서 통과했다. 브라우저 증거 `16032822964`의 관측·NOC를 각각 130초 이상 검증했다. 브라우저 오류 0, 최대 요청 수명 1.140초, 동시 3개, 수집 20,000개 중 누락·중복·저장 대기 0. 기준은 완화하지 않았다. #317 이력 지연은 재현되지 않았으며 원인은 미확정이다.
+- [게시 #175](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47760924165) 성공. [v1.0.30-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.30-rc.1)은 초안이 아닌 프리릴리스이고, 정확한 소스 태그와 [Windows x64 AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.30-rc.1/AWQM.exe)를 확인했다. 공개 파일 44,712,448바이트를 다시 내려받아 후보 증거의 SHA-256 `2080ea49f35d67dbf80d8da0da41d577021f96aa2be57a21cb487dcd144d9887`과 일치함을 확인했다.
+- 실장비·Windows 트레이 수동 확인은 미실행. 현장 NOC RF 이력 그래프 연속 갱신을 우선 확인한다. 정식 버전·main 병합·메일에는 변경이 없다.
