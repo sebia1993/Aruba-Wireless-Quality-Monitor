@@ -72,17 +72,24 @@ def _resolve_window(view, preset="24h", start=None, end=None):
 def _match_display_group(member_slots, display_groups, display_group_error, registered_slots):
     if display_group_error or not display_groups or not member_slots:
         return None
-    names = {display_groups.get(slot) for slot in member_slots}
-    if len(names) != 1:
+    def key_and_name(slot):
+        value=display_groups.get(slot)
+        if isinstance(value,str) and value:
+            return value,value
+        if isinstance(value,dict) and value.get("type")=="cluster":
+            key,name=value.get("id"),value.get("name")
+            if isinstance(key,str) and key and isinstance(name,str) and name:
+                return key,name
+        return None,None
+    group_keys={key_and_name(slot) for slot in member_slots}
+    if len(group_keys)!=1:
         return None
-    name = next(iter(names))
-    if not name:
+    key,name=next(iter(group_keys))
+    if not key:
         return None
-    # Never apply a display group name if it spans registered controllers outside this confirmed RF group.
-    outside = set(registered_slots or ()) - set(member_slots)
-    if any(display_groups.get(slot) == name for slot in outside):
-        return None
-    return name
+    # Never apply a display label that spans a different confirmed group.
+    outside=set(registered_slots or ())-set(member_slots)
+    return None if any(key_and_name(slot)[0]==key for slot in outside) else name
 
 
 def _radio_display_labels(view, catalog, radio_ids, band):
@@ -291,7 +298,7 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
         try:
             points = rf.board_metrics(group=gid,band=band,now=now,window=window,
                                       current_enabled=bool(current_enabled and not withhold_reasons))
-            radios = [v["radio"] for v in points.values() if v and "radio" in v]
+            radios = [v["radio"] for v in points.values() if isinstance(v, dict) and "radio" in v]
             if radios:
                 labels = _radio_display_labels(view, catalog if catalog is not None else rf.radio_catalog(gid),
                                                list(dict.fromkeys(radios)), band)
@@ -307,7 +314,7 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
                 else:
                     out["members"] = point["members"]
                 return out
-            current = {name:rf_point(point) for name,point in points.items() if name!="peak_interference"}
+            current = {name:rf_point(point) for name,point in points.items() if name not in {"peak_interference", "channels"}}
             peak_interference = rf_point(points["peak_interference"])
         except (ValueError, KeyError, sqlite3.OperationalError, OSError):
             pass
@@ -438,14 +445,24 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         group=gid, allowed_groups={gid}, band=band, start=s_int, end=e_int,
         top=top_int, order=order_str, controller=ctrl_gens, channel=ch_val,
         threshold=thresh_val, max_step=max_step, expected_members=expected_members,
-        include_meta=True,
+        include_meta=True, historical_members=(not ctrl_gens and ch_val is None),
     )
 
     slot_map = rf.controller_slots()
     catalog = rf.radio_catalog(gid)
     disc = rf.discovery_states()
+    now = int(view.clock())
+    # Interference provides exact retained raw mean/max. p95 has no supplemental rollup;
+    # the UI explicitly labels the fallback and never claims a p95 value.
+    intr_order = "max" if order_str=="p95" else order_str
+    try:
+        intr_rows=rf.interference_rank(group=gid,band=band,start=s_int,end=e_int,now=now,
+                                       top=top_int,order=intr_order,controllers=ctrl_gens,channel=ch_val)
+    except (sqlite3.OperationalError,OSError):
+        intr_rows=[]
     all_rids = list(dict.fromkeys(
         [r["radio"] for r in raw_ranked["utilization"]] + [r["radio"] for r in raw_ranked["clients"]]
+        + [r["radio"] for r in intr_rows]
     ))
     display_labels = _radio_display_labels(view, catalog, all_rids, band)
 
@@ -486,6 +503,13 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
             reason = st.get("reason") or st["state"]
             if reason not in withhold_reasons:
                 withhold_reasons.append(reason)
+    try:
+        current_channels = rf.board_metrics(
+            group=gid,band=band,now=now,window=0,
+            current_enabled=bool(not withhold_reasons and view.page(size=1).get("available"))
+        )["channels"]
+    except (ValueError,sqlite3.OperationalError,OSError):
+        current_channels=[]
     if raw_ranked.get("boundary_reason"):
         withhold_reasons.append(raw_ranked["boundary_reason"])
 
@@ -542,6 +566,15 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         },
         "group_client_peak": gcp_out,
         "utilization": _project_rows(raw_ranked["utilization"]),
+        "current_channels": current_channels,
+        "interference": [{
+            "rank":i, "radio":view.token(r["radio"]), "radio_token":view.token(r["radio"]),
+            "display_name":display_labels[r["radio"]],
+            "interference":_format_metric_block(r["metric"],slot_map),
+            "first_at":r["first_at"],"last_at":r["last_at"],
+        } for i,r in enumerate(intr_rows,1)],
+        "interference_order":intr_order,
+        "interference_resolution":"retained_raw_only",
         "clients": _project_rows(raw_ranked["clients"]),
         "field_validated": False,
         "source": source,
@@ -638,8 +671,8 @@ def render_rf_report(ranked, fmt):
     if fmt not in ("xlsx", "html"):
         raise ValueError("unsupported RF export format")
     show_radios = {}
-    for section in ("utilization", "clients"):
-        for item in ranked[section]:
+    for section in ("utilization", "clients", "interference"):
+        for item in ranked.get(section,()):
             show_radios[item["radio"]] = item["display_name"]
     cov = ranked["coverage"]
     gcp = ranked.get("group_client_peak") or {}
@@ -660,6 +693,8 @@ def render_rf_report(ranked, fmt):
         ("미등록 클러스터 Peer", cov.get("unregistered_peers", 0)),
         ("결측·보류 사유", ", ".join(cov.get("withhold_reasons") or ()) or "없음"),
     ]
+    if "interference" in ranked:
+        extra_meta.append(("간섭률 순위", "보존된 원본 표본만 · 정렬: "+ranked.get("interference_order","max")))
     renderer = xlsx_report if fmt == "xlsx" else html_report
     return renderer(
         ranked,

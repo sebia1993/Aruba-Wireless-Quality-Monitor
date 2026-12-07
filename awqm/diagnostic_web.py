@@ -295,7 +295,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               interests=interests, overview=overview,
                                               source="service", role=s.role, desktop_cache=None,
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") else None,
+                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
                                               command_periods=command_periods)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):

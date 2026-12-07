@@ -902,7 +902,7 @@ class Rollups:
 
             out = {
                 "group": group, "band": band, "start": start, "end": end, "threshold": threshold,
-                "utilization": best("utilization", order), "clients": best("clients", "max"),
+                "utilization": best("utilization", order), "clients": best("clients", "mean" if order=="mean" else "max"),
             }
             if include_meta:
                 out["group_client_peak"] = compute_group_client_peak(

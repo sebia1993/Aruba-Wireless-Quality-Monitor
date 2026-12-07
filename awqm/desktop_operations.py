@@ -347,7 +347,7 @@ class DesktopOperations:
                 source="desktop", role="operator",
                 desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
                 manual_available=manual_enabled,
-                rf_context=self.rf_context if path.path.startswith("/api/rf/") else None,
+                rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
             )
         if path.path in {
             "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",

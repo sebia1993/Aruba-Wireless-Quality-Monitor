@@ -113,6 +113,7 @@ class DiagnosticView:
                                 self.token("inventory-group\0"+group) if group else None,min(until,q["valid_until"]))
                     rows.append(dict(id=token,ap_name=r["ap_name"],controller=r["controller"],band=r["band"],
                         channel=r["channel"],utilization=r["utilization"],interference=r["interference"],
+                        clients=r["clients"] if type(r["clients"]) is int and r["clients"]>=0 else None,
                         noise=r["noise"],observed_at=r["observed_at"],
                         freshness="observed" if live else "stale_or_unconfirmed",
                         quality="local_operator_attested" if approved else "unvalidated",
@@ -327,8 +328,10 @@ class DiagnosticView:
             }
         return pub_state, ctrl_map, ctrl_items, ctrl_basis, unidentified
 
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None):
         validate_filters(controller,band)
+        if sort not in ("","name","utilization","interference","clients"):
+            raise ValueError("invalid Radio ordering")
         if not isinstance(freshness,str) or freshness not in ("","observed","stale_or_unconfirmed"):
             raise ValueError("invalid Radio freshness filter")
         if not isinstance(risk_status,str) or (risk_status and risk_status not in _POLICY_STATES):
@@ -353,6 +356,8 @@ class DiagnosticView:
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
+            if controller_scope is not None:
+                rows=[r for r in rows if r["controller"] in controller_scope]
             if ip_token or group_token:
                 eligible={token for token,(ip,group,until) in self.inventory_filters.items()
                           if not stale and now<until and (not ip_token or ip_token==ip)
@@ -380,6 +385,14 @@ class DiagnosticView:
                 )
                 for r in rows
             ]
+            if sort not in ("","name"):
+                def rank(pair):
+                    row, state = pair
+                    value = row.get(sort) if not stale and state["display_fresh"] else None
+                    return (value is None, 0 if value is None else -value,
+                            row["ap_name"].casefold(),row["controller"],row["id"])
+                ordered=sorted(zip(rows,all_classifications),key=rank)
+                rows,all_classifications=zip(*ordered) if ordered else ([],[])
             data=[]
             start=(page-1)*size
             for r,row_cls in zip(rows[start:start+size],all_classifications[start:start+size]):
@@ -394,6 +407,10 @@ class DiagnosticView:
                 if not _quality_visible(r,stale,now):
                     x.update(quality="unvalidated",quality_score=None,risk_status="UNKNOWN",approval=None,approval_until=None,incident_id=None)
                 x.update(row_cls)
+                x["ap_token"] = (self.token("obs-ap\0"+physical)
+                                 if (physical:=self.ap_index.get(r["id"])) is not None else None)
+                if not x["display_fresh"]:
+                    x["clients"] = None
                 x["observation_attention"]=evaluate_radio_observation_attention(
                     x,
                     eligible=not stale and bool(row_cls.get("display_fresh")),

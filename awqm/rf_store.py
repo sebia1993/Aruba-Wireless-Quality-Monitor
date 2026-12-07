@@ -726,7 +726,7 @@ class RFStore:
     def board_metrics(self, *, group, band, now, window=86400, current_enabled=True):
         """Current exact-group metrics and raw historical interference, never inferred from older rows."""
         empty = {"utilization": None, "interference": None, "clients": None, "group_clients": None,
-                 "peak_interference": None}
+                 "peak_interference": None, "channels": []}
         if not self._exists():
             return empty
         if band not in ("5GHz", "2.4GHz"):
@@ -783,6 +783,11 @@ class RFStore:
         for metric in ("utilization","interference","clients"):
             values = (v for k,v in latest.items() if k[1]==metric and valid(metric,v[1]))
             empty[metric]=point(min(values,key=lambda v:(-v[1],-v[2],v[0]),default=None))
+        channels = defaultdict(int)
+        for (radio,metric), row in latest.items():
+            if metric=="utilization" and row[3] is not None:
+                channels[row[3]]+=1
+        empty["channels"] = [{"channel":ch, "count":n} for ch,n in sorted(channels.items())]
         # Only the newest per-member complete round may appear as current.
         # Unknown client counts, stale members, and mixed timestamps are never added as zero.
         latest_util_at = {}
@@ -801,6 +806,53 @@ class RFStore:
                 empty["group_clients"]={"value":sum(sum(clients_by_round[k].values()) for k in latest_util_at.items()),
                                         "at":max(times),"members":len(members)}
         return empty
+
+    def interference_rank(self, *, group, band, start, end, now, top, order, controllers=None, channel=None):
+        """Rank currently retained confirmed raw interference (no historic rollup backfill)."""
+        rank_by = {"max":"maximum", "mean":"average", "p95":"maximum", "current":"current_rank"}[order]
+        constraints = ""
+        args = [group,band,start,end]
+        if channel is not None:
+            constraints += " AND r.channel=?"
+            args.append(channel)
+        if controllers is not None:
+            if not controllers:
+                return []
+            constraints += " AND r.controller IN (" + (",".join("?" for _ in controllers)) + ")"
+            args.extend(controllers)
+        with self._read_db() as db:
+            if not self._has_table(db,"rf_interference_v1"):
+                return []
+            args.extend((now-RF_CURRENT_SECONDS,now,top))
+            values = db.execute(f"""
+                WITH valid AS (
+                    SELECT r.radio,i.value,r.sample_at,r.channel,r.controller,
+                           ROW_NUMBER() OVER(PARTITION BY r.radio ORDER BY i.value DESC,r.sample_at,r.sample_key) AS peak_order,
+                           ROW_NUMBER() OVER(PARTITION BY r.radio ORDER BY r.sample_at DESC,r.sample_key DESC) AS latest_order,
+                           EXISTS(SELECT 1 FROM rf_membership_v1 m WHERE m.group_id=r.group_id
+                             AND m.controller=r.controller AND m.end_at IS NULL AND m.start_at<=r.sample_at) AS still_member
+                    FROM rf_interference_v1 i JOIN rf_raw_v1 r ON r.radio=i.radio
+                    AND r.sample_key=i.sample_key AND r.metric='utilization'
+                    WHERE i.group_id=? AND i.band=? AND i.sample_at>=? AND i.sample_at<?
+                    AND i.conflict=0 AND r.conflict=0 {constraints}
+                    AND NOT EXISTS (SELECT 1 FROM rf_raw_v1 x
+                       WHERE x.radio=r.radio AND x.sample_at=r.sample_at
+                       AND (x.group_id!=r.group_id OR x.controller!=r.controller))
+                )
+                SELECT radio, COUNT(*), MAX(value) AS maximum, AVG(value) AS average,
+                       MAX(CASE WHEN latest_order=1 AND still_member AND sample_at BETWEEN ? AND ? THEN value END) AS current_rank,
+                       MAX(CASE WHEN peak_order=1 THEN sample_at END),
+                       MAX(CASE WHEN peak_order=1 THEN channel END),
+                       MAX(CASE WHEN peak_order=1 THEN controller END),
+                       MIN(sample_at),MAX(sample_at)
+                FROM valid GROUP BY radio
+                HAVING {rank_by} IS NOT NULL
+                ORDER BY {rank_by} DESC,radio LIMIT ?
+            """,args).fetchall()
+        return [{"radio":rid,"metric":{"count":count,"current":current,"mean":mean,"max":maximum,
+                  "p95":None,"peak":{"at":at,"channel":ch,"controller":gen,"source":"radio_summary"}},
+                 "first_at":first,"last_at":last}
+                for rid,count,maximum,mean,current,at,ch,gen,first,last in values]
 
     def rank(self, *, group, allowed_groups, band, start, end, max_step=86400, historical_members=False, **options):
         """No implicit 'all groups'; caller provides authorized groups for this store."""

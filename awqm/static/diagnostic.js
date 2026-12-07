@@ -1984,7 +1984,7 @@ function observationKey(){
 }
 function observationScope(){
   const s=obsHubState;
-  return JSON.stringify([s.controller,s.band,s.freshness,s.risk_status,s.ssidKind,s.ssidValue]);
+  return JSON.stringify([s.controller,s.band,s.freshness,s.risk_status,s.ssidKind,s.ssidValue,s.rfGroup,s.radioSort]);
 }
 function clearObservationContext(){
   clearTimeout(obsHubState.debounceTimer);
@@ -1992,7 +1992,7 @@ function clearObservationContext(){
   obsHubState.serial++;
   Object.assign(obsHubState,{debounceTimer:null,clientTimer:null,lastWlcRows:[],returnToAp:null,
     q:"",tabQueries:{},pages:{},page:1,controller:"",band:"",freshness:"",risk_status:"",
-    ssidKind:"all",ssidValue:"",ssidOptions:[],wlcOptions:[],reload:null});
+    ssidKind:"all",ssidValue:"",ssidOptions:[],wlcOptions:[],reload:null,rfGroup:"",rfGroupLabel:"",radioSort:"utilization"});
 }
 
 async function renderObservationsHub(parent){
@@ -2076,13 +2076,26 @@ async function renderObservationsHub(parent){
   wlcWrap.append(wlcSel);
   filterForm.append(qWrap,wlcWrap);
 
-  let bandSel=null,freshSel=null,riskSel=null,ssidSel=null,ssidStatus=null;
+  let bandSel=null,freshSel=null,riskSel=null,ssidSel=null,ssidStatus=null,groupSel=null,radioSort=null;
   if(obsHubState.tab!=="wlc"){
     const bandWrap=el("label","대역");
     bandSel=el("select");bandSel.id="obs-hub-band";
     for(const [val,lbl] of [["","전체"],["2.4GHz","2.4 GHz"],["5GHz","5 GHz"],["6GHz","6 GHz"],["unknown","미확인"]])bandSel.append(new Option(lbl,val));
     bandSel.value=obsHubState.band;
     bandWrap.append(bandSel);filterForm.append(bandWrap);
+  }
+  if(activeKey==="radios"){
+    const groupWrap=el("label","RF 클러스터"),sortWrap=el("label","혼잡 현황 정렬");
+    groupSel=el("select");groupSel.id="obs-hub-rf-group";
+    radioSort=el("select");radioSort.id="obs-hub-radio-sort";
+    for(const [val,lbl] of [["utilization","사용률 높은 순"],["interference","간섭률 높은 순"],["clients","동시 단말 많은 순"],["name","AP 이름순"]]){
+      radioSort.append(new Option(lbl,val));
+    }
+    radioSort.value=obsHubState.radioSort||"utilization";
+    groupSel.append(new Option("전체 클러스터",""));
+    if(obsHubState.rfGroup)groupSel.append(new Option(obsHubState.rfGroupLabel||"선택 그룹",obsHubState.rfGroup));
+    groupSel.value=obsHubState.rfGroup||"";
+    groupWrap.append(groupSel);sortWrap.append(radioSort);filterForm.append(groupWrap,sortWrap);
   }
   if(obsHubState.tab==="ap"&&obsHubState.apSubView!=="ssids"){
     const fWrap=el("label","관측 상태");
@@ -2112,6 +2125,8 @@ async function renderObservationsHub(parent){
     obsHubState.tabQueries[activeKey]=obsHubState.q;
     if(obsHubState.controller!==wlcSel.value)syncControllerScope(wlcSel.value);
     if(bandSel)obsHubState.band=bandSel.value;
+    if(radioSort)obsHubState.radioSort=radioSort.value;
+    if(groupSel){obsHubState.rfGroup=groupSel.value;obsHubState.rfGroupLabel=groupSel.selectedOptions[0]?.textContent||"";}
     if(freshSel)obsHubState.freshness=freshSel.value;
     if(riskSel)obsHubState.risk_status=riskSel.value;
     if(ssidSel){
@@ -2129,6 +2144,8 @@ async function renderObservationsHub(parent){
     if(obsHubState.debounceTimer){clearTimeout(obsHubState.debounceTimer);obsHubState.debounceTimer=null;}
     obsHubState.q="";obsHubState.tabQueries[activeKey]="";syncControllerScope("");
     if(bandSel)obsHubState.band="";
+    if(radioSort)obsHubState.radioSort="utilization";
+    if(groupSel){obsHubState.rfGroup="";obsHubState.rfGroupLabel="";}
     if(freshSel)obsHubState.freshness="";
     if(riskSel)obsHubState.risk_status="";
     if(ssidSel){obsHubState.ssidKind="all";obsHubState.ssidValue="";}
@@ -2239,7 +2256,11 @@ async function renderObservationsHub(parent){
     let endpoint="/api/observations/wlcs";
     if(obsHubState.tab==="ap"){
       endpoint=obsHubState.apSubView==="radios"?"/api/radios":obsHubState.apSubView==="ssids"?"/api/observations/ssids":"/api/observations/aps";
-      if(endpoint==="/api/radios"&&!params.has("q"))params.set("q","");
+      if(endpoint==="/api/radios"){
+        if(!params.has("q"))params.set("q","");
+        params.set("sort",obsHubState.radioSort||"utilization");
+        if(obsHubState.rfGroup)params.set("rf_group",obsHubState.rfGroup);
+      }
     }else if(obsHubState.tab==="client"){
       endpoint="/api/observations/clients";
     }
@@ -2272,6 +2293,15 @@ async function renderObservationsHub(parent){
           renderObsApPhysicalBody(body,data);
         }else if(obsHubState.apSubView==="radios"){
           statusLine.textContent="Radio 탭 · 총 "+data.total+"개 Radio · 게시 "+kst(data.published_at);
+          if(groupSel){
+            const wanted=obsHubState.rfGroup||"";
+            groupSel.replaceChildren(new Option("전체 클러스터",""),
+              ...(data.rf_groups||[]).map(g=>new Option(g.label,g.id)));
+            if(wanted&&!Array.from(groupSel.options).some(o=>o.value===wanted)){
+              groupSel.append(new Option((obsHubState.rfGroupLabel||"선택 그룹")+" · 확인 불가",wanted));
+            }
+            groupSel.value=wanted;
+          }
           renderObsApRadiosBody(body,data);
         }else{
           statusLine.textContent="SSID·BSSID 탭 · SSID "+data.ssid_total+"개 · BSSID "+data.bssid_total+"건";
@@ -2415,24 +2445,24 @@ async function renderObservationsHub(parent){
     const existingRf=target.querySelector("#rf-cluster-panel");
     // Keep a pending RF workspace connected across live Radio redraws.
     const keepRf=existingRf&&(existingRf.dataset.rfLoading==="true"||existingRf.contains(document.activeElement));
-    out.push(keepRf?existingRf:rfClusterWorkspace(rfViewState,{
+    const rfPanel=keepRf?existingRf:rfClusterWorkspace(rfViewState,{
       openRfRadio:(gid,tok,opts)=>openRfRadioDetail(gid,tok,opts),
       onStateChange:()=>{},
       publishedAt:data.published_at??null
-    }));
-    out.push(el("p","전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
+    });
+    out.push(el("p","장소 정보가 등록되지 않아 현재는 AP명·WLC·대역으로 검색합니다. 전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
     if(desktopHost){
       const searchSsids=el("button","SSID·BSSID 탭에서 검색");
       searchSsids.type="button";
       searchSsids.onclick=()=>$("obs-tab-ssids").click();
-      out[1].append(" ",searchSsids);
+      out[0].append(" ",searchSsids);
     }
     const rows=data.rows||[];
     if(!rows.length){
       out.push(el("p","조건에 일치하는 Radio 관측이 없습니다."));
     }else{
       out.push(observationTable(
-        ["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","관측 상태","기준선 참고","품질 검증 / 점수","위험 관측","관측 시각 KST"],
+        ["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","관측 상태","기준선 참고","품질 검증 / 점수","위험 관측","관측 시각 KST","동시 단말"],
         rows.map(r=>{
           const b=el("button",r.ap_name);
           b.dataset.focusKey="radio-"+r.id;
@@ -2448,11 +2478,12 @@ async function renderObservationsHub(parent){
           const refText=r.observation_attention?(unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status):"미확인";
           const riskText=r.risk_status==="UNKNOWN"?"미확인":(radioPolicyLabels[r.risk_status]||r.risk_status);
           return [cell,r.controller,r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",
-            obsText,refText,attText+(r.quality_score!=null?" ("+r.quality_score+")":""),riskText,kst(r.observed_at)];
+            obsText,refText,attText+(r.quality_score!=null?" ("+r.quality_score+")":""),riskText,kst(r.observed_at),r.clients??"미측정"];
         }), "obs-radios", rows.map(r=>r.id)
       ));
       out.push(renderObsPager(data.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
     }
+    out.push(rfPanel);
     target.replaceChildren(...out);
   }
 
@@ -3354,7 +3385,9 @@ function renderBoard(c) {
       rfViewState.preset=preset||"24h";
       rfViewState.controller="";
       rfViewState.channel="";
+      obsHubState.rfGroup=gid||"";obsHubState.rfGroupLabel="";
       jumpObservation("radios","");
+      requestAnimationFrame(()=>$("rf-cluster-panel")?.scrollIntoView({block:"nearest"}));
     }
   });
   renderServiceApMonitoring(c, overviewData.service_ap_monitoring);

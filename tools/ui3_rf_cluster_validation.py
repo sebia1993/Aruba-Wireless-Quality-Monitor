@@ -370,6 +370,7 @@ def _verify_desktop(pw):
             # Real browser downloads (.xlsx and .html) + exact cell-by-cell parity with rendered DOM!
             dom_util = _dom_table_rows(p, "utilization")
             dom_cli = _dom_table_rows(p, "clients")
+            dom_int = _dom_table_rows(p, "interference")
             with p.expect_download() as dl_x:
                 p.locator("#rf-export-xlsx").click()
             xlsx_path = dl_x.value.path()
@@ -387,6 +388,7 @@ def _verify_desktop(pw):
             hp.feed(html_raw)
             assert hp.tables[1][1:] == dom_util, "Desktop HTML util != DOM"
             assert hp.tables[2][1:] == dom_cli, "Desktop HTML clients != DOM"
+            assert hp.tables[3][1:] == dom_int and _parse_xlsx_rows(xlsx_path,4)[1:] == dom_int, "Desktop interference exports differ"
             for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
                 assert secret_s not in html_raw, f"Leaked {secret_s} in HTML export"
 
@@ -515,6 +517,7 @@ def _verify_service_https(pw):
                 # Service HTTPS ReportJobs download (.xlsx + .html) matches rendered DOM cells
                 dom_util = _dom_table_rows(p, "utilization")
                 dom_cli = _dom_table_rows(p, "clients")
+                dom_int = _dom_table_rows(p, "interference")
                 with p.expect_download() as dl_x:
                     p.locator("#rf-export-xlsx").click()
                 xlsx_path = dl_x.value.path()
@@ -529,6 +532,7 @@ def _verify_service_https(pw):
                 hp.feed(html_raw)
                 assert hp.tables[1][1:] == dom_util, "Service HTTPS HTML util != DOM"
                 assert hp.tables[2][1:] == dom_cli, "Service HTTPS HTML clients != DOM"
+                assert hp.tables[3][1:] == dom_int and _parse_xlsx_rows(xlsx_path,4)[1:] == dom_int, "Service interference exports differ"
                 for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
                     assert secret_s not in html_raw, f"Operator leaked {secret_s}"
 

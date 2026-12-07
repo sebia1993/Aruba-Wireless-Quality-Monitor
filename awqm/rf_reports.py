@@ -66,12 +66,16 @@ def _sections(report, *, label, coverage, show_radios, show_controllers=None, ex
             k, v = item
             meta.append((str(k), _clean_num(v)))
     controllers_map = show_controllers or {}
-    for metric, title in (("utilization", "채널 사용률(%)"), ("clients", "최대 동시 단말 수(대)")):
+    sections = [("조회 조건",meta)]
+    for metric,title in (("utilization","채널 사용률(%)"),("clients","최대 동시 단말 수(대)"),
+                         ("interference","채널 간섭률(%)")):
+        if metric not in report:
+            continue
         rows = [HEAD]
         for item in report[metric]:
             v = item[metric]
             peak = v["peak"]
-            peer = peak["peer"] if peak else None
+            peer = peak.get("peer") if peak else None
             radio = show_radios.get(item["radio"], "비공개")
             ctrl_raw = peak.get("controller") if peak else None
             ctrl_disp = controllers_map.get(ctrl_raw, ctrl_raw) if ctrl_raw is not None else None
@@ -92,11 +96,8 @@ def _sections(report, *, label, coverage, show_radios, show_controllers=None, ex
                 item.get("congested_seconds"),
                 item.get("observed_seconds"),
             ))
-        if metric == "utilization":
-            utilization = (title, rows)
-        else:
-            clients = (title, rows)
-    return [("조회 조건", meta), utilization, clients]
+        sections.append((title,rows))
+    return sections
 
 
 def html_report(report, *, label, coverage, show_radios, show_controllers=None, extra_meta=()):
@@ -171,7 +172,7 @@ def xlsx_report(report, *, label, coverage, show_radios, show_controllers=None, 
     prefix = "application/vnd.openxmlformats-officedocument.spreadsheetml."
     ET.SubElement(types, "Override", PartName="/xl/workbook.xml", ContentType=prefix + "sheet.main+xml")
     ET.SubElement(types, "Override", PartName="/xl/styles.xml", ContentType=prefix + "styles+xml")
-    ET.SubElement(rels, "Relationship", Id="rId4", Type=DOCREL + "/styles", Target="styles.xml")
+    ET.SubElement(rels, "Relationship", Id="rIdStyles", Type=DOCREL + "/styles", Target="styles.xml")
     styles = f'''<styleSheet xmlns="{SHEET}">
     <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>
     <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>

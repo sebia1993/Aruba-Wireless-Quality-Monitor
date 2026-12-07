@@ -133,10 +133,29 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache,
         )
     if route == "/api/radios":
-        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status"))
-        return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
-                              controller=q.get("controller", ""), band=q.get("band", ""),
-                              freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""))
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "sort", "rf_group"))
+        slots = None
+        groups = None
+        if "sort" in q or q.get("rf_group"):
+            from .cluster import MEMBERSHIP_MAX_AGE
+            from .rf_store import RFStore
+            now=int(view.clock())
+            ctx=rf_context() if callable(rf_context) else (rf_context or {})
+            from .rf_service import _match_display_group
+            groups=[{"id":r["group"],"label":_match_display_group(
+                       r["member_slots"],ctx.get("display_groups"),bool(ctx.get("display_group_error")),
+                       ctx.get("registered_controllers") or ()) or r["label"],"slots":r["member_slots"]}
+                    for r in RFStore(view.store).group_details() if 0<=now-r["last_at"]<=MEMBERSHIP_MAX_AGE and r["members"]>=2]
+            if q.get("rf_group"):
+                # A stale group selection returns no data rather than silently widening scope.
+                slots=frozenset(next((r["slots"] for r in groups if r["id"]==q["rf_group"]),()))
+        data=view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
+                       controller=q.get("controller", ""), band=q.get("band", ""),
+                       freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""),
+                       sort=q.get("sort",""), controller_scope=slots)
+        if groups is not None:
+            data.update(rf_groups=groups,location_filter_available=False)
+        return 200,data
     if route == "/api/clients":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band"))
         record("client_view")

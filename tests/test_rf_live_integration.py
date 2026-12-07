@@ -17,6 +17,7 @@ from awqm.cluster import MEMBERSHIP, ClusterMonitor, group_membership
 from awqm.diagnostic_exports import prepare_export
 from awqm.diagnostic_view import DiagnosticView
 from awqm.engine import Engine
+from awqm.model import Radio
 from awqm.maintenance import Maintenance, restore_new, verified_backup
 from awqm.operations_overview import summarize
 from awqm.operations_queries import local_path, query_fields, read_query
@@ -247,6 +248,28 @@ class RFLiveIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(rank_b["utilization"]), 1)
                     self.assertEqual(rank_a["utilization"][0]["utilization"]["max"], 88)
                     self.assertEqual(rank_a["clients"][0]["clients"]["max"], 42)
+                    self.assertEqual(rank_a["interference"][0]["interference"]["mean"], 5)
+                    self.assertEqual(rank_a["current_channels"], [{"channel":44,"count":1}])
+                    # The 4+2 ranking fixtures do not need a general Radio publication.
+                    # Independently publish two known physical Radio rows and exercise the HTTP read projection.
+                    page_samples = [
+                        Radio(radio_id="campus:02:00:00:00:ac:01:0",ap_id="campus:02:00:00:00:ac:01",
+                              ap_name="AP-TEST-A",controller="WLC-1",band="5GHz",channel=44,
+                              utilization=80,interference=4,noise=-90,clients=32,observed_at=now,source="aos8-cli-unvalidated"),
+                        Radio(radio_id="campus:02:00:00:00:ac:02:0",ap_id="campus:02:00:00:00:ac:02",
+                              ap_name="AP-TEST-B",controller="WLC-5",band="5GHz",channel=149,
+                              utilization=40,interference=2,noise=-94,clients=0,observed_at=now,source="aos8-cli-unvalidated"),
+                    ]
+                    store.save_batch(page_samples)
+                    page_view=DiagnosticView(store,lambda:now)
+                    page_view.publish({},current=[(r.radio_id,now) for r in page_samples])
+                    status, radios = read_query(local_path("/api/radios?q=AP-TEST&page=1&sort=clients&rf_group="+gid_b),
+                                                page_view, lambda *_:None)
+                    self.assertEqual(status,200)
+                    self.assertEqual({row["controller"] for row in radios["rows"]},{"WLC-5"})
+                    only_5=[row for row in radios["rows"] if row["band"]=="5GHz"]
+                    self.assertEqual(only_5[0]["clients"],0)
+                    self.assertTrue(only_5[0]["ap_token"])
                     self.assertEqual(rank_b["utilization"][0]["utilization"]["max"], 31)
                     self.assertEqual(rank_b["clients"][0]["clients"]["max"], 0)
                     self.assertFalse(rank_a["location_filter_available"])
@@ -501,9 +524,9 @@ class RFLiveIntegrationTests(unittest.TestCase):
 
                 parser = _TableParser()
                 parser.feed(html_text)
-                self.assertEqual(len(parser.tables), 3)
+                self.assertEqual(len(parser.tables), 4)
 
-                for sheet_idx, metric_key in ((2, "utilization"), (3, "clients")):
+                for sheet_idx, metric_key in ((2, "utilization"), (3, "clients"), (4, "interference")):
                     xlsx_rows = _read_xlsx_sheet_cells(xlsx_bytes, sheet_idx)
                     html_rows = parser.tables[sheet_idx - 1]
                     self.assertEqual(xlsx_rows, html_rows)
@@ -528,8 +551,8 @@ class RFLiveIntegrationTests(unittest.TestCase):
                             pk["controller"] if (pk and pk["controller"]) else "미측정",
                             pk["source_label"] if (pk and pk["source_label"]) else "미측정",
                             peer["source_label"] if (peer and peer["source_label"]) else "미측정",
-                            str(item["congested_seconds"]),
-                            str(item["observed_seconds"]),
+                            str(item.get("congested_seconds","미측정")),
+                            str(item.get("observed_seconds","미측정")),
                         ]
                         self.assertEqual(xlsx_rows[row_idx], expected)
 

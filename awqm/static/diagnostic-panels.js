@@ -1343,7 +1343,7 @@ window.AwqmDiagnosticPanels = (() => {
           tr.insertCell().textContent = String(row.rank);
           const radioBtn = el("button", row.display_name || "Radio");
           radioBtn.type = "button";
-          radioBtn.dataset.focusKey = (metricKey === "utilization" ? "rf-util-" : "rf-client-") + row.radio_token;
+          radioBtn.dataset.focusKey = (metricKey === "utilization" ? "rf-util-" : metricKey === "clients" ? "rf-client-" : "rf-interference-") + row.radio_token;
           radioBtn.addEventListener("click", () => callbacks.openRfRadio(state.groupId, row.radio_token, {
             band: state.band, preset: state.preset, start: state.customStart, end: state.customEnd, threshold: state.threshold,
           }));
@@ -1555,7 +1555,7 @@ window.AwqmDiagnosticPanels = (() => {
         tLabel.append(tSel);
         bar.append(tLabel);
 
-        const oLabel = el("label", "사용률 정렬");
+        const oLabel = el("label", "기간 순위 정렬");
         const oSel = el("select");
         oSel.id = "rf-filter-order";
         oSel.setAttribute("aria-label", "RF 정렬 기준");
@@ -1662,10 +1662,26 @@ window.AwqmDiagnosticPanels = (() => {
           queueReportDownload(htmlLink);
           expBar.append(xlsxLink, htmlLink, el("small", "표시 중인 동일 순위 스냅샷에서 내보냅니다 (추가 SSH 없음)."));
           resultsHost.append(expBar);
+          const placement=el("section",null,"rf-table-section");
+          placement.append(el("h4","그룹 현재 채널 분포"),el("p","선택한 그룹·대역의 최근 유효 서비스 Radio (기간 및 채널 필터와 별도).","rf-note"));
+          if(ranking.current_channels?.length){
+            const list=el("ul",null,"ui-bars");
+            const max=Math.max(...ranking.current_channels.map(item=>item.count));
+            for(const item of ranking.current_channels){
+              const li=el("li"),m=el("meter");m.min=0;m.max=max;m.value=item.count;
+              m.setAttribute("aria-label","채널 "+item.channel+" Radio 개수");
+              li.append(el("span","Ch "+item.channel),m,el("strong",item.count+"개"));list.append(li);
+            }
+            placement.append(list);
+          }else placement.append(el("p","최근 확인된 채널 배치가 없습니다.","rf-note"));
+          resultsHost.append(placement,el("p","간섭률은 보존 중인 유효 원본 표본만 집계합니다. 이전 기록에는 간섭률이 없을 수 있습니다."+
+            (ranking.order==="p95"?" 간섭률은 최대 기준 순위이며 P95는 미제공입니다.":""),"rf-note"));
 
           resultsHost.append(
             renderRankingTable(ranking.utilization || [], "utilization", "채널 사용률(%) Top " + ranking.top, "상대 지표(단말 수)"),
-            renderRankingTable(ranking.clients || [], "clients", "최대 동시 단말 수(대) Top " + ranking.top, "상대 지표(사용률 %)")
+            renderRankingTable(ranking.clients || [], "clients",
+              (ranking.order==="mean"?"평균 동시 단말 수(대)":"최대 동시 단말 수(대)") + " Top " + ranking.top,"상대 지표(사용률 %)"),
+            renderRankingTable(ranking.interference || [],"interference","채널 간섭률(%) Top "+ranking.top,"상대 지표(미제공)")
           );
         } else {
           resultsHost.append(el("p", "선택한 클러스터 RF 순위를 조회하는 중…"));
