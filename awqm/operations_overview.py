@@ -5,7 +5,7 @@ from heapq import nsmallest
 from .cluster import CPU_MAX_AGE, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT
 from .cluster_load import build_overview_load
 from .diagnostic_view import _quality_visible
-from .radio_attention import evaluate_radio_observation_attention, summarize_radio_attention
+from .radio_attention import evaluate_current_candidate, evaluate_radio_observation_attention, summarize_radio_attention
 from .radio_observation_status import OBSERVATION_STATUSES, classify_radio_row
 from .search_filters import matches
 
@@ -178,6 +178,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     if rf_band not in ("5GHz", "2.4GHz"):
         raise ValueError("unknown overview RF band")
 
+    candidate_page = int(filters["candidate_page"]) if "candidate_page" in filters else None
+    if candidate_page is not None and not 1 <= candidate_page <= 1000:
+        raise ValueError("candidate page out of range")
+
     # Reuse the registered display configuration, never a coincidental name,
     # SSH response, AP configuration group, or observed peer link.
     groups = {}
@@ -210,9 +214,24 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         newest = None
         attention = []
         scoped_records = []
+        candidate_records = []
         for row in view.rows:
             if group_id and row["controller"] not in group_members:
                 continue
+            if (matches(row, controller) and row["band"] in ("5GHz", "2.4GHz")
+                    and row["id"] in view.ap_index):
+                cstate = ctrl_map.get(row["controller"])
+                cand = evaluate_current_candidate(row, now=now, publication=pub_state, controller=cstate)
+                cand_attested = _quality_visible(row, not available, now)
+                cand_class = classify_radio_row(
+                    row, now=now, strict_fresh=available and row["freshness"] == "observed",
+                    publication_state=pub_state, controller_state=cstate, attested=cand_attested,
+                )
+                candidate_records.append((
+                    {**row, "effective_risk_status": row["risk_status"] if cand_attested else "UNKNOWN",
+                     "effective_incident_id": row.get("incident_id") if cand_attested else None},
+                    cand_class, cand
+                ))
             if not matches(row, controller, band):
                 continue
             if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
@@ -492,6 +511,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         attested_assessed_rows=assessed_count,
         display_limit=ATTENTION_LIMIT,
     )
+    rf_candidates = summarize_radio_attention(
+        candidate_records, available=available, publication_reason=pub_state.get("reason", "ok"),
+        display_limit=50 if candidate_page is not None else 5,
+        page=candidate_page or 1,
+    )["observation_candidates"]
     try:
         from .rf_service import list_rf_groups
         dgroups = {n["id"]: n["display_group"] for n in nodes if n.get("display_group")}
@@ -567,6 +591,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "rf_clusters": rf_clusters,
             "attention": attested_top,
             "radio_attention": radio_attention,
+            "rf_candidates": rf_candidates,
             "trend_radio": newest,
             "radio_observation": radio_obs,
             "client_count": client_count}

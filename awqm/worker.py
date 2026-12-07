@@ -159,6 +159,7 @@ class ControllerWorker:
         self.command_attempts={}
         self.protection_skips={}
         self.desktop_schedule={}
+        self.radio_sample_interval=None
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
     def _close(self):
@@ -234,6 +235,7 @@ class ControllerWorker:
                 "last_success_at":latest.observed_at if latest is not None else None,
                 "last_success_generation":latest.generation if latest is not None else None,
                 "scheduled_interval":sched_interval,
+                "sample_interval":self.radio_sample_interval if cmd==RADIO_COMMAND else None,
                 "next_due_at":next_due_at,
                 "protection_skip_reason":skip_reason,
                 "protection_skip_at":skip_at,
@@ -366,7 +368,7 @@ class ControllerWorker:
                         self.protection_skips.pop(cmd,None)
             self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             self.association_snapshot=self._build_association_snapshot_locked()
-    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None):
+    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None):
         wall_now=int(self.wall()) if observed_at is None else observed_at
         r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
@@ -381,6 +383,10 @@ class ControllerWorker:
                 self.protection_skips.pop(name,None)
         if status=="success":
             self.latest[name]=r
+            if name==RADIO_COMMAND:
+                poll=self.schedule.polls.get(name)
+                self.radio_sample_interval = (sample_interval if sample_interval is not None else
+                                              (self.schedule.interval(poll,self.clock()) if poll is not None else None))
         inv,active=self.identity_frame
         if name=="show ap database long":
             inv=(_IdentityFrame(r.observed_at,tuple((a["name"],a["ip"],a["mac"]) for a in data),r.generation)

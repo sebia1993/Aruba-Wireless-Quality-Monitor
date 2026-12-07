@@ -298,7 +298,8 @@ class LocalDiagnostics:
                 last = worker._record(cmd, "success" if status == "parsed" else status,
                                       readings.get(cmd), reason=item.get("reason_code") or "",
                                       diagnostics=item.get("diagnostics"),
-                                      observed_at=at.get(cmd))
+                                      observed_at=at.get(cmd),
+                                      sample_interval=((schedule or {}).get(cmd) or {}).get("interval"))
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
             worker.sync_desktop_observation(schedule=schedule, attempts=attempts, visible_outcomes=visible_outcomes)

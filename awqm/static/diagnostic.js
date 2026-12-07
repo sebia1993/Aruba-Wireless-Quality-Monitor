@@ -1273,7 +1273,7 @@ function applyScope(fields) {
   if(view==="diagnostics"){diagScope=controller;render();}
   else if(boardView(view)){render();refresh(true);}
   else if(listView(view)){
-    incidentPage=1;incidentCutoff=null;
+    incidentPage=1;incidentCutoff=null;incidentsHubState.candidatePage=1;
     if(incidentsHubState.targetKind==="wlc"&&controller)incidentsHubState.targetId=controller;
     renderIncidentsHub($("content"));
   }
@@ -2584,7 +2584,7 @@ async function renderObservationsHub(parent){
   return loadObsTab();
 }
 
-const incidentsHubState={tab:"current",targetKind:"wlc",targetId:"",targetLabel:"",resolution:"raw",hours:"24",endValue:"",autoRun:false,serial:0,reload:null};
+const incidentsHubState={tab:"current",candidatePage:1,targetKind:"wlc",targetId:"",targetLabel:"",resolution:"raw",hours:"24",endValue:"",autoRun:false,serial:0,reload:null};
 const manualFindingLabels={danger:"기준선 위험 참고",watch:"기준선 주의 참고",incomplete:"일부 지표 누락 (정상 아님)",normal_reference:"기준선 이내 (참고)",unmeasured:"저장 표본 없음"};
 
 function openManualInvestigation(spec={}){
@@ -2654,7 +2654,7 @@ async function renderIncidentsHub(parent){
   const tabBar=el("div",null,"obs-tabs inc-tabs");
   tabBar.setAttribute("role","tablist");
   tabBar.setAttribute("aria-label","장애 관리 분류");
-  for(const [key,label] of [["current","현재 이상 관측"],["history","장애 이력"],["manual","수동 조사"]]){
+  for(const [key,label] of [["current","RF 확인 후보 전체"],["history","장애 이력"],["manual","수동 조사"]]){
     const b=el("button",label);
     b.type="button";b.dataset.incTab=key;b.setAttribute("role","tab");
     b.setAttribute("aria-selected",String(incidentsHubState.tab===key));
@@ -2687,7 +2687,8 @@ async function renderIncidentsHub(parent){
       body.replaceChildren(el("p","현재 이상 관측과 미종료 정식 위험 이력을 불러오는 중…"));
       try{
         const end=Math.floor(Date.now()/1000)+1,start=Math.max(0,end-365*86400);
-        const ovParams=scopeParams(boardFilters);
+        const ovParams=scopeParams({controller:boardFilters.controller,cluster_group:boardFilters.cluster_group});
+        ovParams.set("candidate_page",String(incidentsHubState.candidatePage));
         const incParams=new URLSearchParams({page:"1",size:"50",status:"open",start:String(start),end:String(end)});
         if(boardFilters.controller)incParams.set("controller",boardFilters.controller);
         const [ov,inc]=await Promise.all([
@@ -2701,7 +2702,7 @@ async function renderIncidentsHub(parent){
         const out=[];
         out.push(el("p","관측 기반 확인 후보(현장 미검증 기준선 참고)와 현장 승인 정식 위험 이력을 분리 표시합니다. 실제 서비스 영향 및 원인은 미확인입니다.","obs-legacy-note"));
 
-        const att=ov.radio_attention?.observation_candidates||{};
+        const att=ov.rf_candidates||{};
         const candSec=el("section",null,"inc-section");
         candSec.id="inc-current-candidates";
         candSec.append(
@@ -2715,7 +2716,7 @@ async function renderIncidentsHub(parent){
           summaryParts.push("주의 참고 "+(att.watch_count??0)+"건");
           summaryParts.push("평가 "+(att.evaluated_rows??0)+" / "+(att.scope_rows??0)+" Radio");
           summaryParts.push("미측정 "+(att.unmeasured_rows??0)+"건");
-          if(att.truncated)summaryParts.push("상위 "+(att.displayed_count??att.items?.length??0)+"건 표시");
+          summaryParts.push("후보 "+(att.candidate_total??"미측정")+"건 · 5 GHz / 2.4 GHz");
         }else{
           summaryParts.push("현재 관측 확인 불가 (실제 정상 상태 확정 아님)");
         }
@@ -2743,6 +2744,15 @@ async function renderIncidentsHub(parent){
           ));
         }else{
           candSec.append(el("p",obsReady?"현재 기준선 초과 확인 후보가 없습니다. 미측정 구간이 있거나 실제 서비스 문제는 별도 확인이 필요합니다.":"최근 게시 관측이 유효하지 않아 확인 후보를 표시할 수 없습니다."));
+        }
+        if(att.page>1||att.has_next){
+          const pages=el("nav",null,"panel-tools");pages.setAttribute("aria-label","RF 확인 후보 페이지");
+          const prev=el("button","이전 페이지"), next=el("button","다음 페이지");
+          for(const b of [prev,next])b.type="button";
+          prev.disabled=att.page<=1;next.disabled=!att.has_next;
+          prev.addEventListener("click",()=>{incidentsHubState.candidatePage=att.page-1;loadCurrent();});
+          next.addEventListener("click",()=>{incidentsHubState.candidatePage=att.page+1;loadCurrent();});
+          pages.append(prev,el("span",att.page+"페이지"),next);candSec.append(pages);
         }
         out.push(candSec);
 
@@ -3222,17 +3232,17 @@ function rememberRoute(replace=false){
   history[replace?"replaceState":"pushState"](state,"");
 }
 function openBoardKpi(kind){
+  if(kind==="incidents"){
+    incidentsHubState.tab="current";
+    incidentsHubState.candidatePage=1;
+    incidentsHubState.autoRun=false;
+    navigate("incidents");
+    return;
+  }
   // The other lists have individual WLC filters, not cluster selections.
   // Do not unexpectedly replace the chosen group by the all-WLC view.
   if(boardFilters.cluster_group){
     notice("그룹 범위의 Radio는 순위에서 이력을 열 수 있습니다. 목록은 그룹을 해제하거나 개별 WLC를 선택해 조회하세요.");
-    return;
-  }
-  // A KPI is scoped to the board. Menu navigation still restores the list's own filters.
-  if(kind==="incidents"){
-    incidentsHubState.tab="current";
-    incidentsHubState.autoRun=false;
-    navigate("incidents");
     return;
   }
   Object.assign(obsHubState,{band:"",freshness:"",risk_status:""});

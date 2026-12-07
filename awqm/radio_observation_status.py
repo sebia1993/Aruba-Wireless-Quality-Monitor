@@ -487,6 +487,7 @@ def evaluate_controller_radio_status(
         "last_radio_success_at": last_success_at,
         "next_radio_due_at": next_due_at if (connected and not paused and not maintenance and obs_status != "permission_denied") else None,
         "scheduled_radio_interval": scheduled_interval,
+        "sample_radio_interval": radio_cmd.get("sample_interval"),
         "display_freshness_window_seconds": window_seconds,
         "identification_status": id_status,
         "identification_reason": normalize_identification_reason(identification_reason) if identification_reason else None,

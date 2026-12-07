@@ -139,6 +139,8 @@ window.AwqmUnified = (() => {
     db_commit_failed: "진단 DB 커밋 실패",
     publication_expired: "대시보드 게시 주기(20초) 초과",
     never_published: "초기 게시 대기",
+    candidate_period_unconfirmed: "해당 관측의 실효 수집 주기 미확인",
+    candidate_period_elapsed: "해당 관측의 수집 주기 3회 경과",
     stale_or_unconfirmed: "이전 저장 관측 (현재 갱신 미확인)",
     field_approval_missing: "현장 품질 승인 미구성",
     field_approval_expired: "현장 품질 승인 만료",
@@ -1055,7 +1057,12 @@ window.AwqmUnified = (() => {
   }
   const risks={WATCH:"주의 관측",DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",
     UNKNOWN:"미검증",NORMAL:"정책 정상 범위",RESOLVED:"RF 정책 정상화"};
-  function attentionKpi(k, ra) {
+  function attentionKpi(k, ra, current) {
+    if (current) {
+      const caption = current.candidate_total == null ? radioReasonLabel(current.reason)
+        : "5 GHz·2.4 GHz 서비스 Radio · 현장 미검증" + (current.coverage_status === "partial" ? " · 부분 범위" : "");
+      return kpi("RF 확인 후보",current.candidate_total,caption,current.candidate_total > 0 ? "warn" : "");
+    }
     const obs = ra?.observation_candidates;
     const att = ra?.attested_policy;
     if (!obs && !att) {
@@ -1084,10 +1091,10 @@ window.AwqmUnified = (() => {
     const reasonText = obs?.reason ? radioReasonLabel(obs.reason) : "정책 주의·위험";
     return kpi("확인 대상", null, reasonText);
   }
-  function riskTable(rows, actions, ra) {
+  function riskTable(rows, actions, ra, current) {
     const box = panel("우선 확인 대상");
     box.classList.add("radio-attention-panel");
-    const obs = ra?.observation_candidates;
+    const obs = current || ra?.observation_candidates;
     const att = ra?.attested_policy;
 
     if (obs) {
@@ -1140,6 +1147,7 @@ window.AwqmUnified = (() => {
       } else {
         obsSec.append(node("p", "현재 범위에서 기준선 참고 확인 후보를 산출할 수 없습니다 (" + radioReasonLabel(obs.reason) + ")."));
       }
+      if (current) obsSec.append(button("RF 확인 후보 전체", () => actions.kpi("incidents"), "open-rf-candidates"));
       box.append(obsSec);
     }
 
@@ -1341,7 +1349,7 @@ window.AwqmUnified = (() => {
     const pubStatus=data.radio_observation?.publication?.status;
     const radioCaption=k.radios==null && pubStatus && pubStatus!=="ok" ? (radioObsLabels[pubStatus] || "확인 불가") : "필터 범위";
     kpis.append(kpi(actions.limited?"조건 일치 WLC":"등록 WLC",k.wlcs,wlcCaption),kpi("서비스 AP",k.aps,"확인된 서비스 물리 AP"),kpi("서비스 Radio",k.radios,radioCaption),
-      clientCountKpi(k, data.client_count),attentionKpi(k, data.radio_attention));
+      clientCountKpi(k, data.client_count),attentionKpi(k, data.radio_attention, data.rf_candidates));
     const routes = ["wlc","ap","radios","client","incidents"];
     Array.from(kpis.children).forEach((item,i) => {
       item.dataset.focusKey = "kpi-" + routes[i];
@@ -1358,7 +1366,7 @@ window.AwqmUnified = (() => {
     parent.append(controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,diagnostics:actions.diagnosticsFor}));
     const rfBox = rfClusterSummaryPanel(data.rf_clusters, v, actions);
     if (rfBox) parent.append(rfBox);
-    parent.append(riskTable(data.attention,actions,data.radio_attention));
+    parent.append(riskTable(data.attention,actions,data.radio_attention,data.rf_candidates));
     const radioObsBox = radioObservationPanel(data.radio_observation);
     const clientBox = clientCountPanel(data.client_count);
     const grid=node("div",null,"ui-panels");
