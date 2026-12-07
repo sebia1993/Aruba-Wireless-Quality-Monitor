@@ -559,8 +559,12 @@ window.AwqmUnified = (() => {
     if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:"warn"};
     if (row.resource_collection?.cpu_status === "stale" || row.resource_collection?.memory_status === "stale")
       return {text:"자원 지연",tone:"warn"};
-    if (row.recent_error) return {text:"오류 기록",tone:"warn"};
     if (row.membership?.state === "peer_disagreement") return {text:"피어 상충",tone:"warn"};
+    if (row.status === "조회 완료") return {text:"조회 완료",tone:"good"};
+    if (row.status === "일부 조회 · 명령 결과 확인") return {text:"일부 조회",tone:"warn"};
+    if (row.status === "조회 완료 · 관측 행 없음") return {text:"관측 없음",tone:""};
+    if (row.status?.startsWith("CPU 보호")) return {text:"CPU 보호",tone:"warn"};
+    if (row.recent_error) return {text:"오류 기록",tone:"warn"};
     if (["observed","fresh","정상 관측"].includes(row.status)) return {text:"관측",tone:"good"};
     if (row.status === "connected_observed") return {text:"멤버십",tone:"good"};
     if (ssh === "connected" && row.status === "unknown") return {text:"SSH 연결",tone:""};

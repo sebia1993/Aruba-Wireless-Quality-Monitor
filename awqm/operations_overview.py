@@ -36,11 +36,11 @@ def _confirmed_links(cluster, now, allowed):
 def _ssh_connection_state(timing, source_node, rc, *, paused=False):
     raw_conn = timing.get("connection")
     if isinstance(raw_conn, str) and raw_conn:
-        if raw_conn == "연결 성공":
-            return {"status": "connected", "label": "연결 성공"}
+        if raw_conn in ("연결 성공", "SSH 인증 성공"):
+            return {"status": "connected", "label": raw_conn}
         if raw_conn in ("재접속 중", "연결 중"):
             return {"status": "connecting", "label": raw_conn}
-        if raw_conn in ("인증 실패", "키 불일치", "신뢰한 장비 키 확인 필요") or "키 불일치" in raw_conn:
+        if raw_conn in ("인증 실패", "SSH 인증 실패", "인증 보류", "키 불일치", "신뢰한 장비 키 확인 필요") or "키 불일치" in raw_conn:
             return {"status": "auth_blocked", "label": raw_conn}
         if raw_conn in ("연결 끊김", "SSH 인증 성공 · 연결 종료"):
             reconn = timing.get("status") in ("재접속 대기", "재접속 중")

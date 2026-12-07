@@ -127,3 +127,14 @@ class StaleResourceTests(unittest.TestCase):
             resource = summarize(view, {}, source="service", registered_controllers=["w"])["controllers"][0]["resource_collection"]
             self.assertIsNone(resource["memory"])
             self.assertEqual(resource["memory_status"], "stale")
+
+
+class DesktopConnectionDisplayTests(unittest.TestCase):
+    def test_live_authenticated_transport_is_distinct_from_closed_and_blocked(self):
+        from awqm.operations_overview import _ssh_connection_state
+
+        for label, status in (("SSH 인증 성공", "connected"), ("SSH 인증 성공 · 연결 종료", "disconnected"),
+                              ("인증 보류", "auth_blocked"), ("SSH 인증 실패", "auth_blocked")):
+            with self.subTest(status=status, label=label):
+                self.assertEqual(_ssh_connection_state({"connection": label}, {}, {}),
+                                 {"status": status, "label": label})
