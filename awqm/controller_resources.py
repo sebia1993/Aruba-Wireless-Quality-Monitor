@@ -17,14 +17,29 @@ CHECKS=frozenset(("memory_layout_and_unit","datapath_layout_and_cpu_inventory",
 CONTRACT="aos8-wlc-resources-v1"
 CPU_TYPES=frozenset(("SP","SPGW","FP","FPGW","DPI","CRYP","SPSPARE"))
 
+def _memory_counts(text, units):
+    m=re.fullmatch(r"\s*Memory\s*\(("+units+r")\)\s*:\s*total\s*:\s*(\d{1,15})\s*,\s*used\s*:\s*(\d{1,15})\s*,\s*free\s*:\s*(\d{1,15})\s*",
+                   cleaned(text),re.I | re.ASCII)
+    if not m:
+        raise ParseError("unsupported memory summary")
+    total,used,free=map(int,m.groups()[1:])
+    if total<=0 or used+free!=total:
+        raise ParseError("inconsistent memory counts")
+    return m[1],total,used,free
+
+
 def memory(text):
-    # The public AOS8 CLI reference documents the summary in Kb.
-    # Do not interpret per-process tables or a Linux free/available column.
-    m=re.fullmatch(r"\s*Memory\s*\(Kb\)\s*:\s*total\s*:\s*(\d{1,15})\s*,\s*used\s*:\s*(\d{1,15})\s*,\s*free\s*:\s*(\d{1,15})\s*",cleaned(text),re.I)
-    if not m:raise ParseError("unsupported memory summary")
-    total,used,free=map(int,m.groups())
-    if total<=0 or used+free!=total:raise ParseError("inconsistent memory counts")
+    # Preserve the existing attested service's documented Kb contract.
+    _,total,used,free=_memory_counts(text,"Kb")
     return {"total_kb":total,"used_kb":used,"free_kb":free,"reported_used_percent":round(100*used/total,2)}
+
+
+def local_memory(text, *, context=None):
+    # Preserve the device's unit literally, with no bytes/bits conversion.
+    unit,total,used,free=_memory_counts(text,"B|[KMG]B|[KMG]iB")
+    return {"unit":unit,"total":total,"used":used,"free":free,
+            "percent":(200*used+total)//(2*total)}
+
 
 def datapath(text):
     # Support the untyped AOS8 documented table, plus the explicitly

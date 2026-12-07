@@ -56,7 +56,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         query_fields(path, ())
         return 200, view.notification()
     if route == "/api/operations/overview":
-        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status"))
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group"))
         return 200, overview(view, query)
     if route == "/api/operations/preflight":
         query_fields(path, ())

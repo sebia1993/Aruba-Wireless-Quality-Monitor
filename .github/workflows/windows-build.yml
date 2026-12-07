@@ -6,6 +6,7 @@ on:
       - 'release/awqm-0.44.0'
       - 'release/awqm-1.0.16'
       - 'feature/unified-launcher'
+      - 'feature/awqm-integrated-field-preview'
   workflow_dispatch:
 permissions:
   contents: read
@@ -542,6 +543,10 @@ jobs:
       - name: Verify local AP client traffic and RF candidate evidence
         run: |
           python -m tools.ui3_ap_detail_evidence_validation | Tee-Object -FilePath browser-unified/ap-detail-evidence.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify desktop WLC memory and collection opt-out
+        run: |
+          python -m tools.ui3_wlc_memory_validation | Tee-Object -FilePath browser-unified/wlc-memory.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise scheduled collection across both live observation and NOC screens
         run: |

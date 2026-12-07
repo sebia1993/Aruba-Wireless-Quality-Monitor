@@ -20,6 +20,7 @@ from .cli_tables import (
     parse_cli_table,
 )
 from .model import Radio, number
+from .service_ap_scope import is_service_radio, wips_inventory_keys, wips_inventory_macs
 
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -520,13 +521,20 @@ def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
     for key,claims in owners.items():
         for ident in inventory_by_name.get(key,set()):
             physical_owners.setdefault(ident,[]).extend((s.controller,key) for s,_ in claims)
+    wips_macs=wips_inventory_macs(identity_sources)
     result=[]; unresolved=[]
     for s in fresh:
+        wips_keys=wips_inventory_keys(s)
         for r in s.radios:
-            if not r["service"]:
+            if not is_service_radio(r):
                 continue
             key=(r["name"],r["ip"])
             macs=inventory_by_name.get(key,set())
+            # Apply the hardware exclusion to reconciled physical identities,
+            # including replicated peer inventory. Do not consult the AP name
+            # or the model in a Radio row. Ambiguity is still not a service row.
+            if key in wips_keys or (len(macs)==1 and not macs.isdisjoint(wips_macs)):
+                continue
             claims=owners.get(key,[])
             why=None
             if len(macs)!=1:

@@ -17,7 +17,8 @@ from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
 from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
-from .diagnostic import COMMANDS, LOCAL_DETAIL, collect_readings
+from .controller_resources import MEMORY
+from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
 from .local_capture import CaptureStore
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
@@ -31,6 +32,7 @@ DEFAULT_MAX_SESSIONS = 64
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
 # Number of base intervals between monitoring polls.
+MEMORY_INTERVAL = 180
 PERIODS = {CPU: 1, RADIO: 1, ACTIVE: 2, INVENTORY: 10, ASSOCIATION: 5, BSS: 5}
 SOURCE_LABELS = {CPU: "CPU", RADIO: "Radio", ACTIVE: "활성 AP", INVENTORY: "AP 목록",
                  ASSOCIATION: "단말", BSS: "SSID / BSSID"}
@@ -38,7 +40,7 @@ OUTCOMES = {
     "parsed": "조회 성공", "permission_denied": "권한 부족", "unsupported": "명령 미지원",
     "parse_error": "응답 형식 미확인", "budget_deferred": "시간 한도로 보류",
     "transport_error": "CLI 통신 실패", "cpu_protection": "CPU 보호로 보류",
-    "not_run": "미실행", "target_unverified": "대상 AP 확인 필요",
+    "disabled": "사용자 설정으로 미수집", "configuration_unavailable": "메모리 설정 확인 불가", "not_run": "미실행", "target_unverified": "대상 AP 확인 필요",
 }
 UNKNOWN = "미확인"
 UNMEASURED = "미측정"
@@ -205,7 +207,7 @@ def _tables(profile, history, outcomes):
     if ASSOCIATION in partial:
         associations = None
     command_rows = []
-    for cmd in (*SOURCE_LABELS, *(cmd for cmd in LOCAL_DETAIL if cmd in outcomes)):
+    for cmd in (*SOURCE_LABELS, MEMORY, *(cmd for cmd in LOCAL_DETAIL if cmd in outcomes)):
         outcome = outcomes.get(cmd, {})
         diag = history.diagnostics.get(cmd) or outcome.get("diagnostics")
         status = _command_status_text(outcome, diag)
@@ -333,6 +335,7 @@ class DeviceMonitor:
         owner_factory=None,
         captures=None,
         diagnostics=None,
+        memory_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
         max_sessions=DEFAULT_MAX_SESSIONS,
@@ -346,6 +349,7 @@ class DeviceMonitor:
                 raise ValueError(f"{name} must be a positive integer")
         self._factory = session_factory
         self.diagnostics = diagnostics
+        self._memory_policy = memory_policy
         # Injected sessions are fixtures; the shipped live factory always uses
         # the shared machine guard unless an explicit test lease is injected.
         self._owner_factory = owner_factory if owner_factory is not None else (
@@ -538,6 +542,11 @@ class DeviceMonitor:
                 for src in raw_sources
                 if isinstance(src, dict)
             )
+            memory = state.get("memory")
+            if memory is not None:
+                memory=dict(memory)
+                if memory.get("data") is not None:
+                    memory["data"]=dict(memory["data"])
             items.append({
                 "id": dev_id,
                 "running": bool(state.get("running", False)),
@@ -556,6 +565,7 @@ class DeviceMonitor:
                 "hostname": state.get("hostname"),
                 "hostname_status": state.get("hostname_status"),
                 "cpu": state.get("cpu"),
+                "memory": memory,
                 "sources": sources,
             })
         return tuple(items)
@@ -960,9 +970,12 @@ class DeviceMonitor:
             request_token = secrets.token_hex(16)
         values, times, outcomes = history.values, history.times, history.outcomes
         due = {}
+        started_mono = {}
+        was_memory_enabled = None
 
         def command_started(command):
             history.attempts[command] = time.time()
+            started_mono[command] = time.monotonic()
             self._publish(profile.id, stopped, current_command=command, next_poll_at=None)
 
         while not stopped.is_set():
@@ -972,6 +985,22 @@ class DeviceMonitor:
             commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
                 now >= due.get(entry[0], 0) and
                 outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
+            memory_policy_error = False
+            try:
+                memory_enabled = self._memory_policy is None or self._memory_policy(profile) is True
+            except (OSError,RuntimeError,ValueError) as exc:
+                record_suppressed_exception("device_monitor.memory_policy",exc)
+                memory_enabled,memory_policy_error=False,True
+            if memory_enabled and was_memory_enabled is False:
+                due.pop(MEMORY,None)
+                outcomes.pop(MEMORY,None)
+            was_memory_enabled = memory_enabled
+            memory_due = memory_enabled and now >= due.get(MEMORY,0) and outcomes.get(MEMORY,{}).get(
+                "status") not in ("permission_denied","unsupported")
+            if memory_due:
+                # Reserve legacy AP/Radio capacity first; a deferred memory
+                # command stays due and can use the next eligible round.
+                commands = (*commands,LOCAL_MEMORY_POLL)
             recent_run = None
             round_capture = capture
             if round_capture is None and self.captures is not None:
@@ -1014,6 +1043,8 @@ class DeviceMonitor:
                     continue
                 if name in PERIODS:
                     due[name] = now + PERIODS[name] * self._interval
+                if name == MEMORY and result["status"] != "budget_deferred" and name in started_mono:
+                    due[name] = started_mono[name] + MEMORY_INTERVAL
                 outcomes[name] = result
                 if name in LOCAL_DETAIL:
                     # Detail observations exist only inside the in-memory local viewer.
@@ -1069,10 +1100,18 @@ class DeviceMonitor:
                 for name, _, _ in commands:
                     if name not in attempted_names:
                         visible_outcomes[name] = {"status": "not_run"}
-            observed_at = max(times.values(), default=None)
+            if not memory_enabled:
+                visible_outcomes[MEMORY]={"status":"configuration_unavailable" if memory_policy_error else "disabled"}
+            elif gated and memory_due and not failed_transport:
+                visible_outcomes[MEMORY]={"status":"cpu_protection"}
+            m_status=visible_outcomes.get(MEMORY,{}).get("status","not_run")
+            memory_state=dict(status=m_status,data=values.get(MEMORY) if memory_enabled else None,
+                              observed_at=history.complete_times.get(MEMORY) if memory_enabled else None,
+                              interval_seconds=MEMORY_INTERVAL)
+            observed_at = max((at for cmd,at in times.items() if cmd!=MEMORY), default=None)
             tables, row_filter_keys = _tables(profile, history, visible_outcomes)
             sources = []
-            labels = dict(SOURCE_LABELS)
+            labels = {**SOURCE_LABELS,MEMORY:"메모리"}
             if detail is not None:
                 labels[detail[0]] = "단말 상세" if detail[0] == "show ap debug client-table" else "RF 이웃"
             for cmd, label in labels.items():
@@ -1082,11 +1121,11 @@ class DeviceMonitor:
                 if reason_code not in PARSE_REASON_LABELS:
                     reason_code = None
                 diag = None
-                if status not in ("not_run", "cpu_protection", "budget_deferred"):
+                if status not in ("not_run", "disabled", "configuration_unavailable", "cpu_protection", "budget_deferred"):
                     diag = sanitize_diagnostics(history.diagnostics.get(cmd) or outcome.get("diagnostics"))
                 if diag is not None:
-                    trace = diag["structure"]["trace"]
-                    if status == "parsed" and cmd not in LOCAL_DETAIL:
+                    trace = (diag.get("structure") or {}).get("trace")
+                    if trace is not None and status == "parsed" and cmd not in LOCAL_DETAIL:
                         # counts describe this local in-memory projection, never a SQL write.
                         trace["storage_kind"] = "memory"
                         trace["stored_rows"] = 1 if cmd == CPU else outcome.get("rows")
@@ -1165,12 +1204,13 @@ class DeviceMonitor:
                 next_poll = wall + (deadline - published_at)
                 for source in sources:
                     command = source["command"]
-                    if outcomes.get(command, {}).get("status") not in ("permission_denied", "unsupported"):
+                    if visible_outcomes.get(command, {}).get("status") not in ("disabled","configuration_unavailable","permission_denied","unsupported"):
                         source["next_due_at"] = wall + (max(deadline, due.get(command, deadline)) - published_at)
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
                            _observation_status(visible_outcomes, cpu, failed_transport))
             fields = dict(status=cli, cli=cli, observed_at=observed_at,
                           cpu=cpu if (cpu is not None and not failed_transport) else None,
+                          memory=memory_state,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
                           observation=observation, current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)
