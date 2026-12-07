@@ -110,7 +110,12 @@
   <label>중지할 WLC<select id="collection-slot"></select></label>
   <button type="button" id="collection-stop" disabled>선택 장비 점검 중지</button>
 </div>
-<p>장비나 계정을 편집했다면 먼저 장비 관리에서 변경 사항을 저장하세요.</p><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
+<p>장비나 계정을 편집했다면 먼저 장비 관리에서 변경 사항을 저장하세요.</p><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><button type="button" id="cancel-interval">변경 취소</button>
+<details id="local-command-periods"><summary>명령어별 수집 주기 보기</summary>
+<p>아래 값은 로컬 수집기의 목표 간격입니다. 명령 응답 제한 시간과 실제 실행 시각은 별개입니다.</p>
+<p id="local-period-preview" role="status"></p>
+<div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">변경 미리보기</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
+</details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
 <div id="advanced-settings">
 <h3>수집 소유권과 Windows 서비스</h3>
 <p>서비스의 설치, 시작, 중지와 프로그램 업데이트는 이 PC의 AWQM 트레이 관리 창에서 진행하세요.</p><p id="local-ownership" role="status">수집 소유권 확인 중</p><p>로컬 조회와 운영 서비스는 동시에 시작할 수 없습니다. 서비스 전환 준비는 모든 로컬 WLC 조회를 중지하고 새 조회를 차단합니다. 로컬 SSH 종료 확인 후 트레이 서비스 관리 창에서 운영 서비스를 시작하세요.</p>

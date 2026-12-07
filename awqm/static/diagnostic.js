@@ -42,7 +42,7 @@ const deviceSection = v => desktopHost && ["observations","settings","operations
 const dom = window.AwqmDiagnosticDom;
 const {kst, scopeParams, el, table, metric, radioBoundaryLabel, portBoundaryLabel} = dom;
 let boardFilters={}, overviewError="", refreshPaused=false, trendCache=null, serviceRankingOpen=false;
-const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상"};
+const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 RF 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상"};
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
 let publicationTimer=null,publicationPending=false;
@@ -1277,7 +1277,7 @@ function applyScope(fields) {
   }
   else navigate("overview");
 }
-const obsHubState={tab:"wlc",apSubView:"physical",page:1,q:"",tabQueries:{wlc:"",ap:"",client:""},controller:"",band:"",freshness:"",risk_status:"",ssidKind:"all",ssidValue:"",ssidOptions:[],wlcOptions:[],serial:0,debounceTimer:null,lastWlcRows:[],reload:null,returnToAp:null};
+const obsHubState={tab:"ap",apSubView:"radios",page:1,q:"",tabQueries:{wlc:"",ap:"",client:""},controller:"",band:"",freshness:"",risk_status:"",ssidKind:"all",ssidValue:"",ssidOptions:[],wlcOptions:[],serial:0,debounceTimer:null,lastWlcRows:[],reload:null,returnToAp:null};
 
 function wlcMemoryLabel(value, status, at) {
   const labels={disabled:"수집 OFF",permission_denied:"권한 부족",unsupported:"명령 미지원",
@@ -1945,7 +1945,7 @@ async function renderObservationsHub(parent){
   const hub=el("section",null,"obs-hub");
   hub.id="obs-hub";
   const top=el("div",null,"obs-hub-top");
-  top.append(el("h3","실시간 관측"));
+  top.append(el("h3","실시간 RF 관측"));
   const topTools=el("div",null,"panel-tools");
   const diagBtn=el("button","수집 진단");
   diagBtn.id="obs-open-diagnostics";
@@ -3065,6 +3065,36 @@ function selectSettings(tab, push=true){
   if(changed&&push)rememberRoute();
   clearDetail();setLocation(view);render();
 }
+function serviceCommandPeriods(){
+  const panel=el("details",null,"panel");
+  const output=el("div");
+  panel.append(el("summary","명령어별 수집 주기 보기"),output);
+  let pending=false;
+  const states={disabled:"미수집",paused:"일시 정지",waiting:"수집 대기",
+    cpu_protection:"CPU 보호로 보류",budget_deferred:"시간 예산으로 보류",scheduled:"예정"};
+  panel.addEventListener("toggle",async()=>{
+    if(!panel.open||pending)return;
+    pending=true;
+    output.textContent="서비스 수집 정책을 불러오는 중…";
+    try{
+      const d=await request("/api/operations/command-periods");
+      if(expired||!panel.isConnected)return;
+      output.replaceChildren(el("p","서비스 호스트의 읽기 전용 정책입니다. 표시 간격은 실행 시각을 보장하지 않습니다."));
+      for(const item of d.controllers||[]){
+        const plan=item.schedule;
+        output.append(el("h4",item.id));
+        if(!plan){output.append(el("p","현재 주기 미확인"));continue;}
+        output.append(el("p",plan.mode==="safe"?"안전 수집 모드":"표준 수집 모드"));
+        output.append(table(["CLI 명령","목표 간격","유효 간격","상태","대상"],
+          plan.commands.map(row=>[row.command,row.target_seconds+"초",row.effective_seconds+"초",
+            states[row.status]||"현황 미확인",row.representative?"대표 WLC":"해당 WLC"])));
+      }
+      if(!d.controllers?.length)output.append(el("p","활성 서비스 수집 계획을 확인할 수 없습니다."));
+    }catch{if(panel.isConnected)output.textContent="서비스 수집 주기를 조회할 수 없습니다.";}
+    finally{pending=false;}
+  });
+  return panel;
+}
 function showSettings(c){
   if(settingsTab==="display"){
     const panel=el("section",null,"panel display-options");
@@ -3299,6 +3329,7 @@ function renderContent(){
   if(view==="operations"){
     const admin=$("role").textContent.trim()==="권한: admin";
     c.append(el("p","서비스가 관리하는 진단 이력과 보존 정책을 사용합니다."));
+    c.append(serviceCommandPeriods());
     if(admin)c.append(operationsPanel());else c.append(el("p","서비스 수집 제어에는 관리자 권한이 필요합니다."));
     c.append(jobsPanel());
     return;

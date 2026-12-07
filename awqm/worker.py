@@ -393,6 +393,35 @@ class ControllerWorker:
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
         return r
+    def collection_period_plan(self):
+        """Read the active scheduler without starting or waiting on an SSH poll."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            schedule, now = self.schedule, self.clock()
+            protection = schedule.protection.effective(now)
+            rows = []
+            for command, poll in schedule.polls.items():
+                skip = self.protection_skips.get(command)
+                if command in self.disabled:
+                    status = "disabled"
+                elif schedule.paused or self.maintenance_requested:
+                    status = "paused"
+                elif self.blocked or self.session is None:
+                    status = "waiting"
+                elif protection == "critical" and command not in ("show cpuload", MEMBERSHIP):
+                    status = "cpu_protection"
+                elif skip and len(skip) == 3 and skip[2] == self.generation:
+                    status = skip[1]
+                else:
+                    status = "scheduled"
+                rows.append({"command": command, "target_seconds": poll.interval,
+                             "effective_seconds": schedule.interval(poll, now), "status": status,
+                             "representative": command in LOAD_COMMANDS})
+            return {"mode": schedule.mode, "cpu_protection": protection, "commands": rows}
+        finally:
+            self.lock.release()
+
     def has_due_cluster_load(self):
         """Return tuple of currently due cluster load commands on this worker."""
         with self.lock:

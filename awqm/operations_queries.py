@@ -16,7 +16,7 @@ from .rf_service import list_rf_groups, query_rf_radio_detail, query_rf_rankings
 
 
 READ_PATHS = frozenset({
-    "/api/publication", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
+    "/api/publication", "/api/operations/command-periods", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
     "/api/incidents/manual-investigation",
@@ -51,12 +51,17 @@ def target_id(value):
 
 
 def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
-               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None):
+               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
         query_fields(path, ())
         return 200, view.notification()
+    if route == "/api/operations/command-periods":
+        query_fields(path, ())
+        if command_periods is None:
+            return 404, {"error": "periods_unavailable"}
+        return 200, command_periods()
     if route == "/api/operations/overview":
         query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group"))
         return 200, overview(view, query)

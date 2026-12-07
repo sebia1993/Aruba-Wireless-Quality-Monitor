@@ -104,3 +104,10 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 - [Windows #318](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47757871216) 시도 1의 6개 작업이 모두 같은 후보 `6347bdd42cc95a3bda100e03b4c1220cf8132d49`에서 통과했다. 브라우저 증거 `16032822964`의 관측·NOC를 각각 130초 이상 검증했다. 브라우저 오류 0, 최대 요청 수명 1.140초, 동시 3개, 수집 20,000개 중 누락·중복·저장 대기 0. 기준은 완화하지 않았다. #317 이력 지연은 재현되지 않았으며 원인은 미확정이다.
 - [게시 #175](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47760924165) 성공. [v1.0.30-rc.1](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.30-rc.1)은 초안이 아닌 프리릴리스이고, 정확한 소스 태그와 [Windows x64 AWQM.exe](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/download/v1.0.30-rc.1/AWQM.exe)를 확인했다. 공개 파일 44,712,448바이트를 다시 내려받아 후보 증거의 SHA-256 `2080ea49f35d67dbf80d8da0da41d577021f96aa2be57a21cb487dcd144d9887`과 일치함을 확인했다.
 - 실장비·Windows 트레이 수동 확인은 미실행. 현장 NOC RF 이력 그래프 연속 갱신을 우선 확인한다. 정식 버전·main 병합·메일에는 변경이 없다.
+
+## 2026-12-07 · 5개 메뉴 최종안 추가 구현 착수 · NOT_PUBLISHED
+
+- 최종 MD/통합 HTML 동봉 자료의 범위로 착수했다. 원격 main `e1dc49ebc2a8427d75aeaab4d2e8d070858a81c2`, UI 시작 `42c06a4bc56d8cbe4fe5a8f7aaa8d917f6cd4561` (0 ahead/24 behind), 열린 대상 PR 없음. 등록된 프리릴리스 브랜치 `feature/ui-3.0-simplification`만 main 기준으로 fast-forward했다. 기존 작업 디렉터리는 변경하지 않았다.
+- 재사용: 기존 다섯 메뉴·테마/열 설정·상세 드로어, NOC 그룹 고정/일시 정지/전체 화면, RF 클러스터 범위/이력/보고서, 수집 CLI 진단과 원문 접근 경계를 보존한다. v1.0.30-rc.1과 v1.0.32는 이전 작업의 증거로만 사용한다.
+- 첫 단계: 실시간 메뉴의 초기 화면을 WLC가 아닌 Radio로 바꿨다. 로컬 기본/독립 주기 계산을 수집기와 조회 상태에 공유하고, 조회 전용 표·미리보기·유효 범위·취소를 추가했다. 서비스는 기존 스케줄러의 목표/유효 주기 및 상태를 현재 인증 범위에서 조회하며 입력 명령이나 별도 SSH를 수락하지 않는다. 단위 회귀 4건 및 JS 문법/차이 검사 통과. Windows 및 브라우저 인수 시험은 아직 미실행.
+- 남은 차이: 로컬 부가·집중 대상의 실제 스케줄 상태; 종합 현황의 기간/대역 지표 및 한 줄 부하와 상세; 현재 RF 유효 후보와 동일 순위·동일 기준 링크, 그룹 이동 이력; 실시간 RF 이름·위치·정렬·집중 지정; 장애 관리의 AP 단위 상세 수집·상태·메모·종료 이력; WLC별 간결 진단·재시도와 단일 장비 예외 계정. 기존 근거와 인증·자격 경계를 재사용하며 샘플 데이터 자체를 제품에 넣지 않는다. 7개 인수 흐름을 브라우저와 합성 데이터로 확인하고 Windows 6개 작업을 고정된 최종 SHA에서 통과하기 전에는 프리릴리스를 발행하지 않는다. main·정식 릴리스·이메일에는 손대지 않는다.

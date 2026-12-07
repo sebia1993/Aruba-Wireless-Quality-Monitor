@@ -67,6 +67,8 @@ def verify():
             p.keyboard.press("Escape")
             expect(second).to_be_focused()
             p.locator("#nav [data-view=observations]").click()
+            expect(p.locator("#obs-tab-radios")).to_have_attribute("aria-selected", "true")
+            p.locator("#obs-tab-wlc").click()
             p.locator("#global-wlc").select_option("WLC-1")
             p.locator('[data-focus-key="obs-wlc-WLC-1"]').click()
             expect(p.locator("#detailBody")).to_contain_text("WLC-1")

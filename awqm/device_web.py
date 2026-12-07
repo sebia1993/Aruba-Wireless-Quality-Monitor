@@ -9,7 +9,7 @@ import time
 from .cli_response import PARSE_REASON_LABELS, sanitize_diagnostics
 from . import __version__
 from .collection_owner import CollectionBusy
-from .device_monitor import DeviceMonitor, projected_row_count
+from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
 from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
@@ -373,6 +373,7 @@ class DeviceWeb:
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
+                "command_periods": local_period_plan(self.interval),
                 "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
                 "rows": page_rows, "source_slots": [slot for slot, values in page_by_slot.items() if values],
                 "filters": filters, "filter_capabilities": filter_capabilities(table),

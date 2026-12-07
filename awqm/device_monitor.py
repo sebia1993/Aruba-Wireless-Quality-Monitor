@@ -36,6 +36,22 @@ MEMORY_INTERVAL = 180
 PERIODS = {CPU: 1, RADIO: 1, ACTIVE: 2, INVENTORY: 10, ASSOCIATION: 5, BSS: 5}
 SOURCE_LABELS = {CPU: "CPU", RADIO: "Radio", ACTIVE: "활성 AP", INVENTORY: "AP 목록",
                  ASSOCIATION: "단말", BSS: "SSID / BSSID"}
+def local_period_seconds(command, base):
+    """Target interval shared by the desktop scheduler and settings read model."""
+    return MEMORY_INTERVAL if command == MEMORY else PERIODS[command] * base
+
+
+def local_period_plan(base):
+    if type(base) is not int or not 60 <= base <= 600:
+        raise ValueError("수집 주기는 60~600초 사이의 정수로 입력하세요.")
+    order = (CPU, RADIO, ACTIVE, ASSOCIATION, BSS, INVENTORY, MEMORY)
+    return [{"command": command,
+             "label": SOURCE_LABELS.get(command, "WLC 메모리"),
+             "seconds": local_period_seconds(command, base),
+             "factor": PERIODS.get(command)}
+            for command in order]
+
+
 OUTCOMES = {
     "parsed": "조회 성공", "permission_denied": "권한 부족", "unsupported": "명령 미지원",
     "parse_error": "응답 형식 미확인", "budget_deferred": "시간 한도로 보류",
@@ -1042,9 +1058,9 @@ class DeviceMonitor:
                 if name == "remaining":
                     continue
                 if name in PERIODS:
-                    due[name] = now + PERIODS[name] * self._interval
+                    due[name] = now + local_period_seconds(name, self._interval)
                 if name == MEMORY and result["status"] != "budget_deferred" and name in started_mono:
-                    due[name] = started_mono[name] + MEMORY_INTERVAL
+                    due[name] = started_mono[name] + local_period_seconds(name, self._interval)
                 outcomes[name] = result
                 if name in LOCAL_DETAIL:
                     # Detail observations exist only inside the in-memory local viewer.
@@ -1172,13 +1188,13 @@ class DeviceMonitor:
             pre_wall = time.time()
             pre_deadline = max(quiet_from, quiet_from + self._interval)
             command_schedule = {}
-            for cmd, period in PERIODS.items():
+            for cmd in PERIODS:
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
                     cmd_due = max(pre_deadline, due.get(cmd, pre_deadline))
                     next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
                 else:
                     next_at = None
-                command_schedule[cmd] = {"interval": period * self._interval, "next_due_at": next_at}
+                command_schedule[cmd] = {"interval": local_period_seconds(cmd, self._interval), "next_due_at": next_at}
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:

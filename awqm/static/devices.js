@@ -19,6 +19,24 @@ const testLabels = {
   ssh_algorithm_incompatible: "SSH 알고리즘 불일치", close_failed: "세션 격리 (종료 실패)",
   failed: "연결 실패", skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
 };
+function renderLocalPeriods(){
+  const field=$("interval"), list=$("local-period-rows");
+  if(!snapshot||!field||!list)return;
+  const base=field.valueAsNumber, saved=snapshot.interval;
+  const valid=Number.isInteger(base)&&base>=60&&base<=600;
+  $("save-interval").disabled=busy||!valid||base===saved;
+  $("cancel-interval").disabled=busy||!intervalEdited;
+  $("local-period-preview").textContent=!valid?"60~600초 사이의 정수를 입력하세요.":
+    base===saved?"현재 저장값: "+saved+"초":"저장 전 미리보기: "+saved+"초 → "+base+"초";
+  list.replaceChildren(...(snapshot.command_periods||[]).map(row=>{
+    const tr=el("tr"), factor=Number.isInteger(row.factor)?row.factor:null;
+    const preview=!valid?"—":(factor===null?row.seconds:base*factor)+"초";
+    tr.append(el("th",row.label),el("td",row.command),el("td",row.seconds+"초"),
+      el("td",preview),el("td",factor===null?"독립 주기 · WLC별 끄면 미수집":"기본 × "+factor));
+    tr.firstElementChild.scope="row";
+    return tr;
+  }));
+}
 function status(message) { $("notice").textContent = message; }
 function el(tag, value) {const node=document.createElement(tag);if(value!==undefined)node.textContent=String(value??"—");return node;}
 function deviceName(slot) {
@@ -476,6 +494,7 @@ function render() {
   }
   syncDeviceMenus();
   if(!intervalEdited)$("interval").value=snapshot.interval;
+  renderLocalPeriods();
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
   const history=$("alert-history");
   history.replaceChildren();
@@ -963,7 +982,8 @@ $("remove").addEventListener("click",()=>{
   if(active() && confirm(deviceName(active())+" 장비 등록을 삭제할까요?")) act({action:"remove",id:selected},"장비 등록을 삭제했습니다.");
 });
 for (const id of ["username","password","remember","hosts"]) $(id).addEventListener("input", noteEdit);
-$("interval").addEventListener("input",()=>{intervalEdited=true;});
+$("interval").addEventListener("input",()=>{intervalEdited=true;renderLocalPeriods();});
+$("cancel-interval").addEventListener("click",()=>{intervalEdited=false;if(snapshot)$("interval").value=snapshot.interval;renderLocalPeriods();});
 $("alerts-enabled").addEventListener("change",()=>{alertsEdited=true;});
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));

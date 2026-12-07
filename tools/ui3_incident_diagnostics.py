@@ -178,7 +178,7 @@ def missing_capture_editor(browser, url):
         with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/capture-editor.js")):
             page.goto(url)
         loc("#nav [data-view=observations]").click()
-        expect(loc("#heading")).to_have_text("실시간 관측")
+        expect(loc("#heading")).to_have_text("실시간 RF 관측")
         loc("#nav [data-view=overview]").click()
         expect(loc("#current-location")).to_have_text("종합 현황")
         expect(loc("#heading")).to_have_text("종합 현황")
