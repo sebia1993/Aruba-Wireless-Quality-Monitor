@@ -1,5 +1,6 @@
 """Current-user adapter for the operations UI. All entry points require the loopback session."""
 from collections.abc import Mapping
+from functools import lru_cache
 from secrets import token_hex
 from time import time
 from threading import RLock
@@ -73,6 +74,14 @@ class DesktopOperations:
             fingerprint=self.interests.ap_fingerprint(physical)
             return fingerprint,cached
 
+    def _radio_location(self):
+        lookup=self.focus.locations()
+        fingerprint=self.interests.ap_fingerprint if lookup else lambda _:None
+        @lru_cache(maxsize=12000)
+        def resolve(physical):
+            return lookup.get(fingerprint(physical)) if physical else None
+        return resolve
+
     def _focus_response(self, path, request):
         from urllib.parse import urlsplit
         route=path.path
@@ -86,6 +95,10 @@ class DesktopOperations:
                     raise ValueError("invalid focus status")
                 return 200,self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
                                            page=int(q.get("page","1")))
+            if route=="/api/ap-focus/location":
+                q=query_fields(path,{"anchor"})
+                fingerprint,_=self._focus_target(view,q["anchor"])
+                return (200,{"location":self.focus.locations().get(fingerprint)}) if fingerprint else (404,{"error":"focus_target_unconfirmed"})
             if route=="/api/ap-focus/status":
                 q=query_fields(path,{"anchor"})
                 fingerprint,_=self._focus_target(view,q["anchor"])
@@ -130,7 +143,8 @@ class DesktopOperations:
                             return code,data
                         generation=data["generation"]
                     try:
-                        item=self.focus.track(fingerprint,row["ap_name"],"",row["band"],generation=generation,
+                        location=self.focus.locations().get(fingerprint,"")
+                        item=self.focus.track(fingerprint,row["ap_name"],location,row["band"],generation=generation,
                                               epoch=self._focus_epoch if generation is not None else None)
                     except BaseException:
                         if generation is not None:
@@ -139,6 +153,11 @@ class DesktopOperations:
                     if generation is not None:
                         self._focus_handles[item["id"]]=(host,ap_token,binding,generation)
                     return 201,{"id":item["id"],"measurement":"local_provider" if generation is not None else "not_available"}
+                if route=="/api/ap-focus/location" and set(fields)=={"anchor","location"}:
+                    fingerprint,_=self._focus_target(view,fields["anchor"])
+                    if not fingerprint:
+                        return 404,{"error":"focus_target_unconfirmed"}
+                    return 200,{"location":self.focus.set_location(fingerprint,fields["location"])}
                 if route=="/api/ap-focus/end" and set(fields)=={"id"}:
                     eid=self._episode_id(fields["id"])
                     state=self.focus.detail(eid)
@@ -464,6 +483,7 @@ class DesktopOperations:
                 desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
                 manual_available=manual_enabled,
                 rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                radio_location=self._radio_location() if path.path=="/api/radios" else None,
             )
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()

@@ -104,6 +104,12 @@ class HostTests(unittest.TestCase):
                 self.assertEqual(repeat["id"],start["id"])
                 self.assertTrue(repeat["already_active"])
                 self.assertEqual(self.request(base,url+"/status?anchor="+anchors[1])[1],{"id":start["id"]})
+                self.assertEqual(self.request(base,url+"/location",{"anchor":anchors[0],"location":"2층 회의실"})[0],200)
+                location=self.request(base,url+"/location?anchor="+anchors[1])[1]
+                self.assertEqual(location["location"],"2층 회의실")
+                matches=self.request(base,"/api/radios?q=%ED%9A%8C%EC%9D%98%EC%8B%A4&page=1&sort=name")[1]
+                self.assertEqual(len(matches["rows"]),2)
+                self.assertTrue(all(r["location"]=="2층 회의실" for r in matches["rows"]))
                 self.assertEqual(self.request(base,url+"/note",{"id":eid,"text":"known symptom","impact":"affected"})[0],200)
                 self.assertEqual(self.request(base,url+"/end",{"id":eid})[0],200)
                 self.assertEqual(self.request(base,url+"/end",{"id":eid})[0],409)

@@ -328,7 +328,7 @@ class DiagnosticView:
             }
         return pub_state, ctrl_map, ctrl_items, ctrl_basis, unidentified
 
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None,location_lookup=None):
         validate_filters(controller,band)
         if sort not in ("","name","utilization","interference","clients"):
             raise ValueError("invalid Radio ordering")
@@ -352,7 +352,14 @@ class DiagnosticView:
                 physical=self.ap_index.get(ap_radio_token)
                 rows=[r for r in self.rows if physical is not None and self.ap_index.get(r["id"])==physical]
             elif token is None:
-                rows=[r for r in self.rows if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id"))]
+                def text_matches(r):
+                    if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id")):
+                        return True
+                    if location_lookup is None:
+                        return False
+                    location=location_lookup(self.ap_index.get(r["id"]))
+                    return bool(location and query in location.casefold())
+                rows=[r for r in self.rows if text_matches(r)]
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
@@ -409,6 +416,8 @@ class DiagnosticView:
                 x.update(row_cls)
                 x["ap_token"] = (self.token("obs-ap\0"+physical)
                                  if (physical:=self.ap_index.get(r["id"])) is not None else None)
+                if location_lookup is not None:
+                    x["location"]=location_lookup(physical)
                 if not x["display_fresh"]:
                     x["clients"] = None
                 x["observation_attention"]=evaluate_radio_observation_attention(

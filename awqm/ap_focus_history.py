@@ -36,6 +36,8 @@ class APFocusHistory:
                 id INTEGER PRIMARY KEY, episode_id INTEGER NOT NULL REFERENCES episode(id) ON DELETE CASCADE,
                 text TEXT NOT NULL, impact TEXT NOT NULL, created INTEGER NOT NULL, edited INTEGER)""")
             db.execute("CREATE INDEX IF NOT EXISTS notes_by_episode ON note(episode_id,id DESC)")
+            db.execute("""CREATE TABLE IF NOT EXISTS ap_location(
+                fingerprint TEXT PRIMARY KEY, location TEXT NOT NULL)""")
 
     @contextmanager
     def _db(self, *, write=False):
@@ -74,6 +76,26 @@ class APFocusHistory:
                           VALUES(?,?,?,?,?,?,?)""",
                            (fingerprint,label,location,band,int(self._clock()),generation,epoch)).lastrowid
             return self._item(db.execute(self._query()+" WHERE id=?",(eid,)).fetchone())
+
+    def locations(self):
+        with self._db() as db:
+            return dict(db.execute("SELECT fingerprint,location FROM ap_location"))
+
+    def set_location(self,fingerprint,location):
+        if type(fingerprint) is not str or not _FINGERPRINT.fullmatch(fingerprint):
+            raise ValueError("invalid AP scope")
+        location=_text(location,120,empty=True)
+        with self._db(write=True) as db:
+            if location:
+                if not db.execute("SELECT 1 FROM ap_location WHERE fingerprint=?",(fingerprint,)).fetchone() and (
+                    db.execute("SELECT COUNT(*) FROM ap_location").fetchone()[0]>=10000
+                ):
+                    raise FocusConflict("location_capacity")
+                db.execute("INSERT OR REPLACE INTO ap_location(fingerprint,location) VALUES(?,?)",(fingerprint,location))
+            else:
+                db.execute("DELETE FROM ap_location WHERE fingerprint=?",(fingerprint,))
+            db.execute("UPDATE episode SET location=? WHERE fingerprint=? AND ended IS NULL",(location,fingerprint))
+        return location
 
     def active_index(self):
         with self._db() as db:

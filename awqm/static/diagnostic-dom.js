@@ -20,7 +20,7 @@ window.AwqmDiagnosticDom = (() => {
   const observationColumns = {
     "obs-wlc": "+wlc name +role +ssh resources -membership -apload -clients +radio -schedule",
     "obs-ap": "+ap +wlc -bands radios -metrics +status +approval model -time",
-    "obs-radios": "+ap +wlc +band channel utilization interference -noise +status -reference +approval -risk -time +clients",
+    "obs-radios": "+ap +wlc +band channel utilization interference -noise +status -reference +approval -risk -time +clients location",
     "obs-ssids": "+ssid +bssid +ap +wlc band -channel bss -association -time",
     "obs-client": "+client +ap +wlc band -health -snr -phy -quality -tx -retry -window -airtime -candidate -comparison +time"
   };

@@ -1636,6 +1636,24 @@ async function openApDetail(apToken){
       ["인벤토리 상태",inv.inventory_status||(d.source==="service"?"미수집 (서비스 공개 범위)":"미확인")],
       ["활성 AP 목록",inv.active_listed||(d.source==="service"?"미수집 (서비스 공개 범위)":"미확인")],
     ]));
+    if(desktopHost&&d.anchor_radio_id){
+      const form=el("form",null,"obs-hub-filters"), loc=el("input"), save=el("button","설치 위치 저장"), status=el("p");
+      const label=el("label","설치 위치");label.append(loc);
+      loc.maxLength=120;loc.disabled=true;save.type="submit";save.disabled=true;status.setAttribute("role","status");
+      form.append(label,save,status);invSec.append(form);
+      request("/api/ap-focus/location?anchor="+encodeURIComponent(d.anchor_radio_id)).then(value=>{
+        if(selected!==ticket||expired)return;
+        loc.value=value.location||"";loc.disabled=save.disabled=false;
+      }).catch(()=>{if(selected===ticket)status.textContent="확인된 물리 AP의 설치 위치를 읽을 수 없습니다.";});
+      form.onsubmit=async ev=>{
+        ev.preventDefault();save.disabled=true;
+        try{
+          const data=await focusWrite("location",{anchor:d.anchor_radio_id,location:loc.value});
+          if(selected===ticket){loc.value=data.location;status.textContent="설치 위치를 저장했습니다.";}
+        }catch{if(selected===ticket)status.textContent="설치 위치를 저장하지 못했습니다.";}
+        finally{save.disabled=false;}
+      };
+    }
     if(inv.anchors?.length){
       invSec.append(el("p","Standby / UAC 앵커 관측"),table(["관측 WLC","유형","역할","관측 시각 KST"],
         inv.anchors.map(a=>[a.source,a.kind==="standby"?"Standby AP":"UAC AP DB",(a.roles||[]).join(", ")||"미확인",kst(a.observed_at)])));
@@ -2093,7 +2111,7 @@ async function renderObservationsHub(parent){
   qInput.value=obsHubState.q;
   qInput.placeholder={
     wlc:"WLC ID · 호스트네임",ap:desktopHost?"AP명 · 모델 · SSID · BSSID":"AP명 · WLC · 대역 · 채널",
-    radios:"AP명 · WLC · 대역 · 채널 · Radio ID",ssids:"SSID · BSSID · AP명 · WLC",
+    radios:desktopHost?"AP명 · 설치 위치 · WLC · 대역":"AP명 · WLC · 대역 · 채널 · Radio ID",ssids:"SSID · BSSID · AP명 · WLC",
     client:"임시 ID · AP · WLC"
   }[activeKey];
   qWrap.append(qInput);
@@ -2480,7 +2498,7 @@ async function renderObservationsHub(parent){
       onStateChange:()=>{},
       publishedAt:data.published_at??null
     });
-    out.push(el("p","장소 정보가 등록되지 않아 현재는 AP명·WLC·대역으로 검색합니다. 전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
+    out.push(el("p",(desktopHost?"설치 위치는 물리 AP 상세에서 등록합니다. ":"")+"전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
     if(desktopHost){
       const searchSsids=el("button","SSID·BSSID 탭에서 검색");
       searchSsids.type="button";
@@ -2492,7 +2510,7 @@ async function renderObservationsHub(parent){
       out.push(el("p","조건에 일치하는 Radio 관측이 없습니다."));
     }else{
       out.push(observationTable(
-        ["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","관측 상태","기준선 참고","품질 검증 / 점수","위험 관측","관측 시각 KST","동시 단말"],
+        ["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","관측 상태","기준선 참고","품질 검증 / 점수","위험 관측","관측 시각 KST","동시 단말","설치 위치"],
         rows.map(r=>{
           const b=el("button",r.ap_name);
           b.dataset.focusKey="radio-"+r.id;
@@ -2527,7 +2545,7 @@ async function renderObservationsHub(parent){
           const refText=r.observation_attention?(unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status):"미확인";
           const riskText=r.risk_status==="UNKNOWN"?"미확인":(radioPolicyLabels[r.risk_status]||r.risk_status);
           return [cell,r.controller,r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",
-            obsText,refText,attText+(r.quality_score!=null?" ("+r.quality_score+")":""),riskText,kst(r.observed_at),r.clients??"미측정"];
+            obsText,refText,attText+(r.quality_score!=null?" ("+r.quality_score+")":""),riskText,kst(r.observed_at),r.clients??"미측정",r.location||"미등록"];
         }), "obs-radios", rows.map(r=>r.id)
       ));
       out.push(renderObsPager(data.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));

@@ -339,7 +339,7 @@ class _Slot:
             if cancel is not None:
                 cancel()
         if self.pending is not None:
-            self.pending[-1].set_result("cancelled")
+            self.pending[9].set_result("cancelled")  # pending login Future; isolated-account flag follows
             self.pending = None
 
 

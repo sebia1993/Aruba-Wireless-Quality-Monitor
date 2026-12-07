@@ -51,7 +51,7 @@ def target_id(value):
 
 
 def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
-               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None):
+               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
@@ -152,9 +152,9 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         data=view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
                        controller=q.get("controller", ""), band=q.get("band", ""),
                        freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""),
-                       sort=q.get("sort",""), controller_scope=slots)
+                       sort=q.get("sort",""), controller_scope=slots, location_lookup=radio_location)
         if groups is not None:
-            data.update(rf_groups=groups,location_filter_available=False)
+            data.update(rf_groups=groups,location_filter_available=radio_location is not None)
         return 200,data
     if route == "/api/clients":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band"))
