@@ -658,6 +658,28 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
     }
 
 
+def _bss_warnings(slots, controllers):
+    """Disclose only warning and matching capture metadata, never grant-only totals."""
+    result = []
+    for owner in sorted(controllers):
+        for item in (slots.get(owner) or {}).get("sources", ()):
+            if item.get("command") != "show ap bss-table" or item.get("status") != "parsed":
+                continue
+            diag = item.get("diagnostics") or {}
+            trace = (diag.get("structure") or {}).get("trace") or {}
+            if (diag.get("command_key") != item["command"] or trace.get("run_id") != item.get("run_id")
+                    or "BSS_SECONDARY_TOTAL_MISMATCH" not in (diag.get("warning_codes") or ())):
+                continue
+            capture = item.get("capture") or {}
+            binding = None
+            if (capture.get("availability") == "available" and capture.get("relation") == "same_attempt"
+                    and capture.get("snapshot_id") and item.get("run_id")
+                    and capture.get("run_id") == item["run_id"] and type(capture.get("captured_at")) is int):
+                binding = {key: capture[key] for key in ("run_id", "snapshot_id", "captured_at")}
+            result.append({"controller": owner, "capture": binding})
+    return result
+
+
 def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_kind="", page=1, size=50, desktop_cache=None):
     """AP auxiliary view: SSID aggregation & BSSID search (desktop cache only; service fails closed)."""
     validate_filters(controller, band)
@@ -796,6 +818,8 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_k
         "registered_controllers": list((desktop_cache.get("slots") or {}).keys()),
         "ssid_options": ssid_options,
         "selected_ssid": {"kind": "exact", "value": exact_value} if exact_filter else {"kind": "all"},
+        "bss_warnings": _bss_warnings(desktop_cache.get("slots") or {},
+                                      {r["controller"] for r in filtered if r.get("controller")}),
         "ssids": ssid_rows[:100],
         "ssid_total": len(ssid_rows),
         "bssids": filtered[start:start + size],

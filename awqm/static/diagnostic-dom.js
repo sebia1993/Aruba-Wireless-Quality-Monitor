@@ -78,7 +78,7 @@ window.AwqmDiagnosticDom = (() => {
   async function savePreferences(next, key) {
     const epoch = generation;
     if (!persist) throw Error("unavailable");
-    await persist(next);
+    await persist(key ? {[key]: next[key]} : {}, key);
     if (epoch !== generation) return;
     preferences = next;
     applyAll(key);
@@ -90,9 +90,33 @@ window.AwqmDiagnosticDom = (() => {
   const scope = document.body.dataset.preferenceScope;
   if (document.body.dataset.host === "service" && /^[0-9a-f]{64}$/.test(scope)) {
     const key = "awqm-columns-v1-" + scope;
-    let initial;
-    try { initial = JSON.parse(localStorage.getItem(key)); } catch { /* Invalid preferences use defaults. */ }
-    setColumnStore(initial, next => localStorage.setItem(key, JSON.stringify(next)));
+    // Read legacy whole-profile settings, then overlay atomic per-table
+    // writes. Other tabs never resend a stale copy of an unrelated table.
+    const prefix = key + ":";
+    function readSetting(name) {
+      try { return JSON.parse(localStorage.getItem(name)); } catch { return null; }
+    }
+    const initial = cleanPreferences(readSetting(key));
+    function tableKeys() {
+      return Object.keys(localStorage).filter(k => k.startsWith(prefix) && columnId.test(k.slice(prefix.length)));
+    }
+    try {
+      for (const name of tableKeys()) {
+        Object.assign(initial, cleanPreferences({[name.slice(prefix.length)]: readSetting(name)}));
+      }
+    } catch { /* Unavailable browser storage leaves defaults in place. */ }
+    setColumnStore(initial, async (patch, table) => {
+      const epoch = generation;
+      if (window.awqmCheckSession && !await window.awqmCheckSession()) throw new Error("인증 세션 확인 실패");
+      if (epoch !== generation) throw new Error("인증 세션 변경");
+      if (table) {
+        // The last committed edit wins for a single table.
+        localStorage.setItem(prefix + table, JSON.stringify(patch[table]));
+      } else {
+        localStorage.removeItem(key);
+        for (const name of tableKeys()) localStorage.removeItem(name);
+      }
+    });
   }
 
   function editColumns(key, schema, opener) {
@@ -175,7 +199,7 @@ window.AwqmDiagnosticDom = (() => {
     dialog.showModal();
   }
 
-  function configureTable(t, schemaId) {
+  function configureTable(t, schemaId, requiredIndices = []) {
     const previous = configured.get(t);
     const restoreFocus = previous?.button === document.activeElement;
     // Device status may reuse its header while replacing just the body.
@@ -199,7 +223,7 @@ window.AwqmDiagnosticDom = (() => {
       const token = spec?.[i];
       const id = token ? token.replace(/^[+-]/, "") : schemaKey(name) + "-" + labels.slice(0, i).filter(n => n === name).length;
       const required = token ? token.startsWith("+") :
-        i === 0 || cells.length === 2 || /^(WLC|AP|BSSID|SSID|대역|ID|항목)$|상태|미승인|권한|검증|승인|식별|대상|상세|제어|취소|작업 ID|예약 ID|단말 ID|보호|동작|SSH 연결|구조 진단|항목 \/ 명령/.test(name);
+        requiredIndices.includes(i) || i === 0 || cells.length === 2 || /^(WLC|AP|보고 AP명|BSSID|SSID|대역|ID|항목)$|상태|미승인|권한|검증|승인|식별|대상|상세|제어|취소|작업 ID|예약 ID|단말 ID|보호|동작|SSH 연결|구조 진단|항목 \/ 명령/.test(name);
       return {name, id, required, off: token?.startsWith("-")};
     });
     const button = el("button", "열 설정", "column-settings");
@@ -247,7 +271,7 @@ window.AwqmDiagnosticDom = (() => {
     if (restoreFocus) button.focus({preventScroll:true});
   }
 
-  function table(headers, rows, schemaId) {
+  function table(headers, rows, schemaId, requiredIndices) {
     const wrap = el("div", null, "table-wrap"), t = el("table"), head = el("thead"), tr = el("tr");
     for (const h of headers) tr.append(el("th", h));
     head.append(tr);
@@ -265,7 +289,7 @@ window.AwqmDiagnosticDom = (() => {
     }
     t.append(b);
     wrap.append(t);
-    configureTable(t, schemaId);
+    configureTable(t, schemaId, requiredIndices);
     for (const named of t.querySelectorAll("button[data-focus-key]")) named.title = named.textContent;
     t.addEventListener("click", event => {
       const row = event.target.closest("tbody tr");

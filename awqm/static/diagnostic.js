@@ -1630,7 +1630,11 @@ async function renderObservationsHub(parent){
   const qInput=el("input");
   qInput.id="obs-hub-query";qInput.type="search";qInput.maxLength=128;qInput.autocomplete="off";
   qInput.value=obsHubState.q;
-  qInput.placeholder=obsHubState.tab==="wlc"?"WLC ID · 호스트네임":obsHubState.tab==="client"?"임시 ID · AP · WLC":obsHubState.apSubView==="ssids"?"SSID · BSSID · AP명 · WLC":"AP명 · 모델 · SSID · BSSID";
+  qInput.placeholder={
+    wlc:"WLC ID · 호스트네임",ap:desktopHost?"AP명 · 모델 · SSID · BSSID":"AP명 · WLC · 대역 · 채널",
+    radios:"AP명 · WLC · 대역 · 채널 · Radio ID",ssids:"SSID · BSSID · AP명 · WLC",
+    client:"임시 ID · AP · WLC"
+  }[activeKey];
   qWrap.append(qInput);
   const wlcWrap=el("label","WLC");
   const wlcSel=el("select");wlcSel.id="obs-hub-wlc";
@@ -1708,7 +1712,11 @@ async function renderObservationsHub(parent){
     loadObsTab();
   });
   qInput.addEventListener("input",()=>{
-    // A request for the previous term is already stale during the debounce window.
+    // Keep the draft before a header scope change can rebuild this form.
+    // Only the request is debounced, and the previous reply is already stale.
+    obsHubState.q=qInput.value.trim();
+    obsHubState.tabQueries[activeKey]=obsHubState.q;
+    obsHubState.page=1;
     obsHubState.serial++;
     if(obsHubState.debounceTimer)clearTimeout(obsHubState.debounceTimer);
     obsHubState.debounceTimer=setTimeout(()=>{
@@ -1770,7 +1778,16 @@ async function renderObservationsHub(parent){
     if(ssidStatus)ssidStatus.textContent=missing?"현재 범위 0건":"";
   }
 
-  async function loadObsTab(){
+  // Keep row identities only for the lifetime of this hub. Never persist
+  // selection, client tokens, SSIDs or BSSIDs with column preferences.
+  const rowIds=new WeakMap();
+  function observationTable(headers,rows,schema,keys,requiredIndices){
+    const wrap=table(headers,rows,schema,requiredIndices);
+    wrap.querySelectorAll("tbody tr").forEach((row,i)=>rowIds.set(row,keys[i]));
+    return wrap;
+  }
+
+  async function loadObsTab(recoverPage=true){
     if(expired||!hub.isConnected||obsHubState.debounceTimer)return;
     clearTimeout(obsHubState.clientTimer);
     obsHubState.clientTimer=null;
@@ -1799,6 +1816,16 @@ async function renderObservationsHub(parent){
     try{
       const data=await request(endpoint+"?"+params);
       if(expired||!hub.isConnected||reqId!==obsHubState.serial)return;
+      const result=activeKey==="client"?data.attested_detail:data;
+      const total=activeKey==="ssids"?data.bssid_total:result?.total;
+      if(recoverPage&&Number.isInteger(total)&&total>=0&&result.size>0){
+        const lastPage=Math.max(1,Math.ceil(total/result.size));
+        if(obsHubState.page>lastPage){
+          obsHubState.page=lastPage;
+          return loadObsTab(false);
+        }
+      }
+      const selections=new Set([...body.querySelectorAll("tr.row-selected")].map(row=>rowIds.get(row)).filter(Boolean));
       const focusKey=body.contains(document.activeElement)?document.activeElement.dataset.focusKey:null;
       const previousKey=body.contains(lastFocus)?lastFocus?.dataset.focusKey:null;
       const oldScroll=[...body.querySelectorAll(".table-wrap")].map(n=>[n.scrollLeft,n.scrollTop]);
@@ -1832,6 +1859,9 @@ async function renderObservationsHub(parent){
       body.querySelectorAll(".table-wrap").forEach((n,i)=>{
         if(oldScroll[i]){n.scrollLeft=oldScroll[i][0];n.scrollTop=oldScroll[i][1];}
       });
+      if(selections.size)for(const row of body.querySelectorAll("tbody tr")){
+        if(selections.has(rowIds.get(row)))row.classList.add("row-selected");
+      }
       if(focusKey||previousKey){
         for(const control of body.querySelectorAll("[data-focus-key]")){
           if(control.dataset.focusKey===previousKey)lastFocus=control;
@@ -1857,7 +1887,7 @@ async function renderObservationsHub(parent){
     }else{
       const fmtC=v=>unified?.countOrUnknown?unified.countOrUnknown(v):(v==null?"미확인":String(v));
       const cross=unified?.crossCheckLabels||{};
-      out.push(table(
+      out.push(observationTable(
         ["WLC","호스트네임 / IP","관측 역할","SSH 연결","CPU / 메모리","멤버십 / 교차 확인","AP 부하 (Active/Standby)","단말 부하 (Active/Standby)","Radio 상태","마지막 성공 / 다음 예정"],
         rows.map(r=>{
           const b=el("button",r.id);
@@ -1873,7 +1903,7 @@ async function renderObservationsHub(parent){
           const cpu=(r.cpu==null?"미측정":r.cpu+"%")+(r.resource_collection?.cpu_status==="stale"?" (오래됨)":"");
           const memory=memTxt+(r.resource_collection?.memory_status==="stale"?" (오래됨)":"");
           return [b,idLine,r.membership?.role||"역할 미확인",r.ssh_connection?.label||"미확인",cpu+" / "+memory,mState,apL,clL,rObs,kst(r.last_success_at)+" / "+kst(r.next_due_at)];
-        }), "obs-wlc"
+        }), "obs-wlc", rows.map(r=>r.id)
       ));
       out.push(renderObsPager(data.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
     }
@@ -1892,7 +1922,7 @@ async function renderObservationsHub(parent){
     if(!rows.length){
       out.push(el("p","조건에 일치하는 확인된 물리 AP가 없습니다. 물리 식별 전 출처별 관측은 아래 별도 구획을 확인하세요."));
     }else{
-      out.push(table(
+      out.push(observationTable(
         ["물리 AP","WLC","대역","Radio","최대 사용률 / 간섭률 / NF","관측 상태","기준선 참고 / 품질 검증","모델 / 그룹","관측 시각 KST"],
         rows.map(ap=>{
           const b=el("button",ap.ap_name);
@@ -1907,7 +1937,7 @@ async function renderObservationsHub(parent){
           const metaTxt=(ap.model||"—")+" / "+(ap.ap_group||"—");
           return [b,(ap.controllers||[]).join(", ")||ap.controller,(ap.bands||[]).join(", ")||"미확인",
             ap.fresh_radio_count+" / "+ap.radio_count,metrics,obsLbl,attLbl,metaTxt,kst(ap.observed_at)];
-        }), "obs-ap"
+        }), "obs-ap", rows.map(r=>r.id)
       ));
       out.push(renderObsPager(data.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
     }
@@ -1922,23 +1952,28 @@ async function renderObservationsHub(parent){
         el("h4","물리 식별 미확정 · 출처별 원본 관측 (물리 AP 목록과 분리)"),
         el("p",unid.note||"물리 AP 식별이 불명확한 관측은 별도 표시합니다.")
       );
+      // Preserve legacy schema keys, but always require both source and AP name.
+      const sourceTable=(headers,records,cells,key)=>observationTable(
+        headers,records.map(cells),undefined,records.map(key),[0,1]);
       if(rawRef.count>0){
         box.append(el("p","원본 Radio 미식별 참고 ("+rawRef.count+"건)"),
-          table(["출처 WLC","보고 AP명","대역","채널","사용률 %","간섭률 %","NF dBm","관측 시각 KST","사유"],
-            (rawRef.rows||[]).map(r=>[r.controller,r.ap_name,r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",kst(r.observed_at),unified?.radioReasonLabel?unified.radioReasonLabel(r.identification_reason):r.identification_reason])));
+          sourceTable(["출처 WLC","보고 AP명","대역","채널","사용률 %","간섭률 %","NF dBm","관측 시각 KST","사유"],
+            rawRef.rows||[],r=>[r.controller,r.ap_name,r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",kst(r.observed_at),unified?.radioReasonLabel?unified.radioReasonLabel(r.identification_reason):r.identification_reason],
+            r=>JSON.stringify(["raw",r.controller,r.ap_name,r.band,r.channel])));
       }
       if(storedUnid.count>0){
         box.append(el("p","물리 AP ID 미보유 저장 Radio ("+storedUnid.count+"건 · 이력 조회만 가능, 물리 AP 미병합)"),
-          table(["출처 WLC","보고 AP명","대역","채널","사용률 %","관측 시각 KST","Radio 상세"],
-            (storedUnid.rows||[]).map(r=>{
+          sourceTable(["출처 WLC","보고 AP명","대역","채널","사용률 %","관측 시각 KST","Radio 상세"],
+            storedUnid.rows||[],r=>{
               const b=el("button","Radio 상세");b.addEventListener("click",()=>openRadio(r.id));
               return [r.controller,r.ap_name,r.band,r.channel??"미측정",r.utilization??"미측정",kst(r.observed_at),b];
-            })));
+            },r=>"stored-"+r.id));
       }
       if(deskUnid.count>0){
         box.append(el("p","로컬 캐시 출처별 AP 관측 ("+deskUnid.count+"건 · 물리 AP 매핑 미확정)"),
-          table(["출처 WLC","보고 AP명","그룹","모델","상태","활성 목록"],
-            (deskUnid.rows||[]).map(r=>[r.controller,r.ap_name,r.ap_group||"미확인",r.model||"미확인",r.status||"미확인",r.active_listed||"미확인"])));
+          sourceTable(["출처 WLC","보고 AP명","그룹","모델","상태","활성 목록"],
+            deskUnid.rows||[],r=>[r.controller,r.ap_name,r.ap_group||"미확인",r.model||"미확인",r.status||"미확인",r.active_listed||"미확인"],
+            r=>JSON.stringify(["cached",r.controller,r.ap_name])));
       }
       out.push(box);
     }
@@ -1948,11 +1983,17 @@ async function renderObservationsHub(parent){
   function renderObsApRadiosBody(target,data){
     const out=[];
     out.push(el("p","전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
+    if(desktopHost){
+      const searchSsids=el("button","SSID·BSSID 탭에서 검색");
+      searchSsids.type="button";
+      searchSsids.onclick=()=>$("obs-tab-ssids").click();
+      out[0].append(" ",searchSsids);
+    }
     const rows=data.rows||[];
     if(!rows.length){
       out.push(el("p","조건에 일치하는 Radio 관측이 없습니다."));
     }else{
-      out.push(table(
+      out.push(observationTable(
         ["AP","WLC","대역","채널","사용률 %","간섭률 %","NF dBm","관측 상태","기준선 참고","품질 검증 / 점수","위험 관측","관측 시각 KST"],
         rows.map(r=>{
           const b=el("button",r.ap_name);
@@ -1970,7 +2011,7 @@ async function renderObservationsHub(parent){
           const riskText=r.risk_status==="UNKNOWN"?"미확인":(radioPolicyLabels[r.risk_status]||r.risk_status);
           return [cell,r.controller,r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",
             obsText,refText,attText+(r.quality_score!=null?" ("+r.quality_score+")":""),riskText,kst(r.observed_at)];
-        }), "obs-radios"
+        }), "obs-radios", rows.map(r=>r.id)
       ));
       out.push(renderObsPager(data.total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
     }
@@ -1986,6 +2027,24 @@ async function renderObservationsHub(parent){
       return;
     }
     out.push(el("p",data.note||"","obs-legacy-note"));
+    if(desktopHost)for(const warning of data.bss_warnings||[]){
+      const box=el("div",null,"bss-mismatch warn");
+      const cap=warning.capture;
+      box.append(el("strong",warning.controller+" · SSID/BSSID 조회 성공 · BSS 연결 수 합계 차이"),
+        el("p","장비가 보고한 전체 응답 기준입니다. 현재 필터·페이지 합계 및 고유 단말 수와 구분하세요."));
+      const open=el("button","수집 원문 보기 · 행 합계 / 장비 보고 합계 / 차이");
+      open.type="button";
+      open.disabled=!cap||!window.localCapture?.openRecentCapture;
+      const reason=el("span",open.disabled?" 같은 회차의 원문을 확인할 수 없습니다.":" "+kst(cap.captured_at));
+      open.onclick=()=>{
+        if(!window.localCapture.openRecentCapture({...cap,owner:warning.controller,
+            command:"show ap bss-table",label:"SSID·BSSID"})){
+          reason.textContent=" 이 수집 회차의 원문을 열 수 없습니다. 관측을 갱신하세요.";
+        }
+      };
+      box.append(open,reason);
+      out.push(box);
+    }
     if(obsHubState.ssidKind==="exact"){
       const clearSsid=el("button","선택 SSID 해제 ("+formatExactSsid(obsHubState.ssidValue)+")");
       clearSsid.type="button";
@@ -1993,8 +2052,10 @@ async function renderObservationsHub(parent){
       out.push(clearSsid);
     }
     if(data.ssids?.length){
-      out.push(el("h4","SSID 전체 집계 ("+data.ssid_total+"개)"),
-        table(["SSID","BSSID 수","AP 수","WLC","대역","BSS 연결 수 합계","연관 단말 집계 합계"],
+      const limited=data.ssid_total>data.ssids.length;
+      out.push(el("h4",limited?"SSID 집계 (전체 "+data.ssid_total+"개 중 BSSID 수 상위 "+data.ssids.length+
+        "개) · 나머지는 위 SSID 목록에서 정확히 선택하세요.":"SSID 전체 집계 ("+data.ssid_total+"개)"),
+        observationTable(["SSID","BSSID 수","AP 수","WLC","대역","BSS 연결 수 합계","연관 단말 집계 합계"],
           data.ssids.map(s=>{
             const label=s.is_empty?"(빈 SSID)":s.ssid;
             const b=el("button",label);
@@ -2002,13 +2063,14 @@ async function renderObservationsHub(parent){
             b.addEventListener("click",()=>{obsHubState.ssidKind="exact";obsHubState.ssidValue=s.ssid;obsHubState.page=1;loadObsTab();});
             return [b,s.bssid_count,s.ap_count,(s.wlcs||[]).join(", "),(s.bands||[]).join(", "),
               s.bss_clients_sum==null?"미측정":String(s.bss_clients_sum),s.assoc_clients_sum==null?"미측정":String(s.assoc_clients_sum)];
-          })));
+          }),undefined,data.ssids.map(s=>JSON.stringify(["ssid",s.ssid]))));
     }
     out.push(el("h4","BSSID 목록 ("+data.bssid_total+"건)"));
     if(data.bssids?.length){
-      out.push(table(["SSID","BSSID","AP","WLC","대역","채널","BSS 연결 수","연관 단말","관측 시각"],
+      out.push(observationTable(["SSID","BSSID","AP","WLC","대역","채널","BSS 연결 수","연관 단말","관측 시각"],
         data.bssids.map(b=>[b.ssid===""?"(빈 SSID)":b.ssid,b.bssid,b.ap_name,b.controller,b.band||"미확인",b.channel??"미확인",
-          b.bss_clients==null?"미측정":String(b.bss_clients),b.assoc_clients==null?"미측정":String(b.assoc_clients),b.bss_at||"—"]), "obs-ssids"));
+          b.bss_clients==null?"미측정":String(b.bss_clients),b.assoc_clients==null?"미측정":String(b.assoc_clients),b.bss_at||"—"]), "obs-ssids",
+        data.bssids.map(b=>JSON.stringify(["bssid",b.controller,b.ap_name,b.ssid,b.bssid]))));
       out.push(renderObsPager(data.bssid_total,data.page,data.size,p=>{obsHubState.page=p;loadObsTab();}));
     }else{
       out.push(el("p","조건에 일치하는 BSSID가 없습니다."));
@@ -2063,7 +2125,7 @@ async function renderObservationsHub(parent){
       out.push(el("p",att.enabled?"현재 조건에 일치하는 승인 단말 상세 관측이 없습니다. 단말이 없거나 정상이라는 의미는 아닙니다.":"승인된 단말 상세 수집을 활성화하면 이곳에 표시됩니다."));
     }else{
       const txActivity={successful_tx_observed:"증가 관측",no_successful_tx_increase:"성공 Tx 증가 없음"};
-      out.push(table(
+      out.push(observationTable(
         ["임시 단말 ID","AP","WLC","대역","Health %","ACK SNR dB","최근 PHY Mbps","부분 품질 점수","성공 Tx 관측","성공 프레임 재시도 %","통계 구간","Airtime","간접 후보","비교 단말 저하","관측 시각 KST"],
         att.rows.map(r=>{
           const b=clientButton(r);
@@ -2074,7 +2136,7 @@ async function renderObservationsHub(parent){
           r.station_start==null?"미확인":kst(r.station_start)+" ~ "+kst(r.station_end),
           "미확인 (미수집)",r.candidate==="RF03"?"RF03 · 낮은 신뢰도":"미확인",
           r.peer_comparable==null?"미확인":r.peer_degraded+" / "+r.peer_comparable,kst(r.observed_at)];
-        }), "obs-client"
+        }), "obs-client", att.rows.map(r=>r.id)
       ));
       out.push(renderObsPager(att.total,att.page,att.size,p=>{obsHubState.page=p;loadObsTab();}));
     }

@@ -1,0 +1,194 @@
+"""Synthetic loopback regression checks for live observations and table settings."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.cli_response import synthetic_context
+from awqm.client import bss_table
+from tools.browser_bss_totals import BSS, FIXTURE, _publish
+from tools.browser_device_validation import server
+from tools.browser_validation import fixture
+
+
+def change_column(page, schema, name):
+    page.locator(f'.column-settings[data-schema="{schema}"]').click()
+    dialog = page.locator("dialog.column-editor")
+    dialog.get_by_role("checkbox", name=name, exact=True).check()
+    dialog.get_by_role("button", name="적용", exact=True).click()
+    expect(dialog).not_to_be_attached()
+
+
+def check_service_storage(browser):
+    # Two live documents, same user, same origin. Each edits a different table.
+    with browser.new_context() as context:
+        context.route("https://ui.invalid/**", lambda route: route.fulfill(
+            content_type="text/html", body='<body data-host="service"></body>'))
+        assets = Path(__file__).resolve().parents[1] / "awqm" / "static"
+
+        def mount():
+            page = context.new_page()
+            page.goto("https://ui.invalid/")
+            page.evaluate("document.body.dataset.preferenceScope = 'a'.repeat(64)")
+            page.add_script_tag(path=assets / "diagnostic-dom.js")
+            page.evaluate("""() => {
+                for (const key of ["obs-wlc","obs-radios"]) {
+                    const headers = Array.from({length:key==="obs-wlc"?10:12},(_, i)=>"Field "+i);
+                    document.body.append(AwqmDiagnosticDom.table(headers, [headers], key));
+                }
+            }""")
+            return page
+
+        first, second = mount(), mount()
+        change_column(first, "obs-radios", "Field 6")
+        change_column(second, "obs-wlc", "Field 9")
+        restored = mount()
+        expect(restored.get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(1)
+        expect(restored.get_by_role("columnheader", name="Field 9", exact=True)).to_have_count(2)
+        # A stale account cannot reset its previous owner's settings.
+        restored.evaluate("window.awqmCheckSession = async () => false")
+        assert restored.evaluate("AwqmDiagnosticDom.resetColumns().then(() => false, () => true)")
+        expect(mount().get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(1)
+        restored.evaluate("window.awqmCheckSession = async () => true")
+        restored.evaluate("AwqmDiagnosticDom.resetColumns()")
+        expect(mount().get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(0)
+        # Legacy single-object storage remains readable after an upgrade.
+        restored.evaluate("""() => localStorage.setItem("awqm-columns-v1-"+"a".repeat(64),
+          JSON.stringify({"obs-radios": {version:1,order:["noise"],hidden:[]}}))""")
+        expect(mount().get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(1)
+
+
+def check_desktop(browser, root, view):
+    with server(root) as (base, token, devices), patch.object(
+            devices.operations.diagnostics, "view", return_value=view), browser.new_context() as context:
+        devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1"])
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "devices#settings=" + token)
+        page.locator("#start").click()
+        expect(page.locator("#test-summary")).to_have_text("점검 중인 장비 1 / 1대")
+        calls = list(devices.monitor.requests)
+        state = devices.monitor.states["WLC-1"]
+        state["tables"]["AP"] = (("AP", "IP", "그룹", "모델", "상태", "활성"), [
+            ("LAB-AP-X", "192.0.2.1", "LAB", "LAB", "OK", "YES"),
+            ("LAB-AP-Y", "192.0.2.2", "LAB", "LAB", "OK", "YES")])
+
+        def publish(rows):
+            state = devices.monitor.states["WLC-1"]
+            state["tables"]["SSID / BSSID"] = (("AP", "SSID", "BSSID", "대역", "채널", "연결 수"), rows)
+            state["row_filter_keys"]["SSID / BSSID"] = tuple({"band": row[3], "ssid": row[1]} for row in rows)
+
+        def count(n):
+            publish([("DEMO-BROWSER-0001", f"SYNTH-{i:03}", f"02:00:00:00:00:{i:02x}",
+                      "5GHz", "44", "1") for i in range(n)])
+
+        def ready():
+            page.locator('.obs-hub-body[aria-busy=false]').wait_for()
+
+        def tab(key):
+            page.locator(f'[data-obs-tab="{key}"]').click()
+            ready()
+
+        def refresh():
+            page.get_by_role("button", name="관측 갱신", exact=True).click()
+            ready()
+
+        page.locator('#nav [data-view="observations"]').click()
+        tab("ap")
+        panel = page.locator(".obs-unidentified-box .table-wrap").filter(has_text="활성 목록")
+        panel.locator(".column-settings").click()
+        expect(page.locator(".column-editor").get_by_role(
+            "checkbox", name="보고 AP명", exact=True)).to_be_disabled()
+        page.keyboard.press("Escape")
+        panel.locator("tbody tr").first.locator("td").first.click()
+        refresh()
+        expect(panel.locator(".row-selected")).to_contain_text("LAB-AP-X")
+        tab("radios")
+        radio = page.locator('table[data-column-schema="obs-radios"] tbody tr')
+        query = page.locator("#obs-hub-query")
+        expect(query).to_have_attribute("placeholder", "AP명 · WLC · 대역 · 채널 · Radio ID")
+        # Same event loop turn: global scope changes before the search debounce.
+        page.evaluate("""() => {
+            const query = document.getElementById('obs-hub-query'), wlc = document.getElementById('global-wlc');
+            query.value='DEMO-BROWSER-0001';
+            query.dispatchEvent(new Event('input'));
+            wlc.value='WLC-1';
+            wlc.dispatchEvent(new Event('change'));
+        }""")
+        ready()
+        expect(query).to_have_value("DEMO-BROWSER-0001")
+        expect(radio).to_have_count(1)
+        radio.locator("td").nth(1).click()
+        refresh()
+        expect(page.locator("tr.row-selected")).to_contain_text("DEMO-BROWSER-0001")
+        query.fill("DEMO-BROWSER-0002")
+        query.press("Enter")
+        ready()
+        expect(page.locator("tr.row-selected")).to_have_count(0)
+        other = context.new_page()
+        other.goto(base + "#settings=" + token)
+        other.locator('#nav [data-view="observations"]').click()
+        expect(other.locator('.column-settings[data-schema="obs-wlc"]')).to_be_enabled()
+        change_column(page, "obs-radios", "NF dBm")
+        change_column(other, "obs-wlc", "마지막 성공 / 다음 예정")
+        assert set(devices.profiles.display_preferences()["columns"]) == {"obs-wlc", "obs-radios"}
+        other.close()
+        count(103)
+        page.get_by_role("button", name="SSID·BSSID 탭에서 검색").click()
+        ready()
+        bss = page.locator('table[data-column-schema="obs-ssids"] tbody tr')
+        expect(page.locator("#obs-hub-ssid option")).to_have_count(104)
+        expect(page.locator(".obs-hub-body")).to_contain_text("상위 100개")
+        page.locator("#obs-hub-ssid").select_option("exact:SYNTH-102")
+        ready()
+        expect(bss).to_have_count(1)
+        expect(bss).to_contain_text("SYNTH-102")
+        bss.locator("td").first.click()
+        refresh()
+        expect(page.locator("#obs-hub tr.row-selected")).to_contain_text("SYNTH-102")
+        page.locator("#obs-hub-ssid").select_option("all:")
+        ready()
+        for n, page_number, after, expected in ((103, 3, 50, 50), (51, 2, 0, 0), (0, 1, 1, 1)):
+            count(n)
+            refresh()
+            for _ in range(1, page_number):
+                page.locator(".obs-hub-body .pager button").last.click()
+                ready()
+            count(after)
+            refresh()
+            expect(bss).to_have_count(expected)
+            tab("ap")
+            tab("ssids")
+            expect(bss).to_have_count(expected)
+        text = FIXTURE.read_text(encoding="utf-8")
+        _publish(devices, text)
+        parsed = bss_table(text, context=synthetic_context(BSS))
+        publish([(r["ap_name"], r["ssid"], r["bssid"], r["band"], r["channel"], r["clients"]) for r in parsed])
+        page.evaluate("window.awqmRefreshDevices()")
+        refresh()
+        warning = page.locator("#obs-hub .bss-mismatch")
+        expect(warning).to_contain_text("BSS 연결 수 합계 차이")
+        warning.get_by_role("button", name="수집 원문 보기").click()
+        expect(page.locator("#capture-bss-totals")).to_be_visible()
+        expect(page.locator("#capture-bss-totals dd")).to_have_text(["3", "9", "−6"])
+        page.locator("#capture-close").click()
+        assert not errors and devices.monitor.requests == calls, errors
+
+
+def verify():
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        root = Path(tmp).resolve()
+        browser = pw.chromium.launch()
+        try:
+            check_desktop(browser, root / "desktop", fixture(root))
+            check_service_storage(browser)
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    verify()
+    print("PASS UI3 live observations and independent table preferences")

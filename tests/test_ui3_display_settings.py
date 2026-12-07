@@ -162,6 +162,22 @@ class DisplaySettings(unittest.TestCase):
         patch({"columns": {}})
         self.assertEqual(store.display_preferences()["columns"], {})
 
+    def test_column_patches_merge_by_table_and_obey_profile_limit(self):
+        first, second = self.profiles, Profiles(self.root)
+        base = {"version": 1, "order": ["id", "metric"], "hidden": []}
+        changed = {**base, "hidden": ["metric"]}
+        first.set_display_preferences({"theme": "light", "columns": {"obs-radios": base}})
+        second.set_display_preferences({"columns": {"obs-wlc": base}})
+        first.set_display_preferences({"columns": {"obs-radios": changed}})
+        self.assertEqual(second.display_preferences(), {
+            "theme": "light", "columns": {"obs-radios": changed, "obs-wlc": base}})
+        first.set_display_preferences({"columns": {f"table-{i}": base for i in range(98)}})
+        with self.assertRaises(ValueError):
+            second.set_display_preferences({"columns": {"one-too-many": base}})
+        self.assertEqual(len(first.display_preferences()["columns"]), 100)
+        second.set_display_preferences({"columns": {}})
+        self.assertEqual(first.display_preferences(), {"theme": "light", "columns": {}})
+
     def test_local_session_and_origin_required_for_group_writes(self):
         token = "synthetic-only"
         with desktop_server(0, settings_token=token, devices=self.web) as http:

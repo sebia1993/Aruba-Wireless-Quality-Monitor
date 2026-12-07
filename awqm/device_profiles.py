@@ -194,7 +194,13 @@ class Profiles:
         display_settings.validate_preferences(patch)
         with self._lock, self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            prefs = {**display_settings.read_preferences(db), **patch}
+            current = display_settings.read_preferences(db)
+            # A tab submits only the edited table. Serialize the merge with
+            # concurrent writes; the last commit wins for that same table.
+            # An explicitly empty mapping is the all-tables reset operation.
+            if patch.get("columns"):
+                patch = {**patch, "columns": {**current.get("columns", {}), **patch["columns"]}}
+            prefs = display_settings.validate_preferences({**current, **patch})
             db.execute("""CREATE TABLE IF NOT EXISTS display_preferences (
                 id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL)""")
             db.execute("""INSERT INTO display_preferences(id,preferences) VALUES(1,?)

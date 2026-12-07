@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture
+from tools.ui3_observation_regressions import check_desktop, check_service_storage
 
 
 def check_observations(browser, url):
@@ -211,6 +212,8 @@ def verify():
         check_observations(browser, url + "#settings=" + token)
         check_scopes(browser)
         check_desktop_profile(browser, root / "relaunch", view)
+        check_desktop(browser, root / "live", view)
+        check_service_storage(browser)
         assert not devices.monitor.requests, "observation tabs triggered device access"
         return {"browser": browser.version, "tabs": 5, "device_connections": 0, "late_reply_rejected": True,
                 "desktop_profile_relaunch": True,
