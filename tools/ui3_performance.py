@@ -145,6 +145,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
     def refresh(phase, count):
         timings, checks = [], []
         started_at = time.monotonic()
+        initial_requests = events.total()
         endpoint = "/api/operations/overview" if phase == "noc" else "/api/radios"
         busy = page.locator("#content" if phase == "noc" else ".obs-hub-body")
         for tick in range(count + 1):
@@ -160,14 +161,30 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token):
                 expect(page.locator('.obs-hub-body [data-focus-key^="radio-"]')).to_have_count(50)
             paint(page)
             timings.append(time.perf_counter() - t)
-            if tick % max(1, count // 4) == 0 or tick == count:
+            if tick != count and tick % max(1, count // 4) == 0:
                 checks.append(sample(phase, tick))
             if soak_seconds:
                 delay = started_at + soak_seconds * (tick + 1) / (count + 1) - time.monotonic()
                 if delay > 0:
                     page.wait_for_timeout(delay * 1000)
+        # Include automatic work during the final wait. Let real responses
+        # settle, but fail if the queue never drains.
+        deadline = time.monotonic() + 5
+        while outstanding and time.monotonic() < deadline:
+            page.wait_for_timeout(25)
+        if outstanding:
+            raise RuntimeError(f"{phase} did not drain: {len(outstanding)} requests")
+        checks.append(sample(phase, count))
+        duration = time.monotonic() - started_at
+        # One view query, one optional device query per refresh, plus
+        # background device/status/history polls and a small startup margin.
+        requests = events.total() - initial_requests
+        limit = (count + 1) * 2 + math.ceil(duration * 1.5) + 8
+        if requests > limit or maximum > 8:
+            raise RuntimeError(f"{phase} request budget exceeded: {requests}/{limit}, peak {maximum}/8")
         evidence[phase] = {"refresh_paint_seconds": stats(timings), "samples": checks,
-                           "duration_seconds": round(time.monotonic() - started_at, 3)}
+                           "requests": requests, "request_limit": limit, "queue_drained": True,
+                           "duration_seconds": round(duration, 3)}
         # Compare warmed snapshots at identical UI states, after real garbage collection.
         warm, final = checks[1], checks[-1]
         growth = {key: final[key] - warm[key] for key in

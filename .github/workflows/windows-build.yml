@@ -531,12 +531,18 @@ jobs:
           python -m tools.ui3_session_validation
       - name: Round-trip a profile through the pinned pre-UI 3 source
         run: python -m tools.ui3_profile_rollback
+      - name: Verify scoped incidents, manual investigations and command-bound captures
+        run: python -m tools.ui3_incident_diagnostics
       - name: Verify CLI stages and downloads without initiating SSH
         run: python -m tools.ui3_read_actions
       - name: Actual local device settings browser validation
         run: python -m tools.browser_device_validation --output browser-device-result.json
       - name: Compare one synthetic SSH run through SQLite, local API and rendered table
         run: python -m tools.aos810_replay_validation
+      - name: Exercise scheduled collection across both live observation and NOC screens
+        run: |
+          python -m tools.ui3_performance --cycles 120 --soak-seconds 130 | Tee-Object -FilePath browser-unified/soak.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Ten concurrent Chromium sessions on the full synthetic inventory
         run: python -m tools.browser_load_validation --active-collection --output browser-load-validation
       - uses: actions/upload-artifact@v4
