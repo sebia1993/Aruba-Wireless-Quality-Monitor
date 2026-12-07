@@ -14,15 +14,24 @@ async function hostFetch(path, options = {}) {
   if (expired) throw Error("expired");
   return response;
 }
-async function checkSession() {
+let checkNumber=0;
+async function checkSession(conceal=false) {
   if (expired) return false;
   if (desktopHost || !sessionView) return true;
+  const number=++checkNumber;
+  if(conceal)document.body.dataset.sessionPending="true";
+  let valid=false;
   try {
     const r = await fetch("/api/ui-session", {cache:"no-store", headers:{"X-AWQM-View":sessionView},
       signal:AbortSignal.timeout(5000)});
     if (r.status === 401 || r.status === 403) invalidate();
-    return !expired && r.status === 204;
-  } catch { return false; }
+    valid=!expired && r.status === 204;
+  } catch { /* Keep private content covered until a successful retry. */ }
+  if(!expired && number===checkNumber){
+    if(valid)delete document.body.dataset.sessionPending;
+    else document.body.dataset.sessionPending="true";
+  }
+  return valid && !expired;
 }
 window.awqmCheckSession = checkSession;
 const boardView = v => ["overview","noc"].includes(v);
@@ -44,6 +53,7 @@ function invalidate(){
   if(expired)return;
   expired=true;
   if(!desktopHost){
+    delete document.body.dataset.sessionPending;
     $("role").textContent="인증 만료";
     $("theme-toggle").disabled=$("menu-toggle").disabled=true;
     document.body.removeAttribute("data-preference-scope");
@@ -3220,7 +3230,7 @@ if(!desktopHost && sessionView){
   // or account identifiers are sent to other tabs or persisted here.
   const key="awqm-session-event";
   let channel;
-  const receive=kind=>{if(kind==="logout")invalidate();else checkSession();};
+  const receive=kind=>{if(kind==="logout")invalidate();else checkSession(true);};
   try{
     channel=new BroadcastChannel(key);
     channel.onmessage=event=>receive(event.data);
@@ -3233,21 +3243,21 @@ if(!desktopHost && sessionView){
     else try{localStorage.setItem(key,kind+"/"+Date.now());}catch{}
   }
   document.querySelector(".service-signout")?.addEventListener("submit",()=>announce("logout"));
-  window.addEventListener("focus",checkSession);
+  window.addEventListener("focus",()=>checkSession(true));
   announce("check");
 }
 document.addEventListener("visibilitychange",async()=>{
   if(expired)return;
   if(document.hidden){closeUpdates();setWsStatus("일시 중지");}
-  else if(await checkSession()){lastSignal=0;automaticRefresh();connectUpdates();}
+  else if(await checkSession(true)){lastSignal=0;automaticRefresh();connectUpdates();}
 });
 window.addEventListener("pagehide",closeUpdates);
 if(desktopHost)setWsStatus("저장 관측 주기 조회");
 connectUpdates();
 // Independent fallback also enforces expiry/staleness during a stalled WS.
-setInterval(()=>{
+setInterval(async()=>{
   if(expired||document.hidden)return;
-  if(!desktopHost && sessionView)checkSession();
+  if(!desktopHost && sessionView && !await checkSession())return;
   if(Date.now()-lastSignal>12000)automaticRefresh();
   if(!updateSocket&&updateTimer===null)connectUpdates();
 },10000);

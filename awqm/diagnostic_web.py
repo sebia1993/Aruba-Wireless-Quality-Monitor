@@ -224,18 +224,14 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             if self.path=="/login-detail.js":
                 self._send(200,(STATIC/"login-detail.js").read_bytes(),"text/javascript; charset=utf-8");return
             try:
-                s=auth.session(self._token(),touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
+                expected = self.headers.get_all("X-AWQM-View", [])
+                if len(expected) > 1:
+                    raise AuthDenied("ambiguous session view")
+                s=auth.session(self._token(),view_id=expected[0] if expected else None,
+                               touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html"))
             except AuthDenied:
                 if self.path=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
-                return
-            # This non-authorizing view ID binds a page to the session that
-            # rendered it. A newer cookie in the same browser must not cause
-            # an old page to display the new account's responses.
-            session_view = hashlib.sha256(("awqm-view:" + s.csrf).encode("ascii")).hexdigest()
-            expected = self.headers.get_all("X-AWQM-View")
-            if expected is not None and expected != [session_view]:
-                self._json(401, {"error": "session_changed"})
                 return
             if self.path == "/api/ui-session":
                 # Excluded from the touch list above, including on idle pages.
@@ -243,7 +239,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 return
             try:
                 if self.path=="/":
-                    page = operations_shell(desktop=False, role=s.role, csrf=s.csrf, session_view=session_view,
+                    page = operations_shell(desktop=False, role=s.role, csrf=s.csrf, session_view=s.view_id,
                                             preference_scope=hashlib.sha256(("awqm-ui3:" + s.username).encode()).hexdigest())
                     self._send(200,page,"text/html; charset=utf-8")
                 elif self.path == "/app.ico":

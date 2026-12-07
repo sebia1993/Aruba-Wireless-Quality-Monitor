@@ -336,3 +336,11 @@ body[data-screen="overview"] .workspace-heading {
 }
 
 #capture-stages [aria-pressed="true"] { background:var(--accent-tint); color:var(--accent); border-color:var(--accent); }
+
+/* Cover private content during a tab handoff or failed identity check. */
+body[data-session-pending] > *, body[data-session-pending] dialog[open] { visibility: hidden !important; }
+body[data-session-pending]::before {
+  content: "세션을 확인하고 있습니다. 연결이 복구되면 자동으로 다시 확인합니다.";
+  position: fixed; inset: 0; display: grid; place-items: center; padding: 2rem;
+  color: var(--fg); background: var(--bg); z-index: 10000;
+}

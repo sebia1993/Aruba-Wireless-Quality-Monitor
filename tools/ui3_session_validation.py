@@ -56,6 +56,16 @@ def exercise(context, url, cert, auth):
     history.get_by_role("button", name="CL02 이력 조회", exact=True).click()
     expect(history.locator("tbody tr")).to_have_count(20)
     old.locator("#global-query").fill("private-query")
+    # A temporarily unavailable session probe must conceal an already
+    # loaded privileged screen until the original session is confirmed.
+    old.route("**/api/ui-session", lambda r: r.fulfill(status=503))
+    assert not old.evaluate("window.awqmCheckSession()")
+    expect(history).to_be_hidden()
+    expect(old.locator("#global-query")).to_be_hidden()
+    old.unroute("**/api/ui-session")
+    assert old.evaluate("window.awqmCheckSession()")
+    expect(history.locator("tbody tr")).to_have_count(20)
+    expect(history).to_be_visible()
     other = context.new_page()
     other.goto(url)
     expect(other.locator("#role")).to_contain_text("admin")
@@ -86,6 +96,10 @@ def exercise(context, url, cert, auth):
     cookie = context.cookies(url)[0]
     cookie["value"] = auth.login("fixture-operator", PASSWORD)
     context.add_cookies([cookie])
+    touched = auth.session(cookie["value"], touch=False).touched
+    status = old.evaluate("""async () => (await fetch('/api/admin/status', {
+        headers:{'X-AWQM-View':document.body.dataset.sessionView}})).status""")
+    assert status == 401 and auth.session(cookie["value"], touch=False).touched == touched
     editor.get_by_role("button", name="적용", exact=True).click()
     assert_revoked(old)
     assert old.evaluate("JSON.stringify(localStorage)") == before
