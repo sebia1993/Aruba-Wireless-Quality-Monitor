@@ -235,6 +235,11 @@ class RFLiveIntegrationTests(unittest.TestCase):
                     self.assertEqual(set(by_label), {"본관", "별관"})
                     gid_a = by_label["본관"]["group"]
                     gid_b = by_label["별관"]["group"]
+                    self.assertEqual(by_label["본관"]["current"]["utilization"]["value"],88)
+                    self.assertEqual(by_label["별관"]["current"]["utilization"]["value"],31)
+                    self.assertEqual(by_label["별관"]["current"]["clients"]["value"],0)
+                    self.assertEqual(by_label["본관"]["top_interference"]["value"],5)
+                    self.assertIsNone(by_label["본관"]["current"]["group_clients"])
 
                     rank_a = query_rf_rankings(view, group=gid_a, band="5GHz", preset="24h")
                     rank_b = query_rf_rankings(view, group=gid_b, band="5GHz", preset="24h")

@@ -41,7 +41,7 @@ const viewContext = new Map();
 const deviceSection = v => desktopHost && ["observations","settings","operations"].includes(v);
 const dom = window.AwqmDiagnosticDom;
 const {kst, scopeParams, el, table, metric, radioBoundaryLabel, portBoundaryLabel} = dom;
-let boardFilters={}, overviewError="", refreshPaused=false, trendCache=null, serviceRankingOpen=false;
+let boardFilters={}, overviewError="", refreshPaused=false, trendCache=null;
 const expandedLoadGroups=new Set();
 let boardRfBand="5GHz";
 const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 RF 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상"};
@@ -3328,26 +3328,6 @@ function renderServiceApMonitoring(c, data) {
   if(data.group_expected_wlcs!=null){
     controls.append(el("span","그룹 관측 WLC "+data.group_observed_wlcs+" / "+data.group_expected_wlcs));
   }
-  const details=el("details");
-  details.open=serviceRankingOpen;
-  details.addEventListener("toggle",()=>{if(details.isConnected)serviceRankingOpen=details.open;});
-  details.append(el("summary","서비스 Radio 사용률·간섭률 순위"));
-  details.append(el("p","AP-505와 AM/Monitor 라디오는 서비스 AP·Radio 집계 및 이 순위에서 제외합니다. 원본 관측은 별도로 남습니다."));
-  for(const [title,key,field] of [
-    ["채널 사용률","top_channel_utilization","utilization"],["채널 간섭률","top_channel_interference","interference"]
-  ]){
-    const rows=data[key]||[], ordered=el("ol");
-    details.append(el("h4",title));
-    if(!rows.length){details.append(el("p","확인된 서비스 Radio 관측 없음"));continue;}
-    for(const row of rows){
-      const item=el("li"), button=el("button",row.ap_name+" · "+row.band+" · "+row[field]+"%");
-      button.type="button";
-      button.addEventListener("click",()=>openRadio(row.id,data.selected_group?row.controller:""));
-      item.append(button,el("span"," · "+row.controller));ordered.append(item);
-    }
-    details.append(ordered);
-  }
-  box.append(details);
   c.prepend(box);
 }
 function renderBoard(c) {
@@ -3367,6 +3347,7 @@ function renderBoard(c) {
       if(!["5GHz","2.4GHz"].includes(band)||boardRfBand===band)return;
       boardRfBand=band;refresh(true);
     },
+    openRfRadio:(gid,token,band)=>openRfRadioDetail(gid,token,{band,preset:"24h"}),
     openRfGroup:(gid,preset="24h",band=boardRfBand)=>{
       rfViewState.groupId=gid||"";
       rfViewState.band=band;

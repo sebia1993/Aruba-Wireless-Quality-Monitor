@@ -4,8 +4,10 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
+from collections import defaultdict
 
-from .cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE
+from .cluster import MEMBERSHIP, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT
+from .model import number
 from .rf_history import RawHistory
 from .rf_identity import Generations
 from .rf_membership import Ledger, diagnose_discovery
@@ -15,7 +17,8 @@ from .rf_rollup import Rollups
 from .service_config import safe_path
 
 RF_SCHEMA = 1
-RF_EXT_SCHEMA = 2
+RF_EXT_SCHEMA = 3
+RF_CURRENT_SECONDS = 120
 
 
 class RFStore:
@@ -81,6 +84,28 @@ class RFStore:
                 unregistered_peers INTEGER NOT NULL, observed_at INTEGER,
                 updated_at INTEGER NOT NULL
             ) WITHOUT ROWID
+        """)
+        # Supplemental metric with the same scope/retention as its accepted utilization row.
+        # Keep the two-metric rollup format and previous app versions compatible.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS rf_interference_v1 (
+                radio TEXT NOT NULL, sample_key TEXT NOT NULL, value NUMERIC NOT NULL,
+                group_id TEXT NOT NULL, band TEXT NOT NULL, sample_at INTEGER NOT NULL,
+                conflict INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (radio, sample_key)
+            ) WITHOUT ROWID
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS rf_interference_peak_v1
+            ON rf_interference_v1(group_id,band,value DESC,sample_at,radio,sample_key)
+            WHERE conflict=0
+        """)
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS rf_prune_interference_v1 AFTER DELETE ON rf_raw_v1
+            WHEN OLD.metric='utilization'
+            BEGIN
+                DELETE FROM rf_interference_v1 WHERE radio=OLD.radio AND sample_key=OLD.sample_key;
+            END
         """)
         if db.execute("SELECT 1 FROM metadata WHERE key='rf_proof_salt'").fetchone() is None:
             db.execute("INSERT INTO metadata VALUES(?,?)", ("rf_proof_salt", secrets.token_hex(32)))
@@ -256,10 +281,21 @@ class RFStore:
                     if v["last_at"] <= now <= v["last_at"] + MEMBERSHIP_MAX_AGE
                 }
                 # Current unconfirmed/expired groups never lend history to new samples.
+                interference = []
                 samples, withheld, catalog = observations_with_catalog(
-                    trusted, snapshots, instances, ledger.at, site=site, identity_only=identity_only
+                    trusted, snapshots, instances, ledger.at, site=site, identity_only=identity_only,
+                    interference_samples=interference,
                 )
                 saved = RawHistory(db, initialize=False).save(samples, membership_at=ledger.at)
+                if interference:
+                    db.executemany("""
+                        INSERT INTO rf_interference_v1(radio,sample_key,value,group_id,band,sample_at)
+                        SELECT ?,?,?,?,?,? WHERE EXISTS (
+                            SELECT 1 FROM rf_raw_v1 r WHERE r.radio=? AND r.sample_key=?
+                            AND r.metric='utilization' AND r.group_id=? AND r.band=? AND r.sample_at=? AND r.conflict=0)
+                        ON CONFLICT(radio,sample_key) DO UPDATE SET conflict=1
+                        WHERE rf_interference_v1.value!=excluded.value AND rf_interference_v1.conflict=0
+                    """, (row + (row[0],row[1],*row[3:]) for row in interference))
                 if catalog:
                     db.executemany("""
                         INSERT INTO rf_radio_catalog_v1(group_id, radio, ap_id, ap_name, radio_slot, last_controller, last_at)
@@ -687,13 +723,98 @@ class RFStore:
                 db.execute("RELEASE rf_retire_rollups")
         return result
 
-    def rank(self, *, group, allowed_groups, band, start, end, max_step=86400, **options):
+    def board_metrics(self, *, group, band, now, window=86400, current_enabled=True):
+        """Current exact-group metrics and raw historical interference, never inferred from older rows."""
+        empty = {"utilization": None, "interference": None, "clients": None, "group_clients": None,
+                 "peak_interference": None}
+        if not self._exists():
+            return empty
+        if band not in ("5GHz", "2.4GHz"):
+            raise ValueError("invalid RF band")
+        with self._read_db() as db:
+            if not self._available(db):
+                return empty
+            db.execute("BEGIN")
+            has_interference = self._has_table(db, "rf_interference_v1")
+            raw_conflict = """NOT EXISTS (
+                SELECT 1 FROM rf_raw_v1 x WHERE x.radio=r.radio AND x.sample_at=r.sample_at
+                AND (x.group_id!=r.group_id OR x.controller!=r.controller))"""
+            def point(row):
+                if row is None:
+                    return None
+                radio, value, at, channel, generation = row
+                return {"radio":radio, "value":value, "at":at, "channel":channel, "generation":generation}
+            if has_interference:
+                empty["peak_interference"] = point(db.execute(f"""
+                    SELECT r.radio,i.value,r.sample_at,r.channel,r.controller
+                    FROM rf_interference_v1 i JOIN rf_raw_v1 r
+                    ON r.radio=i.radio AND r.sample_key=i.sample_key AND r.metric='utilization'
+                    WHERE i.group_id=? AND i.band=? AND i.sample_at>=? AND i.sample_at<=?
+                      AND i.conflict=0 AND r.conflict=0 AND {raw_conflict}
+                    ORDER BY i.value DESC,i.sample_at,i.radio,i.sample_key LIMIT 1
+                """, (group,band,max(0,now+1-window),now)).fetchone())
+            if not current_enabled:
+                return empty
+            before = max(0, now - RF_CURRENT_SECONDS)
+            if has_interference:
+                link = """LEFT JOIN rf_interference_v1 i ON i.radio=r.radio AND i.sample_key=r.sample_key
+                          AND r.metric='utilization' AND i.conflict=0"""
+                extra = "i.value"
+            else:
+                link, extra = "", "NULL"
+            members = {x[0] for x in db.execute(
+                "SELECT controller FROM rf_membership_v1 WHERE group_id=? AND end_at IS NULL", (group,))}
+            rows = db.execute(f"""
+                SELECT r.radio,r.value,r.sample_at,r.channel,r.controller,r.metric,{extra}
+                FROM rf_raw_v1 r JOIN rf_membership_v1 m
+                ON m.controller=r.controller AND m.group_id=r.group_id AND m.start_at<=r.sample_at
+                AND m.end_at IS NULL {link}
+                WHERE r.group_id=? AND r.band=? AND r.sample_at>=? AND r.sample_at<=?
+                AND r.conflict=0 AND {raw_conflict}
+                ORDER BY r.sample_at DESC,r.sample_key DESC
+            """, (group,band,before,now)).fetchall()
+        latest = {}
+        for radio, value, at, channel, gen, metric, intr in rows:
+            latest.setdefault((radio,metric), (radio,value,at,channel,gen))
+            if metric=="utilization":
+                latest.setdefault((radio,"interference"), (radio,intr,at,channel,gen))
+        def valid(metric, value):
+            return type(value) is int and value >= 0 if metric=="clients" else number(value,0,100) is not None
+        for metric in ("utilization","interference","clients"):
+            values = (v for k,v in latest.items() if k[1]==metric and valid(metric,v[1]))
+            empty[metric]=point(min(values,key=lambda v:(-v[1],-v[2],v[0]),default=None))
+        # Only the newest per-member complete round may appear as current.
+        # Unknown client counts, stale members, and mixed timestamps are never added as zero.
+        latest_util_at = {}
+        util_by_round, clients_by_round = defaultdict(set), defaultdict(dict)
+        for radio,value,at,_ch,gen,metric,_intr in rows:
+            if metric=="utilization":
+                latest_util_at.setdefault(gen,at)
+                util_by_round[gen,at].add(radio)
+            elif metric=="clients" and valid(metric,value):
+                clients_by_round[gen,at][radio]=value
+        if members and set(latest_util_at)==members:
+            times=tuple(latest_util_at.values())
+            if max(times)-min(times)<=PEER_ALIGNMENT and all(
+                util_by_round[g,at]==clients_by_round[g,at].keys() for g,at in latest_util_at.items()
+            ):
+                empty["group_clients"]={"value":sum(sum(clients_by_round[k].values()) for k in latest_util_at.items()),
+                                        "at":max(times),"members":len(members)}
+        return empty
+
+    def rank(self, *, group, allowed_groups, band, start, end, max_step=86400, historical_members=False, **options):
         """No implicit 'all groups'; caller provides authorized groups for this store."""
         if group not in allowed_groups or not self._exists():
             raise ValueError("RF group unavailable")
         with self._read_db() as db:
             if not self._available(db) or not db.execute("SELECT 1 FROM rf_group_v1 WHERE id=?", (group,)).fetchone():
                 raise ValueError("RF group unavailable")
+            if historical_members:
+                history = db.execute("""
+                    SELECT controller,start_at,end_at FROM rf_membership_v1 WHERE group_id=?
+                    AND start_at<? AND (end_at IS NULL OR end_at>?)
+                """, (group,end,start)).fetchall()
+                options["members_at"] = lambda at: {gen for gen,frm,to in history if frm<=at and (to is None or at<to)}
             return Rollups(RawHistory(db, initialize=False), initialize=False).rank(
                 group=group, band=band, start=start, end=end, max_step=max_step, **options
             )

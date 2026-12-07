@@ -1274,32 +1274,35 @@ window.AwqmUnified = (() => {
           titleRow.append(ub);
         }
         card.append(titleRow);
-        const metrics = node("div", null, "rf-card-metrics");
-        const uBox = node("div", null, "rf-card-metric");
-        uBox.append(
-          node("small", bandLabel + " 최대 사용률"),
-          node("strong", g.top_utilization ? (g.top_utilization.max + "% · " + g.top_utilization.display_name) : "미측정"),
-          node("small", g.top_utilization?.at_kst ? (g.top_utilization.at_kst + " KST · Ch " + (g.top_utilization.channel ?? "미측정")) : "관측 대기")
-        );
-        const cBox = node("div", null, "rf-card-metric");
-        cBox.append(
-          node("small", bandLabel + " 최대 Radio 단말"),
-          node("strong", g.top_clients ? (g.top_clients.max + "대 · " + g.top_clients.display_name) : "미측정"),
-          node("small", g.top_clients?.at_kst ? (g.top_clients.at_kst + " KST · " + (g.top_clients.controller || "미확인")) : "관측 대기")
-        );
-        const gcp = g.group_client_peak || {};
-        const pBox = node("div", null, "rf-card-metric");
-        let pMain = "미측정", pSub = "동시 접속 표본 대기";
-        if (gcp.status === "complete" && gcp.max != null) {
-          pMain = gcp.max + "대";
-          pSub = (gcp.at_kst || "미확인") + " KST · " + gcp.observed_members + "/" + gcp.expected_members + " WLC";
-        } else if (gcp.partial_max != null) {
-          pMain = "부분 " + gcp.partial_max + "대";
-          pSub = "전체 피크 미확정 · " + gcp.observed_members + "/" + gcp.expected_members + " WLC";
+        const metrics = node("div", null, "table-wrap rf-board-metrics");
+        const t = node("table"), header = t.createTHead().insertRow();
+        for (const label of ["측정 지표", "현재", "최근 24시간 최대"]) {
+          const th=node("th",label);th.scope="col";header.append(th);
         }
-        pBox.append(node("small", "그룹 동시 접속 피크"), node("strong", pMain), node("small", pSub));
-        metrics.append(uBox, cBox, pBox);
-        card.append(metrics);
+        const rows = t.createTBody(), current=g.current||{}, peakGroup=g.group_client_peak||{};
+        const legacyPeak = obj => obj ? {...obj,value:obj.max} : null;
+        const completePeak = peakGroup.status==="complete" && peakGroup.max!=null
+          ? {value:peakGroup.max,at:peakGroup.at,members:peakGroup.observed_members} : null;
+        for (const [label,unit,cur,peak,key] of [
+          [bandLabel+" 최대 사용률","%",current.utilization,legacyPeak(g.top_utilization),"util"],
+          [bandLabel+" 최대 간섭률","%",current.interference,g.top_interference,"interference"],
+          [bandLabel+" 최대 Radio 단말","대",current.clients,legacyPeak(g.top_clients),"clients"],
+          ["그룹 동시 단말","대",current.group_clients,completePeak,"group-clients"],
+        ]) {
+          const tr=rows.insertRow(), th=node("th",label);th.scope="row";tr.append(th);
+          for(const [phase,point] of [["current",cur],["peak",peak]]){
+            const td=tr.insertCell();
+            if(point?.value==null){td.append(node("span","미측정"));continue;}
+            td.append(node("strong",measure(point.value)+unit));
+            if(point.radio_token && actions.openRfRadio){
+              td.append(button(point.display_name||"Radio",()=>actions.openRfRadio(g.group,point.radio_token,band),"rf-"+g.group+"-"+key+"-"+phase));
+            }
+            const extra=point.channel!=null?" · Ch "+point.channel:
+              point.members!=null?" · "+point.members+" WLC":"";
+            td.append(node("small",time(point.at)+extra));
+          }
+        }
+        metrics.append(t);card.append(metrics);
         const metaLine = "멤버: " + (g.member_slots || []).join(", ") + " · 최근 확인 " + (g.last_confirmed_kst ? g.last_confirmed_kst + " KST" : "미확인");
         card.append(node("p", metaLine, "rf-note"));
         if (g.withhold_reasons?.length) {

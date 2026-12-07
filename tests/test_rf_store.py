@@ -47,6 +47,33 @@ class StoreRFTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"unavailable"):
                     rf.rank(group=gids[1],allowed_groups=gids[:1],band="5GHz",start=100,end=101)
 
+    def test_board_metrics_legacy_missing_and_conflicting_interference(self):
+        with tempfile.TemporaryDirectory() as f, Store(Path(f)/"data") as src:
+            rf=RFStore(src)
+            self._session(rf,100)
+            group=next(g["group"] for g in rf.group_details() if len(g["member_slots"])==4)
+            current=rf.board_metrics(group=group,band="5GHz",now=100)
+            self.assertEqual(current["utilization"]["value"],91)
+            self.assertIsNotNone(current["interference"]["value"])
+            self.assertEqual(current["peak_interference"]["at"],100)
+            self.assertIsNone(current["group_clients"])  # only one controller of four
+            self.assertIsNone(rf.board_metrics(group=group,band="5GHz",now=221)["utilization"])
+            self.assertIsNotNone(rf.board_metrics(group=group,band="5GHz",now=221)["peak_interference"])
+            # Older upgrade: no backfill of unavailable interference; other metrics survive.
+            with src._db(src.root/"core.db") as db:
+                db.execute("DROP TRIGGER rf_prune_interference_v1")
+                db.execute("DROP TABLE rf_interference_v1")
+                db.execute("UPDATE metadata SET value='2' WHERE key='rf_cluster_ext'")
+            rf.initialize()
+            self.assertIsNone(rf.board_metrics(group=group,band="5GHz",now=100)["peak_interference"])
+            self.assertEqual(rf.board_metrics(group=group,band="5GHz",now=100)["utilization"]["value"],91)
+            self._session(rf,160)
+            self.assertEqual(rf.board_metrics(group=group,band="5GHz",now=160)["peak_interference"]["at"],160)
+            with src._db(src.root/"core.db") as db:
+                db.execute("UPDATE rf_interference_v1 SET conflict=1 WHERE group_id=?", (group,))
+            self.assertIsNone(rf.board_metrics(group=group,band="5GHz",now=160)["interference"])
+            self.assertIsNone(rf.board_metrics(group=group,band="5GHz",now=160)["peak_interference"])
+
     def test_other_store_never_inherits_group(self):
         with tempfile.TemporaryDirectory() as f:
             p=Path(f)

@@ -286,6 +286,9 @@ def _verify_desktop(pw):
             expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
             band.select_option("5GHz")
             expect(p.locator(".rf-overview-panel")).to_contain_text("5 GHz 최대 사용률")
+            expect(p.locator(".rf-overview-panel")).to_contain_text("최근 24시간 최대")
+            card_a=p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')
+            expect(card_a.get_by_role("row", name=re.compile("5 GHz 최대 간섭률"))).to_be_visible()
 
             # NOC: pin Group A by UUID and verify it stays pinned across refresh
             p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")

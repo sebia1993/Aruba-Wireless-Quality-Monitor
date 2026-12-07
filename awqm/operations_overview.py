@@ -527,7 +527,19 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             controller_status=nodes,
             registered_controllers=ids,
             band=rf_band,
+            current_enabled=available and not paused_view,
         )
+        if group_id or controller:
+            rf_clusters["groups"] = [
+                g for g in rf_clusters["groups"] if
+                (not group_id or frozenset(g["member_slots"]) == group_members)
+                and (not controller or controller in g["member_slots"])
+            ]
+            rf_clusters["group_count"] = len(rf_clusters["groups"])
+            rf_clusters["unconfirmed_controllers"] = [
+                r for r in rf_clusters["unconfirmed_controllers"] if
+                (not group_id or r["slot"] in group_members) and (not controller or r["slot"] == controller)
+            ]
     except Exception:
         rf_clusters = {
             "groups": [], "group_count": 0, "registered_controllers": len(ids),

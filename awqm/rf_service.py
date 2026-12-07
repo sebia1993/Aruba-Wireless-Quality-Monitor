@@ -179,8 +179,9 @@ def _format_metric_block(m, slot_map):
 
 
 def list_rf_groups(view, *, display_groups=None, display_group_error=False,
-                   controller_status=(), registered_controllers=None, band="5GHz", window=86400):
-    """List confirmed RF cluster groups plus unconfirmed/withheld diagnostics and 5GHz summary."""
+                   controller_status=(), registered_controllers=None, band="5GHz", window=86400,
+                   current_enabled=None):
+    """List confirmed RF group diagnostics and current/24-hour metrics for one band."""
     if band not in ALLOWED_BANDS:
         raise ValueError("invalid RF band")
     rf = RFStore(view.store)
@@ -202,6 +203,8 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
     for g in details:
         confirmed_slots.update(g["member_slots"])
 
+    if current_enabled is None:
+        current_enabled = bool(view.page().get("available"))
     groups_out = []
     start = max(0, now + 1 - window)
     end = now + 1
@@ -233,11 +236,15 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
         top_util = None
         top_clients = None
         group_client_peak = None
+        current = {}
+        peak_interference = None
         observed_members = 0
+        catalog = None
         try:
             ranked = rf.rank(
                 group=gid, allowed_groups=all_gids, band=band, start=start, end=end,
                 top=10, order="max", max_step=86400, expected_members=len(members), include_meta=True,
+                historical_members=True,
             )
             obs_slots = {slot_map.get(c, c) for c in ranked.get("controllers_observed") or ()}
             observed_members = len(obs_slots & set(members)) if members else len(obs_slots)
@@ -281,6 +288,29 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
                 }
         except (ValueError, KeyError, sqlite3.OperationalError, OSError):
             pass
+        try:
+            points = rf.board_metrics(group=gid,band=band,now=now,window=window,
+                                      current_enabled=bool(current_enabled and not withhold_reasons))
+            radios = [v["radio"] for v in points.values() if v and "radio" in v]
+            if radios:
+                labels = _radio_display_labels(view, catalog if catalog is not None else rf.radio_catalog(gid),
+                                               list(dict.fromkeys(radios)), band)
+            else:
+                labels = {}
+            def rf_point(point):
+                if point is None:
+                    return None
+                out = {"value":point["value"], "at":point["at"], "at_kst":_kst_str(point["at"])}
+                if "radio" in point:
+                    out.update(radio_token=view.token(point["radio"]), display_name=labels[point["radio"]],
+                               channel=point["channel"], controller=slot_map.get(point["generation"]))
+                else:
+                    out["members"] = point["members"]
+                return out
+            current = {name:rf_point(point) for name,point in points.items() if name!="peak_interference"}
+            peak_interference = rf_point(points["peak_interference"])
+        except (ValueError, KeyError, sqlite3.OperationalError, OSError):
+            pass
 
         groups_out.append({
             "group": gid,
@@ -305,6 +335,8 @@ def list_rf_groups(view, *, display_groups=None, display_group_error=False,
             "withhold_reasons": withhold_reasons,
             "summary_band": band,
             "summary_window_seconds": window,
+            "current": current,
+            "top_interference": peak_interference,
             "top_utilization": top_util,
             "top_clients": top_clients,
             "group_client_peak": group_client_peak,
