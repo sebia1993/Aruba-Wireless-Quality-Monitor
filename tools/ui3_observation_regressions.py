@@ -34,10 +34,13 @@ def check_service_storage(browser):
             page.add_script_tag(path=assets / "diagnostic-dom.js")
             page.evaluate("""() => {
                 for (const key of ["obs-wlc","obs-radios"]) {
-                    const headers = Array.from({length:key==="obs-wlc"?10:12},(_, i)=>"Field "+i);
+                    const headers = Array.from({length:key==="obs-wlc"?10:14},(_, i)=>"Field "+i);
                     document.body.append(AwqmDiagnosticDom.table(headers, [headers], key));
                 }
             }""")
+            # A schema-width mismatch suppresses the editor; fail at the fixture boundary.
+            for schema in ("obs-wlc", "obs-radios"):
+                expect(page.locator(f'.column-settings[data-schema="{schema}"]')).to_be_enabled()
             return page
 
         first, second = mount(), mount()
