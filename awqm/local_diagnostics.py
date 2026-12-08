@@ -143,6 +143,8 @@ class LocalDiagnostics:
         self._last_status = {}
         self._bindings = {}
         self._captures = None
+        self.focus_host = None
+        self.focus_enabled = lambda: False
         try:
             self._restore_view()
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -220,6 +222,9 @@ class LocalDiagnostics:
             try:
                 self._check_disk()
                 # Rebuild grants for an actual registration change. Old identity frames are never reused.
+                if self.focus_host is not None:
+                    self.focus_host.close()
+                    self.focus_host = None
                 if self._resources:
                     self._resources.close()
                     self._resources = self._runtime = None
@@ -261,6 +266,13 @@ class LocalDiagnostics:
                     self._publication = DashboardPublication(self._view)
                     self._runtime = runtime
                     self._config = cfg
+                    from .desktop_ap_policy import load_policy
+                    policy = load_policy(cfg)
+                    if policy is not None:
+                        from .desktop_ap_focus import DesktopAPFocus
+                        self.focus_host = DesktopAPFocus(
+                            cfg, policy, runtime.engine, self._view, self._profiles,
+                            lambda: self._runtime is runtime and not self._error and self.focus_enabled())
                     self._resources = setup.pop_all()
                 if self._heartbeat is None:
                     self._heartbeat = threading.Thread(target=self._refresh, args=(self._stop,), daemon=True,
@@ -311,7 +323,10 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers[slot_id]
             shell = worker.session
+            focus = self.focus_host
             if shell is None or shell.source is not session:
+                if focus is not None:
+                    focus.disconnect(slot_id)
                 worker.quiesce_collection(False)
                 shell = worker.session = _BorrowedShell(session)
                 worker.generation += 1
@@ -430,6 +445,8 @@ class LocalDiagnostics:
                     worker.record_cluster_deferred(due_loads, reason=defer_reason, next_due_at=next_round_due)
                     self._pulse({slot_id:engine.observation_frame(worker,None)})
                     break
+        if not lost and focus is not None and worker.session is shell and not stopped.is_set():
+            lost = focus.collect(worker, shell)
         return lost, shell.last_reply_at
 
     def _bind(self, engine, slot, source, captures, epoch, at, committed):
@@ -528,6 +545,8 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers.get(slot_id)
             if worker and worker.session and worker.session.source is session:
+                if self.focus_host is not None:
+                    self.focus_host.disconnect(slot_id)
                 try:
                     worker.quiesce_collection(False)
                     if not self._error:
@@ -540,6 +559,9 @@ class LocalDiagnostics:
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""
         with self._lock:
+            if self.focus_host is not None:
+                self.focus_host.close()
+                self.focus_host = None
             if self._stop:
                 self._stop.set()
             thread = self._heartbeat

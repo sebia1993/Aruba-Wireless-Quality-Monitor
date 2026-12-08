@@ -6,7 +6,7 @@ name cannot substitute for those facts.
 """
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import count, pairwise
 from threading import RLock
 
 U64 = (1 << 64) - 1
@@ -325,6 +325,9 @@ class _Designation:
 
 class DetailQueue:
     """Policy injected explicitly. Provides permission to schedule, does not do I/O."""
+    # The desktop view (and its AP tokens) can outlive a writer restart.
+    _generations = count(1)
+
     def __init__(self, *, per_controller, max_targets):
         if not all(type(n) is int and n>0 for n in (per_controller,max_targets)):
             raise ValueError("positive limits required")
@@ -333,7 +336,6 @@ class DetailQueue:
         self._lock=RLock()
         self._jobs={}
         self._hold={}
-        self._next=0
 
     def _expire(self, now):
         self._jobs={ap:j for ap,j in self._jobs.items() if now<j.expires_at}
@@ -352,9 +354,9 @@ class DetailQueue:
                 return j.generation
             if len(self._jobs)>=self._max:
                 raise RuntimeError("detail capacity reached")
-            self._next+=1
-            self._jobs[ap]=_Designation(self._next,controller,expires_at,{reason})
-            return self._next
+            generation=next(self._generations)
+            self._jobs[ap]=_Designation(generation,controller,expires_at,{reason})
+            return generation
 
     def extend(self, ap, generation, now, *, expires_at):
         with self._lock:

@@ -92,7 +92,9 @@ class DeviceWeb:
             self.monitor = monitor
             existing = getattr(monitor, "captures", None)
             self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
-        self.ap_detail = ap_detail
+        self._ap_detail = ap_detail
+        if isinstance(diagnostics, LocalDiagnostics):
+            diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._ap_detail)
         self.operations = DesktopOperations(self, diagnostics)
         self.lock = RLock()
         self.closed = False
@@ -116,11 +118,19 @@ class DeviceWeb:
         self.monitor.on_connection_result = self._reconnect_result
         self._ap_stop = Event()
         self._ap_thread = None
-        if self.ap_detail is not None:
+        if ap_detail is not None:
             self._ap_thread = Thread(target=self._poll_ap_background,daemon=True,name="AWQM-approved-AP-detail")
             self._ap_thread.start()
         if monitor is None:
             self.monitor.configure_interval(self.interval)
+
+    @property
+    def ap_detail(self):
+        return self._ap_detail or getattr(self.operations.diagnostics, "focus_host", None)
+
+    @ap_detail.setter
+    def ap_detail(self, host):
+        self._ap_detail = host
 
     def close(self):
         with self.lock:
@@ -130,8 +140,9 @@ class DeviceWeb:
             self._cancel_exception_probe()
             self._oneshot_kinds.clear()
         self._ap_stop.set()
-        if self.ap_detail is not None:
-            self.ap_detail.close()
+        host = self.ap_detail
+        if host is not None:
+            host.close()
         # A reconnect callback can be waiting for this lock on the very slot
         # whose SSH transport and diagnostic writer the monitor must drain.
         try:
@@ -387,6 +398,7 @@ class DeviceWeb:
                         and trace["projected_rows"] is not None):
                     trace["displayed_rows"] = projected_row_count(source.get("command"), table,
                                                                   page_by_slot.get(entry["id"], ()))
+        host = self.ap_detail
         return {"local_ownership": self._ownership(), "collector_version": __version__,
                 "observation_scope_revision": self.observation_scope_revision,
                 "handoff_pending": self.handoff_pending,
@@ -396,7 +408,7 @@ class DeviceWeb:
                 "command_periods": local_period_plan(self.interval),
                 "supplemental_periods": (self.operations.diagnostics.supplemental_periods()
                                           if hasattr(self.operations.diagnostics,"supplemental_periods") else []),
-                "focus_periods": (self.ap_detail.policy_view() if self.ap_detail is not None and not self.handoff_pending
+                "focus_periods": (host.policy_view() if host is not None and not self.handoff_pending
                                   else {"active":0,"seconds":None}),
                 "alerts": list(self.alert_history), "table": {"id": id, "name": table, "headers": headers,
                 "rows": page_rows, "source_slots": [slot for slot, values in page_by_slot.items() if values],

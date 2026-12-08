@@ -6,7 +6,7 @@ module does not turn poll timestamps into last-seen timestamps.
 """
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
-from threading import Lock, RLock
+from threading import RLock
 
 from .ap_detail_evidence import (
     AP, Channel, DetailQueue, Neighbor, RFFrame, Sample, rf_candidates, traffic_report,
@@ -66,7 +66,7 @@ class DetailCycle:
         self._p,self._reader,self._clock,self._permitted=policy,reader,clock,permitted
         self._queue=DetailQueue(per_controller=policy.per_controller,max_targets=policy.max_targets)
         self._lock=RLock()
-        self._collecting=Lock()
+        self._collecting=set()
         self._jobs={}
         self._closed=False
 
@@ -146,10 +146,24 @@ class DetailCycle:
                 inventory_coverage=packet.inventory_coverage))
         return safe_clients, scan.radio if scan else None, rf
 
-    def tick(self):
-        """One bounded collection pass; callers can invoke from an existing scheduler."""
-        if not self._collecting.acquire(blocking=False):
-            return
+    def current(self, ap, controller, generation):
+        with self._lock:
+            self._expire(self._clock())
+            job=self._jobs.get(ap)
+            return bool(job and job.controller==controller and job.generation==generation)
+
+    def disconnect(self, controller):
+        with self._lock:
+            for ap,job in tuple(self._jobs.items()):
+                if job.controller==controller:
+                    self.cancel(ap)
+
+    def tick(self, *, controller=None, slot_reader=None):
+        """Run one pass. Independent WLC slots may run concurrently, never on each other's sessions."""
+        with self._lock:
+            if self._collecting and (controller is None or None in self._collecting or controller in self._collecting):
+                return
+            self._collecting.add(controller)
         try:
             starting=self._clock()
             with self._lock:
@@ -157,7 +171,8 @@ class DetailCycle:
                     return
                 self._expire(starting)
                 eligible=set(self._queue.active(starting))
-                jobs=[(ap,j) for ap,j in self._jobs.items() if j.generation in eligible]
+                jobs=[(ap,j) for ap,j in self._jobs.items() if j.generation in eligible
+                      and (controller is None or controller==j.controller)]
             for ap,j in jobs:
                 before=self._clock()
                 with self._lock:
@@ -172,7 +187,10 @@ class DetailCycle:
                     j.seq+=1
                 bad=False
                 try:
-                    packet=self._reader(ap,j.controller)
+                    if slot_reader is None:
+                        packet=self._reader(ap,j.controller)
+                    else:
+                        packet=slot_reader(ap,j.controller,j.generation)
                     after=self._clock()
                     data=self._check_packet(ap,j,packet,after)
                 except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
@@ -206,7 +224,8 @@ class DetailCycle:
                     j.last_receipt=packet.at
                     j.status="measured" if packet.clients_complete is True else "partial"
         finally:
-            self._collecting.release()
+            with self._lock:
+                self._collecting.discard(controller)
 
     def view(self,ap,window,radio=None,*,controller=None):
         if window not in (60,300):

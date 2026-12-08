@@ -1427,6 +1427,8 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   win.setAttribute("aria-label","측정 구간");
   radio.setAttribute("aria-label","상세 Radio");
   win.append(new Option("최근 1분","60"),new Option("최근 5분","300"));
+  // The desktop slot rests for a full interval after each reply. Two samples can span over a minute.
+  win.value="300";
   radio.append(new Option("전체 Radio",""));
   for (const row of detail.radios||[]){
     radio.append(new Option(row.band+" · 채널 "+(row.channel??"미확인"),row.id));

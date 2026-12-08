@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 from secrets import token_hex
 from time import time
+from weakref import ref
 from threading import RLock
 
 from .audit import AuditLog
@@ -83,7 +84,6 @@ class DesktopOperations:
         return resolve
 
     def _focus_response(self, path, request):
-        from urllib.parse import urlsplit
         route=path.path
         view=self.diagnostics.view()
         fields=request.get("fields")
@@ -112,7 +112,9 @@ class DesktopOperations:
                     return 404,{"error":"focus_episode_unknown"}
                 info=self._focus_handles.get(eid)
                 ap_token=None
-                if item["ended"] is None and info is not None and info[0] is getattr(self.devices,"ap_detail",None):
+                host=info[0]() if info else None
+                if (item["ended"] is None and host is not None and not self.devices.handoff_pending
+                        and host is getattr(self.devices,"ap_detail",None) and host.is_current(*info[1:])):
                     ap_token=info[1]
                 return 200,{**item,"ap_token":ap_token,"measurement":"local_provider" if ap_token else "not_available"}
             raise ValueError("invalid focus read")
@@ -137,8 +139,7 @@ class DesktopOperations:
                     host=getattr(self.devices,"ap_detail",None)
                     generation,binding=None,None
                     if host is not None and (binding:=host.active_receipt(ap_token)) is not None:
-                        from .ap_detail_host import DESIGNATE
-                        code,data=host.dispatch(urlsplit(DESIGNATE),{"id":ap_token})
+                        code,data=host.designate_bound(binding)
                         if code!=202:
                             return code,data
                         generation=data["generation"]
@@ -151,7 +152,7 @@ class DesktopOperations:
                             host.finish_bound(binding,generation)
                         raise
                     if generation is not None:
-                        self._focus_handles[item["id"]]=(host,ap_token,binding,generation)
+                        self._focus_handles[item["id"]]=(ref(host),ap_token,binding,generation)
                     return 201,{"id":item["id"],"measurement":"local_provider" if generation is not None else "not_available"}
                 if route=="/api/ap-focus/location" and set(fields)=={"anchor","location"}:
                     fingerprint,_=self._focus_target(view,fields["anchor"])
@@ -164,7 +165,8 @@ class DesktopOperations:
                     if state is None or state["ended"] is not None:
                         return 409,{"error":"focus_generation_changed"}
                     info=self._focus_handles.pop(eid,None)
-                    final=info[0].finish_bound(info[2],info[3]) if info and not self.devices.handoff_pending else None
+                    host=info[0]() if info else None
+                    final=host.finish_bound(info[2],info[3]) if host and not self.devices.handoff_pending else None
                     return 200,self.focus.finish(eid,final=final)
                 if route=="/api/ap-focus/note" and {"id","text"}<=set(fields)<={"id","text","impact","note"}:
                     eid=self._episode_id(fields["id"])

@@ -31,8 +31,10 @@ function renderLocalPeriods(){
   const labels={scheduled:"예정",waiting:"연결 대기",cpu_protection:"CPU 보호",budget_deferred:"시간 한도",
     paused:"일시중지",disabled:"미수집",representative_only:"대표 WLC 아님"};
   const focus=snapshot.focus_periods||{active:0,seconds:null};
-  const detailRows=[["단말 상세","show ap debug client-table"],["인접 외부 AP","show ap arm neighbors"]]
-    .map(([label,command])=>({label,command,seconds:focus.seconds,condition:"focus"}));
+  const detailRows=[
+    {label:"단말 상세",command:"show ap debug client-table",seconds:focus.seconds,condition:"focus"},
+    {label:"인접 외부 AP",command:"show ap arm neighbors",seconds:null,condition:"neighbor"}
+  ];
   const rows=[...(snapshot.command_periods||[]),...(snapshot.supplemental_periods||[]),...detailRows];
   list.replaceChildren(...rows.map(row=>{
     const tr=el("tr"), factor=Number.isInteger(row.factor)?row.factor:null;
@@ -43,6 +45,7 @@ function renderLocalPeriods(){
     if(row.condition==="representative")basis="대표 WLC · CPU·시간 예산";
     if(row.condition==="focus")basis=focus.seconds==null?"대기 · 승인 수집 경로 미구성":
       (focus.active?("집중 관측 "+focus.active+" AP · 승인/보호 조건"):"대기 · 지정 AP 0대");
+    if(row.condition==="neighbor")basis="별도 RF 승인 필요 · AP 집중 관측에서 실행하지 않음";
     const state=el("td",basis);
     if(row.controllers?.length){
       const d=el("details");d.append(el("summary","WLC별 유효 주기·상태"));

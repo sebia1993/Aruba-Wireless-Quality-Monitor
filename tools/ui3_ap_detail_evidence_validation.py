@@ -1,5 +1,8 @@
 """Exercise the product AP detail panel with a synthetic-only approved provider."""
+from contextlib import ExitStack
 import json
+import secrets
+from threading import Thread
 import os
 from pathlib import Path
 import tempfile
@@ -8,6 +11,7 @@ from types import SimpleNamespace
 
 from playwright.sync_api import expect,sync_playwright
 
+from awqm.desktop_web import desktop_server
 from awqm.ap_detail_adapter import Bindings,ClientBinding
 from awqm.ap_detail_cycle import DetailCycle,PollPolicy
 from awqm.ap_detail_evidence import AP,Channel,RFFrame
@@ -77,6 +81,7 @@ def verify(base, token, devices, browser):
     expect(panel).to_contain_text("해당 시점에 관측된 중첩 후보 1개")
     at[0]=160
     devices.poll_ap_detail()
+    page.get_by_role("combobox",name="측정 구간").select_option("60")
     page.get_by_role("combobox",name="상세 Radio").select_option(radio)
     expect(panel).to_contain_text("49.2 MB")
     panel.locator("summary").filter(has_text="1위").click()
@@ -134,6 +139,51 @@ def verify(base, token, devices, browser):
             "cancel":True,"page_errors":errors}
 
 
+def verify_desktop_slot(browser):
+    """Exercise the installed code path with scripted SSH bytes, without injecting a detail host."""
+    from test_desktop_ap_focus import DesktopFixture
+    with ExitStack() as stack:
+        lab=DesktopFixture()
+        lab.configure(stack)
+        lab.start()
+        token=secrets.token_hex(32)
+        server=stack.enter_context(desktop_server(0,settings_token=token,devices=lab.web))
+        thread=Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+        page=browser.new_page()
+        stack.callback(page.close)
+        errors=[]
+        page.on("pageerror",lambda error:errors.append(type(error).__name__))
+        page.goto(f"http://127.0.0.1:{server.server_port}/#settings="+token)
+        page.locator("#nav [data-view=observations]").click()
+        page.locator('[data-obs-tab="radios"]').click()
+        star=page.locator(f'[data-focus-key="focus-{lab.anchor}"]')
+        star.click()
+        expect(star).to_have_attribute("aria-pressed","true")
+        page.locator("#nav [data-view=incidents]").click()
+        page.locator('[data-inc-tab=focus]').click()
+        page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
+        panel=page.locator("#ap-traffic-evidence")
+        expect(panel).to_contain_text("지정됨 · 수집 대기")
+        expect(panel.get_by_label("측정 구간")).to_have_value("300")
+        assert lab.details()==[]
+        for phase in ("첫 표본","상세 수집 중"):
+            lab.round()
+            panel.get_by_role("button",name="측정값 새로 조회").click()
+            expect(panel).to_contain_text(phase)
+        panel.locator("summary").filter(has_text="측정·미측정 단말 목록").click()
+        expect(panel).to_contain_text("패킷 활동 관측 · 바이트 미측정")
+        assert "02:00:" not in panel.inner_text() and "DEMO-STAFF" not in panel.inner_text()
+        page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
+        expect(panel).not_to_be_visible()
+        lab.round()
+        assert lab.details()==[lab.shell.ap]*2 and not errors
+        return {"injected_provider":False,"synthetic_ssh":True,"detail_reads":2,
+                "uncalibrated_packet_activity":True,"after_stop":0,"page_errors":errors}
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile") as (devices,_,base,token):
         devices.operations.diagnostics._usage=lambda _:SimpleNamespace(total=500*2**30,free=100*2**30)
@@ -148,7 +198,9 @@ def main():
             path=os.environ.get("AWQM_VALIDATION_CHROMIUM")
             browser=pw.chromium.launch(**({"executable_path":path} if path else {}))
             try:
-                print(json.dumps(verify(base,token,devices,browser),indent=2))
+                result=verify(base,token,devices,browser)
+                result["desktop_slot"]=verify_desktop_slot(browser)
+                print(json.dumps(result,indent=2))
             finally:
                 browser.close()
 
