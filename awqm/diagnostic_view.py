@@ -624,15 +624,23 @@ class DiagnosticView:
         # locks. A reader can see the committed staging receipt before the
         # writer publishes raw/latest. Wait briefly for that receipt to clear;
         # never read partial history or recover from a read request.
+        # Raw desktop reads use the pending primary key, independent of unrelated
+        # WLC batches. Aggregates depend on the full day's manifest. Service
+        # readers share the writer lock and retain the global check.
+        pending_raw = getattr(self.store, "pending_raw", None) if resolution=="raw" else None
         deadline = monotonic() + _HISTORY_PENDING_WAIT_SECONDS
         lock_wait = _HISTORY_READ_LOCK_WAIT_SECONDS
         while True:
             if not self.store.lock.acquire(timeout=lock_wait):
                 raise RuntimeError("storage busy")
             try:
-                if not self.store.pending_count():
+                pending = pending_raw(rid,start,end) if pending_raw else self.store.pending_count()
+                if not pending:
                     samples=self.store.history(rid,start,end,resolution,limit+1,controller=controller)
-                    break
+                    # The desktop writer may stage the requested Radio while we
+                    # read the separate raw partition. Discard that result.
+                    if not pending_raw or not pending_raw(rid,start,end):
+                        break
             finally:
                 self.store.lock.release()
             remaining = deadline - monotonic()

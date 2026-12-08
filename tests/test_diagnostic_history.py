@@ -60,6 +60,44 @@ class DiagnosticHistoryTests(unittest.TestCase):
                     thread.join(2)
                 self.assertFalse(thread.is_alive())
 
+    def test_desktop_history_does_not_block_on_unrelated_staged_samples(self):
+        from awqm.local_diagnostics import _ReadStore
+        reader = _ReadStore(self.store.root)
+        view = DiagnosticView(reader, lambda:self.now, key=b"fixture")
+        view.publish({}, [])
+        expected = view.history(self.token,self.base,self.now)
+        # Pause after durable staging. One pending row belongs to another
+        # Radio, the second falls exactly at the exclusive upper boundary.
+        other = replace(self.radio(self.base + 180, 77),radio_id=self.rid[:-1]+"1")
+        with patch.object(self.store,"recover",return_value=0):
+            self.store.save_batch([other,self.radio(self.now,65)])
+        with patch("awqm.diagnostic_view._HISTORY_PENDING_WAIT_SECONDS",0):
+            self.assertEqual(view.history(self.token,self.base,self.now),expected)
+            with self.assertRaisesRegex(RuntimeError,"storage pending"):
+                view.history(self.token,self.now,self.now+1)
+            with self.assertRaisesRegex(RuntimeError,"storage pending"):
+                view.history(self.token,self.base,self.now,"5m")
+        self.assertEqual(reader.pending_count(),2)
+        self.store.recover()
+        self.assertEqual(view.history(self.token,self.now,self.now+1)["count"],1)
+
+    def test_desktop_history_discards_results_if_matching_rows_stage_during_read(self):
+        from awqm.local_diagnostics import _ReadStore
+        reader = _ReadStore(self.store.root)
+        view = DiagnosticView(reader, lambda:self.now, key=b"fixture")
+        view.publish({}, [])
+        read = reader.history
+        def overlapping(*args,**kwargs):
+            with patch.object(self.store,"recover",return_value=0):
+                self.store.save(self.radio(self.base+180,64))
+            return read(*args,**kwargs)
+        with patch("awqm.diagnostic_view._HISTORY_PENDING_WAIT_SECONDS",0), patch.object(reader,"history",overlapping):
+            with self.assertRaisesRegex(RuntimeError,"storage pending"):
+                view.history(self.token,self.base,self.now)
+        self.assertEqual(reader.pending_count(),1)
+        self.store.recover()
+        self.assertEqual(view.history(self.token,self.base,self.now)["count"],10)
+
     def test_desktop_reader_waits_for_real_staged_writer(self):
         from awqm.local_diagnostics import _ReadStore
         reader = _ReadStore(self.store.root)

@@ -327,7 +327,11 @@ window.AwqmDiagnosticCharts = (() => {
     }
 
     async function drawTrend(target, hours, out) {
-      const end = Math.ceil(Date.now() / 60000) * 60 + 1;
+      // Keep the trend on the same published sample as the overview. The raw
+      // end is exclusive. A later poll can already be staged in the writer.
+      const minute = Math.ceil(Date.now() / 60000) * 60;
+      const last = Number.isSafeInteger(target.observed_at) ? Math.min(minute, target.observed_at) : minute;
+      const end = last + 1;
       const q = new URLSearchParams({id: target.id, resolution: "raw", start: String(end - hours * 3600), end: String(end)});
       const overview = getOverviewData();
       // Never mix samples from a WLC outside the selected dashboard cluster.
@@ -336,7 +340,7 @@ window.AwqmDiagnosticCharts = (() => {
         q.set("controller", target.controller);
       // The overview heartbeat can advance without another Radio sample.
       // Reuse the identical time window/scope until the radio or minute changes.
-      const key = String(q) + "@" + (target.observed_at ?? overview.published_at);
+      const key = String(q) + "@" + (target.observed_at ?? overview.published_at) + "/" + minute;
       let cache = getTrendCache();
       if (cache?.key !== key) {
         const pending = request("/api/history?" + q);

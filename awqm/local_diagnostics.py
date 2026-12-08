@@ -77,6 +77,14 @@ class _ReadStore(Store):
         finally:
             db.close()
 
+    def pending_raw(self, radio_id, start, end):
+        """Only an overlapping staged key can change this raw Radio series."""
+        with self.lock, self._db(self.root / "core.db") as db:
+            return db.execute(
+                "SELECT 1 FROM pending WHERE radio_id=? AND observed_at>=? AND observed_at<? LIMIT 1",
+                (radio_id, start, end),
+            ).fetchone() is not None
+
     def has_ledger(self):
         if not safe_path(self.root, "core.db").is_file():
             return False
