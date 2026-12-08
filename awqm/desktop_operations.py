@@ -445,8 +445,8 @@ class DesktopOperations:
             host=getattr(self.devices,"ap_detail",None)
             if host is None or self.devices.handoff_pending:
                 if path.path==AP_DETAIL_READ and "fields" not in request:
-                    return 200,{"phase":"field_approval_required","enabled":False}
-                raise ExportDenied("Local AP detail provider not approved")
+                    return 200,{"phase":"detail_unavailable","enabled":False}
+                raise ExportDenied("Local AP detail unavailable")
             if path.path==AP_DETAIL_READ and "fields" in request:
                 raise ValueError("AP detail read does not accept action fields")
             return host.dispatch(path,request.get("fields"))

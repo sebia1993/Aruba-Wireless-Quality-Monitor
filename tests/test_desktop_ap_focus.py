@@ -1,4 +1,4 @@
-"""Desktop approval → star → existing slot → scoped evidence, without an injected provider."""
+"""Desktop star → existing slot → scoped evidence, with and without site manifests."""
 from contextlib import ExitStack
 from dataclasses import replace
 import json
@@ -58,7 +58,7 @@ class Session(Shell):
 
 
 class DesktopFixture:
-    def configure(self, stack):
+    def configure(self, stack, *, approvals=True):
         tmp = tempfile.TemporaryDirectory()
         stack.callback(tmp.cleanup)
         root = Path(tmp.name) / "desktop"
@@ -67,25 +67,30 @@ class DesktopFixture:
         self.now = self.base = int(time.time()) - 10
         self.config = root / "config"
         self.config.mkdir(parents=True)
-        cfg = Config(root,"desktop","desktop",root/"unused",(Target(p.id,p.host,p.username,root/"unused"),))
-        common = dict(version=1,enabled=True,site="desktop")
-        grant = dict(controller=p.id,approved_at=self.now-60,valid_until=self.now+3600,reviewed_by="fixture")
-        def write(name, contract, checks, extra, **fields):
-            item = dict(grant,checks=dict.fromkeys(checks,True),**extra)
-            (self.config/name).write_text(json.dumps(dict(common,contract=contract,controllers=[item],**fields)),encoding="utf8")
-        write("radio-validation.json","aos8-radio-v1",CHECKS,
-              dict(ip=p.host,model="Fixture",firmware="8.10.0.0",host_key=self.shell.fingerprint))
-        radios = load_approvals(cfg)
-        write("client-validation.json","aos8-client-table-v1",CLIENT_CHECKS,
-              dict(radio_tag=radios[p.id].tag,automatic=True))
-        client = load_client_approvals(cfg,radios)[p.id]
-        write("ap-focus.json","aos8-ap-focus-v1",
-              ["selected_ap_only","read_only_permission","poll_budget","privacy_approval"],
-              dict(client_tag=client.tag),direction=None,
-              poll=dict(per_controller=1,max_targets=2,cadence=60,max_gap=180,max_duration=3600,
-                        rf_skew=30,slow_after=10,backoff=120))
+        if approvals:
+            cfg = Config(root,"desktop","desktop",root/"unused",(Target(p.id,p.host,p.username,root/"unused"),))
+            common = dict(version=1,enabled=True,site="desktop")
+            grant = dict(controller=p.id,approved_at=self.now-60,valid_until=self.now+3600,reviewed_by="fixture")
+            def write(name, contract, checks, extra, **fields):
+                item = dict(grant,checks=dict.fromkeys(checks,True),**extra)
+                (self.config/name).write_text(json.dumps(dict(common,contract=contract,controllers=[item],**fields)),encoding="utf8")
+            write("radio-validation.json","aos8-radio-v1",CHECKS,
+                  dict(ip=p.host,model="Fixture",firmware="8.10.0.0",host_key=self.shell.fingerprint))
+            radios = load_approvals(cfg)
+            write("client-validation.json","aos8-client-table-v1",CLIENT_CHECKS,
+                  dict(radio_tag=radios[p.id].tag,automatic=True))
+            client = load_client_approvals(cfg,radios)[p.id]
+            write("ap-focus.json","aos8-ap-focus-v1",
+                  ["selected_ap_only","read_only_permission","poll_budget","privacy_approval"],
+                  dict(client_tag=client.tag),direction=None,
+                  poll=dict(per_controller=1,max_targets=2,cadence=60,max_gap=180,max_duration=3600,
+                            rf_skew=30,slow_after=10,backoff=120))
         profiles = Profiles(root)
         profiles.save(p,"",False)
+        # Normal desktop SSH pins the key at first connection, independent of a field manifest.
+        with profiles._database() as db:
+            db.execute("INSERT INTO ssh_host_keys(host, port, fingerprint) VALUES(?,22,?)",
+                       (p.host, self.shell.fingerprint))
         self.web = DeviceWeb(profiles)
         stack.callback(self.web.close)
         self.api = self.web.operations
@@ -118,10 +123,11 @@ class DesktopFixture:
         return [target for command,target in self.shell.calls if command == D01]
 
 
-class DesktopFocusTests(DesktopFixture, unittest.TestCase):
+class FocusActions(DesktopFixture):
+    approvals = True
     def setUp(self):
         stack = self.enterContext(ExitStack())
-        self.configure(stack)
+        self.configure(stack, approvals=self.approvals)
 
     def focus(self):
         code, item = self.api.dispatch(dict(source="/api/ap-focus/start",fields={"anchor":self.anchor}))
@@ -137,7 +143,9 @@ class DesktopFocusTests(DesktopFixture, unittest.TestCase):
     def measurement(self):
         return self.api.dispatch(dict(source="/api/ap-focus/detail?id="+str(self.eid)))[1]["measurement"]
 
-    def test_default_desktop_collects_only_on_slot_and_stops_with_star(self):
+
+class DesktopFocusTests(FocusActions, unittest.TestCase):
+    def test_configured_desktop_collects_only_on_slot_and_stops_with_star(self):
         self.start()
         self.assertEqual(self.focus(),"local_provider")
         self.assertIsNone(self.web._ap_thread)
@@ -161,8 +169,8 @@ class DesktopFocusTests(DesktopFixture, unittest.TestCase):
         self.round()
         self.assertEqual(len(self.details()),2)
 
-    def test_missing_grant_keeps_record_only_mode(self):
-        (self.config/"ap-focus.json").unlink()
+    def test_explicit_opt_out_keeps_record_only_mode(self):
+        (self.config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf8")
         self.start()
         self.assertEqual(self.focus(),"not_available")
         self.assertFalse(self.read()["enabled"])
@@ -309,6 +317,123 @@ class DesktopFocusTests(DesktopFixture, unittest.TestCase):
         self.assertIsNone(host())
         self.assertEqual(self.measurement(),"not_available")
         self.assertEqual(self.api.dispatch(dict(source="/api/ap-focus/end",fields={"id":str(self.eid)}))[0],200)
+
+
+class UnconfiguredFocusTests(FocusActions, unittest.TestCase):
+    approvals = False
+
+    def test_fresh_install_star_reads_only_on_slot_and_never_attests(self):
+        self.start()
+        self.assertIsNone(self.worker.field_approval)
+        self.assertIsNone(self.worker.client_approval)
+        self.assertFalse(self.worker.manual_detail)
+        self.assertEqual(self.focus(), "local_provider")
+        self.assertEqual(self.read()["phase"], "waiting")
+        self.assertNotIn(("show version",None), self.shell.calls)
+        self.assertFalse(self.details())
+        self.round()
+        self.assertEqual(self.details(), [self.shell.ap])
+        self.assertEqual(self.read()["phase"], "first_sample")
+        self.round()
+        result = self.read()
+        self.assertEqual(result["phase"], "measured")
+        self.assertIsNone(result["traffic"]["total_bytes"])
+        self.assertIn("packet_activity", {r["state"] for r in result["traffic"]["devices"]})
+        self.assertNotIn("02:00:",json.dumps(result))
+        self.assertEqual(self.shell.calls.count(("show version",None)),1)
+        self.assertEqual(self.api.dispatch(dict(source="/api/ap-focus/end",fields={"id":str(self.eid)}))[0],200)
+        self.round()
+        self.assertEqual(self.details(), [self.shell.ap]*2)
+        self.assertFalse(list(self.config.glob("*.json")))
+
+    def test_no_config_directory_and_version_cache_expires_on_the_same_slot(self):
+        self.config.rmdir()
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        self.round()
+        self.round(600)
+        self.assertEqual(self.shell.calls.count(("show version",None)),2)
+        self.assertEqual(self.details(),[self.shell.ap]*2)
+
+    def test_opt_out_during_version_check_blocks_follow_up_reads(self):
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        run = self.shell.run_response
+        def disable(name, **kw):
+            reply = run(name, **kw)
+            if name=="show version":
+                (self.config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf8")
+            return reply
+        self.shell.run_response = disable
+        self.round()
+        self.assertFalse(self.details())
+        self.assertEqual(self.measurement(), "not_available")
+
+    def test_no_approval_never_skips_cli_denial(self):
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        run = self.shell.run_response
+        def deny(name, **kw):
+            reply = run(name, **kw)
+            return replace(reply, text="Permission denied") if name==D01 else reply
+        self.shell.run_response = deny
+        self.round()
+        self.assertEqual(self.read()["phase"], "error")
+        self.round(121)
+        self.assertEqual(self.details(), [self.shell.ap])
+        self.assertIn(D01, self.worker.detail_disabled)
+
+    def test_missing_pin_cannot_start_detail(self):
+        self.start()
+        with self.web.profiles._database() as db:
+            db.execute("DELETE FROM ssh_host_keys")
+        self.assertEqual(self.focus(), "not_available")
+        self.round()
+        self.assertFalse(self.details())
+
+    def test_lost_authentication_stops_detail(self):
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        self.round()
+        session = self.shell.transport.get_transport()
+        session.is_authenticated = lambda:False
+        self.shell.transport.get_transport = lambda:session
+        self.round()
+        self.assertEqual(self.details(), [self.shell.ap])
+        self.assertEqual(self.measurement(), "not_available")
+
+    def test_changed_key_blocks_first_dispatch(self):
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        with self.web.profiles._database() as db:
+            db.execute("UPDATE ssh_host_keys SET fingerprint=?", ("SHA256:"+"A"*43,))
+        self.round()
+        self.assertFalse(self.details())
+        self.assertEqual(self.measurement(), "not_available")
+
+    def test_opt_out_after_start_never_resumes_the_old_star(self):
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        path = self.config/"ap-focus.json"
+        path.write_text('{"version":1,"enabled":false}',encoding="utf8")
+        self.round()
+        path.unlink()
+        self.round()
+        self.assertFalse(self.details())
+        self.assertEqual(self.measurement(), "not_available")
+
+    def test_unsupported_os_never_reaches_client_table(self):
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        run = self.shell.run_response
+        def other_os(name, **kw):
+            reply = run(name, **kw)
+            return replace(reply, text="unsupported version") if name=="show version" else reply
+        self.shell.run_response = other_os
+        self.round()
+        self.assertIn(("show version",None), self.shell.calls)
+        self.assertFalse(self.details())
+        self.assertEqual(self.read()["phase"], "error")
 
 
 class ConcurrentSlotTests(unittest.TestCase):

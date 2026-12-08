@@ -10,8 +10,10 @@ from .desktop_ap_receipts import ClientSnapshot
 from .cli_response import ParseContext, receive_reply
 from .client import bss_table, client_table
 from .collector import DENIED, UNSUPPORTED, command
+from .field_validation import version_identity
 from .scheduler import Poll
 
+_VERSION = "show version"
 _ASSOC = "show ap association"
 _BSS = "show ap bss-table"
 _RADIO = "show ap radio-summary"
@@ -36,7 +38,8 @@ def _complete(worker, name, now, max_age):
 
 
 def read_focus(worker, shell, scope: ReadScope, *, valid: Callable[[], bool], deadline: float,
-               mapper, direction: str | None, radio_ids: dict[tuple[str, int], str]) -> Packet:
+               mapper, direction: str | None, radio_ids: dict[tuple[str, int], str],
+               probe_version: bool = False) -> Packet:
     """The slot serializes I/O. The caller rechecks designation, binding and grants via valid."""
     command(_DETAIL, scope.name)  # Validate the eventual target before any supporting reads.
     if worker.controller != scope.controller or not isfinite(deadline):
@@ -87,6 +90,10 @@ def read_focus(worker, shell, scope: ReadScope, *, valid: Callable[[], bool], de
         if DENIED.search(reply.text) or UNSUPPORTED.search(reply.text):
             worker.detail_disabled.add(name)
             raise PermissionError("AP focus command unavailable")
+        if name == _VERSION:
+            # Never save the CLI response or imply that metrics have been attested.
+            version_identity(reply.text)
+            return at
         ctx = ParseContext.from_reply(reply)
         rows = parse(reply.text, context=ctx)
         if ctx.diagnostics.batch_complete is not True or ctx.diagnostics.dropped_row_count:
@@ -103,6 +110,12 @@ def read_focus(worker, shell, scope: ReadScope, *, valid: Callable[[], bool], de
     radio = _complete(worker, _RADIO, int(worker.wall()), 90)
     if radio is None:
         raise PermissionError("AP focus radio unavailable")
+    if probe_version:
+        # The ordinary unconfigured desktop has no scheduled version poll.
+        # Cache only the successful check, on this borrowed connection.
+        checked = shell.focus_version_at
+        if checked is None or not 0 <= int(worker.wall()) - checked < 600:
+            shell.focus_version_at = read(_VERSION, None)
     stations, identity_at = table(_ASSOC, associations, 10)
     bsses, bss_at = table(_BSS, bss_table, 60)
     receipt = read(_DETAIL, client_table, scope.name)

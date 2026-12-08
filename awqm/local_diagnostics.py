@@ -105,6 +105,7 @@ class _BorrowedShell:
         self.source = session
         self.deadline = 0
         self.last_reply_at = None
+        self.focus_version_at = None
         self.stopped = None
 
     @property
@@ -279,7 +280,7 @@ class LocalDiagnostics:
                     if policy is not None:
                         from .desktop_ap_focus import DesktopAPFocus
                         self.focus_host = DesktopAPFocus(
-                            cfg, policy, runtime.engine, self._view, self._profiles,
+                            cfg, policy, runtime.engine, self._view, self._profiles, _desktop_proof,
                             lambda: self._runtime is runtime and not self._error and self.focus_enabled())
                     self._resources = setup.pop_all()
                 if self._heartbeat is None:

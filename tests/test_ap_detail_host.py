@@ -73,10 +73,10 @@ class HostTests(unittest.TestCase):
         with stream:
             return stream.status,json.load(stream)
 
-    def test_default_disabled_and_not_exported_to_remote_service(self):
+    def test_no_local_collector_and_not_exported_to_remote_service(self):
         self.assertNotIn("/api/ap-detail-evidence",READ_PATHS)
         with self.local(None) as (_,base):
-            self.assertEqual(self.request(base,READ),(200,{"phase":"field_approval_required","enabled":False}))
+            self.assertEqual(self.request(base,READ),(200,{"phase":"detail_unavailable","enabled":False}))
             self.assertEqual(self.request(base,START,{"id":ID})[0],403)
 
     def test_focus_http_shares_dual_band_and_does_not_fabricate_provider(self):

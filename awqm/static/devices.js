@@ -43,8 +43,8 @@ function renderLocalPeriods(){
     let basis=factor===null?"독립 주기 · WLC별 끄면 미수집":"기본 × "+factor;
     if(row.condition==="cluster_member")basis="등록 WLC · 안정화/보호 조건";
     if(row.condition==="representative")basis="대표 WLC · CPU·시간 예산";
-    if(row.condition==="focus")basis=focus.seconds==null?"대기 · 승인 수집 경로 미구성":
-      (focus.active?("집중 관측 "+focus.active+" AP · 승인/보호 조건"):"대기 · 지정 AP 0대");
+    if(row.condition==="focus")basis=focus.seconds==null?"비활성 · 로컬 수집 상태와 설정 확인":
+      (focus.active?("집중 관측 "+focus.active+" AP · CPU·시간 한도 적용"):"대기 · 지정 AP 0대");
     if(row.condition==="neighbor")basis="별도 RF 승인 필요 · AP 집중 관측에서 실행하지 않음";
     const state=el("td",basis);
     if(row.controllers?.length){

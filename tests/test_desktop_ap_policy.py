@@ -53,8 +53,16 @@ class DesktopAPPolicyTests(unittest.TestCase):
         self.write("ap-focus.json", {**self.doc, **changes})
         return load_policy(self.cfg, self.now)
 
-    def test_missing_or_broken_opt_in_stays_off(self):
-        self.assertIsNone(load_policy(self.cfg, self.now))
+    def test_missing_focus_policy_is_desktop_only_and_uncalibrated(self):
+        policy = load_policy(self.cfg, self.now)
+        self.assertIsNone(policy.direction)
+        self.assertEqual(vars(policy.poll), self.poll)
+        self.assertIsNone(load_policy(replace(self.cfg,site="service"),self.now))
+        self.assertIsNone(load_policy(replace(self.cfg,account="service"),self.now))
+        self.assertFalse(policy.permits(self.worker, self.now))
+        self.assertTrue(policy.permits(self.worker, self.now, pinned_key=self.worker.session.source.fingerprint))
+
+    def test_disabled_or_broken_explicit_policy_stays_off(self):
         path = self.cfg.root / "config" / "ap-focus.json"
         for raw in ('{"version":1,"enabled":false}', "{", " " * 64001,
                     '{"enabled":false,' + json.dumps(self.doc)[1:]):

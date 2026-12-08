@@ -1122,7 +1122,7 @@ function searchGroup(parent,kind,title,query,end,filters){
       if(expired||!panel.isConnected||attempt!==serial)return;
       body.replaceChildren();
       if(!result.rows.length){
-        const message=kind==="clients"&&!result.enabled?"단말 상세 수집 비활성":
+        const message=kind==="clients"&&!result.enabled?(desktopHost?"단말 품질 평가 비활성 · 별표로 지정한 AP는 집중 관측에서 확인하세요.":"단말 상세 수집 비활성"):
           kind==="clients"&&!result.available?"현재 단말 관측을 확인할 수 없습니다.":"검색 결과 없음";
         body.append(el("p",message));
       }else{
@@ -1446,7 +1446,8 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
 
   const labels={before_detail:"상세 수집 전",waiting:"지정됨 · 수집 대기",first_sample:"측정 대기 · 첫 표본",
     measured:"상세 수집 중",partial:"상세 수집 중 · 자료 일부 누락",error:"수집 오류",stale:"마지막 표본이 오래됨",
-    not_permitted:"현장 승인 필요",field_approval_required:"상세 수집 비활성 · 현장 승인 필요"};
+    not_permitted:"상세 수집 중단 · WLC 연결과 AP 상태를 확인하세요.",
+    detail_unavailable:"상세 수집 비활성 · 로컬 수집 상태와 설정을 확인하세요."};
   const activity={first:"측정 대기 · 첫 표본",zero:"구간 활동 미관측 (0 B)",traffic:"트래픽 관측",
     packet_activity:"패킷 활동 관측 · 바이트 미측정",unmeasured:"측정 불가"};
   const candidate={candidate:"중첩 후보",managed:"관리 BSSID",nonoverlap:"주파수 비중첩",
@@ -1565,7 +1566,7 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
         controls.hidden=!enabled;
         out.replaceChildren();
         start.disabled=stop.disabled=true;
-        state.textContent="상세 수집 상태를 확인할 수 없습니다. 수집 범위와 권한을 확인하세요.";
+        state.textContent="상세 수집 상태를 확인할 수 없습니다. WLC 연결과 최근 AP 관측을 확인하세요.";
       }
     }finally{if(version===ticket)schedule();}
   }
@@ -1594,8 +1595,7 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   stop.addEventListener("click",()=>change("cancel"));
   for(const node of [win,radio])node.addEventListener("change",()=>read());
   reload.addEventListener("click",()=>read());
-  // Opening the page performs only a local status read. No device collection
-  // occurs until an approved provider accepts a separate explicit action.
+  // Opening this panel reads local state. Only a star or explicit designation schedules a device read.
   queueMicrotask(()=>{if(current())read();});
   return root;
 }
@@ -1728,7 +1728,8 @@ async function openApDetail(apToken){
           attCl.rows.map(c=>[clientButton(c),c.band,c.health??"미확인",c.snr??"미확인",c.last_phy_rate??"미확인",
             c.quality_score==null?"미확인":c.quality_score+" (부분)",c.station_retry==null?"미확인":c.station_retry.toFixed(1),kst(c.observed_at)])));
     }else{
-      clSec.append(el("p",attCl.enabled?"이 AP에 해당하는 현재 승인 단말 상세 관측이 없습니다.":"단말 상세 수집 비활성 · 별도 현장 검증 필요"));
+      clSec.append(el("p",attCl.enabled?"이 AP에 해당하는 현재 승인 단말 상세 관측이 없습니다.":
+        desktopHost?"단말 품질 평가 비활성 · Health와 ACK SNR 평가는 별도 현장 검증이 필요합니다.":"단말 상세 수집 비활성 · 별도 현장 검증 필요"));
     }
 
     const histSec=el("section",null,"obs-detail-section");
@@ -1749,7 +1750,7 @@ async function openApDetail(apToken){
 
     out.replaceChildren(
       el("h3",d.ap_name+" · 물리 AP 상세"),
-      el("p","물리 식별된 AP 관측입니다. AP Up/Down이나 실제 서비스 장애 확정이 아니며 추가 SSH를 실행하지 않습니다."),
+      el("p","이 화면을 열면 저장된 관측만 표시됩니다. AP의 실제 가동 상태와 서비스 장애 여부는 현장에서 확인하세요."),
       actions, invSec, radioSec, ssidSec, clSec, histSec
     );
     if(desktopHost)histSec.before(apTrafficEvidencePanel(d,apToken,()=>!expired&&selected===ticket));
@@ -2532,7 +2533,7 @@ async function renderObservationsHub(parent){
               try{
                 const response=await focusWrite(starred?"end":"start",starred?{id:r.focus_id}:{anchor:r.id});
                 if(!starred)notice(response.measurement==="local_provider"?
-                  "집중 관측 지정됨 · 첫 표본 대기":"집중 관측 기록 추가 · 승인된 상세 수집 경로 미구성");
+                  "집중 관측 지정됨 · 첫 표본 대기":"집중 관측 기록만 저장됨 · WLC 연결과 최근 AP 관측을 확인하세요.");
                 else notice("집중 관측을 종료 이력에 남겼습니다.");
                 loadObsTab();
               }catch{notice("집중 관측을 변경할 수 없습니다. 최근 관측과 연결 범위를 확인하세요.");}
@@ -2660,7 +2661,8 @@ async function renderObservationsHub(parent){
     const att=data.attested_detail||{rows:[],total:0,page:1,size:50};
     out.push(
       el("h4","승인된 단말 상세 관측 ("+(att.enabled?"활성":"비활성")+" · "+att.total+"건)"),
-      el("p",att.enabled?"현장 승인된 AP 정밀 조회의 임시 단말 관측입니다. MAC·SSID 원문 미표시, DB 미저장. 품질은 Health·ACK SNR 기반 부분 점수이며 별도 검증된 Station Stats는 성공 프레임 중 재시도 비율만 표시합니다. Airtime은 미확인이며 RF03은 별도 승인된 동시간대 재시도·비교 단말 저하 후보로 원인 확정이 아닙니다.":"단말 상세 수집 비활성 · 별도 현장 검증 필요","obs-legacy-note")
+      el("p",att.enabled?"현장 승인된 AP 정밀 조회의 임시 단말 관측입니다. MAC·SSID 원문 미표시, DB 미저장. 품질은 Health·ACK SNR 기반 부분 점수이며 별도 검증된 Station Stats는 성공 프레임 중 재시도 비율만 표시합니다. Airtime은 미확인이며 RF03은 별도 승인된 동시간대 재시도·비교 단말 저하 후보로 원인 확정이 아닙니다.":
+        desktopHost?"Health와 ACK SNR 평가는 별도 현장 검증이 필요합니다. 별표로 지정한 AP의 패킷 활동은 집중 관측에서 확인하세요.":"단말 상세 수집 비활성 · 별도 현장 검증 필요","obs-legacy-note")
     );
     if(!att.rows?.length){
       out.push(el("p",att.enabled?"현재 조건에 일치하는 승인 단말 상세 관측이 없습니다. 단말이 없거나 정상이라는 의미는 아닙니다.":"승인된 단말 상세 수집을 활성화하면 이곳에 표시됩니다."));
@@ -2761,7 +2763,7 @@ async function renderFocusHub(body,ended){
   filters.append(searchLabel,impactLabel,search);
   filters.hidden=!ended;
   body.append(el("p",ended?"종료한 집중 관측과 증상·조치 기록입니다.":
-    "실시간 RF 관측의 ☆로 AP를 한 번 지정합니다. 승인된 상세 수집 경로가 없으면 기록만 남기며 RF 후보나 실제 장애 상태는 변경하지 않습니다.","obs-legacy-note"),
+    "실시간 RF 관측의 Radio 탭에서 ☆를 누르면 선택한 AP의 상세 수집을 예약합니다. 연결이나 최근 관측을 확인할 수 없으면 기록만 남습니다.","obs-legacy-note"),
     filters,status,tableHost,detailHost);
 
   async function openEpisode(id, keep=false){
@@ -2780,13 +2782,13 @@ async function renderFocusHub(body,ended){
       }else if(ended)card.append(el("p","종료 시 확보된 상세 트래픽 측정값 없음"));
       const evidence=el("div");
       if(!ended && d.ap_token){
-        evidence.append(el("p","승인된 상세 수집 상태 확인 중…"));
+        evidence.append(el("p","상세 수집 상태 확인 중…"));
         request("/api/observations/ap?id="+encodeURIComponent(d.ap_token)).then(a=>{
           if(!expired&&body.isConnected&&evidence.isConnected&&rev===focusPaneState.revision){
             evidence.replaceChildren(apTrafficEvidencePanel({...a,preferredBand:d.band,focusEpisode:true},d.ap_token,()=>evidence.isConnected));
           }
-        }).catch(()=>{if(evidence.isConnected)evidence.replaceChildren(el("p","현재 승인 범위에서 상세 자료를 열 수 없습니다."));});
-      }else if(!ended)evidence.append(el("p","상세 측정 미구성 또는 중단됨 · 0 Mbps를 의미하지 않습니다."));
+        }).catch(()=>{if(evidence.isConnected)evidence.replaceChildren(el("p","상세 자료를 열 수 없습니다. WLC 연결과 최근 AP 관측을 확인하세요."));});
+      }else if(!ended)evidence.append(el("p","상세 수집이 시작되지 않았거나 중단되었습니다. 수집 상태를 확인한 뒤 별표를 해제하고 다시 지정하세요."));
       card.append(evidence);
       const editor=el("form",null,"obs-hub-filters"), textBox=el("textarea"), impactSel=el("select");
       textBox.rows=3;textBox.maxLength=2000;textBox.required=true;

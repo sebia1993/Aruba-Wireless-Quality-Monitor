@@ -1,4 +1,4 @@
-"""Exercise the product AP detail panel with a synthetic-only approved provider."""
+"""Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
 from contextlib import ExitStack
 import json
 import secrets
@@ -60,10 +60,10 @@ def verify(base, token, devices, browser):
             scan_channel=channel,scan_at=at[0],seen_times={"02:00:00:00:00:01":at[0]},
             managed=set(),inventory_coverage=(4,4))
 
-    # Real browser page load and loopback route reject an unconfigured provider.
+    # The explicit local opt-out disables the AP detail action.
     button.click()
     panel=page.locator("#ap-traffic-evidence")
-    expect(panel).to_contain_text("상세 수집 비활성 · 현장 승인 필요")
+    expect(panel).to_contain_text("상세 수집 비활성 · 로컬 수집 상태와 설정을 확인하세요.")
     expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).not_to_be_visible()
     cycle=DetailCycle(PollPolicy(1,4,60,75,300,5,5,75),provider,lambda:at[0],
                       permitted=lambda a,w:a==ap and w==scope.controller)
@@ -134,7 +134,7 @@ def verify(base, token, devices, browser):
     assert calls==[100,160,220,280] and not errors
     page.close()
     return {"focus_episode":True,"synthetic":True,"field_validated":False,"samples":calls,
-            "installed_app":False,"browser":browser.version,"default_disabled":True,
+            "installed_app":False,"browser":browser.version,"explicit_opt_out":True,
             "radio_filter":True,"byte_ranking":True,"overlap_candidate":True,
             "cancel":True,"page_errors":errors}
 
@@ -144,7 +144,9 @@ def verify_desktop_slot(browser):
     from test_desktop_ap_focus import DesktopFixture
     with ExitStack() as stack:
         lab=DesktopFixture()
-        lab.configure(stack)
+        lab.configure(stack, approvals=False)
+        approvals = [lab.config / name for name in ("radio-validation.json", "client-validation.json", "ap-focus.json")]
+        assert not any(path.exists() for path in approvals)
         lab.start()
         token=secrets.token_hex(32)
         server=stack.enter_context(desktop_server(0,settings_token=token,devices=lab.web))
@@ -158,14 +160,21 @@ def verify_desktop_slot(browser):
         page.on("pageerror",lambda error:errors.append(type(error).__name__))
         page.goto(f"http://127.0.0.1:{server.server_port}/#settings="+token)
         page.locator("#nav [data-view=observations]").click()
+        page.locator('[data-obs-tab="ap"]').click()
+        page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
+        panel=page.locator("#ap-traffic-evidence")
+        expect(panel).to_contain_text("상세 수집 전")
+        expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).to_be_enabled()
+        page.locator("#close").click()
         page.locator('[data-obs-tab="radios"]').click()
         star=page.locator(f'[data-focus-key="focus-{lab.anchor}"]')
+        assert lab.details()==[]
         star.click()
         expect(star).to_have_attribute("aria-pressed","true")
+        expect(page.locator("#notice")).to_contain_text("집중 관측 지정됨 · 첫 표본 대기")
         page.locator("#nav [data-view=incidents]").click()
         page.locator('[data-inc-tab=focus]').click()
         page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
-        panel=page.locator("#ap-traffic-evidence")
         expect(panel).to_contain_text("지정됨 · 수집 대기")
         expect(panel.get_by_label("측정 구간")).to_have_value("300")
         assert lab.details()==[]
@@ -180,13 +189,17 @@ def verify_desktop_slot(browser):
         expect(panel).not_to_be_visible()
         lab.round()
         assert lab.details()==[lab.shell.ap]*2 and not errors
-        return {"injected_provider":False,"synthetic_ssh":True,"detail_reads":2,
+        assert not any(path.exists() for path in approvals)
+        return {"injected_provider":False,"approval_files":False,"synthetic_ssh":True,"detail_reads":2,
                 "uncalibrated_packet_activity":True,"after_stop":0,"page_errors":errors}
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile") as (devices,_,base,token):
         devices.operations.diagnostics._usage=lambda _:SimpleNamespace(total=500*2**30,free=100*2**30)
+        config=devices.profiles.root/"config"
+        config.mkdir(exist_ok=True)
+        (config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf-8")
         devices.dispatch({"action":"start_all"})
         began=time.monotonic()
         while not all(all(sources.get(k)==["parsed",v] for k,v in ROWS.items())

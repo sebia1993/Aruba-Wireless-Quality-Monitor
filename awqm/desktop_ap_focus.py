@@ -22,10 +22,10 @@ class _Selection:
 
 
 class DesktopAPFocus(LocalAPDetailHost):
-    def __init__(self, cfg, policy, engine, view, profiles, enabled):
+    def __init__(self, cfg, policy, engine, view, profiles, proof, enabled):
         self.cfg, self.policy = cfg, policy
         self.engine, self.view = engine, view
-        self.profiles, self.enabled = profiles, enabled
+        self.profiles, self.proof, self.enabled = profiles, proof, enabled
         self.mapper = DesktopReceipts(secrets.token_bytes(32))
         self._anchors = {}
         self._revision = None
@@ -65,17 +65,24 @@ class DesktopAPFocus(LocalAPDetailHost):
             now = int(worker.wall())
             generation = worker.generation
             shell = worker.session
-            registered = [(p.host,p.username) for p in self.profiles() if p.id == controller]
+            registered = [p for p in self.profiles() if p.id == controller]
             expected = [(t.ip,t.username) for t in self.cfg.targets if t.id == controller]
             if load_policy(self.cfg,now) != self.policy:
                 # A restored file must never resume an observed revocation.
                 self.close()
                 return None
-            if not registered or registered != expected:
+            if len(registered) != 1 or [(registered[0].host,registered[0].username)] != expected:
                 self.disconnect(controller)
                 return None
+            pin = None
+            if self.policy.grants is None:
+                profile = registered[0]
+                pin = self.proof(controller, profile.host)
+                if not pin or (profile.fingerprint and profile.fingerprint != pin):
+                    self.disconnect(controller)
+                    return None
             if (not shell or shell.stopped is None or shell.stopped.is_set()
-                    or not self.policy.permits(worker,now) or current_ap_binding(worker,name,now) != binding):
+                    or not self.policy.permits(worker,now,pinned_key=pin) or current_ap_binding(worker,name,now) != binding):
                 return None
             reading = worker.latest["show ap radio-summary"]
             active = next(a for a in worker.latest["show ap active details"].data if a["name"] == name)
@@ -123,7 +130,8 @@ class DesktopAPFocus(LocalAPDetailHost):
 
             try:
                 return read_focus(worker, shell, selected.scope, valid=valid, deadline=shell.deadline,
-                                  mapper=self.mapper, direction=self.policy.direction, radio_ids=selected.radios)
+                                  mapper=self.mapper, direction=self.policy.direction, radio_ids=selected.radios,
+                                  probe_version=self.policy.grants is None)
             except ConnectionError:
                 lost = True
                 raise
@@ -132,7 +140,7 @@ class DesktopAPFocus(LocalAPDetailHost):
         # radio poll. Wait for the next R01 without using the older observation.
         version = worker.latest.get("show version")
         radio = worker.latest.get("show ap radio-summary")
-        if (version and radio and version.generation == worker.generation
+        if (self.policy.grants is not None and version and radio and version.generation == worker.generation
                 and worker.outcomes.get(version.command) is version
                 and version.observed_at > radio.observed_at):
             return False

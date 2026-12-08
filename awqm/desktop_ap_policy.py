@@ -1,7 +1,7 @@
-"""Explicit, local-only approval for the desktop's selected AP detail cycle.
+"""Desktop AP selection defaults and optional site restrictions.
 
-Reload the snapshot against current registrations before each use. A star
-authorizes neither a controller nor a direction for byte counters by itself.
+A local selection is independent of field attestation and congestion polling.
+Only the explicit manifest chain can supply calibrated byte directions.
 """
 from dataclasses import dataclass
 import json
@@ -15,6 +15,8 @@ from .service_config import safe_path
 CONTRACT = "aos8-ap-focus-v1"
 CHECKS = frozenset(("selected_ap_only", "read_only_permission", "poll_budget", "privacy_approval"))
 DIRECTION_CHECK = "byte_direction"
+DEFAULT_POLL = PollPolicy(per_controller=1, max_targets=2, cadence=60, max_gap=180,
+                          max_duration=3600, rf_skew=30, slow_after=10, backoff=120)
 
 
 @dataclass(frozen=True)
@@ -30,27 +32,31 @@ class _Grant:
 class FocusPolicy:
     poll: PollPolicy
     direction: str | None
-    grants: tuple[_Grant, ...]
+    grants: tuple[_Grant, ...] | None
 
-    def permits(self, worker, now: int) -> bool:
-        """Check the controller. The slot separately verifies the selected AP and station bindings."""
-        grant = next((g for g in self.grants if g.radio.controller == worker.controller), None)
-        if (grant is None or not grant.approved_at <= now < grant.valid_until
-                or not worker.live_detail or worker.session is None or worker.blocked
-                or worker.maintenance_requested or worker.schedule.paused
-                or worker.field_approval != grant.radio or worker.client_approval != grant.client):
+    def permits(self, worker, now: int, *, pinned_key=None) -> bool:
+        """Check the live slot, without granting field or automatic collection capability."""
+        if (not worker.live_detail or worker.session is None or worker.blocked
+                or worker.maintenance_requested or worker.schedule.paused):
             return False
-        version = worker.latest.get("show version")
         radio = worker.latest.get("show ap radio-summary")
-        for reading in (version, radio):
-            if (reading is None or worker.outcomes.get(reading.command) is not reading
-                    or reading.status != "success" or reading.generation != worker.generation):
-                return False
-        return (0 <= now - radio.observed_at <= 90
-                and grant.radio.permits(version.data, fingerprint(worker.session), radio.observed_at,
-                                        now, version.observed_at)
-                and grant.client.permits(grant.radio.tag, radio.observed_at, now)
-                and any(row.get("service") is True for row in radio.data))
+        if (radio is None or worker.outcomes.get(radio.command) is not radio
+                or radio.status != "success" or radio.generation != worker.generation
+                or not 0 <= now - radio.observed_at <= 90
+                or not any(row.get("service") is True for row in radio.data)):
+            return False
+        key = fingerprint(worker.session)
+        if self.grants is None:
+            # The authenticated slot checks AOS 8 on demand before any client read.
+            return bool(key and key == pinned_key and self.direction is None)
+        grant = next((g for g in self.grants if g.radio.controller == worker.controller), None)
+        version = worker.latest.get("show version")
+        return bool(grant and grant.approved_at <= now < grant.valid_until
+                    and worker.field_approval == grant.radio and worker.client_approval == grant.client
+                    and version and worker.outcomes.get(version.command) is version
+                    and version.status == "success" and version.generation == worker.generation
+                    and grant.radio.permits(version.data, key, radio.observed_at, now, version.observed_at)
+                    and grant.client.permits(grant.radio.tag, radio.observed_at, now))
 
 
 def _unique_fields(pairs):
@@ -61,10 +67,16 @@ def _unique_fields(pairs):
 
 
 def load_policy(cfg, now=None) -> FocusPolicy | None:
-    """Missing or invalid opt-in must leave ordinary desktop diagnostics available."""
+    """Only a missing local file selects defaults. Explicit restrictions fail closed."""
     try:
         path = safe_path(cfg.root, "config/ap-focus.json")
-        if cfg.site != "desktop" or not path.is_file() or path.stat().st_size > 64000:
+        if cfg.site != "desktop" or cfg.account != "desktop":
+            return None
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            return FocusPolicy(DEFAULT_POLL, None, None)
+        if not path.is_file() or size > 64000:
             return None
         now = int(time.time()) if now is None else now
         doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
