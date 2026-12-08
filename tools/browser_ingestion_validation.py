@@ -16,3 +16,15 @@ def committed_timestamps(previous, published, snapshot):
         if by_wlc.setdefault(row["controller"], at) != at:
             raise ValueError("incomplete controller poll")
     return by_wlc
+
+
+def radio_error(status, exc):
+    """Only numeric codes and a class name. Exclude exception strings and request data."""
+    result = {"status": status}
+    if exc is not None:
+        result["type"] = type(exc).__name__
+        for name in ("sqlite_errorcode","errno","winerror"):
+            code = getattr(exc,name,None)
+            if type(code) is int:
+                result[name] = code
+    return result

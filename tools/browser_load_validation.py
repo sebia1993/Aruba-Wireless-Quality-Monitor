@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import platform
+import sys
 import tempfile
 import threading
 import time
@@ -29,7 +30,7 @@ from awqm.service_runtime import DashboardPublication
 from awqm.storage import Store
 from awqm.web_config import WebConfig, cert_expiry, tls_context
 from tools.browser_validation import PASSWORD, fixture_spki, require
-from tools.browser_ingestion_validation import committed_timestamps
+from tools.browser_ingestion_validation import committed_timestamps, radio_error
 
 
 USERS = 10
@@ -98,11 +99,19 @@ class TimedStore(Store):
 
 
 @contextmanager
-def fixture_server(root):
+def fixture_server(root, report):
     fixture = root / "capacity"
     capacity = scale_test(fixture)
     require(capacity["result"] == "pass", "full synthetic ingestion failed")
-    store = TimedStore(fixture / "data", mode="diagnostic")
+    # Match build_diagnostic_runtime: keep the writer pool open throughout
+    # concurrent RF metadata reads and close it after the HTTPS server drains.
+    with TimedStore(fixture / "data", mode="diagnostic", pooled=True) as store:
+        with serve_inventory(root, store, capacity, report) as fixture_state:
+            yield fixture_state
+
+
+@contextmanager
+def serve_inventory(root, store, capacity, report):
     data = store.snapshot()
     current = [(r["radio_id"], r["observed_at"]) for r in data["radios"]]
     require(len(current) == 4000 and data["pending_writes"] == 0, "unexpected stored inventory")
@@ -121,7 +130,15 @@ def fixture_server(root):
     cfg = SimpleNamespace(**vars(WebConfig("127.0.0.1", "127.0.0.1:0", 0,
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, roles, cert_expiry(cert, "127.0.0.1"))))
     stop = threading.Event()
-    server = RestrictedTLS(cfg, handler_for(view, auth, audit, cfg, stop=stop), tls_context(cert, key))
+
+    class ObservedHandler(handler_for(view, auth, audit, cfg, stop=stop)):
+        def _send(self, status, *args, **kwargs):
+            if (status != 200 and report.get("phase") != "session_revocation"
+                    and urlsplit(self.path).path == "/api/radios"):
+                report.setdefault("first_radio_error",radio_error(status,sys.exception()))
+            return super()._send(status,*args,**kwargs)
+
+    server = RestrictedTLS(cfg, ObservedHandler, tls_context(cert, key))
     cfg.authority = f"127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -178,6 +195,12 @@ async def login(context, url, number, signal, report):
     return page
 
 
+class RadioSearchError(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("dashboard search failed")
+
+
 async def render_read(page, url, query):
     def target(response):
         location = urlsplit(response.url)
@@ -188,7 +211,9 @@ async def render_read(page, url, query):
     await page.locator("#obs-hub-query").fill(query)
     async with page.expect_response(target) as pending:
         await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
-    require((await pending.value).status == 200, "dashboard search failed")
+    status = (await pending.value).status
+    if status != 200:
+        raise RadioSearchError(status)
     await page.wait_for_function(MATCHES, arg=query)
     # Include a rendering opportunity after the correct DOM was observed.
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -369,7 +394,7 @@ async def active_collection(pages, signals, url, view, report):
 
 
 async def exercise(root, report, with_collection=False):
-    with fixture_server(root) as (url, cert, auth, view, publish):
+    with fixture_server(root, report) as (url, cert, auth, view, publish):
         async with async_playwright() as runner:
             browser = await runner.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)])
             report["chromium_version"] = browser.version
@@ -471,7 +496,10 @@ def failure_sites(exc):
             yield from failure_sites(child)
         return
     lines = [line for frame, line in traceback.walk_tb(exc.__traceback__) if frame.f_code.co_filename == __file__]
-    yield {"type": type(exc).__name__, "line": lines[-1] if lines else None}
+    site = {"type": type(exc).__name__, "line": lines[-1] if lines else None}
+    if isinstance(exc, RadioSearchError):
+        site["status"] = exc.status
+    yield site
 
 
 def main():
