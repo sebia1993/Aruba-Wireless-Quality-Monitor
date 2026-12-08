@@ -87,7 +87,11 @@ class RestrictedTLS(ThreadingHTTPServer):
         except ValueError:return False
         return time.time()<self.cfg.expires_at and any(addr in n for n in self.cfg.networks)
     def process_request(self,request,client_address):
-        if not self.capacity.acquire(blocking=False):
+        # Ten persistent WSS connections leave fourteen HTTPS slots. A
+        # simultaneous search and session check can briefly need more.
+        # Wait in the single accept loop, before creating a worker or doing
+        # TLS. A sustained overload still closes the unadmitted socket.
+        if not self.capacity.acquire(timeout=0.2):
             self.shutdown_request(request);return
         try:super().process_request(request,client_address)
         except BaseException:

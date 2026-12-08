@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as BrowserError, async_playwright
 
 from awqm import __version__
 from awqm.audit import AuditLog
@@ -157,6 +157,14 @@ async def login(context, url, number, signal, report):
     def websocket(ws):
         if ws.url == "wss://" + urlsplit(url).netloc + "/ws/updates":
             signal.observe(ws)
+    def failed(request):
+        # Count only the relevant endpoints. Do not retain URLs, queries or
+        # browser exception text. An aborted TLS connection has no HTTP status.
+        key = {"/api/radios": "radio_transport_failures",
+               "/api/ui-session": "session_transport_failures"}.get(urlsplit(request.url).path)
+        if key:
+            report[key] = report.get(key, 0) + 1
+    page.on("requestfailed", failed)
     page.on("websocket", websocket)
     page.set_default_timeout(15000)
     await page.goto(url)
@@ -214,7 +222,23 @@ async def render_read(page, url, query):
     status = (await pending.value).status
     if status != 200:
         raise RadioSearchError(status)
-    await page.wait_for_function(MATCHES, arg=query)
+    try:
+        await page.wait_for_function(MATCHES, arg=query)
+    except BrowserError as exc:
+        try:
+            async with asyncio.timeout(1):
+                exc.radio_dom = await page.evaluate("""query => ({
+                    hidden: document.hidden,
+                    session_pending: !!document.body.dataset.sessionPending,
+                    busy: document.querySelector('.obs-hub-body')?.getAttribute('aria-busy') === 'true',
+                    query_current: document.querySelector('#obs-hub-query')?.value === query,
+                    expect_rows: query ? 2 : 50,
+                    radio_rows: document.querySelectorAll('#obs-hub table[data-column-schema="obs-radios"] tbody tr').length,
+                    all_rows: document.querySelectorAll('#obs-hub .obs-hub-body .table-wrap tbody tr').length
+                })""", query)
+        except (BrowserError, TimeoutError):
+            pass
+        raise
     # Include a rendering opportunity after the correct DOM was observed.
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     return start, time.perf_counter()
@@ -499,6 +523,8 @@ def failure_sites(exc):
     site = {"type": type(exc).__name__, "line": lines[-1] if lines else None}
     if isinstance(exc, RadioSearchError):
         site["status"] = exc.status
+    if isinstance(exc, BrowserError) and hasattr(exc, "radio_dom"):
+        site["radio_dom"] = exc.radio_dom
     yield site
 
 
