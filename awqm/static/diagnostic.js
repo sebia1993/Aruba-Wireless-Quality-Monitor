@@ -2382,7 +2382,10 @@ async function renderObservationsHub(parent){
       statusLine.textContent=e.status===403?"조회 권한이 없습니다. 현재 계정의 관측 범위를 확인하세요.":"관측 자료를 불러오지 못했습니다. 관측 갱신으로 다시 확인하세요.";
       body.replaceChildren(el("p","현재 관측 조회 실패"));
     }finally{
-      if(reqId===obsHubState.serial)body.setAttribute("aria-busy","false");
+      if(reqId===obsHubState.serial){
+        body.setAttribute("aria-busy","false");
+        if(publicationPending&&hub.isConnected&&view==="observations")schedulePublicationRefresh();
+      }
     }
   }
   obsHubState.reload=loadObsTab;
@@ -3973,7 +3976,11 @@ function automaticRefresh(committedPublication=false){
     }).catch(()=>{if(!expired)notice("현재 수집 상태 확인 불가");});
   }else if(view==="results"){if(refreshSearchClients)refreshSearchClients();}
   else if(view==="observations"){
-    if($("obs-hub")?.querySelector('[aria-busy="true"]'))return;
+    if($("obs-hub")?.querySelector('.obs-hub-body[aria-busy="true"]')){
+      // The in-flight response can predate this publication. Its finally drains the flag.
+      if(committedPublication)publicationPending=true;
+      return;
+    }
     refresh();
   }else if(!deviceSection(view)&&(!unified||boardView(view)&&(!refreshPaused||view!=="noc")))refresh();
 }

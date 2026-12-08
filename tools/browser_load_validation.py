@@ -6,10 +6,12 @@ import platform
 import tempfile
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from ipaddress import IPv4Network
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import async_playwright
@@ -193,6 +195,44 @@ async def render_read(page, url, query):
     return start, time.perf_counter()
 
 
+async def publication_during_read(page, signal, url, view, publish):
+    """Hold an old HTTP result while the real WSS listener sees a new publication."""
+    ready, release = threading.Event(), threading.Event()
+    original = view.page
+
+    def delayed(*args, **kwargs):
+        result = original(*args, **kwargs)
+        # RF group lookups also call view.page(), without the table's filter arguments.
+        if args != ("", 1, 50) or kwargs.get("sort") != "name" or ready.is_set():
+            return result
+        ready.set()
+        require(release.wait(5), "held Radio response never released")
+        return result
+
+    with patch.object(view, "page", delayed):
+        try:
+            await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+            require(await asyncio.to_thread(ready.wait, 2), "Radio read did not start")
+            signal.arm(view.notification()["revision"] + 1)
+            await asyncio.to_thread(publish)
+            await asyncio.wait_for(signal.received.wait(), 2)
+            # Inject latency longer than the UI's 120 ms publication coalescing window.
+            await asyncio.sleep(0.35)
+            require(await page.locator(".obs-hub-body").get_attribute("aria-busy") == "true",
+                    "expected a pending observation read")
+            # The held request predates this listener. Only a new read can satisfy it.
+            async with page.expect_request(lambda r: r.url.startswith(url + "/api/radios?"),
+                                           timeout=2000) as pending:
+                release.set()
+        finally:
+            release.set()
+    request = await pending.value
+    response = await request.response()
+    require(response is not None and response.status == 200, "deferred publication refresh failed")
+    await page.locator('.obs-hub-body[aria-busy="false"]').wait_for(timeout=2000)
+    await page.wait_for_function(MATCHES, arg="")
+
+
 async def active_collection(pages, signals, url, view, report):
     """Two real standard-mode poll cycles while ten authenticated operators read."""
     metrics = report["active_collection"] = {"completed_cycles": 0, "fresh_radio_observations": 0, "read_rounds": 0,
@@ -230,6 +270,7 @@ async def active_collection(pages, signals, url, view, report):
           });
         }""", arg=stamps, timeout=8000)
         await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        metrics["cycle_visible"] += 1
         return time.perf_counter()-start
 
     async def collect():
@@ -269,14 +310,20 @@ async def active_collection(pages, signals, url, view, report):
                         revision = view.notification()["revision"] + 1
                         for signal in signals:
                             signal.arm(revision)
-                        metrics["gate"] = "socket_and_visible_update"
+                        metrics.update(gate="socket_and_visible_update", publication_sent=False,
+                                       cycle_visible=0, cycle_notifications=0, closed_sockets=0)
                         start = time.perf_counter()
                         sent = await asyncio.to_thread(publication.publish_if_due, engine, state, "normal",
                                                        time.monotonic(), time.time)
+                        metrics["publication_sent"] = sent
                         require(sent, "service did not publish the newly committed generation")
                         socket_wait = asyncio.wait_for(asyncio.gather(*(s.received.wait() for s in signals)), 8)
-                        _, dom_times = await asyncio.gather(socket_wait,
-                            asyncio.gather(*(observe_dom(page, stamps, start) for page in pages)))
+                        try:
+                            _, dom_times = await asyncio.gather(socket_wait,
+                                asyncio.gather(*(observe_dom(page, stamps, start) for page in pages)))
+                        finally:
+                            metrics["cycle_notifications"] = sum(s.received.is_set() for s in signals)
+                            metrics["closed_sockets"] = sum(s.closed.is_set() for s in signals)
                     notifications.extend(s.received_at-start for s in signals)
                     visible.extend(dom_times)
                     committed_to_visible.extend(start-full_commit+duration for duration in dom_times)
@@ -342,6 +389,11 @@ async def exercise(root, report, with_collection=False):
                     contexts.append(context)
                     pages.append(await login(context, url, index, signal, report))
                     report["authenticated_sessions"] = len(pages)
+                    if with_collection and index == 0:
+                        report["phase"] = "publication_during_read"
+                        await publication_during_read(pages[0], signal, url, view, publish)
+                        report["deferred_refresh"] = True
+                        report["phase"] = "native_login_and_wss"
                 report["authenticated_sessions"] = len(pages)
                 report["phase"] = "concurrent_browser_render"
                 samples, searches, dashboards = [], [], []
@@ -351,7 +403,7 @@ async def exercise(root, report, with_collection=False):
                     if cycle == 0:
                         revision = view.notification()["revision"] + 1
                         for signal in signals:
-                            signal.wanted = revision
+                            signal.arm(revision)
                         start = time.perf_counter()
                         result = await asyncio.gather(asyncio.to_thread(publish),
                             *(render_read(page, url, query) for page, query in zip(pages, queries)))
@@ -406,6 +458,16 @@ async def exercise(root, report, with_collection=False):
                 await browser.close()
 
 
+def failure_sites(exc):
+    """Keep nested failure types and harness locations, never request data or messages."""
+    if isinstance(exc, BaseExceptionGroup):
+        for child in exc.exceptions:
+            yield from failure_sites(child)
+        return
+    lines = [line for frame, line in traceback.walk_tb(exc.__traceback__) if frame.f_code.co_filename == __file__]
+    yield {"type": type(exc).__name__, "line": lines[-1] if lines else None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
@@ -427,7 +489,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="awqm-browser-load-") as tmp:
             asyncio.run(exercise(Path(tmp), report, with_collection=args.active_collection))
     except Exception as exc:
-        report.update(result="fail", error_type=type(exc).__name__)
+        report.update(result="fail", error_type=type(exc).__name__, failures=list(failure_sites(exc)))
     else:
         report.update(result="pass", phase="complete")
     write_json(path, report)
