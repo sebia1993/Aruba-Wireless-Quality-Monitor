@@ -199,11 +199,16 @@ async def publication_during_read(page, signal, url, view, publish):
     """Hold an old HTTP result while the real WSS listener sees a new publication."""
     ready, release = threading.Event(), threading.Event()
     original = view.page
+    query = "DEMO-AP-1987"
+
+    def target(request):
+        return (request.url.startswith(url + "/api/radios?")
+                and parse_qs(urlsplit(request.url).query).get("q") == [query])
 
     def delayed(*args, **kwargs):
         result = original(*args, **kwargs)
-        # RF group lookups also call view.page(), without the table's filter arguments.
-        if args != ("", 1, 50) or kwargs.get("sort") != "name" or ready.is_set():
+        # Neither the initial empty search nor RF group lookups may arm this test.
+        if args != (query, 1, 50) or kwargs.get("sort") != "name":
             return result
         ready.set()
         require(release.wait(5), "held Radio response never released")
@@ -211,7 +216,8 @@ async def publication_during_read(page, signal, url, view, publish):
 
     with patch.object(view, "page", delayed):
         try:
-            await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
+            # Let the normal input debounce issue one uniquely identifiable read.
+            await page.locator("#obs-hub-query").fill(query)
             require(await asyncio.to_thread(ready.wait, 2), "Radio read did not start")
             signal.arm(view.notification()["revision"] + 1)
             await asyncio.to_thread(publish)
@@ -221,8 +227,7 @@ async def publication_during_read(page, signal, url, view, publish):
             require(await page.locator(".obs-hub-body").get_attribute("aria-busy") == "true",
                     "expected a pending observation read")
             # The held request predates this listener. Only a new read can satisfy it.
-            async with page.expect_request(lambda r: r.url.startswith(url + "/api/radios?"),
-                                           timeout=2000) as pending:
+            async with page.expect_request(target, timeout=2000) as pending:
                 release.set()
         finally:
             release.set()
@@ -230,7 +235,8 @@ async def publication_during_read(page, signal, url, view, publish):
     response = await request.response()
     require(response is not None and response.status == 200, "deferred publication refresh failed")
     await page.locator('.obs-hub-body[aria-busy="false"]').wait_for(timeout=2000)
-    await page.wait_for_function(MATCHES, arg="")
+    await page.wait_for_function(MATCHES, arg=query)
+    await render_read(page, url, "")
 
 
 async def active_collection(pages, signals, url, view, report):
