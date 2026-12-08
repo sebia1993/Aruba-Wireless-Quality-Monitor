@@ -164,6 +164,9 @@ async def login(context, url, number, signal, report):
     require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "Radio",
             "radio tab not active")
     report["login_stage"] = "radio_table_dom"
+    # MATCHES checks the fixture's AP name order across successive publications.
+    await page.locator("#obs-hub-radio-sort").select_option("name")
+    await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     await page.wait_for_function(MATCHES, arg="")
     report["login_stage"] = "initial_publication_wss"
     await asyncio.wait_for(signal.ready.wait(), 8)
@@ -177,7 +180,8 @@ async def render_read(page, url, query):
     def target(response):
         location = urlsplit(response.url)
         return (location.netloc == urlsplit(url).netloc and location.path == "/api/radios"
-                and parse_qs(location.query, keep_blank_values=True) == {"q": [query], "page": ["1"], "size": ["50"]})
+                and parse_qs(location.query, keep_blank_values=True) == {
+                    "q": [query], "page": ["1"], "size": ["50"], "sort": ["name"]})
     start = time.perf_counter()
     await page.locator("#obs-hub-query").fill(query)
     async with page.expect_response(target) as pending:

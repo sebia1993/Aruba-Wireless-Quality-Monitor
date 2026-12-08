@@ -116,7 +116,7 @@ def diagnostics(p, devices):
         loc("#close").click()
         loc("#nav [data-view=diagnostics]").click()
         loc("#diag-wlc-filter").select_option("")
-        loc("#diag-all-commands summary").click()
+        loc("#diag-all-commands > summary").click()
 
         def row(command, owner="WLC-1"):
             return loc(f'#diag-source-results [data-slot="{owner}"][data-command="{command}"]')
@@ -186,7 +186,11 @@ def missing_capture_editor(browser, url):
         expect(loc("#observations")).to_be_hidden()
         expect(loc("#content .ui-kpi").first).to_be_visible()
         loc("#nav [data-view=diagnostics]").click()
+        expect(loc("#diag-wlc-filter")).to_have_value("")
+        loc("#diag-all-commands > summary").click()
         opener = loc('#diag-source-results [data-slot="WLC-1"][data-command="show cpuload"] .diag-raw-open')
+        expect(opener).to_be_visible()
+        expect(opener).to_be_enabled()
         opener.click()
         expect(loc("#capture-notice")).to_be_visible()
         expect(loc("#capture-notice")).to_contain_text("새로고침")
@@ -216,7 +220,9 @@ def verify():
             source.mkdir()
             view = fixture(source)
             with patch.object(devices.operations.diagnostics, "view", return_value=view):
+                before = list(devices.monitor.requests)
                 missing_capture_editor(browser, base + "#settings=" + token)
+                assert devices.monitor.requests == before
                 p.goto(base + "#settings=" + token)
                 incidents(p, view)
             diagnostics(p, devices)

@@ -94,6 +94,10 @@ def verify(base, token, devices, browser):
     devices.operations.focus._clock=lambda:at[0]
     page.locator("#close").click()
     page.locator('[data-obs-tab="radios"]').click()
+    # The utilization-sorted first page need not include the AP selected above.
+    query=page.locator("#obs-hub-query")
+    query.fill(detail["ap_name"])
+    query.press("Enter")
     star=page.locator(f'[data-focus-key="focus-{radio}"]')
     expect(star).to_have_attribute("aria-pressed","false")
     star.click()
@@ -118,7 +122,7 @@ def verify(base, token, devices, browser):
     page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
     page.locator('[data-inc-tab=ended]').click()
     page.get_by_label("AP명 · 설치 위치 · 메모").fill("fixture symptom")
-    page.get_by_role("button",name="검색",exact=True).click()
+    page.locator("#incidents-hub").get_by_role("button",name="검색",exact=True).click()
     page.get_by_role("button",name="상세 열기",exact=True).click()
     expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
     expect(page.locator("#incidents-hub")).to_contain_text("마지막 유효 구간")

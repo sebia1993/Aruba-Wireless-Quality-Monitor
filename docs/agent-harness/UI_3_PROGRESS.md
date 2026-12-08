@@ -184,3 +184,12 @@ Phase 6 IN_PROGRESS · NOT_PUBLISHED. 1.0.29, v1.0.29-rc.1 태그·릴리스 미
 
 - [#339](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47944086550) at `d4939ec0efb8ff27ca6b32b4c99682fe217b0351`: 5/6; [browser-ui](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47944086550/job/147064868170#step:9:1) reached `check_service_storage`. The synthetic Radio table had 12 headers, while the production schema has 14; the production width guard correctly omitted the column editor. The WLC fixture width (10) was already correct. The later NOC and ten-session Chromium steps did not run.
 - Align the synthetic Radio headers with the schema and check both editor buttons at mount. Retain the column persistence, stale-session denial, reset, and migration assertions and all production behavior and CI gates. AP detail collection remains a field limitation. No main change.
+
+### 2026-12-08 KST · Windows #340 재현과 미실행 브라우저 검사 점검
+
+- [#340](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47957179156) 기준 `17df2b035d7b1eb3b8e3753f638f0f3400c8ee77`에서 5/6 성공. [browser-ui 11단계](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/47957179156/job/147110017875#step:11:1)와 같은 30초 클릭 시간 초과를 합성 Chromium에서 재현했다. 편집기 로드를 차단한 새 페이지에서 WLC 필터는 빈 값이고 WLC-1의 `show cpuload` 버튼은 1개였다. 실패 시 `details.open=false`, 표시 안 됨, 활성 상태였다. 전체 명령을 펼치면 표시·활성 상태가 되어 같은 캡처로 오류 안내까지 도달했다.
+- 하위 진단까지 포함하면 펼침 항목이 5개여서 두 진단 경로 모두 `#diag-all-commands > summary`를 클릭한다. 새로고침 안내, 빈 원문, 비활성 명령 선택, Esc로 닫기와 종합 현황 복귀를 확인했다. 페이지 예외·원문 API·추가 합성 SSH 요청은 모두 0건이었다.
+- #340에서 건너뛴 검사도 재현 후 테스트만 보정했다. AP 별표 검사에서는 사용률순 첫 페이지에 없는 대상 AP를 검색하고 종료 이력 안에서 검색 버튼을 선택한다. 메모리 검사에서는 WLC 탭으로 이동한다. 10세션 검사는 AP 이름순을 직접 선택하고 요청의 `sort=name`까지 대조한다. 행·대역·동시성·2초 지연 한계 검사를 유지했다. 제품, 권한, 캡처 회차 분리, #339 열 설정, 워크플로는 변경하지 않았다.
+- macOS Python 3.13.18, Playwright 1.65.2에서 합성 원문·필터 관련 단위 검사 40건과 게시 정책 8건을 통과했다. 브라우저에서 진단, 탐색·열·설정·세션, 프로필 복원, 화면 배치, 장비 설정, CLI 재생, RF, AP 상세, WLC 메모리, 10세션 동시 수집을 확인했다. 10세션에서 2회차 8,000건, 저장 완료부터 화면 반영까지 p95 1.19초였다. macOS에서는 Chrome과 Chromium을 사용했다. Edge는 Windows CI 대상이다.
+- Mac의 기본 임시 경로에 심볼릭 링크가 있어 실제 디렉터리를 사용했다. 디스크 여유 공간 보호로 시작하지 못한 읽기 동작과 장시간 갱신은 저장소의 합성 디스크 옵션 `AWQM_BENCH_FIXTURE_DISK=1`로 재검증했다. CLI 3단계와 다운로드에서 추가 SSH 0건, 실시간 관측 130.022초와 NOC 130.044초에서 미처리 요청 정리 완료, 페이지 오류 0건이다.
+- 이 기록은 Windows 실행 전 로컬 검증 결과다. 게시 조건은 해당 커밋의 Windows Full CI 단일 실행·동일 시도 6/6 성공이다. AP 별표는 관측 기록을 생성하지만 기본 Windows 앱의 실장비 상세 수집 연결은 미완료다. 실장비 TX/RX, 외부 AP 탐지 시각, 현장 WLC·AAA와 72시간 운영은 미검증이다. main 병합·정식 릴리스·안내 메일은 제외한다.
