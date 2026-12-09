@@ -92,6 +92,32 @@ def verify(base, token, devices, browser):
     expect(panel).to_contain_text("불완전 구간 포함")
     assert not any(name in panel.inner_text() for name in secret_names)
     assert calls==[100,160] and not errors
+
+    # Delay one background poll with HTTP 503, without relaunching collection.
+    # The real panel should retain its last render and recover on its own.
+    attempts=[]
+    pattern="**/api/desktop/analysis"
+    def transient_unavailable(route):
+        body=route.request.post_data_json
+        if not str(body.get("source","")).startswith("/api/ap-detail-evidence?"):
+            route.continue_()
+            return
+        assert "fields" not in body
+        attempts.append("read")
+        if len(attempts)==1:
+            route.fulfill(status=503,json={"error":"too_many_connections"})
+        else:
+            route.continue_()
+    page.route(pattern,transient_unavailable)
+    expect(panel).to_contain_text("상세 조회 일시 지연",timeout=16000)
+    expect(panel).to_contain_text("49.2 MB")
+    expect(panel.get_by_role("button",name="상세 수집 해제")).to_be_disabled()
+    expect(panel).not_to_contain_text("상세 조회 일시 지연",timeout=16000)
+    expect(panel).to_contain_text("49.2 MB")
+    expect(panel.get_by_role("button",name="상세 수집 해제")).to_be_enabled()
+    page.unroute(pattern,transient_unavailable)
+    assert attempts==["read","read"] and calls==[100,160] and not errors
+
     panel.get_by_role("button",name="상세 수집 해제").click()
     expect(panel).to_contain_text("상세 수집 전")
     assert calls==[100,160]
@@ -137,7 +163,7 @@ def verify(base, token, devices, browser):
     return {"focus_episode":True,"synthetic":True,"field_validated":False,"samples":calls,
             "installed_app":False,"browser":browser.version,"explicit_opt_out":True,
             "radio_filter":True,"byte_ranking":True,"overlap_candidate":True,
-            "cancel":True,"page_errors":errors}
+            "cancel":True,"transient_503_auto_recovery":True,"page_errors":errors}
 
 
 def verify_desktop_slot(browser):

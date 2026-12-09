@@ -10,6 +10,7 @@ from functools import partial
 import re
 
 from .cli_response import ParseContext, ParseDiagnostics
+from .cli_table_engines import LegacyDashEngine, TableShadow, count_matches
 from .cli_structure import COUNTED_TABLE_COMMANDS, record_layout
 from .cli_table_blocks import (
     _SeparateBlock,
@@ -88,6 +89,8 @@ def parse_cli_table(
             field_validated=False,
         )
     )
+    engine = LegacyDashEngine()
+    shadow = TableShadow.for_command(policy.command_key)
     diag.parser_contract = policy.profile_id
     if not diag.command_key:
         diag.command_key = policy.command_key
@@ -247,7 +250,7 @@ def parse_cli_table(
                 if footer_seen:
                     fail("duplicate primary footer", "TABLE_FOOTER_AMBIGUOUS")
                 diag.declared_row_count = (diag.declared_row_count or 0) + count
-                if count != diag.raw_row_count:
+                if not count_matches(diag.raw_row_count, count):
                     fail("row-count mismatch", "TABLE_ROW_COUNT_MISMATCH")
                 footer_seen = True
                 footer_alias_used |= alias
@@ -359,7 +362,7 @@ def parse_cli_table(
 
         # Stage 3: Fixed-width column offset slicing.
         try:
-            cells, collisions = layout.cells_with_collisions(raw)
+            cells, collisions = engine.read(layout, raw)
         except AmbiguousColumnBoundary:
             diag.raw_row_count += 1
             diag.received_row_count = diag.raw_row_count
@@ -367,6 +370,8 @@ def parse_cli_table(
             diag.drop_reasons["AMBIGUOUS_COLUMN_BOUNDARY"] = diag.drop_reasons.get("AMBIGUOUS_COLUMN_BOUNDARY", 0) + 1
             continue
         if any(cells):
+            if shadow is not None:
+                shadow.compare(layout, raw, cells, uncertain=bool(collisions))
             if name_row_observer is not None and layout.columns[0] in ("name", "ap name"):
                 name_row_observer(location, cells[0])
             if local is not None:
@@ -378,7 +383,7 @@ def parse_cli_table(
         ended = False
 
     # Stage 4: Final total, completion legend, and dropped-row validation.
-    return finalize_table_result(
+    result = finalize_table_result(
         rows=rows,
         columns=columns,
         layouts=layouts,
@@ -395,3 +400,6 @@ def parse_cli_table(
         client_complete=client_complete,
         fail=fail,
     )
+    if shadow is not None and not shadow.finish():
+        fail("CLI table engines disagree", "TABLE_SHADOW_MISMATCH")
+    return result

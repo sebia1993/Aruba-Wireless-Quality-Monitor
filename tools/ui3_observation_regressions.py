@@ -47,19 +47,22 @@ def check_service_storage(browser):
         change_column(first, "obs-radios", "Field 6")
         change_column(second, "obs-wlc", "Field 9")
         restored = mount()
-        expect(restored.get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(1)
-        expect(restored.get_by_role("columnheader", name="Field 9", exact=True)).to_have_count(2)
+        def header(page, schema, name):
+            return page.locator(f'table[data-column-schema="{schema}"]').get_by_role(
+                "columnheader", name=name, exact=True)
+        expect(header(restored, "obs-radios", "Field 6")).to_have_count(1)
+        expect(header(restored, "obs-wlc", "Field 9")).to_have_count(1)
         # A stale account cannot reset its previous owner's settings.
         restored.evaluate("window.awqmCheckSession = async () => false")
         assert restored.evaluate("AwqmDiagnosticDom.resetColumns().then(() => false, () => true)")
-        expect(mount().get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(1)
+        expect(header(mount(), "obs-radios", "Field 6")).to_have_count(1)
         restored.evaluate("window.awqmCheckSession = async () => true")
         restored.evaluate("AwqmDiagnosticDom.resetColumns()")
-        expect(mount().get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(0)
+        expect(header(mount(), "obs-radios", "Field 6")).to_have_count(0)
         # Legacy single-object storage remains readable after an upgrade.
         restored.evaluate("""() => localStorage.setItem("awqm-columns-v1-"+"a".repeat(64),
           JSON.stringify({"obs-radios": {version:1,order:["noise"],hidden:[]}}))""")
-        expect(mount().get_by_role("columnheader", name="Field 6", exact=True)).to_have_count(1)
+        expect(header(mount(), "obs-radios", "Field 6")).to_have_count(1)
 
 
 def check_desktop(browser, root, view):

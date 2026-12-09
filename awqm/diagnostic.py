@@ -70,7 +70,7 @@ class Result:
     bss_at:int | None=None
     identity_tables:dict=field(default_factory=dict)
 
-def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
+def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
                      commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None, capture=None, detail=None):
     """One CPU-gated, bounded round. Each successful command is independent evidence."""
     if not commands or commands[0] != COMMANDS[0] or any(cmd not in (*COMMANDS,LOCAL_MEMORY_POLL) for cmd in commands):
@@ -145,7 +145,7 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
 
         try:
             reply=receive_reply(session,name,target=target,timeout=min(maximum,remaining),
-                                idle_timeout=min(10,remaining),capture=capture)
+                                idle_timeout=min(15,remaining),capture=capture)
         except Exception as exc:
             # session.run performs I/O only on the already-open channel. Size,
             # decoder, pager and local validation errors should not prompt a new login.
@@ -222,7 +222,7 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=30,*,
             break
     return results,at,out
 
-def collect_controller(controller,session,clock=time.monotonic,wall=time.time,budget=30):
+def collect_controller(controller,session,clock=time.monotonic,wall=time.time,budget=90):
     results,at,out=collect_readings(session,clock,wall,budget,continue_on_denied=True)
     return _controller_result(controller, results, at, out)
 

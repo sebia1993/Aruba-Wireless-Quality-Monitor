@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 const unifiedShell = document.body.dataset.host === "desktop";
-let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
+let snapshot = null, selected = null, page = 0, view = "settings", currentTab = "devices", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const observationFilters = createObservationFilters(() => { page = 0; refresh(); });
 let scopeKey = null, displayedRequest = null, observationMessage = "", bssOwner = null;
 const searchSources = {
@@ -82,7 +82,7 @@ function identityStatus(slot) {
 function syncDeviceMenus() {
   const devices = snapshot.slots;
   const labels = devices.map(deviceName);
-  for (const select of [$("slot"), $("observed-slot"), $("collection-slot")]) {
+  for (const select of [$("slot"), $("observed-slot"), $("collection-slot"), $("wlc-exception-slot")].filter(Boolean)) {
     if (!devices.length) {
       if (select.value !== "" || select.options.length !== 1 || select.options[0].text !== "등록된 장비 없음") {
         select.replaceChildren(new Option("등록된 장비 없음", ""));
@@ -117,16 +117,25 @@ function show(name) {
   if (unifiedShell && window.awqmNavigate) { window.awqmNavigate(name); return; }
   showDevicePanel(name);
 }
+function syncSettingsVisibility(tab = currentTab) {
+  const hasSlots = Boolean(snapshot?.slots?.length);
+  const hasPassword = Boolean(snapshot?.account?.has_password);
+  $("account-inputs").hidden = unifiedShell && tab === "devices" && hasSlots && hasPassword;
+  $("host-inputs").hidden = tab === "account";
+  $("device-health").hidden = tab === "account" || !hasSlots;
+  if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots || (unifiedShell && tab !== "account");
+}
 function showDevicePanel(name, tab = "devices") {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
+  currentTab=tab;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
   const settings = name === "settings";
   const legacy = name === "operations";
   $("settings").hidden = !settings || !["devices", "account", "groups"].includes(tab);
   $("device-configuration").hidden = tab === "groups";
   $("group-panel").hidden = !settings || tab !== "groups";
-  $("host-inputs").hidden = $("device-health").hidden = tab === "account";
+  syncSettingsVisibility(tab);
   $("operations").hidden = !legacy && !(settings && ["collection", "advanced", "data"].includes(tab));
   for (const section of ["collection", "advanced", "data"]) {
     $(section + "-settings").hidden = !legacy && tab !== section;
@@ -273,7 +282,7 @@ function renderTestResults() {
 const sourceLabels = {
   parsed:"조회 성공", parse_error:"응답 해석 실패", permission_denied:"권한 부족", unsupported:"명령 미지원",
   transport_error:"CLI 통신 실패", budget_deferred:"시간 한도로 보류", cpu_protection:"CPU 보호로 보류",
-  not_run:"미실행"
+  not_run:"미실행", disabled:"수집 비활성화", configuration_unavailable:"설정 확인 불가"
 };
 const parseReasonLabels = {
   RESPONSE_EMPTY:"장비 응답이 비어 있음",
@@ -287,7 +296,7 @@ const parseReasonLabels = {
   TABLE_ROW_LAYOUT:"데이터 행 줄바꿈 또는 예상 밖의 구분선",
   TABLE_FOOTER_MISSING:"표 끝의 합계 없음",
   TABLE_FOOTER_AMBIGUOUS:"표 끝의 합계가 여러 번 나타남",
-  TABLE_ROW_COUNT_MISMATCH:"합계와 수신한 행 수가 다름",
+  TABLE_SHADOW_MISMATCH:"두 파서의 표 해석이 다름", TABLE_ROW_COUNT_MISMATCH:"합계와 수신한 행 수가 다름",
   MULTIPLE_TABLE_BLOCKS:"여러 표 구획 감지",
   UNEXPECTED_TRAILING_DATA:"알려진 범례·부가 통계 외의 데이터 감지",
   TABLE_LEGEND_UNSUPPORTED:"미지원 범례 구조 감지",
@@ -553,6 +562,7 @@ function render() {
   $("enable-local").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   renderControls();
+  if (view === "settings") syncSettingsVisibility(currentTab);
   $("collection-ownership").textContent = $("local-ownership").textContent;
   groupEditor.sync();
   renderTestResults();
@@ -987,11 +997,20 @@ const groupEditor = (() => {
   $("group-reload").addEventListener("click", () => { if (discard()) load(current); });
   $("group-save").addEventListener("click", () => save(false));
   $("group-delete").addEventListener("click", () => save(true));
-  return {sync, reset, controls};
+  return {sync, reset, controls, isDirty: () => dirty};
 })();
 
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
+  window.awqmConfirmDiscardDeviceEdits = () => {
+    if (!edited && !groupEditor.isDirty() && !intervalEdited && !alertsEdited) return true;
+    if (!confirm("저장하지 않은 설정 변경이 있습니다. 이동하면 변경 내용이 유지되지 않을 수 있습니다. 계속할까요?")) return false;
+    edited = intervalEdited = alertsEdited = false;
+    groupEditor.reset();
+    if(snapshot){fill();render();}
+    else $("password").value="";
+    return true;
+  };
   window.awqmDiagnosticsHelpers = {
     sourceStateText,
     diagnosticsCell,
@@ -1028,6 +1047,7 @@ $("collection-slot").addEventListener("change",()=>select($("collection-slot").v
 $("collection-start").addEventListener("click",()=>configure(true));
 $("collection-stop").addEventListener("click",()=>$("stop").click());
 $("slot").addEventListener("change",()=>select($("slot").value));
+if ($("wlc-exception-slot")) $("wlc-exception-slot").addEventListener("change",()=>select($("wlc-exception-slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
 $("observation-search").addEventListener("submit",e=>{

@@ -41,7 +41,7 @@ class DailyAggregationTests(unittest.TestCase):
             )
             raw_path = store._raw_path(DAY)
             raw_queries = []
-            open_db = store._db
+            open_db = store._read_db
 
             @contextmanager
             def trace_raw_queries(path):
@@ -50,9 +50,10 @@ class DailyAggregationTests(unittest.TestCase):
                         connection.set_trace_callback(raw_queries.append)
                     yield connection
 
-            with patch.object(store, "_db", trace_raw_queries):
+            with patch.object(store, "_read_db", trace_raw_queries):
                 self.assertEqual(store.aggregate_day(DAY, END), {"5m": 12, "1h": 12})
 
+            self.assertTrue(any("group by" in query.lower() for query in raw_queries))
             with open_db(raw_path) as raw:
                 for query in raw_queries:
                     if "group by" not in query.lower():

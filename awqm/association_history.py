@@ -7,6 +7,8 @@ Raw client MAC/IP/name/SSID/BSSID never enter this ledger.
 from dataclasses import dataclass
 from collections import Counter, defaultdict
 import hashlib,hmac,json,re,secrets,time
+from .cli_table_columns import ArubaTableParser
+from .cli_table_engines import TableShadow, count_matches
 from .service_config import safe_path
 from .dpapi import protect,unprotect
 from .aos8 import cleaned,norm,mac,ParseError
@@ -38,15 +40,22 @@ def user_table(text):
             found=(i+2,spans,keys);break
     if not found:raise ParseError("unsupported user-table layout")
     pos,spans,keys=found
-    rows=[];count=0;footer=False
+    rows=[];count=0;footer=False;declared=None
+    layout = ArubaTableParser(tuple(spans), tuple(keys))
+    shadow = TableShadow.for_command("show user-table")
     for line in lines[pos:]:
         if not line.strip():continue
-        if re.fullmatch(r"\s*User Entries:\s*\d+(?:/\d+)?\s*",line,re.I):
+        total = re.fullmatch(r"\s*User Entries:\s*(\d{1,9})(/\d{1,9})?\s*",line,re.I)
+        if total:
             if footer:raise ParseError("duplicate footer")
+            declared = int(total[1]) if total[2] is None else None
             footer=True;continue
         if footer and re.fullmatch(r"\s*Curr/Cum Alloc:\s*\d+/\d+\s+Free:\s*\d+/\d+\s+Dyn:\s*\d+\s+AllocErr:\s*\d+\s+FreeErr:\s*\d+\s*",line,re.I):continue
         if footer:raise ParseError("unexpected user-table tail")
-        r=dict(zip(keys,[line[a:b].strip() for a,b in zip(spans,spans[1:]+[None])]))
+        values=tuple(line[a:b].strip() for a,b in zip(spans,spans[1:]+[None]))
+        if shadow is not None:
+            shadow.compare(layout, line, values)
+        r=dict(zip(keys,values))
         ident=mac(r["mac"]);count+=1
         if count>50000:raise ParseError("user-table row limit exceeded")
         if r["roaming"].casefold()!="associated" or r["forward mode"].casefold()!="tunnel":continue
@@ -54,7 +63,12 @@ def user_table(text):
         if len(parts)!=3 or not parts[0] or not parts[2] or not r["ap name"]:raise ParseError("wireless context incomplete")
         # Never keep IP/name/role/auth details from the user table.
         rows.append(dict(client_mac=ident,ap_name=r["ap name"],ssid=parts[0],bssid=mac(parts[1]),forward_mode="tunnel"))
-    # Count semantics differ between releases/filters. Use positive rows only.
+    # Only a single, explicit count is comparable; slash-form totals may
+    # describe different controller scopes. Neither can infer departures.
+    if not count_matches(count, declared):
+        raise ParseError("user-table row-count mismatch", code="TABLE_ROW_COUNT_MISMATCH")
+    if shadow is not None and not shadow.finish():
+        raise ParseError("CLI table engines disagree", code="TABLE_SHADOW_MISMATCH")
     return rows
 
 @dataclass(frozen=True)

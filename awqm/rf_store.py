@@ -35,13 +35,8 @@ class RFStore:
         path = safe_path(self.store.root, "core.db")
         for suffix in ("-wal", "-shm", "-journal"):
             safe_path(self.store.root, "core.db" + suffix)
-        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5.0)
-        try:
-            db.execute("PRAGMA busy_timeout=5000")
-            db.execute("PRAGMA query_only=ON")
+        with self.store._read_db(path) as db:
             yield db
-        finally:
-            db.close()
 
     def _available(self, db):
         row = db.execute("SELECT value FROM metadata WHERE key='rf_cluster_schema'").fetchone()
@@ -508,92 +503,108 @@ class RFStore:
                 """, (group,))
             }
 
-    def build_bucket(self, *, group, band, bucket, step, watermark):
-        with self.store.lock, self.store._db(self.path) as db:
-            if not self._available(db):
+    def build_bucket(self, *, group, band, bucket, step, watermark, cancel=None):
+        with self._read_db() as reader:
+            if not self._available(reader):
                 return False
-            return Rollups(RawHistory(db, initialize=False), initialize=False).build(
-                group=group, band=band, bucket=bucket, step=step, watermark=watermark
+            revision = reader.execute("PRAGMA data_version").fetchone()
+            prepared = Rollups(RawHistory(reader, initialize=False), initialize=False).prepare(
+                group=group, band=band, bucket=bucket, step=step, watermark=watermark, cancel=cancel,
             )
+            if prepared is None:
+                return False
+            with self.store.lock, self.store._db(self.path) as writer:
+                # Guard the short publish with an actual SQLite writer reservation.
+                writer.execute("BEGIN IMMEDIATE")
+                if ((cancel is not None and cancel.is_set())
+                        or reader.execute("PRAGMA data_version").fetchone() != revision):
+                    return False
+                Rollups(RawHistory(writer, initialize=False), initialize=False).publish_prepared(prepared)
+                return True
 
     def maintain_rollups(self, now, *, max_buckets=64, cancel=None):
-        """Build closed 5m, 1h, and 1d RF rollup buckets within bounded budget per tick."""
-        if not self._exists():
-            return {"built_5m": 0, "built_1h": 0, "built_1d": 0, "remaining": 0}
-        watermark = int(now)
+        """Build closed 5m, 1h, and 1d RF buckets with one short publish at a time."""
         built = {"built_5m": 0, "built_1h": 0, "built_1d": 0, "remaining": 0}
-        with self.store.lock, self.store._db(self.path) as db:
+        if not self._exists():
+            return built
+        watermark = int(now)
+        with self._read_db() as db:
             if not self._available(db):
                 return built
-            if not self._has_table(db, "rf_rollup_summary_v1"):
-                Rollups(RawHistory(db))
-                self._ensure_extensions(db)
-                db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", ("rf_cluster_ext", str(RF_EXT_SCHEMA)))
-            rollups = Rollups(RawHistory(db, initialize=False), initialize=False)
+            needs_upgrade = not self._has_table(db, "rf_rollup_summary_v1")
+        if needs_upgrade:
+            with self.store.lock, self.store._db(self.path) as db:
+                if not self._has_table(db, "rf_rollup_summary_v1"):
+                    Rollups(RawHistory(db))
+                    self._ensure_extensions(db)
+                    db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", ("rf_cluster_ext", str(RF_EXT_SCHEMA)))
+        with self._read_db() as db:
             scopes = db.execute("SELECT DISTINCT group_id, band FROM rf_raw_v1 ORDER BY group_id, band").fetchall()
-            budget = max_buckets
-            for group, band in scopes:
-                for step, key in ((300, "built_5m"), (3600, "built_1h")):
-                    limit_ts = (watermark // step) * step
-                    if limit_ts <= 0:
+        budget = max_buckets
+        for group, band in scopes:
+            for step, key in ((300, "built_5m"), (3600, "built_1h")):
+                limit_ts = (watermark // step) * step
+                if limit_ts <= 0:
+                    continue
+                with self._read_db() as db:
+                    needed = db.execute("""
+                        WITH needed AS (
+                            SELECT DISTINCT (sample_at / ?) * ? AS bucket_at
+                            FROM rf_raw_v1 WHERE group_id=? AND band=? AND sample_at<?
+                        )
+                        SELECT bucket_at FROM needed n
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM rf_rollup_v1 r
+                            WHERE r.group_id=? AND r.band=? AND r.step=? AND r.bucket_at=n.bucket_at
+                        ) OR NOT EXISTS (
+                            SELECT 1 FROM rf_rollup_summary_v1 s
+                            WHERE s.group_id=? AND s.band=? AND s.step=? AND s.bucket_at=n.bucket_at
+                        )
+                        ORDER BY bucket_at
+                    """, (step, step, group, band, limit_ts, group, band, step, group, band, step)).fetchall()
+                for (bucket,) in needed:
+                    if cancel is not None and cancel.is_set():
+                        built["remaining"] += len(needed)
+                        return built
+                    if budget <= 0:
+                        built["remaining"] += 1
                         continue
-                    needed_rows = db.execute("""
-                        SELECT DISTINCT (sample_at / ?) * ? AS b
-                        FROM rf_raw_v1
-                        WHERE group_id=? AND band=? AND sample_at<?
-                        ORDER BY b
-                    """, (step, step, group, band, limit_ts)).fetchall()
-                    if not needed_rows:
-                        continue
-                    existing_ev = {
-                        r[0] for r in db.execute("""
-                            SELECT bucket_at FROM rf_rollup_v1
-                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
-                        """, (group, band, step, limit_ts))
-                    }
-                    existing_sum = {
-                        r[0] for r in db.execute("""
-                            SELECT bucket_at FROM rf_rollup_summary_v1
-                            WHERE group_id=? AND band=? AND step=? AND bucket_at<?
-                        """, (group, band, step, limit_ts))
-                    }
-                    missing = [b for (b,) in needed_rows if b not in existing_ev or b not in existing_sum]
-                    for b in missing:
-                        if cancel is not None and cancel.is_set():
-                            built["remaining"] += len(missing)
-                            return built
-                        if budget <= 0:
-                            built["remaining"] += 1
-                            continue
-                        if rollups.build(group=group, band=band, bucket=b, step=step, watermark=watermark):
-                            built[key] += 1
-                        budget -= 1
-                # Build closed daily (86400s) summaries from completed hourly summaries
-                day_limit = (watermark // 86400) * 86400
-                if day_limit > 0:
-                    hourly_days = db.execute("""
-                        SELECT DISTINCT (bucket_at / 86400) * 86400 AS d
-                        FROM rf_rollup_summary_v1
-                        WHERE group_id=? AND band=? AND step=3600 AND bucket_at<?
-                        ORDER BY d
-                    """, (group, band, day_limit)).fetchall()
-                    existing_days = {
-                        r[0] for r in db.execute("""
-                            SELECT bucket_at FROM rf_rollup_summary_v1
-                            WHERE group_id=? AND band=? AND step=86400 AND bucket_at<?
-                        """, (group, band, day_limit))
-                    }
-                    missing_days = [d for (d,) in hourly_days if d not in existing_days]
-                    for d in missing_days:
-                        if cancel is not None and cancel.is_set():
-                            built["remaining"] += len(missing_days)
-                            return built
-                        if budget <= 0:
-                            built["remaining"] += 1
-                            continue
-                        if rollups.build_summary(group=group, band=band, bucket=d, step=86400, watermark=watermark):
-                            built["built_1d"] += 1
-                        budget -= 1
+                    if self.build_bucket(group=group, band=band, bucket=bucket, step=step,
+                                         watermark=watermark, cancel=cancel):
+                        built[key] += 1
+                    else:
+                        built["remaining"] += 1
+                    budget -= 1
+            day_limit = (watermark // 86400) * 86400
+            if day_limit <= 0:
+                continue
+            with self._read_db() as db:
+                hourly_days = db.execute("""
+                    SELECT DISTINCT (bucket_at / 86400) * 86400 AS d
+                    FROM rf_rollup_summary_v1
+                    WHERE group_id=? AND band=? AND step=3600 AND bucket_at<?
+                    ORDER BY d
+                """, (group, band, day_limit)).fetchall()
+                existing_days = {row[0] for row in db.execute("""
+                    SELECT bucket_at FROM rf_rollup_summary_v1
+                    WHERE group_id=? AND band=? AND step=86400 AND bucket_at<?
+                """, (group, band, day_limit))}
+            missing_days = [day for (day,) in hourly_days if day not in existing_days]
+            for day in missing_days:
+                if cancel is not None and cancel.is_set():
+                    built["remaining"] += len(missing_days)
+                    return built
+                if budget <= 0:
+                    built["remaining"] += 1
+                    continue
+                with self.store.lock, self.store._db(self.path) as db:
+                    if cancel is not None and cancel.is_set():
+                        built["remaining"] += 1
+                        return built
+                    rollups = Rollups(RawHistory(db, initialize=False), initialize=False)
+                    if rollups.build_summary(group=group, band=band, bucket=day, step=86400, watermark=watermark):
+                        built["built_1d"] += 1
+                budget -= 1
         return built
 
     def retire_expired(self, now, *, raw_days=7, five_min_days=30, hourly_days=365, backup_db=None):

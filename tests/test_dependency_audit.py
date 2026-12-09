@@ -1,7 +1,19 @@
+from pathlib import Path
 import unittest
 from tools.check_dependency_audit import evaluate
 
 class DependencyAuditTests(unittest.TestCase):
+    def test_refactor_runtime_dependencies_are_exact(self):
+        root = Path(__file__).resolve().parents[1]
+        pins = (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        for name in ("waitress", "textfsm", "pyte", "wcwidth"):
+            with self.subTest(name=name):
+                matching = [line for line in pins if line.startswith(name)]
+                self.assertEqual(len(matching), 1)
+                self.assertRegex(matching[0], rf"^{name}==[0-9]+(?:[.][0-9]+)+$")
+        build = (root / "requirements-build.txt").read_text(encoding="utf-8")
+        self.assertRegex(build, r"(?m)^pyinstaller==[0-9]+(?:[.][0-9]+)+$")
+
     def test_exact_inventory(self):
         report={"dependencies":[{"name":"example_pkg","version":"1.0","vulns":[]},{"name":"another","version":"2.1","vulns":[]}]}
         freeze="Example-Pkg==1.0\nanother==2.1\n"

@@ -62,10 +62,10 @@ class TaskQueue:
                 raise ValueError("task not running")
             self._running=None
 
-SSH_CONNECT_TIMEOUT = 6
-SSH_BANNER_TIMEOUT = 8
-SSH_AUTH_TIMEOUT = 10
-SSH_CHANNEL_TIMEOUT = 10
+SSH_CONNECT_TIMEOUT = 10
+SSH_BANNER_TIMEOUT = 15
+SSH_AUTH_TIMEOUT = 20
+SSH_CHANNEL_TIMEOUT = 15
 
 
 class HostKeyUnapproved(RuntimeError):pass

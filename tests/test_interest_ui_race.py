@@ -441,6 +441,7 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 const src = fs.readFileSync(process.argv[1], "utf8");
+const domSrc = fs.readFileSync(require("path").join(require("path").dirname(process.argv[1]), "diagnostic-dom.js"), "utf8");
 const detail = JSON.parse(process.argv[2]);
 
 class NodeEl {
@@ -505,11 +506,20 @@ const sandbox = {
   fetch: async () => { throw new Error("unexpected fetch"); },
 };
 vm.createContext(sandbox);
+// Load the same DOM metric builder the real diagnostic page imports.
+sandbox.window = {};
+sandbox.document.body = { dataset: {} };
+vm.runInContext(domSrc, sandbox);
+sandbox.metric = sandbox.window.AwqmDiagnosticDom.metric;
 vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openIncident;", sandbox);
 
 (async () => {
   await sandbox.openIncident(detail.incident_id);
   const body = doc.getElementById("detailBody");
+  const kpis = body.findAll(n => n.className === "kpi");
+  assert.deepStrictEqual(kpis.map(kpi => kpi.children[0].textContent),
+    ["상태", "최초 관측", "마지막 관측", "서비스 영향"]);
+  assert.strictEqual(kpis[3].children[1].textContent, "미검증 (원인 미확정)");
   const selects = body.findAll(n => n.tagName === "SELECT");
   const revSelect = selects[0];
   const candSelect = selects[1];
@@ -641,6 +651,7 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 const src = fs.readFileSync(process.argv[1], "utf8");
+const domSrc = fs.readFileSync(require("path").join(require("path").dirname(process.argv[1]), "diagnostic-dom.js"), "utf8");
 const detail = JSON.parse(process.argv[2]);
 
 class NodeEl {
@@ -704,6 +715,11 @@ const sandbox = {
   fetch: async () => { throw new Error("unexpected fetch"); },
 };
 vm.createContext(sandbox);
+// Load the same DOM metric builder the real diagnostic page imports.
+sandbox.window = {};
+sandbox.document.body = { dataset: {} };
+vm.runInContext(domSrc, sandbox);
+sandbox.metric = sandbox.window.AwqmDiagnosticDom.metric;
 vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openIncident;", sandbox);
 
 (async () => {
@@ -838,6 +854,7 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 const src = fs.readFileSync(process.argv[1], "utf8");
+const domSrc = fs.readFileSync(require("path").join(require("path").dirname(process.argv[1]), "diagnostic-dom.js"), "utf8");
 const detail = JSON.parse(process.argv[2]);
 const revs = JSON.parse(process.argv[3]);
 
@@ -902,6 +919,11 @@ const sandbox = {
   fetch: async () => { throw new Error("unexpected fetch"); },
 };
 vm.createContext(sandbox);
+// Load the same DOM metric builder the real diagnostic page imports.
+sandbox.window = {};
+sandbox.document.body = { dataset: {} };
+vm.runInContext(domSrc, sandbox);
+sandbox.metric = sandbox.window.AwqmDiagnosticDom.metric;
 vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openIncident;", sandbox);
 
 (async () => {

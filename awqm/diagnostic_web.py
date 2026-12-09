@@ -6,9 +6,13 @@ operation is coordinated, temporary personal-credential verification.
 """
 import hashlib,html,hmac,ipaddress,json,ssl,sqlite3,threading,time,re
 from pathlib import Path
+from email.message import Message
+from http import HTTPStatus
+from io import BytesIO
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from http.cookies import SimpleCookie,CookieError
-from urllib.parse import urlsplit,parse_qs
+from urllib.parse import urlsplit,parse_qs,quote
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier,ReauthenticationDenied
 from .web_config import tls_context
 from .diagnostic_exports import ExportDenied, prepare_export
@@ -20,11 +24,11 @@ from .operations_queries import READ_PATHS, query_fields, read_query
 from .operations_capacity import Capacity
 from .operations_overview import summarize
 from .operations_shell import APP_ICON, operations_shell
-from .manual_jobs import ManualReservations,ReservationRejected
+from .manual_jobs import ManualReservations,ReservationRejected,preset_snapshot
 from .operations import OperationConflict,OperationRejected
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
-from .http_bounds import ConnectionDeadline,HeaderBudget
+from .http_bounds import BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
 from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
 
@@ -75,13 +79,27 @@ class RestrictedTLS(ThreadingHTTPServer):
     daemon_threads=False
     block_on_close=True
     request_queue_size=32
-    def __init__(self,cfg,handler,context,max_connections=24):
+    def __init__(self,cfg,handler,context,max_connections=24,*,use_waitress=True):
         self.cfg=cfg;self.context=context;self.capacity=threading.BoundedSemaphore(max_connections)
         self.report_jobs=ReportJobs()
+        self._stream_stop = threading.Event()
+        self.wsgi_dispatcher = None
         super().__init__((cfg.bind,cfg.port),handler)
+        if use_waitress and getattr(handler, "uses_wsgi_dispatch", False):
+            try:
+                self.wsgi_dispatcher = BoundedWSGIDispatcher()
+            except Exception:
+                self.server_close()
+                raise
     def server_close(self):
-        self.report_jobs.close()
-        super().server_close()
+        self._stream_stop.set()
+        try:
+            super().server_close()
+        finally:
+            dispatcher = self.wsgi_dispatcher
+            if dispatcher is not None:
+                dispatcher.close()
+            self.report_jobs.close()
     def verify_request(self,request,address):
         try:addr=ipaddress.IPv4Address(address[0])
         except ValueError:return False
@@ -116,6 +134,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.0"
+        uses_wsgi_dispatch = True
         def setup(self):
             super().setup()
             self.http_deadline=ConnectionDeadline(self.connection,http_deadline)
@@ -147,23 +166,26 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 jar=SimpleCookie(headers[0])
                 return jar[COOKIE].value if COOKIE in jar else None
             except (CookieError,ValueError):return None
+        def response_headers(self, kind):
+            policy = "same-origin" if kind.split(";", 1)[0] == "text/html" else "no-referrer"
+            return [
+                ("Content-Type", kind), ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", policy),
+                ("X-Frame-Options", "DENY"),
+                ("Content-Security-Policy", "default-src 'self'; connect-src 'self' wss://"
+                 + cfg.authority + "; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
+            ]
+
         def _send(self,status,body=b"",kind="text/plain; charset=utf-8",headers=()):
             self.send_response(status)
-            self.send_header("Content-Type",kind)
+            for key, value in self.response_headers(kind):
+                self.send_header(key, value)
             self.send_header("Content-Length",str(len(body)))
-            self.send_header("Cache-Control","no-store")
-            self.send_header("X-Content-Type-Options","nosniff")
-            # Browser navigation POSTs use the document's referrer policy
-            # when serializing Origin. Retain the exact same-origin POST gate
-            # and prevent document referrers from leaving this origin.
-            policy="same-origin" if kind.split(";",1)[0]=="text/html" else "no-referrer"
-            self.send_header("Referrer-Policy",policy)
-            self.send_header("X-Frame-Options","DENY")
-            self.send_header("Content-Security-Policy","default-src 'self'; connect-src 'self' wss://"+cfg.authority+"; form-action 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
             self.send_header("Connection","close")
             for k,v in headers:self.send_header(k,v)
             self.end_headers()
             if body:self.wfile.write(body)
+
         def _json(self,status,value):
             self._send(status,json.dumps(value,ensure_ascii=False,allow_nan=False).encode("utf-8"),"application/json; charset=utf-8")
         def _attachment(self,report):
@@ -213,7 +235,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if not self.http_deadline.disarm():return
                     self.close_connection=True
                     # From here onward only WebSocket bytes may be written.
-                    try:notifications.run(self.connection,ws,reply,token)
+                    try:notifications.run(self.connection,ws,reply,token,ingress_stop=self.server._stream_stop)
                     except (AuthDenied,OSError,ValueError,LocalProtocolError,RemoteProtocolError):pass
             except NotificationBusy:self._send(503)
         def _view_id(self):
@@ -222,12 +244,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 raise AuthDenied("ambiguous session view")
             return expected[0] if expected else None
 
-        def do_GET(self):
+        def _diagnostic_get(self):
             if not self._local():self._send(403);return
             if self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length",[]) not in ([],["0"]):
                 self._send(400);return
             path=urlsplit(self.path)
-            if path.path=="/ws/updates":self._notifications();return
             # Public login assets contain no telemetry or session data.
             if path.path=="/diagnostic.css" and not path.query:
                 self._send(200,(STATIC/"diagnostic.css").read_bytes(),"text/css; charset=utf-8");return
@@ -331,6 +352,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     )
                     audit.record(s.username,event,target)
                     self._attachment(render())
+                elif path.path=="/api/manual-jobs/preset":
+                    if s.role not in ("operator", "admin"):raise AuthDenied("role denied")
+                    q=self._query(path,{"preset","id"})
+                    audit.record(s.username,"manual_diagnostic_preset")
+                    self._json(200,preset_snapshot(view,q["preset"],q["id"],view.clock()))
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
                 elif self.path=="/api/interests":
@@ -381,7 +407,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             except ExportDenied:self._json(403,{"error":"access_denied"})
             except (ValueError,TypeError,OverflowError):self._json(400,{"error":"invalid_request"})
             except (RuntimeError,sqlite3.Error,OSError):self._json(503,{"error":"data_or_audit_unavailable"})
-        def do_POST(self):
+        def _diagnostic_post(self):
             if not self._local() or self.headers.get_all("Origin")!=["https://"+cfg.authority]:
                 self._send(403);return
             try:
@@ -503,7 +529,175 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             except AuthDenied:self._login(401,"인증 실패 또는 세션 만료")
             except (ValueError,TypeError,UnicodeError,TimeoutError):self._send(400)
             except (RuntimeError,sqlite3.Error,OSError):self._send(503)
+        def _open_events(self, ingress_stop=None):
+            if not self._local():
+                return 403, None
+            if self.path != "/api/events/updates" or self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+                return 400, None
+            expected = "https://" + cfg.authority
+            fetch_site = self.headers.get_all("Sec-Fetch-Site", [])
+            if self.headers.get_all("Origin", []) not in ([], [expected]) or fetch_site not in ([], ["same-origin"]):
+                return 403, None
+            token = self._token()
+            try:
+                auth.session(token, touch=False)
+            except AuthDenied:
+                return 401, None
+            try:
+                stream = notifications.open_events(token, ingress_stop=ingress_stop)
+            except NotificationBusy:
+                return 503, None
+            return 200, stream
+
+        def _event_stream(self):
+            status, stream = self._open_events(self.server._stream_stop)
+            if stream is None:
+                self._send(status)
+                return
+            try:
+                if not self.http_deadline.disarm():
+                    return
+                self.close_connection = True
+                self.connection.settimeout(2.0)
+                self.send_response(200)
+                for key, value in self.response_headers("text/event-stream; charset=utf-8"):
+                    self.send_header(key, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for payload in stream:
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+            except (AuthDenied, OSError):
+                pass
+            finally:
+                stream.close()
+
+        def _via_wsgi(self):
+            # Bound request reading on the existing HTTPS socket BEFORE
+            # scheduling a Waitress worker. Invalid framing never reads a body.
+            if not self._local() or (self.command == "POST" and
+                    self.headers.get_all("Origin") != ["https://" + cfg.authority]):
+                self._send(403)
+                return
+            lengths = self.headers.get_all("Content-Length", [])
+            body = b""
+            if self.command == "POST" and not self.headers.get_all("Transfer-Encoding") and len(lengths) == 1:
+                if not re.fullmatch(r"[0-9]{1,5}", lengths[0]):
+                    self._send(400)
+                    return
+                count = int(lengths[0])
+                if not 0 <= count <= 8192:
+                    self._send(400)
+                    return
+                body = self.rfile.read(count)
+                if len(body) != count:
+                    self._send(400)
+                    return
+            environ = {
+                "wsgi.url_scheme": "https", "wsgi.input": BytesIO(body),
+                "REMOTE_ADDR": self.client_address[0], "REQUEST_METHOD": self.command,
+                "awqm.request_target": self.path, "awqm.raw_headers": self.headers,
+                "awqm.report_jobs": self.server.report_jobs,
+            }
+            def route():
+                headers = []
+                def respond(status, values):
+                    headers.extend((int(status.split(" ", 1)[0]), values))
+                [payload] = _diagnostic_wsgi(Handler, cfg, None)(environ, respond)
+                status, meta = headers
+                kind = meta[0][1]
+                # response_headers() remains common to all transports; this
+                # also preserves an existing diagnostic handler's _send hook.
+                extras = meta[len(self.response_headers(kind)) + 1:]
+                return status, payload, kind, extras
+            dispatcher = getattr(self.server, "wsgi_dispatcher", None)
+            reply = dispatcher.run(route, timeout=self.http_deadline.remaining()) if dispatcher is not None else route()
+            if reply is None:
+                self._send(503)
+                return
+            self._send(*reply)
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/ws/updates":
+                if not self._local():
+                    self._send(403)
+                    return
+                if self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+                    self._send(400)
+                    return
+                self._notifications()  # bounded compatibility for older validation tools
+            elif path == "/api/events/updates":
+                self._event_stream()
+            else:
+                self._via_wsgi()
+
+        def do_POST(self):
+            self._via_wsgi()
+
     return Handler
+
+def _diagnostic_wsgi(handler, cfg, report_jobs):
+    """The request/routing policy shared by the trusted TLS ingress and WSGI."""
+    def app(environ, start_response):
+        def respond(code, body=b"", kind="text/plain; charset=utf-8", headers=()):
+            meta = route.response_headers(kind) + [("Content-Length", str(len(body))), *headers]
+            start_response(f"{code} {HTTPStatus(code).phrase}", meta)
+            chunks.append(body)
+        route = object.__new__(handler)
+        chunks = []
+        route._send = respond
+        try:
+            peer = ipaddress.IPv4Address(environ.get("REMOTE_ADDR", ""))
+        except (ValueError, TypeError):
+            respond(403)
+            return chunks
+        if (environ.get("wsgi.url_scheme") != "https" or time.time() >= cfg.expires_at
+                or not any(peer in network for network in cfg.networks)):
+            respond(403)
+            return chunks
+        route.rfile = environ["wsgi.input"]
+        route.server = SimpleNamespace(report_jobs=environ.get("awqm.report_jobs", report_jobs))
+        route.headers = environ.get("awqm.raw_headers")
+        if route.headers is None:
+            route.headers = Message()
+            for key, value in environ.items():
+                if key.startswith("HTTP_") or key in ("CONTENT_TYPE", "CONTENT_LENGTH"):
+                    if value:
+                        route.headers[key.removeprefix("HTTP_").replace("_", "-")] = value
+        target = environ.get("awqm.request_target")
+        if target is None:
+            target = quote(environ.get("PATH_INFO", "/"), safe="/")
+            query = environ.get("QUERY_STRING")
+            if query:
+                target += "?" + query
+        route.path = target
+        request = environ.get("REQUEST_METHOD")
+        if request == "GET":
+            if urlsplit(route.path).path == "/api/events/updates":
+                status, stream = route._open_events()
+                if stream is not None:
+                    try:
+                        start_response("200 OK", route.response_headers("text/event-stream; charset=utf-8"))
+                    except BaseException:
+                        stream.close()
+                        raise
+                    return stream
+                respond(status)
+            else:
+                route._diagnostic_get()
+        elif request == "POST":
+            route._diagnostic_post()
+        else:
+            respond(405, headers=(("Allow", "GET, POST"),))
+        return chunks
+    return app
+
+
+def diagnostic_wsgi_app(view, auth, audit, cfg, *, report_jobs, **options):
+    """Pure diagnostic WSGI adapter; production requires a trusted TLS ingress."""
+    return _diagnostic_wsgi(handler_for(view, auth, audit, cfg, **options), cfg, report_jobs)
+
 
 def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,operations=None,maintenance_status=None):
     worker=workers[cfg.controller]

@@ -5,6 +5,8 @@ select a target. The existing worker rechecks the current policy, active anchor,
 CPU, freshness and budget at execution. Restart never replays a reservation.
 """
 import hashlib,json,re,time
+from dataclasses import dataclass
+from types import MappingProxyType
 from threading import RLock
 from uuid import uuid4
 from .service_config import safe_path
@@ -15,6 +17,59 @@ POLICY={"version":1,"enabled":True,"authorized":True}
 HEX=re.compile(r"^[0-9a-f]{32}$")
 REQUEST=re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 class ReservationRejected(ValueError):pass
+
+
+@dataclass(frozen=True)
+class DiagnosticPreset:
+    tier: str
+    ttl_seconds: int
+    row_limit: int
+    command: str | None = None
+    reservation_seconds: int | None = None
+
+
+PRESETS = MappingProxyType({
+    "ap_diagnose": DiagnosticPreset("static", 300, 20, COMMAND, 180),
+    "client_diagnose": DiagnosticPreset("realtime", 20, 1),
+    "rf_diagnose": DiagnosticPreset("near_realtime", 90, 50),
+})
+_RECEIPT_LIMIT = 100
+
+
+def _snapshot_age_limit(observed_at, now, ttl):
+    if isinstance(observed_at, bool) or not isinstance(observed_at, (float, int)):
+        return 0
+    return max(0, int(ttl - (now - observed_at))) if 0 <= now - observed_at < ttl else 0
+
+
+def preset_snapshot(view, name, token, now):
+    """Project already-published data; no CLI, queue, lookup by address or raw rows."""
+    if not isinstance(name, str) or name not in PRESETS:
+        raise ReservationRejected("unknown_diagnostic_preset")
+    if not isinstance(token, str) or not HEX.fullmatch(token):
+        raise ReservationRejected("invalid_request")
+    preset = PRESETS[name]
+    if name == "ap_diagnose":
+        data = view.ap_radios(token, size=preset.row_limit)
+        remaining = _snapshot_age_limit(data.get("published_at"), now, preset.ttl_seconds)
+        # Only stable inventory labels qualify for a static snapshot. No live
+        # counters, raw output, or changing channel under this longer TTL.
+        fields = ("id", "ap_name", "band")
+        rows = [{k: row.get(k) for k in fields} for row in data["rows"][:preset.row_limit]]
+    elif name == "client_diagnose":
+        data = view.clients_page(token=token, size=preset.row_limit)
+        remaining = min(preset.ttl_seconds, data.get("refresh_after", 0)) if data["available"] else 0
+        rows = data["rows"]
+    else:
+        data = view.neighbors(token)
+        remaining = _snapshot_age_limit(data.get("observed_at"), now, preset.ttl_seconds) if data["available"] else 0
+        rows = data["rows"]
+    truncated = bool(data.get("truncated") or data.get("total", len(rows)) > preset.row_limit)
+    return {"preset": name, "read_only": True, "tier": preset.tier,
+            "ttl_seconds": preset.ttl_seconds, "row_limit": preset.row_limit,
+            "valid_for_seconds": remaining, "available": bool(remaining and rows),
+            "rows": rows[:preset.row_limit] if remaining else [],
+            "truncated": bool(remaining and truncated)}
 
 def bind_ap(wired_mac):
     from .collector import MAC
@@ -80,7 +135,7 @@ class ManualReservations:
                     "reason":j.reason if j else "job_history_evicted",
                     "joined":receipt["joined"],"queue_position":pos,
                     "can_cancel":bool(owned and j.status in ("queued","deferred")),
-                    "collection_only":True,"epoch":self.epoch}
+                    "collection_only":True,"preset":"ap_diagnose","epoch":self.epoch}
 
     def list(self,user):
         with self.lock:
@@ -89,13 +144,15 @@ class ManualReservations:
             mine=sorted((r for r in self.receipts.values() if r["user"]==owner),
                         key=lambda r:r["accepted_at"],reverse=True)
             return {"enabled":not self.stop.is_set(),"epoch":self.epoch,
-                    "rows":[self._response(r) for r in mine[:100]],
+                    "rows":[self._response(r) for r in mine[:_RECEIPT_LIMIT]],
+                    "truncated":len(mine)>_RECEIPT_LIMIT,
                     "total":len(mine),"restart_replays":False}
 
     def reserve(self,user,epoch,request_id,token):
         if epoch!=self.epoch:raise ReservationRejected("service_instance_changed")
         if not isinstance(request_id,str) or not REQUEST.fullmatch(request_id) or not isinstance(token,str) or not HEX.fullmatch(token):
             raise ReservationRejected("invalid_request")
+        preset = PRESETS["ap_diagnose"]
         owner=self._owner(user)
         internal=("manual-"+self.journal.ref("owner-request",user,request_id) if self.journal is not None
                   else "manual-"+hashlib.sha256((self.epoch+"\0"+user+"\0"+request_id).encode("utf-8")).hexdigest())
@@ -147,9 +204,9 @@ class ManualReservations:
                 self.audit.record(user,"manual_job_request",token)
                 try:
                     if record:
-                        j=w.jobs.submit(internal,COMMAND,target["ap_name"],now,ttl=180,binding=target["binding"],
+                        j=w.jobs.submit(internal,COMMAND,target["ap_name"],now,ttl=preset.reservation_seconds,binding=target["binding"],
                                         context=context,receipt=record)
-                    else:j=w.submit_detail(internal,COMMAND,target["ap_name"],ttl=180,binding=target["binding"])
+                    else:j=w.submit_detail(internal,COMMAND,target["ap_name"],ttl=preset.reservation_seconds,binding=target["binding"])
                 except (ValueError,RuntimeError) as exc:raise ReservationRejected("queue_not_accepted") from None
                 receipt={**record,"receipt_id":rid,"user":owner,"token":token,
                     "internal_request":internal_key,"request_id":request_id,"job_id":j.job_id,

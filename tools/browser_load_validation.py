@@ -66,9 +66,16 @@ class Signals:
         self.received_at = None
         self.wanted = revision
 
-    def observe(self, socket):
-        def frame(raw):
-            if not isinstance(raw, str) or len(raw) > 256:
+    def observe(self, client, endpoint):
+        stream_ids = set()
+
+        def response(event):
+            if event["response"]["url"] == endpoint and event["response"]["status"] == 200:
+                stream_ids.add(event["requestId"])
+
+        def frame(event):
+            raw = event["data"]
+            if event["requestId"] not in stream_ids or not isinstance(raw, str) or len(raw) > 256:
                 return
             message = json.loads(raw)
             if message.get("type") != "publication" or message.get("available") is not True:
@@ -77,8 +84,15 @@ class Signals:
             if message.get("revision") == self.wanted and not self.received.is_set():
                 self.received_at = time.perf_counter()
                 self.received.set()
-        socket.on("framereceived", frame)
-        socket.on("close", lambda _: self.closed.set())
+
+        def end(event):
+            if event["requestId"] in stream_ids:
+                self.closed.set()
+
+        client.on("Network.responseReceived", response)
+        client.on("Network.eventSourceMessageReceived", frame)
+        client.on("Network.loadingFinished", end)
+        client.on("Network.loadingFailed", end)
 
 
 class TimedStore(Store):
@@ -154,9 +168,9 @@ def serve_inventory(root, store, capacity, report):
 async def login(context, url, number, signal, report):
     report.update(login_index=number+1,login_stage="open_login_page")
     page = await context.new_page()
-    def websocket(ws):
-        if ws.url == "wss://" + urlsplit(url).netloc + "/ws/updates":
-            signal.observe(ws)
+    client = await context.new_cdp_session(page)
+    signal.observe(client, url + "/api/events/updates")
+    await client.send("Network.enable")
     def failed(request):
         # Count only the relevant endpoints. Do not retain URLs, queries or
         # browser exception text. An aborted TLS connection has no HTTP status.
@@ -165,7 +179,6 @@ async def login(context, url, number, signal, report):
         if key:
             report[key] = report.get(key, 0) + 1
     page.on("requestfailed", failed)
-    page.on("websocket", websocket)
     page.set_default_timeout(15000)
     await page.goto(url)
     await page.locator('input[name=username]').fill(f"fixture-load-{number}")
@@ -184,9 +197,9 @@ async def login(context, url, number, signal, report):
     }""")
     await page.locator('#nav [data-view="observations"]').click()
     tabs = page.locator('#obs-hub [role="tab"]')
-    await tabs.nth(4).wait_for()
+    await tabs.nth(5).wait_for()
     require(await tabs.all_text_contents() ==
-            ["WLC", "AP", "Radio", "SSID·BSSID", "단말"], "observation tabs missing")
+            ["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"], "observation tabs missing")
     await page.locator('#obs-hub button[data-obs-tab="radios"]').click()
     require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "Radio",
             "radio tab not active")
@@ -195,7 +208,7 @@ async def login(context, url, number, signal, report):
     await page.locator("#obs-hub-radio-sort").select_option("name")
     await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     await page.wait_for_function(MATCHES, arg="")
-    report["login_stage"] = "initial_publication_wss"
+    report["login_stage"] = "initial_publication_sse"
     await asyncio.wait_for(signal.ready.wait(), 8)
     report["login_stage"] = "operator_identity"
     require(await page.locator("#role").inner_text() == "권한: operator", "operator identity missing")
@@ -245,7 +258,7 @@ async def render_read(page, url, query):
 
 
 async def publication_during_read(page, signal, url, view, publish):
-    """Hold an old HTTP result while the real WSS listener sees a new publication."""
+    """Hold an old HTTP result while the real SSE listener sees a new publication."""
     ready, release = threading.Event(), threading.Event()
     original = view.page
     query = "DEMO-AP-1987"
@@ -361,7 +374,7 @@ async def active_collection(pages, signals, url, view, report):
                     full_commit = max(commit_clock[rid][1] for rid in current)
                     async with operator_actions:
                         # No search/click may refresh the DOM during this timer.
-                        # The ordinary WSS listener and HTTPS refresh must do it.
+                        # The ordinary SSE listener and HTTPS refresh must do it.
                         revision = view.notification()["revision"] + 1
                         for signal in signals:
                             signal.arm(revision)
@@ -434,7 +447,7 @@ async def exercise(root, report, with_collection=False):
                     await route.abort()
                 signals = [Signals() for _ in range(USERS)]
                 last_publish = time.monotonic()
-                report["phase"] = "native_login_and_wss"
+                report["phase"] = "native_login_and_sse"
                 for index, signal in enumerate(signals):
                     if time.monotonic() - last_publish >= 6:
                         await asyncio.to_thread(publish)
@@ -448,7 +461,7 @@ async def exercise(root, report, with_collection=False):
                         report["phase"] = "publication_during_read"
                         await publication_during_read(pages[0], signal, url, view, publish)
                         report["deferred_refresh"] = True
-                        report["phase"] = "native_login_and_wss"
+                        report["phase"] = "native_login_and_sse"
                 report["authenticated_sessions"] = len(pages)
                 report["phase"] = "concurrent_browser_render"
                 samples, searches, dashboards = [], [], []
@@ -464,8 +477,8 @@ async def exercise(root, report, with_collection=False):
                             *(render_read(page, url, query) for page, query in zip(pages, queries)))
                         intervals = result[1:]
                         await asyncio.wait_for(asyncio.gather(*(s.received.wait() for s in signals)), 8)
-                        wss = [signal.received_at - start for signal in signals]
-                        report.update(wss_notifications=len(wss), wss_max_seconds=round(max(wss), 6))
+                        sse = [signal.received_at - start for signal in signals]
+                        report.update(sse_notifications=len(sse), sse_max_seconds=round(max(sse), 6))
                     else:
                         intervals = await asyncio.gather(*(render_read(page, url, query)
                                                            for page, query in zip(pages, queries)))
@@ -483,7 +496,7 @@ async def exercise(root, report, with_collection=False):
                     report["phase"] = "passive_adjacent_publications"
                     for count in range(2):
                         # A heartbeat just before a Radio change must not swallow the
-                        # next WSS-triggered read. No operator action or timer advance.
+                        # next SSE-triggered read. No operator action or timer advance.
                         async with pages[0].expect_response(lambda r: r.url.startswith(url + "/api/radios?"),
                                                            timeout=2000) as pending:
                             await asyncio.to_thread(publish)
@@ -507,7 +520,7 @@ async def exercise(root, report, with_collection=False):
                 require(not external_requests, "fixture attempted external network access")
                 report.update(external_http_requests=0, revoked_sessions=1, remaining_sessions=9,
                               phase="timing_gate")
-                require(report["render_p95_seconds"] <= 2 and report["wss_max_seconds"] <= 2,
+                require(report["render_p95_seconds"] <= 2 and report["sse_max_seconds"] <= 2,
                         "browser render or publication latency exceeded two seconds")
             finally:
                 await browser.close()

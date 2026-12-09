@@ -14,6 +14,31 @@ from .auth import AuthDenied
 
 class Busy(RuntimeError):pass
 
+class _ReservedEvents:
+    """A WSGI iterable that releases its slot even if closed before first read."""
+    def __init__(self, frames, slot):
+        self._frames = frames
+        self._slot = slot
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        try:
+            return next(self._frames)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self._slot is not None:
+            slot, self._slot = self._slot, None
+            try:
+                self._frames.close()
+            finally:
+                slot.__exit__(None, None, None)
+
+
 class Notifications:
     def __init__(self,view,auth,cfg,stop=None,limit=10,clock=time.monotonic):
         if type(limit) is not int or not 1<=limit<=10:raise ValueError("invalid websocket limit")
@@ -28,6 +53,40 @@ class Notifications:
         try:yield
         finally:
             with self.lock:self.active.discard(ident)
+    def open_events(self, token, *, ingress_stop=None):
+        slot = self.slot(token)
+        slot.__enter__()
+        return _ReservedEvents(self.event_bytes(token, ingress_stop=ingress_stop), slot)
+
+    def event_bytes(self, token, *, lifetime=300, interval=0.25, heartbeat=1, ingress_stop=None):
+        """Iterate bounded SSE control/publication frames. Never touch idle expiry."""
+        self.auth.session(token, touch=False)
+        yield b"retry: 3000\n\n"
+        began = self.clock()
+        last = None
+        next_heartbeat = began + heartbeat
+        while (not self.stop.is_set() and (ingress_stop is None or not ingress_stop.is_set())
+               and time.time() < self.cfg.expires_at):
+            now = self.clock()
+            if now - began >= lifetime:
+                return
+            try:
+                self.auth.session(token, touch=False)
+            except AuthDenied:
+                return
+            data = self.view.notification()
+            revision, available = data.get("revision"), data.get("available")
+            if type(revision) is int and revision >= 0 and type(available) is bool:
+                signature = (revision, available)
+                if signature != last:
+                    public = {"type": "publication", "revision": revision, "available": available}
+                    yield b"data: " + json.dumps(public, separators=(",", ":")).encode("ascii") + b"\n\n"
+                    last = signature
+            if now >= next_heartbeat:
+                yield b": keep-alive\n\n"
+                next_heartbeat = now + heartbeat
+            self.stop.wait(interval)
+
     def handshake(self,headers,version,path):
         if version!="HTTP/1.1" or path!="/ws/updates":raise ValueError("invalid upgrade request")
         if headers.get_all("Host")!=[self.cfg.authority] or headers.get_all("Origin")!=["https://"+self.cfg.authority]:
@@ -50,7 +109,7 @@ class Notifications:
         reply=ws.send(AcceptConnection(extra_headers=[(b"cache-control",b"no-store")]))
         return ws,reply
 
-    def run(self,sock,ws,reply,token):
+    def run(self,sock,ws,reply,token,*,ingress_stop=None):
         """After slot admission, write the upgrade and bounded frame loop.
 
         Only Ping/Pong/Close from the client are valid. wsproto parses frames;
@@ -69,7 +128,7 @@ class Notifications:
         try:
             while True:
                 now=self.clock()
-                if self.stop.is_set() or time.time()>=self.cfg.expires_at or now-began>=300:
+                if self.stop.is_set() or (ingress_stop is not None and ingress_stop.is_set()) or time.time()>=self.cfg.expires_at or now-began>=300:
                     close(1001);return
                 try:self.auth.session(token,touch=False)
                 except AuthDenied:close(1008);return

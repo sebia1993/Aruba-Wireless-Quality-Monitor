@@ -414,34 +414,56 @@ class Rollups:
             raise ValueError("invalid RF summary format")
         return obj
 
-    def build(self, *, group, band, bucket, step, watermark):
-        """Build only complete, closed calendar buckets. Refuse future windows."""
+    def prepare(self, *, group, band, bucket, step, watermark, cancel=None):
+        """Read/encode a closed bucket without a writer transaction."""
         if step not in STEPS or type(bucket) is not int or bucket % step or bucket + step > watermark:
             raise ValueError("RF bucket is not closed or aligned")
-        with self.raw._write():
-            rows = []
-            for row in self.raw.read(group=group, band=band, start=bucket, end=bucket + step):
-                if len(rows) >= MAX_BUCKET_SAMPLES:
-                    return False
-                rows.append(row)
-            raw = json.dumps([astuple(row) for row in rows], allow_nan=False, separators=(",", ":")).encode()
-            if len(raw) > MAX_UNPACKED_BYTES:
-                return False
-            profile = json.dumps(sorted(metric_frequencies(rows).items()), separators=(",", ":"))
+        if cancel is not None and cancel.is_set():
+            return None
+        rows = []
+        for row in self.raw.read(group=group, band=band, start=bucket, end=bucket + step):
+            if ((len(rows) % 100 == 0 and cancel is not None and cancel.is_set())
+                    or len(rows) >= MAX_BUCKET_SAMPLES):
+                return None
+            rows.append(row)
+        raw = json.dumps([astuple(row) for row in rows], allow_nan=False, separators=(",", ":")).encode()
+        if len(raw) > MAX_UNPACKED_BYTES:
+            return None
+        profile = json.dumps(sorted(metric_frequencies(rows).items()), separators=(",", ":"))
+        events = zlib.compress(raw)
+        packed = (self._pack_summary(summarize_samples(rows, bucket, bucket + step))
+                  if self._has_summary_table() else None)
+        if cancel is not None and cancel.is_set():
+            return None
+        return (group, band, bucket, step, len(rows), events, profile, packed)
+
+    def publish_prepared(self, prepared):
+        """Atomically publish the two representations in the caller's write lease."""
+        group, band, bucket, step, size, events, profile, packed = prepared
+        self.db.execute("""
+            INSERT INTO rf_rollup_v1 VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(group_id,band,bucket_at,step) DO UPDATE SET
+            size=excluded.size,events=excluded.events,profile=excluded.profile
+        """, (group, band, bucket, step, size, events, profile))
+        if packed is not None:
             self.db.execute("""
-                INSERT INTO rf_rollup_v1 VALUES(?,?,?,?,?,?,?)
+                INSERT INTO rf_rollup_summary_v1 VALUES(?,?,?,?,?,?)
                 ON CONFLICT(group_id,band,bucket_at,step) DO UPDATE SET
-                size=excluded.size,events=excluded.events,profile=excluded.profile
-            """, (group, band, bucket, step, len(rows), zlib.compress(raw), profile))
-            if self._has_summary_table():
-                summary_obj = summarize_samples(rows, bucket, bucket + step)
-                packed = self._pack_summary(summary_obj)
-                if packed is not None:
-                    self.db.execute("""
-                        INSERT INTO rf_rollup_summary_v1 VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(group_id,band,bucket_at,step) DO UPDATE SET
-                        size=excluded.size,summary=excluded.summary
-                    """, (group, band, bucket, step, len(rows), packed))
+                size=excluded.size,summary=excluded.summary
+            """, (group, band, bucket, step, size, packed))
+
+    def build(self, *, group, band, bucket, step, watermark, cancel=None):
+        """Single-connection adapter, also used by offline/in-memory callers."""
+        revision = self.db.execute("PRAGMA data_version").fetchone()
+        prepared = self.prepare(group=group, band=band, bucket=bucket, step=step,
+                                watermark=watermark, cancel=cancel)
+        if prepared is None:
+            return False
+        with self.raw._write():
+            if ((cancel is not None and cancel.is_set())
+                    or self.db.execute("PRAGMA data_version").fetchone() != revision):
+                return False
+            self.publish_prepared(prepared)
         return True
 
     def build_summary(self, *, group, band, bucket, step, watermark):

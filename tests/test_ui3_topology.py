@@ -63,6 +63,22 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual([(g["confirmed"], g["held"]) for g in groups], [(1, 1), (1, 1), (0, 0)])
         self.assertEqual(groups[-1]["type"], "single")
 
+    def test_recently_confirmed_delayed_member_stays_without_confirming_link(self):
+        rows = [row(x, "leader" if x in "ae" else "member") for x in "abcdef"]
+        edges = [link("a", "b"), link("b", "c"), link("e", "f")]
+        delayed = {"from": "a", "to": "d", "reason": "time_unaligned",
+                   "retain_display_membership": True}
+        groups = self.groups(rows, edges, [delayed])
+        cluster = next(g for g in groups if g["id"] == "a")
+        self.assertEqual([r["id"] for r in cluster["rows"]], list("abcd"))
+        self.assertEqual(cluster["confirmed"], 2)
+        conflicting = {"from": "e", "to": "d", "reason": "peer_disagreement"}
+        groups = self.groups(rows, edges, [delayed, conflicting])
+        self.assertNotIn("d", [r["id"] for r in next(g for g in groups if g["id"] == "a")["rows"]])
+        ambiguous = {**delayed, "from": "e"}
+        groups = self.groups(rows, edges, [delayed, ambiguous])
+        self.assertTrue(any(g["type"] == "single" and g["id"] == "d" for g in groups))
+
     def test_partial_group_and_unconfirmed_candidate_never_imply_full_mesh(self):
         rows = [row(x, "leader" if x == "a" else "member") for x in "abcde"]
         groups = self.groups(rows, [link("a", "b"), link("b", "c")],
@@ -219,19 +235,34 @@ class PublicationBoundaryTests(unittest.TestCase):
         self.assertEqual(newer["membership"]["aligned_peer_observations"], 0)
         self.assertEqual(newer["cross_check"]["status"], "self_only")
 
+    def test_display_alignment_window_never_promotes_to_current(self):
+        for skew, retained in ((31, True), (90, True), (91, False)):
+            with self.subTest(skew=skew):
+                self.publish(at=1000, other_at=1000-skew)
+                data = self.read()
+                self.assertFalse(data["topology"]["links"])
+                edge, = data["topology"]["withheld_links"]
+                self.assertEqual(edge.get("retain_display_membership", False), retained)
+
+    def test_display_grace_does_not_turn_previous_membership_into_confirmed_link(self):
+        self.publish(at=885, other_at=900)
+        edge, = self.read(6)["topology"]["last_confirmed_links"]
+        self.assertIs(edge["retain_display_membership"], True)
+        self.assertIs(edge["current_confirmed"], False)
+
     def test_cpu_expires_independently_of_membership_and_publication(self):
-        self.publish(cpu_at=914)
+        self.publish(cpu_at=824)
         for elapsed, status in ((4, "observed"), (5, "stale"), (8, "stale")):
             data = self.read(elapsed)
             self.assertEqual(len(data["topology"]["links"]), 1)
             resource = data["controllers"][0]["resource_collection"]
             self.assertEqual(resource["cpu_status"], status)
-        self.assertEqual(resource.get("cpu_observed_at"), 914)
+        self.assertEqual(resource.get("cpu_observed_at"), 824)
 
     def test_desktop_cpu_fallback_uses_its_own_timestamp_not_latest_radio(self):
         self.view.publish({"expected_controllers": 1, "coherent_controllers": 1, "mapped_radios": 0}, ())
-        for stamp, status in ((910, "observed"), (909, "stale"), (1010, "stale")):
+        for stamp, status in ((700, "observed"), (699, "stale"), (1010, "stale")):
             data = summarize(self.view, {}, source="desktop", registered_controllers=["w1"],
                              controller_status=[{"id": "w1", "cpu": 0, "cpu_observed_at": stamp,
-                                                 "last_success_at": 1000}])
+                                                 "last_success_at": 1000, "cpu_interval_seconds": 120}])
             self.assertEqual(data["controllers"][0]["resource_collection"]["cpu_status"], status)

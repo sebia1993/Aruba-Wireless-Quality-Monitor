@@ -63,7 +63,7 @@ def check_layout(browser, url, output, size, scale, theme):
             if view in ("overview", "noc"):
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             if view == "observations":
-                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_count(5)
+                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
             if view == "incidents":
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(5)
                 expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")

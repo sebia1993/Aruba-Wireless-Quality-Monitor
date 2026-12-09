@@ -1,5 +1,6 @@
 from dataclasses import dataclass, replace
 from .model import Radio, number, delta
+from .rf_units import RF_TX_EIRP_DBM, RF_NOISE_DBM, RF_INTERFERENCE_PERCENT, RF_UTILIZATION_PERCENT
 
 def risk(v, warn, danger):
     return 100 if v >= danger else 50 if v >= warn else 0

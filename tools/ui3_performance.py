@@ -100,7 +100,7 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
             path = urlsplit(source).path
             label = trace.label(source)
             if label:
-                live_history[request] = {"request": label, "started": time.monotonic(), "status": None}
+                live_history[request] = {"request": label, "endpoint": path, "started": time.monotonic(), "status": None}
         request_paths[request] = path
         probe.start(request,path)
 
@@ -116,14 +116,16 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     def ended(request, failed=False):
         state = live_history.pop(request, None)
         if state is not None:
-            recent_history.append({"request": state["request"], "status": state["status"],
+            recent_history.append({"request": state["request"], "endpoint": state["endpoint"],
+                                   "started_seconds": trace.relative(state["started"]), "status": state["status"],
                                    "seconds": round(time.monotonic() - state["started"], 3),
                                    "failed": failed})
         request_paths.pop(request, None)
         probe.end(request)
 
     def browser_history():
-        active = [{"request": state["request"], "status": state["status"],
+        active = [{"request": state["request"], "endpoint": state["endpoint"],
+                   "started_seconds": trace.relative(state["started"]), "status": state["status"],
                    "seconds": round(time.monotonic() - state["started"], 3),
                    "timing_ms": {key: request.timing.get(key) for key in
                                  ("connectStart", "connectEnd", "requestStart", "responseStart", "responseEnd")}}
@@ -206,9 +208,20 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
         busy = page.locator("#content" if phase == "noc" else ".obs-hub-body")
         for tick in range(count + 1):
             t = time.perf_counter()
-            with page.expect_response(lambda response: response.url.endswith("/api/desktop/analysis")
-                                      and response.request.post_data_json["source"].startswith(endpoint)) as receipt:
-                page.locator("#refresh").click()
+            clicked=False
+            before=events[endpoint]
+            try:
+                with page.expect_response(lambda response: response.url.endswith("/api/desktop/analysis")
+                                          and urlsplit(response.request.post_data_json["source"]).path==endpoint) as receipt:
+                    page.locator("#refresh").click()
+                    clicked=True
+            except Exception:
+                print("Synthetic refresh timeout context: " + json.dumps({
+                    "phase":phase, "tick":tick, "endpoint":endpoint, "click_completed":clicked,
+                    "dispatches_since_click":events[endpoint]-before, "browser":browser_history(),
+                    "in_flight":probe.describe(probe.live),
+                }), file=sys.stderr, flush=True)
+                raise
             assert receipt.value.status == 200
             expect(busy).to_have_attribute("aria-busy", "false")
             if phase == "noc":
@@ -300,7 +313,7 @@ def run(cycles, soak_seconds):
     mock_disk = os.environ.get("AWQM_BENCH_FIXTURE_DISK") == "1"
     evidence = {"source_sha": code, "dirty": dirty, "disk_simulated": mock_disk, "synthetic": True,
                 "installed_app": False, "windows_dpi": False, "poll_seconds": 60}
-    trace = HistoryTrace()
+    trace = HistoryTrace(include_overview=True)
     with (observe_synthetic_history(trace), tempfile.TemporaryDirectory() as temp,
           local_server(Path(temp) / "profile") as (devices, wires, url, token)):
         diagnostics = devices.operations.diagnostics
@@ -319,7 +332,8 @@ def run(cycles, soak_seconds):
         evidence.update(slots_seconds=stats(list(done.values())), before=integrity(diagnostics.root),
                         wire_before_ui=wire_counts(wires))
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            path = os.environ.get("AWQM_VALIDATION_CHROMIUM")
+            browser = pw.chromium.launch(**({"executable_path":path} if path else {}))
             evidence["chromium"] = browser.version
             try:
                 page = browser.new_page(viewport={"width": 1366, "height": 768})

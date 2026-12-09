@@ -148,7 +148,7 @@ window.AwqmUnified = (() => {
     strict_window_elapsed: "엄격 분석 시간창 경과",
     approved: "현장 검증 유효",
     aos8_observed: "현재 AOS 8 관측값 기반 자동 평가 · 현장 미검증",
-    TABLE_ROW_COUNT_MISMATCH: "합계와 수신 행 수 불일치",
+    TABLE_SHADOW_MISMATCH:"두 파서의 표 해석이 다름", TABLE_ROW_COUNT_MISMATCH: "합계와 수신 행 수 불일치",
     CLI_RESPONSE_MIXED: "다른 명령 응답 혼입",
     CAPTURE_INCOMPLETE: "수신 경계 미확인",
     AMBIGUOUS_TABLE_BLOCKS: "반복 표 연속성 미확인",
@@ -211,6 +211,35 @@ window.AwqmUnified = (() => {
     self_not_connected: "자체 클러스터 상태 CONNECTED 아님",
     membership_unconfirmed: "클러스터 멤버십 미확정",
     raw_retired_hourly_boundary_required: "원본 7일 만료 구간 포함 (1시간/1일 집계 경계 기준 조회 권장)",
+    RESPONSE_EMPTY: "장비 응답이 비어 있음",
+    RESPONSE_INVALID: "응답 크기 또는 자료형 오류",
+    CLI_ERROR_RESPONSE: "CLI 오류 응답",
+    PAGING_INCOMPLETE: "페이지 표시 또는 제어문자가 남음",
+    TABLE_TITLE_MISSING: "예상 표 제목 없음",
+    TABLE_TITLE_AMBIGUOUS: "반복 표의 연속성 미확인",
+    TABLE_HEADER_MISMATCH: "반복 머리글의 열 구조 불일치",
+    TABLE_ROW_LAYOUT: "데이터 행 줄바꿈 또는 예상 밖의 구분선",
+    TABLE_FOOTER_AMBIGUOUS: "표 끝의 합계가 여러 번 나타남",
+    MULTIPLE_TABLE_BLOCKS: "여러 표 구획 감지",
+    UNEXPECTED_TRAILING_DATA: "알려진 범례·부가 통계 외의 데이터 감지",
+    TABLE_LEGEND_UNSUPPORTED: "미지원 범례 구조 감지",
+    CLI_BOUNDARY_UNCONFIRMED: "명령 응답 경계 미확인",
+    FIELD_INVALID: "필드 값 또는 단위를 해석할 수 없음",
+    AMBIGUOUS_COLUMN_BOUNDARY: "열 경계 불명확",
+    SCHEMA_VALIDATION_FAILED: "표에서 유효한 레코드를 변환할 수 없음",
+    PROMPT_TRUNCATION_SUSPECTED: "명령 응답이 프롬프트 경계에서 끊긴 것으로 추정",
+    observed: "관측 성공",
+    delayed: "갱신 지연",
+    failed: "수집 실패",
+    protection_withheld: "보호 보류",
+    not_run: "미실행",
+    unidentified: "식별 불가",
+    storage_failed: "저장 실패",
+    publication_delayed: "게시 지연",
+    parsed: "조회 성공",
+    success: "조회 성공",
+    disabled: "수집 비활성화",
+    configuration_unavailable: "설정 확인 불가",
   };
   const crossCheckLabels = {
     confirmed: "상호 확인",
@@ -248,7 +277,9 @@ window.AwqmUnified = (() => {
   }
   const radioObsOrder = ["observed","delayed","failed","protection_withheld","permission_denied","not_run","unidentified","storage_failed","publication_delayed"];
   function radioReasonLabel(code) {
-    return radioReasonLabels[code] || code || "세부 사유 미확인";
+    if (typeof code !== "string" || !code) return "세부 사유 미확인";
+    if (Object.hasOwn(radioReasonLabels,code)) return radioReasonLabels[code];
+    return /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(code) ? "세부 사유 미확인 ("+code+")" : "세부 사유 미확인";
   }
   function radioObservationText(row) {
     const status = row?.observation_status || (row?.freshness === "observed" ? "observed" : "delayed");
@@ -534,6 +565,37 @@ window.AwqmUnified = (() => {
       }
     }
     components("current", "cluster");
+    // Retained evidence is for card membership only, not connected-link counts.
+    // Never bridge established groups on a historical edge or hide observed conflicts.
+    if (data.available === true && !data.paused) {
+      const choices = new Map(), bad = new Set();
+      for (const edge of edges) {
+        if (["peer_disagreement","membership_issue_observed"].includes(edge.reason)) {
+          bad.add(edge.from); bad.add(edge.to);
+        }
+        if (edge.kind === "current" || !["time_unaligned","unidirectional_only","membership_stale_or_unconfirmed"].includes(edge.reason)) continue;
+        for (const [id, peer] of [[edge.from,edge.to],[edge.to,edge.from]]) {
+          const g = assigned.get(peer), row = rows.get(id), target = rows.get(peer);
+          if (!g || assigned.has(id) || g.type !== "cluster") continue;
+          const a = row.display_group, b = target.display_group;
+          const configured = a?.type === "cluster" && b?.type === "cluster" && a.id === b.id;
+          if ((a || b) && !configured) continue;
+          if (!edge.retain_display_membership && !(configured && edge.kind === "held")) continue;
+          if (["peer_disagreement","self_issue_observed","peer_issue_observed"].includes(row.membership?.state)) continue;
+          const entries = choices.get(id) || new Map();
+          const label = edge.reason === "time_unaligned" ? "시각 재정렬 중" : "교차 확인 대기";
+          if (label === "시각 재정렬 중" || !entries.has(g)) entries.set(g,label);
+          choices.set(id,entries);
+        }
+      }
+      for (const [id, candidates] of choices) {
+        if (candidates.size !== 1 || bad.has(id)) continue;
+        const [[g, label]] = candidates;
+        g.rows.push(rows.get(id)); g.rows.sort(byId);
+        (g.retained ||= new Map()).set(id,label);
+        assigned.set(id,g);
+      }
+    }
     for (const members of configs.values()) {
       if (members[0].display_group.type !== "ha") continue;
       const remaining = members.filter(r => !assigned.has(r.id));
@@ -586,7 +648,8 @@ window.AwqmUnified = (() => {
     const ssh = row.ssh_connection?.status;
     if (data.paused || ssh === "paused") return {text:"일시 중지",tone:"warn"};
     if (ssh === "auth_blocked") return {text:"인증 보류",tone:"warn"};
-    if (ssh === "disconnected" || ssh === "reconnecting") return {text:"SSH 중단",tone:"warn"};
+    if (ssh === "reconnecting") return {text:"재연결 중",tone:"warn"};
+    if (ssh === "disconnected") return {text:"SSH 중단",tone:"warn"};
     if (row.radio_db_status === "commit_failed") return {text:"저장 실패",tone:"warn"};
     if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:"warn"};
     if (row.resource_collection?.cpu_status === "stale" || row.resource_collection?.memory_status === "stale")
@@ -714,23 +777,24 @@ window.AwqmUnified = (() => {
   }
   function loadSummaryModel(data,slots){
     const ap=groupLoadEvidence(data.load?.ap,slots,true);
-    let client=groupLoadEvidence(data.load?.client,slots);
-    // Do not pair a retained/other round with a currently observed group.
+    const client=groupLoadEvidence(data.load?.client,slots);
+    // Keep complete evidence for each metric, without implying a shared round.
     const sameRound=ap&&client&&!ap.fallback&&ap.source&&ap.source===client.source&&
       Number.isSafeInteger(ap.membership)&&ap.membership===client.membership&&Math.abs(ap.at-client.at)<=30;
-    if(ap&&client&&!sameRound)client=null;
     const last = (load) => {
       const saved=load?.last_valid;
       if(!saved)return null;
       return groupLoadEvidence({...saved,data_source:"cluster_load",filter_scope:load.filter_scope},slots)?.at??null;
     };
-    return {ap,client,apLeader:groupLoadLeader(ap),clientLeader:groupLoadLeader(client),
+    return {ap,client,differentRounds:Boolean(ap&&client&&!sameRound),apLeader:groupLoadLeader(ap),clientLeader:groupLoadLeader(client),
       apLast:last(data.load?.ap),clientLast:last(data.load?.client)};
   }
   function renderGroupLoad(data,slots,noc,expanded,key){
     const model=loadSummaryModel(data,slots), box=node("section",null,"group-load-summary");
     const summary=node("p","Active AP 최다: "+model.apLeader+" · Active 단말 최다: "+model.clientLeader);
     if(model.ap?.fallback)summary.append(document.createTextNode(" · AP 인벤토리 근거 (Standby 미측정)"));
+    if(model.differentRounds)summary.append(document.createTextNode(
+      " · 단말 부하 시각 차이 있음 (AP "+time(model.ap.at)+" / 단말 "+time(model.client.at)+")"));
     const missing=[];
     if(!model.ap&&model.apLast!=null)missing.push("AP 마지막 완전 표본 "+time(model.apLast));
     if(!model.client&&model.clientLast!=null)missing.push("단말 마지막 완전 표본 "+time(model.clientLast));
@@ -808,9 +872,12 @@ window.AwqmUnified = (() => {
         mark.dataset.tone = state.tone;
         const first = node("span",null,"wlc-line");
         first.append(node("strong",host),node("span",role,"wlc-role"),mark);
+        if(g.retained?.has(row.id))first.append(node("span",g.retained.get(row.id),"card-scope-badge"));
         const resources = row.resource_collection || {};
         const value = key => !data.available || data.paused || ["stale","not_collected","unavailable"].includes(resources[key+"_status"]) || !Number.isFinite(row[key]) ? "—" : pct(row[key]);
-        const second = node("span", "CPU " + value("cpu") + " · MEM " + value("memory"),"wlc-values");
+        const staleCpu = resources.cpu_status === "stale" && Number.isFinite(row.cpu);
+        const second = node("span", "CPU " + (staleCpu ? pct(row.cpu)+" (지연)" : value("cpu")) + " · MEM " + value("memory"),"wlc-values");
+        if (staleCpu && Number.isFinite(resources.cpu_observed_at)) second.title = "CPU 마지막 측정 "+time(resources.cpu_observed_at);
         if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
         card.title = [host,role,state.text,second.textContent,summary.textContent].join(" · ");
         card.setAttribute("aria-description",card.title);
@@ -819,7 +886,7 @@ window.AwqmUnified = (() => {
         const needsCheck=["auth_blocked","disconnected","reconnecting"].includes(row.ssh_connection?.status) ||
           ["delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed"].includes(radio);
         if(needsCheck&&loadOptions?.diagnostics){
-          diagnostics.append(button(host+" · 수집 확인 필요",()=>loadOptions.diagnostics(row.id),"wlc-diag-"+row.id));
+          diagnostics.append(button(host+(row.ssh_connection?.status==="reconnecting"?" · 재연결 상태 보기":" · 수집 확인 필요"),()=>loadOptions.diagnostics(row.id),"wlc-diag-"+row.id));
         }
         nodes.append(card);
       }
@@ -1351,8 +1418,6 @@ window.AwqmUnified = (() => {
         } catch {actions.notify("이 창에서는 전체 화면을 사용할 수 없습니다.");}
       },"fullscreen");
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
-    } else {
-      if (actions.diagnostics) right.append(button("수집 진단", () => actions.diagnostics(), "open-diagnostics"));
     }
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
@@ -1397,8 +1462,16 @@ window.AwqmUnified = (() => {
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
     grid.append(channels);
     parent.append(grid);
-    if (radioObsBox) parent.append(radioObsBox);
-    if (clientBox) parent.append(clientBox);
+    if (radioObsBox) {
+      const d = node("details", null, "ui-collapsible-panel");
+      d.append(node("summary", "Radio 관측 및 검증 상태 상세 보기"), radioObsBox);
+      parent.append(d);
+    }
+    if (clientBox) {
+      const d = node("details", null, "ui-collapsible-panel");
+      d.append(node("summary", "단말 집계 상태 상세 보기"), clientBox);
+      parent.append(d);
+    }
     storage(data.storage);
   }
   function captureEvidence(info, callback) {

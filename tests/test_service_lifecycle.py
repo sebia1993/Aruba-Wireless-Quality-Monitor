@@ -166,7 +166,7 @@ class ServiceHostTests(unittest.TestCase):
         self.scm = win32service
         # Run the real pywin32 service entry point without registering an SCM handle.
         with patch.object(win32serviceutil.ServiceFramework, "__init__", return_value=None):
-            self.host = winservice.service_class()([])
+            self.host = winservice.service_class(service_runner=lambda *args: winservice.run_service(*args))([])
         self.host.ReportServiceStatus = Mock()
         self.logged = self.enterContext(patch("servicemanager.LogErrorMsg"))
 

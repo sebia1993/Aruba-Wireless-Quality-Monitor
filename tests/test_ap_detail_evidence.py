@@ -58,6 +58,20 @@ class TrafficTests(unittest.TestCase):
         self.assertIsNone(states["d"]["total_bytes"])
         self.assertEqual(report["status"],"partial")
 
+    def test_simultaneous_band_stays_with_measured_interval_after_roam(self):
+        first=obs("roaming-device",100,0,0)
+        last_5=replace(first,at=130,down=30_000_000)
+        first_24=replace(last_5,at=150,radio="r24",bss="b24",session="join-2")
+        rows=[first,last_5,first_24]
+        result=traffic_report(rows,A,90,160,max_gap=75)
+        self.assertEqual(result["devices"][0]["radio"],"r24")  # Current location.
+        pair=result["simultaneous"]
+        self.assertEqual((pair["start"],pair["at"],pair["down"]),(100,130,8))
+        self.assertEqual(pair["ranks"][0]["radio"],"r5")  # Measured location.
+        self.assertEqual(traffic_report(rows,A,90,160,radio="r5",max_gap=75)
+                         ["simultaneous"]["ranks"][0]["radio"],"r5")
+        self.assertIsNone(traffic_report(rows,A,90,160,radio="r24",max_gap=75)["simultaneous"])
+
     def test_sparse_windows_not_prorated_or_filled(self):
         a=obs("a",0,0,0)
         rows=[a,replace(a,at=60,down=60),replace(a,at=180,down=500),replace(a,at=230,down=550)]

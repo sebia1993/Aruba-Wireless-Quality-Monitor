@@ -4,7 +4,9 @@ This module intentionally holds only data structures, allowlisted reason codes,
 diagnostics serialization, and the legacy session adapter. It must not import
 SSH libraries or command-specific CLI parsers.
 """
+from collections import deque
 from dataclasses import dataclass, field
+from enum import Enum
 import inspect
 import json
 
@@ -12,6 +14,44 @@ from . import __version__
 from .cli_observation import new_run_id
 from .cli_structure import inspect_structure, public_structure
 from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
+
+class TerminalState(Enum):
+    AUTH_BANNER = "auth_banner"
+    OUTPUT = "output"
+    PAGING = "paging"
+    PROMPT_BOUNDARY = "prompt_boundary"
+    QUIET_WINDOW = "quiet_window"
+
+
+class TerminalStateMachine:
+    """Receive-boundary states with a memory-only trace of enum values.
+
+    The trace never receives terminal bytes, passwords, MACs, or identifiers.
+    The caller remains responsible for verified prompt and pager recognition.
+    """
+
+    def __init__(self, trace_limit=64):
+        self._trace = deque(maxlen=trace_limit)
+        self._body_state = TerminalState.OUTPUT
+
+    def _transition(self, state):
+        if not self._trace or self._trace[-1] is not state:
+            self._trace.append(state)
+
+    def begin(self, *, prompt_only):
+        self._body_state = TerminalState.AUTH_BANNER if prompt_only else TerminalState.OUTPUT
+        self._transition(self._body_state)
+
+    def candidate(self, *, pager):
+        self._transition(TerminalState.PAGING if pager else TerminalState.PROMPT_BOUNDARY)
+        self._transition(TerminalState.QUIET_WINDOW)
+
+    def resume_body(self):
+        self._transition(self._body_state)
+
+    def trace(self):
+        return tuple(self._trace)
+
 
 VALID_SOURCES = frozenset(("ssh", "offline", "synthetic", "legacy"))
 VALID_PROMPT_STATUS = frozenset(("matched", "absent", "lost"))
@@ -50,6 +90,7 @@ PARSE_REASON_LABELS = {
     "TABLE_ROW_LAYOUT": "데이터 행 줄바꿈 또는 예상 밖의 구분선",
     "TABLE_FOOTER_MISSING": "표 끝의 합계 없음",
     "TABLE_FOOTER_AMBIGUOUS": "표 끝의 합계가 여러 번 나타남",
+    "TABLE_SHADOW_MISMATCH": "검증 파서 간 표 해석이 다름",
     "TABLE_ROW_COUNT_MISMATCH": "합계와 수신한 행 수가 다름",
     "MULTIPLE_TABLE_BLOCKS": "여러 표 구획 감지",
     "UNEXPECTED_TRAILING_DATA": "알려진 범례·부가 통계 외의 데이터 감지",

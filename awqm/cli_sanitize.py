@@ -95,6 +95,47 @@ def normalize_terminal_body(raw_text, *, initial_column=0, max_chars=MAX_NORMALI
     return render_terminal(raw_text, initial_column=initial_column, max_chars=max_chars)
 
 
+def normalize_terminal_body_pyte(raw_text, *, initial_column=0, max_chars=MAX_NORMALIZED_CHARS):
+    """Cross-check a bounded ASCII transcript with an independent VT100 renderer.
+
+    The existing renderer remains authoritative; pyte cannot widen its accepted
+    control repertoire. Each input row is replayed on one non-scrolling screen,
+    keeping blank lines, trailing cells, and source line indices intact.
+    """
+    from pyte import Screen, Stream
+
+    if not raw_text.isascii() or initial_column != 0:
+        raise TerminalStructureUncertain()
+    reference = normalize_terminal_body(raw_text, max_chars=max_chars)
+    source_rows = raw_text.replace("\r\n", "\n").split("\n")
+    reference_rows = reference.split("\n")
+    if len(source_rows) != len(reference_rows):
+        raise TerminalStructureUncertain()
+    result = []
+    for line, expected in zip(source_rows, reference_rows):
+        if line == expected:
+            result.append(line)
+            continue
+        # Avoid wrapping or allocating an unbounded screen for cursor edits.
+        # Cursor-forward overshoot can matter before a later CR/EL2 rewrite.
+        width = len(line) * 8 + 1
+        for token in re.finditer(r"\x1b\[([0-9]*)C", line):
+            width += int((token[1] or "").lstrip("0") or "1")
+            if width > 65536:
+                break
+        width = max(width, len(expected) + 1)
+        if width > 65536:
+            raise TerminalStructureUncertain()
+        screen = Screen(width, 1)
+        Stream(screen).feed(line)
+        rendered = screen.display[0]
+        value = rendered[:len(expected)]
+        if value != expected or rendered[len(expected):].strip(" "):
+            raise TerminalStructureUncertain()
+        result.append(value)
+    return "\n".join(result)
+
+
 def sanitize_cli_output(raw_text: str, *, command=None) -> str:
     """Remove a copied command's verified outer frame after terminal replay."""
     if "--" in raw_text and ("\b" in raw_text or "\r\x1b[2K" in raw_text):

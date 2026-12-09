@@ -1,4 +1,4 @@
-"""Deterministic scheduling from actual read completion, independent of local persistence."""
+"""Deterministic round-start cadence and bounded quiet time after wire replies."""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -7,7 +7,7 @@ from awqm import device_monitor
 from awqm.device_monitor import CPU, MEMORY, DeviceMonitor
 from awqm.device_profiles import DeviceProfile
 from awqm.diagnostic import collect_readings
-from awqm.local_diagnostics import _BorrowedShell
+from awqm.local_diagnostics import SUPPLEMENTAL_ROUND_BUDGET, _BorrowedShell
 from tools.fixtures.fixture_session import FixtureSession
 
 
@@ -21,7 +21,7 @@ class Clock:
 
 
 class DesktopCadenceTests(unittest.TestCase):
-    def trial(self, rounds, *, update_on_publish=False, cancelled=False):
+    def trial(self, rounds, *, interval=60, update_on_publish=False, cancelled=False):
         clock = Clock()
         class Stop:
             done = False
@@ -54,14 +54,14 @@ class DesktopCadenceTests(unittest.TestCase):
                 ended = None
                 if block.get("optional"):
                     borrowed = _BorrowedShell(shell)
-                    borrowed.deadline = kwargs["started"]+30
+                    borrowed.deadline = kwargs["started"]+SUPPLEMENTAL_ROUND_BUDGET
                     borrowed.stopped = stopped
                     for _ in range(block["optional"]):
                         borrowed.run("show version")
                     ended = borrowed.last_reply_at
                 clock.now += block.get("after",0)
                 return False,ended
-        monitor = DeviceMonitor(lambda *a,**kw:shell,interval=60,diagnostics=Diagnostic())
+        monitor = DeviceMonitor(lambda *a,**kw:shell,interval=interval,diagnostics=Diagnostic())
         def record(_, __, **fields):
             if "sources" not in fields:
                 return
@@ -84,36 +84,42 @@ class DesktopCadenceTests(unittest.TestCase):
 
     def test_store_time_consumes_idle_gap_and_next_due_matches_actual_dispatch(self):
         rounds,waits,published = self.trial([{"after":6},{"after":6}])
-        self.assertEqual(rounds[1]["start"]-rounds[0]["last_reply"],60.5)
-        self.assertEqual(waits[0],54)
+        self.assertEqual(rounds[1]["start"]-rounds[0]["start"],60)
+        self.assertEqual(waits[0],46.5)
         self.assertEqual(published[0]["next"],1000+rounds[1]["start"])
         cpu = next(s for s in published[0]["sources"] if s["command"]==CPU)
         self.assertEqual(cpu["next_due_at"],published[0]["next"])
 
-    def test_last_of_multiple_supplemental_responses_starts_full_rest(self):
+    def test_normal_supplemental_replies_keep_round_start_cadence(self):
         rounds,waits,published = self.trial([{"before":3,"optional":2,"duration":7,"after":10},{}])
-        self.assertEqual(rounds[1]["start"]-rounds[0]["last_reply"],60)
-        self.assertEqual(waits[0],50)
+        self.assertEqual(rounds[1]["start"]-rounds[0]["start"],60)
+        self.assertEqual(waits[0],25.5)
         self.assertEqual(published[0]["next"],1000+rounds[1]["start"])
 
-    def test_delayed_final_wire_read_still_receives_a_full_interval_after_return(self):
+    def test_late_final_wire_reply_keeps_fifteen_seconds_of_quiet(self):
         # A slow transport can return later than its requested deadline. Never
         # approximate the device's completion using the predicted timeout.
-        rounds,waits,published = self.trial([{"optional":1,"duration":42,"after":4},{}])
-        self.assertEqual(waits[0],56)
-        self.assertEqual(rounds[1]["start"]-rounds[0]["last_reply"],60)
+        rounds,waits,published = self.trial([{"optional":1,"duration":65,"after":4},{}])
+        self.assertEqual(waits[0],11)
+        self.assertEqual(rounds[1]["start"]-rounds[0]["last_reply"],15)
         self.assertEqual(published[0]["next"],1000+rounds[1]["start"])
 
     def test_persistence_overrun_dispatches_once_and_then_schedules_from_new_read(self):
         rounds,waits,published = self.trial([{"after":130},{},{}])
-        self.assertEqual(waits[:2],[0,60])
+        self.assertEqual(waits[:2],[0,56.5])
         self.assertEqual(published[0]["next"],published[0]["at"])
-        self.assertEqual(rounds[2]["start"]-rounds[1]["last_reply"],60.5)
+        self.assertEqual(rounds[2]["start"]-rounds[1]["start"],60)
 
     def test_interval_change_during_persistence_and_cancel_during_wait(self):
         rounds,waits,published = self.trial([{"after":20,"set_interval":120},{},{}],update_on_publish=True)
-        self.assertEqual(waits[:2],[100,60])
+        self.assertEqual(waits[:2],[92.5,56.5])
         self.assertEqual(rounds[1]["start"],published[0]["next"]-1000)
         rounds,waits,_ = self.trial([{"after":2},{}],cancelled=True)
         self.assertEqual(len(rounds),1)
-        self.assertEqual(waits,[58])
+        self.assertEqual(waits,[50.5])
+
+    def test_short_injected_interval_does_not_inherit_production_cooldown(self):
+        rounds, waits, published = self.trial([{}, {}], interval=.25)
+        self.assertEqual(len(rounds), 2)
+        self.assertAlmostEqual(waits[0], .25)
+        self.assertAlmostEqual(published[0]["next"], 1000 + rounds[1]["start"])

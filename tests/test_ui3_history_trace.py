@@ -84,3 +84,19 @@ class HistoryTraceTests(unittest.TestCase):
         self.assertEqual({r["request"] for r in rows}, {trace.label(source)})
         self.assertNotIn("PRIVATE", json.dumps(rows))
         self.assertIsNone(trace.label("/api/history.csv?id=PRIVATE-ID"))
+
+    def test_overview_trace_is_opt_in_and_keeps_parameters_private(self):
+        source = "/api/operations/overview?controller=PRIVATE-ID"
+        self.assertIsNone(HistoryTrace().label(source))
+        trace = HistoryTrace(include_overview=True)
+        desktop = object.__new__(DesktopOperations)
+        def dispatch(obj, request):
+            return obj.overview(None, {})
+        with (patch.object(DesktopOperations, "dispatch", dispatch),
+              patch.object(DesktopOperations, "overview", return_value={"available": True}),
+              observe_synthetic_history(trace)):
+            self.assertEqual(desktop.dispatch({"source": source}), {"available": True})
+        rows = trace.snapshot()["recent"]
+        self.assertEqual([r["stage"] for r in rows], ["overview_projection", "desktop_dispatch"])
+        self.assertEqual({r["request"] for r in rows}, {trace.label(source)})
+        self.assertNotIn("PRIVATE-ID", json.dumps(rows))
