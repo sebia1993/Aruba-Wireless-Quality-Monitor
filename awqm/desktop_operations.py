@@ -89,12 +89,12 @@ class DesktopOperations:
         fields=request.get("fields")
         if "fields" not in request:
             if route=="/api/ap-focus":
-                q=query_fields(path,(),("state","q","impact","page"))
+                q=query_fields(path,(),("state","q","impact","controller","page"))
                 state=q.get("state","active")
                 if state not in {"active","ended"}:
                     raise ValueError("invalid focus status")
                 return 200,self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
-                                           page=int(q.get("page","1")))
+                                           controller=q.get("controller",""),page=int(q.get("page","1")))
             if route=="/api/ap-focus/location":
                 q=query_fields(path,{"anchor"})
                 fingerprint,_=self._focus_target(view,q["anchor"])
@@ -145,7 +145,8 @@ class DesktopOperations:
                         generation=data["generation"]
                     try:
                         location=self.focus.locations().get(fingerprint,"")
-                        item=self.focus.track(fingerprint,row["ap_name"],location,row["band"],generation=generation,
+                        item=self.focus.track(fingerprint,row["ap_name"],location,row["band"],
+                                              controller=row.get("controller",""),generation=generation,
                                               epoch=self._focus_epoch if generation is not None else None)
                     except BaseException:
                         if generation is not None:
@@ -277,7 +278,7 @@ class DesktopOperations:
                              "run_id": meta.run_id, "capture": meta.to_sidecar()})
         return rows
 
-    def desktop_observation_cache(self):
+    def desktop_observation_cache(self, *, include_tables=True):
         """Read-only snapshot of cached desktop DeviceMonitor AP/BSS/source tables (zero SSH)."""
         monitor = getattr(self.devices, "monitor", None)
         if monitor is None or not hasattr(monitor, "state"):
@@ -341,6 +342,8 @@ class DesktopOperations:
                 "sources": safe_sources,
                 "cluster_sources": self.cluster_sources(slot),
             }
+            if not include_tables:
+                continue
             ap_cols, ap_data = tables.get("AP", ((), ()))
             if ap_cols and ap_data:
                 for row in ap_data:
@@ -482,7 +485,7 @@ class DesktopOperations:
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
-                desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
+                desktop_cache=(lambda: self.desktop_observation_cache(include_tables=False)) if path.path == "/api/observations/diagnostics" else (self.desktop_observation_cache if path.path.startswith("/api/observations/") else None),
                 manual_available=manual_enabled,
                 rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,

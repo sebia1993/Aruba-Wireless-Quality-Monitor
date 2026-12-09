@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("settings");
 const unifiedShell = document.body.dataset.host === "desktop";
-let snapshot = null, selected = null, page = 0, view = "settings", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
+let snapshot = null, selected = null, page = 0, view = "settings", currentTab = "devices", busy = false, loading = false, sequence = 0, intervalEdited = false, alertsEdited = false, searchQuery = "";
 const observationFilters = createObservationFilters(() => { page = 0; refresh(); });
 let scopeKey = null, displayedRequest = null, observationMessage = "", bssOwner = null;
 const searchSources = {
@@ -82,7 +82,7 @@ function identityStatus(slot) {
 function syncDeviceMenus() {
   const devices = snapshot.slots;
   const labels = devices.map(deviceName);
-  for (const select of [$("slot"), $("observed-slot"), $("collection-slot")]) {
+  for (const select of [$("slot"), $("observed-slot"), $("collection-slot"), $("wlc-exception-slot")].filter(Boolean)) {
     if (!devices.length) {
       if (select.value !== "" || select.options.length !== 1 || select.options[0].text !== "등록된 장비 없음") {
         select.replaceChildren(new Option("등록된 장비 없음", ""));
@@ -117,16 +117,23 @@ function show(name) {
   if (unifiedShell && window.awqmNavigate) { window.awqmNavigate(name); return; }
   showDevicePanel(name);
 }
+function syncSettingsVisibility(tab = currentTab) {
+  const hasSlots = Boolean(snapshot?.slots?.length);
+  $("host-inputs").hidden = tab === "account";
+  $("device-health").hidden = tab === "account" || !hasSlots;
+  if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots;
+}
 function showDevicePanel(name, tab = "devices") {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
+  currentTab=tab;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
   const settings = name === "settings";
   const legacy = name === "operations";
   $("settings").hidden = !settings || !["devices", "account", "groups"].includes(tab);
   $("device-configuration").hidden = tab === "groups";
   $("group-panel").hidden = !settings || tab !== "groups";
-  $("host-inputs").hidden = $("device-health").hidden = tab === "account";
+  syncSettingsVisibility(tab);
   $("operations").hidden = !legacy && !(settings && ["collection", "advanced", "data"].includes(tab));
   for (const section of ["collection", "advanced", "data"]) {
     $(section + "-settings").hidden = !legacy && tab !== section;
@@ -553,6 +560,7 @@ function render() {
   $("enable-local").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   $("open-service-dashboard").disabled=busy||!snapshot.handoff_pending||snapshot.local_ownership!=="idle";
   renderControls();
+  if (view === "settings") syncSettingsVisibility(currentTab);
   $("collection-ownership").textContent = $("local-ownership").textContent;
   groupEditor.sync();
   renderTestResults();
@@ -987,11 +995,15 @@ const groupEditor = (() => {
   $("group-reload").addEventListener("click", () => { if (discard()) load(current); });
   $("group-save").addEventListener("click", () => save(false));
   $("group-delete").addEventListener("click", () => save(true));
-  return {sync, reset, controls};
+  return {sync, reset, controls, isDirty: () => dirty};
 })();
 
 if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.dataset.view)show(e.target.dataset.view);});
 if (unifiedShell) {
+  window.awqmConfirmDiscardDeviceEdits = () => {
+    if (!edited && !groupEditor.isDirty() && !intervalEdited && !alertsEdited) return true;
+    return confirm("저장하지 않은 설정 변경이 있습니다. 이동하면 변경 내용이 유지되지 않을 수 있습니다. 계속할까요?");
+  };
   window.awqmDiagnosticsHelpers = {
     sourceStateText,
     diagnosticsCell,
@@ -1028,6 +1040,7 @@ $("collection-slot").addEventListener("change",()=>select($("collection-slot").v
 $("collection-start").addEventListener("click",()=>configure(true));
 $("collection-stop").addEventListener("click",()=>$("stop").click());
 $("slot").addEventListener("change",()=>select($("slot").value));
+if ($("wlc-exception-slot")) $("wlc-exception-slot").addEventListener("change",()=>select($("wlc-exception-slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
 $("observation-search").addEventListener("submit",e=>{

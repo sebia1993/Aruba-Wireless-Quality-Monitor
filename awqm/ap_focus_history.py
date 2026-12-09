@@ -28,9 +28,12 @@ class APFocusHistory:
         with self._db(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS episode(
                 id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, label TEXT NOT NULL, location TEXT NOT NULL,
-                band TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER,
+                band TEXT NOT NULL, controller TEXT NOT NULL DEFAULT '', started INTEGER NOT NULL, ended INTEGER,
                 provider_generation INTEGER, provider_epoch TEXT, final_down REAL, final_up REAL, final_at INTEGER,
                 CHECK(ended IS NULL OR ended>=started))""")
+            cols = {r[1] for r in db.execute("PRAGMA table_info(episode)").fetchall()}
+            if "controller" not in cols:
+                db.execute("ALTER TABLE episode ADD COLUMN controller TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_ap ON episode(fingerprint) WHERE ended IS NULL")
             db.execute("""CREATE TABLE IF NOT EXISTS note(
                 id INTEGER PRIMARY KEY, episode_id INTEGER NOT NULL REFERENCES episode(id) ON DELETE CASCADE,
@@ -50,7 +53,7 @@ class APFocusHistory:
 
     @staticmethod
     def _item(row):
-        return {key:row[key] for key in ("id","label","location","band","started","ended","impact",
+        return {key:row[key] for key in ("id","label","location","band","controller","started","ended","impact",
                                          "final_down","final_up","final_at")}
 
     @staticmethod
@@ -58,7 +61,7 @@ class APFocusHistory:
         return """SELECT e.*,COALESCE((SELECT n.impact FROM note n WHERE n.episode_id=e.id ORDER BY n.id DESC LIMIT 1),
                             'unknown') AS impact FROM episode e"""
 
-    def track(self, fingerprint, label, location, band, *, generation=None, epoch=None):
+    def track(self, fingerprint, label, location, band, *, controller="", generation=None, epoch=None):
         if type(fingerprint) is not str or not _FINGERPRINT.fullmatch(fingerprint) or band not in BANDS:
             raise ValueError("invalid focus target")
         if (generation is None) != (epoch is None) or (generation is not None and (
@@ -66,15 +69,16 @@ class APFocusHistory:
         )):
             raise ValueError("invalid focus provider receipt")
         label,location=_text(label,160),_text(location,160,empty=True)
+        controller=_text(controller,160,empty=True)
         with self._db(write=True) as db:
             old=db.execute(self._query()+" WHERE fingerprint=? AND ended IS NULL",(fingerprint,)).fetchone()
             if old is not None:
                 return self._item(old)
             if db.execute("SELECT COUNT(*) FROM episode WHERE ended IS NULL").fetchone()[0]>=MAX_ACTIVE:
                 raise FocusConflict("focus_capacity")
-            eid=db.execute("""INSERT INTO episode(fingerprint,label,location,band,started,provider_generation,provider_epoch)
-                          VALUES(?,?,?,?,?,?,?)""",
-                           (fingerprint,label,location,band,int(self._clock()),generation,epoch)).lastrowid
+            eid=db.execute("""INSERT INTO episode(fingerprint,label,location,band,controller,started,provider_generation,provider_epoch)
+                          VALUES(?,?,?,?,?,?,?,?)""",
+                           (fingerprint,label,location,band,controller,int(self._clock()),generation,epoch)).lastrowid
             return self._item(db.execute(self._query()+" WHERE id=?",(eid,)).fetchone())
 
     def locations(self):
@@ -155,16 +159,17 @@ class APFocusHistory:
                            (text,impact or old["impact"],now,eid,note_id))
         return self.detail(eid)
 
-    def list(self, *, ended=False, query="", impact=None, page=1):
+    def list(self, *, ended=False, query="", impact=None, controller="", page=1):
         query=_text(query,128,empty=True).casefold()
+        controller=_text(controller,160,empty=True)
         if type(page) is not int or not 1<=page<=10000 or (impact is not None and impact not in IMPACT):
             raise ValueError("invalid focus filters")
         with self._db() as db:
             db.create_function("casefold",1,str.casefold,deterministic=True)
             rows=db.execute("SELECT * FROM ("+self._query()+""") e
-              WHERE (e.ended IS NOT NULL)=? AND (? IS NULL OR e.impact=?)
+              WHERE (e.ended IS NOT NULL)=? AND (? IS NULL OR e.impact=?) AND (?='' OR e.controller=?)
               AND (?='' OR instr(casefold(e.label),?)>0 OR instr(casefold(e.location),?)>0
                OR EXISTS(SELECT 1 FROM note n WHERE n.episode_id=e.id AND instr(casefold(n.text),?)>0))
               ORDER BY COALESCE(e.ended,e.started) DESC,e.id DESC LIMIT 51 OFFSET ?""",
-                            (int(ended),impact,impact,query,query,query,query,(page-1)*50)).fetchall()
+                            (int(ended),impact,impact,controller,controller,query,query,query,query,(page-1)*50)).fetchall()
             return {"rows":[self._item(row) for row in rows[:50]],"page":page,"has_next":len(rows)>50}

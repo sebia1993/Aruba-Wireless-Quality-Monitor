@@ -363,7 +363,9 @@ window.AwqmDiagnosticCharts = (() => {
       jobsPanel,
       historyChart,
       physicalApPanel,
-      drawTrend
+      drawTrend,
+      manualAttempts,
+      jobPost
     };
   }
 

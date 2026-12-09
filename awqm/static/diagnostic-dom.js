@@ -289,7 +289,7 @@ window.AwqmDiagnosticDom = (() => {
     }
     t.append(b);
     wrap.append(t);
-    configureTable(t, schemaId, requiredIndices);
+    if (schemaId !== false) configureTable(t, schemaId, requiredIndices);
     for (const named of t.querySelectorAll("button[data-focus-key]")) named.title = named.textContent;
     t.addEventListener("click", event => {
       const row = event.target.closest("tbody tr");

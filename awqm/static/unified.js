@@ -1351,8 +1351,6 @@ window.AwqmUnified = (() => {
         } catch {actions.notify("이 창에서는 전체 화면을 사용할 수 없습니다.");}
       },"fullscreen");
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
-    } else {
-      if (actions.diagnostics) right.append(button("수집 진단", () => actions.diagnostics(), "open-diagnostics"));
     }
     parent.append(header);
     const kpis=node("div",null,"kpis ui-kpis");
@@ -1397,8 +1395,16 @@ window.AwqmUnified = (() => {
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
     grid.append(channels);
     parent.append(grid);
-    if (radioObsBox) parent.append(radioObsBox);
-    if (clientBox) parent.append(clientBox);
+    if (radioObsBox) {
+      const d = node("details", null, "ui-collapsible-panel");
+      d.append(node("summary", "Radio 관측 및 검증 상태 상세 보기"), radioObsBox);
+      parent.append(d);
+    }
+    if (clientBox) {
+      const d = node("details", null, "ui-collapsible-panel");
+      d.append(node("summary", "단말 집계 상태 상세 보기"), clientBox);
+      parent.append(d);
+    }
     storage(data.storage);
   }
   function captureEvidence(info, callback) {
