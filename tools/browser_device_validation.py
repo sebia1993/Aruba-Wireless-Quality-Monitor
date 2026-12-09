@@ -179,6 +179,7 @@ def verify_capture(browser):
                 and request.post_data_json.get("action") == action)
 
     def save_password(page, password):
+        page.locator('[data-settings-tab="account"]').click()
         page.locator("#password").fill(password)
         with page.expect_response(lambda response: action_response(response, "/api/desktop/devices", "configure")) as pending:
             page.locator("#save").click()
