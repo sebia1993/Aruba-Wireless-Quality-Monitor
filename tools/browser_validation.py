@@ -532,10 +532,17 @@ def browser_test(output, display_channels=()):
                             page.set_default_timeout(12000)
                             errors=[];frames=[]
                             page.on("pageerror",lambda error:errors.append(True))
-                            def observe_ws(ws):
-                                if ws.url=="wss://"+cfg.authority+"/ws/updates":
-                                    ws.on("framereceived",lambda frame:frames.append(frame))
-                            page.on("websocket",observe_ws)
+                            client = context.new_cdp_session(page)
+                            stream_ids = set()
+                            def observe_response(event):
+                                if event["response"]["url"] == url + "/api/events/updates" and event["response"]["status"] == 200:
+                                    stream_ids.add(event["requestId"])
+                            def observe_sse(event):
+                                if event["requestId"] in stream_ids:
+                                    frames.append(event["data"])
+                            client.on("Network.responseReceived", observe_response)
+                            client.on("Network.eventSourceMessageReceived", observe_sse)
+                            client.send("Network.enable")
                             login(page,url,"operator")
                             expect(page.locator("#content .kpis")).to_be_visible()
                             toggle=page.locator("#theme-toggle")
@@ -722,11 +729,11 @@ def browser_test(output, display_channels=()):
                             until=time.monotonic()+5
                             while not frames and time.monotonic()<until:
                                 page.wait_for_timeout(100)
-                            require(bool(frames),"no actual browser WebSocket frame")
+                            require(bool(frames),"no actual browser SSE message")
                             require(any(json.loads(frame).get("type")=="publication" for frame in frames
                                         if isinstance(frame,str) and frame.startswith("{")),
-                                    "missing publication frame")
-                            expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 연결됨")
+                                    "missing publication event")
+                            expect(page.locator("#ws-status")).to_have_text("실시간 갱신: 연결됨", timeout=12000)
                             if theme=="dark":
                                 toggle.click()
                             expect(toggle).to_have_text("테마: 라이트")
@@ -743,7 +750,7 @@ def browser_test(output, display_channels=()):
                             toggle.click()
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
-                            # Closing live WebSocket must not break HTTP fallback queries.
+                            # Closing the live EventSource must not break HTTP fallback queries.
                             page.evaluate("if(updateSocket)updateSocket.close()")
                             with page.expect_response(lambda reply: "/api/radios?" in reply.url and reply.status == 200):
                                 page.locator("#refresh").click()

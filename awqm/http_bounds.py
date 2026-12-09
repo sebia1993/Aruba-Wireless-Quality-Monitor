@@ -25,6 +25,7 @@ class ConnectionDeadline:
     def __init__(self,connection,seconds):
         if not 0<seconds<=60:raise ValueError("invalid HTTP lifetime")
         self.connection=connection
+        self.end = time.monotonic() + seconds
         self.lock=threading.Lock()
         self.active=True;self.expired=False
         self.timer=threading.Timer(seconds,self._expire)
@@ -36,6 +37,9 @@ class ConnectionDeadline:
             self.active=False;self.expired=True
             try:self.connection.shutdown(socket.SHUT_RDWR)
             except OSError:pass
+    def remaining(self):
+        return max(0.0, self.end - time.monotonic())
+
     def disarm(self):
         """Synchronize handoff so a cancelled timer cannot close a new WSS."""
         with self.lock:
@@ -145,3 +149,63 @@ class BoundedLocalHTTPServer(ThreadingHTTPServer):
                 self.shutdown_request(request)
             finally:
                 self.capacity.release()
+
+
+class _WSGIJob:
+    """One bounded application task dispatched independently of the TLS socket."""
+    def __init__(self, run, slots, timeout):
+        self.run = run
+        self.slots = slots
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+        self.expires_at = time.monotonic() + timeout
+
+    def service(self):
+        try:
+            if time.monotonic() < self.expires_at:
+                self.result = self.run()
+        except BaseException as exc:
+            self.error = exc
+        finally:
+            self.slots.release()
+            self.done.set()
+
+    def cancel(self):
+        self.slots.release()
+        self.done.set()
+
+
+class BoundedWSGIDispatcher:
+    """Waitress worker backend under AWQM's existing secure HTTP ingress."""
+    def __init__(self, workers=14, queued=10):
+        from waitress.task import ThreadedTaskDispatcher
+
+        if not 1 <= workers <= 24 or not 0 <= queued <= 24:
+            raise ValueError("invalid WSGI worker limit")
+        self._capacity = threading.BoundedSemaphore(workers + queued)
+        self._lock = threading.Lock()
+        self._closed = False
+        self._dispatcher = ThreadedTaskDispatcher()
+        self._dispatcher.set_thread_count(workers)
+
+    def run(self, run, *, timeout):
+        with self._lock:
+            if timeout <= 0 or self._closed or not self._capacity.acquire(blocking=False):
+                return None
+            job = _WSGIJob(run, self._capacity, timeout)
+            self._dispatcher.add_task(job)
+        if not job.done.wait(timeout):
+            return None
+        if job.error is not None:
+            raise job.error
+        return job.result
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        # Request and stream admission have already stopped; give the bounded
+        # WSGI workers time to return before cancelling requests still queued.
+        self._dispatcher.shutdown(cancel_pending=True, timeout=5)

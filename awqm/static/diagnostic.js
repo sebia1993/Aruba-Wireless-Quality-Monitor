@@ -4290,10 +4290,10 @@ else{
 }
 
 function connectUpdates(){
-  // A session has one WSS slot. Detail tabs retain the HTTPS fallback.
-  if(desktopHost||detailRoute||expired||document.hidden||updateSocket||location.protocol!=="https:"||!("WebSocket" in window))return;
+  // A session has one event slot. Detail tabs retain the HTTPS fallback.
+  if(desktopHost||detailRoute||expired||document.hidden||updateSocket||location.protocol!=="https:"||!("EventSource" in window))return;
   let s;
-  try{s=new WebSocket("wss://"+location.host+"/ws/updates");}catch(e){setWsStatus("연결 불가");return;}
+  try{s=new EventSource("/api/events/updates");}catch(e){setWsStatus("연결 불가");return;}
   updateSocket=s;lastPublication=null;setWsStatus("연결 중");
   s.addEventListener("open",()=>{if(updateSocket===s&&!expired)setWsStatus("연결됨");});
   s.addEventListener("message",e=>{
@@ -4309,13 +4309,15 @@ function connectUpdates(){
       }
     }catch(e){}
   });
-  s.addEventListener("close",()=>{
+  s.addEventListener("error",()=>{
     if(updateSocket!==s)return;
-    updateSocket=null;lastSignal=0;
+    lastSignal=0;
     setWsStatus(expired?"세션 만료":document.hidden?"일시 중지":"재연결 대기");
-    if(!expired&&!document.hidden)updateTimer=setTimeout(()=>{updateTimer=null;connectUpdates();},8000);
+    if(s.readyState===EventSource.CLOSED){
+      updateSocket=null;
+      if(!expired&&!document.hidden)updateTimer=setTimeout(()=>{updateTimer=null;connectUpdates();},3000);
+    }
   });
-  s.addEventListener("error",()=>{try{s.close();}catch(e){}});
 }
 if(!desktopHost && sessionView){
   // Notify only that credentials may have changed. No session material
@@ -4346,7 +4348,7 @@ document.addEventListener("visibilitychange",async()=>{
 window.addEventListener("pagehide",closeUpdates);
 if(desktopHost)setWsStatus("저장 관측 주기 조회");
 connectUpdates();
-// Independent fallback also enforces expiry/staleness during a stalled WS.
+// Independent fallback also enforces expiry/staleness during a stalled event stream.
 setInterval(async()=>{
   if(expired||document.hidden)return;
   if(!desktopHost && sessionView && !await checkSession())return;
