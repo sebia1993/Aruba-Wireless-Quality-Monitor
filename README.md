@@ -71,9 +71,9 @@ python launcher.py --validate-cli radio local-output.txt
 ```
 Windows EXE에서도 동일하게 `AWQM.exe --validate-cli radio local-output.txt`를 사용할 수 있습니다. 명령 종류: radio, inventory, active, association, cpu, client, stats, bss. 기본 결과는 건수 또는 CPU 값이며 SSH에 연결하지 않습니다. 실제 CLI 결과는 사내 PC 밖으로 전송하지 않습니다. --detail 출력에는 식별 정보가 포함될 수 있으므로 주의하십시오.
 
-## 승인된 현장 검증용 1회 진단 (선택)
+## 현장 검증용 1회 진단 (선택)
 
-`AWQM.exe --collect-once --help`로 옵션을 확인합니다. 실제 접속은 운영자가 승인된 관리 IP와 검증된 known_hosts, 조회 계정을 제공하고 명시적으로 실행할 때만 수행합니다. 기존 승인된 운영 절차에 따르십시오. 진단 모드는 웹 서버를 열지 않으며, 실제 CLI/장비 호환성은 아직 미검증입니다. 자세한 절차는 [현장 진단 안내](docs/DIAGNOSTIC.md) 참고.
+`AWQM.exe --collect-once --help`로 옵션을 확인합니다. 실제 접속은 운영자가 승인된 관리 IP와 검증된 known_hosts, 조회 계정을 제공하고 명시적으로 실행할 때만 수행합니다. 1.0.37부터 별도 승인 옵션이 필요 없습니다. 진단 모드는 웹 서버를 열지 않으며, 실제 CLI/장비 호환성은 아직 미검증입니다. 자세한 절차는 [현장 진단 안내](docs/DIAGNOSTIC.md) 참고.
 
 ## Windows 진단 서비스 (현장 검증 후보 기능)
 
@@ -83,25 +83,25 @@ Windows EXE에서도 동일하게 `AWQM.exe --validate-cli radio local-output.tx
 
 기본적으로 웹은 비활성화됩니다. 운영자가 사내 승인된 IP/CIDR, 등록된 인증 WLC, 인증서 SAN 및 기존 개인 ID 권한을 보호된 config/web.json에 명시한 경우에만 서비스의 진단 조회 화면을 활성화합니다. Radio 필드 의미와 호환성은 아직 미검증이며 사용자 식별·자동 원인 판정은 제공하지 않습니다. [진단 웹 설정 및 제한](docs/DIAGNOSTIC_WEB.md).
 
-## 현장 검증 기반 Radio 품질 점수 (선택)
+## Radio 품질 점수와 위험 평가
 
-기본값은 미검증 진단 관측입니다. 운영자가 실제 장비의 측정값 의미와 식별 관계를 검증하고 보호된 로컬 검증 기록을 구성하면, 승인된 Radio에 대해서만 기존 균형형 점수/지속 위험 정책을 적용합니다. Host Key·OS·검증 기간이 일치하지 않으면 점수를 제공하지 않습니다. [현장 검증 및 활성화 조건](docs/FIELD_VALIDATION.md).
+1.0.37부터 등록된 ArubaOS 8 장비에서 별도 승인 파일 없이 Radio 품질과 지속 위험을 평가합니다. 화면은 자동 관측과 현장 검증을 구분합니다. [기본 관측과 선택 설정](docs/OBSERVED_DEFAULTS.md)을 참고하세요.
 
 ## Radio 위험 이력 및 운영자 검증
 
-승인된 Radio 통계의 지속 위험, 회복 관측, 확인 불가 및 관측 조건 변경 이력을 보존합니다. RF04(혼잡 관측)과 원인 미확인을 구분하며, 특정 단말이나 외부 간섭 원인은 확정하지 않습니다. 인증된 운영자는 근거 버전을 선택하여 검증 결과를 기록할 수 있습니다. [장애 관측·근거 검증 안내](docs/INCIDENTS.md).
+현재 Radio 통계의 지속 위험, 회복 관측, 확인 불가 및 관측 조건 변경 이력을 보존합니다. RF04(혼잡 관측)과 원인 미확인을 구분하며, 특정 단말이나 외부 간섭 원인은 확정하지 않습니다. 인증된 운영자는 근거 버전을 선택하여 검증 결과를 기록할 수 있습니다. [장애 관측·근거 검증 안내](docs/INCIDENTS.md).
 
-## 현장 승인 기반 단말 정밀 조회 (기본 비활성)
+## 단말 정밀 조회와 AP 집중 관측
 
-별도 client-validation.json으로 Radio 검증 및 Client Table 지표 의미·개인정보 처리 승인을 연결해야 합니다. 지속적인 Radio 혼잡 AP만 자동 정밀 조회 대상으로 선정합니다. 임시 식별자 기반 단말 품질 관측을 제공하며 MAC·SSID 원문은 단말 이력 DB에 저장하지 않습니다. 재전송·Airtime·실제 원인 기여는 아직 산정하지 않습니다. [단말 상세 수집 안내](docs/CLIENT_VALIDATION.md).
+지속적인 Radio 혼잡이 관측된 AP는 자동 조사 대상으로 선정합니다. 혼잡 여부와 관계없이 ☆를 눌러 [AP 집중 관측](docs/AP_FOCUS.md)을 시작할 수 있습니다. 단말별 바이트 카운터가 제공되면 송신·수신 Mbps를 표시합니다.
 
 ## RF Neighbor 오프라인 검증
 
 `AWQM.exe --validate-cli neighbors local-arm-neighbors.txt`로 AOS 8.9+ 형식의 저장된 ARM Neighbor 결과를 로컬에서 검사합니다. 채널 블록 중첩과 상관관계는 명시적으로 검증된 채널 구성과 직접 관측을 요구합니다. 현재 실제 Neighbor 자동 수집 및 장애 후보 통합은 활성화하지 않습니다. [RF 분석 계약](docs/RF_NEIGHBORS.md).
 
-## 별도 Station Stats 현장 검증 (기본 비활성)
+## Station Stats 구간 재시도 분석
 
-현장 승인된 단말 상세 수집에 한해 Station Stats의 성공 프레임 재시도 구간 분석을 별도 승인으로 활성화할 수 있습니다. 동일 접속 조건과 최소 프레임 수가 충족되지 않으면 미확인으로 표시합니다. Airtime 실측은 아직 활성화하지 않습니다. [Station Stats 검증 안내](docs/STATION_VALIDATION.md).
+동일 접속 조건과 최소 프레임 수를 충족하면 성공 프레임 재시도 비율을 표시합니다. 실제 Airtime이나 전송 실패율은 이 비율로 추정하지 않습니다.
 
 ## WLC 클러스터 상태 및 부하 관측
 
@@ -113,11 +113,11 @@ WLC별 CPU·Peer 상태 및 Active/Standby AP·단말 수를 종합 현황에서
 
 ## 선택적 RF Neighbor 실제 조회
 
-별도 현장 검증 기록을 통해 BSSID 지정 조회와 수신 Radio·채널 블록·OTA 시간을 검증한 경우에만 자동 RF Neighbor 조회가 가능하도록 연결했습니다. 실제 원인 확정이나 물리 위치 추정은 하지 않습니다. [RF Neighbor 검증 조건](docs/RF_NEIGHBORS.md).
+지속 혼잡 시 BSSID와 수신 Radio를 대조한 뒤 자동 조회합니다. 기본 분석의 시각은 수집 PC의 현지 시간대를 따릅니다. 자동 관측은 낮은 신뢰도의 후보로 구분합니다.
 
 ## 선택적 단말 접속 관측 이력
 
-현장 검증 및 개인정보/보존 승인, 별도 DPAPI 키가 있는 경우 관리자 전용 30일 단말 접속 관측 이력과 A/S-UAC 테이블 관측을 제공합니다. Radio와 분리된 association.db를 사용하며 원본 단말 식별 정보를 저장하지 않습니다. [설정 및 제약](docs/ASSOCIATION_HISTORY.md).
+단말 접속 이력은 가명으로 저장하며 Windows에서 보호된 키를 자동으로 준비합니다. 관리자 조회 범위는 최대 30일입니다. 자동 삭제는 별도 보존 정책을 따릅니다.
 
 ## 규모 검증 및 업데이트 준비
 
@@ -125,7 +125,7 @@ WLC별 CPU·Peer 상태 및 Active/Standby AP·단말 수를 종합 현황에서
 
 ## 선택적 수동 정밀 조사 예약
 
-현장 승인된 지속 혼잡 AP를 선택해 Client Table 조회를 예약하고, 동일 요청 재전송 및 자동 작업 중복 접수를 방지합니다. 실행 전 물리 AP 식별과 보호 정책을 다시 확인합니다. [수동 조사 및 제한](docs/MANUAL_JOBS.md).
+지속 혼잡이 관측된 AP를 선택해 Client Table 조회를 예약하고, 동일 요청 재전송 및 자동 작업 중복 접수를 방지합니다. 실행 전 물리 AP 식별과 보호 정책을 다시 확인합니다. [수동 조사 및 제한](docs/MANUAL_JOBS.md).
 
 ## Radio 관측 이력과 추세
 
@@ -149,15 +149,15 @@ AP 상세에서 원본 7일, 5분 집계 30일, 1시간 집계 365일 조회 및
 
 ## 선택적 단말 재시도 상관관계
 
-별도 현장 승인과 개인정보 검증 후 동일 Radio의 시간 정렬된 단말 품질 저하를 비교하여 RF03 간접 후보를 표시합니다. 단말 원인 확정 및 실측 Airtime은 제공하지 않습니다. [비교 기준 및 제한](docs/CLIENT_CORRELATION.md).
+동일 Radio의 시간 정렬된 단말 품질 저하를 비교하여 RF03 간접 후보를 표시합니다. 단말 원인 확정 및 실측 Airtime은 제공하지 않습니다. [비교 기준 및 제한](docs/CLIENT_CORRELATION.md).
 
 ## 선택적 RF03 집계 근거 보존
 
-별도 보존 승인 시 Radio 수준의 비교·저하 단말 수 및 관측 시각만 장애 이력에 기록합니다. 개인 단말 식별자 또는 원인 확정은 저장하지 않습니다. [승인 및 제한](docs/CLIENT_CORRELATION.md).
+Radio별 비교·저하 단말 수와 시각만 장애 이력에 남깁니다. 단말별 식별자는 집계에 저장하지 않습니다. 기존에 명시적으로 끈 설정을 유지합니다.
 
 ## 선택적 WLC 메모리·Datapath 관측
 
-별도 현장 검증과 승인 후 메모리 요약과 Datapath CPU별 1초·4초 사용률을 조회합니다. CPU 목록·검증 만료·보호 상태를 확인하며 64초 통계는 원인 판단에 사용하지 않습니다. [자원 관측 안내](docs/CONTROLLER_RESOURCES.md).
+메모리 요약과 Datapath CPU별 1초·4초 사용률을 조회합니다. 장비별 메모리 끄기 설정은 그대로 유지합니다. 64초 통계는 원인 판단에 사용하지 않습니다.
 
 ## 빌드 의존성 보안 검증
 
@@ -169,7 +169,7 @@ Windows 실행 파일에 포함된 의존성 버전을 별도 CI에서 취약점
 
 ## AP Standby / UAC DB 관측
 
-별도 현장 검증 후 AP Standby 및 UAC AP DB의 현재 물리 AP 일치 관측을 제공하며, 단말 UAC 또는 장애 상태로 단정하지 않습니다. [검증 및 제한](docs/AP_ANCHORS.md).
+AP Standby 및 UAC AP DB의 현재 물리 AP 일치 관측을 제공하며, 단말 UAC 또는 장애 상태로 단정하지 않습니다. [검증 및 제한](docs/AP_ANCHORS.md).
 
 ## HTTPS 요청 보호
 

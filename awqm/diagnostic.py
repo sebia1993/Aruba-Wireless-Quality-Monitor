@@ -350,9 +350,8 @@ def main():
     p.add_argument("--host",action="append",required=True,help="approved controller management IP, repeat for each registered controller")
     p.add_argument("--known-hosts",type=Path,required=True,help="existing trusted OpenSSH known_hosts; unknown keys rejected")
     p.add_argument("--data-dir",type=Path,required=True,help="approved protected local directory for diagnostic DB")
-    p.add_argument("--authorized",action="store_true",help="confirm operator approval for this limited read-only trial")
+    p.add_argument("--authorized",action="store_true",help=argparse.SUPPRESS)
     a=p.parse_args()
-    if not a.authorized:p.error("operator authorization must be explicit")
     try:hosts=[str(ipaddress.ip_address(x)) for x in a.host]
     except ValueError:p.error("management IP literals only")
     if not hosts or len(set(hosts))!=len(hosts):p.error("unique hosts required")

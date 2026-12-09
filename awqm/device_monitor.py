@@ -36,6 +36,22 @@ MEMORY_INTERVAL = 180
 PERIODS = {CPU: 1, RADIO: 1, ACTIVE: 2, INVENTORY: 10, ASSOCIATION: 5, BSS: 5}
 SOURCE_LABELS = {CPU: "CPU", RADIO: "Radio", ACTIVE: "활성 AP", INVENTORY: "AP 목록",
                  ASSOCIATION: "단말", BSS: "SSID / BSSID"}
+def local_period_seconds(command, base):
+    """Target interval shared by the desktop scheduler and settings read model."""
+    return MEMORY_INTERVAL if command == MEMORY else PERIODS[command] * base
+
+
+def local_period_plan(base):
+    if type(base) is not int or not 60 <= base <= 600:
+        raise ValueError("수집 주기는 60~600초 사이의 정수로 입력하세요.")
+    order = (CPU, RADIO, ACTIVE, ASSOCIATION, BSS, INVENTORY, MEMORY)
+    return [{"command": command,
+             "label": SOURCE_LABELS.get(command, "WLC 메모리"),
+             "seconds": local_period_seconds(command, base),
+             "factor": PERIODS.get(command)}
+            for command in order]
+
+
 OUTCOMES = {
     "parsed": "조회 성공", "permission_denied": "권한 부족", "unsupported": "명령 미지원",
     "parse_error": "응답 형식 미확인", "budget_deferred": "시간 한도로 보류",
@@ -313,6 +329,8 @@ class _Slot:
     active_token: str | None = None
     stopped: Event = field(default_factory=Event)
     session: object = None
+    retry_poll: bool = False
+    last_retry_poll: float | None = None
 
     def cancel(self):
         self.stopped.set()
@@ -321,7 +339,7 @@ class _Slot:
             if cancel is not None:
                 cancel()
         if self.pending is not None:
-            self.pending[-1].set_result("cancelled")
+            self.pending[9].set_result("cancelled")  # pending login Future; isolated-account flag follows
             self.pending = None
 
 
@@ -396,7 +414,7 @@ class DeviceMonitor:
         with self._lock:
             self._interval = seconds
 
-    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None):
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False):
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
@@ -429,7 +447,10 @@ class DeviceMonitor:
                 stale_isolated = isolated_entry.get("session")
             previous = self._states.get(profile.id)
             initial = _initial(profile)
-            if previous and previous.get("profile") == profile and previous.get("observed_at") is not None:
+            before=(previous or {}).get("profile")
+            same_target=before is not None and all(getattr(before,k)==getattr(profile,k)
+                                                  for k in ("id","host","fingerprint","known_hosts"))
+            if previous and same_target and previous.get("observed_at") is not None:
                 initial.update(tables=previous["tables"], row_filter_keys=previous["row_filter_keys"],
                                observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
@@ -437,7 +458,7 @@ class DeviceMonitor:
                                             isolated=False, isolation_reason=None, error_code=None)
             login = Future()
             request_token = secrets.token_hex(16)
-            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account)
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
@@ -614,6 +635,28 @@ class DeviceMonitor:
                 stale=state["observed_at"] is not None)
         return token
 
+    def request_poll(self, id):
+        """Coalesce explicit retry for one already connected local WLC."""
+        with self._changed:
+            slot = self._slots.get(id)
+            state = self._states.get(id, {})
+            if (slot is None or slot.session is None or slot.stopped.is_set() or
+                    state.get("retry_at") is not None or not state.get("running")):
+                return None
+            if state.get("current_command") is not None or slot.retry_poll:
+                return "collecting"  # observe the existing command/queued retry
+            now = time.monotonic()
+            if slot.last_retry_poll is not None and now-slot.last_retry_poll < 60:
+                return "scheduled"  # do not accelerate repeatedly
+            slot.retry_poll = True
+            slot.last_retry_poll = now
+            self._changed.notify_all()
+            return "requested"
+
+    def _poll_retry_pending(self, id, stopped):
+        slot = self._slots.get(id)
+        return slot is not None and slot.stopped is stopped and slot.retry_poll
+
     def stop(self, id):
         with self._lock:
             token = self._stop_locked(id)
@@ -713,15 +756,15 @@ class DeviceMonitor:
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
-    def _connect(self, profile, password, stopped, generation):
+    def _connect(self, profile, password, stopped, generation, isolated_account=False):
         stage_serial = False
         with self._changed:
             while True:
                 if stopped.is_set():
                     raise InterruptedError()
-                if self._login_disallowed(generation):
+                if not isolated_account and self._login_disallowed(generation):
                     raise _LoginBlocked()
-                verified = self._login_verified_generation == generation
+                verified = not isolated_account and self._login_verified_generation == generation
                 if not verified:
                     if not self._login_busy and self._login_inflight == 0:
                         if self._login_semaphore.acquire(blocking=False):
@@ -737,7 +780,7 @@ class DeviceMonitor:
         try:
             session = self._factory(profile, password, stopped=stopped)
             with self._changed:
-                if not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
+                if not isolated_account and not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
                     self._login_verified_generation = generation
             return session
         except paramiko.AuthenticationException as exc:
@@ -745,7 +788,7 @@ class DeviceMonitor:
             if str(exc) in ("Authentication timeout.", "Authentication failed: transport shut down or saw EOF"):
                 raise ConnectionError("SSH connection lost before authentication completed") from None
             with self._changed:
-                if not stopped.is_set() and generation == self._login_generation:
+                if not isolated_account and not stopped.is_set() and generation == self._login_generation:
                     self._login_blocked = True
                     self._login_verified_generation = None
             raise
@@ -815,10 +858,12 @@ class DeviceMonitor:
                 slot.active_host = request[0].host
                 slot.active_token = request[7]
                 stopped = slot.stopped = Event()
+                slot.retry_poll = False
+                slot.last_retry_poll = None
             self._monitor_request(slot, stopped, *request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False):
         id = profile.id
         if stale_isolated is not None:
             try:
@@ -841,7 +886,8 @@ class DeviceMonitor:
             try:
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
-                session = self._connect(profile, password, stopped, generation)
+                session = (self._connect(profile,password,stopped,generation,True) if isolated_account
+                           else self._connect(profile,password,stopped,generation))
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -955,7 +1001,7 @@ class DeviceMonitor:
             if result != "success" or not login.done():
                 report(result)
             with self._changed:
-                self._changed.wait_for(lambda: stopped.is_set() or self._login_disallowed(generation), timeout=delay)
+                self._changed.wait_for(lambda: stopped.is_set() or (not isolated_account and self._login_disallowed(generation)), timeout=delay)
             self._publish(id, stopped, status="재접속 중", connection="재접속 중", retry_at=None)
         if not login.done():
             login.set_result("cancelled")
@@ -981,6 +1027,14 @@ class DeviceMonitor:
         while not stopped.is_set():
             if self.diagnostics is not None:
                 self.diagnostics.check_ready()
+            with self._changed:
+                if self._poll_retry_pending(profile.id, stopped):
+                    self._slots[profile.id].retry_poll = False
+                    # An explicit retry only brings due ordinary commands forward.
+                    # Permission-denied/unsupported, existing memory policy and CPU
+                    # protection are enforced in the unchanged collection path.
+                    for cmd in PERIODS:
+                        due.pop(cmd, None)
             now = time.monotonic()
             commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
                 now >= due.get(entry[0], 0) and
@@ -1042,9 +1096,9 @@ class DeviceMonitor:
                 if name == "remaining":
                     continue
                 if name in PERIODS:
-                    due[name] = now + PERIODS[name] * self._interval
+                    due[name] = now + local_period_seconds(name, self._interval)
                 if name == MEMORY and result["status"] != "budget_deferred" and name in started_mono:
-                    due[name] = started_mono[name] + MEMORY_INTERVAL
+                    due[name] = started_mono[name] + local_period_seconds(name, self._interval)
                 outcomes[name] = result
                 if name in LOCAL_DETAIL:
                     # Detail observations exist only inside the in-memory local viewer.
@@ -1172,13 +1226,13 @@ class DeviceMonitor:
             pre_wall = time.time()
             pre_deadline = max(quiet_from, quiet_from + self._interval)
             command_schedule = {}
-            for cmd, period in PERIODS.items():
+            for cmd in PERIODS:
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
                     cmd_due = max(pre_deadline, due.get(cmd, pre_deadline))
                     next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
                 else:
                     next_at = None
-                command_schedule[cmd] = {"interval": period * self._interval, "next_due_at": next_at}
+                command_schedule[cmd] = {"interval": local_period_seconds(cmd, self._interval), "next_due_at": next_at}
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
@@ -1220,5 +1274,13 @@ class DeviceMonitor:
                     bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted))
                 return fields
             self._publish(profile.id, stopped, **fields)
-            stopped.wait(max(0, deadline - time.monotonic()))
+            remaining = max(0, deadline - time.monotonic())
+            with self._changed:
+                slot = self._slots.get(profile.id)
+                managed = slot is not None and slot.stopped is stopped
+                if managed:
+                    self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
+                                           timeout=remaining)
+            if not managed:
+                stopped.wait(remaining)
         return {}

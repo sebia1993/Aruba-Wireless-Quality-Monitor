@@ -109,7 +109,7 @@ class DeviceWindow:
         button(self.STOP, "조회 중지")
         label(self.ADV_TEXT, "운영 대시보드에서 클러스터와 AP 앵커, WLC 메모리와 데이터 경로, 주변 Radio, "
               "단말 상세·이력과 품질 점수를 확인할 수 있습니다.\r\n\r\n"
-              "표시되는 항목은 운영 계정의 역할, 현장 승인 설정과 장비의 지원 명령에 따릅니다.\r\n\r\n"
+              "표시되는 항목은 운영 계정의 역할, 수집 설정과 장비의 지원 명령에 따릅니다.\r\n\r\n"
               "실제 단말 Airtime은 현 버전에서 지원하지 않습니다.")
         label(self.ADV_URL, "")
         button(self.OPEN_HTTPS, "운영 HTTPS 대시보드 열기")

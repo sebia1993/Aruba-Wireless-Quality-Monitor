@@ -62,10 +62,10 @@ def load_config(root):
     path=safe_path(root,"config/service.json")
     if path.stat().st_size>128000:raise ValueError("configuration too large")
     d=json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(d,dict) or set(d)!={"version","mode","authorized","windows_account","site","known_hosts","controllers"}:
+    if not isinstance(d,dict) or set(d)-{"authorized"}!={"version","mode","windows_account","site","known_hosts","controllers"}:
         raise ValueError("invalid configuration schema")
-    if d["version"]!=1 or d["mode"]!="diagnostic" or d["authorized"] is not True:
-        raise ValueError("explicit diagnostic authorization required")
+    if d["version"]!=1 or d["mode"]!="diagnostic" or d.get("authorized",True) is not True:
+        raise ValueError("diagnostic mode disabled or invalid")
     account=d["windows_account"]
     if not isinstance(account,str) or not USER.fullmatch(account) or account.lower() in ("localsystem","system","localservice","networkservice"):
         raise ValueError("dedicated service account required")
@@ -108,11 +108,13 @@ def secret(target,decrypt=unprotect):
     return data["password"]
 
 def load_profile(cfg):
-    """Safe startup unless the protected local profile is explicitly enabled."""
+    """Use standard diagnostic cadence unless a local profile overrides it."""
     p=safe_path(cfg.root,"config/collection.json")
-    if not p.exists():return "safe"
+    if not p.exists():return "standard"
     if p.stat().st_size>4096:raise ValueError("collection profile too large")
     d=json.loads(p.read_text(encoding="utf-8"))
     if d=={"version":1,"profile":"safe"}:return "safe"
-    if d=={"version":1,"profile":"standard","authorized":True}:return "standard"
+    if isinstance(d,dict) and type(d.get("version")) is int and d.get("authorized",True) is True:
+        if {k:v for k,v in d.items() if k!="authorized"}=={"version":1,"profile":"standard"}:
+            return "standard"
     raise ValueError("unsupported or unauthorized collection profile")

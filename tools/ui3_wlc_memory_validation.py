@@ -32,6 +32,7 @@ def run():
                 page.on("pageerror",lambda e:errors.append(e.message))
                 page.goto(base+"/#settings="+token)
                 page.locator("#nav [data-view=observations]").click()
+                page.locator('[data-obs-tab="wlc"]').click()
                 wlc=page.locator('[data-focus-key="obs-wlc-WLC-1"]')
                 table=page.locator(".obs-hub-body")
                 expect(table).to_contain_text("60% · 마지막 성공")

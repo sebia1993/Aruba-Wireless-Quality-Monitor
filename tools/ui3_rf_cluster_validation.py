@@ -279,6 +279,17 @@ def _verify_desktop(pw):
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-8")
             _assert_no_overflow(p, "desktop-overview-1366")
 
+            band = p.get_by_label("클러스터 RF 요약 대역")
+            expect(band).to_have_value("5GHz")
+            band.select_option("2.4GHz")
+            expect(p.locator(".rf-overview-panel")).to_contain_text("2.4 GHz 최대 사용률")
+            expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
+            band.select_option("5GHz")
+            expect(p.locator(".rf-overview-panel")).to_contain_text("5 GHz 최대 사용률")
+            expect(p.locator(".rf-overview-panel")).to_contain_text("최근 24시간 최대")
+            card_a=p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')
+            expect(card_a.get_by_role("row", name=re.compile("5 GHz 최대 간섭률"))).to_be_visible()
+
             # NOC: pin Group A by UUID and verify it stays pinned across refresh
             p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
             p.locator("#noc-mode").click()
@@ -359,6 +370,7 @@ def _verify_desktop(pw):
             # Real browser downloads (.xlsx and .html) + exact cell-by-cell parity with rendered DOM!
             dom_util = _dom_table_rows(p, "utilization")
             dom_cli = _dom_table_rows(p, "clients")
+            dom_int = _dom_table_rows(p, "interference")
             with p.expect_download() as dl_x:
                 p.locator("#rf-export-xlsx").click()
             xlsx_path = dl_x.value.path()
@@ -376,6 +388,7 @@ def _verify_desktop(pw):
             hp.feed(html_raw)
             assert hp.tables[1][1:] == dom_util, "Desktop HTML util != DOM"
             assert hp.tables[2][1:] == dom_cli, "Desktop HTML clients != DOM"
+            assert hp.tables[3][1:] == dom_int and _parse_xlsx_rows(xlsx_path,4)[1:] == dom_int, "Desktop interference exports differ"
             for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
                 assert secret_s not in html_raw, f"Leaked {secret_s} in HTML export"
 
@@ -504,6 +517,7 @@ def _verify_service_https(pw):
                 # Service HTTPS ReportJobs download (.xlsx + .html) matches rendered DOM cells
                 dom_util = _dom_table_rows(p, "utilization")
                 dom_cli = _dom_table_rows(p, "clients")
+                dom_int = _dom_table_rows(p, "interference")
                 with p.expect_download() as dl_x:
                     p.locator("#rf-export-xlsx").click()
                 xlsx_path = dl_x.value.path()
@@ -518,6 +532,7 @@ def _verify_service_https(pw):
                 hp.feed(html_raw)
                 assert hp.tables[1][1:] == dom_util, "Service HTTPS HTML util != DOM"
                 assert hp.tables[2][1:] == dom_cli, "Service HTTPS HTML clients != DOM"
+                assert hp.tables[3][1:] == dom_int and _parse_xlsx_rows(xlsx_path,4)[1:] == dom_int, "Service interference exports differ"
                 for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
                     assert secret_s not in html_raw, f"Operator leaked {secret_s}"
 

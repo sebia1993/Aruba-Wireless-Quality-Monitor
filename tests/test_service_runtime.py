@@ -22,9 +22,11 @@ class ConfigTests(unittest.TestCase):
             w.session.run.side_effect=lambda *a,**k:calls.append(a)
             # The independent evidence and anchor gates already passed. Remove
             # the local grant between reservation and the worker's dispatch.
+            for policy in ("manual-detail","neighbor-validation"):
+                (path/"config"/(policy+".json")).write_text('{"version":1,"enabled":false}',encoding="utf8")
             with patch.object(w,"_live_detail_allowed",return_value=True),patch.object(w,"_detail_target",return_value=True), \
-                 patch("awqm.service_runtime.load_approvals",return_value={"w1":w.field_approval}), \
-                 patch("awqm.service_runtime.load_client_approvals",return_value={"w1":w.client_approval}):
+                 patch("awqm.service_runtime.defaults.radios",return_value={"w1":w.field_approval}), \
+                 patch("awqm.service_runtime.defaults.clients",return_value={"w1":w.client_approval}):
                 for request,name,target in (("manual-private","show ap debug client-table","AP1"),
                                             ("neighbor-test","show ap arm neighbors bssid","02:00:00:00:00:ab")):
                     job=w.submit_detail(request,name,target)
@@ -51,6 +53,9 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):secret(u,lambda x:x[8:])
             for bad in ("../x","C:/x","secrets/../x","//host/file","secrets/x:ads"):
                 with self.assertRaises(ValueError):safe_path(p,bad)
+            del c["authorized"]
+            (p/"config/service.json").write_text(json.dumps(c))
+            self.assertEqual(load_config(p),cfg)
             c["authorized"]=False;(p/"config/service.json").write_text(json.dumps(c))
             with self.assertRaises(ValueError):load_config(p)
     def test_six_configured_controllers_reach_service_and_diagnostic_collection(self):
@@ -132,9 +137,24 @@ class ConfigTests(unittest.TestCase):
         from awqm.service_config import load_profile
         with tempfile.TemporaryDirectory() as root:
             p,c=self.make(root);cfg=load_config(p)
-            self.assertEqual(load_profile(cfg),"safe")
+            self.assertEqual(load_profile(cfg),"standard")
             f=p/"config/collection.json"
             f.write_text(json.dumps({"version":1,"profile":"standard"}))
+            self.assertEqual(load_profile(cfg),"standard")
+            f.write_text(json.dumps({"version":1,"profile":"standard","authorized":False}))
             with self.assertRaises(ValueError):load_profile(cfg)
             f.write_text(json.dumps({"version":1,"profile":"standard","authorized":True}))
             self.assertEqual(load_profile(cfg),"standard")
+
+    def test_collect_once_requires_trusted_keys_without_redundant_switch(self):
+        from awqm import diagnostic
+        from unittest.mock import patch
+        import io
+        with tempfile.TemporaryDirectory() as root:
+            for legacy in ([], ["--authorized"]):
+                argv = ["AWQM", "--host", "192.0.2.1", "--data-dir", root,
+                        "--known-hosts", str(Path(root)/"missing"), *legacy]
+                with patch("sys.argv",argv), patch("sys.stderr",new_callable=io.StringIO) as err:
+                    with self.assertRaises(SystemExit):
+                        diagnostic.main()
+                    self.assertIn("trusted known_hosts file required",err.getvalue())

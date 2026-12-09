@@ -9,6 +9,8 @@ Strict invariants:
 - Never writes to Store, QualityLedger, Incidents, LiveClients, LiveNeighbors, or job queues.
 - Never weakens or bypasses local operator attestation or risk_status filter semantics.
 """
+from math import isfinite
+
 from .model import number
 
 UTILIZATION_RANGE = (0, 100)
@@ -49,7 +51,9 @@ OBSERVATION_ATTENTION_REASON_LABELS = {
     "all_metrics_missing": "사용률·간섭률·NF 유효 측정값 없음",
     "no_observations_in_scope": "선택 범위에 저장된 Radio 관측 없음",
     "partial_coverage": "일부 Radio만 완전 평가됨 (부분 coverage)",
-    "field_approval_missing_or_expired": "현장 품질 승인 미구성 또는 만료로 정식 평가 보류",
+    "field_approval_missing_or_expired": "현재 연결에서 유효한 품질 평가 없음",
+    "candidate_period_unconfirmed": "해당 관측의 실효 수집 주기 미확인",
+    "candidate_period_elapsed": "해당 관측의 수집 주기 3회 경과",
     "stale_or_unconfirmed": "현재 유효한 관측 미확인",
 }
 
@@ -201,6 +205,33 @@ def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=No
     }
 
 
+def evaluate_current_candidate(row, *, now, publication, controller):
+    """Use only the actual cadence of the matching committed service sample.
+
+    This is a read-only reference window, not an extension to approval or SLA
+    freshness. A failed, reconnected, or withheld source remains unconfirmed.
+    """
+    state = controller or {}
+    if publication.get("status") != "ok":
+        reason = publication.get("reason", "stale_or_unconfirmed")
+    else:
+        status, source_reason = state.get("observation_status"), state.get("reason")
+        at = row.get("observed_at")
+        interval = state.get("sample_radio_interval")
+        if not state.get("connected") or not (status == "observed" or
+                                              (status == "delayed" and source_reason == "refresh_delayed")):
+            reason = source_reason or "stale_or_unconfirmed"
+        elif at is None or at != state.get("last_radio_success_at") or at != state.get("last_db_commit_at"):
+            reason = "stale_or_unconfirmed"
+        elif type(interval) not in (int, float) or not isfinite(interval) or interval <= 0:
+            reason = "candidate_period_unconfirmed"
+        elif not 0 <= now - at <= 3 * interval:
+            reason = "candidate_period_elapsed"
+        else:
+            reason = None
+    return evaluate_radio_observation_attention(row, eligible=reason is None, unavailable_reason=reason)
+
+
 def _candidate_sort_key(item):
     triggers = item["triggers"]
     danger_count = sum(1 for t in triggers if t["level"] == "danger")
@@ -224,6 +255,7 @@ def summarize_radio_attention(
     attested_items_top=(),
     attested_assessed_rows=0,
     display_limit=OBSERVATION_ATTENTION_LIMIT,
+    page=1,
 ):
     """Build separated observation-candidate and attested-policy summaries with explicit coverage."""
     scope_rows = len(scoped_records)
@@ -237,6 +269,7 @@ def summarize_radio_attention(
     normal_reference_count = 0
     incomplete_count = 0
     unattested_eligible_rows = 0
+    observed_rows = 0
     first_unavailable_reason = None
     candidates = []
 
@@ -248,7 +281,9 @@ def summarize_radio_attention(
                 first_unavailable_reason = obs_eval["reason"]
             continue
         eligible_rows += 1
-        if row_cls.get("attestation_status") != "attested":
+        if row_cls.get("attestation_status") == "aos8_observed":
+            observed_rows += 1
+        elif row_cls.get("attestation_status") != "attested":
             unattested_eligible_rows += 1
         if st == "unmeasured":
             unmeasured_rows += 1
@@ -334,7 +369,8 @@ def summarize_radio_attention(
     else:
         coverage_status = "partial"
 
-    displayed_candidates = candidates[:display_limit]
+    offset = (page - 1) * display_limit
+    displayed_candidates = candidates[offset:offset + display_limit]
 
     attested_total = len(attested_items_all) if attested_assessed_rows > 0 else None
     if not available:
@@ -373,12 +409,15 @@ def summarize_radio_attention(
             "display_limit": display_limit,
             "displayed_count": len(displayed_candidates),
             "truncated": len(candidates) > display_limit,
+            "page": page,
+            "has_next": offset + display_limit < len(candidates),
             "items": displayed_candidates,
         },
         "attested_policy": {
             "reference_only": False,
             "field_validated": False,
-            "basis": "local_operator_attested_radio_quality_only",
+            "basis": "current_radio_quality",
+            "observed_rows": observed_rows,
             "reason": attested_reason,
             "scope_rows": scope_rows,
             "assessed_rows": attested_assessed_rows,

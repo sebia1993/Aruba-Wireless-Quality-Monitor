@@ -16,7 +16,7 @@ from .rf_service import list_rf_groups, query_rf_radio_detail, query_rf_rankings
 
 
 READ_PATHS = frozenset({
-    "/api/publication", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
+    "/api/publication", "/api/operations/command-periods", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
     "/api/incidents/manual-investigation",
@@ -51,14 +51,19 @@ def target_id(value):
 
 
 def read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
-               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None):
+               source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
     if route == "/api/publication":
         query_fields(path, ())
         return 200, view.notification()
+    if route == "/api/operations/command-periods":
+        query_fields(path, ())
+        if command_periods is None:
+            return 404, {"error": "periods_unavailable"}
+        return 200, command_periods()
     if route == "/api/operations/overview":
-        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group"))
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page"))
         return 200, overview(view, query)
     if route == "/api/operations/preflight":
         query_fields(path, ())
@@ -128,10 +133,29 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache,
         )
     if route == "/api/radios":
-        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status"))
-        return 200, view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
-                              controller=q.get("controller", ""), band=q.get("band", ""),
-                              freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""))
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "sort", "rf_group"))
+        slots = None
+        groups = None
+        if "sort" in q or q.get("rf_group"):
+            from .cluster import MEMBERSHIP_MAX_AGE
+            from .rf_store import RFStore
+            now=int(view.clock())
+            ctx=rf_context() if callable(rf_context) else (rf_context or {})
+            from .rf_service import _match_display_group
+            groups=[{"id":r["group"],"label":_match_display_group(
+                       r["member_slots"],ctx.get("display_groups"),bool(ctx.get("display_group_error")),
+                       ctx.get("registered_controllers") or ()) or r["label"],"slots":r["member_slots"]}
+                    for r in RFStore(view.store).group_details() if 0<=now-r["last_at"]<=MEMBERSHIP_MAX_AGE and r["members"]>=2]
+            if q.get("rf_group"):
+                # A stale group selection returns no data rather than silently widening scope.
+                slots=frozenset(next((r["slots"] for r in groups if r["id"]==q["rf_group"]),()))
+        data=view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
+                       controller=q.get("controller", ""), band=q.get("band", ""),
+                       freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""),
+                       sort=q.get("sort",""), controller_scope=slots, location_lookup=radio_location)
+        if groups is not None:
+            data.update(rf_groups=groups,location_filter_available=radio_location is not None)
+        return 200,data
     if route == "/api/clients":
         q = query_fields(path, {"q", "page"}, ("size", "controller", "band"))
         record("client_view")

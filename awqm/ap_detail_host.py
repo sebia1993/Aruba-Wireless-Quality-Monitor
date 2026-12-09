@@ -23,6 +23,37 @@ class LocalAPDetailHost:
         self._resolve=resolve_current
         self._cycle=cycle
 
+    def active_receipt(self, token):
+        binding=self._resolve(token)
+        return binding if type(binding) is Target and self._cycle.can_access(binding.ap,binding.controller) else None
+
+    def designate_bound(self, binding):
+        """Accept only the connection and physical scope captured by the caller."""
+        try:
+            generation=self._cycle.designate(binding.ap,binding.controller,"manual")
+        except PermissionError:
+            return 403,{"error":"ap_detail_not_approved"}
+        except RuntimeError:
+            return 409,{"error":"ap_detail_capacity_reached"}
+        return 202,{"phase":"waiting","generation":generation}
+
+    def is_current(self, token, binding, generation):
+        current=self.active_receipt(token)
+        return bool(current and current.ap==binding.ap and current.controller==binding.controller
+                    and self._cycle.current(binding.ap,binding.controller,generation))
+
+    def finish_bound(self, binding, generation):
+        """End only the lease recorded by this host; any newer job stays running."""
+        final=None
+        data=self._cycle.view(binding.ap,300,controller=binding.controller)
+        if data.get("generation")==generation and data.get("phase") in {"measured","partial"}:
+            final=(data.get("traffic") or {}).get("simultaneous")
+        self._cycle.cancel(binding.ap,generation=generation,controller=binding.controller)
+        return final
+
+    def policy_view(self):
+        return self._cycle.policy_view()
+
     def tick(self):
         self._cycle.tick()
 
@@ -54,13 +85,7 @@ class LocalAPDetailHost:
                 return 403,{"error":"ap_detail_scope_changed"}
             return 200,{"enabled":True,**data}
         if path.path==DESIGNATE:
-            try:
-                generation=self._cycle.designate(binding.ap,binding.controller,"manual")
-            except PermissionError:
-                return 403,{"error":"ap_detail_not_approved"}
-            except RuntimeError:
-                return 409,{"error":"ap_detail_capacity_reached"}
-            return 202,{"phase":"waiting","generation":generation}
+            return self.designate_bound(binding)
         raw=q["generation"]
         if not isinstance(raw,str) or not raw.isascii() or not raw.isdigit() or not 1<=len(raw)<=15:
             raise ValueError("invalid AP detail generation")

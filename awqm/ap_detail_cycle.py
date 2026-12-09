@@ -6,7 +6,7 @@ module does not turn poll timestamps into last-seen timestamps.
 """
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
-from threading import Lock, RLock
+from threading import RLock
 
 from .ap_detail_evidence import (
     AP, Channel, DetailQueue, Neighbor, RFFrame, Sample, rf_candidates, traffic_report,
@@ -66,7 +66,7 @@ class DetailCycle:
         self._p,self._reader,self._clock,self._permitted=policy,reader,clock,permitted
         self._queue=DetailQueue(per_controller=policy.per_controller,max_targets=policy.max_targets)
         self._lock=RLock()
-        self._collecting=Lock()
+        self._collecting=set()
         self._jobs={}
         self._closed=False
 
@@ -78,6 +78,12 @@ class DetailCycle:
     def can_access(self,ap,controller):
         with self._lock:
             return not self._closed and bool(self._permitted(ap,controller))
+
+    def policy_view(self):
+        now=self._clock()
+        with self._lock:
+            count=sum(not self._closed and job.expires_at>now for job in self._jobs.values())
+            return {"active":count,"seconds":self._p.cadence if not self._closed else None}
 
     def close(self):
         with self._lock:
@@ -140,10 +146,24 @@ class DetailCycle:
                 inventory_coverage=packet.inventory_coverage))
         return safe_clients, scan.radio if scan else None, rf
 
-    def tick(self):
-        """One bounded collection pass; callers can invoke from an existing scheduler."""
-        if not self._collecting.acquire(blocking=False):
-            return
+    def current(self, ap, controller, generation):
+        with self._lock:
+            self._expire(self._clock())
+            job=self._jobs.get(ap)
+            return bool(job and job.controller==controller and job.generation==generation)
+
+    def disconnect(self, controller):
+        with self._lock:
+            for ap,job in tuple(self._jobs.items()):
+                if job.controller==controller:
+                    self.cancel(ap)
+
+    def tick(self, *, controller=None, slot_reader=None):
+        """Run one pass. Independent WLC slots may run concurrently, never on each other's sessions."""
+        with self._lock:
+            if self._collecting and (controller is None or None in self._collecting or controller in self._collecting):
+                return
+            self._collecting.add(controller)
         try:
             starting=self._clock()
             with self._lock:
@@ -151,7 +171,8 @@ class DetailCycle:
                     return
                 self._expire(starting)
                 eligible=set(self._queue.active(starting))
-                jobs=[(ap,j) for ap,j in self._jobs.items() if j.generation in eligible]
+                jobs=[(ap,j) for ap,j in self._jobs.items() if j.generation in eligible
+                      and (controller is None or controller==j.controller)]
             for ap,j in jobs:
                 before=self._clock()
                 with self._lock:
@@ -166,7 +187,10 @@ class DetailCycle:
                     j.seq+=1
                 bad=False
                 try:
-                    packet=self._reader(ap,j.controller)
+                    if slot_reader is None:
+                        packet=self._reader(ap,j.controller)
+                    else:
+                        packet=slot_reader(ap,j.controller,j.generation)
                     after=self._clock()
                     data=self._check_packet(ap,j,packet,after)
                 except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
@@ -200,7 +224,8 @@ class DetailCycle:
                     j.last_receipt=packet.at
                     j.status="measured" if packet.clients_complete is True else "partial"
         finally:
-            self._collecting.release()
+            with self._lock:
+                self._collecting.discard(controller)
 
     def view(self,ap,window,radio=None,*,controller=None):
         if window not in (60,300):
@@ -224,8 +249,10 @@ class DetailCycle:
             return dict(phase="waiting",generation=generation,designated_at=designated_at,traffic=None,rf=None)
         last_at=captures[-1][0]
         start=max(0,now-window)
-        traffic=traffic_report((s for at,rows,_,_ in captures if start<=at<=now for s in rows),
-                               ap,start,now,radio=radio,max_gap=self._p.max_gap) if now>start else None
+        window_samples=tuple(s for at,rows,_,_ in captures if start<=at<=now for s in rows)
+        traffic=traffic_report(window_samples,ap,start,now,radio=radio,max_gap=self._p.max_gap) if now>start else None
+        ap_total=(traffic_report(window_samples,ap,start,now,max_gap=self._p.max_gap).get("simultaneous")
+                  if now>start and radio is not None else (traffic or {}).get("simultaneous"))
         # RF is always from the most recent acquisition, never a cached prior scan.
         _,_,rf_radio,rf=captures[-1]
         if (radio is not None and radio!=rf_radio) or now-last_at>=self._p.max_gap:
@@ -258,4 +285,4 @@ class DetailCycle:
             if self._jobs.get(ap) is not j or not self._permitted(ap,j.controller):
                 return dict(phase="not_permitted",traffic=None,rf=None)
         return dict(phase=phase,generation=generation,designated_at=designated_at,
-                    first_sample_at=captures[0][0],last_sample_at=last_at,traffic=traffic,rf=rf)
+                    first_sample_at=captures[0][0],last_sample_at=last_at,traffic=traffic,ap_total=ap_total,rf=rf)

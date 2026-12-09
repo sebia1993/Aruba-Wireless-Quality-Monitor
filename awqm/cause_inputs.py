@@ -49,9 +49,12 @@ def _inspect_neighbor_view(radio, snapshot, neighbor_views, now, *, invalidation
             or now >= until or not 0 <= now - obs_at <= 180
             or abs(obs_at - radio.observed_at) > MAX_TIME_DIFF_SECONDS):
         return {"state": "expired_or_stale", "checked": False, "explained": None, "truncated": False}
-    # Positive RF05/RF06 neighbor explanation takes precedence as explicit contrary evidence.
-    if any(isinstance(row, dict) and row.get("candidate") in ("RF05", "RF06") for row in rows):
+    # Uncalibrated channel overlap cannot establish or exclude a Wi-Fi explanation.
+    matches = [row for row in rows if isinstance(row, dict) and row.get("candidate") in ("RF05", "RF06")]
+    if any(row.get("confidence") == "medium" for row in matches):
         return {"state": "observed_wifi_explained", "checked": True, "explained": True, "truncated": truncated}
+    if matches:
+        return {"state": "observed_ambiguous", "checked": True, "explained": None, "truncated": truncated}
     if truncated:
         return {"state": "observed_truncated", "checked": True, "explained": None, "truncated": True}
     if not rows:

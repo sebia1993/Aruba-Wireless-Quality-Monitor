@@ -49,6 +49,27 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertTrue(session.closed)
         return monitor.state("WLC-1")
 
+    def test_manual_retry_wakes_only_the_existing_selected_session(self):
+        sessions = {i: Session(i) for i in (1, 2)}
+        starts = []
+        def factory(device, password, *, stopped):
+            index = int(device.id[-1])
+            starts.append(index)
+            return sessions[index]
+
+        monitor = self.monitor(factory, interval=600)
+        for index in (1, 2):
+            self.assertEqual(monitor.start(profile(index), "fixture").result(3), "success")
+        until(lambda: all(monitor.state(profile(i).id)["next_poll_at"] for i in sessions))
+        first = {i: s.calls.count("show ap radio-summary") for i, s in sessions.items()}
+        self.assertEqual(monitor.request_poll("WLC-1"), "requested")
+        until(lambda: sessions[1].calls.count("show ap radio-summary") == first[1] + 1
+              and monitor.state("WLC-1")["next_poll_at"] is not None)
+        self.assertEqual(monitor.request_poll("WLC-1"), "scheduled")
+        self.assertEqual(sessions[2].calls.count("show ap radio-summary"), first[2])
+        self.assertEqual(starts, [1, 2])
+        self.assertIsNone(monitor.request_poll("WLC-3"))
+
     def test_partial_associations_keep_positive_rows_but_do_not_imply_a_complete_count(self):
         session = Session()
         command = "show ap association"

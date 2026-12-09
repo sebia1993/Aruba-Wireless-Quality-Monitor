@@ -62,8 +62,9 @@ class ARMHistory(ApPorts):
         An incomplete or conflicting anchor breaks continuity; a missing
         Radio, a band change, and a reconnect do not imply a channel change.
         """
+        self._select_targets(worker, key, now)
         self._prune_unapproved(self.previous, self.changed)
-        for target in self.approval.targets:
+        for target in self.targets:
             context = self.context(worker, target, key, now)
             if context is None:
                 self.previous.pop(target, None)
@@ -95,7 +96,7 @@ class ARMHistory(ApPorts):
         self.observe(worker, key, now)
         if monotonic < self.next_round or COMMAND in worker.detail_disabled:
             return None
-        for target in sorted(self.approval.targets, key=lambda t: (self.next_ap.get(t, float("-inf")), t)):
+        for target in sorted(self.targets, key=self._priority):
             if monotonic < self.next_ap.get(target, float("-inf")):
                 continue
             context = self.context(worker, target, key, now)
@@ -138,7 +139,7 @@ class ARMHistory(ApPorts):
     def project(self, worker, key, now):
         self._prune_unapproved(self.previous, self.changed)
         rows = []
-        for target in self.approval.targets:
+        for target in self.targets:
             record = self.records.get(target)
             if not record:
                 continue
@@ -151,5 +152,5 @@ class ARMHistory(ApPorts):
                          "target_verified": False, "radio_binding_verified": False,
                          "completeness_verified": False, "sample_time_verified": False,
                          "event_time_verified": False})
-        return {"configured": True, "selected_count": len(self.approval.targets),
+        return {"configured": True, "selected_count": len(self.targets),
                 "rows": rows, "field_validated": False}

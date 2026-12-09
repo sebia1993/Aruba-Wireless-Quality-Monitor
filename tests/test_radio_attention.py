@@ -17,6 +17,7 @@ from awqm.quality_ledger import QualityLedger
 from awqm.radio_attention import (
     OBSERVATION_ATTENTION_LIMIT,
     REFERENCE_THRESHOLDS,
+    evaluate_current_candidate,
     evaluate_radio_observation_attention,
 )
 from awqm.storage import Store
@@ -75,6 +76,53 @@ class RadioAttentionTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.store = Store(self.root / "data", mode="diagnostic")
         self.ledger = QualityLedger(self.store)
+
+    def test_candidate_retains_only_verified_sample_for_inclusive_three_periods(self):
+        row = {"observed_at": 2000, "utilization": 80}
+        state = dict(observation_status="delayed", reason="refresh_delayed", connected=True,
+                     last_radio_success_at=2000, last_db_commit_at=2000,
+                     sample_radio_interval=60, scheduled_radio_interval=600)
+        def ev(now, **overrides):
+            return evaluate_current_candidate(row, now=now, publication={"status": "ok"},
+                                              controller={**state, **overrides})
+        self.assertTrue(ev(2180)["candidate"])
+        self.assertFalse(ev(2181)["candidate"])
+        self.assertFalse(ev(2240)["candidate"])
+        self.assertFalse(ev(1999)["candidate"])
+        self.assertFalse(ev(2060, last_db_commit_at=1999)["candidate"])
+        self.assertFalse(ev(2060, reason="session_reconnected")["candidate"])
+        self.assertFalse(ev(2060, observation_status="failed")["candidate"])
+        self.assertEqual(ev(2060, sample_radio_interval=None)["reason"], "candidate_period_unconfirmed")
+
+    def test_same_two_band_candidate_order_for_top_five_and_all_pages(self):
+        clock = Clock(2180)
+        view = DiagnosticView(self.store, clock.now, key=b"final-candidate-pages", incidents=self.ledger.incidents)
+        radios = [_radio(i, observed_at=2000, band="5GHz" if i % 2 else "2.4GHz",
+                        util=90 - (i // 2) % 10) for i in range(1, 54)]
+        radios.extend([_radio(60, observed_at=2000, band="6GHz", channel=5, util=100),
+                       _radio(61, observed_at=2000, util=100),
+                       _radio(62, observed_at=1999, util=100)])
+        self.store.save_batch(radios)
+        pipeline = {"mode": "standard", "generation": 1, "connected": True,
+                    "commands": {"show ap radio-summary": {"status": "success",
+                    "last_success_at": 2000, "last_success_generation": 1,
+                    "sample_interval": 60, "scheduled_interval": 60}}}
+        counts = dict(pipeline=pipeline, strict_fresh=False, identified_count=54, last_db_commit_at=2000)
+        view.publish({"radio_observation": {"controllers": {"WLC-1": counts}},
+                      "wips_ap_ids": [radios[-2].ap_id], "coherent_controllers": 1,
+                      "expected_controllers": 1}, current=[])
+        top = summarize(view, {"rf_band": "5GHz"}, source="service")["rf_candidates"]
+        all1 = summarize(view, {"rf_band": "2.4GHz", "band": "2.4GHz", "candidate_page": "1"},
+                         source="service")["rf_candidates"]
+        all2 = summarize(view, {"candidate_page": "2"}, source="service")["rf_candidates"]
+        self.assertEqual(top["candidate_total"], 53)
+        self.assertEqual(top["items"], all1["items"][:5])
+        self.assertEqual({r["band"] for r in top["items"]}, {"5GHz", "2.4GHz"})
+        self.assertTrue(all1["has_next"])
+        self.assertFalse(all2["has_next"])
+        self.assertEqual(len(all2["items"]), 3)
+        self.assertEqual(len({r["id"] for r in all1["items"] + all2["items"]}), 53)
+        self.assertTrue(all(r["observed_at"] == 2000 for r in all1["items"] + all2["items"]))
 
     def test_exact_threshold_boundaries_and_invalid_values(self):
         self.assertEqual(OBSERVATION_ATTENTION_LIMIT, 12)

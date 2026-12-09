@@ -49,11 +49,12 @@ OBSERVATION_STATUS_LABELS = {
     "publication_delayed": "게시 지연",
 }
 
-ATTESTATION_STATUSES = ("attested", "unattested", "not_evaluated")
+ATTESTATION_STATUSES = ("attested", "aos8_observed", "unattested", "not_evaluated")
 
 ATTESTATION_STATUS_LABELS = {
     "attested": "현장 승인 평가",
-    "unattested": "현장 미승인",
+    "aos8_observed": "AOS 8 관측 평가",
+    "unattested": "현재 품질 평가 없음",
     "not_evaluated": "평가 보류",
 }
 
@@ -114,10 +115,11 @@ OBSERVATION_REASON_LABELS = {
     "publication_expired": "대시보드 게시 주기(20초) 초과",
     "never_published": "초기 게시 대기",
     "stale_or_unconfirmed": "이전 저장 관측 (현재 갱신 미확인)",
-    "field_approval_missing": "현장 품질 승인 미구성",
-    "field_approval_expired": "현장 품질 승인 만료",
+    "field_approval_missing": "현재 연결에서 품질 평가 조건 미충족",
+    "field_approval_expired": "품질 평가 유효 기간 경과",
     "strict_window_elapsed": "엄격 분석 시간창 경과",
     "approved": "현장 승인 유효",
+    "aos8_observed": "현재 AOS 8 연결에서 수집한 관측값으로 평가",
     **PARSE_REASON_LABELS,
 }
 
@@ -487,6 +489,7 @@ def evaluate_controller_radio_status(
         "last_radio_success_at": last_success_at,
         "next_radio_due_at": next_due_at if (connected and not paused and not maintenance and obs_status != "permission_denied") else None,
         "scheduled_radio_interval": scheduled_interval,
+        "sample_radio_interval": radio_cmd.get("sample_interval"),
         "display_freshness_window_seconds": window_seconds,
         "identification_status": id_status,
         "identification_reason": normalize_identification_reason(identification_reason) if identification_reason else None,
@@ -549,7 +552,9 @@ def classify_radio_row(row, *, now, strict_fresh, publication_state, controller_
     else:
         obs_status, obs_reason, display_fresh = "delayed", "stale_or_unconfirmed", False
 
-    if attested:
+    if attested and row.get("quality") == "aos8_observed":
+        att_status, att_reason = "aos8_observed", "aos8_observed"
+    elif attested:
         att_status, att_reason = "attested", "approved"
     elif obs_status == "observed":
         att_status = "unattested"

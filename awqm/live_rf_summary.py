@@ -96,7 +96,7 @@ class RFSummary(ApPorts):
     def project(self, worker, key, now):
         self._prune_unapproved()
         rows = []
-        for target in self.approval.targets:
+        for target in self.targets:
             record = self.records.get(target)
             if not record:
                 continue
@@ -110,5 +110,5 @@ class RFSummary(ApPorts):
                          "completeness_verified": False, "sample_time_verified": False,
                          "noise_unit_verified": False, "utilization_window_verified": False,
                          "secondary_sections_verified": False})
-        return {"configured": True, "selected_count": len(self.approval.targets),
+        return {"configured": True, "selected_count": len(self.targets),
                 "rows": rows, "field_validated": False}

@@ -101,4 +101,4 @@ def rankings(samples, *, group, band="5GHz", start, end, top=10, order="max",
         rows=[r for r in result.values() if r[metric][by] is not None]
         return sorted(rows,key=lambda r:(-r[metric][by],r["radio"]))[:top]
     return {"group":group,"band":band,"start":start,"end":end,"threshold":threshold,
-            "utilization":best("utilization",order),"clients":best("clients","max")}
+            "utilization":best("utilization",order),"clients":best("clients","mean" if order=="mean" else "max")}

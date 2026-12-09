@@ -1,12 +1,12 @@
 """Scoped, in-memory AP investigation calculations; no transport or raw identifiers.
 
-Adapters must supply verified association epochs, opaque keys, calibration and
+Adapters must supply verified association epochs, opaque keys, counter provenance and
 acquisition/last-seen timestamps. An AP name, a poll time, or a pretty account
 name cannot substitute for those facts.
 """
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import count, pairwise
 from threading import RLock
 
 U64 = (1 << 64) - 1
@@ -44,6 +44,13 @@ class Sample:
     tx_phy_mbps: float | None = None
     rx_phy_mbps: float | None = None
     sequence: int | None = None  # Ordered full-snapshot receipt within one designation.
+    ap_byte_counters: bool = False  # AOS 8 AP perspective, without field calibration.
+
+    @property
+    def direction_basis(self):
+        if self.bytes_verified is True:
+            return "configured"
+        return "aos8_ap" if self.ap_byte_counters is True else None
 
 
 def _bounded(items):
@@ -65,6 +72,12 @@ def _account(s):
     if s.account_kind == "personal" and s.account_key:
         return "personal", s.account_key
     return (s.account_kind if s.account_kind in {"shared", "machine"} else "unknown"), None
+
+
+def _direction_basis(bases):
+    if not bases:
+        return None
+    return next(iter(bases)) if len(bases) == 1 else "mixed"
 
 
 def _covered(intervals):
@@ -89,7 +102,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
     issues = Counter()
     devices, by_account = [], {}
     other_bytes = {"shared": 0, "machine": 0, "unknown": 0}
-    windows = []
+    windows = defaultdict(set)
     total_bytes = measured = 0
     for key, changes in sorted(by_device.items()):
         if not any(scope(s) for rows in changes.values() for s in rows):
@@ -119,7 +132,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
             had_scoped_measurement = True
             down = up = None
             fields = (a.down, a.up, b.down, b.up)
-            if a.bytes_verified is True and b.bytes_verified is True and all(map(_valid_counter, fields)):
+            if a.direction_basis and a.direction_basis == b.direction_basis and all(map(_valid_counter, fields)):
                 down, up = _delta(a.down,b.down), _delta(a.up,b.up)
                 if down is None or up is None:
                     issues["counter_reset"] += 1
@@ -139,7 +152,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
             if value is not None:
                 measured += 1
                 total_bytes += value
-                windows.append((t0,t1))
+                windows[t0,t1].add(a.direction_basis)
                 owner = _account(a) if _account(a)==_account(b) else ("unknown",None)
                 if owner[0]!="personal":
                     other_bytes[owner[0]] += value
@@ -160,7 +173,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
         recent_scope_frames=[s for _,variants in ordered if len(variants)==1 for s in variants if scope(s)]
         first_scoped=recent_scope_frames[0].at if recent_scope_frames else None
         # Infrastructure snapshots alone cannot confirm a departed client is still attached.
-        devices.append(dict(device=key,state=state,latest_in_scope=scoped,first_seen_at=first_scoped,
+        devices.append(dict(device=key,radio=latest.radio if scoped else None,state=state,latest_in_scope=scoped,first_seen_at=first_scoped,
                             last_seen_at=latest.at if scoped else None,intervals=intervals,down=down,up=up,
                             total_bytes=down+up if good else None,seconds=seconds,
                             down_mbps=down*8/seconds/1_000_000 if seconds else None,
@@ -175,12 +188,30 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
             rank, previous = index, value
         row.update(total_bytes=value, rank=rank, share_pct=value*100/total_bytes if total_bytes else None,
                    devices=sorted(row["devices"]))
+    latest_pair = max(windows,key=lambda p:(p[1],p[0]),default=None)
+    bases = {basis for values in windows.values() for basis in values}
+    simultaneous = None
+    if latest_pair is not None:
+        start_at,end_at=latest_pair
+        seconds=end_at-start_at
+        ranks=[]
+        for d in devices:
+            v=next((x for x in d["intervals"] if (x["start"],x["end"])==latest_pair and x["down"] is not None),None)
+            if v is not None:
+                ranks.append({"device":d["device"],"radio":d["radio"],"down":v["down"]*8/seconds/1_000_000,
+                              "up":v["up"]*8/seconds/1_000_000})
+        ranks.sort(key=lambda r:(-(r["down"]+r["up"]),r["device"]))
+        simultaneous={"start":start_at,"at":end_at,"down":sum(r["down"] for r in ranks),
+                      "up":sum(r["up"] for r in ranks),"measured":len(ranks),
+                      "visible":len(devices),"ranks":ranks,
+                      "direction_basis":_direction_basis(windows[latest_pair])}
     covered=_covered(windows)
     partial=(bool(issues) or covered!=end-start or any(
         d["state"] in {"first","packet_activity","unmeasured"} or d["seconds"]!=end-start for d in devices))
     return dict(start=start,end=end,covered_seconds=covered,partial=partial,status=(
                     "partial" if measured and partial else "measured" if measured else "unmeasured"),
-                total_bytes=total_bytes if measured else None,devices=devices,ranked=ordered,
+                direction_basis=_direction_basis(bases),
+                total_bytes=total_bytes if measured else None,devices=devices,ranked=ordered,simultaneous=simultaneous,
                 other_bytes=other_bytes if measured else {k:None for k in other_bytes},issues=dict(issues))
 
 
@@ -310,6 +341,9 @@ class _Designation:
 
 class DetailQueue:
     """Policy injected explicitly. Provides permission to schedule, does not do I/O."""
+    # The desktop view (and its AP tokens) can outlive a writer restart.
+    _generations = count(1)
+
     def __init__(self, *, per_controller, max_targets):
         if not all(type(n) is int and n>0 for n in (per_controller,max_targets)):
             raise ValueError("positive limits required")
@@ -318,7 +352,6 @@ class DetailQueue:
         self._lock=RLock()
         self._jobs={}
         self._hold={}
-        self._next=0
 
     def _expire(self, now):
         self._jobs={ap:j for ap,j in self._jobs.items() if now<j.expires_at}
@@ -337,9 +370,9 @@ class DetailQueue:
                 return j.generation
             if len(self._jobs)>=self._max:
                 raise RuntimeError("detail capacity reached")
-            self._next+=1
-            self._jobs[ap]=_Designation(self._next,controller,expires_at,{reason})
-            return self._next
+            generation=next(self._generations)
+            self._jobs[ap]=_Designation(generation,controller,expires_at,{reason})
+            return generation
 
     def extend(self, ap, generation, now, *, expires_at):
         with self._lock:

@@ -104,6 +104,104 @@ def _live_port_speed(row):
     return speed if type(speed) is int and 1 <= speed <= 100_000 else None
 
 
+def _analysis_parameters(domains):
+    """Parse numeric limits and exact wired port identities for either configuration format."""
+    domain_params, uplink_ports, expected_uplink_speeds = {}, {}, {}
+    for domain, spec in domains.items():
+        if domain == "rf08" and ("mgmt_counter" in spec or "excessive_frames_per_second" in spec):
+            mc = spec.get("mgmt_counter")
+            fps = spec.get("excessive_frames_per_second")
+            if (type(mc) is not str or mc not in RF08_ALLOWED_COUNTERS
+                    or isinstance(fps, bool) or not isinstance(fps, (int, float))
+                    or not 0 < fps <= 1_000_000):
+                raise ValueError("invalid rf08 parameters")
+            domain_params["rf08"] = {"mgmt_counter": mc, "excessive_frames_per_second": float(fps)}
+        if domain == "rf02" and "low_rate_mbps" in spec:
+            lr = spec["low_rate_mbps"]
+            if isinstance(lr, bool) or not isinstance(lr, (int, float)) or not 0 < lr <= 1000:
+                raise ValueError("invalid rf02 low_rate_mbps")
+            domain_params["rf02"] = {"low_rate_mbps": float(lr)}
+        if domain == "ap02":
+            ports_list = spec["uplink_ports"]
+            if not isinstance(ports_list, list) or not 1 <= len(ports_list) <= 20:
+                raise ValueError("explicit physical uplink port mapping required for ap02")
+            for entry in ports_list:
+                if (not isinstance(entry, dict)
+                        or not {"ap_name", "wired_mac", "ports"} <= set(entry) <= {
+                            "ap_name", "wired_mac", "ports", "expected_speed_mbps", "port_speed_targets"}):
+                    raise ValueError("invalid ap02 uplink port entry")
+                ap_name, wired_mac, ports = entry["ap_name"], entry["wired_mac"], entry["ports"]
+                if (type(ap_name) is not str or not AP.fullmatch(ap_name)
+                        or type(wired_mac) is not str or not MAC.fullmatch(wired_mac)
+                        or not isinstance(ports, list) or not 1 <= len(ports) <= 16
+                        or any(type(p) is not int or not 0 <= p <= 128 for p in ports)):
+                    raise ValueError("invalid ap02 uplink port target")
+                if len(set(ports)) != len(ports) and "checks" not in spec:
+                    raise ValueError("duplicate ap02 uplink port")
+                key = (ap_name, bind_ap(wired_mac))
+                if key in uplink_ports:
+                    raise ValueError("duplicate ap02 uplink target")
+                uplink_ports[key] = frozenset(ports)
+                for port, speed in _port_speed_targets(entry, uplink_ports[key]).items():
+                    expected_uplink_speeds[(*key, port)] = speed
+    return domain_params, uplink_ports, expected_uplink_speeds
+
+
+_PARAMETER_KEYS = {
+    "rf02": {"low_rate_mbps"},
+    "rf08": {"mgmt_counter", "excessive_frames_per_second"},
+    "ap02": {"uplink_ports"},
+}
+
+
+def _analysis_settings(cfg, radios):
+    path = safe_path(cfg.root, "config/analysis-settings.json")
+    if not path.exists():
+        return {}
+    if path.stat().st_size > 128000:
+        raise ValueError("analysis settings too large")
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate analysis setting")
+        return fields
+
+    doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+    if (not isinstance(doc, dict) or set(doc) != {"version", "controllers"}
+            or type(doc["version"]) is not int or doc["version"] != 1
+            or not isinstance(doc["controllers"], dict)):
+        raise ValueError("invalid analysis settings")
+    registered = {target.id for target in getattr(cfg, "targets", ())} or set(radios)
+    for slot, domains in doc["controllers"].items():
+        if (slot not in registered or not isinstance(domains, dict)
+                or not set(domains) <= _PARAMETER_KEYS.keys()):
+            raise ValueError("invalid analysis controller or domain")
+        for domain, values in domains.items():
+            if not isinstance(values, dict) or set(values) != _PARAMETER_KEYS[domain]:
+                raise ValueError("incomplete or unknown analysis parameters")
+    return doc["controllers"]
+
+
+def observed_cause_policies(cfg, radios):
+    """Use site parameters only for interpretation of existing, bound observations."""
+    from .observed_defaults import tag
+
+    if safe_path(cfg.root, "config/cause-input-validation.json").exists():
+        return load_cause_input_approvals(cfg, radios)
+    settings = _analysis_settings(cfg, radios)
+    result = {}
+    for slot, radio in radios.items():
+        options = settings.get(slot, {})
+        params, ports, speeds = _analysis_parameters(options)
+        result[slot] = CauseInputApproval(
+            slot, radio.tag, radio.approved_at, radio.valid_until,
+            frozenset(("ap01", "rf01_indirect", "rf07", *options)), ports,
+            tag=tag("cause", radio.tag, options), domain_params=params, expected_uplink_speeds=speeds,
+        )
+    return result
+
+
 def load_cause_input_approvals(cfg, radio_approvals, now=None):
     """Load optional ACL-protected normalized cause-input attestation manifest (default-off)."""
     path = safe_path(cfg.root, "config/cause-input-validation.json")
@@ -147,9 +245,6 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
                 or not set(domains_raw).issubset(CAUSE_INPUT_DOMAIN_CHECKS)):
             raise ValueError("invalid cause input domains")
         approved_domains = set()
-        uplink_ports = {}
-        expected_uplink_speeds = {}
-        domain_params = {}
         for domain, spec in domains_raw.items():
             if not isinstance(spec, dict) or "checks" not in spec:
                 raise ValueError(f"invalid domain specification: {domain}")
@@ -172,41 +267,8 @@ def load_cause_input_approvals(cfg, radio_approvals, now=None):
                     or set(checks) != CAUSE_INPUT_DOMAIN_CHECKS[domain]
                     or any(v is not True for v in checks.values())):
                 raise ValueError(f"all checks required for domain: {domain}")
-            if domain == "rf08" and ("mgmt_counter" in spec or "excessive_frames_per_second" in spec):
-                mc = spec.get("mgmt_counter")
-                fps = spec.get("excessive_frames_per_second")
-                if (mc not in RF08_ALLOWED_COUNTERS
-                        or isinstance(fps, bool) or not isinstance(fps, (int, float))
-                        or not 0 < fps <= 1_000_000):
-                    raise ValueError("invalid rf08 attested parameters")
-                domain_params["rf08"] = {"mgmt_counter": mc, "excessive_frames_per_second": float(fps)}
-            if domain == "rf02" and "low_rate_mbps" in spec:
-                lr = spec["low_rate_mbps"]
-                if isinstance(lr, bool) or not isinstance(lr, (int, float)) or not 0 < lr <= 1000:
-                    raise ValueError("invalid rf02 attested low_rate_mbps")
-                domain_params["rf02"] = {"low_rate_mbps": float(lr)}
-            if domain == "ap02":
-                ports_list = spec["uplink_ports"]
-                if not isinstance(ports_list, list) or not 1 <= len(ports_list) <= 20:
-                    raise ValueError("explicit physical uplink port mapping required for ap02")
-                for entry in ports_list:
-                    if (not isinstance(entry, dict)
-                            or not {"ap_name", "wired_mac", "ports"} <= set(entry) <= {
-                                "ap_name", "wired_mac", "ports", "expected_speed_mbps", "port_speed_targets"}):
-                        raise ValueError("invalid ap02 uplink port entry")
-                    ap_name, wired_mac, ports = entry["ap_name"], entry["wired_mac"], entry["ports"]
-                    if (type(ap_name) is not str or not AP.fullmatch(ap_name)
-                            or type(wired_mac) is not str or not MAC.fullmatch(wired_mac)
-                            or not isinstance(ports, list) or not 1 <= len(ports) <= 16
-                            or any(type(p) is not int or not 0 <= p <= 128 for p in ports)):
-                        raise ValueError("invalid ap02 uplink port target")
-                    key = (ap_name, bind_ap(wired_mac))
-                    if key in uplink_ports:
-                        raise ValueError("duplicate ap02 uplink target")
-                    uplink_ports[key] = frozenset(ports)
-                    for port, speed in _port_speed_targets(entry, uplink_ports[key]).items():
-                        expected_uplink_speeds[(*key, port)] = speed
             approved_domains.add(domain)
+        domain_params, uplink_ports, expected_uplink_speeds = _analysis_parameters(domains_raw)
         tag = hashlib.sha256(
             json.dumps({"site": cfg.site, "contract": CAUSE_INPUT_CONTRACT, "record": row},
                        sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -364,11 +426,10 @@ def _retract_payload(domain_key, radio_id, *, approval_valid=False, observed_at=
 
 
 class ServiceCauseInputAdapter:
-    """Production collector adapter sourcing attested cause inputs strictly from protected collectors.
+    """Normalize available controller observations for configured analysis domains.
 
-    Reuses RadioStats (D03), ApPorts (D07), LiveNeighbors, and LiveClients + ClientCorrelation.
-    Never issues SSH commands, never fabricates unverified field semantics or overlap ratios,
-    and only produces normalized inputs for domains explicitly attested in CauseInputApproval.
+    Reuses RadioStats (D03), ApPorts (D07), LiveNeighbors and LiveClients. Each
+    candidate uses the current collector's own target binding and observation window.
     """
 
     def __init__(self, *, live_clients=None, live_neighbors=None):
@@ -426,7 +487,7 @@ class ServiceCauseInputAdapter:
             if has_pair:
                 out["ap01"] = ap01_item
 
-        # 2. RF08 from consecutive validated D03 RadioStats observations + attested manifest parameters
+        # 2. RF08 from consecutive validated D03 RadioStats observations + configured counter and threshold
         rf08_params = approval.domain_params.get("rf08")
         if (rf08_params and d03_obs is not None
                 and d03_obs.get("previous_received_at") is not None
@@ -461,7 +522,7 @@ class ServiceCauseInputAdapter:
                         "method": "indirect",
                     }
 
-        # 3. AP02 from consecutive validated D07 ApPorts observations on explicitly approved uplink ports
+        # 3. AP02 from consecutive validated D07 ApPorts observations on explicitly mapped uplink ports
         if (d07_obs is not None
                 and "ap02" in approval.domains
                 and approval.permits(snapshot.field_tag, "ap02", d07_obs["received_at"], now_int)):
@@ -493,7 +554,8 @@ class ServiceCauseInputAdapter:
                 and self.live_neighbors is not None
                 and hasattr(self.live_neighbors, "validated_rf07_window")
                 and approval.permits(snapshot.field_tag, "rf07", radio.observed_at, now_int)):
-            win = self.live_neighbors.validated_rf07_window(radio, snapshot, now_int)
+            win = self.live_neighbors.validated_rf07_window(
+                radio, snapshot, now_int, observed=approval.tag.startswith("auto:"))
             if win is not None and approval.permits(snapshot.field_tag, "rf07", win[0], now_int):
                 out["rf07"] = {
                     "overlap_ratio": _interval_overlap_ratio(win[0], win[1], risk_first, risk_at),

@@ -100,12 +100,12 @@
 
 원문·화면 캡처·운영 로그·식별자·정확한 운영 수치는 현장 PC에 보관하고, 그 PC의 원문 창에서 같은 실행을 대조합니다. **진단 상세 → 진단 정보 복사**는 허용된 구조 진단만 복사합니다. BSS 연결 수 비교 숫자는 복사 대상에서 제외됩니다.
 
-## 승인된 CLI 일회 수집
+## CLI 일회 수집
 
-`--collect-once`는 현장에서 승인한 읽기 전용 계정과 검증된 OpenSSH `known_hosts`를 사용합니다. 아래는 문서용 주소입니다.
+`--collect-once`는 현장에서 승인한 읽기 전용 계정과 검증된 OpenSSH `known_hosts`를 사용합니다. 1.0.37부터 별도의 `--authorized` 옵션이 필요 없습니다. 기존 명령에 이 옵션이 있어도 실행됩니다. 아래는 문서용 주소입니다.
 
 ```powershell
-.\AWQM.exe --collect-once --authorized --host 192.0.2.1 --host 192.0.2.2 --known-hosts C:\Approved\known_hosts --data-dir C:\Approved\AWQM-trial
+.\AWQM.exe --collect-once --host 192.0.2.1 --host 192.0.2.2 --known-hosts C:\Approved\known_hosts --data-dir C:\Approved\AWQM-trial
 ```
 
 사용자명과 비밀번호는 현장 콘솔에서 입력합니다. 장비별로 순차 접속하며 공통 계정 인증이 거부되면 이후 로그인을 멈춥니다. CPU가 미확인·권한 거부·70% 이상이면 후속 고부하 조회를 보류합니다. 장비별 명령 시간 예산은 30초입니다. 진단 DB에는 해당 실행의 구조화된 관측이 저장될 수 있으므로 현장 전용 디렉터리를 사용합니다. 명령별 출력 근거는 [CLI 파서 계약](CLI_PARSER_CONTRACTS.md)에서 확인할 수 있습니다.

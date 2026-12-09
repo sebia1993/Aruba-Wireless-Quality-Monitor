@@ -24,7 +24,7 @@ def verify_kpi_scope(p):
                           and r.post_data_json["source"].startswith("/api/radios?")) as request:
         radio.click()
     params = parse_qs(urlsplit(request.value.post_data_json["source"]).query)
-    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"]}, params
+    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"], "sort": ["utilization"]}, params
     for key in ("band", "freshness", "risk"):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
     p.locator("#nav [data-view=incidents]").click()
@@ -56,6 +56,9 @@ def verify():
             cards = p.locator(".controller-card")
             expect(cards).to_have_count(2)
             expect(p.locator("html")).to_have_attribute("data-theme", "dark")
+            p.locator("#nav [data-view=observations]").click()
+            expect(p.locator("#obs-tab-radios")).to_have_attribute("aria-selected", "true")
+            p.locator("#nav [data-view=overview]").click()
             verify_kpi_scope(p)
             second = p.locator(".controller-card[data-controller=WLC-2]")
             second.click()
@@ -67,6 +70,9 @@ def verify():
             p.keyboard.press("Escape")
             expect(second).to_be_focused()
             p.locator("#nav [data-view=observations]").click()
+            # verify_kpi_scope selected the WLC population. A normal menu return retains it,
+            # while the separate first-entry assertion above requires Radio by default.
+            expect(p.locator("#obs-tab-wlc")).to_have_attribute("aria-selected", "true")
             p.locator("#global-wlc").select_option("WLC-1")
             p.locator('[data-focus-key="obs-wlc-WLC-1"]').click()
             expect(p.locator("#detailBody")).to_contain_text("WLC-1")

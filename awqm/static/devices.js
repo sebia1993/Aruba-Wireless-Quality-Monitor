@@ -19,6 +19,44 @@ const testLabels = {
   ssh_algorithm_incompatible: "SSH 알고리즘 불일치", close_failed: "세션 격리 (종료 실패)",
   failed: "연결 실패", skipped: "연결 보류", auth_blocked: "공통 계정 확인 대기"
 };
+function renderLocalPeriods(){
+  const field=$("interval"), list=$("local-period-rows");
+  if(!snapshot||!field||!list)return;
+  const base=field.valueAsNumber, saved=snapshot.interval;
+  const valid=Number.isInteger(base)&&base>=60&&base<=600;
+  $("save-interval").disabled=busy||!valid||base===saved;
+  $("cancel-interval").disabled=busy||!intervalEdited;
+  $("local-period-preview").textContent=!valid?"60~600초 사이의 정수를 입력하세요.":
+    base===saved?"현재 저장값: "+saved+"초":"저장 전 미리보기: "+saved+"초 → "+base+"초";
+  const labels={scheduled:"예정",waiting:"연결 대기",cpu_protection:"CPU 보호",budget_deferred:"시간 한도",
+    paused:"일시중지",disabled:"미수집",representative_only:"대표 WLC 아님"};
+  const focus=snapshot.focus_periods||{active:0,seconds:null};
+  const detailRows=[
+    {label:"단말 상세",command:"show ap debug client-table",seconds:focus.seconds,condition:"focus"},
+    {label:"인접 외부 AP",command:"show ap arm neighbors",seconds:null,condition:"neighbor"}
+  ];
+  const rows=[...(snapshot.command_periods||[]),...(snapshot.supplemental_periods||[]),...detailRows];
+  list.replaceChildren(...rows.map(row=>{
+    const tr=el("tr"), factor=Number.isInteger(row.factor)?row.factor:null;
+    const seconds=row.seconds==null?"주기 미확인":row.seconds+"초";
+    const preview=!valid?"—":factor===null?seconds:(base*factor)+"초";
+    let basis=factor===null?"독립 주기 · WLC별 끄면 미수집":"기본 × "+factor;
+    if(row.condition==="cluster_member")basis="등록 WLC · 안정화/보호 조건";
+    if(row.condition==="representative")basis="대표 WLC · CPU·시간 예산";
+    if(row.condition==="focus")basis=focus.seconds==null?"비활성 · 로컬 수집 상태와 설정 확인":
+      (focus.active?("집중 관측 "+focus.active+" AP · CPU·시간 한도 적용"):"대기 · 지정 AP 0대");
+    if(row.condition==="neighbor")basis="RF 수집 조건 충족 시 자동 조회 · AP 집중 관측과 별도";
+    const state=el("td",basis);
+    if(row.controllers?.length){
+      const d=el("details");d.append(el("summary","WLC별 유효 주기·상태"));
+      for(const w of row.controllers)d.append(el("div",w.id+" · "+w.effective_seconds+"초 · "+(labels[w.status]||w.status)));
+      state.append(d);
+    }
+    tr.append(el("th",row.label),el("td",row.command),el("td",seconds),
+      el("td",row.condition==="focus"?"조건부":preview),state);
+    tr.firstElementChild.scope="row";return tr;
+  }));
+}
 function status(message) { $("notice").textContent = message; }
 function el(tag, value) {const node=document.createElement(tag);if(value!==undefined)node.textContent=String(value??"—");return node;}
 function deviceName(slot) {
@@ -142,13 +180,65 @@ function renderControls() {
   const ready = !!snapshot && snapshot.slots.some(s => s.can_start);
   $("start").disabled = blocked || snapshot.testing || (newSettings ? !hostLines().length : !ready);
   $("overview-start").disabled = blocked || edited || snapshot.testing || !ready;
-  $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || active().running || !snapshot.account.has_password;
+  $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || !active().can_start;
+  renderExceptionControls(blocked);
   $("stop").disabled = !active()?.running || busy;
   $("remove").disabled = !active()?.profile || busy || !!snapshot?.testing || edited;
   $("configuration-draft").hidden = !edited;
   $("collection-start").disabled = $("overview-start").disabled;
   $("collection-stop").disabled = $("stop").disabled;
   groupEditor.controls();
+}
+let exceptionContext="";
+function renderExceptionControls(blocked){
+  if(!$("wlc-exception-panel"))return;
+  const slot=active(),target=slot?.profile;
+  const key=target?target.id+"|"+target.host:"";
+  if(key!==exceptionContext){
+    exceptionContext=key;
+    $("wlc-exception-user").value="";
+    $("wlc-exception-password").value="";
+    $("wlc-exception-remember").checked=false;
+  }
+  const override=slot?.account_exception;
+  const state=slot?.exception_status;
+  const labels={testing:"선택 WLC 인증 확인 중",collect_waiting:"인증 성공 · 수집 대기",
+    auth_failed:"인증 실패 · 기존 설정 유지",key_changed:"SSH 키 변경 · 기존 설정 유지",
+    close_failed:"SSH 세션 종료 미확인",unsaved:"새 계정을 저장하지 못했습니다",cancelled:"인증 확인 취소"};
+  $("wlc-exception-scope").textContent=target?(target.id+" ("+target.host+") · "+
+    (slot.running&&slot.observed_at&&!slot.stale&&slot.observation==="정상 관측"?"정상 관측":
+      labels[state]||(override?"개별 계정 "+override.username:"공통 계정"))):"등록된 장비를 선택하세요.";
+  $("wlc-exception-fields").disabled=blocked||edited||!!snapshot?.testing||!slot?.can_set_exception||state==="testing";
+  $("wlc-exception-revert").disabled=blocked||edited||!!snapshot?.testing||!override||state==="testing";
+  $("wlc-exception-diag").disabled=!target||!window.awqmOpenWlcDiagnostics;
+}
+if($("wlc-exception-panel")){
+  $("wlc-exception-apply").onclick=async()=>{
+    const slot=active();
+    if(!slot?.can_set_exception)return;
+    const user=$("wlc-exception-user"),password=$("wlc-exception-password");
+    if(!user.value.trim()||!password.value){status("개별 사용자 이름과 비밀번호를 입력하세요.");return;}
+    const data={action:"test_wlc_exception",id:slot.id,username:user.value.trim(),
+                password:password.value,remember:$("wlc-exception-remember").checked};
+    password.value="";
+    busy=true;renderControls();
+    try{await api(data);status("선택 WLC의 인증만 확인합니다. 수집 성공과는 별개입니다.");}
+    catch{status("개별 계정 확인을 요청하지 못했습니다. 해당 WLC 상태를 다시 확인하세요.");}
+    finally{data.password="";busy=false;await refresh();}
+  };
+  $("wlc-exception-revert").onclick=async()=>{
+    const slot=active();if(!slot?.account_exception)return;
+    busy=true;renderControls();
+    try{await api({action:"revert_wlc_exception",id:slot.id});status("이 WLC만 공통 계정으로 복귀했습니다.");}
+    catch{status("공통 계정 복귀를 완료하지 못했습니다.");}
+    finally{busy=false;await refresh();}
+  };
+  $("wlc-exception-diag").onclick=()=>{const slot=active();if(slot)window.awqmOpenWlcDiagnostics?.(slot.id);};
+  window.awqmSelectWlcAccount=id=>{
+    if(!snapshot?.slots.some(s=>s.id===id))return;
+    selected=id;page=0;$("wlc-exception-panel").open=true;renderControls();refresh();
+    requestAnimationFrame(()=>$("wlc-exception-panel").scrollIntoView({block:"nearest"}));
+  };
 }
 function renderTestResults() {
   const rows = $("test-results"), slots = snapshot.slots.filter(slot => slot.profile);
@@ -476,6 +566,7 @@ function render() {
   }
   syncDeviceMenus();
   if(!intervalEdited)$("interval").value=snapshot.interval;
+  renderLocalPeriods();
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
   const history=$("alert-history");
   history.replaceChildren();
@@ -551,7 +642,7 @@ function discardSession() {
   selected = null;
   displayedConfig = "";
   edited = false;
-  for (const id of ["password", "username", "hosts"]) $(id).value = "";
+  for (const id of ["password", "username", "hosts","wlc-exception-user","wlc-exception-password"]) if($(id))$(id).value = "";
   $("remember").checked = false;
   for (const id of ["cards","test-results","test-summary","alert-history","observed-slot","slot","collection-slot",
                     "credential-note","service-setup-result","desktop-storage","group-page"]) $(id).replaceChildren();
@@ -908,6 +999,7 @@ if (unifiedShell) {
     timestamp,
     deviceName,
     getSnapshot: () => snapshot,
+    retryCollection: id => api({action:"retry_collection",id}),
   };
   window.awqmDevicePanel = showDevicePanel;
   window.awqmDisplayPreferences = {
@@ -963,7 +1055,8 @@ $("remove").addEventListener("click",()=>{
   if(active() && confirm(deviceName(active())+" 장비 등록을 삭제할까요?")) act({action:"remove",id:selected},"장비 등록을 삭제했습니다.");
 });
 for (const id of ["username","password","remember","hosts"]) $(id).addEventListener("input", noteEdit);
-$("interval").addEventListener("input",()=>{intervalEdited=true;});
+$("interval").addEventListener("input",()=>{intervalEdited=true;renderLocalPeriods();});
+$("cancel-interval").addEventListener("click",()=>{intervalEdited=false;if(snapshot)$("interval").value=snapshot.interval;renderLocalPeriods();});
 $("alerts-enabled").addEventListener("change",()=>{alertsEdited=true;});
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));

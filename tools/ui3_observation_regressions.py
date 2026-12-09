@@ -34,10 +34,13 @@ def check_service_storage(browser):
             page.add_script_tag(path=assets / "diagnostic-dom.js")
             page.evaluate("""() => {
                 for (const key of ["obs-wlc","obs-radios"]) {
-                    const headers = Array.from({length:key==="obs-wlc"?10:12},(_, i)=>"Field "+i);
+                    const headers = Array.from({length:key==="obs-wlc"?10:14},(_, i)=>"Field "+i);
                     document.body.append(AwqmDiagnosticDom.table(headers, [headers], key));
                 }
             }""")
+            # A schema-width mismatch suppresses the editor; fail at the fixture boundary.
+            for schema in ("obs-wlc", "obs-radios"):
+                expect(page.locator(f'.column-settings[data-schema="{schema}"]')).to_be_enabled()
             return page
 
         first, second = mount(), mount()
@@ -109,7 +112,7 @@ def check_desktop(browser, root, view):
         tab("radios")
         radio = page.locator('table[data-column-schema="obs-radios"] tbody tr')
         query = page.locator("#obs-hub-query")
-        expect(query).to_have_attribute("placeholder", "AP명 · WLC · 대역 · 채널 · Radio ID")
+        expect(query).to_have_attribute("placeholder", "AP명 · 설치 위치 · WLC · 대역")
         # Same event loop turn: global scope changes before the search debounce.
         page.evaluate("""() => {
             const query = document.getElementById('obs-hub-query'), wlc = document.getElementById('global-wlc');
@@ -131,6 +134,9 @@ def check_desktop(browser, root, view):
         other = context.new_page()
         other.goto(base + "#settings=" + token)
         other.locator('#nav [data-view="observations"]').click()
+        expect(other.locator('[data-obs-tab="radios"]')).to_have_attribute("aria-selected", "true")
+        # The second session edits the WLC schema; actually open WLC from the default Radio tab.
+        other.locator('[data-obs-tab="wlc"]').click()
         expect(other.locator('.column-settings[data-schema="obs-wlc"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
         change_column(other, "obs-wlc", "마지막 성공 / 다음 예정")

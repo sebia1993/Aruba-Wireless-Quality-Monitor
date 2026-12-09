@@ -13,11 +13,15 @@ from .association_history import AssociationHistory
 from .cli_response import receive_reply
 from .cluster import (
     CLUSTER_COMMANDS,
+    MEMBERSHIP, AP_LOAD, CLIENT_LOAD,
     LOAD_COMMANDS,
     cluster_parsed_table,
     redact_cluster_output,
 )
+from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
+from .field_validation import fingerprint
+from .observed_defaults import ObservedRadio
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
@@ -25,7 +29,7 @@ from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path
 from .service_runtime import DashboardPublication, build_diagnostic_runtime
 from .storage import Store, disk_level
-from .worker import DIAGNOSTIC_COMMANDS
+from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
 RADIO = "show ap radio-summary"
 CPU = "show cpuload"
@@ -76,6 +80,14 @@ class _ReadStore(Store):
         finally:
             db.close()
 
+    def pending_raw(self, radio_id, start, end):
+        """Only an overlapping staged key can change this raw Radio series."""
+        with self.lock, self._db(self.root / "core.db") as db:
+            return db.execute(
+                "SELECT 1 FROM pending WHERE radio_id=? AND observed_at>=? AND observed_at<? LIMIT 1",
+                (radio_id, start, end),
+            ).fetchone() is not None
+
     def has_ledger(self):
         if not safe_path(self.root, "core.db").is_file():
             return False
@@ -96,6 +108,8 @@ class _BorrowedShell:
         self.source = session
         self.deadline = 0
         self.last_reply_at = None
+        self.focus_version_at = None
+        self.confirmed_version = False
         self.stopped = None
 
     @property
@@ -107,8 +121,14 @@ class _BorrowedShell:
         if self.stopped.is_set() or remaining < 1:
             raise TimeoutError("desktop collection budget exhausted")
         try:
-            return receive_reply(self.source, name, target=target, timeout=remaining,
-                                 idle_timeout=min(remaining,idle_timeout))
+            reply = receive_reply(self.source, name, target=target, timeout=remaining,
+                                  idle_timeout=min(remaining,idle_timeout))
+            if name == "show version":
+                ev = reply.evidence
+                self.confirmed_version = (ev.source == "ssh" and ev.command_key == name
+                                          and ev.prompt_status == "matched" and ev.echo_status != "mismatch"
+                                          and ev.sequence is not None)
+            return reply
         finally:
             self.last_reply_at = time.monotonic()
 
@@ -142,6 +162,8 @@ class LocalDiagnostics:
         self._last_status = {}
         self._bindings = {}
         self._captures = None
+        self.focus_host = None
+        self.focus_enabled = lambda: False
         try:
             self._restore_view()
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -154,6 +176,31 @@ class LocalDiagnostics:
 
     def view(self):
         return self._view
+
+    def supplemental_periods(self):
+        """Read current policy without waiting on SSH or creating a worker."""
+        runtime=None
+        if self._lock.acquire(blocking=False):
+            try:
+                runtime=self._runtime
+            finally:
+                self._lock.release()
+        plans={}
+        if runtime is not None:
+            for slot,worker in runtime.engine.workers.items():
+                plan=worker.collection_period_plan()
+                if plan is not None:
+                    rep=runtime.engine.cluster_monitor
+                    plans[slot]={r["command"]:{
+                        "effective_seconds":r["effective_seconds"],
+                        "status":("representative_only" if r["representative"] and
+                                  (rep is None or not rep.is_representative(slot)) else r["status"]),
+                    } for r in plan["commands"]}
+        return [{"command":p.name,"seconds":p.interval,"factor":None,
+                 "label":{MEMBERSHIP:"클러스터 멤버십",AP_LOAD:"클러스터 AP 부하",CLIENT_LOAD:"클러스터 단말 부하"}[p.name],
+                 "condition":"cluster_member" if p.name==MEMBERSHIP else "representative",
+                 "controllers":[{"id":slot,**plan[p.name]} for slot,plan in sorted(plans.items()) if p.name in plan]}
+                for p in CLUSTER_PERIOD_POLLS]
 
     def status(self):
         with self._lock:
@@ -186,13 +233,17 @@ class LocalDiagnostics:
         """DeviceMonitor calls this only after entering its machine-wide collection lease."""
         with self._lock:
             wanted = {p.id:(p.host,p.username) for p in self._profiles()}
-            wanted[profile.id] = (profile.host,profile.username)
+            if profile.id not in wanted or wanted[profile.id][0]!=profile.host:
+                wanted[profile.id]=(profile.host,profile.username)
             if self._runtime and self._targets == wanted:
                 self.check_ready()
                 return
             try:
                 self._check_disk()
                 # Rebuild grants for an actual registration change. Old identity frames are never reused.
+                if self.focus_host is not None:
+                    self.focus_host.close()
+                    self.focus_host = None
                 if self._resources:
                     self._resources.close()
                     self._resources = self._runtime = None
@@ -223,8 +274,8 @@ class LocalDiagnostics:
                     runtime = build_diagnostic_runtime(cfg,setup,_no_connection,self._stop,store_factory=_LocalStore,
                                                        rf_proof_provider=_desktop_proof)
                     for worker in runtime.engine.workers.values():
-                        # The native monitor has already scheduled and parsed these six commands.
-                        worker.schedule.polls = {k:p for k,p in worker.schedule.polls.items() if k not in DIAGNOSTIC_COMMANDS}
+                        # DeviceMonitor owns the base polls and the per-WLC memory opt-out.
+                        worker.schedule.polls = {k:p for k,p in worker.schedule.polls.items() if k not in DIAGNOSTIC_COMMANDS and k != MEMORY}
                     self._view.incidents = Incidents(self._reader, initialize=False)
                     self._view.selected_history = SelectedHistory(self._reader, initialize=False) if runtime.engine.selected_history else None
                     self._view.selected_controllers = frozenset(wanted)
@@ -234,6 +285,13 @@ class LocalDiagnostics:
                     self._publication = DashboardPublication(self._view)
                     self._runtime = runtime
                     self._config = cfg
+                    from .desktop_ap_policy import load_policy
+                    policy = load_policy(cfg)
+                    if policy is not None:
+                        from .desktop_ap_focus import DesktopAPFocus
+                        self.focus_host = DesktopAPFocus(
+                            cfg, policy, runtime.engine, self._view, self._profiles, _desktop_proof,
+                            lambda: self._runtime is runtime and not self._error and self.focus_enabled())
                     self._resources = setup.pop_all()
                 if self._heartbeat is None:
                     self._heartbeat = threading.Thread(target=self._refresh, args=(self._stop,), daemon=True,
@@ -284,11 +342,21 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers[slot_id]
             shell = worker.session
+            focus = self.focus_host
             if shell is None or shell.source is not session:
+                if focus is not None:
+                    focus.disconnect(slot_id)
                 worker.quiesce_collection(False)
                 shell = worker.session = _BorrowedShell(session)
                 worker.generation += 1
                 worker.next_connect = worker.clock()
+                # Do not expand a base-only slot without an authenticated pin.
+                # quiesce_collection resets the schedule on the next connection.
+                policy = worker.field_approval
+                if isinstance(policy, ObservedRadio) and not policy.matches_key(fingerprint(shell)):
+                    for cmd in worker.schedule.polls:
+                        if cmd not in CLUSTER_COMMANDS:
+                            worker.schedule.due[cmd] = float("inf")
             last = None
             for item in attempted:
                 cmd = item["command"]
@@ -298,7 +366,8 @@ class LocalDiagnostics:
                 last = worker._record(cmd, "success" if status == "parsed" else status,
                                       readings.get(cmd), reason=item.get("reason_code") or "",
                                       diagnostics=item.get("diagnostics"),
-                                      observed_at=at.get(cmd))
+                                      observed_at=at.get(cmd),
+                                      sample_interval=((schedule or {}).get(cmd) or {}).get("interval"))
                 if cmd == CPU:
                     worker.schedule.protection.cpu(readings.get(cmd) if status == "parsed" else None,worker.clock())
             worker.sync_desktop_observation(schedule=schedule, attempts=attempts, visible_outcomes=visible_outcomes)
@@ -362,14 +431,16 @@ class LocalDiagnostics:
 
         # Only the device's existing slot thread executes supplementary, protected commands.
         # Never hold the coordinator lock across network I/O.
-        # On a representative WLC, allow up to 3 serial ticks within the strict 30s
-        # round budget ONLY to complete the paired membership -> AP/Client load chain.
+        # Allow a version poll plus three serial polls (including the cluster
+        # chain). Reserve a final detail opportunity so a busy poll schedule
+        # cannot starve investigations at the desktop's 60-second cadence.
         lost = False
-        max_ticks = 3
+        max_ticks = 5
         for tick_idx in range(max_ticks):
             reading = worker.tick(
                 cluster_load=representative,
                 prefer_manual=True,
+                detail_only=tick_idx == max_ticks-1,
                 capture_cluster=_capture_cluster if captures is not None else None,
             )
             with self._lock:
@@ -383,25 +454,24 @@ class LocalDiagnostics:
                 if reading is not None and reading.status == "transport_error":
                     lost = True
                     break
-                if reading is None or reading.command not in CLUSTER_COMMANDS or reading.status != "success":
+                if (reading is None or reading.command not in worker.schedule.polls
+                        or (reading.command in CLUSTER_COMMANDS and reading.status != "success")
+                        or worker.session is not shell or stopped.is_set() or tick_idx + 1 >= max_ticks):
                     break
                 representative = (engine.cluster_monitor.is_representative(slot_id)
                                   if engine.cluster_monitor is not None else False)
-                if not representative:
-                    break
-                due_loads = worker.has_due_cluster_load()
-                if not due_loads:
-                    break
-                if tick_idx + 1 >= max_ticks:
-                    break
+                due_loads = worker.has_due_cluster_load() if representative else ()
                 still_prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
                 still_budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
                 still_time_ok = time.monotonic() + 2 < started + 30
                 if not still_prot_ok or not still_budget_ok or not still_time_ok:
                     defer_reason = "cpu_protection" if not still_prot_ok else "budget_deferred"
-                    worker.record_cluster_deferred(due_loads, reason=defer_reason, next_due_at=next_round_due)
+                    if due_loads:
+                        worker.record_cluster_deferred(due_loads, reason=defer_reason, next_due_at=next_round_due)
                     self._pulse({slot_id:engine.observation_frame(worker,None)})
                     break
+        if not lost and focus is not None and worker.session is shell and not stopped.is_set():
+            lost = focus.collect(worker, shell)
         return lost, shell.last_reply_at
 
     def _bind(self, engine, slot, source, captures, epoch, at, committed):
@@ -500,6 +570,8 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers.get(slot_id)
             if worker and worker.session and worker.session.source is session:
+                if self.focus_host is not None:
+                    self.focus_host.disconnect(slot_id)
                 try:
                     worker.quiesce_collection(False)
                     if not self._error:
@@ -512,6 +584,9 @@ class LocalDiagnostics:
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""
         with self._lock:
+            if self.focus_host is not None:
+                self.focus_host.close()
+                self.focus_host = None
             if self._stop:
                 self._stop.set()
             thread = self._heartbeat

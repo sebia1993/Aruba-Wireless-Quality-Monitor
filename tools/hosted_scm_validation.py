@@ -20,13 +20,32 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+class StatusUnavailable(Exception):
+    """No readable heartbeat yet. Only status-file probes may signal this."""
+
+
+def read_status(path):
+    # The service publishes with os.replace. The old path can disappear or
+    # deny sharing between an exists() check and open() on Windows.
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, PermissionError) as exc:
+        raise StatusUnavailable from exc
+    return json.loads(raw)
+
+
 def wait_for(description, probe, seconds=80):
     started = time.monotonic()
+    unavailable = None
     while time.monotonic() - started < seconds:
-        if probe():
-            return round(time.monotonic() - started, 3)
+        try:
+            if probe():
+                return round(time.monotonic() - started, 3)
+            unavailable = None
+        except StatusUnavailable as exc:
+            unavailable = exc.__cause__
         time.sleep(0.25)
-    raise RuntimeError("Timed out waiting for " + description)
+    raise RuntimeError("Timed out waiting for " + description) from unavailable
 
 
 def scm_info():
@@ -280,9 +299,7 @@ def run(args, report):
         require(account_sid(configuration[7]) == account_sid(principal), "SCM service account changed")
 
     def heartbeat(started_at):
-        if not status_file.exists():
-            return False
-        status = json.loads(status_file.read_text(encoding="utf-8"))
+        status = read_status(status_file)
         entries = (status.get("operations") or {}).get("controllers", [])
         return (status.get("state") == "running" and status.get("at", 0) >= started_at and len(entries) == 1 and
                 entries[0]["controller"] == "fixture" and entries[0]["phase"] == "paused" and
@@ -295,9 +312,8 @@ def run(args, report):
 
     def stop():
         manager_run("stop")
-        wait_for("clean SCM stop", lambda: scm_info()[1] == scm.SERVICE_STOPPED)
-        status = json.loads(status_file.read_text(encoding="utf-8"))
-        require(status["state"] == "stopped", "Missing clean-stop heartbeat")
+        wait_for("clean SCM stop and heartbeat", lambda: scm_info()[1] == scm.SERVICE_STOPPED and
+                 read_status(status_file)["state"] == "stopped")
 
     try:
         provision_fixture(root, principal, sid, password)
@@ -363,7 +379,7 @@ def run(args, report):
             field.write_bytes(b'{"version":1,"profile":"invalid-fixture"}')
             manager_run("start")
             wait_for("failed candidate preflight", lambda: scm_info()[1] == scm.SERVICE_STOPPED and
-                     json.loads(status_file.read_text(encoding="utf-8")).get("state") == "failed")
+                     read_status(status_file).get("state") == "failed")
         finally:
             field.write_bytes(original)
         restored_at = int(time.time())
@@ -372,7 +388,17 @@ def run(args, report):
         phases.append("automatic_failure_recovery")
         manager_run("disable-startup")
         report["phase"] = "post-start rollback"
-        manager_run("rollback-data", *bundle, "--acknowledge-data-displacement", outside=True)
+        # The old service had no association ledger. Preserve the candidate's
+        # new synthetic ledger and its DPAPI key together in the displaced tree.
+        history = {name: digest(root / "data" / name)
+                   for name in ("association.db", "observed-history.dpapi")}
+        manager_run("rollback-data", *bundle, "--acknowledge-data-displacement",
+                    "--include-association-history", outside=True)
+        displaced = root / "backup/updates/fixture-upgrade.data-rollback/displaced/data"
+        for name, before in history.items():
+            require(not (root / "data" / name).exists() and digest(displaced / name) == before,
+                    "Rollback did not preserve the candidate history and key separately")
+        phases.append("displaced_history_and_key_verified")
         require((installed / "VERSION.txt").read_text(encoding="utf-8").strip() == prior,
                 "Rollback did not restore the original version")
         verify_registered_image("AWQM_Service.exe", unified=False)

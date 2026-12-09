@@ -1,7 +1,7 @@
 """D07 selected AP port observations using the existing protected worker.
 
 No new generic job admission, web input, connection or inferred uplink.
-Local operator attestation is mandatory; absent configuration disables D07.
+An explicit site selection overrides automatic local target discovery.
 """
 from dataclasses import dataclass
 import json
@@ -9,6 +9,7 @@ import time
 
 from .ap_port_status import COMMAND, COUNTERS
 from .ap_detail_target import current_ap_binding
+from .automatic_targets import ap_targets
 from .collector import AP, MAC
 from .manual_jobs import bind_ap
 from .service_config import safe_path
@@ -53,7 +54,7 @@ class PortApproval:
     radio_tag: str
     approved_at: int
     valid_until: int
-    targets: tuple
+    targets: tuple | None  # None is internal automatic selection, never a manifest value.
 
     def permits(self, tag, at, now):
         return self.radio_tag == tag and self.approved_at <= at <= now < self.valid_until
@@ -128,16 +129,41 @@ class ApPorts:
 
     def __init__(self, approval):
         self.approval = approval
+        self._selected = ()
+        self._cursor = None
         self.next_round = float("-inf")
         self.next_ap = {}
         self.records = {}
         self._port_previous = None
         self.previous_records = {}
 
+    @property
+    def targets(self):
+        return self._selected if self.approval.targets is None else self.approval.targets
+
+    def _select_targets(self, worker, key, now):
+        if self.approval.targets is not None:
+            return
+        candidates, self._cursor = ap_targets(
+            worker, key, now, self._cursor, prefer_busy=self.command != COMMAND)
+        # A window advance must not retract a fresh receipt from the previous round.
+        # Its original binding is still rechecked by context() for every use.
+        live = [t[:2] for t, record in self.records.items() if 0 <= now-record[1] <= self.interval]
+        self._selected = tuple(dict.fromkeys((*live, *candidates)))[:5]
+        self._prune_unapproved(self.previous_records)
+        for target, due in tuple(self.next_ap.items()):
+            if target[:2] not in self.targets and worker.clock() >= due:
+                del self.next_ap[target]
+
+    def _priority(self, target):
+        # Explicit lists retain their historical lexical tie-breaker.
+        return (self.next_ap.get(target, float("-inf")),
+                target if self.approval.targets is not None else ())
+
     def context(self, worker, target, key, now):
         a, radio = self.approval, worker.field_approval
         if (not worker.live_detail or worker.schedule.mode != "standard" or not radio
-                or radio.controller != worker.controller or target not in a.targets
+                or radio.controller != worker.controller or target not in self.targets
                 or not radio.approved_at <= a.approved_at <= now < a.valid_until <= radio.valid_until
                 or not a.permits(radio.tag, now, now)):
             return None
@@ -171,13 +197,14 @@ class ApPorts:
         # collection cooldowns or the private archived receipts.
         for mapping in (self.records, *mappings):
             for target in tuple(mapping):
-                if target[:2] not in self.approval.targets:
+                if target[:2] not in self.targets:
                     mapping.pop(target, None)
 
     def select(self, worker, key, now, monotonic):
         if monotonic < self.next_round or self.command in worker.detail_disabled:
             return None
-        for target in sorted(self.approval.targets, key=lambda t: (self.next_ap.get(t, float("-inf")), t)):
+        self._select_targets(worker, key, now)
+        for target in sorted(self.targets, key=self._priority):
             if monotonic < self.next_ap.get(target, float("-inf")):
                 continue
             context = self.context(worker, target, key, now)
@@ -186,6 +213,8 @@ class ApPorts:
         return None
 
     def begin(self, target, monotonic):
+        if self.approval.targets is None:
+            self._cursor = target[0]
         self.next_round = monotonic + ROUND_INTERVAL
         self.next_ap[target] = monotonic + self.interval
         if self.command == COMMAND:
@@ -229,6 +258,10 @@ class ApPorts:
             self.previous_records[target] = (context, previous_at, tuple(matched_previous))
 
     def clear(self):
+        if self.approval.targets is None:
+            self._selected = ()
+            self._cursor = None
+            self.next_ap.clear()
         self.records.clear()
         self._port_previous = None
         self.previous_records.clear()
@@ -237,7 +270,7 @@ class ApPorts:
         """Return one context- and freshness-verified D07 record for exact (ap_name, binding)."""
         self._prune_unapproved(self.previous_records)
         if (not isinstance(target, tuple) or len(target) != 2
-                or target not in self.approval.targets
+                or target not in self.targets
                 or COMMAND in worker.detail_disabled):
             return None
         record = self.records.get(target)
@@ -271,7 +304,7 @@ class ApPorts:
     def project(self, worker, key, now):
         self._prune_unapproved(self.previous_records)
         rows = []
-        for target in self.approval.targets:
+        for target in self.targets:
             record = self.records.get(target)
             if not record:
                 continue
@@ -286,7 +319,7 @@ class ApPorts:
                          "ports": [dict(r) for r in record[2]],
                          "row_count_verified": False, "sample_time_verified": False,
                          "physical_uplink_verified": False, "field_validated": False})
-        return {"configured": True, "selected_count": len(self.approval.targets),
+        return {"configured": True, "selected_count": len(self.targets),
                 "rows": rows, "field_validated": False}
 
     def _hardware_model(self, worker, name, address, now):

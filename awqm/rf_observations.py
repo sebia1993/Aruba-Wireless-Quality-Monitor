@@ -2,11 +2,12 @@
 from collections import defaultdict
 from .aos8 import merge_radios
 from .cluster import PEER_ALIGNMENT
+from .model import number
 from .rf_metrics import Sample
 from .service_ap_scope import is_service_radio
 
 
-def observations_with_catalog(groups, snapshots, instances, group_at, *, site="default", identity_only=()):
+def observations_with_catalog(groups, snapshots, instances, group_at, *, site="default", identity_only=(), interference_samples=None):
     """Normalize accepted Radio snapshots per confirmed RF group plus physical Radio catalog.
 
     groups maps group IDs to allowed controller generations; group_at is the
@@ -73,6 +74,9 @@ def observations_with_catalog(groups, snapshots, instances, group_at, *, site="d
                         epoch=r.epoch,expected_interval=expected_interval)
             samples.append(Sample(**common,metric="utilization",value=r.utilization,at=at,key=cycle,
                                   cycle=cycle,source="radio_summary"))
+            interference = number(r.interference, 0, 100)
+            if interference_samples is not None and interference is not None:
+                interference_samples.append((rid, cycle, interference, gid, r.band, at))
             if direct:
                 samples.append(Sample(**common,metric="clients",value=r.clients,at=at,key=cycle,
                                       cycle=cycle,source="radio_summary"))

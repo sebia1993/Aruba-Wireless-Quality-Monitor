@@ -311,6 +311,8 @@ def summary(detail):
         f'  * 판단 근거 #{detail["revision"]} ({time_label(e.get("observed_at"))}) : 채널 사용률 {metric(e.get("utilization"),"%")}, 간섭률 {metric(e.get("interference"),"%")}, NF {metric(e.get("noise")," dBm")}',
         f'  * 원인 후보 : {names(e)} (확정 원인 아님)',
         '- 조치내용']
+    if any(n.get("confidence")=="low" for n in e.get("neighbor_evidence",[])):
+        lines.insert(-1,"  * 인접 채널 중첩은 장비 관측값에 근거한 추정입니다 (낮은 신뢰도).")
     if e.get("client_correlation"):
         a=e["client_correlation"]
         lines.insert(-1,f'  * RF03 과거 집계 근거 : {time_label(a["interval_end"])} / 후보 단말 {a["candidate_count"]}대, 비교 단말 최소 {a["min_comparable"]}대 / 저하 단말 최소 {a["min_degraded"]}대 (낮은 신뢰도, 단말 원인 미확정)')
@@ -405,7 +407,8 @@ def rows(detail):
                 " / min comparable "+str(e["client_correlation"]["min_comparable"])+
                 " / min degraded "+str(e["client_correlation"]["min_degraded"])+" / low confidence" if e.get("client_correlation") else ""),
             neighbor_evidence="; ".join(line(n.get("ap_name"))+" "+line(n.get("candidate"))+" CH "+line(n.get("channel"))+
-                " / overlap "+line(n.get("overlap_mhz"))+" MHz / OTA "+time_label(n.get("neighbor_at")) for n in e.get("neighbor_evidence",[])),
+                " / overlap "+line(n.get("overlap_mhz"))+" MHz / OTA "+time_label(n.get("neighbor_at"))+
+                (" / observed overlap, low confidence" if n.get("confidence")=="low" else "") for n in e.get("neighbor_evidence",[])),
             cause_withheld_reasons=wh_reasons,
             cause_contrary_evidence=wh_contrary)
     yield observation("summary",detail["revision"],detail.get("display_state",detail["state"]),detail["evidence"])
@@ -455,6 +458,6 @@ def incident_html(detail):
         "<title>AWQM Radio 위험 관측 보고서</title><style>body{font:14px system-ui,sans-serif;color:#182331;margin:28px}"
         "pre{white-space:pre-wrap;font:inherit;background:#f5f7fa;padding:16px}table{border-collapse:collapse;width:100%}"
         "th,td{border:1px solid #d5dce5;padding:7px;text-align:left}th{background:#edf1f6}.scroll{overflow:auto}</style></head>"
-        "<body><h1>Radio 위험 관측 보고서</h1><p>현장 승인된 Radio 지표의 정책 관측 · 실제 서비스 영향 및 원인 미확인</p>"
+        "<body><h1>Radio 위험 관측 보고서</h1><p>Radio 지표의 정책 관측 · 실제 서비스 영향 및 원인 미확인</p>"
         "<pre>"+esc(summary(detail))+"</pre><h2>근거 및 검증 이력</h2><div class='scroll'><table><thead><tr>"+header+"</tr></thead><tbody>"+body+
         "</tbody></table></div></body></html>").encode("utf-8")

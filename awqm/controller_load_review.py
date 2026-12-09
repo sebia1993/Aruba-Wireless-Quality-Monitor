@@ -1,11 +1,12 @@
 """CL01 current-window review evidence, not a causal or service-impact finding.
 
-Only current, locally attested Radio risk on distinct physical APs with an
+Only current, context-matched Radio risk on distinct physical APs with an
 unambiguous AAC and a matching resource-approved connection is eligible.
 No new SSH, public raw device identifiers, grouping or historical persistence.
 Bounded volatile resource and matched Radio comparison evidence is optional.
 """
 import hashlib,json,re
+from .quality_ledger import quality_scope
 from .model import number
 from .controller_resources import DATAPATH,observations
 
@@ -409,7 +410,7 @@ def review_controller_load(controller,frame,snapshot,radios,quality,now,history=
             or not re.fullmatch(r"[0-9]+",r.radio_id[len(r.ap_id)+1:],re.ASCII)):
             continue
         q=quality.get(r.radio_id,{})
-        if (q.get("scope")!="local_operator_attested_radio" or q.get("observed_at")!=r.observed_at
+        if (q.get("scope")!=quality_scope(snapshot.field_tag) or q.get("observed_at")!=r.observed_at
             or q.get("approval")!=snapshot.field_tag[:12] or not now<q.get("valid_until",0)):
             continue
         positive=r.utilization>=75 or r.interference>=30 or r.noise>-80

@@ -251,7 +251,8 @@ def merge_summaries(children, start, end, *, pairing_seconds=30):
     return {"v": 1, "start": start, "end": end, "radios": radios_out, "c": cohorts}
 
 
-def compute_group_client_peak(cohorts, *, expected_members=None, controller_filter=None, channel_filter=None):
+def compute_group_client_peak(cohorts, *, expected_members=None, controller_filter=None, channel_filter=None,
+                              members_at=None):
     """Compute M05 group concurrent client peak from aligned per-cycle sums.
 
     Never sums individual Radio maximums from distinct timestamps.
@@ -291,7 +292,13 @@ def compute_group_client_peak(cohorts, *, expected_members=None, controller_filt
         radios = sum(v[1] for v in by_ctrl.values())
         members = len(by_ctrl)
         cand = (total, -anchor, members, radios, anchor)
-        if expected_members is not None and expected_members > 0 and members >= expected_members:
+        if members_at is not None:
+            before = members_at(anchor)
+            complete = bool(before and set(by_ctrl)==before
+                            and all(members_at(event[2])==before for event in by_ctrl.values()))
+        else:
+            complete = expected_members is not None and expected_members > 0 and members >= expected_members
+        if complete:
             if best_complete is None or cand > best_complete:
                 best_complete = cand
         else:
@@ -304,7 +311,7 @@ def compute_group_client_peak(cohorts, *, expected_members=None, controller_filt
             "max": best_complete[0],
             "at": best_complete[4],
             "observed_members": best_complete[2],
-            "expected_members": expected_members,
+            "expected_members": best_complete[2] if members_at else expected_members,
             "observed_radios": best_complete[3],
             "partial_max": best_partial[0] if best_partial is not None else None,
             "partial_at": best_partial[4] if best_partial is not None else None,
@@ -565,7 +572,7 @@ class Rollups:
 
     def rank(self, *, group, band="5GHz", start, end, top=10, order="max",
              controller=None, channel=None, threshold=75, pairing_seconds=30,
-             freshness_seconds=120, max_step=86400, expected_members=None, include_meta=False):
+             freshness_seconds=120, max_step=86400, expected_members=None, include_meta=False, members_at=None):
         """Fast exact ranking using compact summaries for covered interior buckets + raw edges."""
         if (not group or band not in {"5GHz", "2.4GHz"} or type(start) is not int or type(end) is not int
                 or start >= end or top not in (10, 20, 50, 100)
@@ -612,7 +619,7 @@ class Rollups:
                 cohorts = [[at, c, ch, v[0], v[1]] for (at, c, ch), v in coh_acc.items()]
                 out["group_client_peak"] = compute_group_client_peak(
                     cohorts, expected_members=expected_members,
-                    controller_filter=ctrl_set, channel_filter=channel)
+                    controller_filter=ctrl_set, channel_filter=channel, members_at=members_at)
                 out["channels"] = chans
                 out["controllers_observed"] = ctrls
                 out["resolution"] = "raw"
@@ -895,12 +902,12 @@ class Rollups:
 
             out = {
                 "group": group, "band": band, "start": start, "end": end, "threshold": threshold,
-                "utilization": best("utilization", order), "clients": best("clients", "max"),
+                "utilization": best("utilization", order), "clients": best("clients", "mean" if order=="mean" else "max"),
             }
             if include_meta:
                 out["group_client_peak"] = compute_group_client_peak(
                     all_cohorts, expected_members=expected_members,
-                    controller_filter=ctrl_set, channel_filter=channel)
+                    controller_filter=ctrl_set, channel_filter=channel, members_at=members_at)
                 out["channels"] = sorted(channels_set)
                 out["controllers_observed"] = sorted(controllers_set)
                 if not resolutions_used:

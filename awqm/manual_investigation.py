@@ -1,6 +1,6 @@
 """Read-only stored-history manual investigation and privacy-minimized reports (RE-008 / S09).
 
-Allows operators to investigate a WLC, physical AP, Radio, or currently attested
+Allows operators to investigate a WLC, physical AP, Radio, or currently observed
 temporary Client across retained historical windows even when no automatic formal
 Incident exists. Never triggers SSH, never reconstructs unstored historical client
 metrics, never registers a formal Incident, and never weakens precision-job gates.
@@ -31,11 +31,11 @@ _MAX_WLC_RADIOS = 50
 _PRECISION_REASON_LABELS = {
     "manual_detail_disabled": "수동 정밀 조회(Client Table) 정책이 비활성화되어 있습니다.",
     "observation_unavailable": "현재 최신 게시 관측이 유효하지 않거나 수집이 일시 중지되었습니다.",
-    "current_attested_congestion_required": "현재 현장 승인된 지속 혼잡(PERSISTENT · 사용률 75% 이상) Radio만 정밀 조회를 예약할 수 있습니다.",
+    "current_attested_congestion_required": "현재 관측된 지속 혼잡(PERSISTENT · 사용률 75% 이상) Radio만 정밀 조회를 예약할 수 있습니다.",
     "physical_ap_identity_unavailable": "물리 AP 식별자(Wired MAC)를 확인할 수 없어 정밀 조회를 예약할 수 없습니다.",
-    "client_attestation_unavailable": "단말 정밀 조회 승인이 미구성이거나 만료되었습니다.",
+    "client_attestation_unavailable": "단말 정밀 조회가 비활성화되었거나 현재 연결에서 사용할 수 없습니다.",
     "collection_paused": "대상 WLC 수집이 일시 중지되어 있습니다.",
-    "eligible": "현재 현장 승인된 지속 혼잡 조건을 충족합니다 (실제 실행 시 기존 대기열·CPU 보호·쿨다운을 재확인합니다).",
+    "eligible": "현재 관측된 지속 혼잡 조건을 충족합니다 (실제 실행 시 기존 대기열·CPU 보호·쿨다운을 재확인합니다).",
 }
 
 
@@ -138,7 +138,7 @@ def run_manual_investigation(
         radios_truncated = False
         client_snapshot = None
         client_enabled = bool(view.client_enabled)
-        attested_clients_on_target = []
+        clients_on_target = []
 
         if target_kind == "wlc":
             matching = [r for r in view.rows if r["controller"] == target_id]
@@ -177,7 +177,7 @@ def run_manual_investigation(
                 ap_names = set(ap["observed_names"]) | {ap["ap_name"]}
                 ctrls = set(ap["controllers"])
                 cl_page = view.clients_page(query=ap["ap_name"], page=1, size=50, controller=ap["controller"])
-                attested_clients_on_target = [
+                clients_on_target = [
                     c for c in cl_page.get("rows") or ()
                     if c.get("controller") in ctrls and c.get("ap_name") in ap_names
                 ]
@@ -194,7 +194,7 @@ def run_manual_investigation(
                     resolved=True,
                 )
                 cl_page = view.clients_page(query=row["ap_name"], page=1, size=50, controller=row["controller"], band=row["band"])
-                attested_clients_on_target = [
+                clients_on_target = [
                     c for c in cl_page.get("rows") or ()
                     if c.get("controller") == row["controller"] and c.get("ap_name") == row["ap_name"]
                 ]
@@ -209,7 +209,7 @@ def run_manual_investigation(
                     band=client_snapshot["band"],
                     resolved=True,
                 )
-                attested_clients_on_target = [client_snapshot]
+                clients_on_target = [client_snapshot]
                 matching = [
                     r for r in view.rows
                     if r["controller"] == client_snapshot["controller"]
@@ -238,12 +238,14 @@ def run_manual_investigation(
     any_history_truncated = False
     any_incomplete = False
     any_attested_radio = False
+    any_observed_radio = False
     precision_targets = []
 
     for row in selected_rows:
-        attested_now = _quality_visible(row, not available, now)
-        if attested_now:
-            any_attested_radio = True
+        assessed = _quality_visible(row, not available, now)
+        attested_now = assessed and row.get("quality") == "local_operator_attested"
+        any_attested_radio |= attested_now
+        any_observed_radio |= assessed and row.get("quality") == "aos8_observed"
         hist = view.history(row["id"], start, end, resolution, controller=controller if raw else "")
         h_rows = hist["rows"]
         if hist["truncated"]:
@@ -336,8 +338,8 @@ def run_manual_investigation(
         else:
             finding_status = "normal_reference"
 
-        if not attested_now:
-            withheld.append("현장 품질 승인이 미구성·만료이거나 현재 엄격 창 밖이므로 정식 품질 점수·자동 Incident와 별개입니다.")
+        if not assessed:
+            withheld.append("현재 유효한 품질 평가가 없어 이력 표본만 표시합니다.")
 
         precision = _check_precision_eligibility(view, row["id"], manual_available)
         precision_targets.append({
@@ -355,7 +357,8 @@ def run_manual_investigation(
             "band": row["band"],
             "channel": row.get("channel"),
             "attested_now": attested_now,
-            "current_risk_status": row["risk_status"] if attested_now else "UNKNOWN",
+            "quality": row["quality"] if assessed else "unvalidated",
+            "current_risk_status": row["risk_status"] if assessed else "UNKNOWN",
             "status": finding_status,
             "samples": len(h_rows),
             "observed_samples": obs_count,
@@ -419,14 +422,14 @@ def run_manual_investigation(
     if target_kind == "client" and client_snapshot is None:
         missing_and_limits.insert(
             0,
-            "선택한 임시 단말 관측이 만료되었거나 현재 승인 목록에 없습니다. 미저장 과거 단말 데이터는 복원할 수 없습니다.",
+            "선택한 임시 단말 관측이 만료되었거나 현재 관측 목록에 없습니다. 미저장 과거 단말 데이터는 복원할 수 없습니다.",
         )
     if not target_info["resolved"] and target_kind != "client":
         missing_and_limits.insert(0, "선택한 대상에 해당하는 현재 저장 Radio 관측을 찾을 수 없습니다.")
     if total_samples == 0:
         missing_and_limits.append("지정한 기간과 해상도에 저장된 Radio 이력이 없습니다 (미수집·미집계·보존기간 만료 가능).")
-    if not any_attested_radio:
-        missing_and_limits.append("현장 품질 승인이 미구성 또는 만료 상태입니다 (관측 기반 기준선 참고만 표시).")
+    if not any_attested_radio and not any_observed_radio:
+        missing_and_limits.append("현재 유효한 품질 평가가 없어 이력 표본을 기준으로 분석했습니다.")
     if any_incomplete:
         missing_and_limits.append("일부 저장 표본에 사용률·간섭률·Noise 누락이 있으며 정상으로 간주하지 않았습니다.")
     if radios_truncated or any_history_truncated:
@@ -474,14 +477,16 @@ def run_manual_investigation(
             "complete_days_only": not raw,
         },
         "validation_state": {
-            "field_quality": "attested_present" if any_attested_radio else "unattested_or_expired",
+            "field_quality": ("attested_present" if any_attested_radio else
+                              "aos8_observed" if any_observed_radio else "unattested_or_expired"),
             "automatic_incidents_present": bool(related_incidents),
-            "attested_client_detail_enabled": client_enabled,
+            "client_detail_enabled": client_enabled,
         },
         "findings": radio_findings,
         "related_incidents": related_incidents,
         "current_client_snapshot": client_snapshot,
-        "current_attested_clients": attested_clients_on_target[:20],
+        "current_clients": clients_on_target[:20],
+        "current_attested_clients": [c for c in clients_on_target if c.get("scope") == "locally_attested_client_table"][:20],
         "precision_targets": precision_targets,
         "missing_and_limits": missing_and_limits,
     }

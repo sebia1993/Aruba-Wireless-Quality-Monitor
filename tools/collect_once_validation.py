@@ -148,7 +148,7 @@ def verify(executable):
         root = Path(temp)
         known = root / "known_hosts"
         known.write_text(f"{host} {key.get_name()} {key.get_base64()}\n", encoding="ascii")
-        argv = [str(executable.resolve()), "--collect-once", "--authorized", "--host", host,
+        argv = [str(executable.resolve()), "--collect-once", "--host", host,
                 "--known-hosts", str(known), "--data-dir", str(root / "data")]
         replies = state["replies"]
         baseline_responses = replies.copy()

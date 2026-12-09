@@ -316,7 +316,7 @@ def check_anchor_and_rf_evidence(page, view):
     matrix.locator("summary").click()
     expect(matrix.get_by_text("기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 8.10.0.23",exact=False)).to_be_visible()
     expect(matrix.get_by_text("기준 ArubaOS 8.10.0.24 · 현재 연결에서 관측한 버전 미확인",exact=True)).to_be_visible()
-    rf=page.locator("details").filter(has=page.get_by_text("승인 AP 주변 채널 RF 관측 (D04)",exact=True))
+    rf=page.locator("details").filter(has=page.get_by_text("AP 주변 채널 RF 관측 (D04)",exact=True))
     rf.locator("summary").click()
     marked=rf.get_by_role("row").filter(has_text="조회 조건과 일치")
     expect(marked).to_have_count(1)
@@ -641,7 +641,10 @@ def browser_test(output, display_channels=()):
                             page.locator('#obs-hub button[data-obs-tab="client"]').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
-                            expect(page.get_by_text("현장 승인된 AP 정밀 조회의 임시 단말 관측",exact=False)).to_be_visible()
+                            expect(page.get_by_text("AP 정밀 조회의 임시 단말 관측",exact=False)).to_be_visible()
+                            expect(page.locator("#obs-hub")).not_to_contain_text("별도 승인")
+                            expect(page.locator("#obs-hub")).not_to_contain_text("별도 현장 검증")
+                            expect(page.locator("#obs-hub")).to_contain_text("현장 미검증")
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             page.locator('#obs-hub button[data-obs-tab="ap"]').click()
@@ -793,7 +796,7 @@ def browser_test(output, display_channels=()):
                         with page.expect_response(lambda r: r.url.endswith("/api/association-history/search")) as filtered:
                             association.get_by_role("button",name="접속 이력 조회").click()
                         require(filtered.value.status==200,"admin association history filter failed")
-                        expect(association).to_contain_text("이력 수집 비활성 또는 현장 승인 만료")
+                        expect(association).to_contain_text("접속 이력 수집이 비활성 상태입니다.")
                         check_anchor_and_rf_evidence(page,view)
                         result["scenarios"]["uac_status_and_trigger_channel"]="pass"
                         capacity=page.locator("#selected-history-capacity")
@@ -979,7 +982,7 @@ def browser_test(output, display_channels=()):
                                 "operator may not consult protected client history")
                         view.publish({},client_views=[],client_enabled=False)
                         page.get_by_role("button",name="상세 다시 조회").click()
-                        expect(page.locator("#detailBody")).to_contain_text("현재 승인된 단말 관측을 조회할 수 없습니다.")
+                        expect(page.locator("#detailBody")).to_contain_text("현재 단말 관측을 조회할 수 없습니다.")
                         expect(page.locator("#detailBody")).not_to_contain_text("72%")
                         require(verified_get(context,url,"/api/client?id="+client_id,cert)[0]==404,
                                 "withdrawn client observation exposed")

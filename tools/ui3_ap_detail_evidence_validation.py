@@ -1,5 +1,8 @@
-"""Exercise the product AP detail panel with a synthetic-only approved provider."""
+"""Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
+from contextlib import ExitStack
 import json
+import secrets
+from threading import Thread
 import os
 from pathlib import Path
 import tempfile
@@ -8,6 +11,7 @@ from types import SimpleNamespace
 
 from playwright.sync_api import expect,sync_playwright
 
+from awqm.desktop_web import desktop_server
 from awqm.ap_detail_adapter import Bindings,ClientBinding
 from awqm.ap_detail_cycle import DetailCycle,PollPolicy
 from awqm.ap_detail_evidence import AP,Channel,RFFrame
@@ -56,10 +60,10 @@ def verify(base, token, devices, browser):
             scan_channel=channel,scan_at=at[0],seen_times={"02:00:00:00:00:01":at[0]},
             managed=set(),inventory_coverage=(4,4))
 
-    # Real browser page load and loopback route reject an unconfigured provider.
+    # The explicit local opt-out disables the AP detail action.
     button.click()
     panel=page.locator("#ap-traffic-evidence")
-    expect(panel).to_contain_text("상세 수집 비활성 · 현장 승인 필요")
+    expect(panel).to_contain_text("상세 수집 비활성 · 로컬 수집 상태와 설정을 확인하세요.")
     expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).not_to_be_visible()
     cycle=DetailCycle(PollPolicy(1,4,60,75,300,5,5,75),provider,lambda:at[0],
                       permitted=lambda a,w:a==ap and w==scope.controller)
@@ -77,8 +81,10 @@ def verify(base, token, devices, browser):
     expect(panel).to_contain_text("해당 시점에 관측된 중첩 후보 1개")
     at[0]=160
     devices.poll_ap_detail()
+    page.get_by_role("combobox",name="측정 구간").select_option("60")
     page.get_by_role("combobox",name="상세 Radio").select_option(radio)
     expect(panel).to_contain_text("49.2 MB")
+    expect(panel).to_contain_text("설정된 송수신 방향")
     panel.locator("summary").filter(has_text="1위").click()
     expect(panel).to_contain_text("트래픽 관측")
     expect(panel).to_contain_text("6.4 Mbps")
@@ -89,16 +95,132 @@ def verify(base, token, devices, browser):
     panel.get_by_role("button",name="상세 수집 해제").click()
     expect(panel).to_contain_text("상세 수집 전")
     assert calls==[100,160]
+
+    # The AP-wide star reaches the same approved provider through a durable episode.
+    devices.operations.focus._clock=lambda:at[0]
+    page.locator("#close").click()
+    page.locator('[data-obs-tab="radios"]').click()
+    # The utilization-sorted first page need not include the AP selected above.
+    query=page.locator("#obs-hub-query")
+    query.fill(detail["ap_name"])
+    query.press("Enter")
+    star=page.locator(f'[data-focus-key="focus-{radio}"]')
+    expect(star).to_have_attribute("aria-pressed","false")
+    star.click()
+    expect(star).to_have_attribute("aria-pressed","true")
+    assert calls==[100,160]
+    page.locator("#nav [data-view=incidents]").click()
+    expect(page.locator('[data-inc-tab=focus]')).to_have_attribute("aria-selected","true")
+    page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
+    expect(panel).to_contain_text("지정됨 · 수집 대기")
+    at[0]=220
+    devices.poll_ap_detail()
+    panel.get_by_role("button",name="측정값 새로 조회").click()
+    expect(panel).to_contain_text("첫 표본")
+    at[0]=280
+    devices.poll_ap_detail()
+    panel.get_by_role("button",name="측정값 새로 조회").click()
+    expect(panel).to_contain_text("AP 송신 6.4 Mbps")
+    expect(panel).to_contain_text("AP 수신 0.16 Mbps")
+    page.get_by_label("증상·조치 메모").fill("fixture symptom")
+    page.get_by_role("button",name="메모 추가",exact=True).click()
+    expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
+    page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
+    page.locator('[data-inc-tab=ended]').click()
+    page.get_by_label("AP명 · 설치 위치 · 메모").fill("fixture symptom")
+    page.locator("#incidents-hub").get_by_role("button",name="검색",exact=True).click()
+    page.get_by_role("button",name="상세 열기",exact=True).click()
+    expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
+    expect(page.locator("#incidents-hub")).to_contain_text("마지막 유효 구간")
+    assert calls==[100,160,220,280] and not errors
     page.close()
-    return {"synthetic":True,"field_validated":False,"samples":calls,
-            "installed_app":False,"browser":browser.version,"default_disabled":True,
+    return {"focus_episode":True,"synthetic":True,"field_validated":False,"samples":calls,
+            "installed_app":False,"browser":browser.version,"explicit_opt_out":True,
             "radio_filter":True,"byte_ranking":True,"overlap_candidate":True,
             "cancel":True,"page_errors":errors}
+
+
+def verify_desktop_slot(browser):
+    """Exercise the installed code path with scripted SSH bytes, without injecting a detail host."""
+    from test_desktop_ap_focus import DesktopFixture
+    with ExitStack() as stack:
+        lab=DesktopFixture()
+        lab.configure(stack, approvals=False)
+        lab.shell.byte_counters=True
+        approvals = [lab.config / name for name in ("radio-validation.json", "client-validation.json", "ap-focus.json")]
+        assert not any(path.exists() for path in approvals)
+        lab.start()
+        token=secrets.token_hex(32)
+        server=stack.enter_context(desktop_server(0,settings_token=token,devices=lab.web))
+        thread=Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+        page=browser.new_page()
+        stack.callback(page.close)
+        errors=[]
+        page.on("pageerror",lambda error:errors.append(type(error).__name__))
+        page.goto(f"http://127.0.0.1:{server.server_port}/#settings="+token)
+        page.locator("#nav [data-view=observations]").click()
+        page.locator('[data-obs-tab="ap"]').click()
+        page.locator(f'[data-focus-key="obs-ap-{lab.token}"]').click()
+        panel=page.locator("#ap-traffic-evidence")
+        expect(panel).to_contain_text("상세 수집 전")
+        expect(panel.get_by_role("button",name="이 AP 상세 수집 지정")).to_be_enabled()
+        page.locator("#close").click()
+        page.locator('[data-obs-tab="radios"]').click()
+        star=page.locator(f'[data-focus-key="focus-{lab.anchor}"]')
+        assert lab.details()==[]
+        star.click()
+        expect(star).to_have_attribute("aria-pressed","true")
+        expect(page.locator("#notice")).to_contain_text("집중 관측 지정됨 · 첫 표본 대기")
+        page.locator("#nav [data-view=incidents]").click()
+        page.locator('[data-inc-tab=focus]').click()
+        page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
+        expect(panel).to_contain_text("지정됨 · 수집 대기")
+        expect(panel.get_by_label("측정 구간")).to_have_value("300")
+        assert lab.details()==[]
+        panel.get_by_label("상세 Radio").select_option("")
+        rates=panel.locator("#ap-client-rates")
+        rows=rates.locator("tbody tr")
+        lab.round()
+        panel.get_by_role("button",name="측정값 새로 조회").click()
+        expect(panel).to_contain_text("첫 표본")
+        expect(rows).to_have_count(8)
+        expect(rows.first.locator("td").nth(1)).to_have_text("—")
+        expect(rows.first.locator("td").nth(2)).to_have_text("—")
+        lab.round()
+        panel.get_by_role("button",name="측정값 새로 조회").click()
+        expect(panel).to_contain_text("상세 수집 중")
+        expect(panel).to_contain_text("AOS 8 기본 방향 · 현장 미검증")
+        expect(rates.locator("th").nth(1)).to_have_text("단말 송신")
+        expect(rates.locator("th").nth(2)).to_have_text("단말 수신")
+        expect(rows).to_have_count(8)
+        busy=rows.filter(has=page.get_by_text("6.4 Mbps",exact=True))
+        expect(busy.locator("td").nth(1)).to_have_text("0.16 Mbps")
+        expect(busy.locator("td").nth(2)).to_have_text("6.4 Mbps")
+        idle=rows.filter(has_text="구간 활동 미관측").first
+        packet=rows.filter(has_text="패킷 활동 관측 · 바이트 미측정")
+        expect(packet).to_have_count(2)
+        for column in (1,2):
+            expect(idle.locator("td").nth(column)).to_have_text("0 Mbps")
+            expect(packet.first.locator("td").nth(column)).to_have_text("—")
+        assert "02:00:" not in panel.inner_text() and "DEMO-STAFF" not in panel.inner_text()
+        page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
+        expect(panel).not_to_be_visible()
+        lab.round()
+        assert lab.details()==[lab.shell.ap]*2 and not errors
+        assert not any(path.exists() for path in approvals)
+        return {"injected_provider":False,"approval_files":False,"synthetic_ssh":True,"detail_reads":2,
+                "client_send_mbps":0.16,"client_receive_mbps":6.4,"idle_zero":True,"packet_only_unmeasured":True,"after_stop":0,"page_errors":errors}
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile") as (devices,_,base,token):
         devices.operations.diagnostics._usage=lambda _:SimpleNamespace(total=500*2**30,free=100*2**30)
+        config=devices.profiles.root/"config"
+        config.mkdir(exist_ok=True)
+        (config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf-8")
         devices.dispatch({"action":"start_all"})
         began=time.monotonic()
         while not all(all(sources.get(k)==["parsed",v] for k,v in ROWS.items())
@@ -110,7 +232,9 @@ def main():
             path=os.environ.get("AWQM_VALIDATION_CHROMIUM")
             browser=pw.chromium.launch(**({"executable_path":path} if path else {}))
             try:
-                print(json.dumps(verify(base,token,devices,browser),indent=2))
+                result=verify(base,token,devices,browser)
+                result["desktop_slot"]=verify_desktop_slot(browser)
+                print(json.dumps(result,indent=2))
             finally:
                 browser.close()
 

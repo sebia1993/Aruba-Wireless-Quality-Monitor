@@ -1,8 +1,13 @@
 """Current-user adapter for the operations UI. All entry points require the loopback session."""
 from collections.abc import Mapping
+from functools import lru_cache
+from secrets import token_hex
+from time import time
+from weakref import ref
 from threading import RLock
 
 from .audit import AuditLog
+from .ap_focus_history import APFocusHistory, BANDS, FocusConflict
 from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIGNATE, CANCEL as AP_DETAIL_CANCEL
 from .display_settings import index_groups
 from .cli_response import sanitize_diagnostics
@@ -24,6 +29,10 @@ class DesktopOperations:
         self.capacity = Capacity(self.root / "data")
         self._audit = None
         self._interests = None
+        self._focus = None
+        self._focus_lock = RLock()
+        self._focus_handles = {}
+        self._focus_epoch = token_hex(16)
 
     def _metadata_path(self, name):
         root = _safe_user_root(self.root / "data").parent
@@ -40,6 +49,132 @@ class DesktopOperations:
             if self._interests is None:
                 self._interests = UserInterests(path)
             return self._interests
+
+    @property
+    def focus(self):
+        with self._lock:
+            path=self._metadata_path("data/ap-focus.db")
+            if self._focus is None:
+                self._focus=APFocusHistory(path,time)
+            return self._focus
+
+    @staticmethod
+    def _episode_id(value):
+        if (not isinstance(value,str) or not value.isascii() or not value.isdigit() or
+                not 1<=len(value)<=15 or int(value)<1):
+            raise ValueError("invalid focus episode")
+        return int(value)
+
+    def _focus_target(self, view, anchor):
+        anchor=target_id(anchor)
+        with view.lock:
+            physical=view.physical_interest_target(anchor)
+            cached=next((r for r in view.rows if r["id"]==anchor),None)
+            if physical is None or cached is None or cached["band"] not in BANDS:
+                return None,None
+            fingerprint=self.interests.ap_fingerprint(physical)
+            return fingerprint,cached
+
+    def _radio_location(self):
+        lookup=self.focus.locations()
+        fingerprint=self.interests.ap_fingerprint if lookup else lambda _:None
+        @lru_cache(maxsize=12000)
+        def resolve(physical):
+            return lookup.get(fingerprint(physical)) if physical else None
+        return resolve
+
+    def _focus_response(self, path, request):
+        route=path.path
+        view=self.diagnostics.view()
+        fields=request.get("fields")
+        if "fields" not in request:
+            if route=="/api/ap-focus":
+                q=query_fields(path,(),("state","q","impact","page"))
+                state=q.get("state","active")
+                if state not in {"active","ended"}:
+                    raise ValueError("invalid focus status")
+                return 200,self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
+                                           page=int(q.get("page","1")))
+            if route=="/api/ap-focus/location":
+                q=query_fields(path,{"anchor"})
+                fingerprint,_=self._focus_target(view,q["anchor"])
+                return (200,{"location":self.focus.locations().get(fingerprint)}) if fingerprint else (404,{"error":"focus_target_unconfirmed"})
+            if route=="/api/ap-focus/status":
+                q=query_fields(path,{"anchor"})
+                fingerprint,_=self._focus_target(view,q["anchor"])
+                row=self.focus.current(fingerprint) if fingerprint else None
+                return 200,{"id":row["id"] if row else None}
+            if route=="/api/ap-focus/detail":
+                q=query_fields(path,{"id"})
+                eid=self._episode_id(q["id"])
+                item=self.focus.detail(eid)
+                if item is None:
+                    return 404,{"error":"focus_episode_unknown"}
+                info=self._focus_handles.get(eid)
+                ap_token=None
+                host=info[0]() if info else None
+                if (item["ended"] is None and host is not None and not self.devices.handoff_pending
+                        and host is getattr(self.devices,"ap_detail",None) and host.is_current(*info[1:])):
+                    ap_token=info[1]
+                return 200,{**item,"ap_token":ap_token,"measurement":"local_provider" if ap_token else "not_available"}
+            raise ValueError("invalid focus read")
+        if type(fields) is not dict or path.query:
+            raise ValueError("invalid focus action")
+        with self._focus_lock:
+            try:
+                if route=="/api/ap-focus/start" and set(fields)=={"anchor"}:
+                    if self.devices.handoff_pending:
+                        return 409,{"error":"local_collection_handoff"}
+                    token=target_id(fields["anchor"])
+                    fingerprint,row=self._focus_target(view,token)
+                    if not fingerprint:
+                        return 404,{"error":"focus_target_unconfirmed"}
+                    existing=self.focus.current(fingerprint)
+                    if existing:
+                        return 200,{"id":existing["id"],"already_active":True}
+                    current=view.page(size=1,token=token)
+                    if not current["available"] or not current["rows"] or not current["rows"][0]["display_fresh"]:
+                        return 409,{"error":"focus_current_observation_required"}
+                    ap_token=current["rows"][0]["ap_token"]
+                    host=getattr(self.devices,"ap_detail",None)
+                    generation,binding=None,None
+                    if host is not None and (binding:=host.active_receipt(ap_token)) is not None:
+                        code,data=host.designate_bound(binding)
+                        if code!=202:
+                            return code,data
+                        generation=data["generation"]
+                    try:
+                        location=self.focus.locations().get(fingerprint,"")
+                        item=self.focus.track(fingerprint,row["ap_name"],location,row["band"],generation=generation,
+                                              epoch=self._focus_epoch if generation is not None else None)
+                    except BaseException:
+                        if generation is not None:
+                            host.finish_bound(binding,generation)
+                        raise
+                    if generation is not None:
+                        self._focus_handles[item["id"]]=(ref(host),ap_token,binding,generation)
+                    return 201,{"id":item["id"],"measurement":"local_provider" if generation is not None else "not_available"}
+                if route=="/api/ap-focus/location" and set(fields)=={"anchor","location"}:
+                    fingerprint,_=self._focus_target(view,fields["anchor"])
+                    if not fingerprint:
+                        return 404,{"error":"focus_target_unconfirmed"}
+                    return 200,{"location":self.focus.set_location(fingerprint,fields["location"])}
+                if route=="/api/ap-focus/end" and set(fields)=={"id"}:
+                    eid=self._episode_id(fields["id"])
+                    state=self.focus.detail(eid)
+                    if state is None or state["ended"] is not None:
+                        return 409,{"error":"focus_generation_changed"}
+                    info=self._focus_handles.pop(eid,None)
+                    host=info[0]() if info else None
+                    final=host.finish_bound(info[2],info[3]) if host and not self.devices.handoff_pending else None
+                    return 200,self.focus.finish(eid,final=final)
+                if route=="/api/ap-focus/note" and {"id","text"}<=set(fields)<={"id","text","impact","note"}:
+                    eid=self._episode_id(fields["id"])
+                    note=self._episode_id(fields["note"]) if "note" in fields else None
+                    return 200,self.focus.note(eid,fields["text"],fields.get("impact") or None,note_id=note)
+            except FocusConflict as exc:
+                return 409,{"error":str(exc)}
+        raise ValueError("invalid focus action")
 
     def audit_log(self):
         with self._lock:
@@ -304,12 +439,14 @@ class DesktopOperations:
             raise RuntimeError("Local session closed")
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):
             raise ExportDenied("Service administrator controls require an authorized service session")
+        if path.path=="/api/ap-focus" or path.path.startswith("/api/ap-focus/"):
+            return self._focus_response(path,request)
         if path.path in {AP_DETAIL_READ,AP_DETAIL_DESIGNATE,AP_DETAIL_CANCEL}:
             host=getattr(self.devices,"ap_detail",None)
             if host is None or self.devices.handoff_pending:
                 if path.path==AP_DETAIL_READ and "fields" not in request:
-                    return 200,{"phase":"field_approval_required","enabled":False}
-                raise ExportDenied("Local AP detail provider not approved")
+                    return 200,{"phase":"detail_unavailable","enabled":False}
+                raise ExportDenied("Local AP detail unavailable")
             if path.path==AP_DETAIL_READ and "fields" in request:
                 raise ValueError("AP detail read does not accept action fields")
             return host.dispatch(path,request.get("fields"))
@@ -340,15 +477,24 @@ class DesktopOperations:
         if path.path in READ_PATHS:
             from .preflight import evaluate_preflight
             manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None
-            return read_query(
+            status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
                 desktop_cache=self.desktop_observation_cache if path.path.startswith("/api/observations/") else None,
                 manual_available=manual_enabled,
-                rf_context=self.rf_context if path.path.startswith("/api/rf/") else None,
+                rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                radio_location=self._radio_location() if path.path=="/api/radios" else None,
             )
+            if path.path=="/api/radios" and "rf_groups" in data:
+                active=self.focus.active_index()
+                if active:
+                    for row in data.get("rows",()):
+                        physical=view.physical_interest_target(row["id"])
+                        if physical:
+                            row["focus_id"]=active.get(self.interests.ap_fingerprint(physical))
+            return status,data
         if path.path in {
             "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",
             "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html",

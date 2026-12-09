@@ -1,4 +1,4 @@
-"""Conservative, separately authorized WLC resource observations.
+"""Read-only WLC resource observations for authenticated controllers.
 
 Document-shaped parsers only. Never infer WLC failure, radio root cause,
 memory pressure or total datapath capacity from these measurements.
@@ -148,7 +148,7 @@ def observations(frame,now):
                 elif not 0<=now-r.observed_at<=AGES[cmd]:value["status"]="stale"
                 elif not gate.get("valid") or not gate["approved_at"]<=r.observed_at<=now<gate["until"]:
                     value["status"]="attestation_unavailable"
-                elif label=="datapath" and tuple(x["id"] for x in r.data["rows"])!=tuple(gate["cpu_ids"]):
+                elif label=="datapath" and gate["cpu_ids"] is not None and tuple(x["id"] for x in r.data["rows"])!=tuple(gate["cpu_ids"]):
                     value["status"]="cpu_inventory_mismatch"
                 else:
                     value["status"]="observed";value["valid_until"]=gate["until"]

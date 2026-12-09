@@ -102,6 +102,7 @@ class Profiles:
             root = Path(local) / "AWQM" / "desktop"
         self.root = Path(root)
         self._transient = {}
+        self._exception_session = {}
         self._shared_session = None
         self._lock = RLock()
 
@@ -133,6 +134,9 @@ class Profiles:
                 db.execute("""CREATE TABLE IF NOT EXISTS memory_collection_off (
                     host TEXT PRIMARY KEY
                 )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS wlc_account_exceptions (
+                    id TEXT PRIMARY KEY, host TEXT NOT NULL, fingerprint TEXT NOT NULL, known_hosts TEXT NOT NULL,
+                    username TEXT NOT NULL, revision BLOB NOT NULL, credential BLOB)""")
                 yield db
         except sqlite3.IntegrityError:
             raise ValueError("같은 관리 IP의 장비가 이미 등록되어 있습니다.") from None
@@ -318,6 +322,7 @@ class Profiles:
         with self._lock:
             self._shared_session = None
             self._transient.clear()
+            self._exception_session.clear()
 
     def configure_shared(self, username, password, remember, hosts):
         """Replace the address list and common account together after validating all inputs."""
@@ -352,6 +357,9 @@ class Profiles:
                 db.executemany("""INSERT INTO profiles(id, host, username, fingerprint, known_hosts,
                                   revision, credential) VALUES(?,?,?,?,?,?,NULL)""", [
                     (p.id, p.host, username, p.fingerprint, p.known_hosts, revision) for p in updated])
+                db.execute("""DELETE FROM wlc_account_exceptions AS e WHERE lower(e.username)=lower(?)
+                    OR NOT EXISTS (SELECT 1 FROM profiles p WHERE p.id=e.id AND p.host=e.host
+                                  AND p.fingerprint=e.fingerprint AND p.known_hosts=e.known_hosts)""",(username,))
                 db.execute("DELETE FROM controller_names WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM memory_collection_off WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, username, replace=True)
@@ -365,9 +373,95 @@ class Profiles:
                            ON CONFLICT(id) DO UPDATE SET username=excluded.username,
                            revision=excluded.revision, credential=excluded.credential""",
                            (username, revision, encrypted))
+                valid={r[0] for r in db.execute("SELECT id FROM wlc_account_exceptions")}
+            self._exception_session={k:v for k,v in self._exception_session.items() if k in valid}
             self._shared_session = None if remember else (revision, password)
             self._transient.clear()
             return old_user != username or old_password != password
+
+    def exception_candidate(self, profile, username, password):
+        """Validate a manual exception without modifying saved credentials."""
+        _validate_username(username)
+        _validate_password(password,required=True)
+        if profile.username.casefold()==username.casefold():
+            raise ValueError("공통 계정과 다른 사용자 이름을 지정하세요.")
+        row=self._credential(profile)
+        if row is None:
+            raise ValueError("장비 등록이 변경되었습니다.")
+        return replace(profile,username=username),row[0]
+
+    def save_verified_exception(self, profile, candidate, password, remember, expected_revision):
+        if type(remember) is not bool or replace(candidate,username=profile.username)!=profile:
+            raise ValueError("개별 계정 적용 범위를 확인하세요.")
+        _validate_password(password,required=True)
+        if candidate.username.casefold()==profile.username.casefold():
+            raise ValueError("공통 계정과 다른 사용자 이름을 지정하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur=db.execute(f"SELECT {_COLUMNS},revision FROM profiles WHERE id=?",(profile.id,)).fetchone()
+            if not cur or DeviceProfile(*cur[:5])!=profile or cur[5]!=expected_revision:
+                raise ValueError("연결 확인 이후 장비 등록이 변경되었습니다.")
+            revision=secrets.token_bytes(16)
+            blob=None
+            if remember:
+                payload={"scope":"single-wlc-account","profile":asdict(candidate),
+                         "revision":revision.hex(),"password":password}
+                blob=dpapi.protect(json.dumps(payload,ensure_ascii=False).encode("utf-8"))
+            db.execute("""INSERT OR REPLACE INTO wlc_account_exceptions
+                         (id,host,fingerprint,known_hosts,username,revision,credential)
+                         VALUES(?,?,?,?,?,?,?)""",
+                       (profile.id,profile.host,profile.fingerprint,profile.known_hosts,candidate.username,revision,blob))
+        with self._lock:
+            if remember:
+                self._exception_session.pop(profile.id,None)
+            else:
+                self._exception_session[profile.id]=(revision,password)
+
+    def exception_metadata(self):
+        if not (self.root/"devices.sqlite3").exists():
+            return {}
+        with self._lock,self._database() as db:
+            return {id:{"username":name,"remember":blob is not None,
+                        "has_password":blob is not None or (id in self._exception_session and self._exception_session[id][0]==rev)}
+                    for id,name,rev,blob in db.execute("""SELECT e.id,e.username,e.revision,e.credential
+                       FROM wlc_account_exceptions e JOIN profiles p ON p.id=e.id AND p.host=e.host
+                       AND p.fingerprint=e.fingerprint AND p.known_hosts=e.known_hosts
+                       WHERE lower(p.username)!=lower(e.username)""")}
+
+    def account_override(self, profile):
+        with self._lock,self._database() as db:
+            row=db.execute("""SELECT username,revision,credential FROM wlc_account_exceptions e
+                    WHERE e.id=? AND e.host=? AND e.fingerprint=? AND e.known_hosts=?
+                    AND EXISTS (SELECT 1 FROM profiles p WHERE p.id=e.id AND p.host=e.host
+                        AND p.fingerprint=e.fingerprint AND p.known_hosts=e.known_hosts AND p.username=?)
+                 """,(profile.id,profile.host,profile.fingerprint,profile.known_hosts,profile.username)).fetchone()
+            if not row or row[0].casefold()==profile.username.casefold():
+                return None
+            candidate=replace(profile,username=row[0])
+            user,revision,blob=row
+            secret=""
+            if blob is None:
+                token=self._exception_session.get(profile.id)
+                if token and token[0]==revision:
+                    secret=token[1]
+            else:
+                try:
+                    x=json.loads(dpapi.unprotect(blob))
+                    if (x.get("scope")=="single-wlc-account" and x.get("profile")==asdict(candidate)
+                            and x.get("revision")==revision.hex()):
+                        _validate_password(x.get("password"),required=True)
+                        secret=x["password"]
+                except (dpapi.DPAPIError,ValueError,TypeError,AttributeError):
+                    pass
+            return candidate,secret,blob is not None
+
+    def revert_exception(self, profile):
+        with self._lock,self._database() as db:
+            db.execute("""DELETE FROM wlc_account_exceptions WHERE id=? AND host=? AND fingerprint=? AND known_hosts=?
+                    AND EXISTS (SELECT 1 FROM profiles WHERE id=? AND host=? AND fingerprint=? AND known_hosts=?)""",
+                       (profile.id,profile.host,profile.fingerprint,profile.known_hosts,
+                        profile.id,profile.host,profile.fingerprint,profile.known_hosts))
+            self._exception_session.pop(profile.id,None)
 
     def set_default_username(self, username, *, replace=False):
         _validate_username(username)
@@ -437,9 +531,11 @@ class Profiles:
             with self._database() as db:
                 db.execute("DELETE FROM controller_names WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM memory_collection_off WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
+                db.execute("DELETE FROM wlc_account_exceptions WHERE id=?", (id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
                 display_settings.discard_changed_groups(db)
             self._transient.pop(id, None)
+            self._exception_session.pop(id,None)
 
 
 class HostKeyMismatch(HostKeyUnapproved):

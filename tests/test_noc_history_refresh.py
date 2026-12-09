@@ -28,7 +28,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const window = {};
-let now = 1200000;
+let now = 12000000;
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"),
                    {window, URLSearchParams, Date:{now:()=>now}});
 const calls = [];
@@ -45,7 +45,7 @@ const {drawTrend} = window.AwqmDiagnosticCharts.createCharts({
   getTrendCache:()=>cache,
   setTrendCache:x=>{cache=x;},
 });
-const target = {id:"synthetic", observed_at:90, controller:"WLC-3"};
+const target = {id:"synthetic", observed_at:11990, controller:"WLC-3"};
 const out = {isConnected:true, replaceChildren:()=>{}};
 (async()=>{
   // An unchanged radio and range may re-render many times between polls.
@@ -55,7 +55,10 @@ const out = {isConnected:true, replaceChildren:()=>{}};
     await drawTrend(target, 1, out);
   }
   assert.equal(calls.length, 1, "a publication heartbeat is not a new RF sample");
-  await drawTrend({...target, observed_at:120}, 1, out);
+  const first = new URLSearchParams(calls[0].split("?")[1]);
+  assert.equal(first.get("end"), "11991", "exclude unpublished observations from the trend");
+  assert.equal(first.get("start"), "8391", "keep the complete one-hour interval");
+  await drawTrend({...target, observed_at:12000}, 1, out);
   assert.equal(calls.length, 2, "a fresh RF sample must reload");
   overview.service_ap_monitoring={selected_group:"different-group"};
   await drawTrend(target, 1, out);

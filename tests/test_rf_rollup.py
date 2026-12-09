@@ -5,11 +5,21 @@ import unittest
 
 from awqm.rf_history import RawHistory
 from awqm.rf_metrics import rankings
-from awqm.rf_rollup import Rollups, exact_p95, metric_frequencies
+from awqm.rf_rollup import Rollups, compute_group_client_peak, exact_p95, metric_frequencies
 from test_rf_cluster_analysis import row
 
 
 class RollupTests(unittest.TestCase):
+    def test_group_peak_uses_exact_same_historical_members_at_each_event(self):
+        def members(at):
+            return {"a","b"} if at<110 else {"a","c"}
+        values = [[80,"a",36,3,1],[85,"b",36,4,1],
+                  [105,"a",36,90,1],[112,"c",36,80,1],
+                  [155,"a",36,1,1],[160,"c",36,2,1]]
+        out=compute_group_client_peak(values,expected_members=2,members_at=members)
+        self.assertEqual(out["status"],"complete")
+        self.assertEqual((out["max"],out["at"],out["observed_members"]),(7,80,2))
+
     def _query(self,store,start,end):
         results=[]
         for step in (0,300,3600):

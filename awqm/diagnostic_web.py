@@ -87,7 +87,11 @@ class RestrictedTLS(ThreadingHTTPServer):
         except ValueError:return False
         return time.time()<self.cfg.expires_at and any(addr in n for n in self.cfg.networks)
     def process_request(self,request,client_address):
-        if not self.capacity.acquire(blocking=False):
+        # Ten persistent WSS connections leave fourteen HTTPS slots. A
+        # simultaneous search and session check can briefly need more.
+        # Wait in the single accept loop, before creating a worker or doing
+        # TLS. A sustained overload still closes the unadmitted socket.
+        if not self.capacity.acquire(timeout=0.2):
             self.shutdown_request(request);return
         try:super().process_request(request,client_address)
         except BaseException:
@@ -280,6 +284,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         return summarize(active_view, filters, source="service", storage={"scope":"service"},
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
+                    def command_periods():
+                        outputs = []
+                        for target in service_targets or ():
+                            plan = getattr((workers or {}).get(target.id), "collection_period_plan", None)
+                            outputs.append({"id": target.id, "schedule": plan() if callable(plan) else None})
+                        return {"source": "service", "controllers": outputs}
                     rf_ctx = {
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
@@ -289,7 +299,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               interests=interests, overview=overview,
                                               source="service", role=s.role, desktop_cache=None,
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") else None)
+                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                                              command_periods=command_periods)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]

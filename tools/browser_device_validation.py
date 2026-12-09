@@ -203,7 +203,7 @@ def verify_capture(browser):
             return !busy && !snapshot.testing && source?.run_id && source.run_id !== previous &&
                 source.capture?.snapshot_id && source.capture.run_id === source.run_id;
         }""", arg=previous, timeout=10000)
-        expect(page.locator("#heading")).to_have_text("실시간 관측")
+        expect(page.locator("#heading")).to_have_text("실시간 RF 관측")
 
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
@@ -229,7 +229,7 @@ def verify_capture(browser):
                 !!window.localCapture"""), "missing desktop diagnostic script"
             # A routine start supplies reopenable observations without extra SSH.
             page.locator("#start").click()
-            expect(page.locator("#heading")).to_have_text("실시간 관측")
+            expect(page.locator("#heading")).to_have_text("실시간 RF 관측")
             expect(page.locator("#capture-controls, #capture-start, #capture-enable, #capture-detail, #capture-target, "
                                 "#capture-pattern, #capture-copy, #capture-copy-status")).to_have_count(0)
             # Navigation follows the start acknowledgement; later WLC logins run
@@ -734,7 +734,7 @@ def verify(output):
                 page.get_by_role("button", name="저장하고 점검 시작").click()
             if pending.value.post_data_json["hosts"] != addresses.splitlines():
                 raise RuntimeError("Expected address strings only for device registration")
-            expect(page.locator("#heading")).to_have_text("실시간 관측")
+            expect(page.locator("#heading")).to_have_text("실시간 RF 관측")
             expect(page.locator("#source-results")).to_contain_text("2건 확인")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
@@ -899,6 +899,17 @@ def verify(output):
                 restored.close()
             page.locator("#device-nav [data-view=settings]").click()
             page.locator("[data-settings-tab=collection]").click()
+            connections_before = len(devices.monitor.requests)
+            page.locator("#local-command-periods summary").click()
+            expect(page.locator("#local-period-rows tr").filter(has_text="show memory")).to_contain_text("180초")
+            page.locator("#interval").fill("601")
+            expect(page.locator("#save-interval")).to_be_disabled()
+            page.locator("#interval").fill("120")
+            expect(page.locator("#local-period-rows tr").filter(has_text="show ap database long")).to_contain_text("1200초")
+            if devices.profiles.poll_interval() != 60 or len(devices.monitor.requests) != connections_before:
+                raise RuntimeError("Period preview altered settings or started a connection")
+            page.locator("#cancel-interval").click()
+            expect(page.locator("#interval")).to_have_value("60")
             page.locator("#interval").fill("120")
             page.locator("#save-interval").click()
             expect(page.locator("#notice")).to_contain_text("수집 주기를 저장")

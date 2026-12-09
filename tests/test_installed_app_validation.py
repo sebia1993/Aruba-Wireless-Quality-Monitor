@@ -9,6 +9,55 @@ from unittest.mock import patch
 from tools.installed_app_validation import verified_uninstaller
 
 
+class InstalledLoopbackTests(unittest.TestCase):
+    def test_supplemental_commands_are_exact_and_do_not_expand_probe_or_collect_once(self):
+        from awqm.collector import UNSUPPORTED
+        from awqm.field_validation import version_identity
+        from tools import device_settings_validation as fixture
+        version = fixture.supplemental_reply("show version", {})
+        self.assertEqual(version_identity(version), ("CI-Loopback", "8.10.0.1"))
+        self.assertEqual(fixture.supplemental_reply("show version", {"version_reply":"override"}), "override")
+        for name in ("show user-table", "show user-table standby", "show ap standby",
+                     "show ap uac-database", "show datapath utilization", "show lc-cluster group-membership",
+                     "show lc-cluster load distribution ap", "show lc-cluster load distribution client"):
+            self.assertRegex(fixture.supplemental_reply(name, {}), UNSUPPORTED)
+            self.assertNotIn(name, fixture.DESKTOP_MONITOR_COMMANDS)
+        self.assertNotIn("show version", fixture.READ_ONLY_COMMANDS)
+        for name in ("show version extra", "show running-config", "show user-table | include foo",
+                     "show ap debug client-table ap-name OTHER", "configure terminal", ""):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "^Unexpected device command$"):
+                fixture.supplemental_reply(name, {})
+
+    def test_default_supplemental_reads_keep_the_pinned_loopback_session(self):
+        import paramiko
+        from awqm.collector import PinnedSSH, UNSUPPORTED
+        from awqm.field_validation import version_identity
+        from awqm.ssh_shell import ShellSession
+        from tools.device_settings_validation import DESKTOP_MONITOR_COMMANDS, controller, collected
+        from tools.ssh_validation import PASSWORD, USER, known_file
+        key = paramiko.RSAKey.generate(2048)
+        with tempfile.TemporaryDirectory() as tmp, controller(
+                "127.0.0.1", "allowed", key=key, port=0) as (sessions, _, state):
+            port = state["port"]
+            ssh = PinnedSSH("127.0.0.1", str(known_file(Path(tmp), port, key)), port=port)
+            try:
+                ssh.connect(USER, PASSWORD)
+                shell = ShellSession(ssh)
+                shell.open()
+                self.assertEqual(shell.run("show hostname"), "hostname is fixture-1")
+                for name in DESKTOP_MONITOR_COMMANDS:
+                    self.assertTrue(shell.run(name))
+                self.assertEqual(version_identity(shell.run("show version")), ("CI-Loopback", "8.10.0.1"))
+                for name in ("show lc-cluster group-membership", "show user-table", "show datapath utilization",
+                             "show ap standby", "show ap uac-database", "show user-table standby"):
+                    self.assertRegex(shell.run(name), UNSUPPORTED)
+                self.assertIn("idle", shell.run("show cpuload"))
+                self.assertEqual(len(sessions), 1)
+                self.assertIs(collected(sessions, 0, "missing base collection"), sessions[0])
+            finally:
+                ssh.close()
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows shortcut verifier")
 class DesktopShortcutTests(unittest.TestCase):
     def test_shell_resolves_only_the_explicit_matching_ico(self):
