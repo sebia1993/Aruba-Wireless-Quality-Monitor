@@ -90,6 +90,7 @@ PARSE_REASON_LABELS = {
     "TABLE_ROW_LAYOUT": "데이터 행 줄바꿈 또는 예상 밖의 구분선",
     "TABLE_FOOTER_MISSING": "표 끝의 합계 없음",
     "TABLE_FOOTER_AMBIGUOUS": "표 끝의 합계가 여러 번 나타남",
+    "TABLE_SHADOW_MISMATCH": "검증 파서 간 표 해석이 다름",
     "TABLE_ROW_COUNT_MISMATCH": "합계와 수신한 행 수가 다름",
     "MULTIPLE_TABLE_BLOCKS": "여러 표 구획 감지",
     "UNEXPECTED_TRAILING_DATA": "알려진 범례·부가 통계 외의 데이터 감지",

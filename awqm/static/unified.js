@@ -148,7 +148,7 @@ window.AwqmUnified = (() => {
     strict_window_elapsed: "엄격 분석 시간창 경과",
     approved: "현장 검증 유효",
     aos8_observed: "현재 AOS 8 관측값 기반 자동 평가 · 현장 미검증",
-    TABLE_ROW_COUNT_MISMATCH: "합계와 수신 행 수 불일치",
+    TABLE_SHADOW_MISMATCH:"두 파서의 표 해석이 다름", TABLE_ROW_COUNT_MISMATCH: "합계와 수신 행 수 불일치",
     CLI_RESPONSE_MIXED: "다른 명령 응답 혼입",
     CAPTURE_INCOMPLETE: "수신 경계 미확인",
     AMBIGUOUS_TABLE_BLOCKS: "반복 표 연속성 미확인",
