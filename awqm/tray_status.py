@@ -85,6 +85,7 @@ class LocalTraySnapshot:
     pending_monitor_ids: tuple[str, ...] = ()
     oneshot_activity: str | None = None
     devices: tuple[dict[str, Any], ...] = ()
+    disk_protection: bool = False
 
 
 @dataclass(frozen=True)
@@ -371,6 +372,14 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             summary=_append_remote_note("로컬 웹 서버 오류 · 상세 상태 확인", value.approved_url_present),
             reason_code=reason,
             checked_at=now,
+        )
+
+    if local is not None and local.disk_protection:
+        return _make_presentation(
+            phase="WARNING", icon_key="warning",
+            tooltip="AWQM · 저장 공간 부족 · 수집 중지",
+            summary=_append_remote_note("저장 공간 부족으로 새 저장을 중지했습니다.", value.approved_url_present),
+            reason_code="disk_protection", checked_at=now,
         )
 
     # 3. Sustained inability to read local state (>5s lock contention / unavailable snapshot).

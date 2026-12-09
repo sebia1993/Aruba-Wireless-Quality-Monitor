@@ -9,7 +9,8 @@ from threading import Event,Lock
 import time
 import sqlite3
 import shutil
-from .storage import disk_level
+from .storage import ObservationDiskProtection,disk_level_with_recovery
+from .internal_diagnostics import record_suppressed_exception
 from .field_validation import pin_frame
 from .aos8 import merge_radios,merge_association_tables
 from .service_ap_scope import wips_inventory_macs, wips_inventory_names
@@ -63,6 +64,8 @@ class Engine:
         self.inflight={};self.snapshots={};self.outcomes={};self.next_tick={}
         self.inventory_associations={}
         self.accepted={};self.last_result={};self.error=None
+        self._observation_disk_paused=False
+        self._selected_disk_level="unknown"
         self.last_db_commit_at={};self.last_radio_success_at={}
         self.last_association_success_at={};self.last_full_client_aggregation=None
         self.paused=False;self.closed=False;self.lock=Lock();self._wake=Event()
@@ -386,11 +389,19 @@ class Engine:
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
 
         Failed storage freezes new collection dispatch rather than accumulating
-        an unbounded queue. An explicit successful recover resumes scheduling.
+        an unbounded queue. Failures require explicit recovery except for an
+        observation stopped before staging by the disk high-watermark gate.
         """
         if not self.lock.acquire(blocking=False):return None
         try:
             if self.closed:raise RuntimeError("engine closed")
+            if self.error == "disk_protection" and self._observation_disk_paused:
+                try:
+                    if self.store.observation_writes_allowed():
+                        self._observation_disk_paused = False
+                        self.error = None
+                except OSError as exc:
+                    record_suppressed_exception("engine.observation_disk_probe", exc)
             now=self.clock()
             worker_storage_error=None
             for name,f in list(self.inflight.items()):
@@ -529,6 +540,9 @@ class Engine:
                             prev=self.last_db_commit_at.get(r.controller)
                             if prev is None or r.observed_at>prev:
                                 self.last_db_commit_at[r.controller]=r.observed_at
+                except ObservationDiskProtection:
+                    self._observation_disk_paused=True
+                    self.error="disk_protection"
                 except Exception as exc:
                     self.error=type(exc).__name__
             if not self.error:
@@ -848,15 +862,21 @@ class Engine:
             for w in self.workers.values():
                 if hasattr(w.jobs,"acknowledge_outcomes"):w.jobs.acknowledge_outcomes()
             self.error=None
+            self._observation_disk_paused=False
     def job_status(self,controller):
         w=self.workers[controller]
         return [asdict(j) for j in w.jobs.list(w.wall())]
+    def _selected_writes_allowed(self):
+        space = shutil.disk_usage(self.store.root)
+        self._selected_disk_level = disk_level_with_recovery(
+            self._selected_disk_level, space.free, space.total)
+        return self._selected_disk_level != "critical"
+
     def _stage_selected(self):
         """Atomically stage the harvested cohort before any archive acknowledgement."""
         if not self.selected_pending:
             return
-        space=shutil.disk_usage(self.store.root)
-        if disk_level(space.free,space.total)=="critical":
+        if not self._selected_writes_allowed():
             self.error="disk_protection"
             return
         self.selected_history.stage_many(tuple(self.selected_pending.values()))
@@ -867,8 +887,7 @@ class Engine:
         if self.error:
             return
         for name,receipt in list(self.selected_pending.items()):
-            space=shutil.disk_usage(self.store.root)
-            if disk_level(space.free,space.total)=="critical":
+            if not self._selected_writes_allowed():
                 self.error="disk_protection"
                 return
             self.selected_history.save(receipt)
@@ -916,7 +935,8 @@ class Engine:
             self.error = self.error or worker_storage_error
         if incomplete is not None or self.selected_pending or self.selected_handoff:
             self.error = self.error or incomplete or "selected_history_pending"
-            raise RuntimeError("selected history shutdown incomplete") from None
+            failure = ObservationDiskProtection if self.error == "disk_protection" else RuntimeError
+            raise failure("selected history shutdown incomplete") from None
 
     def close(self):
         with self.lock:

@@ -25,6 +25,21 @@ window.AwqmUnified = (() => {
   function time(value) {
     return Number.isFinite(value) ? new Date(value * 1000).toLocaleString("ko-KR", {timeZone:"Asia/Seoul", hour12:false}) + " KST" : "미확인";
   }
+  const readRequests = new Map();
+  // Guard the body as well as the headers. Callers retain their own stale-view check.
+  function guardRead(key, read) {
+    const pending = readRequests.get(key);
+    if (pending) return pending;
+    if (readRequests.size >= 32) return Promise.reject(Error("조회가 많습니다. 잠시 후 다시 시도하세요."));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const result = Promise.resolve().then(() => read(controller.signal)).finally(() => {
+      clearTimeout(timer);
+      readRequests.delete(key);
+    });
+    readRequests.set(key, result);
+    return result;
+  }
   function localResponse(path, options = {}) {
     if (!desktop) return fetch(path, options);
     if (!credential) return Promise.resolve(new Response(JSON.stringify({error:"Windows AWQM에서 웹 화면을 다시 여세요."}), {status:403}));
@@ -137,6 +152,8 @@ window.AwqmUnified = (() => {
     storage_error: "진단 DB 저장 실패",
     pending_writes: "진단 DB 쓰기 미완료",
     disk_protection: "디스크 공간 부족으로 저장 중지",
+    database_integrity_failed: "진단 DB 무결성 검사 실패. 기존 DB를 보존하고 복구 절차를 확인하세요.",
+    future_database_schema: "더 최신 버전의 AWQM으로 생성된 데이터베이스입니다. 최신 AWQM.exe로 실행하세요.",
     db_commit_failed: "진단 DB 커밋 실패",
     publication_expired: "대시보드 게시 주기(20초) 초과",
     never_published: "초기 게시 대기",
@@ -1488,7 +1505,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, detailHref, reportLink, renderView, storage, captureEvidence, time,
+      desktop, localResponse, guardRead, detailHref, reportLink, renderView, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,

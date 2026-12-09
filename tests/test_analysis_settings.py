@@ -40,6 +40,21 @@ class AnalysisSettingsTests(unittest.TestCase):
     def write(self, options):
         self.settings.write_text(json.dumps(dict(version=1, controllers={"w1": options})), encoding="utf-8")
 
+    def test_five_minute_wall_rollback_does_not_clear_or_extend_an_incident(self):
+        from awqm.analysis import State, advance
+        from awqm.model import Radio
+        bad = Radio("r", "a", "demo", "fixture", "5GHz", 44, 1000, 90, 20, -90, epoch="stays")
+        state = State()
+        for timestamp in (1000, 1030, 1060):
+            state = advance(state, replace(bad, observed_at=timestamp))
+        self.assertTrue(state.open_incident)
+        backwards = replace(bad, observed_at=760, utilization=10, interference=0)
+        self.assertIs(advance(state, backwards), state)
+        self.assertIs(advance(state, replace(backwards, observed_at=1060)), state)
+        next_state = advance(state, replace(backwards, observed_at=1090))
+        self.assertEqual(next_state.status, "RECOVERING")
+        self.assertEqual(next_state.good, 1)
+
     def test_scoping_without_approval_or_invented_calibration(self):
         default = self.policies()
         self.assertEqual(default["w1"].domains, {"ap01", "rf01_indirect", "rf07"})

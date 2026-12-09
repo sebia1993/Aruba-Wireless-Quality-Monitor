@@ -37,10 +37,10 @@
       return new Date(epochSec * 1000).toLocaleString("ko-KR");
     }
   }
-  async function request(body, keepalive = false) {
+  async function request(body, keepalive = false, signal) {
     let response;
     try {
-      response = await fetch("/api/desktop/local-capture", {method:"POST", cache:"no-store", keepalive,
+      response = await fetch("/api/desktop/local-capture", {method:"POST", cache:"no-store", keepalive, signal,
         headers:{"Content-Type":"application/json","X-AWQM-Settings":token}, body:JSON.stringify(body)});
       if (response.ok) return await response.json();
     } catch (_) {
@@ -244,8 +244,9 @@
     if (!viewer?.grantKey || !viewer.grantExpires || !viewer.runId || !viewer.snapshotId) return;
     const owner = viewer, grantKey = owner.grantKey;
     try {
-      const result = await request({action:"check", id:owner.slotId, run_id:owner.runId,
-        snapshot_id:owner.snapshotId, view:grantKey});
+      const body = {action:"check", id:owner.slotId, run_id:owner.runId,
+        snapshot_id:owner.snapshotId, view:grantKey};
+      const result = await window.AwqmUnified.guardRead("lease:" + JSON.stringify(body), signal => request(body, false, signal));
       if (result.active !== true && viewer === owner && owner.grantKey === grantKey) clearDialog();
     } catch (_) {
       if (viewer === owner && owner.grantKey === grantKey) clearDialog();

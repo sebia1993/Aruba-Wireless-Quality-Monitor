@@ -103,7 +103,8 @@ function invalidate(){
   }
   notice("인증 세션 만료");
 }
-const request = dom.createRequest(hostFetch, invalidate);
+const readJson = dom.createRequest(hostFetch, invalidate);
+const request = path => unified.guardRead("diagnostic:" + path, signal => readJson(path, signal));
 const parseReasons={
   RESPONSE_EMPTY:"장비 응답이 비어 있음",RESPONSE_INVALID:"응답 크기 또는 자료형 오류",
   CLI_ERROR_RESPONSE:"CLI 오류 응답",PAGING_INCOMPLETE:"페이지 표시 또는 제어문자가 남음",
@@ -783,7 +784,7 @@ async function openClient(id){
       el("p","Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 유효한 Station Stats 구간에서 계산합니다."),
       table(["항목","관측값"],fields));
     if(Number.isFinite(row.refresh_after)&&row.refresh_after>0){
-      clientRefreshTimer=setTimeout(()=>{clientRefreshTimer=null;if(!expired&&selected===ticket)openClient(id);},row.refresh_after*1000);
+      clientRefreshTimer=setTimeout(()=>{clientRefreshTimer=null;if(!expired&&!document.hidden&&selected===ticket)openClient(id);},row.refresh_after*1000);
     }
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","현재 단말 관측을 조회할 수 없습니다."),reload,detailLink("client",id));
@@ -1189,7 +1190,7 @@ function searchGroup(parent,kind,title,query,end,filters){
         controls.append(prev,el("span",number+" / "+pages+" · "+result.total+"건"),next);body.append(controls);
       }
       if(kind==="clients"&&result.refresh_after>0)setTimeout(()=>{
-        if(!expired&&panel.isConnected&&attempt===serial)load(number);
+        if(!expired&&!document.hidden&&panel.isConnected&&attempt===serial)load(number);
       },result.refresh_after*1000);
     }catch(e){
       if(expired||!panel.isConnected||attempt!==serial)return;
@@ -2506,7 +2507,7 @@ async function renderObservationsHub(parent){
         renderObsClientsBody(body,data);
         const refreshAfter=data.attested_detail?.refresh_after;
         if(refreshAfter>0)obsHubState.clientTimer=setTimeout(()=>{
-          if(!expired&&hub.isConnected&&reqId===obsHubState.serial&&obsHubState.tab==="client")loadObsTab();
+          if(!expired&&!document.hidden&&hub.isConnected&&reqId===obsHubState.serial&&obsHubState.tab==="client")loadObsTab();
         },refreshAfter*1000);
       }
       if(data.available===false&&!data.published_at)statusLine.textContent+=" · 관측 미게시";
@@ -4344,7 +4345,7 @@ if(!desktopHost && sessionView){
 document.addEventListener("visibilitychange",async()=>{
   if(expired)return;
   if(document.hidden){closeUpdates();setWsStatus("일시 중지");}
-  else if(await checkSession(true)){lastSignal=0;automaticRefresh();connectUpdates();}
+  else if(await checkSession(true)){lastSignal=0;lastAutomatic=0;automaticRefresh();connectUpdates();}
 });
 window.addEventListener("pagehide",closeUpdates);
 if(desktopHost)setWsStatus("저장 관측 주기 조회");

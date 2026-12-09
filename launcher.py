@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from awqm import __version__
+from awqm.fs_safe import configure_utf8_output
 
 
 COMMAND_HELP = """Commands with their own --help
@@ -28,6 +29,7 @@ def portable_runtime():
     return unpacked not in (exe_dir,(exe_dir/"_internal").resolve())
 
 def main():
+    configure_utf8_output(sys.stdout, sys.stderr)
     if sys.argv[1:] == ["--version"]:
         print(__version__)
         return

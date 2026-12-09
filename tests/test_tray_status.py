@@ -64,6 +64,13 @@ def _device(dev_id, now, *, running=True, stale=False, status="조회 완료",
 class TrayStatusTests(unittest.TestCase):
     NOW = 1_700_000_000.0
 
+    def test_critical_disk_cannot_look_healthy_or_starting(self):
+        local = LocalTraySnapshot(disk_protection=True, monitored_ids=("fixture",))
+        result = derive_tray_presentation(TrayInput(local=local, now=100))
+        self.assertEqual((result.phase, result.icon_key, result.reason_code),
+                         ("WARNING","warning","disk_protection"))
+        self.assertIn("공간", result.tooltip)
+
     def test_module_is_pure_and_aligned_with_monitor_constants(self):
         source = Path(ts.__file__).read_text(encoding="utf-8")
         tree = ast.parse(source)

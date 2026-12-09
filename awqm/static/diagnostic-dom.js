@@ -331,8 +331,8 @@ window.AwqmDiagnosticDom = (() => {
   }
 
   function createRequest(hostFetch, onUnauthorized) {
-    return async function request(path) {
-      const r = await hostFetch(path, {cache: "no-store"});
+    return async function request(path, signal) {
+      const r = await hostFetch(path, {cache: "no-store", signal});
       if (!r.ok) {
         if (r.status === 401) onUnauthorized();
         // Fetch resolves on headers, not after the body. Drain these small

@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass
 from threading import Lock
 import re
+import socket
 
 from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
 
@@ -63,6 +64,7 @@ class TaskQueue:
             self._running=None
 
 SSH_CONNECT_TIMEOUT = 10
+SSH_TCP_DEADLINE = 4.0
 SSH_BANNER_TIMEOUT = 15
 SSH_AUTH_TIMEOUT = 20
 SSH_CHANNEL_TIMEOUT = 15
@@ -90,10 +92,23 @@ class PinnedSSH:
             raise HostKeyUnapproved("no approved host key")
 
     def _connect_client(self, client, username, password, *, sock=None):
-        client.connect(self.host,port=self.port,username=username,password=password,
-                       timeout=self.connect_timeout,auth_timeout=SSH_AUTH_TIMEOUT,
-                       banner_timeout=SSH_BANNER_TIMEOUT,channel_timeout=SSH_CHANNEL_TIMEOUT,
-                       look_for_keys=False,allow_agent=False,sock=sock)
+        owned = sock is None
+        if owned:
+            try:
+                sock = socket.create_connection((self.host,self.port),
+                                                timeout=min(self.connect_timeout, SSH_TCP_DEADLINE))
+            except OSError:
+                from .ssh_shell import ShellDisconnected
+                raise ShellDisconnected("SSH TCP connection unavailable") from None
+        try:
+            client.connect(self.host,port=self.port,username=username,password=password,
+                           timeout=self.connect_timeout,auth_timeout=SSH_AUTH_TIMEOUT,
+                           banner_timeout=SSH_BANNER_TIMEOUT,channel_timeout=SSH_CHANNEL_TIMEOUT,
+                           look_for_keys=False,allow_agent=False,sock=sock)
+        except BaseException:
+            if owned:
+                sock.close()
+            raise
 
     def connect(self, username,password):
         import paramiko

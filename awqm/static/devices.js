@@ -105,12 +105,17 @@ async function api(data) {
     type = "application/x-ndjson";
     body = [JSON.stringify(header), ...hosts.map(host => JSON.stringify(host))].join("\n");
   }
-  const response=await fetch("/api/desktop/devices",{method:"POST",cache:"no-store",
-    headers:{"Content-Type":type,"X-AWQM-Settings":token},body});
-  const value=await response.json();
-  if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
-    {sessionClosed: response.status === 401 || response.status === 403 || value.reason === "session_closed"});
-  return value;
+  const send=async signal=>{
+    const response=await fetch("/api/desktop/devices",{method:"POST",cache:"no-store",signal,
+      headers:{"Content-Type":type,"X-AWQM-Settings":token},body});
+    const value=await response.json();
+    if(!response.ok) throw Object.assign(Error(value.error||"조회 실패"),
+      {sessionClosed: response.status === 401 || response.status === 403 || value.reason === "session_closed"});
+    return value;
+  };
+  // These are read actions carried in POST envelopes. Mutation handling is unchanged.
+  return ["read", "search"].includes(data.action) ?
+    window.AwqmUnified.guardRead("devices:" + body, send) : send();
 }
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
 function show(name) {
@@ -665,6 +670,7 @@ function readRequest(table) {
 async function refresh() {
   const table=$("table").value, order=++sequence;
   const request = readRequest(table);
+  let errorStateClosed = false;
   if (JSON.stringify(request) !== displayedRequest) observationPending("관측 결과 조회 중");
   try {
     const [data] = await Promise.all([
@@ -722,7 +728,7 @@ async function refresh() {
   } catch(error) {
     if(order===sequence) {
       loading=true;
-      if (error.sessionClosed) discardSession();
+      if (error.sessionClosed) {errorStateClosed = true; discardSession();}
       displayedRequest = null;
       observationPending("관측 결과를 조회할 수 없습니다.");
       status(error.message);
@@ -731,7 +737,9 @@ async function refresh() {
   finally {
     if (order === sequence) {
       clearTimeout(pollTimer);
-      pollTimer = setTimeout(refresh, snapshot?.testing || snapshot?.slots.some(s => s.current_command) ? 800 : 3000);
+      if (!document.hidden && !errorStateClosed) pollTimer = setTimeout(() => {
+        if (!document.hidden) refresh();
+      }, snapshot?.testing || snapshot?.slots.some(s => s.current_command) ? 800 : 3000);
     }
   }
 }
@@ -1082,4 +1090,8 @@ $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("al
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
 observationFilters.render($("table").value, null);
 renderControls();
-refresh();
+document.addEventListener("visibilitychange", () => {
+  clearTimeout(pollTimer);
+  if (!document.hidden) refresh();
+});
+if (!document.hidden) refresh();

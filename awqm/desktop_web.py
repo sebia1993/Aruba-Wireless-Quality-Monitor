@@ -1,4 +1,5 @@
 """Loopback-only HTTP interface for the current desktop user's WLC profiles."""
+import errno
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 import hmac
@@ -211,12 +212,18 @@ def desktop_server(
 ):
     if not settings_token or not settings_token.isascii():
         raise ValueError("A local desktop session token is required")
-    with BoundedLocalHTTPServer(
-        ("127.0.0.1", port),
-        DesktopHandler,
-        max_connections=max_connections,
-        socket_timeout=socket_timeout,
-    ) as server:
+    def bind(port_number):
+        return BoundedLocalHTTPServer(
+            ("127.0.0.1", port_number), DesktopHandler,
+            max_connections=max_connections, socket_timeout=socket_timeout,
+        )
+    try:
+        server = bind(port)
+    except OSError as exc:
+        if port == 0 or not (exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048):
+            raise
+        server = bind(0)
+    with server:
         server.settings_token = settings_token
         server.devices = devices
         yield server

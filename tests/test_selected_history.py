@@ -688,6 +688,24 @@ class SelectedHistoryTests(unittest.TestCase):
         engine.close()  # Idempotent shutdown.
         self.assertEqual(len(self.rows(engine.store)), 1)
 
+    def test_selected_receipt_near_limit_remains_paused_through_shutdown(self):
+        worker, engine, _ = self.worker_engine(PORT)
+        outcome = Engine._step(worker)
+        engine.selected_pending["w1"] = outcome[0].selected_receipt
+        with (patch("awqm.engine.shutil.disk_usage", side_effect=[
+                SimpleNamespace(free=4*10**9,total=100*10**9),
+                SimpleNamespace(free=6*10**9,total=100*10**9)]),
+              patch.object(engine.selected_history,"stage_many") as stage):
+            engine._stage_selected()
+            self.assertEqual(engine.error, "disk_protection")
+            # Let shutdown decide independently, without pretending 6GB
+            # recovers a volume previously observed as critical.
+            engine.error = None
+            with self.assertRaisesRegex(RuntimeError, "selected history shutdown incomplete"):
+                engine.close()
+            stage.assert_not_called()
+        self.assertIn("w1",engine.selected_pending)
+
     def test_close_cancelled_future_and_disabled_archive_do_not_write(self):
         for enabled in (True, False):
             with self.subTest(enabled=enabled):

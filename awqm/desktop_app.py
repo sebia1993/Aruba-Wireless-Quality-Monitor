@@ -10,8 +10,9 @@ import webbrowser
 
 from .desktop_endpoint import approved_endpoint
 from .desktop_web import desktop_server
-from .internal_diagnostics import record_suppressed_exception
+from .internal_diagnostics import install_runtime_crash_guards, record_suppressed_exception
 from .tray_icon import TrayIcon, tray_asset_dir
+from .watchdog import ThreadWatchdog
 from .tray_status import LocalTraySnapshot, TrayInput, TrayPresentation, derive_tray_presentation
 
 
@@ -45,6 +46,7 @@ class Dashboard:
         self.settings_token = secrets.token_urlsafe(32)
         self.devices = None
         self.server_thread = None
+        self._listener_watch = None
         self.local_web_error = None
         self._closed = False
         self._close_lock = threading.Lock()
@@ -64,13 +66,15 @@ class Dashboard:
         self.close()
 
     def local_web_alive(self):
-        if self.local_web_error is not None:
+        if self._closed or self.local_web_error == "local_web_start_failed":
             return False
         if self.local_port is None:
             return True
-        if self._closed:
-            return False
-        return self.server_thread is not None and self.server_thread.is_alive()
+        alive = self.server_thread is not None and self.server_thread.is_alive()
+        state = self._listener_watch.state(alive=alive) if self._listener_watch is not None else (
+            "healthy" if alive else "dead")
+        self.local_web_error = {"dead": "local_web_stopped", "stale": "local_web_stalled"}.get(state)
+        return state == "healthy"
 
     def select(self, approved_url, *, service_owned=False):
         # Pin the desktop for its lifetime, with no cross-mode fallback.
@@ -89,6 +93,8 @@ class Dashboard:
                 self.resources.callback(self.devices.close)
                 server = self.resources.enter_context(desktop_server(
                     0, settings_token=self.settings_token, devices=self.devices))
+                self._listener_watch = ThreadWatchdog()
+                server.service_actions = self._listener_watch.heartbeat
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
                 thread.start()
                 self.server_thread = thread
@@ -993,12 +999,16 @@ def run_desktop(portable):
                     break
                 time.sleep(0.1)
             return
-        with Dashboard() as dashboard:
-            window = DesktopWindow(dashboard, installed=installed_program(portable))
-            try:
-                window.run()
-            finally:
-                window.close()
+        from .device_profiles import Profiles
+        try:
+            with install_runtime_crash_guards(Profiles().root / "logs"), Dashboard() as dashboard:
+                window = DesktopWindow(dashboard, installed=installed_program(portable))
+                try:
+                    window.run()
+                finally:
+                    window.close()
+        except Exception:
+            raise SystemExit("AWQM desktop stopped. See its local diagnostic log.") from None
     finally:
         mutex.Close()
 
