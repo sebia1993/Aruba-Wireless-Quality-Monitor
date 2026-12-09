@@ -62,7 +62,7 @@ class NeighborApproval:
                 return int(datetime.strptime(raw,"%Y-%m-%d %H:%M:%S").timestamp())
             return int(datetime.strptime(raw,"%Y-%m-%d %H:%M:%S").replace(
                 tzinfo=timezone(timedelta(minutes=self.timezone_minutes))).timestamp())
-        except (TypeError,ValueError,OverflowError):return None
+        except (TypeError,ValueError,OverflowError,OSError):return None
 
 def load_neighbor_approvals(cfg,radio_approvals,now=None):
     p=safe_path(cfg.root,"config/neighbor-validation.json")

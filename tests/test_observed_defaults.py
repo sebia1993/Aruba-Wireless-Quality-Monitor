@@ -15,8 +15,9 @@ from test_desktop_ap_focus import DesktopFixture, D01
 
 class DefaultRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.stack = self.enterContext(ExitStack())
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # LIFO cleanup must release pooled SQLite handles before removing the directory.
+        self.stack = self.enterContext(ExitStack())
         self.config = self.root / "config"
         self.config.mkdir()
         target = Target("lab", "192.0.2.1", "fixture", self.root/"unused")

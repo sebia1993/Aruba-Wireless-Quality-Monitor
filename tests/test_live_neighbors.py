@@ -69,37 +69,49 @@ class LiveNeighborTests(unittest.TestCase):
         n.ingest(replace(reading,data=[neighbor(1000,raw="48+")]),"w1",s[0],index,q,1005)
         self.assertIsNone(n.publish(r,s,q,1005)[r[0].radio_id]["rows"][0]["candidate"])
         self.assertEqual(n.publish(r,s,q,1100),{})
+    def test_unsupported_local_device_time_is_unmeasured(self):
+        from unittest.mock import patch
+        policy = replace(approvals()["w1"], blocks=None, timezone_minutes=None)
+        with patch("awqm.live_neighbors.datetime") as clock:
+            clock.strptime.return_value.timestamp.side_effect = OSError(22, "Invalid argument")
+            self.assertIsNone(policy.timestamp("1970-01-01 00:22:40"))
+
     def test_automatic_overlap_stays_low_in_incident_history_and_normalized_replay(self):
         from awqm.cause_inputs import _inspect_neighbor_view
         from awqm.incident_reports import incident_csv, summary
         with tempfile.TemporaryDirectory() as root:
             st = Store(root, mode="diagnostic")
             ledger = QualityLedger(st)
-            for t in (1000, 1180, 1360):
+            # Local time conversion near the Unix epoch is not portable to Windows.
+            start = 1_750_000_000
+            for t in (start, start+180, start+360):
                 radios, snaps, frames, _ = data(t)
+                snaps = [replace(s, field_until=start+1000) for s in snaps]
+                frames = {s.controller:(s, frames[s.controller][1]) for s in snaps}
                 st.save_batch(radios)
                 quality = ledger.evaluate(radios, snaps, t, {r.radio_id:t for r in radios})
             radio, snap = radios[0], snaps[0]
             q = quality[radio.radio_id]
             ctx = "|".join((snap.field_tag, snap.field_connection, radio.epoch))
-            policies = {key:replace(policy, blocks=None, timezone_minutes=None)
+            policies = {key:replace(policy, blocks=None, timezone_minutes=None,
+                                    approved_at=start-100, valid_until=start+900)
                         for key, policy in approvals().items()}
             live = LiveNeighbors(policies, ledger.incidents, key=b"fixture")
             index = live.index(radios, snaps, frames, t)
             raw = dict(neighbor(t), last_update_raw=datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S"))
-            live.ingest(Reading(COMMAND, "success", 1365, [raw], generation=1, target=B1),
-                        "w1", snap, index, quality, 1365)
+            live.ingest(Reading(COMMAND, "success", t+5, [raw], generation=1, target=B1),
+                        "w1", snap, index, quality, t+5)
             detail = ledger.incidents.detail(q["incident_id"])
             self.assertEqual(detail["evidence"]["neighbor_evidence"][0]["confidence"], "low")
-            views = live.publish(radios, snaps, quality, 1365)
-            self.assertIsNone(_inspect_neighbor_view(radio, snap, views, 1365)["explained"])
+            views = live.publish(radios, snaps, quality, t+5)
+            self.assertIsNone(_inspect_neighbor_view(radio, snap, views, t+5)["explained"])
             matches = live.current_matches_for(radio.radio_id)
             normalized = {"rf07":dict(radio_id=radio.radio_id, observed_at=t, epoch_valid=True,
                                        interference=40, noise=-75, neighbor_checked=True,
                                        wifi_neighbor_explained=False, field_validated=True, overlap_ratio=1)}
             ledger.incidents.record_normalized_candidates(
-                radio, q, ctx, 1366, normalized, neighbor_authoritative=True, current_neighbor_matches=matches)
-            self.assertFalse(ledger.incidents.reconcile_neighbors(radio, q, ctx, 1367, active_matches=matches))
+                radio, q, ctx, t+6, normalized, neighbor_authoritative=True, current_neighbor_matches=matches)
+            self.assertFalse(ledger.incidents.reconcile_neighbors(radio, q, ctx, t+7, active_matches=matches))
             detail = QualityLedger(st).incidents.detail(q["incident_id"])
             self.assertIn("RF05", [c["code"] for c in detail["evidence"]["candidates"]])
             self.assertEqual(detail["evidence"]["cause_evaluation"]["withheld"][0]["withhold_reason"],
