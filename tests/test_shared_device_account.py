@@ -262,8 +262,15 @@ class SharedAccountTests(unittest.TestCase):
 
         def run(web, action, **fields):
             web.dispatch({"action":action, **fields})
-            until(lambda: not web.dispatch(READ)["testing"])
-            return web.dispatch(READ)["slots"]
+            # A full READ rebuilds all 12 slots under the login worker's lock.
+            # Wait on the batch itself, then verify the public snapshot once.
+            def finished():
+                with web.lock:
+                    return web.batch is None
+            until(finished)
+            snapshot = web.dispatch(READ)
+            self.assertFalse(snapshot["testing"])
+            return snapshot["slots"]
 
         config = {"action":"configure", "hosts":hosts, "username":"common", "password":"test", "remember":False}
         web = DeviceWeb(self.store, DeviceMonitor(connect))
