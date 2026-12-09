@@ -305,12 +305,14 @@ def _verify_desktop(pw):
             p.keyboard.press("Escape")
             expect(p.locator("body")).to_have_attribute("data-screen", "overview")
 
-            # Live Observations -> Radio tab: 5 tabs, explicit multi-group picker on first visit
+            # RF cluster analysis has a dedicated tab; Radio remains a separate table.
             p.locator("#nav [data-view=observations]").click()
-            expect(p.locator('#obs-hub [role="tab"]')).to_have_count(5)
+            expect(p.locator('#obs-hub [role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
             p.locator("#obs-tab-radios").click()
+            expect(p.locator("#rf-cluster-panel")).to_have_count(0)
+            p.get_by_role("button", name="RF 클러스터 분석 탭 열기", exact=True).click()
+            expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
             expect(p.locator("#rf-cluster-panel")).to_be_visible()
-            expect(p.locator('#obs-hub [role="tab"]')).to_have_count(5)
             expect(p.locator("[data-rf-picker-group]")).to_have_count(2)
 
             # Pick Group A -> verify filters, Group A AP-1F-01 = 89% / 44 clients, NO location filter
@@ -321,6 +323,29 @@ def _verify_desktop(pw):
             expect(p.locator('table[data-rf-table="clients"]')).to_contain_text("44")
             expect(p.locator("#rf-filter-location")).to_have_count(0)
             expect(p.locator("#rf-filter-controller option")).to_have_count(5)  # 전체 멤버 + 4 members only
+
+            # Same publication leaves both panel and table intact. A new
+            # publication refreshes data without discarding the selected controls.
+            def refresh_rf():
+                return p.locator("#rf-cluster-panel").evaluate(
+                    "async panel => { const previous=Date.now; Date.now=()=>previous()+30000;"
+                    " document.activeElement.blur(); try { return await panel.refreshData(); }"
+                    " finally { Date.now=previous; } }"
+                )
+
+            p.locator("#rf-cluster-panel").evaluate(
+                "panel => { window.fixtureRfPane=panel; window.fixtureRfSelect=panel.querySelector('select');"
+                " window.fixtureRfTable=panel.querySelector('table'); }")
+            refresh_rf()
+            assert p.locator("#rf-cluster-panel").evaluate(
+                "panel => panel===window.fixtureRfPane && panel.querySelector('table')===window.fixtureRfTable")
+            devices.operations.diagnostics.view().publish({"published_at": now + 1}, current=(), available=True)
+            p.locator("#rf-cluster-panel").evaluate(
+                "async panel => { const previous=Date.now; Date.now=()=>previous()+60000;"
+                " try { return await panel.refreshData(); } finally { Date.now=previous; } }")
+            assert p.locator("#rf-cluster-panel").evaluate(
+                "panel => panel===window.fixtureRfPane && panel.querySelector('select')===window.fixtureRfSelect")
+            expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
 
             # Switch to Group B -> verify AP-1F-01 is 34% / explicit 0 clients (not 미측정)
             p.locator("#rf-filter-group").select_option(gid_b)
@@ -360,7 +385,7 @@ def _verify_desktop(pw):
             p.locator("#rf-filter-top").select_option("10")
             expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
 
-            # Revisit Radio tab from Overview preserves state
+            # Revisit the RF cluster tab from Overview and preserve state
             p.locator("#nav [data-view=overview]").click()
             p.locator("#nav [data-view=observations]").click()
             expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
@@ -482,8 +507,7 @@ def _verify_service_https(pw):
                 # Overview shows confirmed cluster cards with display group name '본관' for Group A
                 expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
                 expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_contain_text("본관")
-                # A real group request stays pending across another Radio table
-                # refresh. Resume it and require the same workspace to finish.
+                # Refreshing the active RF tab must preserve its in-flight workspace.
                 held = []
                 pattern = "**/api/rf/groups"
                 def hold_first_groups(route):
@@ -498,11 +522,10 @@ def _verify_service_https(pw):
                     panel = p.locator("#rf-cluster-panel")
                     expect(panel).to_have_attribute("data-rf-loading", "true")
                     panel.evaluate("n => { n.dataset.syntheticPending = 'kept'; }")
-                    with p.expect_response(lambda res: "/api/radios?" in res.url) as refresh:
-                        p.locator("#refresh").click()
-                    assert refresh.value.status == 200
-                    expect(p.locator(".obs-hub-body")).to_have_attribute("aria-busy", "false")
+                    expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
+                    p.locator("#refresh").click()
                     expect(panel).to_have_attribute("data-synthetic-pending", "kept")
+                    assert len(held) == 1
                 finally:
                     if held:
                         held[0].continue_()
@@ -512,6 +535,13 @@ def _verify_service_https(pw):
                 except AssertionError as error:
                     raise AssertionError(f"Service RF workspace did not settle; endpoint statuses: {rf_http}") from error
                 expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
+                expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+
+                p.evaluate("history.replaceState(null, '', '#view=observations&tab=rf-cluster')")
+                p.reload()
+                expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
+                expect(p.locator(f'[data-focus-key="rf-select-{gid_a}"]')).to_be_visible()
+                p.locator(f'[data-focus-key="rf-select-{gid_a}"]').click()
                 expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
 
                 # Service HTTPS ReportJobs download (.xlsx + .html) matches rendered DOM cells

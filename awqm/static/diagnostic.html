@@ -23,14 +23,14 @@
 </form>
 <div class="notice" id="notice" role="status">저장된 관측을 확인하고 있습니다.</div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
-<div id="settings-tabs" role="group" aria-label="환경 설정 분류" hidden>
-<button type="button" data-settings-tab="devices">장비 관리</button>
-<button type="button" data-settings-tab="groups">그룹 관리</button>
-<button type="button" data-settings-tab="account">계정 관리</button>
-<button type="button" data-settings-tab="collection" data-view="operations">수집 설정</button>
-<button type="button" data-settings-tab="data">데이터 관리</button>
-<button type="button" data-settings-tab="display">화면 설정</button>
-<button type="button" data-settings-tab="advanced" data-view="admin">고급 설정</button>
+<div id="settings-tabs" role="tablist" aria-label="환경 설정 분류" hidden>
+<button type="button" role="tab" data-settings-tab="devices">장비 관리</button>
+<button type="button" role="tab" data-settings-tab="groups">그룹 관리</button>
+<button type="button" role="tab" data-settings-tab="account">계정 관리</button>
+<button type="button" role="tab" data-settings-tab="collection" data-view="operations">수집 설정</button>
+<button type="button" role="tab" data-settings-tab="data">데이터 관리</button>
+<button type="button" role="tab" data-settings-tab="display">화면 설정</button>
+<button type="button" role="tab" data-settings-tab="advanced" data-view="admin">고급 설정</button>
 </div>
 <div id="content"></div>
 {{DEVICE_WORKSPACE}}

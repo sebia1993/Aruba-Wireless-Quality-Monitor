@@ -22,7 +22,7 @@ def check_observations(browser, url):
         page.goto(url)
         page.locator('#nav [data-view="observations"]').click()
         tabs = page.locator("#obs-hub [role=tab]")
-        expect(tabs).to_have_text(["WLC", "AP", "Radio", "SSID·BSSID", "단말"])
+        expect(tabs).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
         scope = page.locator("#obs-hub-wlc")
         scope.select_option("WLC-1")
         expect(page.locator("#global-wlc")).to_have_value("WLC-1")
@@ -45,11 +45,11 @@ def check_observations(browser, url):
         query.fill("DEMO-BROWSER-0001")
         query.press("Enter")
         expect(radio.locator("tbody tr")).to_have_count(1)
-        tabs.nth(3).click()
+        page.locator("#obs-tab-ssids").click()
         expect(query).to_have_value("")
         expect(page.locator("#obs-hub-band option")).to_have_text(["전체", "2.4 GHz", "5 GHz", "6 GHz", "미확인"])
         expect(page.locator("#obs-hub-ssid")).to_be_attached()
-        tabs.nth(4).click()
+        page.locator("#obs-tab-client").click()
         expect(page.locator(".obs-capability-card")).to_be_visible()
         tabs.nth(2).click()
         expect(query).to_have_value("DEMO-BROWSER-0001")
@@ -127,6 +127,31 @@ def check_desktop_profile(browser, root, view):
                 assert not devices.monitor.requests, "column editing triggered device access"
             finally:
                 context.close()
+
+
+def check_new_defaults(browser):
+    page = browser.new_page()
+    try:
+        page.set_content('<body data-host="service"></body>')
+        page.add_script_tag(path=Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js")
+        defaults = {
+            "obs-wlc": (10, [6, 7]), "obs-ap": (9, [2, 4]),
+            "obs-ssids": (9, [5, 7]), "obs-client": (15, [4, 5, 6, 9]),
+            "obs-radios": (14, []),
+        }
+        for key, (count, visible) in defaults.items():
+            data = page.evaluate("""args => {
+              const [key, count] = args, dom = AwqmDiagnosticDom;
+              const names = Array.from({length:count}, (_,i)=>"column "+i);
+              const wrap = dom.table(names, [names], key);
+              document.body.append(wrap);
+              return [...wrap.querySelectorAll("th")].map(n=>n.hidden);
+            }""", [key, count])
+            assert len(data) == count and all(not data[i] for i in visible), (key, data)
+            if key == "obs-radios":
+                assert data[6], "default NF column became visible"
+    finally:
+        page.close()
 
 
 def check_scopes(browser):
@@ -210,12 +235,13 @@ def verify():
         browser = playwright.chromium.launch()
         resources.callback(browser.close)
         check_observations(browser, url + "#settings=" + token)
+        check_new_defaults(browser)
         check_scopes(browser)
         check_desktop_profile(browser, root / "relaunch", view)
         check_desktop(browser, root / "live", view)
         check_service_storage(browser)
         assert not devices.monitor.requests, "observation tabs triggered device access"
-        return {"browser": browser.version, "tabs": 5, "device_connections": 0, "late_reply_rejected": True,
+        return {"browser": browser.version, "tabs": 6, "device_connections": 0, "late_reply_rejected": True,
                 "desktop_profile_relaunch": True,
                 "columns": "keyboard, reorder, reset, session, scope isolation, migration"}
 

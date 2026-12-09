@@ -1,4 +1,4 @@
-"""Bounded, test-only timings for the synthetic desktop history path."""
+"""Bounded, test-only timings for selected synthetic desktop read paths."""
 from collections import deque
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -19,8 +19,9 @@ from awqm.diagnostic_view import DiagnosticView
 class HistoryTrace:
     """Retain stage and relative times, never query arguments or response data."""
 
-    def __init__(self, clock=monotonic):
+    def __init__(self, clock=monotonic, *, include_overview=False):
         self._clock = clock
+        self._paths = {"/api/history"} | ({"/api/operations/overview"} if include_overview else set())
         self._origin = clock()
         self._lock = Lock()
         self._next = 0
@@ -31,9 +32,12 @@ class HistoryTrace:
 
     def label(self, source):
         """Use a run-local anonymous label; never retain the source URL."""
-        if isinstance(source, str) and source.partition("?")[0] == "/api/history":
+        if isinstance(source, str) and source.partition("?")[0] in self._paths:
             return blake2s(source.encode("utf-8"), key=self._key, digest_size=8).hexdigest()
         return None
+
+    def relative(self, when):
+        return round(when - self._origin, 3)
 
     @contextmanager
     def http_context(self):
@@ -77,7 +81,7 @@ class HistoryTrace:
 
     def _row(self, number, stage, start, end, ok, label, failure=None):
         return {"seq": number, "stage": stage,
-                "started_seconds": round(start - self._origin, 3),
+                "started_seconds": self.relative(start),
                 "age_seconds": round(end - start, 3), "ok": ok, "request": label, "failure": failure}
 
     def snapshot(self):
@@ -136,6 +140,8 @@ def observe_synthetic_history(trace):
           patch.object(DesktopHandler, "do_POST", observed_post),
           patch.object(DesktopHandler, "_send", observed_send),
           patch.object(AuditLog, "record", instrument(AuditLog.record, "audit", history_audit)),
+          patch.object(DesktopOperations, "overview", instrument(DesktopOperations.overview,
+                       "overview_projection", lambda args, kwargs: bool(getattr(trace._context, "label", None)))),
           patch.object(DiagnosticView, "history", instrument(
               DiagnosticView.history, "lookup_and_store", lambda args, kwargs: True))):
         yield

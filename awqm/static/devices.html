@@ -42,8 +42,10 @@
     <button type="button" id="stop">점검 중지</button>
     <button type="button" id="remove">등록 삭제</button>
   </div>
+  </div>
   <details id="wlc-exception-panel">
     <summary>선택 WLC 개별 계정</summary>
+    <label id="wlc-exception-select-wrap">대상 WLC<select id="wlc-exception-slot"></select></label>
     <p id="wlc-exception-scope" role="status"></p>
     <fieldset id="wlc-exception-fields" disabled>
       <legend>선택 장비의 인증 확인</legend>
@@ -55,7 +57,6 @@
     <button id="wlc-exception-revert" type="button" disabled>공통 계정으로 복귀</button>
     <button id="wlc-exception-diag" type="button" disabled>수집 진단에서 확인</button>
   </details>
-  </div>
   </div>
   <div id="group-panel" hidden>
     <h3>WLC 그룹 관리</h3>

@@ -184,9 +184,9 @@ async def login(context, url, number, signal, report):
     }""")
     await page.locator('#nav [data-view="observations"]').click()
     tabs = page.locator('#obs-hub [role="tab"]')
-    await tabs.nth(4).wait_for()
+    await tabs.nth(5).wait_for()
     require(await tabs.all_text_contents() ==
-            ["WLC", "AP", "Radio", "SSID·BSSID", "단말"], "observation tabs missing")
+            ["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"], "observation tabs missing")
     await page.locator('#obs-hub button[data-obs-tab="radios"]').click()
     require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "Radio",
             "radio tab not active")

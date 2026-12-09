@@ -1,6 +1,7 @@
 """Exercise the production WLC renderer with deterministic synthetic inventories."""
 import argparse
 import json
+import re
 import math
 from itertools import combinations
 from pathlib import Path
@@ -143,7 +144,7 @@ def verify(output):
                     target = page.locator('[data-controller="WLC-01"]')
                     expect(target).to_have_attribute("data-filter-match", "false")
                     expect(target).to_contain_text("자원 지연")
-                    expect(target).to_contain_text("CPU —")
+                    expect(target).to_contain_text(re.compile(r"CPU [0-9.,]+% \(지연\)"))
                     expect(target).to_contain_text("<img src=x")
                     verify_peer_evidence(page)
                     page.close()

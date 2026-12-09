@@ -2,7 +2,7 @@
 from collections import Counter
 from heapq import nsmallest
 
-from .cluster import CPU_MAX_AGE, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT
+from .cluster import MEMBERSHIP_DISPLAY_GRACE, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT, PEER_DISPLAY_ALIGNMENT, cpu_display_max_age
 from .cluster_load import build_overview_load
 from .diagnostic_view import _quality_visible
 from .radio_attention import evaluate_current_candidate, evaluate_radio_observation_attention, summarize_radio_attention
@@ -80,7 +80,9 @@ def _ssh_connection_state(timing, source_node, rc, *, paused=False):
     if isinstance(raw_conn, str) and raw_conn:
         if raw_conn in ("연결 성공", "SSH 인증 성공"):
             return {"status": "connected", "label": raw_conn}
-        if raw_conn in ("재접속 중", "연결 중"):
+        if raw_conn == "재접속 중":
+            return {"status": "reconnecting", "label": "재연결 중"}
+        if raw_conn == "연결 중":
             return {"status": "connecting", "label": raw_conn}
         if raw_conn in ("인증 실패", "SSH 인증 실패", "인증 보류", "키 불일치", "신뢰한 장비 키 확인 필요") or "키 불일치" in raw_conn:
             return {"status": "auth_blocked", "label": raw_conn}
@@ -165,6 +167,23 @@ def _topology_links_summary(cluster, now, visible_slots, last_cluster_links, *, 
             "reason": fallback_reason,
         })
 
+    if available and not paused:
+        # Reciprocal CONNECTED snapshots can support presentation continuity
+        # for longer than they can support a strict current confirmation.
+        connected = {(link["from"], link["to"]): link.get("observed_at")
+                     for link in cluster.get("links", ()) if link.get("state") == "CONNECTED"
+                     and link["from"] in visible_slots and link["to"] in visible_slots}
+        for record in (*last_confirmed, *withheld):
+            a, b = record["from"], record["to"]
+            forward, reverse = connected.get((a, b)), connected.get((b, a))
+            if (record["reason"] == "time_unaligned"
+                    and _fresh(forward, now, MEMBERSHIP_MAX_AGE)
+                    and _fresh(reverse, now, MEMBERSHIP_MAX_AGE)
+                    and abs(forward - reverse) <= PEER_DISPLAY_ALIGNMENT):
+                record["retain_display_membership"] = True
+            if (record["reason"] in ("time_unaligned", "unidirectional_only", "membership_stale_or_unconfirmed")
+                    and _fresh(record["last_confirmed_at"], now, MEMBERSHIP_DISPLAY_GRACE)):
+                record["retain_display_membership"] = True
     return confirmed, last_confirmed, withheld
 
 
@@ -340,7 +359,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         cpu_val = cpu_source.get("cpu")
         cpu_at = cpu_source.get("cpu_observed_at")
         cpu_stale = (not available or paused_view or cpu_source.get("stale")
-                     or ("cpu_observed_at" in cpu_source and not _fresh(cpu_at, now, CPU_MAX_AGE)))
+                     or ("cpu_observed_at" in cpu_source and not _fresh(cpu_at, now, cpu_display_max_age(raw_timing.get("cpu_interval_seconds")))))
         local_memory=raw_timing.get("desktop_memory") if source=="desktop" else None
         if local_memory is not None:
             mem = local_memory

@@ -43,6 +43,7 @@ def exercise(context, url, cert, auth):
     context.on("page", lambda p: p.on("pageerror", lambda e: errors.append(type(e).__name__)))
     old = context.new_page()
     login(old, url, "admin")
+    old.locator("#global-query").fill("private-query")
     old.locator("#nav [data-view=settings]").click()
     old.locator("[data-settings-tab=data]").click()
     expect(old.locator("#service-storage")).to_contain_text("산정 기준")
@@ -57,7 +58,8 @@ def exercise(context, url, cert, auth):
     history.get_by_label("CL02 조회 기간").select_option("7")
     history.get_by_role("button", name="CL02 이력 조회", exact=True).click()
     expect(history.locator("tbody tr")).to_have_count(20)
-    old.locator("#global-query").fill("private-query")
+    expect(old.locator("#global-query")).to_be_hidden()
+    expect(old.locator("#global-query")).to_have_value("private-query")
     # A temporarily unavailable session probe must conceal an already
     # loaded privileged screen until the original session is confirmed.
     old.route("**/api/ui-session", lambda r: r.fulfill(status=503))

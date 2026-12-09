@@ -93,6 +93,25 @@ class QualifiedReleasePolicyTests(unittest.TestCase):
             with self.subTest(branch=branch, event=event, tag=tag), self.assertRaises(ValueError):
                 self.policy["parse_request"](self.environment(branch, event, f"AWQM release request: {tag} 123456 {SOURCE}"))
 
+    def test_menu_audit_preview_is_exact_branch_rc_only_and_still_requires_full_run(self):
+        branch = "fix/menu-audit-v1.0.37"
+        tag = "v1.0.37-rc.2"
+        env = self.environment(branch, "workflow_dispatch",
+                               f"AWQM release request: {tag} 123456 {SOURCE}")
+        request = self.policy["parse_request"](env)
+        self.assertEqual((request["mode"], request["tag"]), ("preview", tag))
+        run = self.run_evidence() | {"head_branch": branch, "event": "workflow_dispatch"}
+        self.policy["validate_completed"](request, run, self.jobs_evidence())
+        with self.assertRaises(ValueError):
+            self.policy["validate_completed"](request, run | {"head_branch": "main"}, self.jobs_evidence())
+        with self.assertRaises(ValueError):
+            self.policy["validate_completed"](request, run, {"jobs": [], "total_count": 0})
+        for changed in (env | {"GITHUB_EVENT_NAME": "push"},
+                        env | {"RELEASE_REQUEST": env["RELEASE_REQUEST"].replace(tag, "v1.0.37")},
+                        env | {"RELEASE_REQUEST": env["RELEASE_REQUEST"].replace(tag, "v1.0.38-rc.2")}):
+            with self.assertRaises(ValueError):
+                self.policy["parse_request"](changed)
+
     def test_run_must_bind_exact_source_repository_workflow_and_branch(self):
         request, run = self.stable(), self.run_evidence()
         self.policy["validate_run"](request, run)

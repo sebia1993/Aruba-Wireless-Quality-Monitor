@@ -267,7 +267,7 @@ class ClusterLoadDistributionTests(unittest.TestCase):
                         fake_mono[0] += 5.0
                         fake_wall[0] += 5.0
                     elif cmd == AP_LOAD:
-                        # Jump close to the 30s round deadline (28.5s elapsed -> <2s remaining).
+                        # Jump close to the 60s round deadline (30s base work + 28.5s supplemental).
                         fake_mono[0] += 23.5
                         fake_wall[0] += 23.5
 
@@ -294,7 +294,7 @@ class ClusterLoadDistributionTests(unittest.TestCase):
                         {"show cpuload": 20}, {"show cpuload": int(fake_wall[0])},
                         [{"command": "show cpuload", "status": "parsed"}],
                         [], None, 0,
-                        started=fake_mono[0], stopped=stopped, supplemental=True,
+                        started=fake_mono[0] - 30.0, stopped=stopped, supplemental=True,
                         schedule={"show cpuload": {"interval": 60, "next_due_at": int(fake_wall[0] + 60)}},
                     )
                     self.assertEqual(shell.calls, [MEMBERSHIP, AP_LOAD])
