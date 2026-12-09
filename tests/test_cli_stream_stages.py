@@ -24,7 +24,7 @@ class TerminalStreamTests(unittest.TestCase):
 
         channel = InteractiveChannel([
             b"synthetic banner password: secret 02:00:00:00:00:01\r\n",
-            b"(lab) *#",
+            b"(lab) >",
         ])
         session = self.open(channel)
         self.assertEqual(session.prompt, "(lab)")
