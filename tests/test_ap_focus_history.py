@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -34,7 +35,7 @@ class APFocusHistoryTests(TestCase):
         with TemporaryDirectory() as folder:
             now = [200]
             path = Path(folder) / "legacy_focus.db"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute(
                     "CREATE TABLE episode("
                     "id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, label TEXT NOT NULL, location TEXT NOT NULL,"

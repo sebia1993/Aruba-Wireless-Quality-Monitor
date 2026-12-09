@@ -1705,6 +1705,10 @@ window.AwqmDiagnosticPanels = (() => {
           root.dataset.rfLoading = "false";
           return;
         }
+        if (state.controller && !state.groupId) {
+          const match = groups.find(g => (g.member_slots || []).includes(state.controller));
+          if (match) state.groupId = match.group;
+        }
         if (groups.length === 1 && !state.groupId) {
           state.groupId = groups[0].group;
         }

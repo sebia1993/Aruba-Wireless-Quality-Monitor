@@ -119,9 +119,11 @@ function show(name) {
 }
 function syncSettingsVisibility(tab = currentTab) {
   const hasSlots = Boolean(snapshot?.slots?.length);
+  const hasPassword = Boolean(snapshot?.account?.has_password);
+  $("account-inputs").hidden = unifiedShell && tab === "devices" && hasSlots && hasPassword;
   $("host-inputs").hidden = tab === "account";
   $("device-health").hidden = tab === "account" || !hasSlots;
-  if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots;
+  if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots || (unifiedShell && tab !== "account");
 }
 function showDevicePanel(name, tab = "devices") {
   if(view === "observations" && name !== view) window.localCapture?.clear();

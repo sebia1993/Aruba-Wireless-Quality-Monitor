@@ -47,7 +47,7 @@ let boardRfBand="5GHz";
 const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 RF 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상"};
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
-let publicationTimer=null,publicationPending=false;
+let publicationTimer=null,publicationPending=false,clientRefreshTimer=null;
 const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).get("detail") : null;
 const rawDetailHash = desktopDetail || location.hash.slice(1);
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
@@ -73,6 +73,7 @@ function invalidate(){
     $("current-location").textContent=$("heading").textContent="로그인 필요";
     document.body.classList.remove("compact-menu");
   }
+  clearTimeout(clientRefreshTimer);clientRefreshTimer=null;
   setExpanded(false);
   analysisTarget=null;
   sessionGeneration++;interestSyncSeq++;revision++;incidentVersion++;incidentsHubState.serial++;
@@ -748,6 +749,7 @@ function clientButton(row){
   return button;
 }
 async function openClient(id){
+  clearTimeout(clientRefreshTimer);clientRefreshTimer=null;
   const ticket={kind:"client",id};
   selected=ticket;incidentPanel=null;$("detail").hidden=false;
   const out=$("detailBody");
@@ -773,7 +775,9 @@ async function openClient(id){
     out.replaceChildren(el("h3","임시 단말 "+row.id),detailLink("client",id),reload,...(detailRoute?[]:[interestButton("clients",row),manualBtn]),
       el("p","Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 유효한 Station Stats 구간에서 계산합니다."),
       table(["항목","관측값"],fields));
-    setTimeout(()=>{if(!expired&&selected===ticket)openClient(id);},row.refresh_after*1000);
+    if(Number.isFinite(row.refresh_after)&&row.refresh_after>0){
+      clientRefreshTimer=setTimeout(()=>{clientRefreshTimer=null;if(!expired&&selected===ticket)openClient(id);},row.refresh_after*1000);
+    }
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","현재 단말 관측을 조회할 수 없습니다."),reload,detailLink("client",id));
   }
@@ -1946,7 +1950,7 @@ async function renderDiagnostics(controllerFilter="", useCache=false){
         " · 연결 "+(c.ssh_connection?.label||"미확인")+" · 다음 예정 "+kst(c.next_due_at)));
       if(desktopHost&&window.awqmSelectWlcAccount){
         const account=el("button","장비 계정 설정");account.type="button";
-        account.onclick=()=>{navigate("settings");window.awqmSelectWlcAccount(c.controller);};
+        account.onclick=()=>{selectSettings("account");window.awqmSelectWlcAccount(c.controller);};
         detailActions.push(account);
       }
       if(desktopHost&&window.awqmDiagnosticsHelpers?.retryCollection){
@@ -2958,10 +2962,10 @@ async function renderFocusHub(body,ended){
       const result=await request("/api/ap-focus?"+params);
       if(expired||!body.isConnected||ticket!==serial)return;
       const rows=result.rows||[];
-      const content=rows.length?table(["AP","설치 위치","대역","지정 시각 KST",ended?"종료 시각 KST":"서비스 영향","상세"],
+      const content=rows.length?table(["AP","WLC","설치 위치","대역","지정 시각 KST",ended?"종료 시각 KST":"서비스 영향","상세"],
         rows.map(e=>{
           const b=el("button","상세 열기");b.type="button";b.onclick=()=>openEpisode(e.id);
-          return [e.label,e.location||"미등록",e.band,kst(e.started),
+          return [e.label,e.controller||"미기록 (이전 이력)",e.location||"미등록",e.band,kst(e.started),
             ended?kst(e.ended):focusImpactLabels[e.impact],b];
         })):el("p",ended?"조건에 맞는 종료 이력이 없습니다.":"집중 관측 중인 AP가 없습니다.");
       const nav=el("div",null,"panel-tools");
@@ -2972,7 +2976,8 @@ async function renderFocusHub(body,ended){
         next.onclick=()=>{focusPaneState.page=result.page+1;load();};
         nav.append(back,el("span",result.page+"페이지"),next);
       }
-      tableHost.replaceChildren(content,nav);status.textContent="";
+      tableHost.replaceChildren(content,nav);
+      status.textContent=boardFilters.controller?"선택 WLC("+boardFilters.controller+") 기준으로 필터링 중입니다. WLC가 기록되지 않은 이전 이력은 전체 WLC 선택 시 확인할 수 있습니다.":"";
     }catch{if(!expired&&ticket===serial)status.textContent="집중 관측 기록 조회 실패";}
   }
   filters.onsubmit=ev=>{
@@ -3504,7 +3509,8 @@ function syncSettingsTabs(){
 }
 function selectSettings(tab, push=true){
   if(expired||!settingsKeys.includes(tab))return;
-  if(!desktopHost&&(tab==="groups"||tab==="account"))tab="devices";
+  const admin=$("role")?.textContent.trim()==="권한: admin";
+  if(!desktopHost&&(tab==="groups"||tab==="account"||(tab==="advanced"&&!admin)))tab="devices";
   if(desktopHost&&isSettings(view)&&tab!==settingsTab&&window.awqmConfirmDiscardDeviceEdits&&!window.awqmConfirmDiscardDeviceEdits())return;
   const dest=desktopHost?"settings":tab==="advanced"?"admin":tab==="collection"?"operations":"settings";
   const changed=tab!==settingsTab;
@@ -3602,7 +3608,7 @@ function showSettings(c){
         }catch{if(!expired)box.textContent="관리자 상태 조회 불가";}
         finally{read.disabled=false;}
       });
-      c.append(read,box,unified.button("고급 설정 열기",()=>selectSettings("advanced")));
+      c.append(read,box,unified.button("고급 관리 열기",()=>selectSettings("advanced")));
     }else c.append(el("p","백업 상태와 보존 정책은 관리자만 조회할 수 있습니다."));
   }
 }
@@ -3881,6 +3887,7 @@ async function refresh(force=false){
   }
 }
 function clearDetail(){
+  clearTimeout(clientRefreshTimer);clientRefreshTimer=null;
   setExpanded(false);
   selected=null;incidentPanel=null;obsHubState.returnToAp=null;$("detail").hidden=true;$("detailBody").replaceChildren();
 }
@@ -4018,6 +4025,18 @@ if(unified){
     const controller=$("global-wlc").value;
     if(view==="observations"){
       syncControllerScope(controller);
+      if(observationKey()==="rf-cluster"){
+        rfViewState.controller=controller;
+        if(controller){
+          const match=(rfViewState.groupsData?.groups||[]).find(g=>(g.member_slots||[]).includes(controller));
+          if(match&&rfViewState.groupId!==match.group){
+            rfViewState.groupId=match.group;
+            rfViewState.channel="";
+          }
+        }
+        rfViewState.lastRanking=null;
+        rfViewState.fetchedAt=0;
+      }
       renderObservationsHub($("content"));
       return;
     }
