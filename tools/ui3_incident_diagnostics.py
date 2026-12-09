@@ -75,7 +75,7 @@ def incidents(p, view):
             expect(target).to_be_focused()
             p.go_forward()
             expect(loc("#detail")).to_have_class("expanded")
-            expect(loc("#detailBody")).to_contain_text("조회 당시 상태")
+            expect(loc("#detailBody .kpis .kpi span")).to_have_text(["상태", "최초 관측", "마지막 관측", "서비스 영향"])
             p.go_back()
         elif close == "escape":
             p.keyboard.press("Escape")

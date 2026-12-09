@@ -337,7 +337,9 @@ def open_advanced(page):
 
 
 def cross_menu_search(page):
-    open_advanced(page)
+    page.locator('#nav [data-view="settings"]').click()
+    expect(page.locator("#global-search")).to_be_hidden()
+    page.locator('#nav [data-view="observations"]').click()
     search = page.get_by_role("search", name="통합 검색")
     search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
     page.locator("#global-wlc").select_option("WLC-1")
@@ -548,7 +550,7 @@ def browser_test(output, display_channels=()):
                             page.locator('#nav [data-view="observations"]').click()
                             page.locator('#obs-hub button[data-obs-tab="ap"]').click()
                             expect(page.locator('#obs-hub [role="tab"]')).to_have_text(
-                                ["WLC","AP","Radio","SSID·BSSID","단말"])
+                                ["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
                             page.locator('#obs-hub button[data-obs-tab="radios"]').click()
                             table=page.locator("#obs-hub .obs-hub-body .table-wrap tbody tr")
                             expect(table).to_have_count(50)
@@ -677,7 +679,8 @@ def browser_test(output, display_channels=()):
                             incident_page=popup.value
                             try:
                                 expect(incident_page.get_by_role("heading",name="위험 이력 상세")).to_be_visible()
-                                expect(incident_page.get_by_text("조회 당시 상태",exact=False)).to_be_visible()
+                                expect(incident_page.locator("#detailBody .kpis .kpi span")).to_have_text(
+                                    ["상태", "최초 관측", "마지막 관측", "서비스 영향"])
                                 with incident_page.expect_response(lambda reply: "/api/incident?" in reply.url):
                                     incident_page.get_by_role("button",name="상세 다시 조회").click()
                                 expect(incident_page.get_by_role("link",name="CSV 보고서")).to_be_visible()
@@ -694,7 +697,8 @@ def browser_test(output, display_channels=()):
                             page.locator("#close").click()
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
-                            open_advanced(page)
+                            page.locator('#nav [data-view="settings"]').click()
+                            expect(page.locator('[data-settings-tab="advanced"]')).to_be_hidden()
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
                             expect(page.get_by_role("button",name="관리자 상태 조회",exact=True)).to_have_count(0)

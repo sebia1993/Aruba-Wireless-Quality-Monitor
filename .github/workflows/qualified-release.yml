@@ -30,7 +30,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      ${{ (github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'AWQM stable release request: ')) || (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/awqm-tray-status' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/routine-raw-viewer' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/ui-3.0-simplification' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/awqm-integrated-field-preview' && github.event_name == 'workflow_dispatch') }}
+      ${{ (github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'AWQM stable release request: ')) || (github.ref == 'refs/heads/feature/unified-launcher' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'AWQM release request: '))) || (github.ref == 'refs/heads/feature/awqm-tray-status' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/routine-raw-viewer' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/ui-3.0-simplification' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/feature/awqm-integrated-field-preview' && github.event_name == 'workflow_dispatch') || (github.ref == 'refs/heads/fix/menu-audit-v1.0.37' && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -54,7 +54,7 @@ jobs:
           from pathlib import Path
 
           REPOSITORY = "sebia1993/Aruba-Wireless-Quality-Monitor"
-          PREVIEW_BRANCHES = {"feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer", "feature/ui-3.0-simplification", "feature/awqm-integrated-field-preview"}
+          PREVIEW_BRANCHES = {"feature/unified-launcher", "feature/awqm-tray-status", "feature/routine-raw-viewer", "feature/ui-3.0-simplification", "feature/awqm-integrated-field-preview", "fix/menu-audit-v1.0.37"}
           STABLE_CI_BRANCHES = {"main", "release/awqm-1.0.16"}
           REQUIRED_JOBS = {"windows", "browser-ui", "dependency-audit", "service-lifecycle", "installed-app", "standard-user-launch"}
 
@@ -82,6 +82,8 @@ jobs:
               match = re.fullmatch(pattern, env.get("RELEASE_REQUEST", ""))
               require(match is not None, "Malformed explicit release request")
               tag, version, run_id, sha = match.groups()
+              if branch == "fix/menu-audit-v1.0.37":
+                  require(re.fullmatch(r"v1\.0\.37-rc\.[1-9][0-9]*", tag) is not None, "Menu audit branch requires a v1.0.37 RC")
               return {"mode": mode, "tag": tag, "version": version, "run_id": int(run_id), "sha": sha,
                       "repository": repo, "branch": branch, "request_sha": request_sha}
 

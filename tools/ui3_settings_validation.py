@@ -22,11 +22,15 @@ def run():
                     page.locator(f"[data-settings-tab={tab}]").click()
 
                 expect(page.locator("#hosts")).to_be_editable()
-                page.locator("#username").fill("operator-draft")
+                expect(page.locator("#username")).to_be_hidden()
                 show("account")
-                expect(page.locator("#username")).to_have_value("operator-draft")
+                expect(page.locator("#username")).to_be_editable()
                 expect(page.locator("#hosts")).to_be_hidden()
+                page.locator("#username").fill("operator-draft")
+                page.once("dialog", lambda dialog: dialog.dismiss())
                 show("devices")
+                expect(page.locator('[data-settings-tab="account"]')).to_have_attribute("aria-selected", "true")
+                expect(page.locator("#username")).to_have_value("operator-draft")
                 page.locator("#username").fill("fixture")
                 with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices")
                                           and r.request.post_data_json.get("action") == "configure") as response:

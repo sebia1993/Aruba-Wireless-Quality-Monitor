@@ -389,8 +389,8 @@ async function loadIncidents(targetEl=null){
           const reviewText=review?[kst(review.at),verdictLabels[review.verdict]||review.verdict,
             candidateLabels[review.candidate]||review.candidate,reviewReasonLabels[review.reason]||review.reason,
             "근거 #"+review.revision].join(" · "):"검토 기록 없음";
-          const apCell=r.incident_id?(()=>{const b=el("button",r.ap_name);b.type="button";b.addEventListener("click",()=>openIncident(r.incident_id));return b;})():r.ap_name;
-          return [apCell,r.controller,r.band,kst(r.first_at),kst(evidence.observed_at),incidentLabels[r.state]||r.state,
+          // A current-detail link would show evidence newer than the as-of cutoff.
+          return [r.ap_name,r.controller,r.band,kst(r.first_at),kst(evidence.observed_at),incidentLabels[r.state]||r.state,
             r.revision,evidence.utilization,evidence.interference,evidence.noise,
             candidates.map(c=>candidateLabels[c.code]||c.code).join(" / ")||"미확인",reviewText];
         })));
