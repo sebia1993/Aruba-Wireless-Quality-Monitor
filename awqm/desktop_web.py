@@ -220,7 +220,11 @@ def desktop_server(
     try:
         server = bind(port)
     except OSError as exc:
-        if port == 0 or not (exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048):
+        # Winsock may report WSAEACCES rather than WSAEADDRINUSE for a
+        # port already held exclusively or reserved. Do not reuse that port,
+        # widen the bind address, or retry an OS-selected bind.
+        unavailable = exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (10013, 10048)
+        if port == 0 or not unavailable:
             raise
         server = bind(0)
     with server:

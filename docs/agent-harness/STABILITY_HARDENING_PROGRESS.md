@@ -87,3 +87,10 @@
 - H6: 신규 Mutex를 겹쳐 만들지 않음. 기존 사용자 SID, Windows 메시지 창 재사용, 서비스/CLI 분리; 데스크톱 6통과/Windows 3제외 및 launcher 6통과. H9: 타임아웃/byte limit으로 이전 채널에 후속 명령 0회, 백오프 후 새 채널의 정상 출력만 처리(합성 CLI 13/13).
 - H11: 서비스 60초 명목 주기에 N개 최초 시작 슬롯 배정(4대 0/15/30/45, 2대 0/30), 실제 수집 주기·CPU·인증 게이트는 보존. 한 대 연속 실패 시 나머지 세 대의 3회 Radio 주기가 60초 간격으로 유지됨. Worker 12/12, scheduler 11/11, 기존 desktop cadence 6/6; 실장비 없음.
 - 갱신된 소스의 전체 회귀와 Chromium 120회·130초 장기 갱신 별도. 원장 문구의 부분 항목을 완전 충족으로 표시하지 않는다. main 및 릴리스 변경 없음.
+
+## 2026-12-10 06:00 KST | Windows #383 첫 실패의 원인 및 보완
+
+- [Windows Full #383](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/48401168265), 대상 `6017a4f`. Browser-ui 통과. Windows Unit tests 한 건 실패; 나머지 네 작업은 의존성에 따라 건너뜀. 장비·업데이트·설치 검증 성공으로 간주하지 않는다.
+- 원인: 이미 사용 중인 loopback 포트에 Windows가 주소 충돌 10048 대신 예약·배타적 바인딩에서 가능한 WSAEACCES 10013을 반환. Linux EADDRINUSE와 Windows 10048만 처리하던 분기에 빠져, 기존 주소로 OS가 고른 포트를 한 번 요청하지 못했음.
+- 보완: 명시된 loopback 포트에 WinError 10013일 때만 같은 주소의 port 0으로 한 번 대체. 원래 포트 재사용·외부 주소·비loopback·권한 우회 없음. 일반 permission denied 및 port 0 실패는 그대로 전달. H13 테스트는 별도 모듈로 분리하고 종전 TLS/HTTP 제한 시험 3개를 보존. 합성 10013 실패 재현→수정 후 4개 모두 통과. 최종 Windows 확인은 다음 CI에서 진행.
+- 이전 후보와 동일한 UI의 실제 Chromium 120/130 장시간 검증: 관측 130.039초, NOC 130.033초, 브라우저 오류 0.
