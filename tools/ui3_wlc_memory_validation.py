@@ -13,7 +13,8 @@ from tools.ui2_local_scale import local_server
 
 
 def run():
-    with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile") as (devices,wires,base,token):
+    with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile", extended=True) as (devices,wires,base,token):
+        assert not devices.core_only, "explicit synthetic extended opt-in was not loaded"
         devices.operations.diagnostics._usage=lambda _:SimpleNamespace(total=500*2**30,free=100*2**30)
         devices.dispatch({"action":"memory_collection","id":"WLC-2","enabled":False})
         devices.dispatch({"action":"start_all"})
