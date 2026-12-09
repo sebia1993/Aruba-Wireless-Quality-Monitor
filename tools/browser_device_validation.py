@@ -730,12 +730,17 @@ def verify(output):
             page.locator("#hosts").fill(addresses)
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
-            with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/desktop/devices")
-                                     and req.post_data_json.get("action") == "configure_start") as pending:
+            with page.expect_response(lambda rsp: rsp.request.method == "POST"
+                                      and rsp.url.endswith("/api/desktop/devices")
+                                      and rsp.request.post_data_json.get("action") == "configure_start") as pending:
                 page.get_by_role("button", name="저장하고 점검 시작").click()
-            if pending.value.post_data_json["hosts"] != addresses.splitlines():
+            response = pending.value
+            if response.request.post_data_json["hosts"] != addresses.splitlines():
                 raise RuntimeError("Expected address strings only for device registration")
-            expect(page.locator("#heading")).to_have_text("실시간 RF 관측")
+            if response.status != 200:
+                raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
+            # Wait for the actual save-and-start response before checking its navigation.
+            expect(page.locator("#heading")).to_have_text("실시간 RF 관측", timeout=15000)
             expect(page.locator("#source-results")).to_contain_text("2건 확인")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
