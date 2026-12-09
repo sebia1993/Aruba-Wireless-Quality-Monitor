@@ -160,10 +160,21 @@ class _WSGIJob:
         self.result = None
         self.error = None
         self.expires_at = time.monotonic() + timeout
+        self._admission = threading.Lock()
+        self._abandoned = False
+
+    def abandon(self):
+        # The wait primitive can return before the monotonic deadline on
+        # coarse Windows clocks. Explicitly revoke admission to queued work.
+        # Only service()/cancel() releases the bounded queue slot.
+        with self._admission:
+            self._abandoned = True
 
     def service(self):
         try:
-            if time.monotonic() < self.expires_at:
+            with self._admission:
+                admitted = not self._abandoned and time.monotonic() < self.expires_at
+            if admitted:
                 self.result = self.run()
         except BaseException as exc:
             self.error = exc
@@ -196,6 +207,7 @@ class BoundedWSGIDispatcher:
             job = _WSGIJob(run, self._capacity, timeout)
             self._dispatcher.add_task(job)
         if not job.done.wait(timeout):
+            job.abandon()
             return None
         if job.error is not None:
             raise job.error

@@ -107,13 +107,15 @@ class NativeServiceJobWorkerTests(unittest.TestCase):
     def test_close_terminates_the_assigned_child(self):
         job = ServiceWorkerJob()
         try:
-            with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+            with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30); raise SystemExit(73)"]) as child:
                 try:
                     job.attach(child.pid)
                     self.assertIsNone(child.poll())
                     job.close()
                     child.wait(timeout=7)
-                    self.assertNotEqual(child.returncode, 0)
+                    # Windows can report 0 after kill-on-close. The bound and
+                    # distinct normal exit code prove it did not finish itself.
+                    self.assertNotEqual(child.returncode, 73)
                 finally:
                     if child.poll() is None:
                         child.terminate()

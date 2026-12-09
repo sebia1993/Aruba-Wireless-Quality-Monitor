@@ -12,12 +12,13 @@ import ssl
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from awqm.audit import AuditLog
 from awqm.auth import Auth
 from awqm.diagnostic_view import DiagnosticView
 from awqm.diagnostic_web import RestrictedTLS, diagnostic_wsgi_app, handler_for
-from awqm.http_bounds import BoundedWSGIDispatcher
+from awqm.http_bounds import BoundedWSGIDispatcher, _WSGIJob
 from awqm.report_jobs import ReportJobs
 from awqm.storage import Store
 from awqm.web_config import tls_context
@@ -74,6 +75,34 @@ class DiagnosticWsgiSseTests(unittest.TestCase):
             self.assertFalse(late)
         dispatcher.close()
         self.assertIsNone(dispatcher.run(lambda: "too late", timeout=1))
+
+    def test_early_wait_timeout_abandons_a_request_without_running_its_callback(self):
+        dispatcher = BoundedWSGIDispatcher(workers=1, queued=2)
+        self.addCleanup(dispatcher.close)
+        entered, release = threading.Event(), threading.Event()
+        late = []
+
+        def active():
+            entered.set()
+            return release.wait(5)
+
+        def early_timeout_job(*args):
+            job = _WSGIJob(*args)
+            # Emulate Windows wait-clock rounding without a real sleep race.
+            job.done.wait = lambda timeout: False
+            return job
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            first = worker.submit(dispatcher.run, active, timeout=5)
+            try:
+                self.assertTrue(entered.wait(2))
+                with patch("awqm.http_bounds._WSGIJob", side_effect=early_timeout_job):
+                    self.assertIsNone(dispatcher.run(lambda: late.append(True), timeout=3))
+            finally:
+                release.set()
+            self.assertTrue(first.result(3))
+            self.assertEqual(dispatcher.run(lambda: "ready", timeout=3), "ready")
+            self.assertEqual(late, [])
 
     def test_wsgi_stream_close_releases_slot_before_first_iteration(self):
         cfg = SimpleNamespace(authority="127.0.0.1:8443", expires_at=time.time() + 60,
