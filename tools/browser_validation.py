@@ -311,6 +311,7 @@ def check_anchor_and_rf_evidence(page, view):
     with view.lock:
         view.meta["operations"]={"controllers":[{"controller":"WLC-1","rf_summary_evidence":evidence,
                                                 "cli_capabilities":[version]}]}
+    page.locator('[data-settings-tab="collection"]').click()
     page.get_by_role("button",name="수집 보호·점검 상태 조회").click()
     matrix=page.locator("details").filter(has=page.get_by_text("WLC별 CLI 지원·관측 매트릭스",exact=True))
     matrix.locator("summary").click()
@@ -793,8 +794,11 @@ def browser_test(output, display_channels=()):
                         expect(page.get_by_text("감사 기록",exact=False)).to_be_visible()
                         expect(page.get_by_text("7일 이내 만료 임박",exact=False)).to_be_visible()
                         expect(page.get_by_text("등록 계정 · 관리자 1명 · 운영자 1명",exact=True)).to_be_visible()
+                        page.locator('[data-settings-tab="collection"]').click()
                         check_collection_reauthentication(page,operations)
                         result["scenarios"]["admin_collection_reauthentication"]="pass"
+                        open_advanced(page)
+                        page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         association=page.get_by_role("region",name="보호된 단말 접속 이력")
                         association.get_by_role("textbox",name="정확한 SSID").fill("fixture-network")
                         with page.expect_response(lambda r: r.url.endswith("/api/association-history/search")) as filtered:
@@ -803,6 +807,8 @@ def browser_test(output, display_channels=()):
                         expect(association).to_contain_text("접속 이력 수집이 비활성 상태입니다.")
                         check_anchor_and_rf_evidence(page,view)
                         result["scenarios"]["uac_status_and_trigger_channel"]="pass"
+                        open_advanced(page)
+                        page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         capacity=page.locator("#selected-history-capacity")
                         expect(capacity).to_contain_text("저장 이력 24 / 50000건")
                         expect(capacity).to_contain_text("조회 범위 밖에 보존된 이력 0건")
