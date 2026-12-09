@@ -129,6 +129,31 @@ def check_desktop_profile(browser, root, view):
                 context.close()
 
 
+def check_new_defaults(browser):
+    page = browser.new_page()
+    try:
+        page.set_content('<body data-host="service"></body>')
+        page.add_script_tag(path=Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js")
+        defaults = {
+            "obs-wlc": (10, [6, 7]), "obs-ap": (9, [2, 4]),
+            "obs-ssids": (9, [5, 7]), "obs-client": (15, [4, 5, 6, 9]),
+            "obs-radios": (14, []),
+        }
+        for key, (count, visible) in defaults.items():
+            data = page.evaluate("""args => {
+              const [key, count] = args, dom = AwqmDiagnosticDom;
+              const names = Array.from({length:count}, (_,i)=>"column "+i);
+              const wrap = dom.table(names, [names], key);
+              document.body.append(wrap);
+              return [...wrap.querySelectorAll("th")].map(n=>n.hidden);
+            }""", [key, count])
+            assert len(data) == count and all(not data[i] for i in visible), (key, data)
+            if key == "obs-radios":
+                assert data[6], "default NF column became visible"
+    finally:
+        page.close()
+
+
 def check_scopes(browser):
     """Exercise the actual DOM builder in two synthetic scopes on one origin."""
     context = browser.new_context(viewport={"width": 911, "height": 512})
@@ -210,6 +235,7 @@ def verify():
         browser = playwright.chromium.launch()
         resources.callback(browser.close)
         check_observations(browser, url + "#settings=" + token)
+        check_new_defaults(browser)
         check_scopes(browser)
         check_desktop_profile(browser, root / "relaunch", view)
         check_desktop(browser, root / "live", view)

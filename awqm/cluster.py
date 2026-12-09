@@ -17,6 +17,13 @@ CLUSTER_COMMANDS=(MEMBERSHIP,AP_LOAD,CLIENT_LOAD)
 CPU_MAX_AGE = 90
 MEMBERSHIP_MAX_AGE = 120
 PEER_ALIGNMENT = 30
+# Display continuity only; these never select collection representatives or confirm a link.
+MEMBERSHIP_DISPLAY_GRACE = 360
+PEER_DISPLAY_ALIGNMENT = 90
+
+
+def cpu_display_max_age(interval=None):
+    return max(180, interval * 2.5) if type(interval) is int and 60 <= interval <= 600 else 180
 
 _SECRET_LINE=re.compile(r"(?i)\b(?:vrrp\s+passphrase|passphrase|password|shared[\s_-]*key|secret|profile\s+name)\b")
 _CLUSTER_TITLES={
@@ -283,7 +290,9 @@ class ClusterMonitor:
         memberships={};cpu_rows={};unknown_members=0;unknown_by_source={}
         for source,address in self.targets.items():
             r=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
-            cpu=self._fresh(frames,source,"show cpuload",now,CPU_MAX_AGE)
+            cpu=(frames.get(source) or {}).get("readings", {}).get("show cpuload")
+            if cpu is not None and (cpu.status != "success" or cpu.observed_at > now):
+                cpu=None
             cpu_rows[source]=cpu
             if not r:continue
             rows={x["address"]:x for x in r.data}

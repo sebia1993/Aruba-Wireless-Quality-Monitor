@@ -1371,7 +1371,7 @@ window.AwqmDiagnosticPanels = (() => {
         return sec;
       }
 
-      async function loadRankings() {
+      async function loadRankings(background = false) {
         if (isExpired() || !root.isConnected || !state.groupId) return;
         const reqSeq = ++state.seq;
         const wantedGroup = state.groupId;
@@ -1379,7 +1379,7 @@ window.AwqmDiagnosticPanels = (() => {
         const resultsHost = root.querySelector(".rf-results-host");
         if (resultsHost) {
           resultsHost.setAttribute("aria-busy", "true");
-          resultsHost.replaceChildren(el("p", "선택한 클러스터 RF 순위를 조회하는 중…"));
+          if (!background) resultsHost.replaceChildren(el("p", "선택한 클러스터 RF 순위를 조회하는 중…"));
         }
         try {
           const q = buildParams();
@@ -1388,12 +1388,20 @@ window.AwqmDiagnosticPanels = (() => {
           if (isExpired() || !root.isConnected || reqSeq !== state.seq || data.group !== state.groupId || wantedGroup !== state.groupId) {
             return;
           }
+          if (background && root.contains(document.activeElement)) return false;
           state.lastRanking = data;
           headStatus.textContent = data.label + " · " + data.band + " · " + (presetLabels[data.preset] || data.preset) + " · 해상도 " + (data.resolution || "raw");
-          renderControlsAndResults(state.groupsData, data);
+          if (background && resultsHost) {
+            const scroll = [...resultsHost.querySelectorAll(".table-wrap")].map(n => n.scrollLeft);
+            resultsHost.replaceChildren(...renderResults(state.groupsData, data).childNodes);
+            [...resultsHost.querySelectorAll(".table-wrap")].forEach((n,i)=>{n.scrollLeft=scroll[i]||0;});
+          } else renderControlsAndResults(state.groupsData, data);
+          return true;
         } catch (err) {
           if (isExpired() || !root.isConnected || reqSeq !== state.seq) return;
-          if (resultsHost) {
+          if (background && resultsHost) {
+            headStatus.textContent = "RF 갱신 지연 · 이전 관측 유지";
+          } else if (resultsHost) {
             resultsHost.replaceChildren(el("p", err?.status === 400
               ? "조회 조건을 확인하세요 (다른 클러스터 WLC 또는 허용 범위를 벗어난 기간은 조회할 수 없습니다)."
               : "클러스터 RF 순위를 불러오지 못했습니다.", "notice"));
@@ -1619,6 +1627,10 @@ window.AwqmDiagnosticPanels = (() => {
           bar.append(backBtn);
         }
 
+        body.replaceChildren(bar, renderResults(groupsData, ranking));
+      }
+
+      function renderResults(groupsData, ranking) {
         const resultsHost = el("div", null, "rf-results-host");
         if (ranking) {
           const cov = ranking.coverage || {};
@@ -1686,7 +1698,7 @@ window.AwqmDiagnosticPanels = (() => {
         } else {
           resultsHost.append(el("p", "선택한 클러스터 RF 순위를 조회하는 중…"));
         }
-        body.replaceChildren(bar, resultsHost);
+        return resultsHost;
       }
 
       function applyGroupsData(groupsData, allowCachedRanking) {
@@ -1731,39 +1743,46 @@ window.AwqmDiagnosticPanels = (() => {
         }
       }
 
-      const pubAt = callbacks.publishedAt ?? null;
-      const cacheFresh = Boolean(
-        state.groupsData && state.lastPublishedAt === pubAt && (Date.now() - (state.fetchedAt || 0)) < 15000
-      );
-      if (cacheFresh) {
-        applyGroupsData(state.groupsData, true);
-      } else {
-        (async () => {
-          const initSeq = ++state.seq;
-          let inflight = state.inFlightGroups && state.inFlightGroups.pubAt === pubAt ? state.inFlightGroups : null;
-          if (!inflight) {
-            const entry = {pubAt, promise: null};
-            entry.promise = request("/api/rf/groups").finally(() => {
-              if (state.inFlightGroups === entry) state.inFlightGroups = null;
-            });
-            state.inFlightGroups = entry;
-            inflight = entry;
+      // Recheck publication through the group endpoint itself: the overview
+      // can be stale while observations stay open. Only data changes repaint.
+      const groupShape = data => JSON.stringify((data?.groups || []).map(g => [
+        g.group,g.label,g.confirmed_label,g.member_slots,g.display_group_applied
+      ]));
+      let lastChecked = -Infinity, refreshing = false;
+      async function refreshData(initial = false) {
+        if (isExpired() || !root.isConnected || refreshing ||
+            (!initial && (root.dataset.rfLoading === "true" ||
+              root.contains(document.activeElement) || Date.now() - lastChecked < 15000))) return;
+        lastChecked = Date.now();
+        refreshing = true;
+        const seq = state.seq;
+        try {
+          const data = await request("/api/rf/groups");
+          if (isExpired() || !root.isConnected || seq !== state.seq ||
+              (!initial && root.contains(document.activeElement))) return;
+          const publication = data.published_at ?? null;
+          const sameShape = groupShape(state.groupsData) === groupShape(data);
+          if (!initial && state.groupsData && sameShape &&
+              state.lastPublishedAt === publication) return;
+          state.fetchedAt = Date.now();
+          if (!initial && state.groupId && sameShape && body.querySelector(".rf-results-host")) {
+            state.groupsData = data;
+            if (await loadRankings(true)) state.lastPublishedAt = publication;
+          } else {
+            state.lastPublishedAt = publication;
+            applyGroupsData(data,initial && state.lastRanking?.published_at === publication);
           }
-          try {
-            const groupsData = await inflight.promise;
-            if (isExpired() || !root.isConnected || initSeq !== state.seq) return;
-            state.fetchedAt = Date.now();
-            state.lastPublishedAt = pubAt;
-            applyGroupsData(groupsData, false);
-          } catch (err) {
-            if (isExpired() || !root.isConnected || initSeq !== state.seq) return;
-            headStatus.textContent = "조회 실패";
-            body.replaceChildren(el("p", "클러스터별 RF 그룹 목록을 불러오지 못했습니다.", "rf-note"));
-            root.dataset.rfLoading = "false";
-          }
-        })();
+        } catch (err) {
+          if (isExpired() || !root.isConnected || seq !== state.seq) return;
+          headStatus.textContent = initial ? "조회 실패" : "RF 갱신 지연 · 이전 관측 유지";
+          if (initial) body.replaceChildren(el("p", "클러스터별 RF 그룹 목록을 불러오지 못했습니다.", "rf-note"));
+        } finally {
+          refreshing = false;
+          if (initial && seq === state.seq) root.dataset.rfLoading = "false";
+        }
       }
-
+      root.refreshData = () => refreshData();
+      queueMicrotask(() => refreshData(true));
       return root;
     }
 

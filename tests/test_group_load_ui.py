@@ -6,7 +6,7 @@ from pathlib import Path
 
 @unittest.skipUnless(shutil.which("node"), "Node required for the board projection")
 class GroupLoadUITest(unittest.TestCase):
-    def test_only_exact_group_and_round_participate(self):
+    def test_only_exact_group_participates_and_round_difference_is_explicit(self):
         script = Path(__file__).resolve().parents[1] / "awqm/static/unified.js"
         subprocess.run(["node", "-e", r"""
         const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
@@ -29,7 +29,10 @@ class GroupLoadUITest(unittest.TestCase):
         assert.match(model(data,b).apLeader,/0대 · 비율 없음/);
         assert.match(model(data,b).clientLeader,/w5 5대 \(100%\)/);
         assert.equal(model(data,[...a,...b]).ap,null);
-        assert.equal(model({load:{ap:load(aa),client:load({...ca,membership_at:46})}},a).client,null);
+        const delayed=model({load:{ap:load(aa),client:load({...ca,observed_at:95,membership_at:46})}},a);
+        assert.equal(delayed.client.at,95);
+        assert.equal(delayed.differentRounds,true);
+        assert.equal(model(data,a).differentRounds,false);
         const mismatch={...aa,rows:aa.rows.slice(0,3)};
         const held={...load(mismatch),last_valid:{groups:[aa]}};
         assert.equal(model({load:{ap:held}},a).ap,null);

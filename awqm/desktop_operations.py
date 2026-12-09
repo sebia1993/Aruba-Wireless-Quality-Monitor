@@ -242,6 +242,7 @@ class DesktopOperations:
                 "display_group": groups.get(slot),
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
+                "cpu_interval_seconds": getattr(self.devices, "interval", None),
                 "desktop_memory": ({"status":"disabled"} if prof and prof.host in disabled else
                                    item.get("memory")),
                 "cpu_observed_at": next((s.get("last_success_at") for s in sources

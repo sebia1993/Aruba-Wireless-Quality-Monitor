@@ -282,7 +282,7 @@ function renderTestResults() {
 const sourceLabels = {
   parsed:"조회 성공", parse_error:"응답 해석 실패", permission_denied:"권한 부족", unsupported:"명령 미지원",
   transport_error:"CLI 통신 실패", budget_deferred:"시간 한도로 보류", cpu_protection:"CPU 보호로 보류",
-  not_run:"미실행"
+  not_run:"미실행", disabled:"수집 비활성화", configuration_unavailable:"설정 확인 불가"
 };
 const parseReasonLabels = {
   RESPONSE_EMPTY:"장비 응답이 비어 있음",
@@ -1004,7 +1004,12 @@ if (!unifiedShell) $("device-nav").addEventListener("click",e=>{if(e.target.data
 if (unifiedShell) {
   window.awqmConfirmDiscardDeviceEdits = () => {
     if (!edited && !groupEditor.isDirty() && !intervalEdited && !alertsEdited) return true;
-    return confirm("저장하지 않은 설정 변경이 있습니다. 이동하면 변경 내용이 유지되지 않을 수 있습니다. 계속할까요?");
+    if (!confirm("저장하지 않은 설정 변경이 있습니다. 이동하면 변경 내용이 유지되지 않을 수 있습니다. 계속할까요?")) return false;
+    edited = intervalEdited = alertsEdited = false;
+    groupEditor.reset();
+    if(snapshot){fill();render();}
+    else $("password").value="";
+    return true;
   };
   window.awqmDiagnosticsHelpers = {
     sourceStateText,

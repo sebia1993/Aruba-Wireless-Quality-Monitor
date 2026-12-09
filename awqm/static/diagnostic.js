@@ -117,6 +117,11 @@ const parseReasons={
   AMBIGUOUS_TABLE_BLOCKS:"표 블록 연결 근거 부족",AMBIGUOUS_COLUMN_BOUNDARY:"열 경계 불명확",CAPTURE_INCOMPLETE:"수집 완결성 미확인",
   PROMPT_TRUNCATION_SUSPECTED:"프롬프트 경계에서 응답이 끊긴 것으로 추정",SCHEMA_VALIDATION_FAILED:"유효한 레코드로 변환한 행 없음"
 };
+function collectionCodeLabel(code,fallback="미확인"){
+  if(typeof code!=="string"||!code)return fallback;
+  if(Object.hasOwn(parseReasons,code))return parseReasons[code];
+  return unified?.radioReasonLabel?.(code)||fallback;
+}
 const warningLabels={BSS_SECONDARY_TOTAL_MISMATCH:"BSS 연결 수 합계 차이"};
 const {neighborPanel,jobsPanel,historyChart,physicalApPanel,drawTrend,manualAttempts,jobPost}=window.AwqmDiagnosticCharts.createCharts({
   el,table,kst,request,hostFetch,invalidate,
@@ -1414,7 +1419,7 @@ function openWlcDetail(row,data=overviewData){
     ["SSH 연결",row.ssh_connection?.label||"미확인"],
     ["CPU",row.cpu==null?"미측정":row.cpu+"%"+(row.resource_collection?.cpu_status==="stale"?" (오래됨)":"")],
     ["메모리",wlcMemoryLabel(row.memory,row.resource_collection?.memory_status,row.resource_collection?.memory_observed_at)],
-    ["최근 수집 오류",row.recent_error||"보고 없음"],
+    ["최근 수집 오류",collectionCodeLabel(row.recent_error,"보고 없음")],
     ["마지막 성공",kst(row.last_success_at)],
     ["다음 예정",kst(row.next_due_at)],
   ]));
@@ -1509,7 +1514,12 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
     show(Math.min(pages.get(key)||1,Math.max(1,Math.ceil(rows.length/size))));
     return box;
   }
-  let version=0,generation=null,enabled=false,doingAction=false,pollTimer=null;
+  let version=0,generation=null,enabled=false,doingAction=false,pollTimer=null,busyResponses=0;
+  const retryDelays=[10000,20000,40000,80000,160000];
+  function resetRetries(){
+    busyResponses=0;
+    reload.textContent="측정값 새로 조회";
+  }
   const current=()=>root.isConnected&&stillCurrent();
   function render(data){
     enabled=data.enabled===true;
@@ -1604,12 +1614,12 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   }
   function schedule(){
     clearTimeout(pollTimer);
-    if(current()&&enabled&&generation!==null&&!doingAction){
+    if(current()&&!doingAction&&busyResponses<=retryDelays.length&&((enabled&&generation!==null)||busyResponses>0)){
       pollTimer=setTimeout(()=>{
         if(!current())return;
         if(document.hidden || out.contains(document.activeElement)){schedule();return;}
         read(true);
-      },10000);
+      },busyResponses?retryDelays[busyResponses-1]:10000);
     }
   }
   async function read(background=false){
@@ -1620,18 +1630,22 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
     if(radio.value)q.set("radio",radio.value);
     try{
       const data=await request("/api/ap-detail-evidence?"+q);
-      if(current()&&version===ticket)render(data);
+      if(current()&&version===ticket){resetRetries();render(data);}
     }catch(error){
       if(current()&&version===ticket){
-        if(error?.status===503&&enabled&&generation!==null){
+        if(error?.status===503){
           // A busy local server is not proof that the collection ended.
           // Visible results are previous data; retry only this read, never a device action.
+          controls.hidden=false;
           start.disabled=stop.disabled=true;
-          state.textContent=out.hasChildNodes()
-            ?"상세 조회 일시 지연 · 이전 측정값 표시 중 · 자동 재시도"
-            :"상세 조회 일시 지연 · 자동 재시도";
+          busyResponses++;
+          const halted=busyResponses>retryDelays.length;
+          if(halted)reload.textContent="다시 시도";
+          state.textContent="상세 조회 일시 지연"+(out.hasChildNodes()?" · 이전 측정값 표시 중":"")+
+            (halted?" · 자동 재시도 중지 (다시 시도 버튼)":" · 자동 재시도");
           return;
         }
+        resetRetries();
         generation=null;
         controls.hidden=!enabled;
         out.replaceChildren();
@@ -1663,8 +1677,8 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   }
   start.addEventListener("click",()=>change("designate"));
   stop.addEventListener("click",()=>change("cancel"));
-  for(const node of [win,radio])node.addEventListener("change",()=>{pages.clear();read();});
-  reload.addEventListener("click",()=>read());
+  for(const node of [win,radio])node.addEventListener("change",()=>{pages.clear();resetRetries();read();});
+  reload.addEventListener("click",()=>{resetRetries();read(true);});
   // Opening this panel reads local state. Only a star or explicit designation schedules a device read.
   queueMicrotask(()=>{if(current())read();});
   return root;
@@ -1942,7 +1956,7 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
       const levelLabel=level==="ok"?"정상":level==="waiting"?"수집 대기":"확인 필요";
       statusCell.append(el("strong",levelLabel));
       const radioReason=c.radio?.reason&&c.radio.reason!=="ok"?fmtReason(c.radio.reason):"";
-      const errText=c.recent_error||radioReason;
+      const errText=c.recent_error?collectionCodeLabel(c.recent_error):radioReason;
       if(level!=="ok"&&errText){
         statusCell.append(" · ",el("small",errText));
         statusCell.title=errText;
@@ -2108,7 +2122,7 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
           tr.append(
             el("td",c.controller+(c.hostname?" ("+c.hostname+")":"")),
             el("td",lbl+" · "+entry.command),
-            el("td",(entry.status||"미확인")+" · "+fmtReason(entry.reason)),
+            el("td",collectionCodeLabel(entry.status)+(entry.reason&&entry.reason!==entry.status?" · "+fmtReason(entry.reason):"")),
             el("td",kst(entry.attempt_at)),
             el("td",kst(entry.last_success_at)),
             el("td",captureText(bound)),
@@ -2408,13 +2422,14 @@ async function renderObservationsHub(parent){
     if(obsHubState.tab==="rf-cluster"){
       statusLine.textContent="RF 클러스터 분석 탭 · 그룹별 혼잡·단말 순위 및 채널 분포";
       const existingRf=body.querySelector("#rf-cluster-panel");
-      const keepRf=existingRf&&(existingRf.dataset.rfLoading==="true"||existingRf.contains(document.activeElement));
-      const rfPanel=keepRf?existingRf:rfClusterWorkspace(rfViewState,{
+      if(existingRf){
+        if(!existingRf.contains(document.activeElement))return existingRf.refreshData();
+        return;
+      }
+      body.replaceChildren(rfClusterWorkspace(rfViewState,{
         openRfRadio:(gid,tok,opts)=>openRfRadioDetail(gid,tok,opts),
-        onStateChange:()=>{},
-        publishedAt:overviewData?.published_at??null
-      });
-      body.replaceChildren(rfPanel);
+        onStateChange:()=>{}
+      }));
       return;
     }
     const params=new URLSearchParams({page:String(obsHubState.page),size:"50"});
@@ -4264,8 +4279,8 @@ else{
   const hash=location.hash.slice(1), route=new URLSearchParams(hash);
   const initial=route.get("view")||hash.split("/")[0];
   const oldTab=route.get("tab")||hash.split("/").at(-1);
-  if(initial==="observations"&&["ap","wlc","client","physical","radios","ssids"].includes(oldTab)){
-    obsHubState.tab=["wlc","client"].includes(oldTab)?oldTab:"ap";
+  if(initial==="observations"&&["ap","wlc","client","physical","radios","ssids","rf-cluster"].includes(oldTab)){
+    obsHubState.tab=["wlc","client","rf-cluster"].includes(oldTab)?oldTab:"ap";
     obsHubState.apSubView=["radios","ssids"].includes(oldTab)?oldTab:"physical";
   }
   const first=Object.hasOwn(names,initial)?initial:desktopHost&&location.pathname==="/devices"?"settings":"overview";

@@ -324,6 +324,29 @@ def _verify_desktop(pw):
             expect(p.locator("#rf-filter-location")).to_have_count(0)
             expect(p.locator("#rf-filter-controller option")).to_have_count(5)  # 전체 멤버 + 4 members only
 
+            # Same publication leaves both panel and table intact. A new
+            # publication refreshes data without discarding the selected controls.
+            def refresh_rf():
+                return p.locator("#rf-cluster-panel").evaluate(
+                    "async panel => { const previous=Date.now; Date.now=()=>previous()+30000;"
+                    " document.activeElement.blur(); try { return await panel.refreshData(); }"
+                    " finally { Date.now=previous; } }"
+                )
+
+            p.locator("#rf-cluster-panel").evaluate(
+                "panel => { window.fixtureRfPane=panel; window.fixtureRfSelect=panel.querySelector('select');"
+                " window.fixtureRfTable=panel.querySelector('table'); }")
+            refresh_rf()
+            assert p.locator("#rf-cluster-panel").evaluate(
+                "panel => panel===window.fixtureRfPane && panel.querySelector('table')===window.fixtureRfTable")
+            devices.operations.diagnostics.view().publish({"published_at": now + 1}, current=(), available=True)
+            p.locator("#rf-cluster-panel").evaluate(
+                "async panel => { const previous=Date.now; Date.now=()=>previous()+60000;"
+                " try { return await panel.refreshData(); } finally { Date.now=previous; } }")
+            assert p.locator("#rf-cluster-panel").evaluate(
+                "panel => panel===window.fixtureRfPane && panel.querySelector('select')===window.fixtureRfSelect")
+            expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
+
             # Switch to Group B -> verify AP-1F-01 is 34% / explicit 0 clients (not 미측정)
             p.locator("#rf-filter-group").select_option(gid_b)
             expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("34")
@@ -512,6 +535,13 @@ def _verify_service_https(pw):
                 except AssertionError as error:
                     raise AssertionError(f"Service RF workspace did not settle; endpoint statuses: {rf_http}") from error
                 expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
+                expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
+
+                p.evaluate("history.replaceState(null, '', '#view=observations&tab=rf-cluster')")
+                p.reload()
+                expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
+                expect(p.locator(f'[data-focus-key="rf-select-{gid_a}"]')).to_be_visible()
+                p.locator(f'[data-focus-key="rf-select-{gid_a}"]').click()
                 expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
 
                 # Service HTTPS ReportJobs download (.xlsx + .html) matches rendered DOM cells
