@@ -84,6 +84,7 @@ def verify(base, token, devices, browser):
     page.get_by_role("combobox",name="측정 구간").select_option("60")
     page.get_by_role("combobox",name="상세 Radio").select_option(radio)
     expect(panel).to_contain_text("49.2 MB")
+    expect(panel).to_contain_text("설정된 송수신 방향")
     panel.locator("summary").filter(has_text="1위").click()
     expect(panel).to_contain_text("트래픽 관측")
     expect(panel).to_contain_text("6.4 Mbps")
@@ -145,6 +146,7 @@ def verify_desktop_slot(browser):
     with ExitStack() as stack:
         lab=DesktopFixture()
         lab.configure(stack, approvals=False)
+        lab.shell.byte_counters=True
         approvals = [lab.config / name for name in ("radio-validation.json", "client-validation.json", "ap-focus.json")]
         assert not any(path.exists() for path in approvals)
         lab.start()
@@ -178,12 +180,31 @@ def verify_desktop_slot(browser):
         expect(panel).to_contain_text("지정됨 · 수집 대기")
         expect(panel.get_by_label("측정 구간")).to_have_value("300")
         assert lab.details()==[]
-        for phase in ("첫 표본","상세 수집 중"):
-            lab.round()
-            panel.get_by_role("button",name="측정값 새로 조회").click()
-            expect(panel).to_contain_text(phase)
-        panel.locator("summary").filter(has_text="측정·미측정 단말 목록").click()
-        expect(panel).to_contain_text("패킷 활동 관측 · 바이트 미측정")
+        panel.get_by_label("상세 Radio").select_option("")
+        rates=panel.locator("#ap-client-rates")
+        rows=rates.locator("tbody tr")
+        lab.round()
+        panel.get_by_role("button",name="측정값 새로 조회").click()
+        expect(panel).to_contain_text("첫 표본")
+        expect(rows).to_have_count(8)
+        expect(rows.first.locator("td").nth(1)).to_have_text("—")
+        expect(rows.first.locator("td").nth(2)).to_have_text("—")
+        lab.round()
+        panel.get_by_role("button",name="측정값 새로 조회").click()
+        expect(panel).to_contain_text("상세 수집 중")
+        expect(panel).to_contain_text("AOS 8 기본 방향 · 현장 미검증")
+        expect(rates.locator("th").nth(1)).to_have_text("단말 송신")
+        expect(rates.locator("th").nth(2)).to_have_text("단말 수신")
+        expect(rows).to_have_count(8)
+        busy=rows.filter(has=page.get_by_text("6.4 Mbps",exact=True))
+        expect(busy.locator("td").nth(1)).to_have_text("0.16 Mbps")
+        expect(busy.locator("td").nth(2)).to_have_text("6.4 Mbps")
+        idle=rows.filter(has_text="구간 활동 미관측").first
+        packet=rows.filter(has_text="패킷 활동 관측 · 바이트 미측정")
+        expect(packet).to_have_count(2)
+        for column in (1,2):
+            expect(idle.locator("td").nth(column)).to_have_text("0 Mbps")
+            expect(packet.first.locator("td").nth(column)).to_have_text("—")
         assert "02:00:" not in panel.inner_text() and "DEMO-STAFF" not in panel.inner_text()
         page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
         expect(panel).not_to_be_visible()
@@ -191,7 +212,7 @@ def verify_desktop_slot(browser):
         assert lab.details()==[lab.shell.ap]*2 and not errors
         assert not any(path.exists() for path in approvals)
         return {"injected_provider":False,"approval_files":False,"synthetic_ssh":True,"detail_reads":2,
-                "uncalibrated_packet_activity":True,"after_stop":0,"page_errors":errors}
+                "client_send_mbps":0.16,"client_receive_mbps":6.4,"idle_zero":True,"packet_only_unmeasured":True,"after_stop":0,"page_errors":errors}
 
 
 def main():

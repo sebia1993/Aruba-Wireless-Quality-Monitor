@@ -1416,10 +1416,15 @@ function openWlcDetail(row,data=overviewData){
   window.localCapture?.refreshShortcut();
 }
 
+function trafficMbps(value){
+  if(!Number.isFinite(value))return "—";
+  return value>0&&value<0.001?"<0.001 Mbps":value.toLocaleString("ko-KR",{maximumFractionDigits:3})+" Mbps";
+}
+
 function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   const root=el("section",null,"obs-detail-section");
   root.id="ap-traffic-evidence";
-  root.append(el("h4","사용자별 트래픽 · 외부 AP 후보"));
+  root.append(el("h4","단말별 트래픽 · 사용자 순위 · 외부 AP 후보"));
   const controls=el("div",null,"obs-detail-actions"), out=el("div");
   const state=el("p","상세 수집 상태 확인 중");
   state.setAttribute("aria-live","polite");
@@ -1457,6 +1462,19 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
     (n/1e6).toLocaleString("ko-KR",{maximumFractionDigits:3})+" MB"):"미측정";
   const number=(n,suffix)=>Number.isFinite(n)?n.toLocaleString("ko-KR",{maximumFractionDigits:3})+suffix:"—";
   const alias=(label,key)=>label+" "+String(key).slice(0,12);
+  const direction={aos8_ap:"AOS 8 기본 방향 · 현장 미검증",configured:"설정된 송수신 방향",mixed:"기본 방향과 설정된 방향 혼재 · 일부 현장 미검증"};
+  const pages=new Map();
+  function paged(key,rows,build){
+    const size=100, box=el("div");
+    function show(page){
+      const start=(page-1)*size;
+      pages.set(key,page);
+      box.replaceChildren(build(rows.slice(start,start+size)));
+      if(rows.length>size)box.append(renderObsPager(rows.length,page,size,show));
+    }
+    show(Math.min(pages.get(key)||1,Math.max(1,Math.ceil(rows.length/size))));
+    return box;
+  }
   let version=0,generation=null,enabled=false,doingAction=false,pollTimer=null;
   const current=()=>root.isConnected&&stillCurrent();
   function render(data){
@@ -1473,10 +1491,33 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
     const traffic=el("section"), rf=el("section");
     if(t){
       const interval=data.ap_total||t.simultaneous;
+      const devices=new Map((t.devices||[]).map(d=>[d.device,d]));
+      const deviceTable=rows=>table(["단말 가명","단말 송신","단말 수신","상태","유효 시간","송신량","수신량","PHY 링크 Tx / Rx","재시도","마지막 수신"],rows.map(d=>[
+        alias("단말",d.device),trafficMbps(d.up_mbps),trafficMbps(d.down_mbps),
+        d.state==="unmeasured"&&d.intervals?.length?"바이트 카운터 미확인":activity[d.state]||"미측정",
+        d.seconds?number(d.seconds,"초"):"—",bytes(d.up),bytes(d.down),
+        number(d.tx_phy_mbps,"")+" / "+number(d.rx_phy_mbps," Mbps"),
+        number((d.intervals||[]).filter(v=>v.tx_retries!=null).length?
+          d.intervals.reduce((n,v)=>n+(v.tx_retries||0),0):null,""),d.last_seen_at==null?"현재 목록 외":kst(d.last_seen_at)]));
+      traffic.append(el("h5","단말별 평균 트래픽"),
+        el("p",kst(t.start)+" ~ "+kst(t.end)+" · 유효 구간 평균"+(t.partial?" · 불완전 구간 포함":"")+
+          " · 단말 송신 = AP 수신 · 단말 수신 = AP 송신"));
+      if(direction[t.direction_basis])traffic.append(el("p",direction[t.direction_basis]));
+      if(t.issues?.counter_reset)traffic.append(el("p","바이트 카운터가 감소해 해당 구간을 제외했습니다."));
+      if(t.issues?.context_changed||t.issues?.gap)traffic.append(el("p","연결이 바뀌거나 표본이 누락된 구간은 제외했습니다."));
+      if(t.issues?.bytes_unavailable)traffic.append(el("p","송수신 바이트 카운터가 모두 있어야 Mbps를 계산합니다. 패킷 수와 PHY 링크 속도는 사용하지 않습니다."));
+      if(devices.size){
+        const list=paged("clients",[...devices.values()],deviceTable);
+        list.id="ap-client-rates";
+        traffic.append(list);
+      }else traffic.append(el("p","선택한 구간과 Radio에 단말 표본이 없습니다."));
       traffic.append(el("h5","동일 구간 AP 송·수신"));
+      if(interval&&interval.direction_basis!==t.direction_basis&&direction[interval.direction_basis]){
+        traffic.append(el("p",direction[interval.direction_basis]));
+      }
       if(interval){
-        traffic.append(el("p",kst(interval.start)+" ~ "+kst(interval.at)+" · AP 송신 "+number(interval.down," Mbps")+
-          " · AP 수신 "+number(interval.up," Mbps")+" · 확인 "+interval.measured+"/"+interval.visible+"대"));
+        traffic.append(el("p",kst(interval.start)+" ~ "+kst(interval.at)+" · AP 송신 "+trafficMbps(interval.down)+
+          " · AP 수신 "+trafficMbps(interval.up)+" · 확인 "+interval.measured+"/"+interval.visible+"대"));
         const bandByRadio=new Map((detail.radios||[]).map(r=>[r.id,r.band]));
         const bands=new Map();
         for(const r of interval.ranks){
@@ -1485,40 +1526,26 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
           sum.down+=r.down;sum.up+=r.up;sum.count++;bands.set(band,sum);
         }
         if(bands.size)traffic.append(table(["대역 소계","AP 송신","AP 수신","단말"],
-          [...bands].map(([name,r])=>[name,number(r.down," Mbps"),number(r.up," Mbps"),r.count])));
+          [...bands].map(([name,r])=>[name,trafficMbps(r.down),trafficMbps(r.up),r.count])));
         const selectedRanks=radio.value?interval.ranks.filter(r=>r.radio===radio.value):interval.ranks;
-        if(selectedRanks.length)traffic.append(table(["동일 구간 단말","AP→단말","단말→AP","합계"],selectedRanks.slice(0,100).map(d=>[
-          alias("단말",d.device),number(d.down," Mbps"),number(d.up," Mbps"),number(d.down+d.up," Mbps")
-        ])));else traffic.append(el("p","선택한 Radio에는 이 구간의 유효 단말 측정값이 없습니다."));
-
-      }else traffic.append(el("p","비교 가능한 두 표본 대기 · 0 Mbps로 간주하지 않습니다."));
-      traffic.append(el("h5","사용자 순위 · 연결 단말"),
-        el("p",kst(t.start)+" ~ "+kst(t.end)+" · 측정 구간 "+t.covered_seconds+"초"+
-          (t.partial?" · 불완전 구간 포함":"")+" · 총 "+bytes(t.total_bytes)));
-      const devices=new Map((t.devices||[]).map(d=>[d.device,d]));
-      const deviceTable=rows=>table(["단말 가명","상태","다운로드","업로드","평균 다운로드","평균 업로드","PHY Tx / Rx","재시도","마지막 수신"],rows.map(d=>[
-          alias("단말",d.device),activity[d.state]||"미측정",bytes(d.down),bytes(d.up),
-          number(d.down_mbps," Mbps"),number(d.up_mbps," Mbps"),
-          number(d.tx_phy_mbps,"")+ " / "+number(d.rx_phy_mbps," Mbps"),
-          number((d.intervals||[]).filter(v=>v.tx_retries!=null).length?
-            d.intervals.reduce((n,v)=>n+(v.tx_retries||0),0):null,""),d.last_seen_at==null?"현재 목록 외":kst(d.last_seen_at)]));
+        if(selectedRanks.length)traffic.append(paged("interval",selectedRanks,rows=>
+          table(["동일 구간 단말","단말 송신","단말 수신","합계"],rows.map(d=>[
+            alias("단말",d.device),trafficMbps(d.up),trafficMbps(d.down),trafficMbps(d.down+d.up)
+          ]))));
+        else traffic.append(el("p","선택한 Radio에는 이 구간의 유효 단말 측정값이 없습니다."));
+      }else traffic.append(el("p","송수신량을 계산하려면 비교 가능한 두 표본이 필요합니다. 미측정은 —로 표시합니다."));
+      traffic.append(el("h5","사용자 순위 · 연결 단말"),el("p","측정 구간 "+t.covered_seconds+"초 · 총 "+bytes(t.total_bytes)));
       for(const u of (t.ranked||[]).slice(0,50)){
         const item=el("details");
         item.dataset.apEvidenceKey=u.account;item.open=openKeys.has(u.account);
         item.append(el("summary",u.rank+"위 "+alias("사용자",u.account)+" · "+bytes(u.total_bytes)+" · "+
           number(u.share_pct,"%")+" · "+u.devices.length+"대"),
-          deviceTable(u.devices.slice(0,100).map(key=>devices.get(key)).filter(Boolean)));
+          paged("account-"+u.account,u.devices.map(key=>devices.get(key)).filter(Boolean),deviceTable));
         traffic.append(item);
       }
       if((t.ranked||[]).length>50)traffic.append(el("p","상위 50개 계정 표시 · 전체 비중은 측정 전체 기준"));
       if(t.other_bytes)traffic.append(el("p","개인 순위 외: 공용 "+bytes(t.other_bytes.shared)+
         " · 머신 "+bytes(t.other_bytes.machine)+" · 미확인 "+bytes(t.other_bytes.unknown)));
-      if(devices.size){
-        const list=el("details");list.dataset.apEvidenceKey="device-list";list.open=openKeys.has("device-list");
-        list.append(el("summary","측정·미측정 단말 목록"),deviceTable([...devices.values()].slice(0,100)));
-        if(devices.size>100)list.append(el("p","처음 100개 단말 표시"));
-        traffic.append(list);
-      }
     }
     rf.append(el("h5","라디오별 외부 AP 후보"),
       el("p","주파수 중첩은 후보 근거입니다. 개별 BSSID의 점유율이나 장애 원인을 뜻하지 않습니다."));
@@ -1593,7 +1620,7 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   }
   start.addEventListener("click",()=>change("designate"));
   stop.addEventListener("click",()=>change("cancel"));
-  for(const node of [win,radio])node.addEventListener("change",()=>read());
+  for(const node of [win,radio])node.addEventListener("change",()=>{pages.clear();read();});
   reload.addEventListener("click",()=>read());
   // Opening this panel reads local state. Only a star or explicit designation schedules a device read.
   queueMicrotask(()=>{if(current())read();});
@@ -2778,7 +2805,7 @@ async function renderFocusHub(body,ended){
       card.append(el("h4",d.label+" · "+(ended?"종료 이력":"집중 관측")),
         el("p","지정 "+kst(d.started)+(ended?" · 종료 "+kst(d.ended):"")+" · "+(focusImpactLabels[d.impact]||"미확인")));
       if(d.final_at!=null){
-        card.append(el("p","마지막 유효 구간 "+kst(d.final_at)+" · AP 송신 "+d.final_down.toFixed(3)+" Mbps · AP 수신 "+d.final_up.toFixed(3)+" Mbps"));
+        card.append(el("p","마지막 유효 구간 "+kst(d.final_at)+" · AP 송신 "+trafficMbps(d.final_down)+" (단말 수신) · AP 수신 "+trafficMbps(d.final_up)+" (단말 송신) · 이력에는 방향 검증 여부가 저장되지 않습니다."));
       }else if(ended)card.append(el("p","종료 시 확보된 상세 트래픽 측정값 없음"));
       const evidence=el("div");
       if(!ended && d.ap_token){

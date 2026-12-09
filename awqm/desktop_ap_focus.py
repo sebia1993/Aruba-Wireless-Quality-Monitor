@@ -130,7 +130,8 @@ class DesktopAPFocus(LocalAPDetailHost):
 
             try:
                 return read_focus(worker, shell, selected.scope, valid=valid, deadline=shell.deadline,
-                                  mapper=self.mapper, direction=self.policy.direction, radio_ids=selected.radios,
+                                  mapper=self.mapper, direction=self.policy.direction or "aos8_ap",
+                                  radio_ids=selected.radios,
                                   probe_version=self.policy.grants is None)
             except ConnectionError:
                 lost = True

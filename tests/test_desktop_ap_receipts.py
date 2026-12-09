@@ -2,7 +2,7 @@
 from dataclasses import replace
 import unittest
 
-from awqm.ap_detail_evidence import AP
+from awqm.ap_detail_evidence import AP, traffic_report
 from awqm.ap_detail_receipts import ReadScope
 from awqm.client import client_table
 from awqm.desktop_ap_receipts import ClientSnapshot, DesktopReceipts
@@ -43,6 +43,24 @@ class DesktopReceiptTests(unittest.TestCase):
         self.assertEqual((packet.rf, packet.scan_complete, packet.neighbors), (None, False, ()))
         for raw in (D01["MAC"], D01["BSSID"], D01["ESSID"], self.scope.name, self.bss["ip"]):
             self.assertNotIn(raw, repr(packet))
+
+    def test_default_direction_is_not_attestation_and_never_bridges_other_sources(self):
+        def report(a, b):
+            return traffic_report([a, b], self.scope.ap, 105, 110, max_gap=10)
+        for direction, expected in (("aos8_ap", (2, 1)), ("rx_down", (1, 2)), ("tx_down", (2, 1))):
+            with self.subTest(direction=direction):
+                self.mapper = DesktopReceipts(b"k" * 32)
+                a, = self.get(direction=direction).clients
+                b, = self.get(2, direction=direction, rows=[dict(D01, Tx_Bytes="1255000", Rx_Bytes="625200")]).clients
+                self.assertEqual(a.bytes_verified, direction != "aos8_ap")
+                r = report(a, b)
+                self.assertEqual(r["direction_basis"], "aos8_ap" if direction == "aos8_ap" else "configured")
+                d, = r["devices"]
+                self.assertEqual((d["down_mbps"], d["up_mbps"]), expected)
+                for invalid in (replace(b, down=0), replace(b, up=None), replace(b, up=2**64),
+                                replace(b, source="other"), replace(b, session="rejoined"),
+                                replace(b, sequence=9)):
+                    self.assertIsNone(report(a, invalid)["simultaneous"])
 
     def test_explicit_direction_and_association_continuity(self):
         a, = self.get(direction="rx_down").clients

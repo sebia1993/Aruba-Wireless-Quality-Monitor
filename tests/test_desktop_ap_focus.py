@@ -28,6 +28,8 @@ D01 = "show ap debug client-table"
 
 class Session(Shell):
     """Use the real prompt, echo, sequence and command path on a scripted channel."""
+    byte_counters = False
+
     def __init__(self):
         super().__init__()
         self.prompt = b"(WLC-1) [md] # "
@@ -52,6 +54,19 @@ class Session(Shell):
                     rows.append([self.ap, f"02:ff:00:01:0{band}:0{min(n,2)}", f"02:00:00:01:0{band}:0{n}",
                                  "y", "y", n, "DEMO-GUEST" if n == 1 else "DEMO-STAFF", f"{self.age}s", 1, "WAB"])
             reply = replace(reply, text=table("Association Table", fields, rows, "Num Clients:8"))
+        if name == D01 and self.byte_counters:
+            fields = ["MAC","ESSID","BSSID","Assoc_State","Tx_Pkts","Rx_Pkts","Tx_Rate","Rx_Rate","Tx_Bytes","Rx_Bytes"]
+            rows = []
+            for i in range(8):
+                band, station = divmod(i, 4)
+                n = station + 1
+                tx, rx = (800000, 20000) if i == 0 else (125000, 62500)
+                packets = self.age if i != 1 else 0
+                counters = [2**53 + 1 + packets * tx, packets * rx] if n != 4 else ["-", "-"]
+                rows.append([f"02:00:00:01:0{band}:0{n}", "DEMO-GUEST" if n == 1 else "DEMO-STAFF",
+                             f"02:ff:00:01:0{band}:0{min(n,2)}", "Associated", packets, packets, 600, 54, *counters])
+            legend = "UAPSD:" + reply.text.split("UAPSD:", 1)[1]
+            reply = replace(reply, text=table("Client Table", fields, rows, legend))
         cmd = command(name,kw.get("target"))
         self.wire.script[cmd+"\n"] = [(cmd+"\r\n"+reply.text.replace("\n","\r\n")+"\r\n").encode()+self.prompt]
         return self.ssh.run_response(name, **kw)
@@ -168,6 +183,31 @@ class DesktopFocusTests(FocusActions, unittest.TestCase):
         self.assertEqual(self.api.dispatch(dict(source="/api/ap-focus/end",fields={"id":str(self.eid)}))[0],200)
         self.round()
         self.assertEqual(len(self.details()),2)
+
+    def test_optional_policy_without_direction_uses_ap_convention(self):
+        self.shell.byte_counters = True
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        self.round()
+        self.round()
+        window = self.read()["traffic"]["simultaneous"]
+        top = window["ranks"][0]
+        self.assertEqual((window["direction_basis"], top["up"], top["down"]), ("aos8_ap", 0.16, 6.4))
+
+    def test_explicit_site_direction_takes_precedence(self):
+        path = self.config / "ap-focus.json"
+        policy = json.loads(path.read_text(encoding="utf8"))
+        policy["direction"] = "rx_down"
+        policy["controllers"][0]["checks"]["byte_direction"] = True
+        path.write_text(json.dumps(policy), encoding="utf8")
+        self.shell.byte_counters = True
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        self.round()
+        self.round()
+        window = self.read()["traffic"]["simultaneous"]
+        top = window["ranks"][0]
+        self.assertEqual((window["direction_basis"], top["up"], top["down"]), ("configured", 6.4, 0.16))
 
     def test_explicit_opt_out_keeps_record_only_mode(self):
         (self.config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf8")
@@ -321,6 +361,27 @@ class DesktopFocusTests(FocusActions, unittest.TestCase):
 
 class UnconfiguredFocusTests(FocusActions, unittest.TestCase):
     approvals = False
+
+    def test_default_star_measures_each_client_without_approvals_or_extra_commands(self):
+        self.shell.byte_counters = True
+        self.start()
+        self.assertEqual(self.focus(), "local_provider")
+        self.round()
+        first = self.read()["traffic"]
+        self.assertEqual(len(first["devices"]), 8)
+        self.assertTrue(all(d["down_mbps"] is d["up_mbps"] is None for d in first["devices"]))
+        self.round()
+        report = self.read()["traffic"]
+        rates = [(d["state"], d["down_mbps"], d["up_mbps"]) for d in report["devices"]]
+        self.assertCountEqual(rates, [("traffic", 6.4, 0.16), ("zero", 0, 0)]
+                              + [("traffic", 1, 0.5)] * 4 + [("packet_activity", None, None)] * 2)
+        window = report["simultaneous"]
+        self.assertEqual((window["measured"], window["visible"], window["at"] - window["start"]), (6, 8, 61))
+        self.assertEqual(report["direction_basis"], "aos8_ap")
+        self.assertEqual(window["direction_basis"], "aos8_ap")
+        self.assertEqual(self.details(), [self.shell.ap]*2)
+        self.assertFalse(list(self.config.glob("*.json")))
+        self.assertNotIn("02:00:", json.dumps(report))
 
     def test_fresh_install_star_reads_only_on_slot_and_never_attests(self):
         self.start()

@@ -43,7 +43,7 @@ def _token(secret, area, *parts):
 
 
 def projection(rows, binding, secret):
-    """No byte measurement without a separately verified directional mapping."""
+    """Map only explicit conventions. The desktop AP convention is not site calibration."""
     if not (binding.controller and binding.source_epoch
             and type(binding.received_at) is type(binding.identity_at) is type(binding.identity_max_skew) is int
             and binding.received_at>=0 and binding.identity_at>=0
@@ -66,7 +66,7 @@ def projection(rows, binding, secret):
             continue
         direction=binding.direction
         calibrated=direction in {"tx_down","rx_down"}
-        down,up=(row.get("tx_bytes"),row.get("rx_bytes")) if direction=="tx_down" else (
+        down,up=(row.get("tx_bytes"),row.get("rx_bytes")) if direction in {"tx_down","aos8_ap"} else (
             (row.get("rx_bytes"),row.get("tx_bytes")) if direction=="rx_down" else (None,None))
         kind = match.kind if match.kind in {"personal","shared","machine"} else "unknown"
         account = (_token(secret,"identity",ap.group,match.realm_account)
@@ -77,7 +77,8 @@ def projection(rows, binding, secret):
             ap, match.radio, _token(secret,"bss",ap.group,bss), _token(secret,"station",ap.group,client),
             _token(secret,"association",ap.group,bss,client,match.association_epoch),
             _token(secret,"counter-source",ap.group,binding.controller,binding.source_epoch,direction),
-            binding.received_at,down,up,bytes_verified=calibrated,account_kind=kind,account_key=account,
+            binding.received_at,down,up,bytes_verified=calibrated,ap_byte_counters=direction=="aos8_ap",
+            account_kind=kind,account_key=account,
             tx_packets=row.get("tx_packets"),rx_packets=row.get("rx_packets"),tx_retries=row.get("tx_retries"),
             tx_phy_mbps=row.get("tx_rate"),rx_phy_mbps=row.get("rx_rate")))
     return tuple(out),valid
