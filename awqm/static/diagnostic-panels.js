@@ -150,7 +150,7 @@ window.AwqmDiagnosticPanels = (() => {
         } else {
           const tlabels = {
             complete_cluster_required: "전체 클러스터 관측 필요",
-            matching_attestation_required: "동일 승인·연결 필요",
+            matching_attestation_required: "동일 수집 기준·연결 필요",
             time_unaligned: "시각 불일치",
             radio_observation_unusable: "Radio 관측 상충 또는 한도 초과",
             window_replay_or_overlap: "이전·중첩 관측 또는 시계 역행 · 새 관측 구간 필요",
@@ -165,7 +165,7 @@ window.AwqmDiagnosticPanels = (() => {
       if (reviews.length) {
         const reasons = {
           current_connection_required: "현재 연결 확인 필요",
-          matching_attestation_required: "동일 승인·연결 근거 필요",
+          matching_attestation_required: "동일 수집 기준·연결 근거 필요",
           resource_evidence_required: "유효 자원 근거 필요",
           resource_observation_conflict: "자원 관측값 상충 · 새 관측 쌍 대기",
           radio_observation_unusable: "Radio 관측 상충·재사용 또는 비교 한도 초과 · 새 관측 대기",
@@ -174,7 +174,7 @@ window.AwqmDiagnosticPanels = (() => {
           distinct_persistent_aps_required: "서로 다른 지속 위험 AP 2대 이상 필요",
           stale_or_paused: "관측 만료/정지"
         };
-        c.append(el("h3", "CL01 컨트롤러 부하 검토 후보"), el("p", "동일 30초 구간의 CPU 70% 이상, 승인된 Datapath 관측 및 서로 다른 AP 2대 이상의 지속 RF 위험이 함께 관측된 경우입니다. 낮은 신뢰도 검토 후보입니다. 같은 시각에 다른 AP에서 관측한 정상 Radio는 제한적인 반대 근거이며 AP 전체 정상 또는 WLC 원인 배제를 뜻하지 않습니다. 미관측은 반대 근거 부재 확정이 아닙니다. 동일 승인·연결에서 최초 기록된 RF 위험보다 5~15분 이전의 CPU/Datapath 관측 쌍이 있으면 표시합니다. 이전 자원 쌍과 동일 30초 범위의 관측에서 현재 위험 Radio 전체의 물리 구성·Epoch가 일치하면 이전 RF 위험 및 정책 정상 관측 개수를 함께 표시합니다. 미확인은 정상으로 처리하지 않습니다. 동일 후보의 각 Radio가 명시적으로 RESOLVED 된 마지막 시점 이후 5분 이내의 동일 문맥 자원·Radio 비교는 별도로 표시합니다. 비교는 5분 연속 정상이나 서비스 복구 증명이 아닙니다. Datapath 장애 임계치·인과관계·서비스 영향은 미확인입니다."), table(["WLC", "검토 상태", "CPU %", "CPU 시각", "DP 1초 / 4초 최대 %", "DP 시각", "위험 AP / Radio", "Radio 시각", "다른 AP / 정상 관측 Radio", "이전 자원 관측 (CPU / DP 1초·4초 %)", "동일 Radio 이전 RF 비교"], reviews.map(r => {
+        c.append(el("h3", "CL01 컨트롤러 부하 검토 후보"), el("p", "동일 30초 구간의 CPU 70% 이상, 같은 연결의 Datapath 관측 및 서로 다른 AP 2대 이상의 지속 RF 위험이 함께 관측된 경우입니다. 낮은 신뢰도 검토 후보입니다. 같은 시각에 다른 AP에서 관측한 정상 Radio는 제한적인 반대 근거이며 AP 전체 정상 또는 WLC 원인 배제를 뜻하지 않습니다. 미관측은 반대 근거 부재 확정이 아닙니다. 동일 수집 기준·연결에서 최초 기록된 RF 위험보다 5~15분 이전의 CPU/Datapath 관측 쌍이 있으면 표시합니다. 이전 자원 쌍과 동일 30초 범위의 관측에서 현재 위험 Radio 전체의 물리 구성·Epoch가 일치하면 이전 RF 위험 및 정책 정상 관측 개수를 함께 표시합니다. 미확인은 정상으로 처리하지 않습니다. 동일 후보의 각 Radio가 명시적으로 RESOLVED 된 마지막 시점 이후 5분 이내의 동일 문맥 자원·Radio 비교는 별도로 표시합니다. 비교는 5분 연속 정상이나 서비스 복구 증명이 아닙니다. Datapath 장애 임계치·인과관계·서비스 영향은 미확인입니다."), table(["WLC", "검토 상태", "CPU %", "CPU 시각", "DP 1초 / 4초 최대 %", "DP 시각", "위험 AP / Radio", "Radio 시각", "다른 AP / 정상 관측 Radio", "이전 자원 관측 (CPU / DP 1초·4초 %)", "동일 Radio 이전 RF 비교"], reviews.map(r => {
           const v = r.load_review;
           return [
             r.controller,
@@ -280,7 +280,7 @@ window.AwqmDiagnosticPanels = (() => {
           if (!response.ok) throw Error(response.status === 400 ? "invalid" : "unavailable");
           const d = await response.json();
           if (isExpired() || !panel.isConnected || serial !== attempt) return;
-          out.replaceChildren(el("p", d.enabled ? "최근 관측 시각 기준 " + d.total + "건 · 최근 30일의 접속 관측" : "이력 수집 비활성 또는 현장 승인 만료"));
+          out.replaceChildren(el("p", d.enabled ? "최근 관측 시각 기준 " + d.total + "건 · 최근 30일의 접속 관측" : "접속 이력 수집이 비활성 상태입니다."));
           const uacLabels = {
             positive_table_observation: "사용자 테이블에서 관측",
             unknown: "관측 자료 없음",
@@ -320,7 +320,7 @@ window.AwqmDiagnosticPanels = (() => {
       }
       button.addEventListener("click", () => { p = 1; load(); });
       panel.setAttribute("aria-label", "보호된 단말 접속 이력");
-      panel.append(el("h3", "보호된 단말 접속 이력"), el("p", "관리자 전용 · 승인된 WLC의 접속 관측을 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
+      panel.append(el("h3", "보호된 단말 접속 이력"), el("p", "관리자 전용 · 수집 대상 WLC의 접속 관측을 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
         field("보호된 단말 ID", input), field("정확한 SSID", network), field("시작 시각 KST", start), field("종료 시각 KST", end), button, out, pager);
       return panel;
     }
@@ -792,7 +792,7 @@ window.AwqmDiagnosticPanels = (() => {
           out.append(jobHistory);
           capability.append(el("summary", "WLC별 CLI 지원·관측 매트릭스"),
             el("p", "구현·설정 상태와 현재 연결의 최근 파싱 결과를 구분합니다. 성공한 파싱도 실제 장비 지원·권한·지표 의미 검증을 보장하지 않습니다. 조회 시 SSH 명령을 추가 실행하지 않습니다."));
-          const implementations = {base: "기본 수집", detail: "정밀 수집", detail_variant: "정밀 수집 (BSSID 변형)", protected_detail: "승인 대상 정밀 수집", offline: "오프라인 파서", pending: "미구현"};
+          const implementations = {base: "기본 수집", detail: "정밀 수집", detail_variant: "정밀 수집 (BSSID 변형)", protected_detail: "조건부 정밀 수집", offline: "오프라인 파서", pending: "미구현"};
           const observations = {parsed_response: "응답 파싱 성공", permission_denied: "권한 거부", unsupported: "명령 미지원 응답", parse_error: "파싱 실패", transport_error: "전송 오류", withheld: "수집 보류", detail_unavailable: "정밀 조회 불가", unobserved: "미관측"};
           const diagAllowlist = [
             "parser_contract", "command_key", "reason_code", "warning_codes", "title_count", "title_line_numbers",
@@ -862,7 +862,7 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(capability);
           const ports = el("details");
-          ports.append(el("summary", "승인 AP 유선 포트 관측 (D07)"),
+          ports.append(el("summary", "AP 유선 포트 관측 (D07)"),
             el("p", "보호된 설정에서 지정한 AP만 조회합니다. 표시 시각은 CLI 수신 시각이며 실제 포트 측정 시각, 업링크 여부, 장애 원인은 미검증입니다. 이 화면은 SSH를 추가 실행하지 않습니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.ap_port_evidence;
@@ -880,7 +880,7 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(ports);
           const rf = el("details");
-          rf.append(el("summary", "승인 AP 주변 채널 RF 관측 (D04)"),
+          rf.append(el("summary", "AP 주변 채널 RF 관측 (D04)"),
             el("p", "‘조회 조건과 일치’는 이 AP에서 조회를 유발한 Radio와 보고 대역·채널이 같다는 뜻입니다. 채널별 CLI 보고값의 측정 시각, Noise 단위, Utilization 측정 구간과 물리 Radio는 미검증입니다. Airtime과 장애 원인 판정은 보류합니다."));
           const triggerStatus = {
             shown: "아래 표에 표시",
@@ -908,7 +908,7 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(rf);
           const arm = el("details");
-          arm.append(el("summary", "승인 AP ARM 변경 이력 관측 (D08)"),
+          arm.append(el("summary", "AP ARM 변경 이력 관측 (D08)"),
             el("p", "최근 Radio 이상 지표 또는 연속된 일관된 채널 관측의 변경이 조회 조건입니다. CLI 보고 경과 초와 수신 시각을 구분합니다. 실제 이벤트 시각·물리 Radio·전체 이력·원인은 미검증입니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.arm_history_evidence;
@@ -928,7 +928,7 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(arm);
           const stats = el("details");
-          stats.append(el("summary", "승인 AP Radio 상세 통계 관측 (D03)"),
+          stats.append(el("summary", "AP Radio 상세 통계 관측 (D03)"),
             el("p", "이상 Radio의 요청 ID와 CLI 수신 시각입니다. 실제 응답 대상·측정 시각·카운터 초기화·전체 advanced 레이아웃은 미검증입니다. Busy 구간은 별도 표시하며 단말 Airtime이나 장애 원인으로 계산하지 않습니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.radio_stats_evidence;
@@ -945,8 +945,8 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(stats);
           const mon = el("details");
-          mon.append(el("summary", "승인 AP 주변 관측 요약 (D06)"),
-            el("p", "승인된 AP의 주변 AP 집계 요약입니다. 원문 BSSID·ESSID는 저장·표시하지 않으며 실제 간섭 원인이나 RF 커버리지로 해석하지 않습니다."));
+          mon.append(el("summary", "AP 주변 관측 요약 (D06)"),
+            el("p", "대상 AP의 주변 AP 집계 요약입니다. 원문 BSSID·ESSID는 저장·표시하지 않으며 실제 간섭 원인이나 RF 커버리지로 해석하지 않습니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.monitor_ap_list_evidence;
             if (!evidence?.configured) continue;
@@ -961,14 +961,14 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(mon);
           const cpeer = el("details");
-          cpeer.append(el("summary", "승인 클러스터 Peer 관측 요약 (C08/C09/C11)"),
-            el("p", "승인된 컨트롤러의 클러스터 이력·하트비트·VLAN Probe 집계 요약입니다. 원문 Peer IP와 타임스탬프는 노출하지 않으며 현재 상태·장애 확정으로 해석하지 않습니다."));
+          cpeer.append(el("summary", "클러스터 Peer 관측 요약 (C08/C09/C11)"),
+            el("p", "대상 컨트롤러의 클러스터 이력·하트비트·VLAN Probe 집계 요약입니다. 원문 Peer IP와 타임스탬프는 노출하지 않으며 현재 상태·장애 확정으로 해석하지 않습니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.cluster_peer_evidence;
             if (!evidence?.configured) continue;
             const obs = evidence.observations || {};
             const entries = Object.entries(obs);
-            cpeer.append(el("h4", id), el("p", "승인 명령어: " + (evidence.approved_commands || []).join(", ") + " · 현재 관측 " + entries.length + "건"));
+            cpeer.append(el("h4", id), el("p", "수집 명령어: " + (evidence.approved_commands || []).join(", ") + " · 현재 관측 " + entries.length + "건"));
             if (!entries.length) cpeer.append(el("p", "현재 관측 없음 또는 수집 조건 미충족"));
             else cpeer.append(table(["명령어", "수신 시각 KST", "행 수", "요약 (현장 미검증)"], entries.map(([cid, item]) => {
               let desc = "-";
@@ -980,8 +980,8 @@ window.AwqmDiagnosticPanels = (() => {
           }
           out.append(cpeer);
           const trail = el("details");
-          trail.append(el("summary", "승인 단말 Trail 관측 요약 (D09)"),
-            el("p", "승인된 단말의 Deauth·Alert·Mobility 집계 요약입니다. 원문 단말 MAC·BSSID·ESSID·AP·타임스탬프는 노출하지 않으며 현재 연결 상태나 장애 원인으로 해석하지 않습니다."));
+          trail.append(el("summary", "단말 Trail 관측 요약 (D09)"),
+            el("p", "대상 단말의 Deauth·Alert·Mobility 집계 요약입니다. 원문 단말 MAC·BSSID·ESSID·AP·타임스탬프는 노출하지 않으며 현재 연결 상태나 장애 원인으로 해석하지 않습니다."));
           for (const id of Object.keys(state.controllers)) {
             const evidence = rows.get(id)?.client_trail_evidence;
             if (!evidence?.configured) continue;

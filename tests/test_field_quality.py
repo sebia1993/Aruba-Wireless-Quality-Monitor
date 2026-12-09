@@ -84,6 +84,50 @@ def snapshot(t,tag="approval",connection="session-1"):
                               field_connection=connection,field_profile="safe")
 
 class QualityTests(unittest.TestCase):
+    def test_session_observations_allow_detail_without_claiming_attestation(self):
+        from awqm.manual_investigation import run_manual_investigation
+        from awqm.manual_jobs import ReservationRejected
+        from awqm.operations_overview import summarize
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root, mode="diagnostic")
+            ledger = QualityLedger(store)
+            now = [1360]
+            view = DiagnosticView(store, lambda: now[0], incidents=ledger.incidents)
+            for t in (1000, 1180, 1360):
+                r = replace(observation(t), ap_id="site:02:00:00:00:00:01")
+                store.save(r)
+                quality = ledger.evaluate([r], [snapshot(t, tag="auto:" + "1"*59)], t, {r.radio_id:t})
+            self.assertEqual(quality[r.radio_id]["scope"], "aos8_observed_radio")
+            view.publish({"coherent_controllers":1, "mapped_radios":1}, [(r.radio_id, t)],
+                         quality=quality, client_enabled=True, station_controllers={"w1"})
+            row = view.page()["rows"][0]
+            self.assertEqual((row["quality"], row["attestation_status"]), ("aos8_observed", "aos8_observed"))
+            self.assertIsNone(row["approval"])
+            self.assertEqual(view.manual_target(row["id"])["controller"], "w1")
+            self.assertTrue(view.clients_page(controller="w1")["station_enabled"])
+            self.assertFalse(view.clients_page(controller="w2")["station_enabled"])
+            report = run_manual_investigation(view, target_kind="radio", target_id=row["id"],
+                                              start=900, end=1361, manual_available=True)
+            self.assertEqual(report["validation_state"]["field_quality"], "aos8_observed")
+            finding = report["findings"][0]
+            self.assertFalse(finding["attested_now"])
+            self.assertEqual(finding["current_risk_status"], "PERSISTENT")
+            self.assertTrue(finding["precision"]["eligible"])
+            summary = summarize(view, {}, source="service")["radio_attention"]["attested_policy"]
+            self.assertEqual(summary["observed_rows"], 1)
+            self.assertEqual(summary["assessed_rows"], 1)
+            self.assertEqual(summary["items"][0]["quality"], "aos8_observed")
+            ledger.incidents.clock = lambda: now[0]
+            for incident in (view.incident_list(1, "all", 900, 1361)["rows"][0],
+                             ledger.incidents.list_as_of(1360)["rows"][0],
+                             view.incident_detail(row["incident_id"])):
+                self.assertEqual(incident["quality"], "aos8_observed")
+                self.assertNotIn("auto:", json.dumps(incident))
+            now[0] += 21
+            with self.assertRaises(ReservationRejected):
+                view.manual_target(row["id"])
+            self.assertEqual(view.page()["rows"][0]["quality"], "unvalidated")
+
     def test_safe_profile_persistence_and_no_false_recovery(self):
         with tempfile.TemporaryDirectory() as root:
             s=Store(root,mode="diagnostic");l=QualityLedger(s)

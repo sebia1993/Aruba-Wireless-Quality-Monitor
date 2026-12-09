@@ -45,7 +45,7 @@ function renderLocalPeriods(){
     if(row.condition==="representative")basis="대표 WLC · CPU·시간 예산";
     if(row.condition==="focus")basis=focus.seconds==null?"비활성 · 로컬 수집 상태와 설정 확인":
       (focus.active?("집중 관측 "+focus.active+" AP · CPU·시간 한도 적용"):"대기 · 지정 AP 0대");
-    if(row.condition==="neighbor")basis="별도 RF 승인 필요 · AP 집중 관측에서 실행하지 않음";
+    if(row.condition==="neighbor")basis="RF 수집 조건 충족 시 자동 조회 · AP 집중 관측과 별도";
     const state=el("td",basis);
     if(row.controllers?.length){
       const d=el("details");d.append(el("summary","WLC별 유효 주기·상태"));

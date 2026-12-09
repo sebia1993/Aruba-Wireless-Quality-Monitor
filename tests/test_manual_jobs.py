@@ -67,11 +67,20 @@ class ManualTests(unittest.TestCase):
         young=q.submit("auto-young",COMMAND,"AP2",220)
         manual=q.submit("manual-new",COMMAND,"AP3",221)
         self.assertEqual([x.job_id for x in q.pending(222)],[old.job_id,manual.job_id,young.job_id])
-    def test_policy_explicit(self):
+    def test_policy_defaults_on_and_preserves_explicit_restrictions(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);(p/"config").mkdir();cfg=SimpleNamespace(root=p)
+            self.assertTrue(load_manual_policy(cfg))
+            f=p/"config/manual-detail.json"
+            f.write_text('{"version":1,"enabled":false}')
             self.assertFalse(load_manual_policy(cfg))
-            f=p/"config/manual-detail.json";f.write_text('{"version":1,"enabled":true}')
+            for malformed in ('{"version":1,"enabled":1,"authorized":true}',
+                              '{"version":1,"enabled":false,"enabled":true,"authorized":true}'):
+                f.write_text(malformed)
+                with self.assertRaises(ValueError):load_manual_policy(cfg)
+            f.write_text('{"version":1,"enabled":true}')
+            self.assertTrue(load_manual_policy(cfg))
+            f.write_text('{"version":1,"enabled":true,"authorized":false}')
             with self.assertRaises(ValueError):load_manual_policy(cfg)
             f.write_text('{"version":1,"enabled":true,"authorized":true}')
             self.assertTrue(load_manual_policy(cfg))

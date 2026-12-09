@@ -16,6 +16,12 @@ from .cause_candidates import load_cause_input_approvals
 from .controller_resources import load_resource_approvals
 from .field_validation import load_approvals
 from .live_clients import load_client_approvals
+from .live_ap_ports import load_port_approvals
+from .live_arm_history import load_arm_approvals
+from .live_client_trail import load_client_trail_approvals
+from .live_cluster_peer import load_cluster_peer_approvals
+from .live_monitor_ap import load_monitor_approvals
+from .live_rf_summary import load_rf_approvals
 from .live_neighbors import load_neighbor_approvals
 from .live_radio_stats import load_stats_approvals
 from .manual_jobs import load_manual_policy
@@ -60,6 +66,18 @@ def _safe_error_detail(exc: Exception) -> str:
     return type(exc).__name__
 
 
+def _automatic_entry(base, ready):
+    # Missing optional policy describes a runtime default, never verified device evidence.
+    if ready:
+        base.update(status="automatic", detail="인증된 AOS 8에서 관측 조건 충족 시 자동 적용 · 현장 미검증")
+        if base["id"] == "association_history":
+            base["detail"] += " · 보호된 이력 키 필요"
+    else:
+        base.update(status="disabled", disabled_reason="dependency_inactive",
+                    detail="선행 수집 설정에 따라 비활성")
+    return base
+
+
 def _approval_entry(
     check_id: str,
     label: str,
@@ -71,6 +89,7 @@ def _approval_entry(
     *,
     dependency_label: str | None = None,
     dependency_ready: bool = True,
+    automatic_ready: bool = True,
 ):
     present, doc, raw_error = _read_raw_manifest(root, rel_path)
     base = {
@@ -88,10 +107,8 @@ def _approval_entry(
         "nearest_valid_until": None,
         "days_remaining": None,
     }
-    if not present:
-        base["disabled_reason"] = "file_missing"
-        base["detail"] = "승인 파일 없음 (기본 비활성)"
-        return base, {}
+    if not present and raw_error is None:
+        return _automatic_entry(base, automatic_ready), {}
     if raw_error is not None:
         base["status"] = "invalid"
         base["disabled_reason"] = raw_error
@@ -111,7 +128,7 @@ def _approval_entry(
     if not dependency_ready:
         base["status"] = "dependency_inactive"
         base["disabled_reason"] = "dependency_inactive"
-        base["detail"] = f"선행 승인({dependency_label}) 비활성/만료로 적용 불가"
+        base["detail"] = f"선행 설정({dependency_label}) 비활성/만료로 적용 불가"
         return base, {}
     try:
         loaded = loader()
@@ -124,7 +141,7 @@ def _approval_entry(
         base["status"] = "disabled"
         base["valid"] = True
         base["disabled_reason"] = "explicitly_disabled"
-        base["detail"] = "승인 대상 없음 (비활성)"
+        base["detail"] = "적용 대상 없음 (비활성)"
         return base, {}
 
     active = {}
@@ -153,7 +170,7 @@ def _approval_entry(
         base["disabled_reason"] = "expired"
         base["nearest_valid_until"] = nearest
         base["days_remaining"] = 0
-        base["detail"] = f"승인 만료됨 (만료 대상 {expired_count}대)"
+        base["detail"] = f"설정 만료됨 (만료 대상 {expired_count}대)"
         return base, {}
 
     nearest = min(active_expiries) if active_expiries else None
@@ -245,7 +262,7 @@ def _web_config_entry(root: Path, cfg, now: int):
     return base
 
 
-def _manual_detail_entry(root: Path, cfg):
+def _manual_detail_entry(root: Path, cfg, *, automatic_ready):
     rel_path = "config/manual-detail.json"
     present, doc, raw_error = _read_raw_manifest(root, rel_path)
     base = {
@@ -263,10 +280,8 @@ def _manual_detail_entry(root: Path, cfg):
         "nearest_valid_until": None,
         "days_remaining": None,
     }
-    if not present:
-        base["disabled_reason"] = "file_missing"
-        base["detail"] = "manual-detail.json 없음 (기본 비활성)"
-        return base
+    if not present and raw_error is None:
+        return _automatic_entry(base, automatic_ready)
     if raw_error is not None:
         base["status"] = "invalid"
         base["disabled_reason"] = raw_error
@@ -297,7 +312,7 @@ def _manual_detail_entry(root: Path, cfg):
         base["detail"] = "비활성"
     else:
         base["status"] = "active"
-        base["detail"] = "유효 (수동 정밀 조회 승인됨)"
+        base["detail"] = "유효 (수동 정밀 조회 활성)"
     return base
 
 
@@ -364,10 +379,11 @@ def evaluate_preflight(root, *, now=None) -> dict:
     )
     checks.append(radio_entry)
     radios_ready = bool(active_radios)
+    radio_available = radios_ready or radio_entry["status"] == "automatic"
 
     client_entry, active_clients = _approval_entry(
         "client_validation",
-        "단말 상세 승인 (client-validation.json)",
+        "단말 상세 설정 (client-validation.json)",
         "config/client-validation.json",
         base_root,
         cfg,
@@ -375,6 +391,7 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_client_approvals(cfg, active_radios, now=checked_at),
         dependency_label="radio-validation.json",
         dependency_ready=radios_ready,
+        automatic_ready=radio_available,
     )
     checks.append(client_entry)
 
@@ -382,7 +399,7 @@ def evaluate_preflight(root, *, now=None) -> dict:
 
     neighbor_entry, _ = _approval_entry(
         "neighbor_validation",
-        "RF 이웃 승인 (neighbor-validation.json)",
+        "RF 이웃 설정 (neighbor-validation.json)",
         "config/neighbor-validation.json",
         base_root,
         cfg,
@@ -390,13 +407,14 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_neighbor_approvals(cfg, active_radios, now=checked_at),
         dependency_label="radio-validation.json",
         dependency_ready=radios_ready,
+        automatic_ready=radio_available,
     )
     checks.append(neighbor_entry)
 
     auto_clients = {k: v for k, v in active_clients.items() if getattr(v, "automatic", False)}
     station_entry, _ = _approval_entry(
         "station_validation",
-        "Station Stats 승인 (station-validation.json)",
+        "Station Stats 설정 (station-validation.json)",
         "config/station-validation.json",
         base_root,
         cfg,
@@ -404,12 +422,13 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_station_approvals(cfg, auto_clients, now=checked_at),
         dependency_label="client-validation.json(automatic=true)",
         dependency_ready=bool(auto_clients),
+        automatic_ready=bool(auto_clients) or client_entry["status"] == "automatic",
     )
     checks.append(station_entry)
 
     resource_entry, _ = _approval_entry(
         "resource_validation",
-        "컨트롤러 리소스 승인 (resource-validation.json)",
+        "컨트롤러 리소스 설정 (resource-validation.json)",
         "config/resource-validation.json",
         base_root,
         cfg,
@@ -417,12 +436,13 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_resource_approvals(cfg, active_radios, now=checked_at),
         dependency_label="radio-validation.json",
         dependency_ready=radios_ready,
+        automatic_ready=radio_available,
     )
     checks.append(resource_entry)
 
     radio_stats_entry, _ = _approval_entry(
         "radio_stats_validation",
-        "Radio Stats 승인 (radio-stats-validation.json)",
+        "Radio Stats 설정 (radio-stats-validation.json)",
         "config/radio-stats-validation.json",
         base_root,
         cfg,
@@ -430,12 +450,13 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_stats_approvals(cfg, active_radios, now=checked_at),
         dependency_label="radio-validation.json",
         dependency_ready=radios_ready,
+        automatic_ready=radio_available,
     )
     checks.append(radio_stats_entry)
 
     anchor_entry, _ = _approval_entry(
         "ap_anchor_validation",
-        "AP 앵커 승인 (ap-anchor-validation.json)",
+        "AP 앵커 설정 (ap-anchor-validation.json)",
         "config/ap-anchor-validation.json",
         base_root,
         cfg,
@@ -443,12 +464,13 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_anchor_approvals(cfg, active_radios, now=checked_at),
         dependency_label="radio-validation.json",
         dependency_ready=radios_ready,
+        automatic_ready=radio_available,
     )
     checks.append(anchor_entry)
 
     cause_entry, _ = _approval_entry(
         "cause_input_validation",
-        "원인 후보 입력 승인 (cause-input-validation.json)",
+        "원인 후보 입력 설정 (cause-input-validation.json)",
         "config/cause-input-validation.json",
         base_root,
         cfg,
@@ -456,18 +478,35 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_cause_input_approvals(cfg, active_radios, now=checked_at),
         dependency_label="radio-validation.json",
         dependency_ready=radios_ready,
+        automatic_ready=radio_available,
     )
     checks.append(cause_entry)
+
+    for check_id, label, filename, loader in (
+        ("ap_port_validation", "AP 유선 포트", "ap-port", load_port_approvals),
+        ("rf_summary_validation", "RF 주변 채널", "rf-summary", load_rf_approvals),
+        ("arm_history_validation", "ARM 변경 이력", "arm-history", load_arm_approvals),
+        ("monitor_ap_validation", "주변 AP", "monitor-ap", load_monitor_approvals),
+        ("cluster_peer_validation", "클러스터 Peer", "cluster-peer", load_cluster_peer_approvals),
+        ("client_trail_validation", "단말 Trail", "client-trail", load_client_trail_approvals),
+    ):
+        entry, _ = _approval_entry(
+            check_id, label, f"config/{filename}-validation.json", base_root, cfg, checked_at,
+            lambda load=loader: load(cfg, active_radios, now=checked_at),
+            dependency_label="radio-validation.json", dependency_ready=radios_ready,
+            automatic_ready=radio_available,
+        )
+        checks.append(entry)
 
     retention_enabled = False
     if cfg is not None:
         try:
-            retention_enabled = bool(load_retention(cfg).enabled)
+            retention_enabled = bool(load_retention(cfg))
         except Exception:
             retention_enabled = False
     assoc_hist_entry, _ = _approval_entry(
         "association_history",
-        "단말 연결 이력 승인 (association-history.json)",
+        "단말 연결 이력 설정 (association-history.json)",
         "config/association-history.json",
         base_root,
         cfg,
@@ -475,14 +514,17 @@ def evaluate_preflight(root, *, now=None) -> dict:
         lambda: load_history_approvals(cfg, active_radios, retention_enabled, now=checked_at),
         dependency_label="radio-validation.json + retention.json",
         dependency_ready=radios_ready and retention_enabled,
+        automatic_ready=radio_available,
     )
     checks.append(assoc_hist_entry)
 
-    checks.append(_manual_detail_entry(base_root, cfg))
+    checks.append(_manual_detail_entry(
+        base_root, cfg, automatic_ready=bool(active_clients) or client_entry["status"] == "automatic",
+    ))
 
     counts = {
         status: sum(1 for item in checks if item["status"] == status)
-        for status in ("active", "expiring_soon", "disabled", "missing", "expired", "invalid", "dependency_inactive")
+        for status in ("automatic", "active", "expiring_soon", "disabled", "missing", "expired", "invalid", "dependency_inactive")
     }
     has_error = (
         service_status["status"] == "invalid"
@@ -507,11 +549,11 @@ def format_preflight_text(report: dict) -> str:
     s = report["summary"]
     svc = report["service_config"]
     lines = [
-        f"AWQM 현장 승인 설정 프리플라이트 진단 (상태: {s['overall'].upper()})",
+        f"AWQM 수집 설정 프리플라이트 진단 (상태: {s['overall'].upper()})",
         f"- 기본 서비스 설정 [{svc['status']}]: {svc['file']} — {svc['detail']}",
         (
-            f"- 승인 항목 요약: 총 {s['total']}개 "
-            f"(활성 {s['active']}, 만료임박 {s['expiring_soon']}, 비활성 {s['disabled']}, "
+            f"- 수집 설정 요약: 총 {s['total']}개 "
+            f"(자동 {s['automatic']}, 활성 {s['active']}, 만료임박 {s['expiring_soon']}, 비활성 {s['disabled']}, "
             f"미구성 {s['missing']}, 만료 {s['expired']}, 오류 {s['invalid']}, 선행비활성 {s['dependency_inactive']})"
         ),
         "",

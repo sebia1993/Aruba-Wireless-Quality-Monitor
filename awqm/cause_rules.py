@@ -30,6 +30,13 @@ def _cap_confidence(level, method):
     return level if CONFIDENCE_RANK[level] <= CONFIDENCE_RANK[cap] else cap
 
 
+def _eligible_evidence(item, source):
+    """Restrict session-based evaluation to its normalized collector and evidence type."""
+    return (item.get("field_validated") is True or
+            (item.get("field_validated") is False and item.get("aos8_observed") is True
+             and item.get("source") == "aos8-observed-" + source))
+
+
 def _withheld(reason, *, target_code=None, basis=(), contrary=(), method="unknown", source="unverified"):
     return {
         "code": "UNKNOWN",
@@ -91,7 +98,7 @@ def evaluate_rf01(target, peers, radio_risk):
         if target.get("active_traffic") is not True:
             return _withheld("inactive_or_contradictory_traffic", target_code="RF01",
                              method="indirect", source=source, contrary=["inactive_traffic"])
-        if target.get("field_validated") is not True:
+        if not _eligible_evidence(target, "indirect-activity"):
             return _withheld("unvalidated_airtime_semantics", target_code="RF01",
                              method="indirect", source=source)
         cohort_reason = target.get("indirect_cohort_reason")
@@ -186,6 +193,9 @@ def evaluate_rf02(target, peers, radio_risk):
     if target.get("epoch_valid") is not True or target.get("source_conflict") is True:
         return _withheld("epoch_or_source_mismatch", target_code="RF02", source=source)
     method = target.get("evidence_method")
+    if (target.get("field_validated") is False or source.startswith("aos8-observed-")) and (
+            method != "indirect" or not _eligible_evidence(target, "rf02")):
+        return _withheld("unverified_low_rate_evidence", target_code="RF02", source=source)
     if method == "indirect":
         if target.get("sustained_low_rate") is not True:
             return _withheld("no_sustained_low_rate", target_code="RF02", method="indirect", source=source)
@@ -284,6 +294,10 @@ def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
         return _withheld("counter_reset_or_decrease", target_code="RF08",
                          source=str(mgmt_curr.get("source") or "unverified"),
                          contrary=[evidence])
+    observed = any("aos8_observed" in item or str(item.get("source", "")).startswith("aos8-observed-")
+                   for item in (mgmt_prev, mgmt_curr))
+    if observed and not all(_eligible_evidence(item, "rf08") for item in (mgmt_prev, mgmt_curr)):
+        return _withheld("unverified_management_counter", target_code="RF08", source=mgmt_curr["source"])
     if mgmt_prev.get("counter_verified") is not True or mgmt_curr.get("counter_verified") is not True:
         return _withheld("unverified_management_counter", target_code="RF08",
                          source=str(mgmt_curr.get("source") or "unverified"))
@@ -315,10 +329,12 @@ def evaluate_rf08(mgmt_prev, mgmt_curr, radio_risk):
         "method": method,
         "source": str(mgmt_curr.get("source") or "attested"),
         "withhold_reason": None,
-        "basis": [f"verified_mgmt_delta={delta}", f"window_s={t1 - t0}"],
+        "basis": [f"observed_mgmt_delta={delta}" if observed else f"verified_mgmt_delta={delta}",
+                  f"window_s={t1 - t0}"],
         "contrary_evidence": [],
         "client_attribution": "none",
-        "limit": "No client attribution; verified management frame delta only; service impact unverified",
+        "limit": ("Observed management frame delta with configured threshold. Service impact unverified."
+                  if observed else "No client attribution; verified management frame delta only; service impact unverified"),
         "service_impact": "unverified",
     }
 
@@ -339,7 +355,7 @@ def evaluate_ap01(radio_stats_obs, radio_risk):
             or radio_stats_obs.get("source_conflict") is True):
         return _withheld("epoch_or_source_unverified", target_code="AP01",
                          source=str(radio_stats_obs.get("source") or "d03-radio-stats"))
-    if radio_stats_obs.get("field_validated") is not True:
+    if not _eligible_evidence(radio_stats_obs, "d03-radio-stats"):
         return _withheld("unvalidated_radio_stats_semantics", target_code="AP01",
                          source=str(radio_stats_obs.get("source") or "d03-radio-stats"))
     win_err = _check_window(radio_stats_obs.get("observed_at"), radio_risk.get("observed_at"),
@@ -413,7 +429,7 @@ def evaluate_rf07(rf_obs, radio_risk):
     # Missing or unclear wifi_neighbor_explained MUST NEVER be treated as "no contrary evidence".
     if explained is not False:
         return _withheld("neighbor_explanation_unclear", target_code="RF07", source=source)
-    if rf_obs.get("field_validated") is not True:
+    if not _eligible_evidence(rf_obs, "rf-and-neighbors"):
         return _withheld("unvalidated_rf_semantics", target_code="RF07", source=source)
     win_err = _check_window(rf_obs.get("observed_at"), radio_risk.get("observed_at"),
                             rf_obs.get("overlap_ratio"))
@@ -452,7 +468,9 @@ def evaluate_ap02(port_obs, radio_risk):
         return _withheld("approval_expired_or_revoked", target_code="AP02", source=source)
     if port_obs.get("source_conflict") is True:
         return _withheld("epoch_or_source_mismatch", target_code="AP02", source=source)
-    if port_obs.get("physical_uplink_verified") is not True or port_obs.get("field_validated") is not True:
+    mapped = (port_obs.get("physical_uplink_verified") if port_obs.get("field_validated") is True
+              else port_obs.get("physical_uplink_mapped"))
+    if mapped is not True or not _eligible_evidence(port_obs, "d07-ap-port"):
         return _withheld("unvalidated_ap_port_semantics", target_code="AP02", source=source)
     if port_obs.get("epoch_valid") is not True:
         return _withheld("epoch_or_source_mismatch", target_code="AP02", source=source)

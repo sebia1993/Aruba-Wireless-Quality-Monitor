@@ -301,7 +301,7 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         enriched = {
             **row,
             "freshness": "observed" if current else "stale_or_unconfirmed",
-            "quality": "local_operator_attested" if attested else "unvalidated",
+            "quality": row.get("quality", "unvalidated") if attested else "unvalidated",
             "quality_score": row.get("quality_score") if attested else None,
             "risk_status": eff_risk,
             "incident_id": row.get("incident_id") if attested else None,
@@ -365,7 +365,8 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             if (r.get("observation_attention") or {}).get("status") in ("danger", "watch")
         )
         incident_ids = list(dict.fromkeys(r["incident_id"] for r in radios if r.get("incident_id")))
-        attested_any = any(r.get("attestation_status") == "attested" for r in radios)
+        # Use the source of the displayed risk, including mixed-source APs.
+        risk_source = worst_risk.get("attestation_status")
 
         d_meta = ap_meta_map.get((controller, ap_name))
         if d_meta is not None:
@@ -397,7 +398,7 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             "freshness": "observed" if any(r["freshness"] == "observed" for r in radios) else "stale_or_unconfirmed",
             "attention_status": (worst_attn.get("observation_attention") or {}).get("status"),
             "attention_count": attn_count,
-            "attestation_status": "attested" if attested_any else "unattested",
+            "attestation_status": risk_source if risk_source in ("attested", "aos8_observed") else "unattested",
             "risk_status": worst_risk.get("risk_status", "UNKNOWN"),
             "incident_ids": incident_ids,
             "observed_at": max(int(r["observed_at"]) for r in radios),
@@ -920,13 +921,14 @@ def summarize_clients(view, overview_fn, *, source, role, query="", controller="
             },
             "attested_health_snr": {
                 "enabled": bool(attested.get("enabled")),
-                "scope": "현장 승인된 AP 정밀 조회(show ap debug client-table)의 임시 단말 관측 (Health · ACK SNR · 최근 PHY · 부분 점수)",
+                "scope": "AP 정밀 조회(show ap debug client-table)의 임시 단말 관측 (Health · ACK SNR · 최근 PHY · 부분 점수)",
                 "persistent_storage": False,
                 "raw_mac_exposed": False,
             },
             "station_retry_stats": {
-                "requires_separate_approval": True,
-                "scope": "별도 승인된 Station Stats(show ap debug client-stats) 구간의 성공 프레임 재시도율 및 비교 단말 저하(RF03) 후보",
+                "enabled": attested.get("station_enabled"),
+                "requires_separate_approval": False,
+                "scope": "Station Stats(show ap debug client-stats) 구간의 성공 프레임 재시도율 및 비교 단말 저하(RF03) 후보",
                 "persistent_storage": False,
             },
             "client_airtime": {
@@ -939,7 +941,7 @@ def summarize_clients(view, overview_fn, *, source, role, query="", controller="
                 "admin_only": True,
                 "permitted": source == "service" and role == "admin",
                 "enabled": admin_history_enabled,
-                "note": "보호된 단말 접속 이력(최근 30일)은 서비스 관리자 승인 범위에서만 별도 조회합니다." if source == "service" else "로컬 데스크톱 화면에서는 서비스 관리자 접속 이력을 제공하지 않습니다.",
+                "note": "보호된 단말 접속 이력(최근 30일)은 서비스 관리자만 별도 조회합니다." if source == "service" else "로컬 데스크톱 화면에서는 서비스 관리자 접속 이력을 제공하지 않습니다.",
             },
         },
         "field_validated": False,

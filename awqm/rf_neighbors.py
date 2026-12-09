@@ -117,7 +117,7 @@ def overlap(first,second):
     return {"relation":relation,"overlap_mhz":amount}
 
 def candidate(first,second,first_block,second_block,neighbor,now,neighbor_at=None,
-              mapping_verified=False,field_validated=False,first_persistent=False,second_persistent=False):
+              mapping_verified=False,field_validated=False,first_persistent=False,second_persistent=False,*,observed=False):
     """Produce a bounded RF05/RF06 *candidate* from aligned validated evidence.
 
     The caller must verify a direct receiving-Radio/discovered-BSSID mapping
@@ -130,7 +130,7 @@ def candidate(first,second,first_block,second_block,neighbor,now,neighbor_at=Non
             "candidate":None,"confidence":"unavailable","verified":False,"service_impact":"unverified","reason":"insufficient_evidence"}
     if geometry["relation"] not in ("same_block","overlapping_block"):
         result["reason"]="channel_overlap_not_established";return result
-    if not (mapping_verified and field_validated and first.ap_id!=second.ap_id and
+    if not (mapping_verified and (field_validated or observed) and first.ap_id!=second.ap_id and
             first.radio_id!=second.radio_id and first.band==first_block.band and second.band==second_block.band and
             first.channel==first_block.primary and second.channel==second_block.primary and
             neighbor.get("band")==second.band and neighbor.get("primary_channel")==second.channel and
@@ -144,5 +144,6 @@ def candidate(first,second,first_block,second_block,neighbor,now,neighbor_at=Non
     if not first_persistent or not second_persistent or first.utilization<75 or second.utilization<75:
         result["reason"]="concurrent_persistent_congestion_not_observed";return result
     result.update(candidate="RF05" if geometry["relation"]=="same_block" else "RF06",
-                  confidence="medium",reason="verified_direct_neighbor_and_aligned_congestion")
+                  confidence="low" if observed else "medium",
+                  reason="observed_neighbor_local_clock" if observed else "verified_direct_neighbor_and_aligned_congestion")
     return result

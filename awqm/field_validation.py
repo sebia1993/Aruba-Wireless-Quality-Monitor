@@ -6,6 +6,8 @@ field checks were performed by developers or CI.
 """
 import base64,hashlib,json,re,time
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from .service_config import safe_path
 
 CONTRACT="aos8-radio-v1"
@@ -31,6 +33,28 @@ def version_identity(text):
     if not identity or not identity[1].strip():
         raise ParseError("invalid AOS 8 model/version")
     return identity[1].strip(), identity[2]
+
+_frame_pins = ContextVar("awqm_frame_pins", default=None)
+
+
+@contextmanager
+def pin_frame():
+    """Reuse a pin only while projecting a single frame, never across SSH I/O."""
+    token = _frame_pins.set({})
+    try:
+        yield
+    finally:
+        _frame_pins.reset(token)
+
+
+def current_pins(policy):
+    cache = _frame_pins.get()
+    if cache is None:
+        return policy.lookup(policy.controller, policy.ip)
+    if id(policy) not in cache:
+        cache[id(policy)] = policy.lookup(policy.controller, policy.ip)
+    return cache[id(policy)]
+
 
 def fingerprint(session):
     try:

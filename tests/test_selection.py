@@ -12,6 +12,14 @@ def row(i,**kw):
         observed_at=120,controller="w",score=40,clients=i,ap_id=f"site:02:00:00:00:00:{i:02x}",ap_name=f"AP{i}")
     r.update(kw);return r
 class SelectionTests(unittest.TestCase):
+    def test_observed_service_radio_requires_fresh_complete_open_incident(self):
+        w = LiveWorker()
+        current = row(1, source="aos8-observed-radio")
+        for change in (dict(open_incident=False), dict(complete=False), dict(observed_at=29),
+                       dict(status="DETECTED"), dict(source="aos8-cli-unvalidated")):
+            self.assertEqual(Selector().plan([dict(current, **change)], 120, {"w": w}), [])
+        self.assertEqual(len(Selector().plan([current], 120, {"w": w})), 1)
+
     def test_replaced_or_reanchored_job_does_not_represent_current_group(self):
         rows = [row(i, source="attested-radio", ap_id=f"site:02:00:00:00:00:{i:02x}",
                     context=f"{i:064x}", common_group=("incident1", "incident2"), score=30+i)

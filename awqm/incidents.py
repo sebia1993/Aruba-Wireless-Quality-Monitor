@@ -1,4 +1,4 @@
-"""Locally attested RF observation incidents, not service-outage declarations.
+"""Context-matched RF observation incidents, not service-outage declarations.
 
 The same core write transaction stores the quality transition and evidence.
 No live client cause is inferred. Reviews are append-only, bounded, idempotent
@@ -208,13 +208,16 @@ class Incidents:
         ce=dict(old["cause_evaluation"])
         withheld=[dict(w) for w in ce.get("withheld",[]) if isinstance(w,dict)]
         kept=[c for c in old.get("candidates",[]) if c.get("code") in NORMALIZED_CANDIDATE_CODES]
-        if wifi_neighbor_explained:
+        # None means a possible overlap from uncalibrated observations. It
+        # blocks RF07 without claiming a confirmed Wi-Fi explanation.
+        if wifi_neighbor_explained is not False:
             had_rf07_cand=any(c.get("code")=="RF07" for c in kept)
             old_rf07_wh=[w for w in withheld if w.get("evaluated_for")=="RF07"]
             kept=[c for c in kept if c.get("code")!="RF07"]
             if had_rf07_cand or old_rf07_wh:
-                new_rf07_wh={"evaluated_for":"RF07","withhold_reason":"explained_by_wifi_neighbors",
-                             "contrary_evidence":["wifi_neighbor_contention_present"]}
+                new_rf07_wh={"evaluated_for":"RF07",
+                             "withhold_reason":"explained_by_wifi_neighbors" if wifi_neighbor_explained else "neighbor_explanation_unclear",
+                             "contrary_evidence":["wifi_neighbor_contention_present"] if wifi_neighbor_explained else []}
                 withheld=[w for w in withheld if w.get("evaluated_for")!="RF07"]
                 withheld.append(new_rf07_wh)
                 withheld.sort(key=lambda w:(w.get("evaluated_for") or "",w.get("withhold_reason") or ""))
@@ -224,6 +227,22 @@ class Incidents:
         evidence["cause_evaluation"]=ce
         evidence["candidates"].extend(kept)
 
+    @staticmethod
+    def _neighbor_candidates(matches):
+        """Rebuild each code from its current evidence, including after a downgrade."""
+        candidates=[]
+        for code in sorted({m["candidate"] for m in matches}):
+            calibrated=all(m["confidence"]=="medium" for m in matches if m["candidate"]==code)
+            basis=(["verified_receiving_radio_scope","direct_ota_observation",
+                    "explicit_channel_block_overlap","aligned_persistent_congestion"] if calibrated else
+                   ["observed_receiving_radio","direct_ota_observation",
+                    "observed_channel_overlap","channel_or_clock_uncalibrated","concurrent_congestion_observed"])
+            candidates.append({"code":code,"label":"Aligned neighbor contention candidate" if calibrated else
+                               "Possible neighbor contention from observed channels",
+                               "confidence":"medium" if calibrated else "low","basis":basis,
+                               "limit":"Correlation only. Actual cause, client impact and service outage unverified"})
+        return candidates
+
     def record_neighbors(self,r,quality,at,matches,*,source_context=None,peer_claims=None):
         """Append bounded evidence; private attested peer claims are never copied."""
         ident=quality.get("incident_id")
@@ -231,7 +250,7 @@ class Incidents:
             return False
         if not r.valid or not 0<=at-r.observed_at<=90 or not 1<=len(matches)<=20:
             return False
-        if any(x.get("candidate") not in ("RF05","RF06") or x.get("confidence")!="medium" for x in matches):
+        if any(x.get("candidate") not in ("RF05","RF06") or x.get("confidence") not in ("low","medium") for x in matches):
             return False
         if peer_claims is not None and (not isinstance(peer_claims,(list,tuple)) or len(peer_claims)!=len(matches)):
             raise ValueError("invalid neighbor incident claims")
@@ -247,7 +266,8 @@ class Incidents:
                 if "client_correlation" in old:
                     evidence["client_correlation"]=old["client_correlation"]
                     evidence["candidates"].extend(x for x in old["candidates"] if x["code"]=="RF03")
-                self._preserve_normalized_evidence(old,evidence,wifi_neighbor_explained=True,at=at)
+                self._preserve_normalized_evidence(old,evidence,
+                    wifi_neighbor_explained=True if any(x["confidence"]=="medium" for x in matches) else None,at=at)
             evidence["neighbor_observed_at"]=at
             evidence["neighbor_evidence"]=[{k:x[k] for k in ("ap_name","band","channel","width","snr","discovery","neighbor_at","target_radio_at","relation","overlap_mhz","candidate","confidence")} for x in matches]
             if (peer_claims is not None and source_context==row[5] and r.utilization>=75
@@ -255,11 +275,7 @@ class Incidents:
                 for match,claim in zip(evidence["neighbor_evidence"],peer_claims):
                     link=self._linked_neighbor_incident(c,ident,r,at,match,claim)
                     if link:match.update(link)
-            for code in sorted({x["candidate"] for x in matches}):
-                evidence["candidates"].append({"code":code,"label":"Aligned neighbor contention candidate",
-                    "confidence":"medium","basis":["verified_receiving_radio_scope","direct_ota_observation",
-                        "explicit_channel_block_overlap","aligned_persistent_congestion"],
-                    "limit":"Correlation only; actual cause, client impact and service outage unverified"})
+            evidence["candidates"].extend(self._neighbor_candidates(matches))
             if old.get("observed_at")==r.observed_at and old.get("neighbor_observed_at",-1)>at:return False
             evidence["candidates"].sort(key=lambda c:(c["code"],c.get("confidence",""),c.get("label","")))
             if old==evidence:return False
@@ -325,23 +341,15 @@ class Incidents:
                 buckets.setdefault(key,[]).append(item)
         surviving=[]
         for m in active_matches:
+            if m.get("candidate") not in ("RF05","RF06") or m.get("confidence") not in ("low","medium"):
+                continue
             key=tuple(m.get(k) for k in cls._NEIGHBOR_MATCH_FIELDS)
             existing=buckets.get(key)
             if existing:
                 surviving.append(dict(existing.pop(0)))
             else:
                 surviving.append({k:m[k] for k in cls._NEIGHBOR_MATCH_FIELDS})
-        codes=sorted({x["candidate"] for x in surviving if x.get("candidate") in ("RF05","RF06")})
-        old_cands={c["code"]:c for c in old.get("candidates",[]) if c.get("code") in ("RF05","RF06")}
-        cands=[]
-        for code in codes:
-            if code in old_cands:
-                cands.append(old_cands[code])
-            else:
-                cands.append({"code":code,"label":"Aligned neighbor contention candidate",
-                    "confidence":"medium","basis":["verified_receiving_radio_scope","direct_ota_observation",
-                        "explicit_channel_block_overlap","aligned_persistent_congestion"],
-                    "limit":"Correlation only; actual cause, client impact and service outage unverified"})
+        cands=cls._neighbor_candidates(surviving)
         obs_at=old.get("neighbor_observed_at",int(now_at))
         return obs_at,surviving,cands
 
@@ -371,7 +379,8 @@ class Incidents:
                 evidence["neighbor_observed_at"]=obs_at
                 evidence["neighbor_evidence"]=surviving
                 evidence["candidates"].extend(nb_cands)
-                self._preserve_normalized_evidence(old,evidence,wifi_neighbor_explained=True,at=at)
+                self._preserve_normalized_evidence(old,evidence,
+                    wifi_neighbor_explained=True if any(x["confidence"]=="medium" for x in surviving) else None,at=at)
             else:
                 self._preserve_normalized_evidence(old,evidence,wifi_neighbor_explained=False,at=at)
                 if "cause_evaluation" in evidence:
@@ -424,15 +433,12 @@ class Incidents:
                 return False
             old=json.loads(row[3])
             same_sample=old.get("observed_at")==r.observed_at
-            if neighbor_authoritative:
-                has_same_sample_wifi_neighbor=bool(active_nb)
-            else:
-                has_same_sample_wifi_neighbor=bool(
-                    same_sample and any(
-                        isinstance(x,dict) and x.get("candidate") in ("RF05","RF06")
-                        for x in old.get("neighbor_evidence",[])
-                    )
-                )
+            neighbor_matches=active_nb if neighbor_authoritative else (
+                old.get("neighbor_evidence",[]) if same_sample else ())
+            same_sample_matches=[m for m in neighbor_matches
+                                 if isinstance(m,dict) and m.get("candidate") in ("RF05","RF06")]
+            has_same_sample_wifi_neighbor=bool(same_sample_matches)
+            calibrated_neighbor=any(m.get("confidence")=="medium" for m in same_sample_matches)
             evaluated=[]
             evaluated_targets=set()
             if "rf01" in normalized_inputs:
@@ -446,7 +452,7 @@ class Incidents:
             if "rf07" in normalized_inputs:
                 rf07_inp=normalized_inputs["rf07"]
                 if has_same_sample_wifi_neighbor and isinstance(rf07_inp,dict):
-                    rf07_inp=dict(rf07_inp,neighbor_checked=True,wifi_neighbor_explained=True)
+                    rf07_inp=dict(rf07_inp,neighbor_checked=True,wifi_neighbor_explained=True if calibrated_neighbor else None)
                 evaluated.append(evaluate_rf07(rf07_inp,risk))
                 evaluated_targets.add("RF07")
             if "rf08" in normalized_inputs:
@@ -505,9 +511,10 @@ class Incidents:
                     target_code=w.get("evaluated_for")
                     if target_code in evaluated_targets or target_code in retracted_codes:
                         continue
-                    if (neighbor_authoritative and not has_same_sample_wifi_neighbor
+                    if (neighbor_authoritative and not calibrated_neighbor
                             and target_code=="RF07" and w.get("withhold_reason")=="explained_by_wifi_neighbors"):
-                        prior_withheld.append({"evaluated_for":"RF07","withhold_reason":"neighbor_evidence_unverified","contrary_evidence":[]})
+                        reason="neighbor_explanation_unclear" if has_same_sample_wifi_neighbor else "neighbor_evidence_unverified"
+                        prior_withheld.append({"evaluated_for":"RF07","withhold_reason":reason,"contrary_evidence":[]})
                         continue
                     prior_withheld.append(w)
             else:
@@ -592,13 +599,15 @@ class Incidents:
                 else:
                     clause+=" AND 1=0"
             total=c.execute("SELECT COUNT(*) FROM rf_incidents WHERE "+clause,params).fetchone()[0]
-            rows=c.execute("""SELECT incident_id,ap_name,controller,band,first_at,last_at,persistent_at,ended_at,state,evidence_rev,evidence
+            rows=c.execute("""SELECT incident_id,ap_name,controller,band,first_at,last_at,persistent_at,ended_at,state,evidence_rev,evidence,
+                       substr(context,1,5)='auto:'
                 FROM rf_incidents WHERE """+clause+" ORDER BY last_at DESC,incident_id LIMIT ? OFFSET ?",
                 (*params,size,(page-1)*size)).fetchall()
             result=[]
             for row in rows:
                 item=dict(zip(("incident_id","ap_name","controller","band","first_at","last_at","persistent_at","ended_at","state","revision","evidence"),row))
                 item["evidence"]=json.loads(item["evidence"])
+                item["quality"] = "aos8_observed" if row[-1] else "local_operator_attested"
                 item["current_observation"]=item["incident_id"] in current and item["ended_at"] is None and item["state"]!="UNCONFIRMED"
                 item["display_state"]="UNCONFIRMED" if item["ended_at"] is None and not item["current_observation"] else item["state"]
                 review=c.execute("""SELECT verdict,reason,candidate,at,evidence_rev FROM rf_incident_reviews
@@ -606,7 +615,7 @@ class Incidents:
                 item["review"]=dict(zip(("verdict","reason","candidate","at","revision"),review)) if review else None
                 item["review_current"]=bool(review and review[4]==item["revision"])
                 result.append(item)
-        return {"rows":result,"total":total,"page":page,"size":size,"scope":"locally_attested_radio","service_impact":"unverified"}
+        return {"rows":result,"total":total,"page":page,"size":size,"scope":"radio_quality_observations","service_impact":"unverified"}
 
     def list_as_of(self, at, page=1, status="all", size=50, *, controller=""):
         """Return retained incident revisions recorded through the inclusive cutoff.
@@ -654,7 +663,7 @@ class Incidents:
             )
             SELECT total.n, p.incident_id, i.ap_name, i.controller, i.band, i.first_at,
                    p.at, p.persistent_at, CASE WHEN p.closed THEN p.at END,
-                   p.state, p.revision, e.evidence,
+                   p.state, p.revision, e.evidence, substr(i.context,1,5)='auto:',
                    r.verdict, r.reason, r.candidate, r.at, r.evidence_rev
             FROM (SELECT COUNT(*) AS n FROM filtered) total
             LEFT JOIN paged p ON 1=1
@@ -691,6 +700,7 @@ class Incidents:
                 continue
             item = dict(zip(fields, row[1:]))
             item["evidence"] = json.loads(item["evidence"])
+            item["quality"] = "aos8_observed" if row[-6] else "local_operator_attested"
             item["display_state"] = item["state"]
             item["current_observation"] = False
             review = row[-5:]
@@ -700,7 +710,7 @@ class Incidents:
             item["review_current"] = review[4] == item["revision"]
             result.append(item)
         return {"rows": result, "total": total, "page": page, "size": size, "as_of": at,
-                "scope": "locally_attested_radio", "service_impact": "unverified"}
+                "scope": "radio_quality_observations", "service_impact": "unverified"}
 
     @staticmethod
     def _prior_resolved_observation(c,ident,first_at):
@@ -780,11 +790,13 @@ class Incidents:
     def detail(self,ident):
         if not isinstance(ident,str) or not IDENT.fullmatch(ident):raise ValueError("invalid incident ID")
         with self.transaction() as c:
-            row=c.execute("""SELECT incident_id,ap_name,controller,band,first_at,last_at,persistent_at,ended_at,state,evidence_rev,evidence
+            row=c.execute("""SELECT incident_id,ap_name,controller,band,first_at,last_at,persistent_at,ended_at,state,evidence_rev,evidence,
+                       substr(context,1,5)='auto:'
                 FROM rf_incidents WHERE incident_id=?""",(ident,)).fetchone()
             if row is None:raise ValueError("unknown incident")
             item=dict(zip(("incident_id","ap_name","controller","band","first_at","last_at","persistent_at","ended_at","state","revision","evidence"),row))
             item["evidence"]=json.loads(item["evidence"])
+            item["quality"] = "aos8_observed" if row[-1] else "local_operator_attested"
             events=c.execute("""SELECT revision,at,state,evidence FROM rf_incident_events WHERE incident_id=?
                 ORDER BY revision DESC LIMIT 100""",(ident,)).fetchall()
             item["timeline"]=[{"revision":r,"at":t,"state":s,"evidence":json.loads(e)} for r,t,s,e in reversed(events)]

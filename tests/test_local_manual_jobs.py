@@ -1,5 +1,6 @@
 """Current-user reservation integration with the actual slot parser, ledger and audit."""
-from contextlib import closing
+from contextlib import ExitStack, closing
+from dataclasses import replace
 import hashlib
 import base64
 import json
@@ -10,16 +11,19 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.desktop_operations import DesktopOperations
 from awqm.device_profiles import DeviceProfile, Profiles
-from awqm.diagnostic import collect_readings
+from awqm.diagnostic import COMMANDS, collect_readings
+from awqm.device_monitor import PERIODS
 from awqm.field_validation import CHECKS, load_approvals
 from awqm.live_clients import CHECKS as CLIENT_CHECKS
 from awqm.local_diagnostics import LocalDiagnostics
 from awqm.manual_jobs import COMMAND, POLICY, ReservationRejected
 from awqm.service_config import Config, Target
+from awqm.service_runtime import build_diagnostic_runtime
 from tools.fixtures.fixture_session import FixtureSession
 
 
@@ -36,7 +40,7 @@ class Shell(FixtureSession):
         self.calls.append((name,target))
         if name=="show version":
             raw = "ArubaOS (MODEL: Fixture), Version 8.10.0.0"
-        elif name.startswith("show lc-cluster"):
+        elif name not in self.responses:
             raw = "Invalid input"
         else:
             raw = self.run(name,target=target)
@@ -67,30 +71,31 @@ class LocalManualJobsTests(unittest.TestCase):
               "controllers":[dict(controller=self.profile.id,radio_tag=tag,approved_at=self.now-60,
                                   valid_until=self.now+3600,automatic=False,reviewed_by="synthetic",
                                   checks=dict.fromkeys(CLIENT_CHECKS,True))]})
-        self.diagnostic = LocalDiagnostics(self.root/"data",profiles=lambda:[self.profile])
+        self.diagnostic = LocalDiagnostics(self.root/"data", profiles=lambda:[self.profile],
+                                           usage=lambda _: SimpleNamespace(free=80*1024**3, total=100*1024**3))
         self.addCleanup(self.diagnostic.close_writer)
         self.active = False
         self.host = SimpleNamespace(closed=False,handoff_pending=False,lock=threading.RLock(),profiles=Profiles(self.root),
                                     _ownership=lambda:"active" if self.active else "idle")
         self.api = DesktopOperations(self.host,self.diagnostic)
 
-    def start(self):
+    def start(self, *, hold_detail=False):
         self.active = True
         self.diagnostic.open_writer(self.profile)
         engine = self.diagnostic._runtime.engine
         engine.wall = engine.workers[self.profile.id].wall = lambda:self.now
         self.diagnostic.view().clock = lambda:self.now
-        for _ in range(4):
-            self.round()
+        for cycle in range(4):
+            self.round(supplemental=not hold_detail or cycle < 2)
         radios = self.diagnostic.view().page()["rows"]
         return next(r["id"] for r in radios if r["risk_status"]=="PERSISTENT")
 
-    def round(self):
+    def round(self, *, supplemental=True):
         self.now += 1
         started = time.monotonic()
         readings,at,attempted = collect_readings(self.shell,wall=lambda:self.now,continue_on_denied=True)
         self.diagnostic.accept(self.profile.id,self.shell,readings,at,attempted,[],None,0,started=started,
-                               stopped=threading.Event(),supplemental=True)
+                               stopped=threading.Event(),supplemental=supplemental)
 
     def request(self, action="", **fields):
         request = {"source":"/api/manual-jobs"+("/"+action if action else "")}
@@ -123,6 +128,111 @@ class LocalManualJobsTests(unittest.TestCase):
         self.diagnostic.close_writer()
         self.assertFalse(self.request()["enabled"])
 
+    def use_session_defaults(self):
+        for name in ("radio-validation.json", "client-validation.json", "manual-detail.json"):
+            (self.config/name).unlink()
+        self.profile = replace(self.profile, fingerprint=self.shell.fingerprint)
+
+    def test_no_manifests_manual_request_joins_automatic_detail(self):
+        self.use_session_defaults()
+        # The base poll published congestion while supplemental work was deferred.
+        token = self.start(hold_detail=True)
+        self.assertFalse(any(cmd == COMMAND for cmd, _ in self.shell.calls))
+        receipt = self.request("reserve", epoch=self.request()["epoch"], id=token, request_id="desktop-manual-0009")
+        self.assertTrue(receipt["joined"])
+        for _ in range(20):
+            if self.request()["rows"][0]["status"] == "completed":
+                break
+            self.round()
+        self.assertEqual(self.request()["rows"][0]["status"], "completed")
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
+        self.assertFalse(list(self.config.iterdir()))
+
+    def test_no_manifests_manual_dispatch_after_automatic_cooldown(self):
+        self.use_session_defaults()
+        self.now = int(time.time()) - 75
+        token = self.start()
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
+        # Manual cooldown has elapsed, but the automatic selector is still cooling down.
+        self.now += 65
+        self.round()
+        receipt = self.request("reserve", epoch=self.request()["epoch"], id=token, request_id="desktop-manual-0011")
+        self.assertFalse(receipt["joined"])
+        self.round()
+        self.assertEqual(self.request()["rows"][0]["status"], "completed")
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 2)
+
+    def test_no_manifests_pin_change_withdraws_queued_detail(self):
+        self.use_session_defaults()
+        token = self.start(hold_detail=True)
+        self.request("reserve", epoch=self.request()["epoch"], id=token, request_id="desktop-manual-0010")
+        self.profile = replace(self.profile, fingerprint="SHA256:" + "A"*43)
+        self.round()
+        self.assertFalse(any(cmd == COMMAND for cmd, _ in self.shell.calls))
+        self.assertFalse(self.diagnostic._runtime.engine.field_quality)
+        with self.assertRaises(ReservationRejected):
+            self.diagnostic.view().manual_target(token)
+
+    def test_no_manifests_real_desktop_cadence_dispatches_during_fresh_association(self):
+        self.use_session_defaults()
+        self.diagnostic.open_writer(self.profile)
+        engine = self.diagnostic._runtime.engine
+        worker = engine.workers[self.profile.id]
+        wall, mono = int(time.time()), time.monotonic()
+        engine.wall = worker.wall = self.diagnostic.view().clock = lambda: wall + minute*60
+        engine.clock = worker.clock = lambda: mono + minute*60
+        # The device monitor refreshes associations only once every five rounds.
+        # A 90-second association must still be available at actual dispatch.
+        for minute in range(7):
+            with patch("time.monotonic", worker.clock), patch("time.time", worker.wall):
+                commands = tuple(c for c in COMMANDS if minute % PERIODS[c[0]] == 0)
+                readings, at, attempted = collect_readings(self.shell, commands=commands, wall=worker.wall,
+                                                            continue_on_denied=True)
+                self.diagnostic.accept(self.profile.id, self.shell, readings, at, attempted, [], None, 0,
+                                       started=worker.clock(), stopped=threading.Event(), supplemental=True)
+                if engine.live_client_views:
+                    break
+        self.assertIn(minute, (5, 6))
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
+        self.assertTrue(engine.live_client_views)
+        self.assertEqual({v["scope"] for v in engine.live_client_views}, {"aos8_observed_client_table"})
+        self.assertTrue(any(j.name == COMMAND and j.status == "completed" and j.request_id.startswith("auto-")
+                            for j in worker.jobs.list(worker.wall())))
+        self.assertFalse(list(self.config.iterdir()))
+
+    def test_no_manifests_service_dispatches_from_pinned_session(self):
+        self.use_session_defaults()
+        profile = self.profile
+        cfg = Config(self.root, "fixture", "lab", self.root/"unused",
+                     (Target(profile.id, profile.host, profile.username, self.root/"unused"),))
+        runtime = build_diagnostic_runtime(cfg, self.enterContext(ExitStack()), lambda _: self.shell,
+                                           threading.Event(), rf_proof_provider=lambda *_: profile.fingerprint)
+        engine = runtime.engine
+        worker = engine.workers[profile.id]
+        wall, mono = int(time.time()), time.monotonic()
+        engine.wall = worker.wall = lambda: wall + minute*60
+        engine.clock = worker.clock = lambda: mono + minute*60
+        for minute in range(3):
+            with patch("time.monotonic", worker.clock), patch("time.time", worker.wall):
+                for _ in range(40):
+                    reading = worker.tick()
+                    if reading is None:
+                        break
+                    engine.pulse(external_frames={profile.id:engine.observation_frame(worker, reading)})
+                    self.assertFalse(engine.error)
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
+        self.assertTrue(engine.live_client_views)
+        self.assertEqual({v["scope"] for v in engine.live_client_views}, {"aos8_observed_client_table"})
+        self.assertFalse(list(self.config.iterdir()))
+
+    def test_default_manual_policy_dispatches_on_existing_session(self):
+        (self.config/"manual-detail.json").unlink()
+        token = self.start()
+        self.request("reserve", epoch=self.request()["epoch"], id=token, request_id="desktop-manual-0008")
+        self.round()
+        self.assertEqual(self.request()["rows"][0]["status"], "completed")
+        self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
+
     def test_cancel_and_revoked_policy_never_dispatch(self):
         token = self.start()
         epoch = self.request()["epoch"]
@@ -131,7 +241,7 @@ class LocalManualJobsTests(unittest.TestCase):
         cancelled = self.request("cancel",epoch=epoch,receipt_id=job["receipt_id"])
         self.assertEqual(cancelled["status"],"cancelled")
         self.assertEqual(before,self.shell.calls)
-        (self.config/"manual-detail.json").unlink()
+        (self.config/"manual-detail.json").write_text('{"version":1,"enabled":false}')
         self.assertFalse(self.request()["enabled"])
         with self.assertRaisesRegex(ReservationRejected,"manual_detail_disabled"):
             self.request("reserve",epoch=epoch,id=token,request_id="desktop-manual-0003")
@@ -155,8 +265,8 @@ class LocalManualJobsTests(unittest.TestCase):
         self.assertEqual((row["status"],row["reason"]),("skipped","approval_changed"))
         self.assertNotIn(COMMAND,[name for name,_ in self.shell.calls])
 
-    def test_missing_client_approval_refuses_admission(self):
-        (self.config/"client-validation.json").unlink()
+    def test_disabled_client_policy_refuses_admission(self):
+        (self.config/"client-validation.json").write_text('{"version":1,"enabled":false}')
         token = self.start()
         epoch = self.request()["epoch"]
         with self.assertRaisesRegex(ReservationRejected,"client_attestation_unavailable"):

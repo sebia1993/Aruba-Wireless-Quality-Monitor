@@ -254,11 +254,11 @@ function openHistory(r,serviceController=""){
   const measures=el("div",null,"kpis");
   measures.append(metric("채널",r.channel),metric("사용률 %",r.utilization),metric("간섭률 %",r.interference),metric("Noise Floor dBm",r.noise));
   const obsText=unified?.radioObservationText?unified.radioObservationText(r):(r.freshness==="observed"?"최근 관측":"오래됨 / 확인 불가");
-  const attText=unified?.radioAttestationText?unified.radioAttestationText(r):(r.quality==="local_operator_attested"?"현장 승인 평가":"현장 미승인");
+  const attText=unified?.radioAttestationText?unified.radioAttestationText(r):(r.quality==="local_operator_attested"?"현장 검증 평가":"현장 미검증");
   d.append(el("p",(r.controller || "WLC 미확인")+" · "+kst(r.observed_at)+" KST · 관측: "+obsText+" · 검증: "+attText),measures);
   if(r.observation_attention){
     const oaText=unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status;
-    d.append(el("p","관측 기반 기준선 참고: "+oaText+" · 기준선(사용률 50/75%, 간섭률 10/30%, NF >-90/>-80 dBm) · 현장 미검증 참고 (정식 품질 평가·장애 이력과 별개)"));
+    d.append(el("p","관측 기반 기준선 참고: "+oaText+" · 기준선(사용률 50/75%, 간섭률 10/30%, NF >-90/>-80 dBm) · 현장 미검증 참고 (정책 평가·장애 이력과 별개)"));
   }
   const cs=r.controller_radio_status || (snapshot?.radio_observation?.controllers?.items || overviewData?.radio_observation?.controllers?.items || []).find(item=>item.controller===r.controller);
   if(cs){
@@ -271,7 +271,7 @@ function openHistory(r,serviceController=""){
   if(manualBtn)manualBtn.addEventListener("click",()=>openManualInvestigation({kind:"radio",id:r.id,label:r.ap_name+" · "+r.band}));
   d.append(detailLink("radio",r.id),...(detailRoute?[]:[interestButton("radios",r),manualBtn]),el("p","AP 앵커 관측 (상세 화면을 연 시점의 자료, 현재 상태 보장 아님)"));
   if(r.ap_anchor?.observations?.length)d.append(table(["관측 WLC","자료 유형","보고 역할","관측 시각"],r.ap_anchor.observations.map(x=>[x.source,x.kind==="standby"?"Standby AP":"UAC AP DB",x.roles.join(", ")||"미확인",kst(x.observed_at)])));
-  else d.append(el("p","현재 검증된 추가 앵커 관측 없음"));
+  else d.append(el("p","현재 유효한 추가 앵커 관측 없음"));
   const end=el("input");end.type="datetime-local";end.setAttribute("aria-label","종료 시각 KST");
   end.value=new Date((Math.ceil(Date.now()/60000)*60+60+32400)*1000).toISOString().slice(0,16);
   const resolution=el("select"),hours=el("select"),button=el("button","이력 조회"),output=el("div");
@@ -349,7 +349,7 @@ async function loadIncidents(targetEl=null){
   current.onclick=()=>{incidentCutoff=null;incidentPage=1;clearDetail();loadIncidents(out);};
   filters.append(status,reload,cutoffLabel,past);
   if(incidentCutoff!==null)filters.append(current);
-  out.replaceChildren(el("p","현장 승인된 Radio의 정책 이상 관측입니다. 실제 서비스 장애나 특정 단말 원인을 확정하지 않습니다."),filters,el("p","최근 365일 이력 조회 중"));
+  out.replaceChildren(el("p","Radio의 정책 이상 관측입니다. 실제 서비스 장애나 특정 단말 원인을 확정하지 않습니다."),filters,el("p","최근 365일 이력 조회 중"));
   try{
     const historical=incidentCutoff!==null;
     const q=new URLSearchParams({page:String(incidentPage),status:incidentFilter});
@@ -715,6 +715,10 @@ async function openIncident(id){
   }catch(e){if(!expired&&incidentPanel===ticket)out.replaceChildren(el("p","상세 이력을 조회하지 못했습니다."));}
 }
 
+function clientScore(row){
+  const score=row.quality_score==null?"미확인":row.quality_score+" (부분)";
+  return score+" · "+(unified?.clientQualityText?.(row)||"검증 상태 미확인");
+}
 function clientButton(row){
   const button=el("button",row.id.slice(0,16));
   button.addEventListener("click",()=>{openClient(row.id);$("detail").scrollIntoView({block:"start"});});
@@ -735,7 +739,7 @@ async function openClient(id){
     const fields=[
       ["AP",row.ap_name],["WLC",row.controller],["대역",row.band],["관측 시각 KST",kst(row.observed_at)],
       ["Health",withUnit(row.health,"%")],["ACK SNR",withUnit(row.snr," dB")],
-      ["최근 PHY 속도",withUnit(row.last_phy_rate," Mbps")],["부분 품질 점수",row.quality_score],
+      ["최근 PHY 속도",withUnit(row.last_phy_rate," Mbps")],["부분 품질 점수",clientScore(row)],
       ["성공 프레임 재시도율",withUnit(row.station_retry,"%")],["성공 Tx 관측",activity[row.station_tx_activity]],
       ["Station Stats 구간 KST",row.station_start==null?"미확인":kst(row.station_start)+" ~ "+kst(row.station_end)],
       ["Airtime","미확인"],["원인 후보",candidateLabels[row.candidate]||"미확인"],
@@ -744,11 +748,11 @@ async function openClient(id){
     const manualBtn=detailRoute?null:el("button","이 단말 수동 조사");
     if(manualBtn)manualBtn.addEventListener("click",()=>openManualInvestigation({kind:"client",id,label:"임시 단말 "+id.slice(0,16)+" ("+row.ap_name+")"}));
     out.replaceChildren(el("h3","임시 단말 "+row.id),detailLink("client",id),reload,...(detailRoute?[]:[interestButton("clients",row),manualBtn]),
-      el("p","Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 승인된 Station Stats 구간의 관측값입니다."),
+      el("p","Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 유효한 Station Stats 구간에서 계산합니다."),
       table(["항목","관측값"],fields));
     setTimeout(()=>{if(!expired&&selected===ticket)openClient(id);},row.refresh_after*1000);
   }catch(e){
-    if(!expired&&selected===ticket)out.replaceChildren(el("p","현재 승인된 단말 관측을 조회할 수 없습니다."),reload,detailLink("client",id));
+    if(!expired&&selected===ticket)out.replaceChildren(el("p","현재 단말 관측을 조회할 수 없습니다."),reload,detailLink("client",id));
   }
 }
 
@@ -1705,7 +1709,7 @@ async function openApDetail(apToken){
             cell.append(incBtn);
           }
           const obsText=unified?.radioObservationText?unified.radioObservationText(r):(r.freshness==="observed"?"최근 관측":"오래됨");
-          const attText=unified?.radioAttestationText?unified.radioAttestationText(r):"현장 미승인";
+          const attText=unified?.radioAttestationText?unified.radioAttestationText(r):"현장 미검증";
           const refText=r.observation_attention?(unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status):"미확인";
           return [r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",
             obsText,refText,attText+(r.quality_score!=null?" ("+r.quality_score+")":""),kst(r.observed_at),cell];
@@ -1750,13 +1754,13 @@ async function openApDetail(apToken){
       " · BSS 연결 수 합계: "+(genCl.bss_clients_sum==null?"미측정":genCl.bss_clients_sum+"건")+" ("+(genCl.note||"")+")"));
     const attCl=d.clients?.attested_detail||{};
     if(attCl.rows?.length){
-      clSec.append(el("p","승인된 임시 단말 상세 ("+attCl.rows.length+"건 · Airtime 미수집 · DB 미저장)"),
+      clSec.append(el("p","임시 단말 상세 ("+attCl.rows.length+"건 · Airtime 미수집 · DB 미저장)"),
         table(["임시 단말 ID","대역","Health %","ACK SNR dB","PHY Mbps","부분 점수","재시도 %","관측 시각 KST"],
           attCl.rows.map(c=>[clientButton(c),c.band,c.health??"미확인",c.snr??"미확인",c.last_phy_rate??"미확인",
-            c.quality_score==null?"미확인":c.quality_score+" (부분)",c.station_retry==null?"미확인":c.station_retry.toFixed(1),kst(c.observed_at)])));
+            clientScore(c),c.station_retry==null?"미확인":c.station_retry.toFixed(1),kst(c.observed_at)])));
     }else{
-      clSec.append(el("p",attCl.enabled?"이 AP에 해당하는 현재 승인 단말 상세 관측이 없습니다.":
-        desktopHost?"단말 품질 평가 비활성 · Health와 ACK SNR 평가는 별도 현장 검증이 필요합니다.":"단말 상세 수집 비활성 · 별도 현장 검증 필요"));
+      clSec.append(el("p",attCl.enabled?"이 AP에 해당하는 최근 단말 상세 관측이 없습니다. 수집 조건이 맞으면 자동으로 조회합니다.":
+        "단말 상세 수집 비활성"));
     }
 
     const histSec=el("section",null,"obs-detail-section");
@@ -1772,7 +1776,7 @@ async function openApDetail(apToken){
       }
       histSec.append(incBar);
     }else{
-      histSec.append(el("p","현재 이 물리 AP에 연결된 승인 장애 이력이 없습니다."));
+      histSec.append(el("p","현재 이 물리 AP에 연결된 장애 이력이 없습니다."));
     }
 
     out.replaceChildren(
@@ -2387,7 +2391,7 @@ async function renderObservationsHub(parent){
         }
       }else{
         const attTotal=data.attested_detail?.total??0;
-        statusLine.textContent="단말 탭 · 승인 단말 상세 "+attTotal+"건 · 게시 "+kst(data.published_at)+" (일반 Association·승인 상세 분리)";
+        statusLine.textContent="단말 탭 · 단말 상세 "+attTotal+"건 · 게시 "+kst(data.published_at)+" (일반 Association·단말 상세 분리)";
         renderObsClientsBody(body,data);
         const refreshAfter=data.attested_detail?.refresh_after;
         if(refreshAfter>0)obsHubState.clientTimer=setTimeout(()=>{
@@ -2474,7 +2478,8 @@ async function renderObservationsHub(parent){
             (ap.worst_noise==null?"미측정":ap.worst_noise+" dBm");
           const obsLbl=unified?.radioObsLabels?.[ap.observation_status]||ap.observation_status||"미확인";
           const attLbl=(ap.attention_count>0?"참고 후보 "+ap.attention_count+"건":"참고 기준선 이내/미측정")+" · "+
-            (ap.attestation_status==="attested"?"현장 승인 ("+(radioPolicyLabels[ap.risk_status]||ap.risk_status)+")":"현장 미승인");
+            (unified?.radioAttestationText?.(ap)||"현장 미검증") +
+            (ap.risk_status&&ap.risk_status!=="UNKNOWN"?" ("+(radioPolicyLabels[ap.risk_status]||ap.risk_status)+")":"");
           const metaTxt=(ap.model||"—")+" / "+(ap.ap_group||"—");
           return [b,(ap.controllers||[]).join(", ")||ap.controller,(ap.bands||[]).join(", ")||"미확인",
             ap.fresh_radio_count+" / "+ap.radio_count,metrics,obsLbl,attLbl,metaTxt,kst(ap.observed_at)];
@@ -2574,7 +2579,7 @@ async function renderObservationsHub(parent){
             cell.append(incBtn);
           }
           const obsText=unified?.radioObservationText?unified.radioObservationText(r):(r.freshness==="observed"?"최근 관측":"오래됨");
-          const attText=unified?.radioAttestationText?unified.radioAttestationText(r):"현장 미승인";
+          const attText=unified?.radioAttestationText?unified.radioAttestationText(r):"현장 미검증";
           const refText=r.observation_attention?(unified?.observationAttentionText?unified.observationAttentionText(r.observation_attention):r.observation_attention.status):"미확인";
           const riskText=r.risk_status==="UNKNOWN"?"미확인":(radioPolicyLabels[r.risk_status]||r.risk_status);
           return [cell,r.controller,r.band,r.channel??"미측정",r.utilization??"미측정",r.interference??"미측정",r.noise??"미측정",
@@ -2660,10 +2665,11 @@ async function renderObservationsHub(parent){
       grid.append(box);
     };
     addCap("일반 연결 / Association",cap.general_association?.scope||"고유 활성 단말 집계 (원시 MAC 비노출)",true);
-    addCap("승인된 Health / SNR / PHY",(cap.attested_health_snr?.enabled?"활성 · ":"비활성 · ")+(cap.attested_health_snr?.scope||"별도 승인 필요"),Boolean(cap.attested_health_snr?.enabled));
-    addCap("Station Stats 재시도율",cap.station_retry_stats?.scope||"별도 Station 승인 필요",Boolean(cap.attested_health_snr?.enabled));
+    addCap("Health / SNR / PHY",(cap.attested_health_snr?.enabled?"활성 · ":"비활성 · ")+(cap.attested_health_snr?.scope||"AP 정밀 조회"),Boolean(cap.attested_health_snr?.enabled));
+    const station=cap.station_retry_stats;
+    addCap("Station Stats 재시도율",(station?.enabled==null?"수집 상태 미확인 · ":station.enabled?"활성 · ":"비활성 · ")+(station?.scope||"유효한 통계 구간 필요"),station?.enabled===true);
     addCap("단말별 Airtime","미지원 · 미수집 · "+(cap.client_airtime?.note||"단말별 Airtime은 제공·추정하지 않습니다."),false);
-    addCap("보호된 단말 접속 이력 (30일)",cap.association_history?.note||"서비스 관리자 승인 범위 전용",Boolean(cap.association_history?.permitted&&cap.association_history?.enabled));
+    addCap("보호된 단말 접속 이력 (30일)",cap.association_history?.note||"서비스 관리자 전용",Boolean(cap.association_history?.permitted&&cap.association_history?.enabled));
     capCard.append(grid);
     if(cap.association_history?.permitted&&!desktopHost){
       const adminBtn=el("button","운영 관리에서 보호된 단말 접속 이력 조회");
@@ -2687,12 +2693,12 @@ async function renderObservationsHub(parent){
 
     const att=data.attested_detail||{rows:[],total:0,page:1,size:50};
     out.push(
-      el("h4","승인된 단말 상세 관측 ("+(att.enabled?"활성":"비활성")+" · "+att.total+"건)"),
-      el("p",att.enabled?"현장 승인된 AP 정밀 조회의 임시 단말 관측입니다. MAC·SSID 원문 미표시, DB 미저장. 품질은 Health·ACK SNR 기반 부분 점수이며 별도 검증된 Station Stats는 성공 프레임 중 재시도 비율만 표시합니다. Airtime은 미확인이며 RF03은 별도 승인된 동시간대 재시도·비교 단말 저하 후보로 원인 확정이 아닙니다.":
-        desktopHost?"Health와 ACK SNR 평가는 별도 현장 검증이 필요합니다. 별표로 지정한 AP의 패킷 활동은 집중 관측에서 확인하세요.":"단말 상세 수집 비활성 · 별도 현장 검증 필요","obs-legacy-note")
+      el("h4","단말 상세 관측 ("+(att.enabled?"활성":"비활성")+" · "+att.total+"건)"),
+      el("p",att.enabled?"AP 정밀 조회의 임시 단말 관측입니다. 자동 관측값은 현장 미검증 상태입니다. MAC·SSID 원문 미표시, DB 미저장. 품질은 Health·ACK SNR 기반 부분 점수이며 Station Stats는 유효한 통계 구간에서 성공 프레임 중 재시도 비율만 표시합니다. Airtime은 미확인이며 RF03은 동시간대 재시도·비교 단말 저하 후보로 원인 확정이 아닙니다.":
+        "단말 상세 수집 비활성","obs-legacy-note")
     );
     if(!att.rows?.length){
-      out.push(el("p",att.enabled?"현재 조건에 일치하는 승인 단말 상세 관측이 없습니다. 단말이 없거나 정상이라는 의미는 아닙니다.":"승인된 단말 상세 수집을 활성화하면 이곳에 표시됩니다."));
+      out.push(el("p",att.enabled?"현재 조건에 일치하는 단말 상세 관측이 없습니다. 수집 조건 충족 시 자동 조회하며 미관측을 정상으로 판단하지 않습니다.":"현재 단말 상세를 수집하지 않습니다."));
     }else{
       const txActivity={successful_tx_observed:"증가 관측",no_successful_tx_increase:"성공 Tx 증가 없음"};
       out.push(observationTable(
@@ -2701,7 +2707,7 @@ async function renderObservationsHub(parent){
           const b=clientButton(r);
           b.dataset.focusKey="obs-client-"+r.id;
           return [b,r.ap_name,r.controller,r.band,r.health??"미확인",r.snr??"미확인",r.last_phy_rate??"미확인",
-          r.quality_score==null?"미확인":r.quality_score+" (부분)",txActivity[r.station_tx_activity]||"미확인",
+          clientScore(r),txActivity[r.station_tx_activity]||"미확인",
           r.station_retry==null?"미확인":r.station_retry.toFixed(1),
           r.station_start==null?"미확인":kst(r.station_start)+" ~ "+kst(r.station_end),
           "미확인 (미수집)",r.candidate==="RF03"?"RF03 · 낮은 신뢰도":"미확인",
@@ -2968,14 +2974,14 @@ async function renderIncidentsHub(parent){
         if($("last-published"))$("last-published").textContent="마지막 게시 "+kst(ov.published_at)+" KST";
 
         const out=[];
-        out.push(el("p","관측 기반 확인 후보(현장 미검증 기준선 참고)와 현장 승인 정식 위험 이력을 분리 표시합니다. 실제 서비스 영향 및 원인은 미확인입니다.","obs-legacy-note"));
+        out.push(el("p","관측 기반 확인 후보(현장 미검증 기준선 참고)와 정책 위험 이력을 분리 표시합니다. 실제 서비스 영향 및 원인은 미확인입니다.","obs-legacy-note"));
 
         const att=ov.rf_candidates||{};
         const candSec=el("section",null,"inc-section");
         candSec.id="inc-current-candidates";
         candSec.append(
           el("h4","1. 관측 기반 Radio 확인 후보 (현장 미검증 기준선 참고)"),
-          el("p","기준선(사용률 50/75% · 간섭률 10/30% · NF >-90/>-80 dBm) 초과 관측 참고입니다. 정식 장애(Incident)를 자동 생성하거나 현장 승인을 대체하지 않습니다.","obs-legacy-note")
+          el("p","기준선(사용률 50/75% · 간섭률 10/30% · NF >-90/>-80 dBm) 초과 관측 참고입니다. 이 기준선만으로 장애(Incident)를 생성하지 않습니다.","obs-legacy-note")
         );
         const obsReady=Boolean(ov.available && att.status && att.status!=="unavailable");
         const summaryParts=[];
@@ -3027,8 +3033,8 @@ async function renderIncidentsHub(parent){
         const openSec=el("section",null,"inc-section");
         openSec.id="inc-current-formal";
         openSec.append(
-          el("h4","2. 현장 승인 정식 위험 관측 (미종료 · 확인 불가)"),
-          el("p","현장 품질 승인된 Radio의 정책 위험 이력입니다. 관측 기반 확인 후보와 별개이며 실제 서비스 장애를 확정하지 않습니다.","obs-legacy-note")
+          el("h4","2. 정책 위험 관측 (미종료 · 확인 불가)"),
+          el("p","Radio의 정책 위험 이력입니다. 관측 기반 확인 후보와 별개이며 실제 서비스 장애를 확정하지 않습니다.","obs-legacy-note")
         );
         if(inc.scope==="ledger_unavailable"){
           openSec.append(el("p","장애 이력 저장소를 조회할 수 없습니다."));
@@ -3074,7 +3080,7 @@ async function renderIncidentsHub(parent){
 
   const kindWrap=el("label","조사 대상 유형");
   const kindSel=el("select");kindSel.id="manual-target-kind";
-  for(const [val,lbl] of [["wlc","WLC"],["ap","물리 AP"],["radio","Radio"],["client","현재 승인 임시 단말"]]){
+  for(const [val,lbl] of [["wlc","WLC"],["ap","물리 AP"],["radio","Radio"],["client","현재 임시 단말"]]){
     kindSel.append(new Option(lbl,val));
   }
   kindSel.value=incidentsHubState.targetKind||"wlc";
@@ -3176,7 +3182,7 @@ async function renderIncidentsHub(parent){
         opts.unshift([incidentsHubState.targetId,(incidentsHubState.targetLabel||incidentsHubState.targetId)+" (선택 대상)"]);
       }
       if(!opts.length){
-        targetSel.append(new Option(kind==="client"?"현재 승인된 임시 단말 없음 (직접 ID 입력 가능)":"선택 가능한 대상 없음",""));
+        targetSel.append(new Option(kind==="client"?"현재 임시 단말 없음 (직접 ID 입력 가능)":"선택 가능한 대상 없음",""));
       }else{
         for(const [val,lbl] of opts)targetSel.append(new Option(lbl,val));
         const wanted=(incidentsHubState.targetKind===kind&&incidentsHubState.targetId)
@@ -3250,7 +3256,7 @@ async function renderIncidentsHub(parent){
       metric("분석 Radio",(cov.radios_analyzed??0)+" / "+(cov.radios_in_scope??0)),
       metric("저장 표본",cov.total_samples??0),
       metric("기존 연결 장애",(report.related_incidents||[]).length),
-      metric("현장 품질 검증",report.validation_state?.field_quality==="attested_present"?"일부 승인 포함":"미승인/만료"),
+      metric("현장 품질 검증",report.validation_state?.field_quality==="attested_present"?"현장 검증 포함":report.validation_state?.field_quality==="aos8_observed"?"자동 평가 · 현장 미검증":"평가 근거 없음"),
       metric("추가 SSH","0회")
     );
     out.push(kpis);
@@ -3347,19 +3353,19 @@ async function renderIncidentsHub(parent){
     }
     out.push(incSec);
 
-    if(t.kind==="client"||(report.current_attested_clients&&report.current_attested_clients.length)){
+    const clRows=report.current_clients||report.current_attested_clients||[];
+    if(t.kind==="client"||clRows.length){
       const clSec=el("section",null,"inc-section");
       clSec.id="manual-inv-clients";
-      clSec.append(el("h4","3. 현재 승인된 임시 단말 관측 (과거 시계열 미저장)"));
-      const clRows=report.current_attested_clients||[];
+      clSec.append(el("h4","3. 현재 임시 단말 관측 (과거 시계열 미저장)"));
       if(clRows.length){
         clSec.append(
-          el("p","현재 메모리 내 승인 임시 단말 관측만 참고 표시합니다. 과거 단말 시계열·Airtime은 DB에 저장하거나 복원하지 않습니다.","obs-legacy-note"),
+          el("p","현재 메모리 내 임시 단말 관측만 참고 표시합니다. 과거 단말 시계열·Airtime은 DB에 저장하거나 복원하지 않습니다.","obs-legacy-note"),
           table(["임시 단말 ID","AP","WLC","대역","Health %","ACK SNR dB","부분 점수","관측 시각 KST"],
-            clRows.map(c=>[clientButton(c),c.ap_name,c.controller,c.band,c.health??"미확인",c.snr??"미확인",c.quality_score??"미확인",kst(c.observed_at)]))
+            clRows.map(c=>[clientButton(c),c.ap_name,c.controller,c.band,c.health??"미확인",c.snr??"미확인",clientScore(c),kst(c.observed_at)]))
         );
       }else{
-        clSec.append(el("p","선택한 임시 단말이 만료되었거나 현재 승인 목록에 없습니다. 미저장 과거 단말 데이터는 복원할 수 없습니다."));
+        clSec.append(el("p","선택한 임시 단말이 만료되었거나 현재 관측 목록에 없습니다. 미저장 과거 단말 데이터는 복원할 수 없습니다."));
       }
       out.push(clSec);
     }
@@ -3668,7 +3674,7 @@ function renderContent(){
       " · 각 상태 필터는 해당 결과 그룹에만 적용됩니다. 관측 및 이력 상태는 실제 서비스 정상/장애 판정이 아닙니다."));
     const end=Math.floor(Date.now()/1000)+1;
     if(submittedFilters.inventoryIp||submittedFilters.apGroup){
-      c.append(el("p","입력한 AP 관리 IP·그룹과 정확히 일치하는 현재 승인 Radio만 표시합니다."));
+      c.append(el("p","입력한 AP 관리 IP·그룹과 정확히 일치하는 현재 관측된 Radio만 표시합니다."));
       searchGroup(c,"radios","AP / Radio",submittedSearch,end,submittedFilters);
     }else if(/^parent:/i.test(submittedSearch)){
       c.append(el("p","상위 Incident ID 정확히 일치하는 최초 하위 구성원만 검색합니다. 정상화·서비스 영향 판정은 별도입니다."));
@@ -3696,8 +3702,8 @@ function renderContent(){
         out.replaceChildren(el("p","인증서 잔여 "+a.certificate_days+"일"+(certAlert[a.certificate_warning_level]??(a.certificate_warning?" · 갱신 확인 필요":""))),
           el("p","감사 기록 "+a.audit.events+"건 · 최근 "+kst(a.audit.last_event_at)),
           el("p","등록 계정 · 관리자 "+(a.configured_role_counts?.admin??"미확인")+"명 · 운영자 "+(a.configured_role_counts?.operator??"미확인")+"명"),
-          el("p","단말 접속 이력 구성 "+(a.pseudonymous_association_history?"사용":"미구성")+" · 조회 시점에 WLC별 승인 유효기간을 확인합니다."),
-          el("p","역할은 보호된 로컬 web.json에서, 분석 근거는 서비스의 로컬 승인 설정에서 관리합니다."),
+          el("p","단말 접속 이력 구성 "+(a.pseudonymous_association_history?"사용":"미구성")+" · 조회 시점에 WLC별 유효 범위를 확인합니다."),
+          el("p","서비스 관리자가 계정별 역할을 관리합니다. 분석은 현재 수집한 자료를 기준으로 합니다."),
           maintenancePanel(a.maintenance),selectedHistoryCapacityPanel(a.selected_history_capacity));
       }catch(e){if(!expired)out.textContent="관리자 상태 조회 불가";}
     });
@@ -3735,7 +3741,7 @@ async function refresh(force=false){
     const pubState=data.radio_observation?.publication;
     const unavailableDetail=pubState?.status==="storage_failed"?"저장 실패":"게시 지연";
     const unavailableReason=pubState?.reason && unified?.radioReasonLabel ? " ("+unified.radioReasonLabel(pubState.reason)+")" : "";
-    notice(data.available?(data.paused?"수집 일시 중지 · 마지막 저장 관측":"저장된 관측 · 관측 성공과 현장 승인 품질 평가는 별도로 표시됩니다."):"최근 관측 확인 불가 · "+unavailableDetail+unavailableReason+" · 마지막 관측 시각을 확인하세요 (실제 장비 장애 판정 아님).");
+    notice(data.available?(data.paused?"수집 일시 중지 · 마지막 저장 관측":"저장된 관측 · 자동 평가와 현장 검증 상태를 구분해 표시합니다."):"최근 관측 확인 불가 · "+unavailableDetail+unavailableReason+" · 마지막 관측 시각을 확인하세요 (실제 장비 장애 판정 아님).");
     const offsets=force?[]:Array.from(c.querySelectorAll(".table-wrap"),n=>[n.scrollLeft,n.scrollTop]);
     render();
     c.querySelectorAll(".table-wrap").forEach((n,i)=>{if(offsets[i]){n.scrollLeft=offsets[i][0];n.scrollTop=offsets[i][1];}});

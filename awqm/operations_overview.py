@@ -289,7 +289,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 newest = {k: row[k] for k in ("id", "ap_name", "band", "controller", "observed_at")}
             if state in PRIORITY:
                 attention.append({k: row.get(k) for k in ("id", "ap_name", "band", "controller", "observed_at",
-                                                          "risk_status", "incident_id", "quality_score")})
+                                                          "risk_status", "incident_id", "quality_score", "quality")})
 
     cluster = meta.get("cluster") or {}
     inventory = {n["controller"]: n for n in cluster.get("nodes", ())}

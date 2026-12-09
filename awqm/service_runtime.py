@@ -5,27 +5,26 @@ from contextlib import contextmanager, ExitStack
 from pathlib import Path
 import hashlib,ipaddress,json,time,shutil,threading,sqlite3
 from .web_config import load_web_config
-from .field_validation import load_approvals
+from . import observed_defaults as defaults
 from .quality_ledger import QualityLedger
-from .live_clients import LiveClients,load_client_approvals
-from .station_validation import load_station_approvals
-from .client_correlation import load_correlation_approvals
+from .live_clients import LiveClients
+from .client_correlation import CorrelationApproval, load_correlation_approvals
 from .cluster import ClusterMonitor
 from .rf_store import RFCollector
-from .controller_resources import load_resource_approvals
-from .ap_anchors import load_anchor_approvals
-from .live_ap_ports import load_port_approvals
+from .controller_resources import ResourceApproval, load_resource_approvals
+from .ap_anchors import AnchorApproval, load_anchor_approvals
+from .live_ap_ports import PortApproval, load_port_approvals
 from .live_rf_summary import load_rf_approvals
 from .live_arm_history import load_arm_approvals
 from .live_radio_stats import load_stats_approvals
 from .live_monitor_ap import load_monitor_approvals
-from .live_cluster_peer import load_cluster_peer_approvals
-from .live_client_trail import load_client_trail_approvals
+from .live_cluster_peer import ClusterPeerApproval, COMMAND_IDS, load_cluster_peer_approvals
+from .live_client_trail import ClientTrailApproval, load_client_trail_approvals
 from .retention import Retention,load_retention,load_cl02_retention
 from .selected_history import load_selected_history_policy
 from .archive_retention import load_archive_retention
-from .live_neighbors import LiveNeighbors,load_neighbor_approvals
-from .association_history import AssociationHistory,load_history_approvals,load_key
+from .live_neighbors import LiveNeighbors
+from .association_history import HistoryApproval, AssociationHistory, load_history_approvals
 from .diagnostic_view import DiagnosticView
 from .search_filters import inventory_search_claims
 from .manual_jobs import load_manual_policy
@@ -197,6 +196,7 @@ class DashboardPublication:
         self.view.publish(result, current, available=available,
                           quality=getattr(engine,"field_quality",{}),
                           client_views=getattr(engine,"live_client_views",()),
+                          station_controllers=getattr(getattr(engine,"live_clients",None),"station_approvals",{}),
                           client_enabled=bool(getattr(engine,"live_clients",None)),
                           neighbor_views=getattr(engine,"neighbor_views",{}),
                           neighbor_enabled=bool(getattr(engine,"live_neighbors",None)),
@@ -244,13 +244,12 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
             stop.wait(interval)
 
 def build_cause_input_provider(cfg, radio_approvals, *, live_clients=None, live_neighbors=None,
-                               measurement_source=None, now=None):
-    """Build the default-off attested cause-input provider for the diagnostic service.
-
-    Returns None unless config/cause-input-validation.json explicitly enables and
-    attests verified field semantics bound to the exact Radio approval.
-    """
+                               measurement_source=None, now=None, observed_defaults=False):
+    """Use site calibration if configured, otherwise only observable inputs at runtime."""
     cause_approvals = load_cause_input_approvals(cfg, radio_approvals, now=now)
+    if observed_defaults and defaults.missing(cfg, "cause-input-validation"):
+        from .cause_attestation import observed_cause_policies
+        cause_approvals = observed_cause_policies(cfg, radio_approvals)
     if not cause_approvals:
         return None
     adapter = ServiceCauseInputAdapter(live_clients=live_clients, live_neighbors=live_neighbors)
@@ -267,16 +266,16 @@ def detail_policy_current(cfg,worker,job):
     """Recheck protected grants immediately before an authorized detail CLI."""
     controller=worker.controller
     try:
-        radios=load_approvals(cfg)
+        radios=defaults.radios(cfg, getattr(worker.field_approval,"lookup",None))
         if radios.get(controller)!=worker.field_approval:return False
         if job.name=="show ap arm neighbors bssid":
-            approved=load_neighbor_approvals(cfg,radios).get(controller)
+            approved=defaults.neighbors(cfg,radios).get(controller)
             return approved is not None and approved==worker.neighbor_approval
-        clients=load_client_approvals(cfg,radios)
+        clients=defaults.clients(cfg,radios)
         if clients.get(controller) is None or clients[controller]!=worker.client_approval:return False
         if job.request_id.startswith("manual-") and not load_manual_policy(cfg):return False
         if job.name=="show ap debug client-stats":
-            station=load_station_approvals(cfg,clients).get(controller)
+            station=defaults.stations(cfg,clients).get(controller)
             return station is not None and station==worker.station_approval
         return job.name=="show ap debug client-table"
     except (OSError,ValueError,TypeError,KeyError):
@@ -364,27 +363,50 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     cluster_aliases=load_cluster_aliases(cfg)
     manual_enabled=load_manual_policy(cfg)
     retention_enabled=load_retention(cfg)
+    # Capture sanitized incident summaries independently of destructive cleanup.
+    # An explicit disabled retention policy still suppresses this optional storage.
+    keep_summaries = retention_enabled or defaults.missing(cfg, "retention")
     cl02_retention_enabled=load_cl02_retention(cfg)
     selected_history,selected_disclosure_days=load_selected_history_policy(cfg)
     archive_days = load_archive_retention(cfg)
-    approvals=load_approvals(cfg)
-    resource_approvals=load_resource_approvals(cfg,approvals)
-    anchor_approvals=load_anchor_approvals(cfg,approvals)
-    port_approvals=load_port_approvals(cfg,approvals)
-    rf_approvals=load_rf_approvals(cfg,approvals)
-    arm_approvals=load_arm_approvals(cfg,approvals)
-    stats_approvals=load_stats_approvals(cfg,approvals)
-    monitor_approvals=load_monitor_approvals(cfg,approvals)
-    cluster_peer_approvals=load_cluster_peer_approvals(cfg,approvals)
-    client_trail_approvals=load_client_trail_approvals(cfg,approvals)
-    client_approvals=load_client_approvals(cfg,approvals)
-    station_approvals=load_station_approvals(cfg,client_approvals)
-    correlation_approvals=load_correlation_approvals(cfg,station_approvals,retention_enabled=retention_enabled)
-    neighbor_approvals=load_neighbor_approvals(cfg,approvals)
-    history_approvals=load_history_approvals(cfg,approvals,retention_enabled)
-    history_key=load_key(cfg) if history_approvals else None
-    # Preflight optional cause-input manifest fail-closed before touching credentials/sessions.
-    load_cause_input_approvals(cfg,approvals)
+    if defaults.missing(cfg, "selected-history"):
+        selected_history = True
+    proof = rf_proof_provider if rf_proof_provider is not None else _service_proof_provider(cfg)
+    approvals = defaults.radios(cfg, proof)
+
+    def radio_policy(name, loader, factory, *args):
+        return defaults.policy(cfg, name, approvals, loader, factory, *args)
+
+    def selected(name, loader):
+        return radio_policy(name, loader, lambda slot,r: PortApproval(r.tag, r.approved_at, r.valid_until, None))
+
+    resource_approvals = radio_policy("resource-validation", load_resource_approvals,
+                                      lambda slot,r: ResourceApproval(r.tag, r.approved_at, r.valid_until, None))
+    anchor_approvals = radio_policy("ap-anchor-validation", load_anchor_approvals,
+                                    lambda slot,r: AnchorApproval(r.tag, r.approved_at, r.valid_until))
+    port_approvals = selected("ap-port-validation", load_port_approvals)
+    rf_approvals = selected("rf-summary-validation", load_rf_approvals)
+    arm_approvals = selected("arm-history-validation", load_arm_approvals)
+    stats_approvals = selected("radio-stats-validation", load_stats_approvals)
+    monitor_approvals = selected("monitor-ap-validation", load_monitor_approvals)
+    cluster_peer_approvals = radio_policy("cluster-peer-validation", load_cluster_peer_approvals,
+        lambda slot,r: ClusterPeerApproval(slot, r.tag, r.approved_at, r.valid_until, tuple(COMMAND_IDS.values()), automatic=True))
+    client_trail_approvals = radio_policy("client-trail-validation", load_client_trail_approvals,
+        lambda slot,r: ClientTrailApproval(slot, r.tag, r.approved_at, r.valid_until, None))
+    client_approvals = defaults.clients(cfg, approvals)
+    station_approvals = defaults.stations(cfg, client_approvals)
+    correlation_approvals = defaults.policy(cfg, "client-correlation", station_approvals, load_correlation_approvals,
+        lambda slot,a: CorrelationApproval(a.tag, a.approved_at, a.valid_until, keep_summaries, defaults.tag("correlation", a.tag)),
+        retention_enabled=retention_enabled)
+    neighbor_approvals = defaults.neighbors(cfg, approvals)
+    history_approvals = radio_policy("association-history", load_history_approvals,
+        lambda slot,r: HistoryApproval(r.tag, r.approved_at, r.valid_until), retention_enabled)
+    # Validate explicit site configuration before opening the store or key.
+    if defaults.missing(cfg, "cause-input-validation"):
+        from .cause_attestation import observed_cause_policies
+        observed_cause_policies(cfg, approvals)
+    else:
+        load_cause_input_approvals(cfg, approvals)
     if before_store:
         before_store()
     store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic",pooled=True)
@@ -394,21 +416,22 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     # Always open the local history ledger so old incidents remain
     # inspectable after an attestation is revoked or expires.
     quality=QualityLedger(store)
-    history=AssociationHistory(store,cfg.site,history_key,history_approvals) if history_key else None
+    history = (AssociationHistory(store, cfg.site, defaults.history_secret(cfg), history_approvals)
+               if history_approvals else None)
     live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
     live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
-    cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors)
+    cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors, observed_defaults=True)
     targets_map={t.id:t.ip for t in cfg.targets}
     rf_collector=RFCollector(
         store, targets_map, site=cfg.site, aliases=cluster_aliases,
-        proof_provider=rf_proof_provider if rf_proof_provider is not None else _service_proof_provider(cfg),
+        proof_provider=proof,
     )
     if rf_collector._active_initialized:
         rf_collector.sync(active_slots=set(targets_map), now=int(time.time()))
     engine=Engine(workers,store,site=cfg.site,
                   quality_ledger=quality,live_clients=live_clients,
                   cluster_monitor=ClusterMonitor(targets_map),
-                  live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=retention_enabled,
+                  live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=keep_summaries,
                   normalized_cause_inputs=cause_input_provider,
                   rf_collector=rf_collector)
     resources.callback(engine.close)

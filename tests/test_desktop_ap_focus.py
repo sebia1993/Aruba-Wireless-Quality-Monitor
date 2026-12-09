@@ -385,12 +385,13 @@ class UnconfiguredFocusTests(FocusActions, unittest.TestCase):
 
     def test_fresh_install_star_reads_only_on_slot_and_never_attests(self):
         self.start()
-        self.assertIsNone(self.worker.field_approval)
-        self.assertIsNone(self.worker.client_approval)
-        self.assertFalse(self.worker.manual_detail)
+        self.assertTrue(self.worker.field_approval.tag.startswith("auto:"))
+        self.assertTrue(self.worker.client_approval.tag.startswith("auto:"))
+        self.assertTrue(self.worker.manual_detail)
+        self.assertEqual(self.diag.view().page()["rows"][0]["quality"], "aos8_observed")
         self.assertEqual(self.focus(), "local_provider")
         self.assertEqual(self.read()["phase"], "waiting")
-        self.assertNotIn(("show version",None), self.shell.calls)
+        self.assertEqual(self.shell.calls.count(("show version",None)), 1)
         self.assertFalse(self.details())
         self.round()
         self.assertEqual(self.details(), [self.shell.ap])
@@ -426,7 +427,7 @@ class UnconfiguredFocusTests(FocusActions, unittest.TestCase):
                 (self.config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf8")
             return reply
         self.shell.run_response = disable
-        self.round()
+        self.round(601)  # Expire the periodic version observation before the focus read.
         self.assertFalse(self.details())
         self.assertEqual(self.measurement(), "not_available")
 
@@ -491,7 +492,7 @@ class UnconfiguredFocusTests(FocusActions, unittest.TestCase):
             reply = run(name, **kw)
             return replace(reply, text="unsupported version") if name=="show version" else reply
         self.shell.run_response = other_os
-        self.round()
+        self.round(601)  # Expire the periodic version observation before the focus read.
         self.assertIn(("show version",None), self.shell.calls)
         self.assertFalse(self.details())
         self.assertEqual(self.read()["phase"], "error")

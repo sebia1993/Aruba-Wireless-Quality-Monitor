@@ -111,9 +111,15 @@ def read_focus(worker, shell, scope: ReadScope, *, valid: Callable[[], bool], de
     if radio is None:
         raise PermissionError("AP focus radio unavailable")
     if probe_version:
-        # The ordinary unconfigured desktop has no scheduled version poll.
-        # Cache only the successful check, on this borrowed connection.
+        # Reuse the current slot's AOS 8 poll, never a different connection
+        # or a success superseded by a failed/denied version check.
         checked = shell.focus_version_at
+        version = worker.outcomes.get(_VERSION)
+        if version is not None and version.generation == generation:
+            if version.status != "success":
+                raise PermissionError("AOS version unavailable")
+            if shell.confirmed_version:
+                checked = max(checked or 0, version.observed_at)
         if checked is None or not 0 <= int(worker.wall()) - checked < 600:
             shell.focus_version_at = read(_VERSION, None)
     stations, identity_at = table(_ASSOC, associations, 10)

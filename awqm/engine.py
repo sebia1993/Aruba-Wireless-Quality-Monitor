@@ -10,6 +10,7 @@ import time
 import sqlite3
 import shutil
 from .storage import disk_level
+from .field_validation import pin_frame
 from .aos8 import merge_radios,merge_association_tables
 from .service_ap_scope import wips_inventory_macs, wips_inventory_names
 from .durable_jobs import DurableJobs
@@ -100,6 +101,7 @@ class Engine:
         return Engine.observation_frame(w,r)
 
     @staticmethod
+    @pin_frame()
     def observation_frame(w, r):
         """One source frame, whether SSH was scheduled by the service or desktop."""
         snapshot=w.snapshot()
@@ -238,7 +240,7 @@ class Engine:
         return dict(result) if result is not None else None
 
     def _capture_common_initial(self,name,review,now):
-        """Persist bounded immutable common parents only when retention lifecycle is enabled."""
+        """Persist bounded immutable common parents when summary capture is enabled."""
         common=review.get("common_incident_review",{})
         if (not self.auto_common_incidents or self.paused
                 or self.error or not self.quality_ledger

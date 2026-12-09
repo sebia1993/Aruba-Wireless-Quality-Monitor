@@ -51,7 +51,7 @@ class DiagnosticView:
                  selected_disclosure_days=MAX_DISCLOSURE_DAYS):
         if store.mode!="diagnostic":raise ValueError("diagnostic store required")
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
-        self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.neighbor_views={};self.neighbor_enabled=False
+        self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.station_controllers=None;self.neighbor_views={};self.neighbor_enabled=False
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
         self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
         self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
@@ -76,7 +76,7 @@ class DiagnosticView:
     def radio_present(self,radio_id):
         with self.lock:
             return self.token(radio_id) in self.index
-    def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None):
+    def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None,station_controllers=None):
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
@@ -104,6 +104,7 @@ class DiagnosticView:
                     live=(r["radio_id"],r["observed_at"]) in current
                     q=(quality or {}).get(r["radio_id"],{})
                     approved=bool(live and q.get("observed_at")==r["observed_at"] and now<q.get("valid_until",0))
+                    observed=approved and q.get("scope")=="aos8_observed_radio"
                     if approved and physical and inventory_claims:
                         key=(r["controller"],physical.split(":",1)[1],r["ap_name"],r["band"],r["channel"],r["observed_at"])
                         claim=inventory_claims.get(key)
@@ -116,10 +117,10 @@ class DiagnosticView:
                         clients=r["clients"] if type(r["clients"]) is int and r["clients"]>=0 else None,
                         noise=r["noise"],observed_at=r["observed_at"],
                         freshness="observed" if live else "stale_or_unconfirmed",
-                        quality="local_operator_attested" if approved else "unvalidated",
+                        quality="aos8_observed" if observed else "local_operator_attested" if approved else "unvalidated",
                         quality_score=q.get("score") if approved else None,
                         risk_status=q.get("status") if approved else "UNKNOWN",
-                        approval=q.get("approval") if approved else None,
+                        approval=q.get("approval") if approved and not observed else None,
                         approval_until=q.get("valid_until") if approved else None,
                         incident_id=q.get("incident_id") if approved else None,
                         ap_anchor=deepcopy((anchor_views or {}).get(r["radio_id"])) if live else None))
@@ -137,6 +138,7 @@ class DiagnosticView:
             self.neighbor_enabled=bool(neighbor_enabled)
             self.neighbor_views=dict(neighbor_views or {}) if available else {}
             self.client_enabled=bool(client_enabled)
+            self.station_controllers=None if station_controllers is None else frozenset(station_controllers)
             self.client_rows=[dict(r) for r in client_views] if available else []
             if "radio_observation" in result:
                 self.radio_observation=deepcopy(result["radio_observation"])
@@ -232,7 +234,7 @@ class DiagnosticView:
                 "client_conflicts":result.get("client_conflicts"),
                 "storage_error":result.get("storage_error"),"cluster":result.get("cluster") if available else None,
                 "paused":bool(result.get("paused")),"operations":result.get("operations"),
-                "available":bool(available),"quality_scope":"locally_attested_radio_only"}
+                "available":bool(available),"quality_scope":"current_radio_quality"}
             self.publication_revision+=1
     def notification(self):
         with self.lock:
@@ -536,7 +538,7 @@ class DiagnosticView:
             return {"published_at":published,"current":current,
                     "state":self.meta.get("operations") if current else None}
     def manual_target(self,token):
-        # Deliberately return only an attested current persistent congestion
+        # Deliberately return only a current, context-matched persistent congestion
         # target. Never use a free-form device address, CLI or client MAC.
         from .manual_jobs import ReservationRejected,bind_ap
         with self.lock:
@@ -544,7 +546,7 @@ class DiagnosticView:
             if not self.meta.get("available") or self.meta.get("paused") or not 0<=now-self.meta.get("published_at",0)<=20:
                 raise ReservationRejected("observation_unavailable")
             row=next((r for r in self.rows if r["id"]==token),None)
-            if (not row or row["freshness"]!="observed" or row["quality"]!="local_operator_attested"
+            if (not row or row["freshness"]!="observed" or row["quality"] not in ("local_operator_attested","aos8_observed")
                 or row["risk_status"]!="PERSISTENT" or (row.get("approval_until") or 0)<=now
                 or not 0<=now-row["observed_at"]<=90 or row["utilization"] is None or row["utilization"]<75):
                 raise ReservationRejected("current_attested_congestion_required")
@@ -747,7 +749,9 @@ class DiagnosticView:
                 rows.append(item)
             return {"rows":rows,"total":len(matched),"page":page,"size":size,
                 "refresh_after":max(0,expires-now) if rows else 0,
-                "enabled":self.client_enabled,"available":fresh,"scope":"local_operator_attested_ephemeral_detail",
+                "enabled":self.client_enabled,"available":fresh,"scope":"ephemeral_client_detail",
+                "station_enabled":None if self.station_controllers is None or not fresh else bool(
+                    self.client_enabled and (controller in self.station_controllers if controller else self.station_controllers)),
                 "persistent_storage":False,"airtime_validated":False,"cause_confirmed":False}
 
     def neighbors(self,token):

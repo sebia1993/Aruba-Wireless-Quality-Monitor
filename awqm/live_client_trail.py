@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import json
 import re
 
+from .ap_detail_target import current_ap_binding
+from .automatic_targets import current_controller, fresh, local_aps, window
 from .client_trail import COMMAND
 from .service_config import safe_path
 
@@ -21,7 +23,7 @@ class ClientTrailApproval:
     radio_tag: str
     approved_at: int
     valid_until: int
-    targets: tuple
+    targets: tuple | None  # None is internal automatic selection only.
 
     def permits(self, tag, now):
         return (tag == self.radio_tag and type(now) is int
@@ -82,32 +84,80 @@ class ClientTrailObservations:
 
     def __init__(self, approval):
         self.approval = approval
+        self._selected = ()
+        self._cursor = None
         self.next_round = float("-inf")
         self.next_due = {}
         self.records = {}
 
+    @property
+    def targets(self):
+        return self._selected if self.approval.targets is None else self.approval.targets
+
     def clear(self):
         self.records.clear()
+        if self.approval.targets is None:
+            self._selected = ()
+            self._cursor = None
+            self.next_due.clear()
+
+    def _claims(self, worker, key, now):
+        association = fresh(worker, "show ap association", now, 150)
+        if (not association or not current_controller(worker, key, now)
+                or self.approval.controller != worker.controller
+                or association.observed_at < self.approval.approved_at):
+            return {}
+        owners = local_aps(worker, now)
+        claims = {}
+        for row in association.data:
+            mac = row.get("client_mac")
+            if row.get("active") is True and isinstance(mac, str) and MAC_RE.fullmatch(mac):
+                mac = mac.lower()
+                claims[mac] = row if mac not in claims else None
+        return {mac: row for mac, row in claims.items() if row and row["ap_name"] in owners}
 
     def context(self, worker, target, key, now):
         if (worker.schedule.mode != "standard" or not worker.live_detail
                 or worker.session is None or worker.field_approval is None
-                or target not in self.approval.targets or COMMAND in worker.detail_disabled
+                or target not in self.targets or COMMAND in worker.detail_disabled
                 or not key or not self.approval.permits(worker.field_approval.tag, now)):
             return None
-        return (worker.generation, key, worker.field_approval.tag)
+        base = (worker.generation, key, worker.field_approval.tag)
+        if self.approval.targets is not None:
+            if worker.field_approval.tag.startswith("auto:") and not current_controller(worker, key, now):
+                return None
+            return base
+        row = self._claims(worker, key, now).get(target)
+        if row:
+            binding = current_ap_binding(worker, row["ap_name"], now)
+            if binding:
+                return (*base, binding, row["bssid"], row["ssid"])
+        return None
 
     def select(self, worker, key, wall, now):
-        candidates = sorted(self.approval.targets, key=lambda t: self.next_due.get(t, float("-inf")))
+        if self.approval.targets is None:
+            if now < self.next_round or COMMAND in worker.detail_disabled:
+                return None
+            claims = self._claims(worker, key, wall)
+            self._selected = tuple(window(claims, self._cursor, MAX_TARGETS))
+            for mapping in (self.next_due, self.records):
+                for mac in tuple(mapping):
+                    if mac not in self.targets:
+                        mapping.pop(mac, None)
+        candidates = sorted(self.targets, key=lambda t: self.next_due.get(t, float("-inf")))
         for target in candidates:
             if now < self.next_due.get(target, float("-inf")):
                 continue
             ctx = self.context(worker, target, key, wall)
             if ctx is not None:
                 return target, ctx
+        if self.approval.targets is None and len(claims) > len(self.targets):
+            self._cursor = self.targets[-1]
         return None
 
     def begin(self, target, now):
+        if self.approval.targets is None:
+            self._cursor = target
         self.next_due[target] = now + self.interval
         self.next_round = now + self.interval
 
@@ -126,7 +176,7 @@ class ClientTrailObservations:
         alerts = 0
         mobility = 0
         latest_at = None
-        for target in self.approval.targets:
+        for target in self.targets:
             rec = self.records.get(target)
             if not rec:
                 continue
@@ -141,7 +191,7 @@ class ClientTrailObservations:
             latest_at = rec[1] if latest_at is None else max(latest_at, rec[1])
         return {
             "configured": True,
-            "selected_count": len(self.approval.targets),
+            "selected_count": len(self.targets),
             "observed_targets": observed,
             "latest_received_at": latest_at,
             "total_deauth_events": deauth,

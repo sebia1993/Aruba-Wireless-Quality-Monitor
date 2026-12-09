@@ -317,11 +317,29 @@ class Phase3CompatAndPreflightTests(unittest.TestCase):
         now = int(time.time())
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Empty unconfigured root -> clean ok summary with file_missing reasons.
+            # Missing optional manifests select automatic observation without attesting a device.
             empty = evaluate_preflight(root, now=now)
             self.assertEqual(empty["summary"]["overall"], "ok")
             self.assertEqual(empty["service_config"]["status"], "missing")
-            self.assertTrue(all(c["disabled_reason"] == "file_missing" for c in empty["checks"]))
+            for entry in empty["checks"]:
+                if entry["id"] == "web_config":
+                    self.assertEqual(entry["disabled_reason"], "file_missing")
+                    continue
+                self.assertEqual(entry["status"], "automatic", entry["id"])
+                self.assertFalse(entry["present"])
+                self.assertFalse(entry["valid"])
+                self.assertIsNone(entry["disabled_reason"])
+                self.assertEqual(entry["active_controllers"], 0)
+                self.assertIn("현장 미검증", entry["detail"])
+            self.assertEqual(empty["summary"]["automatic"], len(empty["checks"]) - 1)
+            self.assertFalse(empty["field_validated"])
+            self.assertNotIn("기본 비활성", format_preflight_text(empty))
+            _write_json(root / "config" / "radio-validation.json", {"version": 1, "enabled": False})
+            limited = {c["id"]: c for c in evaluate_preflight(root, now=now)["checks"]}
+            self.assertEqual(limited["radio_validation"]["status"], "disabled")
+            self.assertEqual(limited["client_validation"]["status"], "disabled")
+            self.assertEqual(limited["station_validation"]["status"], "disabled")
+            self.assertEqual(limited["manual_detail"]["status"], "disabled")
 
             # Fully valid active approvals + web cert (fixture cert is 1h -> expiring_soon warning).
             _build_valid_service_root(root, now, radio_valid_until=now + 60 * 86400)
@@ -393,7 +411,7 @@ class Phase3CompatAndPreflightTests(unittest.TestCase):
                 cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False,
             )
             self.assertEqual(txt_proc.returncode, 0, txt_proc.stderr)
-            self.assertIn("AWQM 현장 승인 설정 프리플라이트 진단", txt_proc.stdout)
+            self.assertIn("AWQM 수집 설정 프리플라이트 진단", txt_proc.stdout)
 
             # Corrupt manifest yields exit code 2.
             (root / "config" / "client-validation.json").write_text('{"version": 99}', encoding="utf-8")

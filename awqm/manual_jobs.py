@@ -1,7 +1,7 @@
 """Account-scoped manual AP investigation receipts.
 
 HTTP never executes CLI. Only an opaque, currently published Radio token may
-select a target. The existing worker rechecks the attestation, active anchor,
+select a target. The existing worker rechecks the current policy, active anchor,
 CPU, freshness and budget at execution. Restart never replays a reservation.
 """
 import hashlib,json,re,time
@@ -23,11 +23,21 @@ def bind_ap(wired_mac):
 
 def load_manual_policy(cfg):
     p=safe_path(cfg.root,"config/manual-detail.json")
-    if not p.exists():return False
-    if p.stat().st_size>4096:raise ValueError("manual detail policy too large")
-    d=json.loads(p.read_text(encoding="utf-8"))
-    if d=={"version":1,"enabled":False}:return False
-    if d!=POLICY:raise ValueError("explicit manual detail authorization required")
+    try:
+        size=p.stat().st_size
+    except FileNotFoundError:
+        return True
+    if size>4096:raise ValueError("manual detail policy too large")
+    def unique_fields(pairs):
+        record=dict(pairs)
+        if len(record)!=len(pairs):raise ValueError("duplicate manual detail field")
+        return record
+    d=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique_fields)
+    if not isinstance(d,dict) or type(d.get("version")) is not int or d["version"]!=1:
+        raise ValueError("invalid manual detail policy")
+    if set(d)=={"version","enabled"} and type(d["enabled"]) is bool:return d["enabled"]
+    if set(d)!=set(POLICY) or d["enabled"] is not True or d["authorized"] is not True:
+        raise ValueError("invalid manual detail policy")
     return True
 
 class ManualReservations:

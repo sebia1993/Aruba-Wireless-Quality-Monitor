@@ -1,4 +1,4 @@
-"""Service-bound attested cause-input provider resolving and retracting per-domain inputs."""
+"""Resolve and retract observed or locally attested service cause inputs."""
 import hashlib
 import time
 from types import SimpleNamespace
@@ -21,9 +21,17 @@ from .cause_attestation import (
     _retract_payload,
     _validate_bound_epoch_pair,
     load_cause_input_approvals,
+    observed_cause_policies,
 )
 from .cause_inputs import _extract_validated_detail, _inspect_neighbor_view, _physical_radio_identity
 from .service_config import safe_path
+
+
+def _provenance(approval, source, valid):
+    """A successful observation can support a candidate without a site attestation."""
+    if approval.tag.startswith("auto:"):
+        return {"source": "aos8-observed-" + source, "field_validated": False, "aos8_observed": valid}
+    return {"source": "attested-" + source, "field_validated": valid}
 
 
 class AttestedCauseInputProvider:
@@ -53,7 +61,13 @@ class AttestedCauseInputProvider:
         self._manifest_guard = None
         if manifest_cfg is not None and radio_approvals is not None:
             path = safe_path(manifest_cfg.root, "config/cause-input-validation.json")
-            if path.is_file():
+            if any(a.tag.startswith("auto:") for a in approvals.values()):
+                self._manifest_guard = {
+                    "path": path, "automatic": True, "last_checked": None,
+                    "config": manifest_cfg, "radio_approvals": dict(radio_approvals),
+                    "settings": safe_path(manifest_cfg.root, "config/analysis-settings.json"),
+                }
+            elif path.is_file():
                 st = path.stat()
                 raw_bytes = path.read_bytes()
                 self._manifest_guard = {
@@ -97,27 +111,54 @@ class AttestedCauseInputProvider:
             return
         guard["last_checked"] = now_int
         path = guard["path"]
-        try:
-            if not path.is_file():
+        if guard.get("automatic"):
+            # A new explicit policy supersedes startup defaults until restart.
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
                 self.approvals.clear()
                 return
-            st = path.stat()
-            sig = (st.st_mtime_ns, st.st_size)
-            if sig == guard["stat"]:
+            else:
+                self.approvals.clear()
                 return
-            raw_bytes = path.read_bytes()
-            digest = hashlib.sha256(raw_bytes).hexdigest()
-            guard["stat"] = sig
-            if digest == guard["digest"]:
+            if not any(a.domain_params or a.uplink_ports for a in self.approvals.values()):
                 return
-            guard["digest"] = digest
-            reloaded = load_cause_input_approvals(
-                SimpleNamespace(root=guard["root"], site=guard["site"]),
-                guard["radio_approvals"], now=now_int,
-            )
-        except (OSError, ValueError, TypeError):
-            self.approvals.clear()
-            return
+            try:
+                stat = guard["settings"].lstat()
+                signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                if guard.get("settings_stat") == signature:
+                    return
+                reloaded = observed_cause_policies(guard["config"], guard["radio_approvals"])
+                guard["settings_stat"] = signature
+            except (OSError, ValueError, TypeError, RecursionError):
+                for slot in tuple(self.approvals):
+                    for code in ("rf02", "rf08", "ap02"):
+                        self.revoke(slot, code)
+                return
+        else:
+            try:
+                if not path.is_file():
+                    self.approvals.clear()
+                    return
+                st = path.stat()
+                sig = (st.st_mtime_ns, st.st_size)
+                if sig == guard["stat"]:
+                    return
+                raw_bytes = path.read_bytes()
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                guard["stat"] = sig
+                if digest == guard["digest"]:
+                    return
+                guard["digest"] = digest
+                reloaded = load_cause_input_approvals(
+                    SimpleNamespace(root=guard["root"], site=guard["site"]),
+                    guard["radio_approvals"], now=now_int,
+                )
+            except (OSError, ValueError, TypeError):
+                self.approvals.clear()
+                return
         # Strictly one-way narrowing: never add controllers/domains or extend valid_until at runtime.
         narrowed = {}
         for cid, old in self.approvals.items():
@@ -258,13 +299,12 @@ class AttestedCauseInputProvider:
                     "radio_id": radio.radio_id, "epoch_valid": bound_ok, "source_conflict": not bound_ok,
                     "observed_at": obs_at, "overlap_ratio": item.get("overlap_ratio"),
                     "active_traffic": item.get("active_traffic"), "airtime_method": "indirect",
-                    "field_validated": bound_ok,
+                    **_provenance(approval, "indirect-activity", bound_ok),
                     "indirect_cohort_aligned": item.get("indirect_cohort_aligned") is True,
                     "indirect_cohort_reason": item.get("indirect_cohort_reason"),
                     "indirect_evidence_confirmed": item.get("indirect_evidence_confirmed") is True,
                     "indirect_dominant_tx": item.get("indirect_dominant_tx") is True,
                     "indirect_frame_share": item.get("indirect_frame_share"),
-                    "source": "attested-indirect-activity",
                 },
                 "peers": peers,
             }
@@ -296,7 +336,7 @@ class AttestedCauseInputProvider:
                 "indirect_cohort_reason": item.get("indirect_cohort_reason") if method == "indirect" else None,
                 "indirect_frame_share": item.get("indirect_frame_share") if method == "indirect" else None,
                 "occupancy_or_indirect_confirmed": item.get("occupancy_or_indirect_confirmed") is True,
-                "source": "attested-rf02",
+                **_provenance(approval, "rf02", epoch_ok and not source_conflict),
             },
             "peers": item.get("peers") or [],
         }
@@ -311,13 +351,15 @@ class AttestedCauseInputProvider:
         rf07_meta = raw.get("rf07") if isinstance(raw.get("rf07"), dict) else {}
         if not approval.permits(snapshot.field_tag, "rf07", radio.observed_at, now_int):
             return None
+        valid = not approval.tag.startswith("auto:") or (
+            nb["state"] == "observed_disjoint" and rf07_meta.get("overlap_ratio") is not None)
         return {
             "radio_id": radio.radio_id,
             "observed_at": radio.observed_at,
             "overlap_ratio": rf07_meta.get("overlap_ratio"),
             "epoch_valid": bool(getattr(radio, "epoch", None)),
             "source_conflict": bool(rf07_meta.get("source_conflict", False)),
-            "field_validated": True,
+            **_provenance(approval, "rf-and-neighbors", valid),
             "interference": radio.interference,
             "noise": radio.noise,
             "neighbor_state": nb["state"],
@@ -325,7 +367,6 @@ class AttestedCauseInputProvider:
             "neighbor_truncated": nb["truncated"],
             "wifi_neighbor_explained": nb["explained"],
             "evidence_method": rf07_meta.get("evidence_method", "indirect"),
-            "source": "attested-rf-and-neighbors",
         }
 
     def _resolve_rf08(self, item, *, radio, snapshot, approval, d03_obs, now_int, ap_binding, radio_num):
@@ -343,25 +384,26 @@ class AttestedCauseInputProvider:
                 and d03_obs["received_at"] == pair["interval_end"]):
             boundary_hint = d03_obs.get("counter_boundary_hint")
         boundary_observed = boundary_hint in ("reported_decrease", "reported_reset_increase")
+        origin = _provenance(approval, "rf08", bound_ok and not boundary_observed)
         if pair is None:
             return {
-                "prev": {"radio_id": radio.radio_id, "counter_verified": False},
-                "curr": {"radio_id": radio.radio_id, "counter_verified": False, "source": "attested-rf08"},
+                "prev": {"radio_id": radio.radio_id, "counter_verified": False, **origin},
+                "curr": {"radio_id": radio.radio_id, "counter_verified": False, **origin},
             }
         if not bound_ok or boundary_observed:
             return {
-                "prev": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "prev", "source": "attested-rf08"},
+                "prev": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "prev", **origin},
                 "curr": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": "changed",
                          "counter_reset_or_decrease": boundary_observed or "counter_decrease" in reasons,
-                         "counter_boundary_hint": boundary_hint, "source": "attested-rf08"},
+                         "counter_boundary_hint": boundary_hint, **origin},
             }
         delta_frames = int(pair["conditional_delta_decimal"])
         ep_tag = f"{pair['model']}:{snapshot.field_connection}"
         return {
             "prev": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": ep_tag,
-                     "source": "attested-rf08", "observed_at": pair["interval_start"], "mgmt_frames": 0},
+                     **origin, "observed_at": pair["interval_start"], "mgmt_frames": 0},
             "curr": {"radio_id": radio.radio_id, "counter_verified": True, "epoch": ep_tag,
-                     "source": "attested-rf08", "observed_at": pair["interval_end"],
+                     **origin, "observed_at": pair["interval_end"],
                      "overlap_ratio": item.get("overlap_ratio"), "mgmt_frames": delta_frames,
                      "excessive_confirmed": item.get("excessive_confirmed") is True,
                      "method": item.get("method", "indirect")},
@@ -406,9 +448,8 @@ class AttestedCauseInputProvider:
             "epoch_valid": epoch_ok and bool(deltas),
             "counter_epoch_verified": epoch_ok and bool(deltas),
             "source_conflict": source_conflict,
-            "field_validated": epoch_ok and bool(deltas),
+            **_provenance(approval, "d03-radio-stats", epoch_ok and bool(deltas)),
             "evidence_method": item.get("evidence_method", "estimated"),
-            "source": "attested-d03-radio-stats",
             **deltas,
         }
 
@@ -431,15 +472,15 @@ class AttestedCauseInputProvider:
             "overlap_ratio": ap02_meta.get("overlap_ratio"),
             "epoch_valid": d07_obs["connection"] == snapshot.field_connection,
             "source_conflict": bool(ap02_meta.get("source_conflict", False)),
-            "physical_uplink_verified": bool(uplink_rows),
-            "field_validated": True,
+            "physical_uplink_verified": bool(uplink_rows) and not approval.tag.startswith("auto:"),
+            "physical_uplink_mapped": bool(uplink_rows),
+            **_provenance(approval, "d07-ap-port", bool(uplink_rows)),
             "oper_down": oper_down,
             "duplex_mismatch_or_half": half_duplex,
             "speed_degraded": ap02_meta.get("speed_degraded") is True,
             "port_context_changed": ctx_changed,
             "counter_decrease": cnt_dec,
             "evidence_method": ap02_meta.get("evidence_method", "indirect"),
-            "source": "attested-d07-ap-port",
         }
 
     def resolve(self, radio, quality, *, snapshot=None, detail_frame=None, worker=None,
@@ -479,7 +520,8 @@ class AttestedCauseInputProvider:
             )
             if isinstance(adapted, dict):
                 raw.update(adapted)
-        if self.measurement_source is not None:
+        # An automatic policy only describes the bound collector's own observations.
+        if self.measurement_source is not None and not approval.tag.startswith("auto:"):
             supplied = self.measurement_source(radio, quality, snapshot, detail_frame, neighbor_views, now_int)
             if isinstance(supplied, dict):
                 raw.update(supplied)

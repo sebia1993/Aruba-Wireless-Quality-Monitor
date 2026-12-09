@@ -15,17 +15,17 @@ window.AwqmDiagnosticCharts = (() => {
   };
 
   const jobReasons = {
-    dispatch_context_changed: "실행 직전 대상·승인·부하 상태 변경",
+    dispatch_context_changed: "실행 직전 대상·수집 설정·부하 상태 변경",
     restart_context_lost: "서비스 재시작 후 예약 문맥 만료",
     interrupted_outcome_unknown: "중단된 작업의 결과 미확인",
-    approval_changed: "승인 문맥 변경",
+    approval_changed: "장비 또는 수집 설정 변경",
     collection_paused: "수집 일시정지",
     maintenance_context_changed: "점검 전 예약 종료",
     service_instance_changed: "서비스 인스턴스 변경 · 새로고침 필요",
     manual_detail_disabled: "수동 조사 비활성",
-    current_attested_congestion_required: "현재 검증된 지속 혼잡 Radio 필요",
+    current_attested_congestion_required: "최근 관측된 지속 혼잡 Radio 필요",
     observation_unavailable: "현재 관측 확인 불가",
-    client_attestation_unavailable: "단말 지표 검증 필요",
+    client_attestation_unavailable: "현재 단말 정밀 조회 조건 미충족",
     command_unavailable: "지원하지 않는 조회 명령",
     controller_ap_queue_full: "WLC 대기열 가득 참",
     ap_cooldown: "동일 AP 재조회 대기",
@@ -69,7 +69,7 @@ window.AwqmDiagnosticCharts = (() => {
         try {
           const d = await request("/api/neighbors?" + new URLSearchParams({id: r.id}));
           if (getSelected() !== wanted || isExpired()) return;
-          out.replaceChildren(el("p", !d.enabled ? "RF Neighbor 수집 비활성 · 별도 현장 검증 필요" : !d.available ? "현재 유효한 Neighbor 관측 없음" : "관측 " + kst(d.observed_at) + " · " + d.rows.length + "건" + (d.truncated ? " · 조회 상한 도달" : "")));
+          out.replaceChildren(el("p", !d.enabled ? "RF Neighbor 수집 비활성" : !d.available ? "현재 유효한 Neighbor 관측 없음 · 수집 조건 충족 시 자동 조회" : "관측 " + kst(d.observed_at) + " · " + d.rows.length + "건" + (d.truncated ? " · 조회 상한 도달" : "")));
           if (d.rows.length) {
             const labels = {same_block: "동일 블록", overlapping_block: "중첩", disjoint: "비중첩", different_band: "다른 대역", unknown: "미확인"};
             const candidateLabels = getCandidateLabels();
@@ -203,7 +203,7 @@ window.AwqmDiagnosticCharts = (() => {
         }
       });
       refresh.addEventListener("click", load);
-      panel.append(el("h3", "정밀 조사 예약"), el("p", "현재 검증된 지속 혼잡 AP 대상 · 기존 수집과 동일한 보호 정책 적용 · 재시작 시 재실행하지 않음"));
+      panel.append(el("h3", "정밀 조사 예약"), el("p", "최근 관측에서 혼잡이 지속된 AP 대상 · 기존 수집과 동일한 보호 정책 적용 · 재시작 시 재실행하지 않음"));
       if (r) panel.append(reserve);
       panel.append(refresh, message, out);
       // The initial GET only reads receipts, never submits an investigation.
@@ -292,7 +292,7 @@ window.AwqmDiagnosticCharts = (() => {
                 control.addEventListener("click", () => openRadio(row.id));
               }
               const obsLabel = unified?.radioObservationText ? unified.radioObservationText(row) : (row.freshness === "observed" ? "최근 관측" : "오래됨 / 확인 불가");
-              const attLabel = unified?.radioAttestationText ? unified.radioAttestationText(row) : (row.quality === "local_operator_attested" ? "현장 승인 평가" : "현장 미승인");
+              const attLabel = unified?.radioAttestationText ? unified.radioAttestationText(row) : (row.quality === "local_operator_attested" ? "현장 검증 평가" : "현장 미검증");
               return [
                 row.ap_name,
                 row.controller,

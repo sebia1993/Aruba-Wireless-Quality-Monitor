@@ -17,7 +17,7 @@ from .collector import DENIED, UNSUPPORTED
 from .jobs import Jobs
 from .durable_jobs import JobJournalError
 from .client import client_table,station_stats,bss_table
-from .field_validation import version_identity,fingerprint
+from .field_validation import version_identity,fingerprint,pin_frame
 from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
 from .cluster import (
     MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,CLUSTER_COMMANDS,
@@ -138,6 +138,7 @@ class ControllerWorker:
         self.client_trail_obs=ClientTrailObservations(client_trail_approval) if live_detail and client_trail_approval is not None else None
         self.selected_detail_next=float("-inf")
         self._selected_last_run={}
+        self._selected_pair = None
         self.selected_detail_deferred=0
         self.retain_selected_history=False
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
@@ -167,6 +168,7 @@ class ControllerWorker:
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
     def _close(self):
+        self._selected_pair = None
         self.identity_frame=(None,None)
         if self.ap_ports:self.ap_ports.clear()
         if self.rf_summary:self.rf_summary.clear()
@@ -454,7 +456,7 @@ class ControllerWorker:
                 if next_due_at is not None:
                     self.desktop_schedule[cmd]={"interval":120,"next_due_at":int(next_due_at)}
 
-    def tick(self,cluster_load=False,*,prefer_manual=False,capture_cluster=None):
+    def tick(self,cluster_load=False,*,prefer_manual=False,capture_cluster=None,detail_only=False):
         """At most one command. No backlog replay or concurrent CLI."""
         if not self.lock.acquire(blocking=False):return None
         try:
@@ -462,6 +464,8 @@ class ControllerWorker:
             if self.maintenance_requested or self.schedule.paused or self.blocked or now<self.next_connect:
                 return None
             if self.session is None:
+                if detail_only:
+                    return None
                 try:
                     self.session=self.session_factory()
                     self.session.open()
@@ -479,7 +483,7 @@ class ControllerWorker:
                 now_mono=self.clock()
                 now_wall=int(self.wall())
                 for cmd in LOAD_COMMANDS:
-                    if cmd in self.disabled or not cluster_load:self.schedule.due[cmd]=float("inf")
+                    if cmd in self.disabled or MEMBERSHIP in self.disabled or not cluster_load:self.schedule.due[cmd]=float("inf")
                     elif self.schedule.due[cmd]==float("inf"):self.schedule.due[cmd]=now_mono
                 # Paired membership-before-load: if a load poll is due on a
                 # representative and latest membership is older than 15s (or
@@ -511,7 +515,7 @@ class ControllerWorker:
             priority = prefer_manual and self.manual_detail and any(
                 job.request_id.startswith("manual-") for job in self.jobs.pending(self.wall()))
             reading = self._detail_tick() if priority else None
-            p = self.schedule.next(self.clock()) if reading is None else None
+            p = self.schedule.next(self.clock()) if reading is None and not detail_only else None
             if self.schedule.last_skipped:
                 now_wall=int(self.wall())
                 for cmd,(_skip_mono,skip_reason) in list(self.schedule.last_skipped.items()):
@@ -680,6 +684,7 @@ class ControllerWorker:
                     "client_trail_evidence":self.client_trail_obs.project(self,fingerprint(self.session),int(self.wall())) if self.client_trail_obs else None,
                     "heartbeat_age_seconds":round(max(0,now-self.last_heartbeat),1)}
         finally:self.lock.release()
+    @pin_frame()
     def validated_detail_frame(self,now=None,*,blocking=False):
         """Return context- and freshness-verified D03/D07 records without blocking coordinator pulse."""
         if not self.lock.acquire(blocking=blocking):
@@ -890,20 +895,39 @@ class ControllerWorker:
         # Never expand the existing detail budget.
         candidates.sort(key=lambda c:(self._selected_last_run.get(c[0],float("-inf")),c[2].next_round,c[4]))
         eligible=[]
-        for key,kind,obj,parser,_idx in candidates:
-            if kind=="ap":
-                if not protection.allowed(Poll(obj.command,obj.interval,10,5,True),now):continue
-                sel=obj.select(self,key_fp,wall_now,now)
-                if sel is not None:eligible.append((key,kind,obj,parser,sel))
-            elif kind=="cluster":
-                sel=obj.select(self,key_fp,wall_now,now)
-                if sel is not None and protection.allowed(Poll(sel[0],obj.interval,10,5,True),now):
-                    eligible.append((key,kind,obj,parser,sel))
-            else:
-                sel=obj.select(self,key_fp,wall_now,now)
-                if sel is not None and protection.allowed(Poll(CLIENT_TRAIL,obj.interval,10,5,True),now):
-                    eligible.append((key,kind,obj,parser,sel))
+        # A first successful automatic D03/D07 may use the next shared slot once.
+        # The original context must still be current, and both receipts must fit
+        # the existing comparison window. All other decisions remain oldest-first.
+        pending, self._selected_pair = self._selected_pair, None
+        paired = False
+        with pin_frame():
+            for key,kind,obj,parser,_idx in candidates:
+                if kind=="ap":
+                    if not protection.allowed(Poll(obj.command,obj.interval,10,5,True),now):continue
+                    if pending is not None and pending[0] is obj:
+                        target = pending[1]
+                        previous = obj.records.get(target)
+                        if (previous and obj.approval.targets is None and obj.command not in self.detail_disabled
+                                and now >= obj.next_round and 0 < wall_now - previous[1] <= obj.interval
+                                and obj.context(self, target, key_fp, wall_now) == previous[0]):
+                            eligible.insert(0, (key, kind, obj, parser, (target, previous[0])))
+                            paired = True
+                            continue
+                    sel=obj.select(self,key_fp,wall_now,now)
+                    if sel is not None:eligible.append((key,kind,obj,parser,sel))
+                elif kind=="cluster":
+                    sel=obj.select(self,key_fp,wall_now,now)
+                    if sel is not None and protection.allowed(Poll(sel[0],obj.interval,10,5,True),now):
+                        eligible.append((key,kind,obj,parser,sel))
+                else:
+                    sel=obj.select(self,key_fp,wall_now,now)
+                    if sel is not None and protection.allowed(Poll(CLIENT_TRAIL,obj.interval,10,5,True),now):
+                        eligible.append((key,kind,obj,parser,sel))
         if not eligible:
+            # The service loop runs every 250 ms. Avoid rescanning the full
+            # inventory between polls when no automatic target is eligible.
+            if getattr(self.field_approval, "tag", "").startswith("auto:"):
+                self.selected_detail_next = now + 5
             self.selected_detail_deferred=0
             return None
         self.selected_detail_deferred=len(eligible)-1
@@ -940,6 +964,9 @@ class ControllerWorker:
                         if self.retain_selected_history and cmd in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS):
                             receipt=capture_selected_history(self,path,target,fingerprint(self.session),started,at)
                             if receipt is None:status="withheld"
+                        if (status == "success" and not paired and cmd in (AP_PORT, RADIO_STATS)
+                                and getattr(getattr(path, "approval", None), "targets", ()) is None):
+                            self._selected_pair = (path, target)
             # Generic engine ingestion must never treat these as client data.
             return Reading(cmd,status,int(self.wall()),generation=self.generation,selected_receipt=receipt)
         except Exception as exc:
@@ -1102,7 +1129,7 @@ class ControllerWorker:
                 if not self.live_detail:
                     self.detail_latest.pop(key,None);self.detail_latest[key]=reading
                     while len(self.detail_latest)>100:self.detail_latest.pop(next(iter(self.detail_latest)))
-                self.jobs.finish(job.job_id,"completed","field_validation_pending",self.wall())
+                self.jobs.finish(job.job_id,"completed","collection_completed",self.wall())
                 return reading
             except JobJournalError:
                 # Retry the receipt commit on explicit storage recovery. The

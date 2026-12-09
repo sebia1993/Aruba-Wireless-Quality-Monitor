@@ -128,7 +128,7 @@ class LiveClients:
                 index[r.radio_id]=context
                 evidence[r.ap_name,context]=(r.observed_at,s.field_connection)
             if not self.approvals[r.controller].automatic or now-self.last_plan.get(r.controller,-1e20)<60:continue
-            rows.append(dict(source="attested-radio",status="PERSISTENT",open_incident=True,complete=r.complete,
+            rows.append(dict(source="aos8-observed-radio" if s.field_tag.startswith("auto:") else "attested-radio",status="PERSISTENT",open_incident=True,complete=r.complete,
                 observed_at=r.observed_at,controller=r.controller,score=q["score"],clients=r.clients,
                 incident_first_at=q.get("incident_first_at"),
                 common_group=groups.get((r.controller,q.get("incident_id"),r.observed_at)),
@@ -186,7 +186,8 @@ class LiveClients:
             new.append((ident,dict(id=ident,radio_id=rid,ap_name=r.ap_name,controller=controller,band=r.band,
                 observed_at=reading.observed_at,health=d["health"],snr=d["ack_snr"],last_phy_rate=d["tx_rate"],
                 quality_score=score,quality_status=status,airtime=None,retry=None,candidate=None,
-                scope="locally_attested_client_table",valid_until=min(a.valid_until,snapshot.field_until),
+                scope="aos8_observed_client_table" if a.tag.startswith("auto:") else "locally_attested_client_table",
+                valid_until=min(a.valid_until,snapshot.field_until),
                 context=snapshot.field_connection,client_approval=self._client_approval_context(a),radio_epoch=r.epoch,network=self.token("network",d["ssid"]),association=self.token("association",json.dumps([d["bssid"],d["ssid"]])))))
         # No raw MAC, BSSID or SSID is retained by the client ledger.
         # A new detail observation replaces this AP's previous view. Missing
@@ -280,7 +281,7 @@ class LiveClients:
     def persist_correlations(self,incidents,radios,snapshots,quality,now):
         """Persist only aggregate RF03 evidence, never a client-level row.
         The first accepted summary per Radio observation is immutable.
-        Separate consent and the retention policy are mandatory.
+        Use the summary policy in force at observation time.
         """
         if not any(a.persist_aggregate and a.approved_at<=now<a.valid_until for a in self.correlation.approvals.values()):return 0
         rs=unambiguous_radios(radios)

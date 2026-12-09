@@ -63,7 +63,7 @@ class MonitorApList(RFSummary):
     def project(self, worker, key, now):
         self._prune_unapproved()
         rows = []
-        for target in self.approval.targets:
+        for target in self.targets:
             record = self.records.get(target)
             if not record:
                 continue
@@ -79,5 +79,5 @@ class MonitorApList(RFSummary):
                          "rf_coverage_verified": False,
                          "interference_cause_verified": False,
                          "service_impact_verified": False})
-        return {"configured": True, "selected_count": len(self.approval.targets),
+        return {"configured": True, "selected_count": len(self.targets),
                 "rows": rows, "field_validated": False}

@@ -17,7 +17,7 @@ class Selector:
         ranked=defaultdict(dict)
         groups_by_controller = defaultdict(dict)
         for r in rows:
-            if (r.get("source")!="attested-radio" or r.get("status")!="PERSISTENT" or
+            if (r.get("source") not in ("attested-radio","aos8-observed-radio") or r.get("status")!="PERSISTENT" or
                 not r.get("open_incident") or not r.get("complete") or
                 not 0<=now-r["observed_at"]<=90 or r["controller"] not in workers):
                 continue

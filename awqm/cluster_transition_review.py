@@ -1,6 +1,6 @@
 """CL02: bounded observation of an AAC change and RF quality difference.
 
-The existing physical Radio merger and committed, locally attested quality
+The existing physical Radio merger and committed, context-matched quality
 ledger are the sole inputs. Two non-overlapping complete cluster windows
 are required. An AAC change breaks the Radio epoch: compare separately
 observed gauge states only, never counter continuity, outage, failover
@@ -8,6 +8,7 @@ cause, or a verified root cause. Optional aggregate receipt archival never
 restores the live baseline. No new CLI or raw IDs.
 """
 import re
+from .quality_ledger import quality_scope
 from collections import defaultdict
 from copy import deepcopy
 from .controller_load_review import AP_ID
@@ -172,7 +173,7 @@ class ClusterTransitionReview:
                 or r.source!="aos8-cli-unvalidated" or not r.valid
                 or not AP_ID.fullmatch(r.ap_id) or not r.radio_id.startswith(r.ap_id+":")
                 or not re.fullmatch(r"[0-9]+",r.radio_id[len(r.ap_id)+1:],re.ASCII)
-                or q.get("scope")!="local_operator_attested_radio"
+                or q.get("scope")!=quality_scope(s.field_tag)
                 or q.get("observed_at")!=r.observed_at or q.get("approval")!=s.field_tag[:12]
                 or not now<q.get("valid_until",0)):
                 continue

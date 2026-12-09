@@ -69,6 +69,67 @@ class LiveNeighborTests(unittest.TestCase):
         n.ingest(replace(reading,data=[neighbor(1000,raw="48+")]),"w1",s[0],index,q,1005)
         self.assertIsNone(n.publish(r,s,q,1005)[r[0].radio_id]["rows"][0]["candidate"])
         self.assertEqual(n.publish(r,s,q,1100),{})
+    def test_automatic_overlap_stays_low_in_incident_history_and_normalized_replay(self):
+        from awqm.cause_inputs import _inspect_neighbor_view
+        from awqm.incident_reports import incident_csv, summary
+        with tempfile.TemporaryDirectory() as root:
+            st = Store(root, mode="diagnostic")
+            ledger = QualityLedger(st)
+            for t in (1000, 1180, 1360):
+                radios, snaps, frames, _ = data(t)
+                st.save_batch(radios)
+                quality = ledger.evaluate(radios, snaps, t, {r.radio_id:t for r in radios})
+            radio, snap = radios[0], snaps[0]
+            q = quality[radio.radio_id]
+            ctx = "|".join((snap.field_tag, snap.field_connection, radio.epoch))
+            policies = {key:replace(policy, blocks=None, timezone_minutes=None)
+                        for key, policy in approvals().items()}
+            live = LiveNeighbors(policies, ledger.incidents, key=b"fixture")
+            index = live.index(radios, snaps, frames, t)
+            raw = dict(neighbor(t), last_update_raw=datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S"))
+            live.ingest(Reading(COMMAND, "success", 1365, [raw], generation=1, target=B1),
+                        "w1", snap, index, quality, 1365)
+            detail = ledger.incidents.detail(q["incident_id"])
+            self.assertEqual(detail["evidence"]["neighbor_evidence"][0]["confidence"], "low")
+            views = live.publish(radios, snaps, quality, 1365)
+            self.assertIsNone(_inspect_neighbor_view(radio, snap, views, 1365)["explained"])
+            matches = live.current_matches_for(radio.radio_id)
+            normalized = {"rf07":dict(radio_id=radio.radio_id, observed_at=t, epoch_valid=True,
+                                       interference=40, noise=-75, neighbor_checked=True,
+                                       wifi_neighbor_explained=False, field_validated=True, overlap_ratio=1)}
+            ledger.incidents.record_normalized_candidates(
+                radio, q, ctx, 1366, normalized, neighbor_authoritative=True, current_neighbor_matches=matches)
+            self.assertFalse(ledger.incidents.reconcile_neighbors(radio, q, ctx, 1367, active_matches=matches))
+            detail = QualityLedger(st).incidents.detail(q["incident_id"])
+            self.assertIn("RF05", [c["code"] for c in detail["evidence"]["candidates"]])
+            self.assertEqual(detail["evidence"]["cause_evaluation"]["withheld"][0]["withhold_reason"],
+                             "neighbor_explanation_unclear")
+            for evidence in [detail["evidence"]] + [e["evidence"] for e in detail["timeline"]]:
+                for candidate in evidence["candidates"]:
+                    if candidate["code"] == "RF05":
+                        self.assertEqual(candidate["confidence"], "low")
+                        self.assertIn("observed_channel_overlap", candidate["basis"])
+                        self.assertNotIn("verified_receiving_radio_scope", candidate["basis"])
+                        self.assertNotIn("explicit_channel_block_overlap", candidate["basis"])
+            self.assertIn("낮은 신뢰도", summary(detail))
+            self.assertIn("low confidence", incident_csv(detail).decode("utf-8-sig"))
+
+    def test_neighbor_replay_recomputes_confidence_from_surviving_matches_per_code(self):
+        from awqm.incidents import Incidents
+        match = dict(ap_name="peer", band="5GHz", channel=44, width=40, snr=35, discovery="active",
+                     neighbor_at=1360, target_radio_at=1360, relation="same_block", overlap_mhz=40,
+                     candidate="RF05", confidence="medium")
+        low = dict(match, ap_name="other", confidence="low")
+        overlap = dict(low, candidate="RF06", relation="overlapping_block", overlap_mhz=20)
+        old = {"candidates":[dict(code="RF05", confidence="medium", basis=["verified_receiving_radio_scope"])]}
+        for matches, expected in (([low, overlap], {"RF05":"low", "RF06":"low"}),
+                                  ([match, overlap], {"RF05":"medium", "RF06":"low"}),
+                                  ([match, low], {"RF05":"low"})):
+            _, _, candidates = Incidents._sync_neighbor_evidence(old, matches, 1365)
+            self.assertEqual({c["code"]:c["confidence"] for c in candidates}, expected)
+            for item in candidates:
+                self.assertEqual("explicit_channel_block_overlap" in item["basis"], item["confidence"]=="medium")
+
     def test_incident_revision_and_masked_view(self):
         with tempfile.TemporaryDirectory() as root:
             st=Store(root,mode="diagnostic");l=QualityLedger(st)

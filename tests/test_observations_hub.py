@@ -1,5 +1,7 @@
 import json
 import ssl
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -450,6 +452,48 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(svc["unidentified"]["desktop_source_aps"]["count"], 0)
         self.assertTrue(all(r["ssids"] == [] and r["model"] is None for r in svc["rows"]))
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required to load the dashboard")
+    def test_quality_labels_distinguish_automatic_explicit_and_unmeasured(self):
+        script = """
+global.document = {body:{dataset:{}}}; global.window = {}; global.location = {hash:""};
+require("./awqm/static/unified.js");
+const label = window.AwqmUnified.radioAttestationText;
+console.log(JSON.stringify([
+  label({quality:"aos8_observed"}), label({attestation_status:"aos8_observed"}),
+  label({attestation_status:"attested"}), label({attestation_status:"not_evaluated"}),
+  label({attestation_status:"unattested",attestation_reason:"field_approval_expired"}),
+  window.AwqmUnified.clientQualityText({scope:"aos8_observed_client_table"}),
+  window.AwqmUnified.clientQualityText({scope:"locally_attested_client_table"}),
+  window.AwqmUnified.clientQualityText({})
+]));
+"""
+        result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
+                                check=True, capture_output=True, encoding="utf-8", timeout=10)
+        auto, observed, explicit, withheld, expired, client_auto, client_explicit, unknown = json.loads(result.stdout)
+        self.assertIn("현장 미검증", client_auto)
+        self.assertIn("현장 검증", client_explicit)
+        self.assertIn("미확인", unknown)
+        self.assertEqual(auto, observed)
+        self.assertIn("자동 평가", auto)
+        self.assertIn("현장 미검증", auto)
+        self.assertIn("현장 검증", explicit)
+        self.assertIn("평가 보류", withheld)
+        self.assertIn("만료", expired)
+
+    def test_automatic_radio_quality_is_not_promoted_to_field_validation(self):
+        row = next(r for r in self.view.rows if r["ap_name"] == "AP-NEW")
+        row.update(quality="aos8_observed", quality_score=74, risk_status="WATCH",
+                   approval_until=self.now + 60)
+        _, aps = self.ops.dispatch({"source": "/api/observations/aps"})
+        ap = next(r for r in aps["rows"] if r["ap_name"] == "AP-NEW")
+        self.assertEqual(ap["attestation_status"], "aos8_observed")
+        _, details = self.ops.dispatch({"source": "/api/observations/ap?id=" + ap["id"]})
+        radio = next(r for r in details["radios"] if r["ap_name"] == "AP-NEW")
+        self.assertEqual(radio["quality"], "aos8_observed")
+        self.assertEqual(radio["quality_score"], 74)
+        self.assertEqual(radio["risk_status"], "WATCH")
+        self.assertEqual(radio["attestation_status"], "aos8_observed")
+
     def test_ap_detail_five_sections_and_service_vs_desktop_boundaries(self):
         # Enable attested client on AP-NEW and another client on OTHER-AP
         self._publish_base(
@@ -576,6 +620,9 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertFalse(desk["attested_detail"]["enabled"])
         self.assertEqual(desk["attested_detail"]["rows"], [])
         cap = desk["capability_disclosure"]
+        self.assertFalse(cap["station_retry_stats"]["requires_separate_approval"])
+        self.assertNotIn("승인", cap["attested_health_snr"]["scope"])
+        self.assertNotIn("승인", cap["station_retry_stats"]["scope"])
         self.assertFalse(cap["client_airtime"]["supported"])
         self.assertFalse(cap["client_airtime"]["collected"])
         self.assertFalse(cap["association_history"]["permitted"])
@@ -602,6 +649,17 @@ class ObservationsHubUnitTests(unittest.TestCase):
         admin = summarize_clients(self.view, self.ops.overview, source="service", role="admin")
         self.assertTrue(admin["capability_disclosure"]["association_history"]["permitted"])
         self.assertFalse(admin["capability_disclosure"]["association_history"]["enabled"])
+
+    def test_station_capability_is_separate_from_client_table(self):
+        view = SimpleNamespace(association_history=None)
+        for enabled in (False, True, None):
+            with self.subTest(enabled=enabled):
+                view.clients_page = Mock(return_value={"enabled": True, "station_enabled": enabled})
+                result = summarize_clients(view, lambda *_: {}, source="desktop", role="local")
+                cap = result["capability_disclosure"]
+                self.assertTrue(cap["attested_health_snr"]["enabled"])
+                self.assertIs(cap["station_retry_stats"]["enabled"], enabled)
+                self.assertFalse(result["field_validated"])
 
     def test_common_diagnostics_zero_ssh_and_no_raw_cli_leak(self):
         status, desk = self.ops.dispatch({"source": "/api/observations/diagnostics"})

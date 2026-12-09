@@ -1,18 +1,20 @@
-"""Optional, field-attested BSSID-scoped RF neighbor investigation.
+"""BSSID-scoped RF neighbor investigation with optional site-specific settings.
 
-No neighbor MAC/SSID or raw CLI is persisted or published. Local approval
-must verify BSSID query receiving-radio scope, timestamp and exact channel
-block semantics. Neither proximity nor a matching channel proves a cause.
+No neighbor MAC/SSID or raw CLI is persisted or published. Neither proximity
+nor a matching channel proves a cause.
 """
 from dataclasses import dataclass
 from datetime import datetime,timezone,timedelta
 import hashlib,hmac,json,secrets,time
 from collections import defaultdict
 from .service_config import safe_path
-from .aos8 import channel_info
+from .aos8 import channel_info, ParseError
+from .ap_detail_evidence import Channel, _segment
 from .rf_neighbors import ChannelBlock,candidate,overlap
 
 COMMAND="show ap arm neighbors bssid"
+RADIO_SCAN_INTERVAL = 300
+OBSERVED_PAIR_MAX_GAP = RADIO_SCAN_INTERVAL + 60
 CHECKS=frozenset(("neighbor_layout","bssid_query_receiving_radio_scope","discovered_bssid_mapping",
     "channel_block_semantics","ota_update_timezone","device_clock_sync","discovery_semantics","read_only_permission"))
 
@@ -22,18 +24,42 @@ class NeighborApproval:
     approved_at:int
     valid_until:int
     automatic:bool
-    timezone_minutes:int
-    blocks:dict
+    timezone_minutes:int | None
+    blocks:dict | None
     def permits(self,tag,at,now):
         return tag==self.radio_tag and self.approved_at<=at<=now<self.valid_until
     def block(self,band,raw,width=None):
         if not isinstance(raw,str):return None
+        if self.blocks is None:
+            # Derive only contiguous, unambiguous AOS 8 channels. Cross-check
+            # the independently acquired BSS width against the Radio suffix.
+            raw = raw.rstrip("*")
+            try:
+                primary, size = channel_info(raw)
+            except ParseError:
+                return None
+            if not size or width != size:
+                return None
+            suffix = raw[-1] if raw.endswith(("+","-")) else None
+            span = _segment(Channel(band, primary, size, suffix))
+            if not span:
+                return None
+            if band == "2.4GHz":
+                channels = (primary,) if size == 20 else tuple(sorted((primary, primary + (4 if suffix == "+" else -4))))
+            else:
+                base = 5000 if band == "5GHz" else 5950
+                channels = tuple((mhz-base)//5 for mhz in range(span[0]+10,span[1],20))
+            block = ChannelBlock(band, primary, channels, True)
+            return block if block.span() is not None else None
         b=self.blocks.get((band,raw.rstrip("*")))
         if b is None or width is not None and width!=20*len(b.subchannels):return None
         return b
     def timestamp(self,raw):
         if raw is None:return None
         try:
+            if self.timezone_minutes is None:
+                # Local wall time is a convention, not proof of clock sync.
+                return int(datetime.strptime(raw,"%Y-%m-%d %H:%M:%S").timestamp())
             return int(datetime.strptime(raw,"%Y-%m-%d %H:%M:%S").replace(
                 tzinfo=timezone(timedelta(minutes=self.timezone_minutes))).timestamp())
         except (TypeError,ValueError,OverflowError):return None
@@ -88,6 +114,7 @@ class LiveNeighbors:
         self.approvals=dict(approvals);self.incidents=incidents
         self.key=key or secrets.token_bytes(32);self.rows={};self.last={};self.last_round={};self.views={}
         self.invalidation_reasons={};self.clear_history={}
+        self._observed_prior = {}
     def token(self,bssid):
         return hmac.new(self.key,bssid.encode("ascii"),hashlib.sha256).hexdigest()[:24]
     def attested(self,r,s,now,auto=False):
@@ -127,7 +154,7 @@ class LiveNeighbors:
         by=defaultdict(dict)
         for b,(r,s,block) in index.items():
             if block is None or not self.eligible(r,s,quality.get(r.radio_id),now,True):continue
-            if now-self.last.get(r.radio_id,-1e20)<300 or now-self.last_round.get(r.controller,-1e20)<60:continue
+            if now-self.last.get(r.radio_id,-1e20)<RADIO_SCAN_INTERVAL or now-self.last_round.get(r.controller,-1e20)<60:continue
             group=by[r.controller];rank=(quality[r.radio_id]["score"],-(r.clients or 0),r.radio_id,b)
             if r.ap_id not in group or rank<group[r.ap_id][0]:group[r.ap_id]=(rank,b,r)
         planned=[]
@@ -146,6 +173,41 @@ class LiveNeighbors:
                 self.last[r.radio_id]=now;self.last_round[name]=now;remaining-=1;active_ap.add(r.ap_id)
                 planned.append(j.job_id)
         return planned
+
+    def _observed_pair(self, reading, index, selected, now):
+        """Match two positive, aligned disjoint scans without extending a live view."""
+        first, source, block = index[reading.target]
+        previous = self._observed_prior.pop(first.radio_id, None)
+        at = reading.observed_at
+        if (not selected or len(selected) != len(reading.data) or not source.field_connection
+                or first.channel != block.primary or abs(at - first.observed_at) > 30
+                or any(row["relation"] != "disjoint" or not row["target_id"] for row in selected)):
+            return None
+        peers = []
+        for row in reading.data:
+            peer, snapshot, channel = index[row["bssid"]]
+            stamp = self.approvals[first.controller].timestamp(row["last_update_raw"])
+            if (peer.ap_id == first.ap_id or not snapshot.field_connection
+                    or row["discovery"] != "active" or row["band"] != peer.band
+                    or row["primary_channel"] != peer.channel or channel.primary != peer.channel
+                    or row["width_candidate"] != 20 * len(channel.subchannels)
+                    or stamp is None or not 0 <= now - stamp <= 90
+                    or max(at, stamp, first.observed_at, peer.observed_at)
+                    - min(at, stamp, first.observed_at, peer.observed_at) > 30):
+                return None
+            peers.append((self.token(row["bssid"]), peer.radio_id, peer.controller, peer.epoch,
+                          snapshot.field_connection, snapshot.field_tag))
+        scope = (first.controller, first.epoch, source.field_connection, source.field_tag,
+                 self.token(reading.target), sorted(peers))
+        # Keep only a timestamp and a digest of the scan context across the five-minute gap.
+        digest = hashlib.sha256(json.dumps(scope).encode()).digest()
+        self._observed_prior[first.radio_id] = at, digest
+        if len(self._observed_prior) > 100:
+            del self._observed_prior[next(iter(self._observed_prior))]
+        if previous and previous[1] == digest and 1 <= at - previous[0] <= OBSERVED_PAIR_MAX_GAP:
+            return previous[0], at
+        return None
+
     def ingest(self,reading,controller,snapshot,index,quality,now):
         source=index.get(reading.target)
         if not source:return
@@ -156,6 +218,7 @@ class LiveNeighbors:
         if (reading.status!="success" or not snapshot or snapshot.field_connection!=s.field_connection
             or not 0<=now-reading.observed_at<=30 or block is None or not self.eligible(first,s,quality.get(first.radio_id),now)):
             self.clear_history.pop((first.radio_id,s.field_connection),None)
+            self._observed_prior.pop(first.radio_id, None)
             return
         a=self.approvals[controller]
         values=[]
@@ -173,7 +236,9 @@ class LiveNeighbors:
                 if b and self.attested(r,other,now) and n["channel_raw"].rstrip("*")==r.epoch.rsplit(":",1)[-1].rstrip("*"):
                     target_id=r.radio_id;target_context=other.field_connection
                     target_until=min(other.field_until,self.approvals[r.controller].valid_until)
-                    result=candidate(first,r,block,b,n,now,neighbor_at=stamp,mapping_verified=True,field_validated=True,
+                    automatic = a.blocks is None or self.approvals[r.controller].blocks is None
+                    result=candidate(first,r,block,b,n,now,neighbor_at=stamp,mapping_verified=True,
+                                     field_validated=not automatic, observed=automatic,
                                      first_persistent=True,second_persistent=self.eligible(r,other,quality.get(r.radio_id),now))
                     q=quality.get(r.radio_id,{})
                     if (result["candidate"] in ("RF05","RF06") and q.get("incident_id")
@@ -190,8 +255,9 @@ class LiveNeighbors:
         truncated=len(values)>100
         self.rows[first.radio_id]={"radio_at":first.observed_at,"context":s.field_connection,
             "observed_at":reading.observed_at,"until":min(a.valid_until,s.field_until),"rows":selected,"truncated":truncated}
+        self.rows[first.radio_id]["observed_pair"] = self._observed_pair(reading, index, selected, now)
         clear_key=(first.radio_id,s.field_connection)
-        is_clear=(not truncated and all(
+        is_clear=(a.blocks is not None and not truncated and all(
             x.get("candidate") not in ("RF05","RF06")
             and x.get("relation")=="disjoint"
             and x.get("reason") not in ("neighbor_not_mapped_or_attested","target_context_changed",
@@ -236,7 +302,7 @@ class LiveNeighbors:
         if info and info[0]==radio.observed_at and info[1]==snapshot.field_connection:
             return info[2]
         return None
-    def validated_rf07_window(self,radio,snapshot,now):
+    def validated_rf07_window(self,radio,snapshot,now,*,observed=False):
         """Return (start, end) of consecutive verified non-truncated clear scans, never fabricating overlap."""
         if snapshot is None or not getattr(snapshot,"field_connection",None):
             return None
@@ -253,12 +319,21 @@ class LiveNeighbors:
                                       "target_congestion_not_current")
                for x in rows):
             return None
+        if observed or self.approvals[radio.controller].blocks is None:
+            pair = self.rows.get(radio.radio_id, {}).get("observed_pair")
+            if (not pair or not rows or pair[1] != view["observed_at"]
+                    or not self.attested(radio, snapshot, now)
+                    or any(not 0 <= now - row["neighbor_at"] <= 90 for row in rows)):
+                return None
+            return pair
         hist=self.clear_history.get((radio.radio_id,snapshot.field_connection))
         if not hist or hist[1]!=view["observed_at"] or not 1<=hist[1]-hist[0]<=180:
             return None
         return hist
     def publish(self,radios,snapshots,quality,now,*,reconcile_incidents=True):
         rs={r.radio_id:r for r in radios};by={s.controller:s for s in snapshots}
+        self._observed_prior = {rid: prior for rid, prior in self._observed_prior.items()
+                                if 0 <= now - prior[0] <= OBSERVED_PAIR_MAX_GAP}
         kept_rows={}
         for k,v in self.rows.items():
             if 0<=now-v["observed_at"]<=180 and now<v["until"]:
@@ -274,6 +349,7 @@ class LiveNeighbors:
             if s.field_connection!=v["context"]:
                 self.invalidation_reasons[rid]=(r.observed_at,s.field_connection,"context_mismatch")
                 self.clear_history.pop((rid,v["context"]),None)
+                self._observed_prior.pop(rid, None)
                 continue
             if r.observed_at!=v["radio_at"]:
                 continue
@@ -337,3 +413,4 @@ class LiveNeighbors:
         return self.views
     def clear(self):
         self.rows.clear();self.views={};self.invalidation_reasons.clear();self.clear_history.clear()
+        self._observed_prior.clear()

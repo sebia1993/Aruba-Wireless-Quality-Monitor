@@ -51,7 +51,7 @@ OBSERVATION_ATTENTION_REASON_LABELS = {
     "all_metrics_missing": "사용률·간섭률·NF 유효 측정값 없음",
     "no_observations_in_scope": "선택 범위에 저장된 Radio 관측 없음",
     "partial_coverage": "일부 Radio만 완전 평가됨 (부분 coverage)",
-    "field_approval_missing_or_expired": "현장 품질 승인 미구성 또는 만료로 정식 평가 보류",
+    "field_approval_missing_or_expired": "현재 연결에서 유효한 품질 평가 없음",
     "candidate_period_unconfirmed": "해당 관측의 실효 수집 주기 미확인",
     "candidate_period_elapsed": "해당 관측의 수집 주기 3회 경과",
     "stale_or_unconfirmed": "현재 유효한 관측 미확인",
@@ -269,6 +269,7 @@ def summarize_radio_attention(
     normal_reference_count = 0
     incomplete_count = 0
     unattested_eligible_rows = 0
+    observed_rows = 0
     first_unavailable_reason = None
     candidates = []
 
@@ -280,7 +281,9 @@ def summarize_radio_attention(
                 first_unavailable_reason = obs_eval["reason"]
             continue
         eligible_rows += 1
-        if row_cls.get("attestation_status") != "attested":
+        if row_cls.get("attestation_status") == "aos8_observed":
+            observed_rows += 1
+        elif row_cls.get("attestation_status") != "attested":
             unattested_eligible_rows += 1
         if st == "unmeasured":
             unmeasured_rows += 1
@@ -413,7 +416,8 @@ def summarize_radio_attention(
         "attested_policy": {
             "reference_only": False,
             "field_validated": False,
-            "basis": "local_operator_attested_radio_quality_only",
+            "basis": "current_radio_quality",
+            "observed_rows": observed_rows,
             "reason": attested_reason,
             "scope_rows": scope_rows,
             "assessed_rows": attested_assessed_rows,

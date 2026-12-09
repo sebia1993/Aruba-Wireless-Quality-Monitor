@@ -74,7 +74,7 @@ class RadioStats(RFSummary):
                 if type(r[0]) is int and r[0] in (0, 1, 2)]
 
     def context(self, worker, target, key, now):
-        if target[:2] not in self.approval.targets:
+        if target[:2] not in self.targets:
             return None
         return next((ctx for t, ctx in self.candidates(worker, target[:2], key, now)
                      if t == target), None)
@@ -82,10 +82,11 @@ class RadioStats(RFSummary):
     def select(self, worker, key, now, monotonic):
         if monotonic < self.next_round or COMMAND in worker.detail_disabled:
             return None
-        choices = [x for ap in self.approval.targets
+        self._select_targets(worker, key, now)
+        choices = [x for ap in self.targets
                    for x in self.candidates(worker, ap, key, now)]
         for target, context in sorted(choices,
-                key=lambda x: (self.next_ap.get(x[0], float("-inf")), x[0])):
+                key=lambda x: self._priority(x[0])):
             if monotonic >= self.next_ap.get(target, float("-inf")):
                 return target, context
         return None
@@ -117,7 +118,7 @@ class RadioStats(RFSummary):
         """Return one context- and freshness-verified D03 record for exact (ap_name, binding, radio_id)."""
         self._prune_unapproved(self.previous_records)
         if (not isinstance(target, tuple) or len(target) != 3
-                or target[:2] not in self.approval.targets
+                or target[:2] not in self.targets
                 or type(target[2]) is not int or target[2] not in (0, 1, 2)
                 or COMMAND in worker.detail_disabled):
             return None
@@ -168,5 +169,5 @@ class RadioStats(RFSummary):
                          "radio_binding_verified": False, "advanced_layout_verified": False,
                          "completeness_verified": False, "sample_time_verified": False,
                          "counter_epoch_verified": False})
-        return {"configured": True, "selected_count": len(self.approval.targets),
+        return {"configured": True, "selected_count": len(self.targets),
                 "rows": rows, "field_validated": False}

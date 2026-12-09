@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 
+from .automatic_targets import current_controller
 from .cluster_history import COMMAND as HISTORY
 from .cluster_peer_observations import HEARTBEAT, VLAN_PROBE
 from .service_config import safe_path
@@ -25,6 +26,7 @@ class ClusterPeerApproval:
     approved_at: int
     valid_until: int
     commands: tuple
+    automatic: bool = False
 
     def permits(self, tag, observed_at, now):
         return (tag == self.radio_tag and type(observed_at) is int and type(now) is int
@@ -98,6 +100,9 @@ class ClusterPeerObservations:
                 or worker.session is None or worker.field_approval is None
                 or cmd not in self.approval.commands or cmd in worker.detail_disabled
                 or not key):
+            return None
+        if ((self.approval.automatic or worker.field_approval.tag.startswith("auto:"))
+                and (self.approval.controller != worker.controller or not current_controller(worker, key, now))):
             return None
         membership = worker.latest.get("show lc-cluster group-membership")
         if (membership is None or worker.outcomes.get("show lc-cluster group-membership") is not membership

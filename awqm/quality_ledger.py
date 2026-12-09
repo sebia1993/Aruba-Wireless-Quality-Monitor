@@ -1,13 +1,18 @@
-"""Persist locally-attested Radio quality separately from raw telemetry.
+"""Persist session-observed and locally attested Radio quality separately from raw telemetry.
 
 Never changes the diagnostic provenance of raw data. No client cause or service
-impact is inferred. Only a current, matched, locally approved Radio observation
+impact is inferred. Only a current, matched Radio observation
 can be published as a policy evaluation.
 """
 import json
 from dataclasses import asdict,replace
 from .analysis import State,advance,radio_score
 from .incidents import Incidents
+
+def quality_scope(tag):
+    """Keep session observations separate from an operator's manifest."""
+    return "aos8_observed_radio" if tag.startswith("auto:") else "local_operator_attested_radio"
+
 
 class QualityLedger:
     def __init__(self,store):
@@ -83,6 +88,6 @@ class QualityLedger:
                 results[r.radio_id]=(context,{"observed_at":r.observed_at,"score":score,"incident_id":incident,
                     "incident_first_at":start,
                     "status":state.status,"approval":s.field_tag[:12],"valid_until":s.field_until,
-                    "policy":"balanced-radio-v1","scope":"local_operator_attested_radio"})
+                    "policy":"balanced-radio-v1","scope":quality_scope(s.field_tag)})
         self.cache=results
         return {k:v[1] for k,v in results.items()}
