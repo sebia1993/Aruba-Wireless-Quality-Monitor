@@ -206,7 +206,7 @@ def missing_capture_editor(browser, url):
 
 
 def verify():
-    with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp) / "desktop") as (base, token, devices):
+    with TemporaryDirectory() as tmp, sync_playwright() as pw, server(Path(tmp) / "desktop", core_only=False) as (base, token, devices):
         devices.dispatch(dict(action="configure", username="fixture", password="fixture-only-password",
                               remember=False, hosts=["192.0.2.11", "192.0.2.12"]))
         devices.dispatch({"action": "start_all"})

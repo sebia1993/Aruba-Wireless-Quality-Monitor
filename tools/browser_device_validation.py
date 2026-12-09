@@ -127,9 +127,9 @@ class Monitor:
 
 
 @contextmanager
-def server(root):
+def server(root, *, core_only=True):
     profiles = Profiles(root)
-    devices = DeviceWeb(profiles, Monitor(profiles))
+    devices = DeviceWeb(profiles, Monitor(profiles), core_only=core_only)
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
         worker = threading.Thread(target=http.serve_forever, daemon=True)

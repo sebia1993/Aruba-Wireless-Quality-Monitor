@@ -116,7 +116,8 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 snap=ControllerSnapshot("w1",at,[],[],[],field_tag="test-attestation",
                     field_until=t+3600,field_connection="test-session",field_profile="safe")
                 quality=ledger.evaluate([r],[snap],at,{r.radio_id:at})
-            view=DiagnosticView(s,time.time,incidents=ledger.incidents)
+            # Keep observation age deterministic across a long sequence of HTTPS requests.
+            view=DiagnosticView(s,lambda:t,incidents=ledger.incidents)
             view.publish({"coherent_controllers":1},[(r.radio_id,t)],quality=quality)
             audit=AuditLog(p/"audit.db")
             auth_time=[1000.0]
@@ -608,7 +609,7 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(req("POST","/api/manual-jobs/reserve",urlencode(reserve),form)[0],401)
                 self.assertEqual(req("POST","/api/manual-jobs/reserve",urlencode({**reserve,"csrf":"bad"}),{**form,**h})[0],401)
                 status,_,raw=req("POST","/api/manual-jobs/reserve",urlencode(reserve),{**form,**h})
-                self.assertEqual(status,200);receipt=json.loads(raw)
+                self.assertEqual(status,200,raw);receipt=json.loads(raw)
                 self.assertEqual(receipt["status"],"queued")
                 self.assertEqual(json.loads(req("POST","/api/manual-jobs/reserve",urlencode(reserve),{**form,**h})[2])["receipt_id"],receipt["receipt_id"])
                 cancel={"csrf":csrf,"epoch":reserve["epoch"],"receipt_id":receipt["receipt_id"]}

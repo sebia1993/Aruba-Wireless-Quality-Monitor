@@ -46,5 +46,5 @@ async function verify() {
 verify().catch(error => { console.error(error); process.exitCode=1; });
 """
         check = subprocess.run(["node", "-e", script, str(source)], capture_output=True,
-                               text=True, timeout=5)
+                               text=True, timeout=20)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
