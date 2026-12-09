@@ -19,6 +19,21 @@ class TerminalStreamTests(unittest.TestCase):
         session.open()
         return session
 
+    def test_session_trace_records_only_bounded_categorical_boundaries(self):
+        from awqm.cli_response import TerminalState
+
+        channel = InteractiveChannel([
+            b"synthetic banner password: secret 02:00:00:00:00:01\r\n",
+            b"(lab) *#",
+        ])
+        session = self.open(channel)
+        self.assertEqual(session.prompt, "(lab)")
+        trace = session.terminal_trace()
+        self.assertEqual(trace, (TerminalState.AUTH_BANNER, TerminalState.PROMPT_BOUNDARY,
+                                 TerminalState.QUIET_WINDOW))
+        self.assertNotIn("secret", repr(trace))
+        self.assertNotIn("02:00", repr(trace))
+
     def test_cursor_and_display_tabs(self):
         raw = "Seoul:\tAP\r\n한글\tX\x1b[4C끝\r\ne\u0301\tX\x1b[C!\x1b[0C?"
         expected = "Seoul:  AP\n한글    X    끝\ne\u0301       X ! ?"

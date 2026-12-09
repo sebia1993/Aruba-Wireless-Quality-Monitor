@@ -5,7 +5,7 @@ import select
 import threading
 import time
 from .cli_display import MAX_NORMALIZED_CHARS, TerminalOutputLimit, TerminalStructureUncertain, end_column
-from .cli_response import CliReply, ParseContext, ParseDiagnostics, ReceiveEvidence
+from .cli_response import CliReply, ParseContext, ParseDiagnostics, ReceiveEvidence, TerminalStateMachine
 from .cli_sanitize import (
     ANSI, CAPTURE_METRIC_NAMES, PROMPT, RawCaptureMetrics, normalize_terminal_body,
     parse_echo_line, pending_pager_prefix,
@@ -269,6 +269,19 @@ class ShellSession:
         self._command_sequence = 0
         self.lock = threading.Lock()
         self._cancel = threading.Event()
+        self._terminal_state = TerminalStateMachine()
+
+    def terminal_trace(self):
+        """Return recent receive state events as an immutable metadata snapshot."""
+        return self._terminal_state.trace()
+
+    def _confirm_terminal_boundary(self, deadline, *, pager):
+        self._terminal_state.candidate(pager=pager)
+        self._wait_boundary_quiet(.04, deadline)
+        if self._cancel.is_set() or self.channel.recv_ready():
+            self._terminal_state.resume_body()
+            return False
+        return True
 
     def _wait_ready(self, max_wait):
         """Wait up to max_wait seconds for channel readability using select() when supported."""
@@ -328,6 +341,7 @@ class ShellSession:
         )
 
     def _receive(self, timeout, idle_timeout, *, allow_pager=True, prompt_only=False, command_key="", capture=None):
+        self._terminal_state.begin(prompt_only=prompt_only)
         start = self.clock()
         last = start
         size = 0
@@ -424,8 +438,7 @@ class ShellSession:
                     raise ShellError("CLI display size limit", reason_code=diag.reason_code, diagnostics=diag) from None
                 prefix = pending_pager_prefix(page, clean) if allow_pager else None
                 if prefix is not None:
-                    self._wait_boundary_quiet(.04, deadline)
-                    if self._cancel.is_set() or self.channel.recv_ready():
+                    if not self._confirm_terminal_boundary(deadline, pager=True):
                         continue
                     if len(completed_pages) >= 1000:
                         diag = boundary_diagnostics("pager_limit", "CAPTURE_INCOMPLETE")
@@ -445,6 +458,7 @@ class ShellSession:
                         diag = boundary_diagnostics("disconnected", "CAPTURE_INCOMPLETE")
                         raise ShellDisconnected("SSH channel closed", reason_code=diag.reason_code,
                                                 diagnostics=diag) from None
+                    self._terminal_state.resume_body()
                     continue
                 body, _, line = clean.rstrip(" \t\n").rpartition("\n")
                 prompt = PROMPT.fullmatch(line)
@@ -457,8 +471,7 @@ class ShellSession:
                     if self.prompt in (None, label):
                         # A split data line can momentarily end in a full prompt.
                         # Give pending SSH segments a bounded chance to disprove it.
-                        self._wait_boundary_quiet(.04, deadline)
-                        if self._cancel.is_set() or self.channel.recv_ready():
+                        if not self._confirm_terminal_boundary(deadline, pager=False):
                             continue
                         self.prompt = label
                         elapsed = int(round(max(0.0, (self.clock() - start) * 1000)))

@@ -4,7 +4,9 @@ This module intentionally holds only data structures, allowlisted reason codes,
 diagnostics serialization, and the legacy session adapter. It must not import
 SSH libraries or command-specific CLI parsers.
 """
+from collections import deque
 from dataclasses import dataclass, field
+from enum import Enum
 import inspect
 import json
 
@@ -12,6 +14,44 @@ from . import __version__
 from .cli_observation import new_run_id
 from .cli_structure import inspect_structure, public_structure
 from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
+
+class TerminalState(Enum):
+    AUTH_BANNER = "auth_banner"
+    OUTPUT = "output"
+    PAGING = "paging"
+    PROMPT_BOUNDARY = "prompt_boundary"
+    QUIET_WINDOW = "quiet_window"
+
+
+class TerminalStateMachine:
+    """Receive-boundary states with a memory-only trace of enum values.
+
+    The trace never receives terminal bytes, passwords, MACs, or identifiers.
+    The caller remains responsible for verified prompt and pager recognition.
+    """
+
+    def __init__(self, trace_limit=64):
+        self._trace = deque(maxlen=trace_limit)
+        self._body_state = TerminalState.OUTPUT
+
+    def _transition(self, state):
+        if not self._trace or self._trace[-1] is not state:
+            self._trace.append(state)
+
+    def begin(self, *, prompt_only):
+        self._body_state = TerminalState.AUTH_BANNER if prompt_only else TerminalState.OUTPUT
+        self._transition(self._body_state)
+
+    def candidate(self, *, pager):
+        self._transition(TerminalState.PAGING if pager else TerminalState.PROMPT_BOUNDARY)
+        self._transition(TerminalState.QUIET_WINDOW)
+
+    def resume_body(self):
+        self._transition(self._body_state)
+
+    def trace(self):
+        return tuple(self._trace)
+
 
 VALID_SOURCES = frozenset(("ssh", "offline", "synthetic", "legacy"))
 VALID_PROMPT_STATUS = frozenset(("matched", "absent", "lost"))
