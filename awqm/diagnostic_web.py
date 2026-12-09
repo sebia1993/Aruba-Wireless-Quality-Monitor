@@ -24,7 +24,7 @@ from .operations_queries import READ_PATHS, query_fields, read_query
 from .operations_capacity import Capacity
 from .operations_overview import summarize
 from .operations_shell import APP_ICON, operations_shell
-from .manual_jobs import ManualReservations,ReservationRejected
+from .manual_jobs import ManualReservations,ReservationRejected,preset_snapshot
 from .operations import OperationConflict,OperationRejected
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
@@ -352,6 +352,11 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     )
                     audit.record(s.username,event,target)
                     self._attachment(render())
+                elif path.path=="/api/manual-jobs/preset":
+                    if s.role not in ("operator", "admin"):raise AuthDenied("role denied")
+                    q=self._query(path,{"preset","id"})
+                    audit.record(s.username,"manual_diagnostic_preset")
+                    self._json(200,preset_snapshot(view,q["preset"],q["id"],view.clock()))
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
                 elif self.path=="/api/interests":

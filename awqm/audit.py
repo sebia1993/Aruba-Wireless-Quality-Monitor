@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import RLock
 from contextlib import contextmanager
 
-EVENTS=frozenset(("login","denied","logout","collection_reauth","reauth_denied","history","report_download","export_csv","export_html","admin_status","incident_detail","incident_as_of","client_view","incident_summary","incident_csv","incident_html","neighbor_view","ap_radio_view","ap_inventory_search","association_history","selected_history","cl02_history","cl02_csv","cl02_html","manual_job_request","manual_job_cancel","manual_investigation","manual_investigation_csv","manual_investigation_html","interest_list","interest_add","interest_remove","rf_radio_detail","rf_export_xlsx","rf_export_html"))
+EVENTS=frozenset(("login","denied","logout","collection_reauth","reauth_denied","history","report_download","export_csv","export_html","admin_status","incident_detail","incident_as_of","client_view","incident_summary","incident_csv","incident_html","neighbor_view","ap_radio_view","ap_inventory_search","association_history","selected_history","cl02_history","cl02_csv","cl02_html","manual_job_request","manual_job_cancel","manual_diagnostic_preset","manual_investigation","manual_investigation_csv","manual_investigation_html","interest_list","interest_add","interest_remove","rf_radio_detail","rf_export_xlsx","rf_export_html"))
 
 class AuditLog:
     def __init__(self,path,clock=time.time):

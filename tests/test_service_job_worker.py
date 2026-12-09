@@ -1,0 +1,102 @@
+"""Service worker admission and bounded shutdown use only local synthetic processes."""
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+import subprocess
+import sys
+import unittest
+
+from awqm.winservice import ServiceWorkerJob, run_job_worker
+
+
+class FakeContext:
+    def __init__(self, log, *, linger=False):
+        self.log, self.linger = log, linger
+
+    def Event(self):
+        return Event()
+
+    def Process(self, *, target, args, name):
+        gate, stop, ready = args[1:]
+        ctx = self
+        class Process:
+            pid = 123
+            exitcode = None
+            def start(self):
+                ctx.log.append(("start", gate.is_set()))
+            def is_alive(self):
+                return self.exitcode is None
+            def join(self, timeout):
+                if gate.is_set() and not stop.is_set():
+                    ready.set()
+                if stop.is_set() and not ctx.linger:
+                    self.exitcode = 0
+            def terminate(self):
+                ctx.log.append(("terminate-spawned-only", self.pid))
+                self.exitcode = -1
+            def close(self):
+                ctx.log.append(("worker-closed", self.pid))
+        self.worker = Process()
+        self.gate = gate
+        return self.worker
+
+
+class ServiceJobWorkerTests(unittest.TestCase):
+    def test_worker_starts_collection_only_after_job_assignment(self):
+        log = []
+        context = FakeContext(log)
+        stop = Event()
+        job = SimpleNamespace(attach=lambda pid: log.append(("job-attached", pid, context.gate.is_set())),
+                              close=lambda: log.append(("job-closed",)))
+        def ready():
+            log.append(("sgc-ready", context.gate.is_set()))
+            stop.set()
+        run_job_worker(Path("synthetic"), stop, ready, context=context, job_factory=lambda: job)
+        self.assertEqual(log, [("start", False), ("job-attached", 123, False),
+                               ("sgc-ready", True), ("job-closed",), ("worker-closed", 123)])
+
+    def test_assignment_failure_never_opens_the_collection_gate(self):
+        log = []
+        context = FakeContext(log)
+        def forbidden(pid):
+            raise OSError("fixture assignment denied")
+        job = SimpleNamespace(attach=forbidden, close=lambda: log.append(("job-closed",)))
+        with self.assertRaises(OSError):
+            run_job_worker(Path("synthetic"), Event(), self.fail, context=context, job_factory=lambda: job)
+        self.assertFalse(context.gate.is_set())
+        self.assertEqual(log, [("start", False), ("job-closed",),
+                               ("terminate-spawned-only", 123), ("worker-closed", 123)])
+
+    def test_timed_out_child_is_terminated_by_the_job_before_extra_cleanup(self):
+        log = []
+        context = FakeContext(log, linger=True)
+        stop = Event()
+        def kill_on_last_handle_close():
+            log.append(("job-kill",))
+            context.worker.exitcode = -1
+        job = SimpleNamespace(attach=lambda pid: None, close=kill_on_last_handle_close)
+        with self.assertRaisesRegex(RuntimeError, "worker stop deadline"):
+            run_job_worker(Path("synthetic"), stop, stop.set, context=context,
+                           job_factory=lambda: job, stop_timeout=0)
+        self.assertEqual(log, [("start", False), ("job-kill",), ("worker-closed", 123)])
+
+
+
+@unittest.skipUnless(sys.platform == "win32", "native Windows Job Object required")
+class NativeServiceJobWorkerTests(unittest.TestCase):
+    def test_close_terminates_the_assigned_child(self):
+        job = ServiceWorkerJob()
+        try:
+            with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+                try:
+                    job.attach(child.pid)
+                    self.assertIsNone(child.poll())
+                    job.close()
+                    child.wait(timeout=7)
+                    self.assertNotEqual(child.returncode, 0)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+                        child.wait(timeout=7)
+        finally:
+            job.close()

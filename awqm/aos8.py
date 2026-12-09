@@ -6,6 +6,7 @@ captured production output. A layout mismatch fails closed.
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import ipaddress
+from math import isfinite
 import re
 from .cli_response import PARSE_REASON_LABELS, ParseContext, ParseDiagnostics
 from .cli_sanitize import PROMPT, normalize_terminal_body, sanitize_cli_output
@@ -20,6 +21,7 @@ from .cli_tables import (
     parse_cli_table,
 )
 from .model import Radio, number
+from .rf_units import RF_INTERFERENCE_PERCENT, RF_NOISE_DBM, RF_UTILIZATION_PERCENT
 from .service_ap_scope import is_service_radio, wips_inventory_keys, wips_inventory_macs
 
 
@@ -172,6 +174,8 @@ def radio_power(value):
         return None
     if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", value):
         raise ParseError("invalid radio power", drop_reason="INVALID_NUMERIC_CAST")
+    if not isfinite(float(value)):
+        raise ParseError("out-of-range radio power", drop_reason="INVALID_NUMERIC_CAST")
     return value
 
 
@@ -230,7 +234,7 @@ def _radio_record(row, optional):
             raise ParseError("invalid RF triplet", drop_reason="INVALID_NUMERIC_CAST")
         nf, utilization, interference = (
             optional(value) if missing(value) else field_num(value, *bounds)
-            for value, bounds in zip(match.groups(), ((-130, 0), (0, 100), (0, 100)))
+            for value, bounds in zip(match.groups(), (RF_NOISE_DBM[1], RF_UTILIZATION_PERCENT[1], RF_INTERFERENCE_PERCENT[1]))
         )
     power = row["eirp/maxeirp"]
     if not missing(power):

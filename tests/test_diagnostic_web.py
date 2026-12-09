@@ -152,6 +152,8 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(login_headers["Referrer-Policy"],"same-origin")
                 api_status,api_headers,_=req("GET","/api/radios?q=&page=1")
                 self.assertEqual(api_status,401)
+                preset_path="/api/manual-jobs/preset?preset=ap_diagnose&id="
+                self.assertEqual(req("GET",preset_path+"a"*32)[0],401)
                 self.assertEqual(req("GET","/api/ap-radios?id="+"a"*32+"&page=1")[0],401)
                 self.assertEqual(api_headers["Referrer-Policy"],"no-referrer")
                 iq=urlencode({"page":1,"status":"all","start":t-86400,"end":t+1})
@@ -202,6 +204,16 @@ class DiagnosticHTTPTests(unittest.TestCase):
                 self.assertEqual(status,200)
                 self.assertNotIn(r.radio_id,data.decode())
                 row=json.loads(data)["rows"][0]
+                code,preset_headers,preset_raw=req("GET",preset_path+row["id"],headers=h)
+                self.assertEqual(code,200)
+                self.assertEqual(preset_headers["Cache-Control"],"no-store")
+                preset=json.loads(preset_raw)
+                self.assertEqual((preset["preset"],preset["tier"],preset["read_only"]),("ap_diagnose","static",True))
+                self.assertNotIn(r.radio_id,preset_raw.decode())
+                self.assertEqual(req("GET",preset_path+row["id"]+"&command=show+version",headers=h)[0],400)
+                self.assertEqual(manual.list("op")["total"],0)
+                with patch.object(audit,"record",side_effect=OSError):
+                    self.assertEqual(req("GET",preset_path+row["id"],headers=h)[0],503)
                 for kind,base in (("radios","q=DEMO&page=1"),("clients","q=DEMO&page=1"),("incidents",iq)):
                     path="/api/"+kind+"?"+base
                     self.assertEqual(req("GET",path+"&controller=w1&band=5GHz")[0],401)

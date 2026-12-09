@@ -9,7 +9,7 @@ against an independently trusted digest at switch time.
 import json,os,re
 from pathlib import Path
 from .update_snapshot import (_path,_walk,_state_inventory,_check_manifest_records,
-    _validate_program,_safe_part,verify)
+    _validate_program,_safe_part,_quick_check,verify)
 from .package_stage import stage,digest
 from .internal_diagnostics import record_suppressed_exception
 
@@ -33,6 +33,8 @@ def state_matches(root,manifest,protect=None):
         record=saved["files"][rel]
         if size!=record["size"] or digest(root/rel)!=record["sha256"]:
             raise RuntimeError("operational state changed since snapshot")
+        if "sqlite_user_version" in record and _quick_check(root/rel) != record["sqlite_user_version"]:
+            raise RuntimeError("operational database schema changed since snapshot")
 
 def _journal(path,bundle,manifest,guard,protect):
     guard()
@@ -124,9 +126,33 @@ def apply(installed,state_root,bundle,ident,archive,expected_sha256,guard,progra
             try:guard();rename(old,installed)
             except Exception as exc:record_suppressed_exception("program_switch.rollback_rename", exc)
         raise
-    guard()
-    if _layout(installed,new,old,m,program_protect)!="candidate_installed":
-        raise RuntimeError("post-switch verification failed")
+    try:
+        guard()
+        state_matches(state_root,m,state_protect)
+        if _layout(installed,new,old,m,program_protect)!="candidate_installed":
+            raise RuntimeError("post-switch verification failed")
+    except (OSError, ValueError, RuntimeError):
+        # Retain the failed candidate under the reserved sibling. It is never
+        # executed, overwritten, or confused with a proven rollback tree.
+        try:
+            guard()
+            state_matches(state_root,m,state_protect)
+            _read_journal(journal,bundle,m,program_protect)
+            if (not new.exists() and not new.is_symlink()
+                    and installed.is_dir() and not installed.is_symlink()
+                    and _matches(old,m["old_program"],program_protect)):
+                if program_protect:program_protect(installed)
+                rename(installed,new)
+                guard()
+                state_matches(state_root,m,state_protect)
+                if not installed.exists() and not installed.is_symlink() and _matches(old,m["old_program"],program_protect):
+                    rename(old,installed)
+                    guard()
+                    if not _matches(installed,m["old_program"],program_protect):
+                        raise RuntimeError("restored program could not be verified")
+        except (OSError, ValueError, RuntimeError) as exc:
+            record_suppressed_exception("program_switch.post_swap_rollback", exc)
+        raise
     return {"status":"candidate_installed_service_not_started","old_version":m["old_version"],
             "new_version":m["new_version"],"rollback_tree_preserved":True,
             "operational_state_modified":False}

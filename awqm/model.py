@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from math import isfinite
+from .rf_units import RF_INTERFERENCE_PERCENT, RF_NOISE_DBM, RF_UTILIZATION_PERCENT
 
 def number(value, lo, hi):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -25,9 +26,9 @@ class Radio:
 
     @property
     def valid(self):
-        return (self.complete and number(self.utilization,0,100) is not None
-                and number(self.interference,0,100) is not None
-                and number(self.noise,-130,0) is not None)
+        return (self.complete and number(self.utilization, *RF_UTILIZATION_PERCENT[1]) is not None
+                and number(self.interference, *RF_INTERFERENCE_PERCENT[1]) is not None
+                and number(self.noise, *RF_NOISE_DBM[1]) is not None)
 
 def delta(previous, current, previous_epoch, current_epoch):
     if previous_epoch != current_epoch or previous is None or current is None:

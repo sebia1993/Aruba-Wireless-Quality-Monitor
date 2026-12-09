@@ -1,5 +1,6 @@
 """Windows SCM host for the explicitly authorized diagnostic service."""
-import sys,threading
+import multiprocessing
+import sys,threading,time
 from .package_stage import uses_unified_launcher, validated_program_version
 from .service_config import default_root
 from .service_runtime import run_service
@@ -33,7 +34,92 @@ def registration_command(installed, command):
             return legacy if any(c.isspace() for c in legacy) else f'"{legacy}"'
     raise ValueError("unexpected AWQM service executable or arguments")
 
-def service_class():
+class ServiceWorkerJob:
+    """Own only this service's child tree, never the SCM host or other jobs."""
+    def __init__(self):
+        import win32job
+        self._job = win32job.CreateJobObject(None, None)
+        try:
+            form = win32job.JobObjectExtendedLimitInformation
+            info = win32job.QueryInformationJobObject(self._job, form)
+            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            win32job.SetInformationJobObject(self._job, form, info)
+        except BaseException:
+            self.close()
+            raise
+
+    def attach(self, pid):
+        import win32api, win32con, win32job
+        if not isinstance(pid, int) or pid <= 0:
+            raise ValueError("invalid AWQM service worker")
+        access = win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE
+        handle = win32api.OpenProcess(access, False, pid)
+        try:
+            win32job.AssignProcessToJobObject(self._job, handle)
+        finally:
+            handle.Close()
+
+    def close(self):
+        handle, self._job = self._job, None
+        if handle is not None:
+            handle.Close()
+
+
+def _collection_worker(root, admitted, stop, ready):
+    # An orphaned but unassigned process cannot touch credentials/data/device.
+    if not admitted.wait(15) or stop.is_set():
+        return
+    try:
+        run_service(root, stop, ready.set)
+    except Exception:
+        # Multiprocessing otherwise emits the original exception traceback.
+        raise RuntimeError("AWQM collection worker failed") from None
+
+
+def run_job_worker(root, service_stop, on_ready, *, context=None,
+                   job_factory=ServiceWorkerJob, stop_timeout=105):
+    context = context or multiprocessing.get_context("spawn")
+    admitted, child_stop, child_ready = context.Event(), context.Event(), context.Event()
+    child = context.Process(target=_collection_worker, args=(root, admitted, child_stop, child_ready),
+                            name="AWQM collection worker")
+    job, started, attached = job_factory(), False, False
+    try:
+        child.start()
+        started = True
+        job.attach(child.pid)
+        attached = True
+        if service_stop.is_set():
+            child_stop.set()
+        admitted.set()
+        ready_sent = False
+        stop_by = None
+        while child.is_alive():
+            if service_stop.is_set():
+                if stop_by is None:
+                    child_stop.set()
+                    stop_by = time.monotonic() + stop_timeout
+                if time.monotonic() >= stop_by:
+                    raise RuntimeError("AWQM worker stop deadline exceeded")
+            elif child_ready.is_set() and not ready_sent:
+                ready_sent = True
+                on_ready()
+            child.join(0.15)
+        if child.exitcode != 0 or not service_stop.is_set():
+            raise RuntimeError("AWQM worker stopped unexpectedly")
+    finally:
+        child_stop.set()
+        try:
+            job.close()  # Kill-on-close fences any worker descendants.
+        finally:
+            if started:
+                if not attached and child.is_alive():
+                    child.terminate()  # only the just-created process, still gated
+                child.join(5)
+                if not child.is_alive():
+                    child.close()
+
+
+def service_class(*, service_runner=None):
     import win32serviceutil,win32service,servicemanager
     class AWQMService(win32serviceutil.ServiceFramework):
         _svc_name_=SERVICE_NAME
@@ -65,7 +151,7 @@ def service_class():
             # No device details, credential strings or untrusted exception text
             # are sent to the Windows Event Log.
             try:
-                run_service(default_root(),self.stop_event,self.report_ready)
+                (service_runner or run_job_worker)(default_root(),self.stop_event,self.report_ready)
             except Exception as exc:
                 servicemanager.LogErrorMsg("AWQM diagnostic service stopped: "+type(exc).__name__)
                 raise RuntimeError("AWQM diagnostic service failed") from None
