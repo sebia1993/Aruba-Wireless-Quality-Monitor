@@ -147,7 +147,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
                 issues["bytes_unavailable"] += 1
             state = ("packet_activity" if any(n is not None and n > 0 for n in pkts) else "unmeasured"
                      ) if value is None else ("traffic" if value else "zero")
-            intervals.append(dict(start=t0,end=t1,seconds=duration,down=down,up=up,state=state,
+            intervals.append(dict(start=t0,end=t1,seconds=duration,radio=a.radio,down=down,up=up,state=state,
                                   tx_retries=_delta(a.tx_retries,b.tx_retries)))
             if value is not None:
                 measured += 1
@@ -198,7 +198,7 @@ def traffic_report(samples, ap, start, end, *, radio=None, max_gap):
         for d in devices:
             v=next((x for x in d["intervals"] if (x["start"],x["end"])==latest_pair and x["down"] is not None),None)
             if v is not None:
-                ranks.append({"device":d["device"],"radio":d["radio"],"down":v["down"]*8/seconds/1_000_000,
+                ranks.append({"device":d["device"],"radio":v["radio"],"down":v["down"]*8/seconds/1_000_000,
                               "up":v["up"]*8/seconds/1_000_000})
         ranks.sort(key=lambda r:(-(r["down"]+r["up"]),r["device"]))
         simultaneous={"start":start_at,"at":end_at,"down":sum(r["down"] for r in ranks),

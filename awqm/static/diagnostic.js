@@ -1465,7 +1465,7 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
   win.setAttribute("aria-label","측정 구간");
   radio.setAttribute("aria-label","상세 Radio");
   win.append(new Option("최근 1분","60"),new Option("최근 5분","300"));
-  // The desktop slot rests for a full interval after each reply. Two samples can span over a minute.
+  // Slow replies can make two comparable samples span more than a minute.
   win.value="300";
   radio.append(new Option("전체 Radio",""));
   for (const row of detail.radios||[]){
@@ -1620,8 +1620,17 @@ function apTrafficEvidencePanel(detail,apToken,stillCurrent){
     try{
       const data=await request("/api/ap-detail-evidence?"+q);
       if(current()&&version===ticket)render(data);
-    }catch{
+    }catch(error){
       if(current()&&version===ticket){
+        if(error?.status===503&&enabled&&generation!==null){
+          // A busy local server is not proof that the collection ended.
+          // Visible results are previous data; retry only this read, never a device action.
+          start.disabled=stop.disabled=true;
+          state.textContent=out.hasChildNodes()
+            ?"상세 조회 일시 지연 · 이전 측정값 표시 중 · 자동 재시도"
+            :"상세 조회 일시 지연 · 자동 재시도";
+          return;
+        }
         generation=null;
         controls.hidden=!enabled;
         out.replaceChildren();
