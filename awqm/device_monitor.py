@@ -28,6 +28,7 @@ from .worker import BACKOFF
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
 DEFAULT_MAX_CONCURRENT_POLLS = 4
 DEFAULT_MAX_SESSIONS = 64
+MIN_ROUND_COOLDOWN = 15
 
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
@@ -1232,11 +1233,12 @@ class DeviceMonitor:
                         )
                     except Exception as exc:
                         record_suppressed_exception("device_monitor.source_sidecar", exc)
-            # Preserve the legacy quiet period after native capture/projection.
-            # Local database work may occupy that period; any later wire read resets it.
+            # Anchor the next poll to round start (now + interval) while preserving a
+            # bounded cooldown after the last wire reply so multi-command rounds keep
+            # the configured 60s cadence without starving 120s/150s dependent commands.
             quiet_from = time.monotonic()
             pre_wall = time.time()
-            pre_deadline = max(quiet_from, quiet_from + self._interval)
+            pre_deadline = max(quiet_from + MIN_ROUND_COOLDOWN, now + self._interval)
             command_schedule = {}
             for cmd in PERIODS:
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
@@ -1266,7 +1268,7 @@ class DeviceMonitor:
             next_poll = None
             if not terminal:
                 published_at, wall = time.monotonic(), time.time()
-                deadline = max(published_at, quiet_from + self._interval)
+                deadline = max(published_at, quiet_from + MIN_ROUND_COOLDOWN, now + self._interval)
                 next_poll = wall + (deadline - published_at)
                 for source in sources:
                     command = source["command"]

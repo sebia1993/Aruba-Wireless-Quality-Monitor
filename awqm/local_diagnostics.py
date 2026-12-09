@@ -33,6 +33,7 @@ from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
 RADIO = "show ap radio-summary"
 CPU = "show cpuload"
+SUPPLEMENTAL_ROUND_BUDGET = 60
 
 
 def _safe_user_root(root):
@@ -383,7 +384,7 @@ class LocalDiagnostics:
             cpu_ok = cpu_val is not None and 0 <= cpu_val < 70
             prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
             budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
-            time_ok = time.monotonic() + 1 < started + 30
+            time_ok = time.monotonic() + 1 < started + SUPPLEMENTAL_ROUND_BUDGET
             if not cpu_ok or not prot_ok:
                 worker.record_cluster_deferred(CLUSTER_COMMANDS, reason="cpu_protection", next_due_at=next_round_due)
             elif supplemental and (not budget_ok or not time_ok):
@@ -394,7 +395,7 @@ class LocalDiagnostics:
                 self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
             if not supplemental or stopped.is_set() or not prot_ok or not cpu_ok or not budget_ok or not time_ok:
                 return False, None
-            shell.deadline, shell.stopped, shell.last_reply_at = started + 30, stopped, None
+            shell.deadline, shell.stopped, shell.last_reply_at = started + SUPPLEMENTAL_ROUND_BUDGET, stopped, None
             representative = (engine.cluster_monitor.is_representative(slot_id)
                               if engine.cluster_monitor is not None else False)
 
@@ -463,7 +464,7 @@ class LocalDiagnostics:
                 due_loads = worker.has_due_cluster_load() if representative else ()
                 still_prot_ok = worker.schedule.protection.effective(worker.clock()) == "normal"
                 still_budget_ok = worker.schedule.protection.budget(worker.clock(), 300) < 150
-                still_time_ok = time.monotonic() + 2 < started + 30
+                still_time_ok = time.monotonic() + 2 < started + SUPPLEMENTAL_ROUND_BUDGET
                 if not still_prot_ok or not still_budget_ok or not still_time_ok:
                     defer_reason = "cpu_protection" if not still_prot_ok else "budget_deferred"
                     if due_loads:
