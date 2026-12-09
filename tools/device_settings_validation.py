@@ -18,9 +18,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
 
 import paramiko
-import win32con as wc
-import win32gui as gui
-import win32process
+if sys.platform == "win32":
+    import win32con as wc
+    import win32gui as gui
+    import win32process
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from awqm.cluster import MEMBERSHIP, LOAD_COMMANDS
@@ -35,6 +36,21 @@ HOSTNAME_COMMAND = "show hostname"
 RADIO_COMMAND = "show ap radio-summary"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
 DESKTOP_MONITOR_COMMANDS = [*READ_ONLY_COMMANDS, LOCAL_MEMORY_POLL[0]]
+# Standalone fixture with no cluster, user history, anchor or datapath tables.
+# Keep the wire allowlist independent of the production scheduler. New commands
+# must be reviewed explicitly and must never silently expand connection probes.
+UNSUPPORTED_SUPPLEMENTAL = frozenset((
+    MEMBERSHIP, *LOAD_COMMANDS, "show user-table", "show user-table standby",
+    "show datapath utilization", "show ap standby", "show ap uac-database",
+))
+
+
+def supplemental_reply(name, state):
+    if name == "show version":
+        return state.get("version_reply", "ArubaOS (MODEL: CI-Loopback), Version 8.10.0.1")
+    if name in UNSUPPORTED_SUPPLEMENTAL:
+        return "% Invalid input"
+    raise ValueError("Unexpected device command")
 
 
 def send_paged_radio(channel, body, prompt):
@@ -55,7 +71,7 @@ def send_paged_radio(channel, body, prompt):
 
 
 @contextmanager
-def controller(host, paging_mode, *, key=None):
+def controller(host, paging_mode, *, key=None, port=22):
     if key is None:
         key = paramiko.RSAKey.generate(2048)
     state = {"name": "fixture-" + host.rsplit(".", 1)[1], "deny_name": False, "deny_cli": False}
@@ -84,7 +100,8 @@ def controller(host, paging_mode, *, key=None):
     sessions = []
     errors = []
     with socket.socket() as listener:
-        listener.bind((host, 22))
+        listener.bind((host, port))
+        state["port"] = listener.getsockname()[1]
         listener.listen()
         listener.settimeout(.2)
         def serve():
@@ -131,13 +148,8 @@ def controller(host, paging_mode, *, key=None):
                                         if name == "show cpuload" and state.pop("drop_next_cpu", False):
                                             raise EOFError()
                                         body = replies[name].replace("\n", "\r\n")
-                                    elif name == "show version" and "version_reply" in state:
-                                        body = state["version_reply"]
-                                    elif name in (MEMBERSHIP, *LOAD_COMMANDS):
-                                        # Standalone loopback device has no observed cluster peers.
-                                        body = "% Command not supported"
                                     else:
-                                        raise ValueError("Unexpected device command")
+                                        body = supplemental_reply(name, state)
                                     interface.commands.append(name)
                                     if name == RADIO_COMMAND and not interface.paging_disabled:
                                         send_paged_radio(channel, body, prompt)

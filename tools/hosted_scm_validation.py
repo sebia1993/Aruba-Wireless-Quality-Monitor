@@ -388,7 +388,17 @@ def run(args, report):
         phases.append("automatic_failure_recovery")
         manager_run("disable-startup")
         report["phase"] = "post-start rollback"
-        manager_run("rollback-data", *bundle, "--acknowledge-data-displacement", outside=True)
+        # The old service had no association ledger. Preserve the candidate's
+        # new synthetic ledger and its DPAPI key together in the displaced tree.
+        history = {name: digest(root / "data" / name)
+                   for name in ("association.db", "observed-history.dpapi")}
+        manager_run("rollback-data", *bundle, "--acknowledge-data-displacement",
+                    "--include-association-history", outside=True)
+        displaced = root / "backup/updates/fixture-upgrade.data-rollback/displaced/data"
+        for name, before in history.items():
+            require(not (root / "data" / name).exists() and digest(displaced / name) == before,
+                    "Rollback did not preserve the candidate history and key separately")
+        phases.append("displaced_history_and_key_verified")
         require((installed / "VERSION.txt").read_text(encoding="utf-8").strip() == prior,
                 "Rollback did not restore the original version")
         verify_registered_image("AWQM_Service.exe", unified=False)
