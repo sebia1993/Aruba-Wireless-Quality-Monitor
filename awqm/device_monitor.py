@@ -301,13 +301,19 @@ def _login_failure(exc):
     if isinstance(exc, paramiko.AuthenticationException):
         return "인증 실패", "SSH 인증 실패", "미실행"
     if isinstance(exc, DevicePromptUnavailable):
-        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 프롬프트 확인 실패"
+        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 프롬프트 대기 초과 · 장비 응답 지연 확인"
     if isinstance(exc, DeviceShellDisconnected):
         return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 중 연결 끊김"
     if isinstance(exc, DeviceShellUnavailable):
-        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 실패 · 장비의 셸 사용 권한과 연결 상태를 확인하세요."
+        return "CLI 열기 실패", "SSH 인증 성공 · 연결 종료", "CLI 열기 실패 · 장비 VTY 세션 한도 또는 셸 권한 확인"
     if isinstance(exc, ValueError):
         return "설정 확인 필요", "장비 또는 계정 설정 확인 필요", "미실행"
+    if isinstance(exc, TimeoutError):
+        return "SSH 연결 실패", "SSH 연결 실패 · 응답 시간 초과 (네트워크·방화벽·장비 지연 확인)", "미실행"
+    if isinstance(exc, paramiko.SSHException) and str(exc).startswith("Error reading SSH protocol banner"):
+        return "SSH 연결 실패", "SSH 연결 실패 · 배너 응답 지연 또는 조기 종료", "미실행"
+    if isinstance(exc, ConnectionError) and "before authentication completed" in str(exc):
+        return "SSH 연결 실패", "SSH 연결 실패 · AAA 인증 응답 시간 초과 또는 연결 종료", "미실행"
     return "SSH 연결 실패", "SSH 연결 실패 · 주소 및 통신 상태 확인", "미실행"
 
 
@@ -318,8 +324,11 @@ class _LoginBlocked(Exception):
 def _temporary_connection_failure(exc):
     if isinstance(exc, (EOFError, OSError)):
         return True
-    # Paramiko wraps pre-authentication banner timeouts and hangups in SSHException.
-    return type(exc) is paramiko.SSHException and str(exc).startswith("Error reading SSH protocol banner")
+    if isinstance(exc, paramiko.SSHException) and not isinstance(
+        exc, (paramiko.AuthenticationException, paramiko.BadHostKeyException, paramiko.ssh_exception.IncompatiblePeer)
+    ) and not is_ssh_algorithm_incompatible(exc):
+        return True
+    return False
 
 
 @dataclass
@@ -933,6 +942,7 @@ class DeviceMonitor:
                     self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중", retry_at=None)
                     report(result)
                     started = time.monotonic()
+                    prev_observed = max((at for cmd, at in history.times.items() if cmd != MEMORY), default=None)
                     identity_epoch = self.captures.identity_epoch(id) if self.captures is not None else 0
                     final = self._poll(profile, session, stopped, once, history, capture=capture, detail=detail,
                                        identity_epoch=identity_epoch, request_token=request_token)
@@ -941,7 +951,8 @@ class DeviceMonitor:
                     # A settings change cancels this request before replacing its credentials.
                     with self._lock:
                         generation = self._login_generation
-                    if time.monotonic() - started >= self._interval:
+                    new_observed = max((at for cmd, at in history.times.items() if cmd != MEMORY), default=None)
+                    if time.monotonic() - started >= self._interval or (new_observed is not None and new_observed != prev_observed):
                         failures = 0
             except _LoginBlocked:
                 result = "auth_blocked"
@@ -961,8 +972,9 @@ class DeviceMonitor:
                         "SSH 연결 실패": "unreachable",
                         "SSH 알고리즘 불일치": SSH_ALGORITHM_INCOMPATIBLE,
                     }.get(status, "failed")
-                    retry = isinstance(exc, DeviceShellDisconnected) or (
-                        result == "unreachable" and _temporary_connection_failure(exc))
+                    retry = isinstance(
+                        exc, (DeviceShellDisconnected, DevicePromptUnavailable, DeviceShellUnavailable)
+                    ) or (result == "unreachable" and _temporary_connection_failure(exc))
                 else:
                     final = dict(status="조회 실패", connection="SSH 인증 성공 · 연결 종료", cli="조회 처리 실패")
             finally:

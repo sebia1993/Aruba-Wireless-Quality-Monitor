@@ -565,7 +565,7 @@ class ShellSession:
         self.no_paging_status = "unknown"
         self._command_sequence = 0
         try:
-            _, mode, _, _, _, _ = self._receive(15, 15, prompt_only=True)
+            _, mode, _, _, _, _ = self._receive(20, 20, prompt_only=True)
             if mode == "#":
                 # AOS 8 applies this only to the current enable-mode session.
                 # An AAA rejection is fine once the prompt returns: later show
@@ -574,7 +574,7 @@ class ShellSession:
                     raise ShellError("CLI session stopped", reason_code="CLI_BOUNDARY_UNCONFIRMED")
                 require_echo = self._drain_pending("no paging")
                 self.channel.sendall("no paging\n")
-                setup_body, _, _, _, _, _ = self._receive(10, 10, allow_pager=False, prompt_only=True)
+                setup_body, _, _, _, _, _ = self._receive(15, 15, allow_pager=False, prompt_only=True)
                 if require_echo and parse_echo_line(setup_body.lstrip("\n").partition("\n")[0])[1] != "no paging":
                     raise ShellDisconnected("CLI setup echo missing after drain", reason_code="CLI_BOUNDARY_UNCONFIRMED")
                 self.no_paging_status = self._classify_no_paging(setup_body)
@@ -680,7 +680,7 @@ class ShellSession:
         adjusted_offsets = tuple(max(0, min(limit, pos - delta)) for pos in raw_offsets)
         return final_text, adjusted_offsets, echo_status
 
-    def run_response(self, name, target=None, timeout=30, idle_timeout=10, *, capture=None) -> CliReply:
+    def run_response(self, name, target=None, timeout=30, idle_timeout=15, *, capture=None) -> CliReply:
         cmd = command(name, target)
         if not self.lock.acquire(blocking=False):
             raise ShellError("another CLI command is running")
@@ -759,7 +759,7 @@ class ShellSession:
             finally:
                 self.lock.release()
 
-    def run(self, name, target=None, timeout=30, idle_timeout=10) -> str:
+    def run(self, name, target=None, timeout=30, idle_timeout=15) -> str:
         return self.run_response(name, target=target, timeout=timeout, idle_timeout=idle_timeout).text
 
     def cancel(self):
