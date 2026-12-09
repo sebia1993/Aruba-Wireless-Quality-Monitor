@@ -50,14 +50,19 @@ class ProgramSwitchTests(unittest.TestCase):
     def test_post_swap_digest_failure_restores_previous_program_without_deleting_candidate(self):
         self.prepare()
         _, candidate, old, _ = locations(self.installed, "test")
+        injected = []
 
         def rename(source, destination):
             source.rename(destination)
-            if source == candidate and destination == self.installed:
+            # paths from apply() are resolved; Windows can expand a short
+            # temporary-directory alias. Test directory identity, not spelling.
+            if source.name == candidate.name and destination.samefile(self.installed):
+                injected.append(True)
                 (self.installed / "AWQM.exe").write_bytes(b"corrupt-after-switch")
 
         with self.assertRaisesRegex(RuntimeError, "post-switch verification failed"):
             self.switch(rename=rename)
+        self.assertEqual(injected, [True])
         self.assertEqual((self.installed / "AWQM.exe").read_bytes(), b"old")
         self.assertEqual((candidate / "AWQM.exe").read_bytes(), b"corrupt-after-switch")
         self.assertFalse(old.exists())
@@ -65,15 +70,20 @@ class ProgramSwitchTests(unittest.TestCase):
     def test_post_swap_live_database_change_is_not_overwritten(self):
         self.prepare()
         _, candidate, old, _ = locations(self.installed, "test")
+        injected = []
         live = next(self.state.rglob("*.db"))
 
         def rename(source, destination):
             source.rename(destination)
-            if source == candidate and destination == self.installed:
+            # paths from apply() are resolved; Windows can expand a short
+            # temporary-directory alias. Test directory identity, not spelling.
+            if source.name == candidate.name and destination.samefile(self.installed):
+                injected.append(True)
                 live.write_bytes(b"damaged operational state")
 
         with self.assertRaisesRegex(RuntimeError, "operational state changed"):
             self.switch(rename=rename)
+        self.assertEqual(injected, [True])
         self.assertEqual(live.read_bytes(), b"damaged operational state")
         self.assertEqual((old / "AWQM.exe").read_bytes(), b"old")
         self.assertEqual((self.installed / "AWQM.exe").read_bytes(), b"new")

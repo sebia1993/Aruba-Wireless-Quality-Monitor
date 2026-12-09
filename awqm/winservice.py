@@ -1,6 +1,7 @@
 """Windows SCM host for the explicitly authorized diagnostic service."""
 import multiprocessing
 import sys,threading,time
+from uuid import uuid4
 from .package_stage import uses_unified_launcher, validated_program_version
 from .service_config import default_root
 from .service_runtime import run_service
@@ -38,7 +39,9 @@ class ServiceWorkerJob:
     """Own only this service's child tree, never the SCM host or other jobs."""
     def __init__(self):
         import win32job
-        self._job = win32job.CreateJobObject(None, None)
+        # The pywin32 binding requires a Unicode name, unlike CreateJobObjectW.
+        # Use a new unpredictable local-only name rather than a shared job.
+        self._job = win32job.CreateJobObject(None, "Local\\AWQM-service-" + uuid4().hex)
         try:
             form = win32job.JobObjectExtendedLimitInformation
             info = win32job.QueryInformationJobObject(self._job, form)

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 from awqm.winservice import ServiceWorkerJob, run_job_worker
 
@@ -42,6 +43,25 @@ class FakeContext:
 
 
 class ServiceJobWorkerTests(unittest.TestCase):
+    def test_job_uses_a_fresh_unicode_name_for_the_windows_binding(self):
+        job_api = Mock(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE=0x2000)
+        job_api.QueryInformationJobObject.side_effect = lambda *args: {
+            "BasicLimitInformation": {"LimitFlags": 0}
+        }
+        def create(security, name):
+            if not isinstance(name, str):
+                raise TypeError("None is not a valid string in this context")
+            return Mock()
+        job_api.CreateJobObject.side_effect = create
+        with patch.dict(sys.modules, {"win32job": job_api}):
+            first, second = ServiceWorkerJob(), ServiceWorkerJob()
+            first.close()
+            second.close()
+        names = [call.args[1] for call in job_api.CreateJobObject.call_args_list]
+        self.assertEqual(len(set(names)), 2)
+        for name in names:
+            self.assertRegex(name, r"^Local\\AWQM-service-[0-9a-f]{32}$")
+
     def test_worker_starts_collection_only_after_job_assignment(self):
         log = []
         context = FakeContext(log)
