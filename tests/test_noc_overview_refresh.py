@@ -1,0 +1,63 @@
+"""Run the real overview refresh function with a held local response."""
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1] / "awqm/static/diagnostic.js"
+HARNESS = r"""
+const fs = require("fs"), vm = require("vm"), assert = require("assert");
+const source = fs.readFileSync(process.argv[1], "utf8");
+const start = source.indexOf("async function refresh(force=false){");
+const end = source.indexOf("\nfunction clearDetail(){", start);
+assert(start !== -1 && end > start);
+const requests = [], publications = [];
+const el = {setAttribute(){},querySelectorAll(){return []}};
+const page = vm.createContext({
+  view:"noc", busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
+  boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
+  unified:{}, $:id=>id==="content"?el:null, boardView:v=>v==="noc"||v==="overview",
+  listView:()=>false, deviceSection:()=>false, scopeParams: filters=>new URLSearchParams(filters),
+  render:()=>publications.push(page.overviewData.published_at), notice(){}, syncGlobalWlcOptions(){}, updateScopeBar(){},
+  request:key=>new Promise(resolve=>requests.push({key,resolve})),
+});
+vm.runInContext(source.slice(start,end),page);
+(async()=>{
+  const automatic=page.refresh();
+  const manual=page.refresh(true);
+  const secondClick=page.refresh(true);
+  assert.strictEqual(requests.length,1,"same-scope auto/manual/rapid clicks must share one request");
+  page.boardFilters={controller:"fixture-wlc"};
+  const scoped=page.refresh(true);
+  assert.strictEqual(requests.length,2,"a different scope must issue a new request");
+  assert(requests[1].key.endsWith("controller=fixture-wlc"));
+  requests[1].resolve({available:true,published_at:200});
+  await scoped;
+  requests[0].resolve({available:true,published_at:100});
+  await Promise.all([automatic,manual,secondClick]);
+  assert.deepStrictEqual(publications,[200],"superseded response must not replace current scope");
+  const next=page.refresh(true);
+  assert.strictEqual(requests.length,3,"next manual refresh must run after completion");
+  requests[2].resolve({available:true,published_at:300});
+  await next;
+  assert.deepStrictEqual(publications,[200,300]);
+  const held=page.refresh();
+  await page.refresh(true);
+  await page.refresh(true);
+  assert.strictEqual(requests.length,4,"rapid clicks must not overlap the current request");
+  requests[3].resolve({available:true,published_at:400});
+  await held;
+  assert.strictEqual(requests.length,5,"the queued manual refresh must dispatch exactly once");
+  requests[4].resolve({available:true,published_at:500});
+  await new Promise(setImmediate);
+  assert.deepStrictEqual(publications,[200,300,400,500]);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required for deterministic NOC refresh regression")
+class NocOverviewRefreshTests(unittest.TestCase):
+    def test_coalesces_same_scope_but_not_new_scope(self):
+        result = subprocess.run(["node", "-e", HARNESS, str(SOURCE)], capture_output=True,
+                                encoding="utf-8", timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)

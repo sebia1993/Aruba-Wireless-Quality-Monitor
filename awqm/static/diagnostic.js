@@ -37,6 +37,7 @@ window.awqmCheckSession = checkSession;
 const boardView = v => ["overview","noc"].includes(v);
 const listView = v => v==="incidents";
 let overviewData=null, trendHours=1, lastFocus=null;
+let boardOverviewRequest=null;
 const viewContext = new Map();
 const deviceSection = v => desktopHost && ["observations","settings","operations"].includes(v);
 const dom = window.AwqmDiagnosticDom;
@@ -3865,15 +3866,24 @@ async function refresh(force=false){
   }
   const board=Boolean(unified && boardView(view));
   if(!board && view!=="overview"){if(force)render();return;}
+  const params=scopeParams(boardFilters);
+  if(board&&boardRfBand!=="5GHz")params.set("rf_band",boardRfBand);
+  if(!board){params.set("page",String(page));params.set("q",$("search").value || boardFilters.q || "");}
+  const source=(board?"/api/operations/overview?":"/api/radios?")+params;
+  // Keep one same-scope overview request in flight. One trailing manual
+  // refresh preserves the user's click without competing with an auto-refresh.
+  if(board && boardOverviewRequest?.serial===revision && boardOverviewRequest.source===source){
+    if(force)boardOverviewRequest.manualPending=true;
+    return;
+  }
   const serial=++revision;
+  const boardRequest=board?{source,serial,manualPending:false}:null;
+  if(boardRequest)boardOverviewRequest=boardRequest;
   busy=true;
   const c=$("content");
   c.setAttribute("aria-busy","true");
   try {
-    const params=scopeParams(boardFilters);
-    if(board&&boardRfBand!=="5GHz")params.set("rf_band",boardRfBand);
-    if(!board){params.set("page",String(page));params.set("q",$("search").value || boardFilters.q || "");}
-    const data=await request((board?"/api/operations/overview?":"/api/radios?")+params);
+    const data=await request(source);
     if(serial!==revision||expired)return;
     if(board){overviewData=data;overviewError="";syncGlobalWlcOptions(data.controllers||[]);updateScopeBar();}else snapshot=data;
     if($("last-published"))$("last-published").textContent="마지막 게시 "+kst(data.published_at)+" KST";
@@ -3892,7 +3902,13 @@ async function refresh(force=false){
     if($("last-published"))$("last-published").textContent="마지막 게시 미확인";
     if(board)render();else c.replaceChildren(el("p",overviewError));
   }finally{
-    if(serial===revision){busy=false;c.setAttribute("aria-busy","false");if(publicationPending)schedulePublicationRefresh();}
+    if(boardRequest && boardOverviewRequest===boardRequest)boardOverviewRequest=null;
+    if(serial===revision){
+      busy=false;
+      c.setAttribute("aria-busy","false");
+      if(boardRequest?.manualPending&&!expired)void refresh(true);
+      else if(publicationPending)schedulePublicationRefresh();
+    }
   }
 }
 function clearDetail(){
