@@ -10,7 +10,12 @@ from awqm.radio_observation_status import OBSERVATION_REASON_LABELS, OBSERVATION
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r"""
 const assert=require("node:assert/strict"), fs=require("node:fs"), vm=require("node:vm");
-const load=(name)=>fs.readFileSync("awqm/static/"+name+".js","utf8");
+const load=(name)=>{
+ const source=fs.readFileSync("awqm/static/"+name+".js","utf8");
+ // Normalize Git checkout line endings before locating literal JS boundaries.
+ const checkout=process.argv[3]==="crlf"?source.replace(/\r?\n/g,"\r\n"):source;
+ return checkout.replace(/\r\n/g,"\n");
+};
 const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);return s.slice(i,j);};
 (async()=>{
  const c=vm.createContext({window:{}, document:{body:{dataset:{}}}, location:{hash:""}, URLSearchParams});
@@ -71,8 +76,8 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for UI regressions")
 class DisplayAuditUI(unittest.TestCase):
-    def check(self, scenario, values=()):
-        r = subprocess.run(["node", "-e", HARNESS, scenario, json.dumps(list(values))],
+    def check(self, scenario, values=(), line_endings="native"):
+        r = subprocess.run(["node", "-e", HARNESS, scenario, json.dumps(list(values)), line_endings],
                            cwd=ROOT, capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -80,7 +85,9 @@ class DisplayAuditUI(unittest.TestCase):
         self.check("labels", [*OBSERVATION_REASON_LABELS, *OBSERVATION_STATUSES])
 
     def test_discard_confirmation_is_one_time_and_cancel_preserves_edits(self):
-        self.check("discard")
+        for line_endings in ("native", "crlf"):
+            with self.subTest(line_endings=line_endings):
+                self.check("discard", line_endings=line_endings)
 
     def test_503_retry_delays_stop_and_allow_manual_recovery(self):
         self.check("503")
