@@ -12,15 +12,20 @@ from dataclasses import asdict
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from threading import Lock, RLock
+from time import perf_counter
 from uuid import uuid4
+from weakref import WeakValueDictionary
 import re
 from .internal_diagnostics import record_suppressed_exception
 from .model import Radio
 from .analysis import State
 
 _BUSY_TIMEOUT_MS = 15000
+_READ_TIMEOUT_MS = 5000
+WAL_TRUNCATE_BYTES = 128 * 1024 * 1024
 _MAX_POOLED_PER_PATH = 4
 _MAX_POOLED_TOTAL = 32
+_AGGREGATE_CHUNK_ROWS = 256
 
 KST=timezone(timedelta(hours=9))
 DAY=re.compile(r"radio_(\d{8})\.db")
@@ -85,12 +90,14 @@ class Store:
         self._aggregate_lock = Lock()
         self._pool_lock = Lock()
         self._conn_pool = {}
+        self._writer_leases = WeakValueDictionary()
         self._pool_order = []
         self._wal_initialized = set()
         self._persistent_pool = bool(pooled)
         self._scope_depth = 0
         self.mode=mode
         self.pending_limit=pending_limit
+        self.last_aggregate_chunk_ms = 0.0
         with self._connection_scope():
             with self._db(self.root/"core.db") as c:
                 c.executescript("""
@@ -110,7 +117,17 @@ class Store:
             if recover:
                 self.recover()
 
-    def _open_conn(self, resolved):
+    def _open_conn(self, resolved, *, read_only=False):
+        if read_only:
+            c = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True,
+                                timeout=_READ_TIMEOUT_MS / 1000.0, check_same_thread=False)
+            try:
+                c.execute(f"PRAGMA busy_timeout={_READ_TIMEOUT_MS}")
+                c.execute("PRAGMA query_only=ON")
+            except BaseException:
+                c.close()
+                raise
+            return c
         c = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0, check_same_thread=False)
         try:
             c.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
@@ -121,6 +138,7 @@ class Store:
                 with self._pool_lock:
                     self._wal_initialized.add(resolved)
             c.execute("PRAGMA synchronous=NORMAL")
+            c.execute("PRAGMA wal_autocheckpoint=0")
         except BaseException:
             c.close()
             raise
@@ -132,21 +150,21 @@ class Store:
         except Exception as exc:
             record_suppressed_exception("storage.close_connection", exc)
 
-    def _checkout_conn(self, resolved):
+    def _checkout_conn(self, key):
         with self._pool_lock:
-            bucket = self._conn_pool.get(resolved)
+            bucket = self._conn_pool.get(key)
             if bucket:
                 conn = bucket.pop()
                 if not bucket:
-                    del self._conn_pool[resolved]
+                    del self._conn_pool[key]
                 for idx in range(len(self._pool_order) - 1, -1, -1):
                     if self._pool_order[idx][1] is conn:
                         self._pool_order.pop(idx)
                         break
                 return conn
-        return self._open_conn(resolved)
+        return self._open_conn(key[0], read_only=key[1])
 
-    def _checkin_conn(self, resolved, conn):
+    def _checkin_conn(self, key, conn):
         if conn.in_transaction:
             try:
                 conn.rollback()
@@ -155,8 +173,8 @@ class Store:
                 return
         evicted = []
         with self._pool_lock:
-            bucket = self._conn_pool.setdefault(resolved, [])
-            if len(bucket) >= _MAX_POOLED_PER_PATH:
+            bucket = self._conn_pool.setdefault(key, [])
+            if len(bucket) >= (_MAX_POOLED_PER_PATH if key[1] else 1):
                 old = bucket.pop(0)
                 evicted.append(old)
                 for idx, (_, candidate) in enumerate(self._pool_order):
@@ -164,7 +182,7 @@ class Store:
                         self._pool_order.pop(idx)
                         break
             bucket.append(conn)
-            self._pool_order.append((resolved, conn))
+            self._pool_order.append((key, conn))
             while len(self._pool_order) > _MAX_POOLED_TOTAL:
                 old_path, old_conn = self._pool_order.pop(0)
                 old_bucket = self._conn_pool.get(old_path)
@@ -187,11 +205,9 @@ class Store:
         to_close = []
         with pool_lock:
             self._wal_initialized.discard(resolved)
-            bucket = self._conn_pool.pop(resolved, None)
-            if bucket:
-                closed_ids = {id(conn) for conn in bucket}
-                to_close.extend(bucket)
-                self._pool_order = [item for item in self._pool_order if id(item[1]) not in closed_ids]
+            for role in (False, True):
+                to_close.extend(self._conn_pool.pop((resolved, role), ()))
+            self._pool_order = [item for item in self._pool_order if item[0][0] != resolved]
         for conn in to_close:
             self._safe_close_conn(conn)
 
@@ -248,11 +264,31 @@ class Store:
         except Exception:
             pass
 
+    def _writer_lease(self, resolved):
+        with self._pool_lock:
+            lease = self._writer_leases.get(resolved)
+            if lease is None:
+                lease = self._writer_leases[resolved] = RLock()
+            return lease
+
     @contextmanager
     def _db(self, path, *, full_sync=False, pooled=True):
         resolved = Path(path).resolve()
+        with self._writer_lease(resolved):
+            with self._connection(resolved, full_sync=full_sync, pooled=pooled) as connection:
+                yield connection
+
+    @contextmanager
+    def _read_db(self, path):
+        """Independent URI read-only role; never creates or upgrades a partition."""
+        with self._connection(Path(path).resolve(), read_only=True) as connection:
+            yield connection
+
+    @contextmanager
+    def _connection(self, resolved, *, full_sync=False, pooled=True, read_only=False):
+        key = resolved, read_only
         use_pool = pooled and (self._persistent_pool or self._scope_depth > 0)
-        conn = self._checkout_conn(resolved) if use_pool else self._open_conn(resolved)
+        conn = self._checkout_conn(key) if use_pool else self._open_conn(resolved, read_only=read_only)
         keep = use_pool
         try:
             if full_sync:
@@ -271,6 +307,7 @@ class Store:
         finally:
             try:
                 conn.set_progress_handler(None, 0)
+                conn.set_trace_callback(None)
             except sqlite3.Error:
                 keep = False
             if full_sync and keep:
@@ -279,7 +316,7 @@ class Store:
                 except sqlite3.Error:
                     keep = False
             if keep:
-                self._checkin_conn(resolved, conn)
+                self._checkin_conn(key, conn)
             else:
                 self._safe_close_conn(conn)
 
@@ -311,7 +348,7 @@ class Store:
         for day,rows in by_day.items():
             path=self._raw_path(day)
             if not path.exists():continue
-            with self._db(path) as c:
+            with self._read_db(path) as c:
                 for rid,t,p in rows:
                     old=c.execute("SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at=?",(rid,t)).fetchone()
                     if old is not None:
@@ -421,11 +458,11 @@ class Store:
         return advanced
 
     def pending_count(self):
-        with self.lock,self._db(self.root/"core.db") as c:
+        with self.lock,self._read_db(self.root/"core.db") as c:
             return c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
 
     def snapshot(self):
-        with self.lock,self._db(self.root/"core.db") as c:
+        with self.lock,self._read_db(self.root/"core.db") as c:
             data=c.execute("SELECT payload,state FROM latest ORDER BY radio_id").fetchall()
             pending=c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
         rows=[]
@@ -460,6 +497,7 @@ class Store:
         if day_for(start)!=day or start+86400>now:
             raise ValueError("only closed days can be aggregated")
         with self._aggregate_slot(cancel), self._connection_scope():
+            self.last_aggregate_chunk_ms = 0.0
             path = self._raw_path(day)
             with self.lock:
                 if self.pending_count():raise RuntimeError("pending writes must be recovered first")
@@ -474,7 +512,7 @@ class Store:
                     # Readers and pruning must exclude this day until both commits succeed.
                     core.execute("UPDATE aggregate_manifest SET completed_revision=NULL WHERE day=?",(day,))
             counts = {}
-            with self._db(path) as raw:
+            with self._read_db(path) as raw:
                 if cancel is not None:
                     raw.set_progress_handler(cancel.is_set, 10000)
                 raw.execute("BEGIN")
@@ -487,7 +525,9 @@ class Store:
                 for step, label in ((300, "5m"), (3600, "1h")):
                     _check_cancelled(cancel)
                     destination = self.root / f"radio_{label}_{day[:6]}.db"
-                    counts[label] = self._aggregate_resolution(raw, destination, start, step, expected, cancel)
+                    counts[label] = self._aggregate_resolution(
+                        raw, destination, start, step, expected, cancel, day=day, revision=rev,
+                    )
             if counts["5m"]!=counts["1h"]:raise RuntimeError("aggregate counts differ")
             with self.lock, self._db(self.root/"core.db") as c:
                 _check_cancelled(cancel)
@@ -499,49 +539,96 @@ class Store:
                     raise AggregateRevisionChanged("closed day changed during aggregation")
             return counts
 
-    def _aggregate_resolution(self, raw, destination, start, step, expected, cancel=None):
+    def _check_aggregate_revision(self, day, revision, cancel):
+        _check_cancelled(cancel)
+        with self._read_db(self.root / "core.db") as core:
+            actual = core.execute(
+                "SELECT revision, retired FROM aggregate_manifest WHERE day=?", (day,),
+            ).fetchone()
+        if actual != (revision, 0):
+            raise AggregateRevisionChanged("closed day changed during aggregation")
+
+    def _commit_aggregate_chunk(self, destination, sql, values, *, many=False):
+        # Start the clock after the writer lease; SQLite busy time and commit
+        # are still included so slow transactions are visible rather than hidden.
+        with self._writer_lease(destination.resolve()):
+            mark = perf_counter()
+            try:
+                with self._db(destination) as out:
+                    return (out.executemany(sql, values) if many else out.execute(sql, values)).rowcount
+            finally:
+                self.last_aggregate_chunk_ms = max(
+                    self.last_aggregate_chunk_ms, (perf_counter() - mark) * 1000.0,
+                )
+
+    def _aggregate_resolution(self, raw, destination, start, step, expected, cancel=None, *, day, revision):
+        validate = lambda: self._check_aggregate_revision(day, revision, cancel)
+        validate()
         with self._db(destination) as out:
-            if cancel is not None:
-                out.set_progress_handler(cancel.is_set, 10000)
             out.execute(AGG_SCHEMA)
             out.execute("CREATE INDEX IF NOT EXISTS idx_aggregate_radio_time ON radio_aggregate(radio_id,bucket)")
-            out.execute("DELETE FROM radio_aggregate WHERE bucket>=? AND bucket<?",(start,start+86400))
-            # Materialization evaluates the JSON fields and validity once per sample.
-            # Raw row order preserves the accumulation order for late observations.
-            query = """WITH samples AS MATERIALIZED (
-              SELECT (observed_at / ?) * ? AS bucket,radio_id,
-                json_extract(payload,'$.epoch') epoch,json_extract(payload,'$.band') band,
-                json_extract(payload,'$.channel') channel,json_extract(payload,'$.source') source,
-                json_extract(payload,'$.utilization') u,json_extract(payload,'$.interference') i,
-                json_extract(payload,'$.noise') nf,json_extract(payload,'$.clients') clients,
-                CASE WHEN json_extract(payload,'$.complete')=1
-                  AND json_type(payload,'$.utilization') IN ('integer','real')
-                  AND json_type(payload,'$.interference') IN ('integer','real')
-                  AND json_type(payload,'$.noise') IN ('integer','real')
-                  AND json_extract(payload,'$.utilization') BETWEEN 0 AND 100
-                  AND json_extract(payload,'$.interference') BETWEEN 0 AND 100
-                  AND json_extract(payload,'$.noise') BETWEEN -130 AND 0 THEN 1 ELSE 0 END ok
-              FROM radio_raw WHERE radio_id=? ORDER BY rowid)
-              SELECT bucket,radio_id,epoch,band,channel,source,COUNT(*),SUM(ok),
-                SUM(CASE WHEN ok=1 AND (u>=75 OR i>=30 OR nf>-80) THEN 1 ELSE 0 END),
-                SUM(CASE WHEN ok=1 THEN u END),MIN(CASE WHEN ok=1 THEN u END),MAX(CASE WHEN ok=1 THEN u END),
-                SUM(CASE WHEN ok=1 THEN i END),MIN(CASE WHEN ok=1 THEN i END),MAX(CASE WHEN ok=1 THEN i END),
-                SUM(CASE WHEN ok=1 THEN nf END),MIN(CASE WHEN ok=1 THEN nf END),MAX(CASE WHEN ok=1 THEN nf END),
-                MAX(CASE WHEN ok=1 AND clients>=0 THEN clients END)
-              FROM samples GROUP BY bucket,radio_id,epoch,band,channel,source"""
-            total = 0
-            insert = "INSERT INTO radio_aggregate VALUES(" + ",".join("?" for _ in AGG_COLUMNS) + ")"
-            # The raw primary key streams distinct radios in index order.
-            # Limit SQLite's temporary grouping and JSON extraction to one radio.
-            for (radio_id,) in raw.execute("SELECT DISTINCT radio_id FROM radio_raw"):
-                _check_cancelled(cancel)
-                cursor = raw.execute(query, (step, step, radio_id))
-                while chunk := cursor.fetchmany(1000):
-                    out.executemany(insert, chunk)
-                    total += sum(row[6] for row in chunk)
-            if total != expected:
-                raise RuntimeError("aggregate coverage mismatch")
-            return total
+        delete = """DELETE FROM radio_aggregate WHERE rowid IN (
+            SELECT rowid FROM radio_aggregate WHERE bucket>=? AND bucket<? ORDER BY bucket LIMIT ?
+        )"""
+        while True:
+            validate()
+            # Avoid an unnecessary write on the common first-build path.
+            with self._read_db(destination) as out:
+                exists = out.execute(
+                    "SELECT 1 FROM radio_aggregate WHERE bucket>=? AND bucket<? LIMIT 1",
+                    (start, start + 86400),
+                ).fetchone()
+            if not exists:
+                break
+            removed = self._commit_aggregate_chunk(
+                destination, delete, (start, start + 86400, _AGGREGATE_CHUNK_ROWS),
+            )
+            if removed < _AGGREGATE_CHUNK_ROWS:
+                break
+
+        # Materialization evaluates the JSON fields and validity once per sample.
+        # Raw row order preserves the accumulation order for late observations.
+        query = """WITH samples AS MATERIALIZED (
+          SELECT (observed_at / ?) * ? AS bucket,radio_id,
+            json_extract(payload,'$.epoch') epoch,json_extract(payload,'$.band') band,
+            json_extract(payload,'$.channel') channel,json_extract(payload,'$.source') source,
+            json_extract(payload,'$.utilization') u,json_extract(payload,'$.interference') i,
+            json_extract(payload,'$.noise') nf,json_extract(payload,'$.clients') clients,
+            CASE WHEN json_extract(payload,'$.complete')=1
+              AND json_type(payload,'$.utilization') IN ('integer','real')
+              AND json_type(payload,'$.interference') IN ('integer','real')
+              AND json_type(payload,'$.noise') IN ('integer','real')
+              AND json_extract(payload,'$.utilization') BETWEEN 0 AND 100
+              AND json_extract(payload,'$.interference') BETWEEN 0 AND 100
+              AND json_extract(payload,'$.noise') BETWEEN -130 AND 0 THEN 1 ELSE 0 END ok
+          FROM radio_raw WHERE radio_id=? ORDER BY rowid)
+          SELECT bucket,radio_id,epoch,band,channel,source,COUNT(*),SUM(ok),
+            SUM(CASE WHEN ok=1 AND (u>=75 OR i>=30 OR nf>-80) THEN 1 ELSE 0 END),
+            SUM(CASE WHEN ok=1 THEN u END),MIN(CASE WHEN ok=1 THEN u END),MAX(CASE WHEN ok=1 THEN u END),
+            SUM(CASE WHEN ok=1 THEN i END),MIN(CASE WHEN ok=1 THEN i END),MAX(CASE WHEN ok=1 THEN i END),
+            SUM(CASE WHEN ok=1 THEN nf END),MIN(CASE WHEN ok=1 THEN nf END),MAX(CASE WHEN ok=1 THEN nf END),
+            MAX(CASE WHEN ok=1 AND clients>=0 THEN clients END)
+          FROM samples GROUP BY bucket,radio_id,epoch,band,channel,source"""
+        total = 0
+        insert = "INSERT INTO radio_aggregate VALUES(" + ",".join("?" for _ in AGG_COLUMNS) + ")"
+        batch = []
+        # Query raw data outside the destination writer. Stream at most one
+        # radio at a time; cap the number of destination rows per transaction.
+        for (radio_id,) in raw.execute("SELECT DISTINCT radio_id FROM radio_raw"):
+            _check_cancelled(cancel)
+            for row in raw.execute(query, (step, step, radio_id)):
+                batch.append(row)
+                total += row[6]
+                if len(batch) == _AGGREGATE_CHUNK_ROWS:
+                    validate()
+                    self._commit_aggregate_chunk(destination, insert, batch, many=True)
+                    batch.clear()
+        if batch:
+            validate()
+            self._commit_aggregate_chunk(destination, insert, batch, many=True)
+        if total != expected:
+            raise RuntimeError("aggregate coverage mismatch")
+        return total
 
     def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller=""):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:
@@ -560,7 +647,7 @@ class Store:
                     if not m:continue
                     d=day_start(m[1])
                     if d>=end or d+86400<=start:continue
-                    with self._db(path) as c:
+                    with self._read_db(path) as c:
                         for p, in c.execute(query, (*args, limit-len(rows))):
                             rows.append(json.loads(p))
                     if len(rows)>=limit:break
@@ -580,7 +667,7 @@ class Store:
                         pass
                     if params:
                         manifest_query += " AND day>=? AND day<=?"
-                with self._db(self.root/"core.db") as c:
+                with self._read_db(self.root/"core.db") as c:
                     days=[r[0] for r in c.execute(manifest_query+" ORDER BY day",params)]
                 # Open a monthly partition only once for a contiguous run of
                 # completed days. Never bridge invalidated/missing days.
@@ -596,7 +683,7 @@ class Store:
                 for month,intervals in ranges.items():
                     path=self.root/f"radio_{resolution}_{month}.db"
                     if not path.is_file():continue
-                    with self._db(path) as c:
+                    with self._read_db(path) as c:
                         for lo,hi in intervals:
                             for r in c.execute(q,(radio_id,lo,hi,limit-len(rows))):
                                 row=dict(zip(AGG_COLUMNS,r))
@@ -652,6 +739,61 @@ class Store:
                 deleted.append(day)
         return deleted
 
+    def checkpoint_wal(self, *, allow_truncate=False, max_files=16):
+        """Incremental routine checkpoint; never wait for a busy writer or reader."""
+        if not 1 <= max_files <= 128:
+            raise ValueError("invalid WAL checkpoint limit")
+        outcomes = {"passive": 0, "truncate": 0, "busy_or_deferred": 0}
+        files = sorted(self.root.glob("*.db-wal"), key=lambda p: p.name)
+        # Rotate the bounded work list from call to call, including when busy.
+        offset = getattr(self, "_wal_checkpoint_offset", 0)
+        if files:
+            first = offset % len(files)
+            files = files[first:] + files[:first]
+            self._wal_checkpoint_offset = (first + min(max_files, len(files))) % len(files)
+        for wal in files[:max_files]:
+            path = wal.with_name(wal.name[:-4])
+            try:
+                if (not path.is_file() or path.is_symlink() or wal.is_symlink()
+                        or path.with_name(path.name + "-shm").is_symlink()):
+                    continue
+                size = wal.stat().st_size
+            except FileNotFoundError:
+                continue
+            resolved = path.resolve()
+            lease = self._writer_lease(resolved)
+            if not lease.acquire(blocking=False):
+                outcomes["busy_or_deferred"] += 1
+                continue
+            try:
+                try:
+                    with self._db(path, pooled=False) as connection:
+                        connection.execute("PRAGMA busy_timeout=0")
+                        if not connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()[0]:
+                            outcomes["passive"] += 1
+                        else:
+                            outcomes["busy_or_deferred"] += 1
+                        if allow_truncate and size >= WAL_TRUNCATE_BYTES:
+                            # Try foreground lock only non-blocking to keep lock order.
+                            if self.lock.acquire(blocking=False):
+                                try:
+                                    if self.pending_count():
+                                        outcomes["busy_or_deferred"] += 1
+                                    else:
+                                        result = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                                        outcomes["truncate" if not result[0] else "busy_or_deferred"] += 1
+                                finally:
+                                    self.lock.release()
+                            else:
+                                outcomes["busy_or_deferred"] += 1
+                except sqlite3.OperationalError as error:
+                    if getattr(error, "sqlite_errorcode", None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
+                    outcomes["busy_or_deferred"] += 1
+            finally:
+                lease.release()
+        return outcomes
+
     def backup(self,destination,include_raw=False,include_aggregates=True):
         """Consistent, checked online SQLite backup to a new directory.
 
@@ -670,12 +812,11 @@ class Store:
                 paths=[self.root/"core.db"]+[p for p in self.root.glob("radio_*.db")
                     if (include_aggregates and MONTH.fullmatch(p.name)) or (include_raw and DAY.fullmatch(p.name))]
                 for src in paths:
-                    with self._db(src, full_sync=True) as a:
-                        a.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                    with self._read_db(src) as a:
                         b=sqlite3.connect(temp/src.name)
                         try:
                             b.execute("PRAGMA synchronous=FULL")
-                            a.backup(b)
+                            a.backup(b, pages=100, sleep=0.05)
                             if b.execute("PRAGMA quick_check").fetchone()[0]!="ok":
                                 raise RuntimeError("backup integrity failure")
                         finally:b.close()

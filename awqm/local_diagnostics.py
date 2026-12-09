@@ -81,6 +81,10 @@ class _ReadStore(Store):
         finally:
             db.close()
 
+    def _read_db(self, path):
+        # Standalone UI owns no pool or writable SQLite handle.
+        return self._db(path)
+
     def pending_raw(self, radio_id, start, end):
         """Only an overlapping staged key can change this raw Radio series."""
         with self.lock, self._db(self.root / "core.db") as db:

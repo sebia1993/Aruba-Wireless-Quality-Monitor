@@ -3,10 +3,13 @@ from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
+from threading import Event
+from unittest.mock import patch
 
 from awqm.maintenance import verified_backup,restore_new
 from awqm.storage import Store
 from awqm.rf_store import RFStore
+from awqm.rf_rollup import Rollups
 from test_rf_cluster_analysis import TARGETS,A,B,frame
 import test_rf_cluster_analysis as fixtures
 
@@ -19,6 +22,31 @@ class StoreRFTests(unittest.TestCase):
         return rf.ingest(targets=TARGETS,instances={x:x+"-g1" for x in TARGETS},
                          frames={x:frame(x,m,ts) for m in (A,B) for x in m},
                          snapshots=[a,b],now=ts,site="synthetic")
+
+    def test_rollup_discards_changed_or_cancelled_snapshot_before_publish(self):
+        with tempfile.TemporaryDirectory() as folder, Store(Path(folder) / "data") as store:
+            rf = RFStore(store)
+            self._session(rf, 100)
+            group = next(g["group"] for g in rf.group_details() if len(g["member_slots"]) == 4)
+            request = dict(group=group, band="5GHz", bucket=0, step=300, watermark=300)
+            original = Rollups.prepare
+
+            def stale(builder, *args, **kwargs):
+                prepared = original(builder, *args, **kwargs)
+                with store._db(rf.path) as writer:
+                    writer.execute("UPDATE rf_raw_v1 SET value=42 WHERE group_id=? AND metric='utilization'", (group,))
+                return prepared
+
+            with patch.object(Rollups, "prepare", stale):
+                self.assertFalse(rf.build_bucket(**request))
+            cancel = Event()
+            cancel.set()
+            self.assertFalse(rf.build_bucket(**request, cancel=cancel))
+            with store._read_db(rf.path) as reader:
+                self.assertEqual(reader.execute("SELECT COUNT(*) FROM rf_rollup_v1").fetchone(), (0,))
+            self.assertTrue(rf.build_bucket(**request))
+            with store._read_db(rf.path) as reader:
+                self.assertEqual(reader.execute("SELECT COUNT(*) FROM rf_rollup_v1").fetchone(), (1,))
 
     def test_upgrade_ingest_reopen_and_backup_restore(self):
         with tempfile.TemporaryDirectory() as f:

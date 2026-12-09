@@ -46,7 +46,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
             b=sqlite3.connect(snap/"web-audit.db")
             try:
-                a.backup(b)
+                a.backup(b, pages=100, sleep=0.05)
                 if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("audit backup integrity failure")
                 b.execute("SELECT id,at,event FROM audit LIMIT 0")
             finally:a.close();b.close()
@@ -58,7 +58,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
             b=sqlite3.connect(snap/"interests.db")
             try:
-                a.backup(b)
+                a.backup(b, pages=100, sleep=0.05)
                 if b.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:raise ValueError("interests backup integrity failure")
                 verify_interest_schema(b)
             finally:a.close();b.close()
@@ -300,12 +300,14 @@ class Maintenance:
                         if e.name.endswith((".db",".db-wal",".db-shm")) and e.is_file(follow_symlinks=False))
             except OSError:
                 self.state["database_bytes"]=None
-            if self.store.pending_count():
+            pending = bool(self.store.pending_count())
+            self.state["wal_checkpoint"] = self.store.checkpoint_wal(allow_truncate=not pending)
+            if pending:
                 self.state["status"]="pending_writes";return dict(self.state)
             if level in ("limited","critical"):
                 self.state["status"]="disk_protection";return dict(self.state)
             today=day_for(now)
-            with self.store.lock,self.store._db(self.store.root/"core.db") as c:
+            with self.store.lock,self.store._read_db(self.store.root/"core.db") as c:
                 done={r[0] for r in c.execute("SELECT day FROM aggregate_manifest WHERE completed_revision=revision AND raw_count IS NOT NULL")}
             days=sorted(m[1] for p in self.store.root.glob("radio_*.db") if (m:=DAY.fullmatch(p.name)) and m[1]<today and m[1] not in done)
             if days:

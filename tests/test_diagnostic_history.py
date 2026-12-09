@@ -180,7 +180,7 @@ class DiagnosticHistoryTests(unittest.TestCase):
         # third day's valid aggregate must not be selected.
         self.store.save(self.radio(self.base+86400+180,30))
         trace=[]
-        open_db=self.store._db
+        open_db=self.store._read_db
 
         @contextmanager
         def traced(path):
@@ -189,7 +189,7 @@ class DiagnosticHistoryTests(unittest.TestCase):
                     connection.set_trace_callback(trace.append)
                 yield connection
 
-        with patch.object(self.store,"_db",traced):
+        with patch.object(self.store,"_read_db",traced):
             report=self.view.history(self.token,self.base,self.base+2*86400,"5m")
         self.assertEqual([r["bucket"] for r in report["rows"]],[self.base])
         queries=[q for q in trace if "SELECT day FROM aggregate_manifest WHERE" in q]

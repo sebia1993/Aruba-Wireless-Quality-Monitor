@@ -79,6 +79,30 @@ class AggregationConcurrencyTests(TestCase):
                 self.assertTrue(saved.result(5).samefile(backup))
             self.assertEqual(self.store.history("r:0", START, END, "1h")[0]["observed"], 2)
 
+    def test_incremental_write_chunks_do_not_publish_until_revision_is_rechecked(self):
+        self.store.save_batch(replace(self.row, observed_at=START + offset)
+                              for offset in range(60, 60 * 12, 60))
+        committed = []
+        original = self.store._commit_aggregate_chunk
+
+        def observe(*args, **kwargs):
+            result = original(*args, **kwargs)
+            committed.append(result)
+            self.assertEqual(self.store.history("r:0", START, END, "5m"), [])
+            if len(committed) == 1:
+                self.store.save(replace(self.row, observed_at=START + 3601))
+            return result
+
+        with patch.object(storage, "_AGGREGATE_CHUNK_ROWS", 1), patch.object(
+            self.store, "_commit_aggregate_chunk", side_effect=observe
+        ):
+            with self.assertRaises(storage.AggregateRevisionChanged):
+                self.store.aggregate_day(DAY, END)
+        self.assertEqual(committed, [1])
+        self.assertEqual(self.store.history("r:0", START, END, "5m"), [])
+        self.assertEqual(self.store.aggregate_day(DAY, END), {"5m": 13, "1h": 13})
+        self.assertGreaterEqual(self.store.last_aggregate_chunk_ms, 0)
+
     def test_request_cancelled_while_waiting_for_another_rebuild(self):
         with self.paused_rebuild() as (first, pool, resume):
             cancel = Event()
