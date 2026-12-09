@@ -33,6 +33,21 @@ class DataRollbackTests(unittest.TestCase):
         # Do not reopen the two DB trees before idempotent replay tests:
         # even a read with Store can change SQLite metadata.
 
+    def test_clean_service_pool_stop_allows_post_start_rollback(self):
+        self.switch_and_write()
+        # Service uses a persistent pool with both a writer and a read-only
+        # HTTP snapshot reader for the core file. Simulate a clean stop.
+        with Store(self.state/"data", mode="diagnostic", pooled=True) as running:
+            following=Radio("r:0","r","DEMO","w1","5GHz",44,3000,30,5,-94,
+                            source="aos8-cli-unvalidated")
+            running.save(following)
+            self.assertEqual(running.snapshot()["radios"][0]["observed_at"],3000)
+        result=self.undo()
+        self.assertTrue(result["newer_data_preserved"])
+        displaced=self.dest.parent/(self.dest.name+".data-rollback")/"displaced"
+        self.assertEqual(Store(displaced/"data",mode="diagnostic").snapshot()["radios"][0]["observed_at"],3000)
+        self.assertEqual(Store(self.state/"data",mode="diagnostic").snapshot()["radios"][0]["observed_at"],1000)
+
     def test_resume_interrupted_directory_rename(self):
         self.switch_and_write()
         tx=self.dest.parent/(self.dest.name+".data-rollback")

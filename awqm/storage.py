@@ -205,11 +205,21 @@ class Store:
         to_close = []
         with pool_lock:
             self._wal_initialized.discard(resolved)
-            for role in (False, True):
+            for role in (True, False):
                 to_close.extend(self._conn_pool.pop((resolved, role), ()))
             self._pool_order = [item for item in self._pool_order if item[0][0] != resolved]
         for conn in to_close:
             self._safe_close_conn(conn)
+
+    def _drain_cached_connections(self):
+        # With the pool lock held, detach readers before writers. SQLite
+        # can checkpoint the WAL on final close only with a writable handle.
+        drained = [conn for read_only in (True, False)
+                   for (_, role), bucket in self._conn_pool.items()
+                   if role == read_only for conn in bucket]
+        self._conn_pool.clear()
+        self._pool_order.clear()
+        return drained
 
     def close(self):
         """Close all cached SQLite connections deterministically."""
@@ -218,10 +228,7 @@ class Store:
             return
         to_close = []
         with pool_lock:
-            for bucket in self._conn_pool.values():
-                to_close.extend(bucket)
-            self._conn_pool.clear()
-            self._pool_order.clear()
+            to_close = self._drain_cached_connections()
             self._wal_initialized.clear()
         for conn in to_close:
             self._safe_close_conn(conn)
@@ -242,10 +249,7 @@ class Store:
             with pool_lock:
                 self._scope_depth = max(0, self._scope_depth - 1)
                 if self._scope_depth == 0 and not self._persistent_pool:
-                    for bucket in self._conn_pool.values():
-                        to_close.extend(bucket)
-                    self._conn_pool.clear()
-                    self._pool_order.clear()
+                    to_close = self._drain_cached_connections()
             for conn in to_close:
                 self._safe_close_conn(conn)
 
