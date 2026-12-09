@@ -1238,7 +1238,10 @@ class DeviceMonitor:
             # the configured 60s cadence without starving 120s/150s dependent commands.
             quiet_from = time.monotonic()
             pre_wall = time.time()
-            pre_deadline = max(quiet_from + MIN_ROUND_COOLDOWN, now + self._interval)
+            # Internal callers can inject a shorter interval; a cooldown must
+            # not override it. Public settings still enforce at least 60 s.
+            interval = self._interval
+            pre_deadline = max(quiet_from + min(MIN_ROUND_COOLDOWN, interval), now + interval)
             command_schedule = {}
             for cmd in PERIODS:
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
@@ -1268,7 +1271,9 @@ class DeviceMonitor:
             next_poll = None
             if not terminal:
                 published_at, wall = time.monotonic(), time.time()
-                deadline = max(published_at, quiet_from + MIN_ROUND_COOLDOWN, now + self._interval)
+                interval = self._interval
+                deadline = max(published_at, quiet_from + min(MIN_ROUND_COOLDOWN, interval),
+                               now + interval)
                 next_poll = wall + (deadline - published_at)
                 for source in sources:
                     command = source["command"]
