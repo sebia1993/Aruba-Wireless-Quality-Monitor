@@ -28,6 +28,27 @@ class InstalledLoopbackTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "^Unexpected device command$"):
                 fixture.supplemental_reply(name, {})
 
+    def test_packaged_core_reads_do_not_wait_for_or_accept_memory(self):
+        from tools import device_settings_validation as fixture
+        from tools.ssh_validation import USER
+
+        commands = ["show hostname", *fixture.READ_ONLY_COMMANDS]
+        session = SimpleNamespace(expected_probe=["show hostname"], commands=commands,
+                                  attempts=[USER], shell_requests=1)
+        with patch.object(fixture, "wait_for", side_effect=lambda _description, probe: (
+            result if (result := probe()) else self.fail("Unexpected wire command requirement")
+        )):
+            self.assertIs(fixture.collected([session], 0, "missing collection"), session)
+            commands.append(fixture.LOCAL_MEMORY_POLL[0])
+            with self.assertRaisesRegex(RuntimeError, "memory"):
+                fixture.collected([session], 0, "missing collection")
+        rows = [(name, "조회 성공") for name in fixture.READ_ONLY_COMMANDS]
+        rows.append((fixture.LOCAL_MEMORY_POLL[0], "사용자 설정으로 미수집"))
+        fixture.check_core_command_rows(rows)
+        rows[-1] = (fixture.LOCAL_MEMORY_POLL[0], "조회 성공")
+        with self.assertRaisesRegex(RuntimeError, "memory"):
+            fixture.check_core_command_rows(rows)
+
     def test_default_supplemental_reads_keep_the_pinned_loopback_session(self):
         import paramiko
         from awqm.collector import PinnedSSH, UNSUPPORTED

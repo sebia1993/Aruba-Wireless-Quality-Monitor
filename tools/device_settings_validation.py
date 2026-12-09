@@ -35,7 +35,8 @@ HOSTS = [f"127.0.0.{index}" for index in range(1, 7)]
 HOSTNAME_COMMAND = "show hostname"
 RADIO_COMMAND = "show ap radio-summary"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
-DESKTOP_MONITOR_COMMANDS = [*READ_ONLY_COMMANDS, LOCAL_MEMORY_POLL[0]]
+DESKTOP_MONITOR_COMMANDS = list(READ_ONLY_COMMANDS)
+MEMORY_COMMAND = LOCAL_MEMORY_POLL[0]
 # Standalone fixture with no cluster, user history, anchor or datapath tables.
 # Keep the wire allowlist independent of the production scheduler. New commands
 # must be reviewed explicitly and must never silently expand connection probes.
@@ -144,7 +145,7 @@ def controller(host, paging_mode, *, key=None, port=22):
                                         body = "" if interface.paging_disabled else "% Permission denied"
                                     elif name == HOSTNAME_COMMAND:
                                         body = "Permission denied" if state["deny_name"] else "hostname is " + state["name"]
-                                    elif name in DESKTOP_MONITOR_COMMANDS:
+                                    elif name in (*DESKTOP_MONITOR_COMMANDS, MEMORY_COMMAND):
                                         if name == "show cpuload" and state.pop("drop_next_cpu", False):
                                             raise EOFError()
                                         body = replies[name].replace("\n", "\r\n")
@@ -218,7 +219,21 @@ def collected(sessions, index, description):
     wait_for(description, lambda: session.commands[:len(expected)] == expected)
     if session.attempts != [USER] or session.shell_requests != 1:
         raise RuntimeError("Unexpected SSH authentication or shell count")
+    check_core_wire(session)
     return session
+
+
+def check_core_wire(session):
+    if MEMORY_COMMAND in session.commands:
+        raise RuntimeError("Fresh core-only installation issued an optional memory command")
+
+
+def check_core_command_rows(results):
+    actual = [(row[0], row[1]) for row in results]
+    if actual[:-1] != [(name, "조회 성공") for name in DESKTOP_MONITOR_COMMANDS]:
+        raise RuntimeError("Expected every core command after the pager to succeed on the same session")
+    if actual[-1:] != [(MEMORY_COMMAND, "사용자 설정으로 미수집")]:
+        raise RuntimeError("Optional memory must be shown as disabled in a fresh core-only installation")
 
 
 def probed(sessions, index):
@@ -381,8 +396,11 @@ def verify(entry, report, wait_for_refresh=False):
                    BROWSER=f'"{Path(sys.executable).as_posix()}" "{handler.as_posix()}" --capture %s')
         with running(entry, env) as (proc, hwnd):
             call = browser_api(capture)
-            if any(s["profile"] for s in read(call)["slots"]):
+            initial = read(call)
+            if any(s["profile"] for s in initial["slots"]):
                 raise RuntimeError("Fresh setup already contains a profile")
+            if initial.get("core_only") is not True:
+                raise RuntimeError("Fresh packaged installation did not start in core-only mode")
             configure(call, "deliberately-incorrect-fixture-password", start=True)
             wait_for("Invalid credential did not stop the batch",
                      lambda: slot(call)["test_status"] == "auth_failed" and slot(call, "WLC-2")["test_status"] == "skipped")
@@ -403,8 +421,7 @@ def verify(entry, report, wait_for_refresh=False):
             for id, mode, session in zip(ids, modes, monitors, strict=True):
                 wait_for("A registered WLC did not provide observations", lambda: read(call, id)["table"]["total"] == 1)
                 results = read(call, id, "명령 결과")["table"]["rows"]
-                if [(r[0], r[1]) for r in results] != [(name, "조회 성공") for name in DESKTOP_MONITOR_COMMANDS]:
-                    raise RuntimeError("Expected every command after the pager to succeed on the same session")
+                check_core_command_rows(results)
                 radios = read(call, id, "Radio")["table"]["rows"]
                 if {r[6] for r in radios} != {"-94", "-96"} or len(radios) != 2:
                     raise RuntimeError("Radio measurements from both pages did not reach the dashboard")
@@ -441,6 +458,9 @@ def verify(entry, report, wait_for_refresh=False):
                 call({"action":"stop","id":id})
             if not all(session.disconnected.wait(5) for session in monitors):
                 raise RuntimeError("Stopping monitoring did not close SSH")
+            for attempts, _, _ in devices:
+                for session in attempts:
+                    check_core_wire(session)
             # Report only the fixed categorical ownership state if teardown
             # fails. Never write profile data, host keys or credentials.
             def drained():
@@ -540,7 +560,7 @@ def verify(entry, report, wait_for_refresh=False):
                   "counted_radio_blocks_verified":True, "radio_total_mismatch_verified":True,
                   "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
-                  "stored_common_password_blobs":common_count}
+                  "fresh_core_only_memory_disabled":True, "stored_common_password_blobs":common_count}
         if entry.suffix.lower() == ".exe":
             with entry.open("rb") as application:
                 result["application_sha256"] = hashlib.file_digest(application, "sha256").hexdigest()
