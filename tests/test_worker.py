@@ -28,6 +28,32 @@ def setup():
     return clock,session,w
 
 class WorkerTests(unittest.TestCase):
+    def test_core_only_filters_optional_polls_and_queues(self):
+        clock, session, _=setup()
+        opts={name:object() for name in ("neighbor_approval","station_approval","resource_approval",
+                   "anchor_approval","port_approval","rf_approval","arm_approval","stats_approval",
+                   "monitor_approval","cluster_peer_approval","client_approval","client_trail_approval")}
+        w=ControllerWorker("W1",lambda:session,clock.now,clock.now,enable_bss=True,
+                           enable_cluster=True,live_detail=True,manual_detail=True,core_only=True,**opts)
+        self.assertEqual(set(w.schedule.polls),{
+            "show cpuload","show ap radio-summary","show ap active details",
+            "show ap database long","show ap association","show ap bss-table"})
+        self.assertFalse(w.has_due_cluster_load())
+        self.assertFalse(w.admits_automatic_detail("DEMO", "fixture"))
+        with self.assertRaisesRegex(ValueError,"core_only"):
+            w.submit_detail("test","show ap debug client-table","DEMO")
+        w.tick()
+        self.assertEqual(session.calls,["show cpuload"])
+        self.assertIsNone(w.tick(detail_only=True))
+
+    def test_core_only_does_not_bypass_user_table_attestation(self):
+        clock, session, _=setup()
+        for history,field in ((None,None),(object(),None),(None,object()),(object(),object())):
+            w=ControllerWorker("W1",lambda:session,clock.now,clock.now,core_only=True,
+                               history_approval=history,field_approval=field)
+            self.assertEqual("show user-table" in w.schedule.polls, history is not None and field is not None)
+            self.assertNotIn("show user-table standby",w.schedule.polls)
+
     def test_complete_pipeline(self):
         clock,session,w=setup()
         for _ in range(5):

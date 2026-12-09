@@ -88,3 +88,25 @@ payloads are returned. The review does not delete any receipt, alter archive
 expiration, or authorize retirement; it does not establish raw-evidence
 eligibility or complete 365-day storage capacity. Existing local
 authorization, data protection and historical disclosure limits are unchanged.
+
+
+## 핵심 관측 모드와 수동 백업
+
+기본 구동은 핵심 명령과 읽기 전용 지표에 집중합니다. 주기적 장기 집계,
+자동 삭제와 백업은 실행하지 않습니다. 디스크 상태 및 제한된 SQLite
+체크포인트는 유지하고, 기존 DB·감사·백업 파일은 그대로 둡니다.
+기본 이력·검색은 최근 30일이며, 기존 과거 기록의 조회 기능을 삭제하지
+않습니다. 미수집과 정상 상태는 다릅니다.
+
+의도적으로 관리자 또는 로컬 사용자가 보호된 설정 위치의
+`config/runtime-scope.json`에 `{"version":1,"extended":true}`를 설정하면
+재실행 후 기존 선택 수집 경로를 사용할 수 있습니다. 이 설정은 SSH 승인이나
+수동 명령 권한을 대신하지 않으며 자동 장기 집계·삭제·백업을 켜지 않습니다.
+
+필요할 때만 로컬 관리자 환경에서 수집과 앱을 종료하고, 기존
+`verified_backup(store, new_destination, include_aggregates=False, include_raw=False)`
+와 `verify(new_destination)`를 사용해 별도의 빈 백업 위치에 코어 DB 사본을
+만들고 검사하세요. 감사 로그, 원시 파티션, 장기 집계까지 모두 포함되는
+전체 백업은 아닙니다. 단순 파일 복사로 실행 중인 SQLite 원본을 덮어쓰지
+마세요. 검증된 서비스용 오프라인 복구가 필요하면 기존
+[업데이트 스냅샷 절차](UPDATE_SNAPSHOT.md)를 사용하세요.

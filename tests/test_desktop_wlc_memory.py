@@ -138,7 +138,7 @@ class LocalMemoryTests(unittest.TestCase):
             monitor.tray_metadata.return_value=({"id":"WLC-1","memory":memory_state},)
             monitor.state.return_value={"tables":{},"sources":[]}
             profiles.configure_shared("fixture","fixture",False,["192.0.2.1"])
-            devices=DeviceWeb(profiles,monitor)
+            devices=DeviceWeb(profiles,monitor,core_only=False)
             try:
                 with desktop_server(0,settings_token="test-grant",devices=devices) as http:
                     thread=Thread(target=http.serve_forever,daemon=True); thread.start()

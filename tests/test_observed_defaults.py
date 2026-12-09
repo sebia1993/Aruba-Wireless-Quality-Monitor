@@ -24,9 +24,28 @@ class DefaultRuntimeTests(unittest.TestCase):
         self.cfg = Config(self.root, "fixture", "lab", self.root/"unused", (target,))
         self.key = "SHA256:"+"A"*43
 
-    def runtime(self):
+    def runtime(self, *, core_only=False):
+        if not core_only:
+            (self.config/"runtime-scope.json").write_text('{"version":1,"extended":true}',encoding="utf8")
         return build_diagnostic_runtime(self.cfg, self.stack, lambda _: self.fail("unexpected SSH"),
                                         threading.Event(), rf_proof_provider=lambda *_: self.key)
+
+    def test_initial_runtime_only_schedules_core_and_fences_optional_paths(self):
+        runtime=self.runtime(core_only=True)
+        worker=runtime.engine.workers["lab"]
+        self.assertTrue(worker.core_only)
+        self.assertFalse(runtime.manual_enabled)
+        self.assertFalse(runtime.retention_enabled)
+        self.assertIsNone(runtime.history)
+        self.assertIsNone(runtime.engine.live_clients)
+        self.assertNotIn("show memory",worker.schedule.polls)
+        self.assertNotIn("show ap standby",worker.schedule.polls)
+        self.assertIn("show cpuload",worker.schedule.polls)
+        self.assertIn("show version",worker.schedule.polls)
+
+    def test_malformed_runtime_scope_fails_closed(self):
+        (self.config/"runtime-scope.json").write_text('{"version":1,"extended":true,"extended":true}',encoding="utf8")
+        self.assertTrue(self.runtime(core_only=True).engine.workers["lab"].core_only)
 
     def disable(self, name):
         (self.config/name).write_text('{"version":1,"enabled":false}',encoding="utf8")
@@ -54,7 +73,7 @@ class DefaultRuntimeTests(unittest.TestCase):
                           (identity,self.key,101),(identity,None,90)):
             self.assertFalse(policy.permits(os,key,100,110,at))
         self.assertFalse(policy.permits(identity,self.key,800,800,90))
-        self.assertFalse(list(self.config.iterdir()))
+        self.assertFalse([p for p in self.config.iterdir() if p.name!="runtime-scope.json"])
         self.key = "SHA256:"+"B"*43
         self.assertFalse(policy.permits(identity,"SHA256:"+"A"*43,100,110,90))
 
@@ -145,4 +164,4 @@ class DesktopDefaultsTests(DesktopFixture, unittest.TestCase):
         self.assertIn(("show version",None), self.shell.calls)
         self.assertTrue(self.worker.manual_detail)
         self.assertEqual(self.diag.view().page()["rows"][0]["quality"], "aos8_observed")
-        self.assertFalse(list(self.config.iterdir()))
+        self.assertFalse([p for p in self.config.iterdir() if p.name!="runtime-scope.json"])

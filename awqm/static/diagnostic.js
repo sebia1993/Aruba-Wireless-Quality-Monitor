@@ -350,13 +350,14 @@ const verdictLabels={supported:"근거 지지",not_supported:"근거 불충분/�
 const reviewReasonLabels={insufficient_evidence:"자료 부족",radio_evidence:"Radio 관측 근거",other_evidence:"별도 운영자 확인",conflicting_evidence:"상충 자료"};
 let incidentPage=1,incidentFilter="all",incidentVersion=0,incidentPanel=null;
 let incidentCutoff=null;
+const DEFAULT_OPERATIONS_HISTORY_DAYS=30;
 const reviewAttempts=new Map();
 function selectOptions(values,labels,initial){
   const s=el("select");for(const value of values){const o=el("option",labels[value]||value);o.value=value;s.append(o);}s.value=initial;return s;
 }
 async function loadIncidents(targetEl=null){
   const rev=++incidentVersion,out=targetEl||$("incidents-history-host")||(typeof incidentsHubState==="undefined"?$("content"):null);if(!out||!listView(view)||expired)return;
-  const end=Math.floor(Date.now()/1000)+1,start=Math.max(0,end-365*86400);
+  const end=Math.floor(Date.now()/1000)+1,start=Math.max(0,end-DEFAULT_OPERATIONS_HISTORY_DAYS*86400);
   const filters=el("div",null,"pager"),status=selectOptions(["all","open","closed"],{all:"전체",open:"관측 진행/확인 불가",closed:"종료 이력(정상화 아님 포함)"},incidentFilter),reload=el("button","이력 갱신");
   status.addEventListener("change",()=>{incidentFilter=status.value;incidentPage=1;loadIncidents(out);});
   reload.addEventListener("click",()=>loadIncidents(out));
@@ -372,7 +373,7 @@ async function loadIncidents(targetEl=null){
   current.onclick=()=>{incidentCutoff=null;incidentPage=1;clearDetail();loadIncidents(out);};
   filters.append(status,reload,cutoffLabel,past);
   if(incidentCutoff!==null)filters.append(current);
-  out.replaceChildren(el("p","Radio의 정책 이상 관측입니다. 실제 서비스 장애나 특정 단말 원인을 확정하지 않습니다."),filters,el("p","최근 365일 이력 조회 중"));
+  out.replaceChildren(el("p","Radio의 정책 이상 관측입니다. 실제 서비스 장애나 특정 단말 원인을 확정하지 않습니다."),filters,el("p","최근 "+DEFAULT_OPERATIONS_HISTORY_DAYS+"일 이력 조회 중"));
   try{
     const historical=incidentCutoff!==null;
     const q=new URLSearchParams({page:String(incidentPage),status:incidentFilter});
@@ -1141,7 +1142,7 @@ function searchGroup(parent,kind,title,query,end,filters){
     if(kind==="radios"&&filters.radioFreshness)params.set("freshness",filters.radioFreshness);
     if(kind==="radios"&&filters.radioRisk)params.set("risk_status",filters.radioRisk);
     if(kind==="incidents"){
-      params.set("start",String(Math.max(0,end-365*86400)));params.set("end",String(end));params.set("status",filters.incidentStatus||"all");
+      params.set("start",String(Math.max(0,end-DEFAULT_OPERATIONS_HISTORY_DAYS*86400)));params.set("end",String(end));params.set("status",filters.incidentStatus||"all");
     }
     body.replaceChildren(el("p","조회 중"));
     try{
@@ -3818,7 +3819,7 @@ function renderContent(){
     return;
   }
   if(view==="results"){
-    c.append(el("p","검색어 “"+(submittedSearch||"전체")+"” · WLC "+(submittedFilters.controller||"전체")+" · 대역 "+(submittedFilters.band==="unknown"?"미확인":(submittedFilters.band||"전체"))+" · 장애 이력은 최근 365일 기준"));
+    c.append(el("p","검색어 “"+(submittedSearch||"전체")+"” · WLC "+(submittedFilters.controller||"전체")+" · 대역 "+(submittedFilters.band==="unknown"?"미확인":(submittedFilters.band||"전체"))+" · 장애 이력은 최근 "+DEFAULT_OPERATIONS_HISTORY_DAYS+"일 기준"));
     const radioStatus={observed:"최근 관측",stale_or_unconfirmed:"오래됨 / 확인 불가"};
     const historyStatus={open:"미종료",closed:"종료 기록"};
     c.append(el("p","Radio 관측 상태: "+(radioStatus[submittedFilters.radioFreshness]||"전체")+

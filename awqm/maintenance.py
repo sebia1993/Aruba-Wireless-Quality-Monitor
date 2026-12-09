@@ -237,6 +237,7 @@ class BackgroundMaintenance:
         allowed = ("ok", "failed", "pending_writes", "disk_protection", "backup_deferred_disk",
                    "revision_changed", "cancelled")
         current = state.get("status")
+        core_only = bool(getattr(self.maintenance, "core_only", False))
         return {
             "available": True,
             "status": "running" if self.pending is not None else current if current in allowed else "unknown",
@@ -246,11 +247,13 @@ class BackgroundMaintenance:
             "disk_level": level("disk_level"), "backup_disk_level": level("backup_disk_level"),
             "database_bytes": byte_count("database_bytes"), "data_free_bytes": byte_count("data_free_bytes"),
             "backup_free_bytes": byte_count("backup_free_bytes"),
-            "core_backup_interval_days": 1, "aggregate_backup_interval_days": 7,
-            "retention_enabled": bool(retention_enabled),
-            "retention_days": {"raw": 7, "five_minute": 30, "hourly": 365,
+            "core_backup_interval_days": None if core_only else 1,
+            "aggregate_backup_interval_days": None if core_only else 7,
+            "core_only": core_only,
+            "retention_enabled": bool(retention_enabled and not core_only),
+            "retention_days": {} if core_only else {"raw": 7, "five_minute": 30, "hourly": 365,
                                "association": 30, "closed_incident": 365, "audit": 365},
-            "archive_expiration_days": archive_days,
+            "archive_expiration_days": None if core_only else archive_days,
             "last_retention_attempt": timestamp("last_retention_attempt"),
             "last_archive_retention_attempt": timestamp("last_archive_retention_attempt"),
             "policy_editable": False,
@@ -264,12 +267,13 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None,retire_cl02=False):
+                 archive_days=None,retire_cl02=False,*,core_only=False):
         self.store=store;self.backup_root=Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
         self.backup_root.mkdir(parents=True,exist_ok=True)
-        self.archive_retention = ArchiveRetention(store, backup_root, archive_days) if archive_days is not None else None
+        self.core_only=bool(core_only)
+        self.archive_retention = ArchiveRetention(store, backup_root, archive_days) if archive_days is not None and not self.core_only else None
         self.path=store.root/"maintenance.json"
         self.clock=clock;self.usage=usage;self.retention=retention;self.audit_path=audit_path
         self.retire_cl02=bool(retire_cl02)
@@ -301,11 +305,16 @@ class Maintenance:
             except OSError:
                 self.state["database_bytes"]=None
             pending = bool(self.store.pending_count())
-            self.state["wal_checkpoint"] = self.store.checkpoint_wal(allow_truncate=not pending)
+            self.state["wal_checkpoint"] = self.store.checkpoint_wal(allow_truncate=not pending and not self.core_only)
             if pending:
                 self.state["status"]="pending_writes";return dict(self.state)
             if level in ("limited","critical"):
                 self.state["status"]="disk_protection";return dict(self.state)
+            if self.core_only:
+                # Keep health signals and bounded passive SQLite checkpointing.
+                # Existing retained observations and backups are left untouched.
+                self.state.update(status="ok",retention="disabled_core_only",archive_retention="disabled")
+                return dict(self.state)
             today=day_for(now)
             with self.store.lock,self.store._read_db(self.store.root/"core.db") as c:
                 done={r[0] for r in c.execute("SELECT day FROM aggregate_manifest WHERE completed_revision=revision AND raw_count IS NOT NULL")}

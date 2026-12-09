@@ -1115,7 +1115,7 @@ window.AwqmDiagnosticPanels = (() => {
       const days = value.retention_days || {};
       const mib = n => Number.isSafeInteger(n) && n >= 0 ? (n / 1048576).toFixed(1) + " MiB" : "미확인";
       root.append(el("p", "유지보수 상태: " + (statuses[value.status] || "미확인") + " · 최근 시도 " + kst(value.last_attempt)),
-        el("p", "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
+        el("p", value.core_only ? "자동 백업과 장기 집계는 꺼져 있습니다. 기존 데이터와 백업은 유지됩니다." : "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
         el("p", "데이터 디스크: " + (levels[value.disk_level] || "미확인") + " · 백업 디스크: " + (levels[value.backup_disk_level] || "미확인")),
         el("p", "최근 점검 시점 SQLite 파일 합계 " + mib(value.database_bytes) + " · 데이터 여유 " + mib(value.data_free_bytes) + " · 백업 여유 " + mib(value.backup_free_bytes)),
         el("p", "데이터 보존: " + (value.retention_enabled ? "보호된 정책 승인됨" : "자동 삭제 비활성") + " · 최근 시도 " + kst(value.last_retention_attempt)),

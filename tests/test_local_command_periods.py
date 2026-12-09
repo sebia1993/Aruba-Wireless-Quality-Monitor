@@ -31,7 +31,7 @@ class LocalCommandPeriodsTest(unittest.TestCase):
         from awqm.local_diagnostics import LocalDiagnostics
         from awqm.worker import ControllerWorker
         with TemporaryDirectory() as root:
-            controller=LocalDiagnostics(Path(root)/"data",profiles=lambda: [])
+            controller=LocalDiagnostics(Path(root)/"data",profiles=lambda: [],core_only=False)
             dormant=controller.supplemental_periods()
             self.assertEqual({row["seconds"] for row in dormant},{60,120})
             self.assertTrue(all(not r["controllers"] for r in dormant))

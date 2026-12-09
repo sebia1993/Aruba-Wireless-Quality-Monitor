@@ -26,6 +26,28 @@ class Config:
     known_hosts:Path
     targets:tuple
 
+def core_only_enabled(root):
+    """Restart-scoped, fail-closed switch; does not grant any CLI approval."""
+    def unique(pairs):
+        out = dict(pairs)
+        if len(out) != len(pairs):
+            raise ValueError("duplicate runtime scope field")
+        return out
+    try:
+        path = safe_path(root, "config/runtime-scope.json")
+        if not path.is_file() or path.stat().st_size > 1024:
+            return True
+        with path.open("rb") as stream:
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            return True
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        return not (isinstance(value, dict) and set(value) == {"version", "extended"}
+                    and type(value["version"]) is int and value["version"] == 1
+                    and value["extended"] is True)
+    except (OSError, ValueError):
+        return True
+
 def default_root():
     if sys.platform!="win32":raise RuntimeError("Windows service required")
     return Path(os.environ.get("ProgramData",r"C:\ProgramData"))/"AWQM"

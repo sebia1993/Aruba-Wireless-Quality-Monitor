@@ -15,7 +15,7 @@ from .device_profiles import Profiles
 from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
                                         validate_observation_filters)
 from .local_capture import CaptureStore, SNAPSHOT_ID, VIEW_KEY
-from .service_config import ID
+from .service_config import ID, core_only_enabled
 from .tray_status import LocalTraySnapshot
 
 PAGE_SIZE = 100
@@ -77,17 +77,18 @@ class _LoginBatch:
 
 class DeviceWeb:
     """Share one profile store and monitor across all tabs of the desktop process."""
-    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None, ap_detail=None):
+    def __init__(self, profiles=None, monitor=None, *, service_endpoint=None, service_status=None, ap_detail=None, core_only=None):
         self.profiles = profiles if profiles is not None else Profiles()
+        self.core_only = core_only_enabled(self.profiles.root) if core_only is None else bool(core_only)
         from .desktop_operations import DesktopOperations
         from .local_diagnostics import LocalDiagnostics
         diagnostics = getattr(monitor, "diagnostics", None)
         if diagnostics is None:
-            diagnostics = LocalDiagnostics(self.profiles.root / "data", profiles=self.profiles.list)
+            diagnostics = LocalDiagnostics(self.profiles.root / "data", profiles=self.profiles.list, core_only=self.core_only)
         if monitor is None:
             self.captures = CaptureStore()
             self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
-                                         memory_policy=getattr(self.profiles,"memory_enabled",None))
+                                         memory_policy=(lambda _profile: False) if self.core_only else getattr(self.profiles,"memory_enabled",None))
         else:
             self.monitor = monitor
             existing = getattr(monitor, "captures", None)
@@ -401,11 +402,11 @@ class DeviceWeb:
         host = self.ap_detail
         return {"local_ownership": self._ownership(), "collector_version": __version__,
                 "observation_scope_revision": self.observation_scope_revision,
-                "handoff_pending": self.handoff_pending,
+                "handoff_pending": self.handoff_pending, "core_only": self.core_only,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
-                "command_periods": local_period_plan(self.interval),
+                "command_periods": local_period_plan(self.interval,core_only=self.core_only),
                 "supplemental_periods": (self.operations.diagnostics.supplemental_periods()
                                           if hasattr(self.operations.diagnostics,"supplemental_periods") else []),
                 "focus_periods": (host.policy_view() if host is not None and not self.handoff_pending
@@ -863,6 +864,8 @@ class DeviceWeb:
                     return {"ok":True,"status":"common"}
                 raise ValueError("개별 계정 요청을 확인하세요.")
             if action == "memory_collection":
+                if self.core_only:
+                    raise ValueError("핵심 관측 모드에서는 메모리 추가 수집이 꺼져 있습니다.")
                 if set(data)!={"action","id","enabled"} or type(data["enabled"]) is not bool:
                     raise ValueError("메모리 수집 요청을 확인하세요.")
                 profile=self._saved().get(id)

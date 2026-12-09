@@ -33,6 +33,25 @@ class MaintenanceTests(unittest.TestCase):
             daily=m.tick()
             self.assertFalse(verify(p/"backups"/daily["last_backup"])["include_aggregates"])
             self.assertTrue((s.root/"radio_20261101.db").exists())
+    def test_core_only_preserves_history_without_rollups_or_audit_backups(self):
+        with tempfile.TemporaryDirectory() as root:
+            p=Path(root);s=Store(p/"data")
+            t=day_start("20261101")+3600;s.save(sample(t))
+            now=[day_start("20261104")]
+            Usage=namedtuple("Usage","total used free")
+            audit=p/"audit.db";audit.write_bytes(b"untouched")
+            m=Maintenance(s,p/"backups",lambda:now[0],lambda _:Usage(100*10**9,40*10**9,60*10**9),
+                          audit_path=audit, archive_days=7, core_only=True)
+            for _ in range(3):
+                self.assertEqual(m.tick()["status"],"ok")
+                self.assertEqual(m.state["retention"],"disabled_core_only")
+                self.assertEqual(m.state["archive_retention"],"disabled")
+                now[0]+=86400
+            self.assertEqual(list((p/"backups").iterdir()),[])
+            self.assertEqual(audit.read_bytes(),b"untouched")
+            self.assertEqual(len(s.history("r",t,t+1)),1)
+            self.assertFalse(list((p/"data").glob("radio_5m_*.db")))
+
     def test_corrupt_backup_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);s=Store(p/"data");s.save(sample(1000))

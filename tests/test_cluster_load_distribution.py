@@ -203,7 +203,7 @@ class ClusterLoadDistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "desktop" / "data"
             profiles = [Profile(name, addr, "fixture") for name, addr in IPS_4.items()]
-            diag = LocalDiagnostics(root, profiles=lambda: profiles)
+            diag = LocalDiagnostics(root, profiles=lambda: profiles, core_only=False)
             diag.open_writer(profiles[0])
             try:
                 shells = {}
@@ -255,7 +255,7 @@ class ClusterLoadDistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "desktop" / "data"
             profiles = [Profile(name, addr, "fixture") for name, addr in ips2.items()]
-            diag = LocalDiagnostics(root, profiles=lambda: profiles)
+            diag = LocalDiagnostics(root, profiles=lambda: profiles, core_only=False)
             diag.open_writer(profiles[0])
             try:
                 # Use a controlled monotonic clock to trigger time-budget stop right after AP_LOAD!
@@ -539,7 +539,7 @@ class ClusterLoadDistributionTests(unittest.TestCase):
             profiles = [Profile(k, v, "fixture") for k, v in ips2.items()]
             captures = CaptureStore()
             self.addCleanup(captures.close)
-            diag = LocalDiagnostics(root, profiles=lambda: profiles)
+            diag = LocalDiagnostics(root, profiles=lambda: profiles, core_only=False)
             diag.open_writer(profiles[0])
             try:
                 shell = _DesktopClusterShell({
