@@ -1846,23 +1846,31 @@ function diagnosticStatus(row){
   return {level:"check",text:unified?.radioObsLabels?.[radio.observation_status]||
     connection.label||"최근 수집 상태 미확인"};
 }
-async function renderDiagnostics(controllerFilter="", useCache=false){
+async function renderDiagnostics(controllerFilter="", useCache=false, background=false){
   if(expired)return;
   const reqSeq=++diagRequestSeq;
   const out=$("content");
+  const failed=()=>{
+    if(expired||reqSeq!==diagRequestSeq||view!=="diagnostics")return;
+    const message="공통 수집 진단 정보를 조회할 수 없습니다.";
+    if(background&&out.hasChildNodes())notice(message);
+    else out.replaceChildren(el("p",message));
+  };
   let d=null;
   if(useCache&&diagCache&&diagCache.controllerFilter===controllerFilter){
     d=diagCache.data;
   }else{
-    out.replaceChildren(el("p","공통 수집 진단 조회 중"));
+    if(!background||!out.hasChildNodes())out.replaceChildren(el("p","공통 수집 진단 조회 중"));
     try{
       const params=new URLSearchParams();
       if(controllerFilter)params.set("controller",controllerFilter);
       d=await request("/api/observations/diagnostics"+(params.toString()?"?"+params:""));
       if(expired||reqSeq!==diagRequestSeq||view!=="diagnostics")return;
+      // A user may start interacting after the automatic request was sent.
+      if(background&&diagnosticsInteracting(out))return;
       diagCache={controllerFilter,data:d};
     }catch(e){
-      if(!expired&&reqSeq===diagRequestSeq&&view==="diagnostics")out.replaceChildren(el("p","공통 수집 진단 정보를 조회할 수 없습니다."));
+      failed();
       return;
     }
   }
@@ -2129,7 +2137,7 @@ async function renderDiagnostics(controllerFilter="", useCache=false){
     }
     out.replaceChildren(...children);
   }catch(e){
-    if(!expired&&reqSeq===diagRequestSeq&&view==="diagnostics")out.replaceChildren(el("p","공통 수집 진단 정보를 조회할 수 없습니다."));
+    failed();
   }
 }
 
@@ -3851,7 +3859,7 @@ async function refresh(force=false){
   }
   if(view==="diagnostics"){
     if(desktopHost && force)await window.awqmRefreshDevices?.();
-    return renderDiagnostics(diagScope,false);
+    return renderDiagnostics(diagScope,false,!force);
   }
   if(listView(view)){
     if($("incidents-hub")?.isConnected && incidentsHubState.reload)return incidentsHubState.reload();
@@ -4173,6 +4181,11 @@ function schedulePublicationRefresh(){
     automaticRefresh(true);
   },120);
 }
+function diagnosticsInteracting(out){
+  const active=document.activeElement;
+  return Boolean(out&&(out.querySelector("details[open]")||
+    (out.contains(active)&&["INPUT","TEXTAREA","SELECT"].includes(active?.tagName))));
+}
 function automaticRefresh(committedPublication=false){
   if(expired||document.hidden||(!committedPublication&&Date.now()-lastAutomatic<4000))return;
   lastAutomatic=Date.now();
@@ -4191,7 +4204,7 @@ function automaticRefresh(committedPublication=false){
     }
     refresh();
   }else if(view==="diagnostics"){
-    if($("detail").hidden)refresh();
+    if($("detail").hidden&&!diagnosticsInteracting($("content")))refresh();
   }else if(listView(view)){
     const editing=$("incidents-hub")?.contains(document.activeElement)&&["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName);
     if($("detail").hidden&&incidentsHubState.tab!=="manual"&&!editing)refresh();
