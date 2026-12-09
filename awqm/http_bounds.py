@@ -4,11 +4,22 @@ The normal socket idle timeout is insufficient for a trickling peer.
 An independent monotonic timer shuts down an unfinished HTTP connection.
 An admitted WebSocket transfers to its existing bounded lifetime.
 """
-import http.client,socket,threading
+import http.client,socket,threading,time
 from http.server import ThreadingHTTPServer
 
 DEFAULT_LOCAL_MAX_CONNECTIONS = 24
 DEFAULT_LOCAL_SOCKET_TIMEOUT = 10.0
+_MAX_REJECTION_WORKERS = 4
+_REJECTION_TIMEOUT = 0.25
+_MAX_REJECTION_DRAIN_BYTES = 16 * 1024
+_BUSY_BODY = b'{"error":"too_many_connections"}'
+_BUSY_RESPONSE = (
+    b"HTTP/1.0 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"Connection: close\r\n"
+    + f"Content-Length: {len(_BUSY_BODY)}\r\n\r\n".encode("ascii") + _BUSY_BODY
+)
 
 class ConnectionDeadline:
     def __init__(self,connection,seconds):
@@ -69,29 +80,56 @@ class BoundedLocalHTTPServer(ThreadingHTTPServer):
         self.max_connections = max_connections
         self.socket_timeout = float(socket_timeout)
         self.capacity = threading.BoundedSemaphore(max_connections)
+        # Rejection never borrows capacity from the application handlers.
+        self._rejection_capacity = threading.BoundedSemaphore(_MAX_REJECTION_WORKERS)
         super().__init__(server_address, RequestHandlerClass)
 
     def process_request(self, request, client_address):
         if not self.capacity.acquire(blocking=False):
+            if not self._rejection_capacity.acquire(blocking=False):
+                self.close_request(request)
+                return
             try:
-                request.settimeout(0.5)
-                request.sendall(
-                    b"HTTP/1.0 503 Service Unavailable\r\n"
-                    b"Content-Type: application/json; charset=utf-8\r\n"
-                    b"Cache-Control: no-store\r\n"
-                    b"Connection: close\r\n"
-                    b"Content-Length: 32\r\n\r\n"
-                    b'{"error":"too_many_connections"}'
-                )
-            except OSError:
-                pass
-            self.shutdown_request(request)
+                threading.Thread(target=self._reject_busy, args=(request,), daemon=True).start()
+            except RuntimeError:
+                try:
+                    self.close_request(request)
+                finally:
+                    self._rejection_capacity.release()
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
             self.capacity.release()
             raise
+
+    def _reject_busy(self, request):
+        # The limit is checked before reading HTTP. Closing a socket with
+        # unread request bytes can abort delivery of even a successful send.
+        # Send 503, half-close the write side, then allow bounded receive drain.
+        # Do not wait for slow clients in the accept loop or run their handlers.
+        deadline = time.monotonic() + _REJECTION_TIMEOUT
+        remaining_bytes = _MAX_REJECTION_DRAIN_BYTES
+        try:
+            request.settimeout(_REJECTION_TIMEOUT)
+            request.sendall(_BUSY_RESPONSE)
+            request.shutdown(socket.SHUT_WR)
+            while remaining_bytes:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                request.settimeout(remaining)
+                data = request.recv(min(4096, remaining_bytes))
+                if not data:
+                    break
+                remaining_bytes -= len(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.close_request(request)
+            finally:
+                self._rejection_capacity.release()
 
     def process_request_thread(self, request, client_address):
         try:
