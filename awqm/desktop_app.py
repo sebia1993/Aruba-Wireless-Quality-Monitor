@@ -41,6 +41,7 @@ class Dashboard:
     def __init__(self):
         self.resources = ExitStack()
         self.local_port = None
+        self.service_origin = None
         self.settings_token = secrets.token_urlsafe(32)
         self.devices = None
         self.server_thread = None
@@ -71,13 +72,20 @@ class Dashboard:
             return False
         return self.server_thread is not None and self.server_thread.is_alive()
 
-    def select(self, approved_url):
-        if approved_url:
+    def select(self, approved_url, *, service_owned=False):
+        # Pin the desktop for its lifetime, with no cross-mode fallback.
+        # A revoked/moved service endpoint is not opened on the old origin.
+        if self.service_origin is not None:
+            return self.service_origin if approved_url == self.service_origin else None
+        if self.local_port is None and approved_url:
+            self.service_origin = approved_url
             return approved_url
+        if self.local_port is None and service_owned:
+            return None
         if self.local_port is None:
             try:
                 from .device_web import DeviceWeb
-                self.devices = DeviceWeb(service_endpoint=resolve_service_dashboard, service_status=service_state)
+                self.devices = DeviceWeb(service_status=service_state)
                 self.resources.callback(self.devices.close)
                 server = self.resources.enter_context(desktop_server(
                     0, settings_token=self.settings_token, devices=self.devices))
@@ -100,7 +108,7 @@ class Dashboard:
         return url
 
     def local_devices(self):
-        return self.select(None) + "devices"
+        return f"http://127.0.0.1:{self.local_port}/devices" if self.local_port is not None else None
 
 
 def service_state():
@@ -672,17 +680,8 @@ class DesktopWindow:
         pres = self._evaluate_tray()
         menu = g.CreatePopupMenu()
         try:
+            g.AppendMenu(menu, c.MF_STRING, self.OPEN, "대시보드 열기")
             g.AppendMenu(menu, c.MF_STRING | c.MF_GRAYED, self.TRAY_SUMMARY, pres.summary)
-            g.AppendMenu(menu, c.MF_SEPARATOR, 0, "")
-            for action, label in (
-                (self.OPEN, "웹 대시보드 열기"),
-                (self.SETTINGS, "로컬 웹 설정"),
-                (self.SHOW, "Windows 서비스 관리 (고급)"),
-                (self.TRAY_HELP, "트레이 표시 안내"),
-                (self.UPDATE, "업데이트 확인"),
-            ):
-                g.AppendMenu(menu, c.MF_STRING, action, label)
-            g.AppendMenu(menu, c.MF_SEPARATOR, 0, "")
             g.AppendMenu(menu, c.MF_STRING, self.CLOSE, "AWQM 종료")
             x, y = g.GetCursorPos()
             try:
@@ -700,6 +699,9 @@ class DesktopWindow:
         import win32gui as g
         try:
             url = self.dashboard.local_devices()
+            if url is None:
+                g.SetWindowText(self.controls[self.NOTICE], "대시보드에서 설정을 여세요. 별도 로컬 서버를 열지 않습니다.")
+                return
             self._local_web_failed = False
             if not webbrowser.open(self.dashboard.browser_url(url)):
                 g.SetWindowText(self.controls[self.NOTICE], "브라우저를 열 수 없습니다. 대시보드 주소를 확인하세요.")
@@ -720,22 +722,24 @@ class DesktopWindow:
                 self.state = "unknown"
         if self._tray_sync is not None:
             self._tray_sync.set_scm_state(self.state)
-        self.live = None if self.smoke else approved_endpoint(self.state)
-        if self.live:
-            self.url = self.live
+        approved = None if self.smoke else approved_endpoint(self.state)
+        self.live = None
+        try:
+            self.url = self.dashboard.select(approved, service_owned=self.state in ("starting", "running", "stopping"))
             self._local_web_failed = False
-            mode = "운영 대시보드 · 승인된 HTTPS 주소"
-        else:
-            try:
-                local = self.dashboard.select(None)
+            if self.url and self.dashboard.service_origin:
+                self.live = self.url
+                mode = "운영 대시보드 · 승인된 HTTPS 주소"
+            elif self.url:
                 registered = bool(self.dashboard.devices.profiles.list()) if not self.smoke else False
-                self.url = local
-                self._local_web_failed = False
                 mode = "실제 장비 · 로컬 웹 관제" if registered else "로컬 웹 설정 · WLC 등록 필요"
-            except (OSError, RuntimeError, ValueError):
-                self.url = None
-                self._local_web_failed = True
-                mode = "로컬 웹 서버를 열 수 없습니다."
+            else:
+                mode = "서비스 대시보드 주소를 확인하세요. 주소가 바뀌었다면 AWQM을 다시 실행하세요."
+        except (OSError, RuntimeError, ValueError):
+            self.url = None
+            self._local_web_failed = True
+            mode = "로컬 웹 서버를 열 수 없습니다."
+        g.EnableWindow(self.controls[self.SETTINGS], bool(self.dashboard.local_port))
         g.SetWindowText(self.controls[self.MODE], mode)
         g.SetWindowText(self.controls[self.ADDRESS], self.dashboard.browser_url(self.url) if self.url else "")
         g.SetWindowText(self.controls[self.OPEN], "대시보드 열기")
@@ -877,6 +881,7 @@ class DesktopWindow:
             elif control == self.TRAY_HELP:
                 self.show_tray_help()
             elif control == self.UPDATE:
+                g.SetWindowText(self.controls[self.NOTICE], "AWQM을 종료한 뒤 최신 정식 AWQM.exe를 내려받아 실행하세요.")
                 webbrowser.open("https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/latest")
             elif control == self.REFRESH:
                 self.refresh()

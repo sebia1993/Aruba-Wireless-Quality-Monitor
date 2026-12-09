@@ -38,7 +38,8 @@ from .worker import ControllerWorker
 from .storage import Store,disk_level
 from .engine import Engine
 from .maintenance import BackgroundMaintenance,Maintenance,write_json
-from .service_config import load_config,secret,safe_path,load_profile
+from .service_config import load_config,secret,safe_path,load_profile,core_only_enabled
+from .internal_diagnostics import record_suppressed_exception
 from .cause_candidates import (
     AttestedCauseInputProvider,
     ServiceCauseInputAdapter,
@@ -357,24 +358,34 @@ def _service_proof_provider(cfg):
 
 
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
-                             rf_proof_provider=None):
+                             rf_proof_provider=None, core_only=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
+    if core_only is None:
+        core_only=core_only_enabled(cfg.root)
     profile=load_profile(cfg)
     cluster_aliases=load_cluster_aliases(cfg)
-    manual_enabled=load_manual_policy(cfg)
-    retention_enabled=load_retention(cfg)
+    manual_enabled=not core_only and load_manual_policy(cfg)
+    retention_enabled=not core_only and load_retention(cfg)
     # Capture sanitized incident summaries independently of destructive cleanup.
     # An explicit disabled retention policy still suppresses this optional storage.
-    keep_summaries = retention_enabled or defaults.missing(cfg, "retention")
-    cl02_retention_enabled=load_cl02_retention(cfg)
-    selected_history,selected_disclosure_days=load_selected_history_policy(cfg)
-    archive_days = load_archive_retention(cfg)
-    if defaults.missing(cfg, "selected-history"):
+    keep_summaries = not core_only and (retention_enabled or defaults.missing(cfg, "retention"))
+    cl02_retention_enabled=not core_only and load_cl02_retention(cfg)
+    selected_history,selected_disclosure_days=(False, 7) if core_only else load_selected_history_policy(cfg)
+    archive_days = None if core_only else load_archive_retention(cfg)
+    if not core_only and defaults.missing(cfg, "selected-history"):
         selected_history = True
     proof = rf_proof_provider if rf_proof_provider is not None else _service_proof_provider(cfg)
     approvals = defaults.radios(cfg, proof)
 
     def radio_policy(name, loader, factory, *args):
+        if core_only:
+            if name != "association-history" or defaults.missing(cfg, name):
+                return {}
+            try:
+                return load_history_approvals(cfg, approvals, load_retention(cfg))
+            except (OSError, RuntimeError, ValueError) as exc:
+                record_suppressed_exception("service_runtime.core_user_table_approval", exc)
+                return {}
         return defaults.policy(cfg, name, approvals, loader, factory, *args)
 
     def selected(name, loader):
@@ -393,34 +404,35 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         lambda slot,r: ClusterPeerApproval(slot, r.tag, r.approved_at, r.valid_until, tuple(COMMAND_IDS.values()), automatic=True))
     client_trail_approvals = radio_policy("client-trail-validation", load_client_trail_approvals,
         lambda slot,r: ClientTrailApproval(slot, r.tag, r.approved_at, r.valid_until, None))
-    client_approvals = defaults.clients(cfg, approvals)
-    station_approvals = defaults.stations(cfg, client_approvals)
-    correlation_approvals = defaults.policy(cfg, "client-correlation", station_approvals, load_correlation_approvals,
+    client_approvals = {} if core_only else defaults.clients(cfg, approvals)
+    station_approvals = {} if core_only else defaults.stations(cfg, client_approvals)
+    correlation_approvals = {} if core_only else defaults.policy(cfg, "client-correlation", station_approvals, load_correlation_approvals,
         lambda slot,a: CorrelationApproval(a.tag, a.approved_at, a.valid_until, keep_summaries, defaults.tag("correlation", a.tag)),
         retention_enabled=retention_enabled)
-    neighbor_approvals = defaults.neighbors(cfg, approvals)
+    neighbor_approvals = {} if core_only else defaults.neighbors(cfg, approvals)
     history_approvals = radio_policy("association-history", load_history_approvals,
         lambda slot,r: HistoryApproval(r.tag, r.approved_at, r.valid_until), retention_enabled)
     # Validate explicit site configuration before opening the store or key.
-    if defaults.missing(cfg, "cause-input-validation"):
-        from .cause_attestation import observed_cause_policies
-        observed_cause_policies(cfg, approvals)
-    else:
-        load_cause_input_approvals(cfg, approvals)
+    if not core_only:
+        if defaults.missing(cfg, "cause-input-validation"):
+            from .cause_attestation import observed_cause_policies
+            observed_cause_policies(cfg, approvals)
+        else:
+            load_cause_input_approvals(cfg, approvals)
     if before_store:
         before_store()
     store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic",pooled=True)
     resources.callback(store.close)
-    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id)) for i,t in enumerate(cfg.targets)]
+    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only) for i,t in enumerate(cfg.targets)]
     configure_detail_jobs(cfg,workers,store,time.time(),stop)
     # Always open the local history ledger so old incidents remain
     # inspectable after an attestation is revoked or expires.
     quality=QualityLedger(store)
     history = (AssociationHistory(store, cfg.site, defaults.history_secret(cfg), history_approvals)
-               if history_approvals else None)
+               if history_approvals and not core_only else None)
     live_clients=LiveClients(client_approvals,station_approvals=station_approvals,correlation_approvals=correlation_approvals) if client_approvals else None
     live_neighbors=LiveNeighbors(neighbor_approvals,quality.incidents) if neighbor_approvals else None
-    cause_input_provider=build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors, observed_defaults=True)
+    cause_input_provider=None if core_only else build_cause_input_provider(cfg,approvals,live_clients=live_clients,live_neighbors=live_neighbors, observed_defaults=True)
     targets_map={t.id:t.ip for t in cfg.targets}
     rf_collector=RFCollector(
         store, targets_map, site=cfg.site, aliases=cluster_aliases,
@@ -439,7 +451,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
         retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
         audit_path=audit_path,archive_days=archive_days,
-        retire_cl02=bool(retention_enabled and cl02_retention_enabled)))
+        retire_cl02=bool(retention_enabled and cl02_retention_enabled), core_only=True))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
                              manual_enabled, retention_enabled, archive_days)

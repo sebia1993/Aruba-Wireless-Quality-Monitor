@@ -26,7 +26,7 @@ from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
 from .manual_jobs import ManualReservations, ReservationRejected, load_manual_policy
 from .selected_history import SelectedHistory
-from .service_config import Config, Target, fixed_local, safe_path
+from .service_config import Config, Target, fixed_local, safe_path, core_only_enabled
 from .service_runtime import DashboardPublication, build_diagnostic_runtime
 from .storage import Store, disk_level
 from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
@@ -150,8 +150,9 @@ def _no_connection(target):
 
 
 class LocalDiagnostics:
-    def __init__(self, root, *, profiles, usage=shutil.disk_usage):
+    def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None):
         self.root = _safe_user_root(root)
+        self.core_only = core_only_enabled(self.root.parent) if core_only is None else bool(core_only)
         self._profiles = profiles
         self._usage = usage
         self._lock = threading.RLock()
@@ -184,6 +185,8 @@ class LocalDiagnostics:
 
     def supplemental_periods(self):
         """Read current policy without waiting on SSH or creating a worker."""
+        if self.core_only:
+            return []
         runtime=None
         if self._lock.acquire(blocking=False):
             try:
@@ -277,7 +280,7 @@ class LocalDiagnostics:
                     return ""
                 with ExitStack() as setup:
                     runtime = build_diagnostic_runtime(cfg,setup,_no_connection,self._stop,store_factory=_LocalStore,
-                                                       rf_proof_provider=_desktop_proof)
+                                                       rf_proof_provider=_desktop_proof,core_only=self.core_only)
                     for worker in runtime.engine.workers.values():
                         # DeviceMonitor owns the base polls and the per-WLC memory opt-out.
                         worker.schedule.polls = {k:p for k,p in worker.schedule.polls.items() if k not in DIAGNOSTIC_COMMANDS and k != MEMORY}
@@ -291,7 +294,7 @@ class LocalDiagnostics:
                     self._runtime = runtime
                     self._config = cfg
                     from .desktop_ap_policy import load_policy
-                    policy = load_policy(cfg)
+                    policy = None if self.core_only else load_policy(cfg)
                     if policy is not None:
                         from .desktop_ap_focus import DesktopAPFocus
                         self.focus_host = DesktopAPFocus(

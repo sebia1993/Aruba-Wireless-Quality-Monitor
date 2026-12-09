@@ -125,10 +125,13 @@ class _SyntheticDashboard:
         self.devices = _SyntheticDevices()
         self.local_port = 18080
         self.local_web_error = None
+        self.service_origin = None
         self.closed = False
 
-    def select(self, approved_url):
-        return approved_url or f"http://127.0.0.1:{self.local_port}/"
+    def select(self, approved_url, *, service_owned=False):
+        if approved_url is not None or service_owned:
+            raise AssertionError("native tray fixture must use the synthetic local dashboard only")
+        return f"http://127.0.0.1:{self.local_port}/"
 
     def browser_url(self, url):
         return url

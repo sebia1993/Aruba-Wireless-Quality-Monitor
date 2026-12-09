@@ -127,9 +127,9 @@ class Monitor:
 
 
 @contextmanager
-def server(root):
+def server(root, *, core_only=True):
     profiles = Profiles(root)
-    devices = DeviceWeb(profiles, Monitor(profiles))
+    devices = DeviceWeb(profiles, Monitor(profiles), core_only=core_only)
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
         worker = threading.Thread(target=http.serve_forever, daemon=True)
@@ -907,7 +907,8 @@ def verify(output):
             page.locator("[data-settings-tab=collection]").click()
             connections_before = len(devices.monitor.requests)
             page.locator("#local-command-periods summary").click()
-            expect(page.locator("#local-period-rows tr").filter(has_text="show memory")).to_contain_text("180초")
+            expect(page.locator("#local-period-rows tr").filter(has_text="show memory")).to_have_count(0)
+            expect(page.locator("#local-period-rows tr").filter(has_text="show cpuload")).to_have_count(1)
             page.locator("#interval").fill("601")
             expect(page.locator("#save-interval")).to_be_disabled()
             page.locator("#interval").fill("120")

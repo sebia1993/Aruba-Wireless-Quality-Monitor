@@ -106,7 +106,7 @@ class DesktopFixture:
         with profiles._database() as db:
             db.execute("INSERT INTO ssh_host_keys(host, port, fingerprint) VALUES(?,22,?)",
                        (p.host, self.shell.fingerprint))
-        self.web = DeviceWeb(profiles)
+        self.web = DeviceWeb(profiles, core_only=False)
         stack.callback(self.web.close)
         self.api = self.web.operations
         self.diag = self.api.diagnostics

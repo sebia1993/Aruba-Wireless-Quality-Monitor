@@ -101,7 +101,9 @@ class LocalDiagnosticsTests(unittest.TestCase):
                 return CliReply(raw,ReceiveEvidence(command,source="ssh",prompt_status="matched",echo_status="matched"))
         shell = Shell()
         shell.responses["show version"] = "ArubaOS (MODEL: Fixture), Version 8.10.0.0"
-        monitor = DeviceMonitor(lambda *a,**k:shell,interval=.1,diagnostics=self.diag)
+        # Inspect the committed first capture before a real scheduler cycle can
+        # replace it. The competing same-second run is injected explicitly below.
+        monitor = DeviceMonitor(lambda *a,**k:shell,interval=60,diagnostics=self.diag)
         self.addCleanup(monitor.close)
         monitor.start(profile(),"synthetic")
         until(lambda: bool(self.diag._bindings))
@@ -109,6 +111,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
             binding, rows = self.diag._bindings[controller.id]
             rid = next(iter(rows))
             evidence = self.diag.capture_evidence(rid, binding["observed_at"])
+            self.assertIsNotNone(evidence, "first committed capture must supply provenance")
             self.assertEqual(evidence["context"],rows[rid])
             self.assertEqual(evidence["slot_id"],controller.id)
             self.assertEqual(evidence["command"],"show ap radio-summary")

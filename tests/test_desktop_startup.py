@@ -77,10 +77,20 @@ class DesktopStartupTests(unittest.TestCase):
                     opener.open(url + path, timeout=3)
                 self.assertEqual(caught.exception.code, 404)
                 caught.exception.close()
-            self.assertEqual(first.select("https://awqm.example:8443/"), "https://awqm.example:8443/")
+            self.assertEqual(first.select("https://awqm.example:8443/"), url)
             port = first.local_port
         with socket.socket() as check:
             self.assertNotEqual(check.connect_ex(("127.0.0.1", port)), 0)
+
+    def test_pinned_service_dashboard_never_binds_a_local_fallback(self):
+        with Dashboard() as dash, patch("awqm.desktop_app.desktop_server", side_effect=AssertionError):
+            url = "https://awqm.example:8443/"
+            self.assertEqual(dash.select(url), url)
+            self.assertIsNone(dash.select(None))
+            self.assertIsNone(dash.select("https://other.example/"))
+            self.assertIsNone(dash.local_devices())
+            self.assertEqual(dash.select(url), url)
+            self.assertIsNone(dash.local_port)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows controls")
     def test_real_hidden_desktop_never_opens_a_browser_or_manages_services(self):

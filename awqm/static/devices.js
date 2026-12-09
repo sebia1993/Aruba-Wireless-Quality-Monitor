@@ -31,7 +31,7 @@ function renderLocalPeriods(){
   const labels={scheduled:"예정",waiting:"연결 대기",cpu_protection:"CPU 보호",budget_deferred:"시간 한도",
     paused:"일시중지",disabled:"미수집",representative_only:"대표 WLC 아님"};
   const focus=snapshot.focus_periods||{active:0,seconds:null};
-  const detailRows=[
+  const detailRows=snapshot.core_only ? [] : [
     {label:"단말 상세",command:"show ap debug client-table",seconds:focus.seconds,condition:"focus"},
     {label:"인접 외부 AP",command:"show ap arm neighbors",seconds:null,condition:"neighbor"}
   ];

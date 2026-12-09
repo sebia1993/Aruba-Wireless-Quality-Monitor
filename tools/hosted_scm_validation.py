@@ -121,6 +121,9 @@ def provision_fixture(root, principal, sid, password):
         "controllers": [{"id": "fixture", "ip": address, "username": "fixture-readonly",
                          "credential": "secrets/fixture.dpapi"}]})
     write_json(root / "config/collection.json", {"version": 1, "profile": "safe"})
+    # Explicitly enable the existing synthetic ledger for the rollback proof.
+    # The normal no-policy production path stays core-only.
+    write_json(root / "config/runtime-scope.json", {"version": 1, "extended": True})
     key = paramiko.RSAKey.generate(2048)
     (root / "secrets/known_hosts").write_text(f"{address} {key.get_name()} {key.get_base64()}\n", encoding="ascii")
     cfg = load_config(root)

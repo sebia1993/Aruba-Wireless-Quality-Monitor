@@ -111,15 +111,15 @@ class DeviceSettingsEntryTests(unittest.TestCase):
                         result.exception.close()
                     resolve.assert_not_called()
                     with request(base[:-1], token, route) as response:
-                        self.assertEqual(json.load(response), {"url":"https://ops.example:8443/"})
-                    resolve.assert_called_once_with()
+                        self.assertEqual(json.load(response), {"url":None})
+                    resolve.assert_not_called()
                     with request(base[:-1], token, {"action":"enable_local"}) as response:
                         self.assertFalse(json.load(response)["handoff_pending"])
                     with self.assertRaises(HTTPError) as result:
                         request(base[:-1], token, route)
                     self.assertEqual(result.exception.code, 409)
                     result.exception.close()
-                    resolve.assert_called_once_with()
+                    resolve.assert_not_called()
                     search = {"action":"search","table":"AP","query":"test","page":0}
                     for origin, key in ((base[:-1], "wrong"), ("http://outside.invalid", token)):
                         with self.assertRaises(HTTPError) as result:

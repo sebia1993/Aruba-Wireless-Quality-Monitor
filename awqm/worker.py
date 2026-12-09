@@ -124,7 +124,15 @@ CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + C
 
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False):
+        self.core_only=bool(core_only)
+        if self.core_only:
+            enable_cluster=live_detail=manual_detail=False
+            client_approval=station_approval=neighbor_approval=resource_approval=anchor_approval=None
+            port_approval=rf_approval=arm_approval=stats_approval=monitor_approval=None
+            cluster_peer_approval=client_trail_approval=None
+            if field_approval is None:
+                history_approval=None
         self.controller=controller;self.session_factory=session_factory
         self.clock=clock;self.wall=wall
         self.field_approval=field_approval;self.enable_cluster=enable_cluster;self.neighbor_approval=neighbor_approval;self.history_approval=history_approval;self.manual_detail=bool(manual_detail);self.resource_approval=resource_approval;self.anchor_approval=anchor_approval
@@ -142,6 +150,10 @@ class ControllerWorker:
         self.selected_detail_deferred=0
         self.retain_selected_history=False
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
+        if self.core_only:
+            # The version check below is metadata for the existing attestation.
+            # Keep the established user-table path, never standby/internal detail.
+            polls=tuple(p for p in polls if p.name in DIAGNOSTIC_COMMANDS or p.name=="show user-table")
         if enable_cluster:polls=polls+CLUSTER_LOAD_POLLS
         if field_approval is not None:polls=polls+(Poll("show version",600,30,0),)
         self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode)
@@ -792,6 +804,8 @@ class ControllerWorker:
                     "readings":readings,"disabled":tuple(self.disabled),"resource_validation":validation,
                     "anchor_validation":anchor_validation,"command_status":command_status}
     def submit_detail(self,request_id,name,target,ttl=300,binding=None,context=None):
+        if self.core_only:
+            raise ValueError("core_only")
         # Separate queue lock allows reservation even while the worker awaits SSH.
         return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding,context=context)
     def admits_automatic_detail(self,target,binding):
@@ -1038,6 +1052,8 @@ class ControllerWorker:
         finally:
             protection.account(now,self.clock(),True)
     def _detail_tick(self):
+        if self.core_only:
+            return None
         now=self.clock()
         for job in self.jobs.pending(self.wall()):
             if job.name in self.detail_disabled:

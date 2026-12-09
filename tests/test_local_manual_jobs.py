@@ -72,7 +72,7 @@ class LocalManualJobsTests(unittest.TestCase):
                                   valid_until=self.now+3600,automatic=False,reviewed_by="synthetic",
                                   checks=dict.fromkeys(CLIENT_CHECKS,True))]})
         self.diagnostic = LocalDiagnostics(self.root/"data", profiles=lambda:[self.profile],
-                                           usage=lambda _: SimpleNamespace(free=80*1024**3, total=100*1024**3))
+                                           usage=lambda _: SimpleNamespace(free=80*1024**3, total=100*1024**3),core_only=False)
         self.addCleanup(self.diagnostic.close_writer)
         self.active = False
         self.host = SimpleNamespace(closed=False,handoff_pending=False,lock=threading.RLock(),profiles=Profiles(self.root),
@@ -206,7 +206,7 @@ class LocalManualJobsTests(unittest.TestCase):
         cfg = Config(self.root, "fixture", "lab", self.root/"unused",
                      (Target(profile.id, profile.host, profile.username, self.root/"unused"),))
         runtime = build_diagnostic_runtime(cfg, self.enterContext(ExitStack()), lambda _: self.shell,
-                                           threading.Event(), rf_proof_provider=lambda *_: profile.fingerprint)
+                                           threading.Event(), rf_proof_provider=lambda *_: profile.fingerprint,core_only=False)
         engine = runtime.engine
         worker = engine.workers[profile.id]
         wall, mono = int(time.time()), time.monotonic()

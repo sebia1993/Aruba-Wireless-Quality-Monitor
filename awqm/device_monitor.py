@@ -42,10 +42,12 @@ def local_period_seconds(command, base):
     return MEMORY_INTERVAL if command == MEMORY else PERIODS[command] * base
 
 
-def local_period_plan(base):
+def local_period_plan(base, *, core_only=False):
     if type(base) is not int or not 60 <= base <= 600:
         raise ValueError("수집 주기는 60~600초 사이의 정수로 입력하세요.")
-    order = (CPU, RADIO, ACTIVE, ASSOCIATION, BSS, INVENTORY, MEMORY)
+    order = (CPU, RADIO, ACTIVE, ASSOCIATION, BSS, INVENTORY)
+    if not core_only:
+        order += (MEMORY,)
     return [{"command": command,
              "label": SOURCE_LABELS.get(command, "WLC 메모리"),
              "seconds": local_period_seconds(command, base),

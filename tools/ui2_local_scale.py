@@ -46,8 +46,15 @@ class FixtureWire(InteractiveChannel):
 
 
 @contextmanager
-def local_server(root):
+def local_server(root, *, extended=False):
     profiles = Profiles(root)
+    if extended:
+        # Only suites specifically exercising optional collection opt in.
+        config = profiles.root / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "runtime-scope.json").write_text(
+            '{"version":1,"extended":true}', encoding="utf-8"
+        )
     profiles.configure_shared("fixture", "fixture-synthetic", False, [f"192.0.2.{i}" for i in range(1,5)])
     replies = {}
     for i in range(1,5):
