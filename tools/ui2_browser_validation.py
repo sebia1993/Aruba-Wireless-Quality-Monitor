@@ -63,7 +63,17 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "settings":
                 expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_count(7)
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
-            if view in ("overview", "noc"):
+            if view == "overview":
+                expect(page.locator("#content .ui-kpi")).to_have_count(5)
+            if view == "noc":
+                # Simplified fullscreen is the default; the five legacy KPI
+                # cards and controls remain available in explicit detail mode.
+                expect(page.locator("#content .operator-noc-signal")).to_be_visible()
+                expect(page.locator("#content .ui-kpi")).to_have_count(0)
+                assert page.locator("#content .operator-noc-card").count() <= 8
+                expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "false")
+                page.locator("#noc-detail-mode").click()
+                expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "true")
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             if view == "observations":
                 expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
@@ -166,13 +176,15 @@ def context_and_scope(browser, url, devices):
             page.locator("#refresh").evaluate("button => button.click()")
         expect(page.locator("#content")).to_have_attribute("aria-busy","false")
         expect(card).to_be_focused()
-        page.get_by_role("button", name="3시간", exact=True).click()
+        page.get_by_role("button", name="6시간", exact=True).click()
         expect(page.locator("#content .history-chart")).to_be_visible()
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
         assert original>300
         page.locator('#noc-mode').click()
-        expect(page.get_by_role("button",name="3시간",exact=True)).to_have_attribute("aria-pressed","true")
+        expect(page.locator("#content .operator-noc-signal")).to_be_visible()
+        page.locator("#noc-detail-mode").click()
+        expect(page.get_by_role("button",name="6시간",exact=True)).to_have_attribute("aria-pressed","true")
         page.locator('#noc-mode').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
         page.locator("#global-wlc").select_option("WLC-2")
