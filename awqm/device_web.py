@@ -97,6 +97,7 @@ class DeviceWeb:
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._ap_detail)
         self.operations = DesktopOperations(self, diagnostics)
+        self._tray_disk_protection = getattr(diagnostics, "tray_disk_protection", lambda: False)
         self.lock = RLock()
         self.closed = False
         self.handoff_pending = False
@@ -292,6 +293,7 @@ class DeviceWeb:
                 pending_monitor_ids=pending_monitor_ids,
                 oneshot_activity=oneshot_activity,
                 devices=devices,
+                disk_protection=self._tray_disk_protection(),
             )
         finally:
             self.lock.release()

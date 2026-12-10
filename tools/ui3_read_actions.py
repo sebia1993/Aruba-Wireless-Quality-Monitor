@@ -4,6 +4,7 @@ Count all synthetic SSH channel writes, including paging and startup, before and
 after scope changes, history downloads, diagnostics, the CLI viewer and NOC.
 No report contents or capture data leave the per-test temporary profile.
 """
+from tools.ui3_routes import open_secondary
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ def verify():
                 expect(page.locator("#detailBody")).to_contain_text("논리 멤버십")
                 page.get_by_role("button", name="이 WLC의 Radio 보기", exact=True).click()
                 expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
-                page.locator("#obs-hub-band").select_option("5GHz")
+                page.locator('[data-operator-band="5GHz"]').click()
                 query = page.locator("#obs-hub-query")
                 query.fill("DEMO-AP-0001")
                 query.press("Enter")
@@ -89,7 +90,7 @@ def verify():
                     downloads[ext] = file.path().stat().st_size
                 page.keyboard.press("Escape")
                 expect(page.locator("#detail")).to_be_hidden()
-                page.locator("#nav [data-view=diagnostics]").click()
+                open_secondary(page, "diagnostics")
                 page.locator("#diag-wlc-filter").select_option("WLC-1")
                 opener = page.locator('#diag-source-results [data-slot="WLC-1"][data-command="show ap radio-summary"] .diag-raw-open')
                 opener.click()
@@ -118,6 +119,10 @@ def verify():
                 expect(cards).to_have_count(4)
                 page.locator("#noc-mode").click()
                 expect(page.locator("body")).to_have_attribute("data-screen", "noc")
+                expect(page.locator("#content .operator-noc-signal")).to_be_visible()
+                expect(cards).to_have_count(0)
+                page.locator("#noc-detail-mode").click()
+                expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "true")
                 expect(cards).to_have_count(4)
                 page.locator("#noc-mode").click()
                 expect(page.locator("body")).to_have_attribute("data-screen", "overview")

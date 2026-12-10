@@ -93,6 +93,12 @@ class Protection:
             return False
         return self.budget(now,300)<150
 
+
+def stagger_offsets(count, interval):
+    """Initial slots within one nominal period; never change polling policy."""
+    return tuple(index * (interval / count) for index in range(count))
+
+
 class Scheduler:
     def __init__(self,start=0,offset=0,polls=DEFAULT_POLLS,mode="safe"):
         if mode not in ("safe","standard"):

@@ -33,19 +33,23 @@ from .operations import configured_ops
 from .diagnostic_web import create_listener
 from .collector import PinnedSSH
 from .collection_owner import collection_lease
+from .fs_safe import cleanup_stale_temp_files
+from .health_metrics import HealthSampler
 from .ssh_shell import ShellSession
 from .worker import ControllerWorker
-from .storage import Store,disk_level
+from .scheduler import stagger_offsets
+from .storage import DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection, Store, disk_level, disk_level_with_recovery
 from .engine import Engine
 from .maintenance import BackgroundMaintenance,Maintenance,write_json
 from .service_config import load_config,secret,safe_path,load_profile,core_only_enabled
-from .internal_diagnostics import record_suppressed_exception
+from .internal_diagnostics import install_runtime_crash_guards, record_suppressed_exception
 from .cause_candidates import (
     AttestedCauseInputProvider,
     ServiceCauseInputAdapter,
     load_cause_input_approvals,
 )
 from .windows_security import check_identity,check_layout
+from .watchdog import ThreadWatchdog
 
 class SharedCredentialRejected(RuntimeError):pass
 class CredentialUnavailable(RuntimeError):pass
@@ -93,6 +97,7 @@ def exclusive(root):
 def service_lifetime(stop, status_path, wall):
     """Publish the terminal state after every registered resource has closed."""
     state = "failed"
+    storage_error = None
     try:
         with ExitStack() as resources:
             try:
@@ -101,10 +106,15 @@ def service_lifetime(stop, status_path, wall):
                 # Block new work and authentication before closing listeners and workers.
                 stop.set()
         state = "stopped"
+    except (FutureDatabaseSchema, DatabaseIntegrityFailure, ObservationDiskProtection) as exc:
+        storage_error = exc.code
+        raise
     finally:
         try:
-            write_json(status_path, {"state": state, "at": int(wall()),
-                                     "web_enabled": False, "field_validated": False})
+            status = {"state": state, "at": int(wall()), "web_enabled": False, "field_validated": False}
+            if storage_error is not None:
+                status["storage_error"] = storage_error
+            write_json(status_path, status)
         except OSError:
             if state == "stopped":
                 raise
@@ -210,14 +220,15 @@ class DashboardPublication:
 
 
 def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.time,interval=.25,
-          view=None,operations=None,clock=time.monotonic):
+          view=None,operations=None,clock=time.monotonic,web_listener=None):
     last_status = last_disk = last_ops = float("-inf")
     publication = DashboardPublication(view) if view is not None else None
     level = "unknown"
+    health = HealthSampler("service", clock=clock)
     while not stop.is_set():
         now=clock()
         if now-last_disk>=5:
-            space=usage(engine.store.root);level=disk_level(space.free,space.total);last_disk=now
+            space=usage(engine.store.root);level=disk_level_with_recovery(level,space.free,space.total);last_disk=now
         if operations is not None and now-last_ops>=1:
             try:engine.apply_operations(operations.snapshot())
             except (OSError,ValueError,RuntimeError,sqlite3.Error) as exc:
@@ -237,7 +248,10 @@ def _poll(engine,maintenance,stop,status_path,usage=shutil.disk_usage,wall=time.
             write_json(status_path,{"state":"running","at":int(wall()),"disk_level":level,
                 "result":result,"maintenance":getattr(engine,"last_maintenance",{}),
                 "operations":result.get("operations"),
-                "web_enabled":view is not None,"field_validated":False})
+                "health":health.sample(engine.store.root, now=now),
+                "web_enabled":view is not None,
+                "web_health":web_listener[1].state(alive=web_listener[0].is_alive()) if web_listener else None,
+                "field_validated":False})
             last_status=now
         if level!="critical" and isinstance(engine,Engine):
             engine.wait_for_work(stop,interval)
@@ -423,7 +437,9 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
         before_store()
     store=(store_factory or Store)(safe_path(cfg.root,"data"),mode="diagnostic",pooled=True)
     resources.callback(store.close)
-    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=i*15,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only) for i,t in enumerate(cfg.targets)]
+    # Nominal service radio period; the worker still owns effective intervals.
+    offsets = stagger_offsets(len(cfg.targets), 60)
+    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=offset,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only) for t,offset in zip(cfg.targets,offsets)]
     configure_detail_jobs(cfg,workers,store,time.time(),stop)
     # Always open the local history ledger so old incidents remain
     # inspectable after an attestation is revoked or expires.
@@ -461,8 +477,16 @@ def run_service(root,stop,on_ready=None):
     cfg=load_config(root)
     check_identity(cfg.account);check_layout(cfg)
     status_path = safe_path(cfg.root,"logs/service-status.json")
-    with exclusive(cfg.root), collection_lease(), service_lifetime(stop, status_path, time.time) as resources:
+    with (exclusive(cfg.root), collection_lease(),
+          install_runtime_crash_guards(status_path.parent),
+          service_lifetime(stop, status_path, time.time) as resources):
         web=load_web_config(cfg)
+        data_path = safe_path(cfg.root, "data")
+        mount = data_path if data_path.exists() else cfg.root
+        space = shutil.disk_usage(mount)
+        if disk_level(space.free, space.total) == "critical":
+            raise ObservationDiskProtection("disk_protection")
+        cleanup_stale_temp_files((data_path, status_path.parent))
         def verify_credentials():
             # Preflight all blobs and known host entries before creating any session.
             import paramiko
@@ -478,15 +502,19 @@ def run_service(root,stop,on_ready=None):
         view=DiagnosticView(engine.store,time.time,incidents=runtime.quality.incidents,association_history=runtime.history,
                             selected_history=engine.selected_history,selected_controllers=(t.id for t in cfg.targets),
                             selected_disclosure_days=runtime.disclosure_days) if web else None
+        web_listener = None
         if web:
             server=create_listener(web,cfg,engine.workers,gate,view,stop,manual_enabled=manual_enabled,
                 operations=operations,maintenance_status=lambda: maintenance.web_status(retention_enabled,archive_days))
             resources.callback(server.server_close)
             thread=threading.Thread(target=server.serve_forever,name="awqm-https",daemon=True)
+            watch = ThreadWatchdog()
+            server.service_actions = watch.heartbeat
             thread.start()
+            web_listener = (thread, watch)
             resources.callback(thread.join)
             resources.callback(server.shutdown)
             resources.callback(view.publish, {"paused": True}, available=False)
         if on_ready is not None and not stop.is_set():
             on_ready()
-        _poll(engine,maintenance,stop,status_path,view=view,operations=operations)
+        _poll(engine,maintenance,stop,status_path,view=view,operations=operations,web_listener=web_listener)

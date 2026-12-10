@@ -726,7 +726,7 @@ vm.runInContext(src.slice(start, end) + "\nglobalThis.openIncident = openInciden
   await sandbox.openIncident(detail.incident_id);
   const body = doc.getElementById("detailBody");
   const revSelect = body.findAll(n => n.tagName === "SELECT")[0];
-  const getBasis = () => body.findAll(n => n.tagName === "P").map(n => n.textContent).find(t => t.includes("Radio 혼잡 관측"));
+  const getBasis = () => body.findAll(n => n.tagName === "P").map(n => n.textContent).find(t => t.includes("무선 혼잡 (채널 사용률 높음)"));
 
   // Rev 3: low indirect share withheld -> NEVER shows airtime_percent=, shows Korean indirect labels!
   const b3 = getBasis();

@@ -19,6 +19,7 @@ from awqm.radio_attention import (
     REFERENCE_THRESHOLDS,
     evaluate_current_candidate,
     evaluate_radio_observation_attention,
+    summarize_radio_attention,
 )
 from awqm.storage import Store
 from awqm.worker import ControllerWorker
@@ -123,6 +124,149 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertEqual(len(all2["items"]), 3)
         self.assertEqual(len({r["id"] for r in all1["items"] + all2["items"]}), 53)
         self.assertTrue(all(r["observed_at"] == 2000 for r in all1["items"] + all2["items"]))
+
+    def test_maintenance_is_display_only_and_moves_rows_before_pagination(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"ui-maintenance-scope", incidents=self.ledger.incidents)
+        rows = [_radio(1, util=93), _radio(2, util=80), _radio(3, util=10)]
+        self.store.save_batch(rows)
+        pipeline = {"mode":"standard","generation":1,"connected":True,
+                    "commands":{"show ap radio-summary":{"status":"success","last_success_at":2000,
+                    "last_success_generation":1,"sample_interval":60,"scheduled_interval":60}}}
+        view.publish({"radio_observation":{"controllers":{"WLC-1":dict(
+            pipeline=pipeline,strict_fresh=True,identified_count=3,last_db_commit_at=2000)}},
+            "coherent_controllers":1,"expected_controllers":1},current=[])
+        hidden = view.token("maintenance-ap\0" + rows[0].ap_id)
+        baseline = summarize(view, {}, source="service")
+        self.assertEqual(baseline["rf_candidates"]["candidate_total"], 2)
+        self.assertEqual(baseline["operator_noc"]["candidate_total"], 2)
+        result = summarize(view, {"maintenance": hidden}, source="service")
+        self.assertEqual(result["operator_noc"]["candidate_total"], 1)
+        self.assertEqual(result["operator_noc"]["items"][0]["ap_name"], "AP-002")
+        self.assertNotIn("id", result["operator_noc"]["items"][0])
+        self.assertEqual(summarize(view, {"band":"2.4GHz"}, source="service")["operator_noc"]["candidate_total"], 0)
+        filtered = result["rf_candidates"]
+        self.assertEqual(filtered["candidate_total"], 1)
+        self.assertEqual(filtered["maintenance_excluded"], 1)
+        self.assertEqual(filtered["items"][0]["ap_name"], "AP-002")
+        page = view.page(sort="utilization", size=1, operator_summary=True, maintenance=hidden)
+        self.assertEqual(page["rows"][0]["ap_name"], "AP-002")
+        self.assertEqual(page["operator_summary"]["danger"], 1)
+        self.assertEqual(view.page(sort="utilization", size=1, page=3, maintenance=hidden)["rows"][0]["ap_name"],
+                         "AP-001")
+        self.assertEqual(summarize(view, {}, source="service")["rf_candidates"]["candidate_total"], 2)
+
+    def test_review_mode_is_opt_in_scoped_and_paginated_after_filter(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"incident-reference-mode",
+                              incidents=self.ledger.incidents)
+        rows = [_radio(1, util=20), _radio(2, util=75), _radio(3, band="2.4GHz", util=98),
+                _radio(4, observed_at=1999, util=100), _radio(5, util=60)]
+        self.store.save_batch(rows)
+        pipeline = {"mode": "standard", "generation": 1, "connected": True,
+                    "commands": {"show ap radio-summary": {"status": "success",
+                    "last_success_at": 2000, "last_success_generation": 1,
+                    "sample_interval": 60, "scheduled_interval": 60}}}
+        view.publish({"radio_observation": {"controllers": {"WLC-1": dict(
+            pipeline=pipeline, strict_fresh=True, identified_count=5, last_db_commit_at=2000)}},
+            "coherent_controllers":1, "expected_controllers":1}, current=[])
+        def overview(**params):
+            return summarize(view, {"candidate_page": "1", **params}, source="service")["rf_candidates"]
+        default = overview(band="5GHz")
+        self.assertEqual(default["candidate_total"], 3)
+        self.assertNotIn("review_matches", default)
+        all_rows = overview(candidate_mode="all", band="5GHz")
+        self.assertEqual(all_rows["review_matches"], 3)
+        self.assertEqual(all_rows["candidate_total"], 2)
+        self.assertEqual([row["status"] for row in all_rows["items"]],
+                         ["danger", "watch", "normal_reference"])
+        high = overview(candidate_mode="high_utilization", band="5GHz")
+        self.assertEqual(high["review_matches"], 1)
+        self.assertEqual(high["items"][0]["ap_name"], "AP-002")
+        self.assertTrue(high["items"][0]["reference_only"])
+        search = overview(candidate_mode="attention", q="AP-005")
+        self.assertEqual(search["review_matches"], 1)
+        self.assertEqual(search["items"][0]["ap_name"], "AP-005")
+        absent = overview(candidate_mode="attention", q="unmatched")
+        self.assertEqual(absent["items"], [])
+        self.assertEqual(absent["scope_rows"], 0)
+        with self.assertRaises(ValueError):
+            overview(candidate_mode="invalid")
+
+    def test_review_client_sort_only_uses_fresh_counts_before_slicing(self):
+        def row(idx, clients, util, *, fresh=True, available=True):
+            value = {"id": str(idx), "ap_name": "AP-" + str(idx), "clients": clients,
+                     "utilization": util, "interference": 0, "noise": -100}
+            return value, {"display_fresh": fresh}, evaluate_radio_observation_attention(value, eligible=available)
+        values = [row(1, 1, 80), row(2, 17, 20), row(3, 42, 30, fresh=False),
+                  row(4, 99, 99, available=False), row(5, 10, 75)]
+        def page(n):
+            return summarize_radio_attention(values, available=True, display_limit=1, page=n,
+                                             review_mode="clients")["observation_candidates"]
+        self.assertEqual(page(1)["review_matches"], 4)
+        self.assertEqual(page(1)["items"][0]["clients"], 17)
+        self.assertEqual(page(2)["items"][0]["clients"], 10)
+        self.assertIsNone(page(4)["items"][0]["clients"])
+        self.assertFalse(page(4)["has_next"])
+
+    def test_quick_radio_filter_applies_to_population_before_pagination(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"quick-radio-population",
+                              incidents=self.ledger.incidents)
+        rows = [_radio(1, util=20), _radio(2, util=75), _radio(3, util=85),
+                _radio(4, band="2.4GHz", util=98),
+                _radio(5, observed_at=1000, util=99), _radio(6, util=55)]
+        self.store.save_batch(rows)
+        pipeline = {"mode": "standard", "generation": 1, "connected": True,
+                    "commands": {"show ap radio-summary": {"status": "success",
+                    "last_success_at": 2000, "last_success_generation": 1,
+                    "sample_interval": 60, "scheduled_interval": 60}}}
+        view.publish({"radio_observation": {"controllers": {"WLC-1": dict(
+            pipeline=pipeline, strict_fresh=True, identified_count=5, last_db_commit_at=2000)}},
+            "coherent_controllers":1, "expected_controllers":1}, current=[])
+        all_rows = view.page(band="5GHz", operator_summary=True)
+        self.assertEqual(all_rows["operator_summary"]["inventory"], 6)
+        first = view.page(band="5GHz", quick="high_utilization", size=1, sort="utilization")
+        last = view.page(band="5GHz", quick="high_utilization", size=1, page=2, sort="utilization")
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(first["operator_summary"]["danger"], 2)
+        self.assertEqual(first["operator_summary"]["watch"], 0)
+        self.assertEqual([first["rows"][0]["ap_name"],last["rows"][0]["ap_name"]],["AP-003","AP-002"])
+        attention = view.page(band="5GHz", quick="attention", size=1)
+        self.assertEqual(attention["total"], 3)
+        self.assertEqual(attention["operator_summary"]["watch"], 1)
+        self.assertEqual(view.page(query="no such AP", quick="attention")["total"],0)
+
+        from awqm.observations_view import summarize_aps
+        first_ap = summarize_aps(view, source="service", band="5GHz", quick="high_utilization",
+                                 sort="utilization", size=1)
+        second_ap = summarize_aps(view, source="service", band="5GHz", quick="high_utilization",
+                                  sort="utilization", size=1, page=2)
+        self.assertEqual(first_ap["total"], 2)
+        self.assertEqual([first_ap["rows"][0]["ap_name"], second_ap["rows"][0]["ap_name"]], ["AP-003","AP-002"])
+        self.assertEqual(first_ap["operator_summary"]["danger"],2)
+        self.assertEqual(first_ap["operator_summary"]["watch"],0)
+        clock.t += 100
+        self.assertEqual(view.page(quick="high_utilization")["total"],0)
+        self.assertIsNone(view.page(quick="attention")["operator_summary"]["danger"])
+        with self.assertRaises(ValueError):
+            view.page(quick="bad mode")
+
+    def test_ap_operator_reading_does_not_sum_clients_or_use_stale_metrics(self):
+        from awqm.observations_view import _ap_operator_reading
+        def row(band, current, clients, util, level):
+            return {"band":band, "display_fresh":current, "clients":clients, "utilization":util,
+                    "observation_attention":{"status":level}, "channel":44 if band=="5GHz" else 6}
+        ap = {"_radios":[row("5GHz",True,0,20,"normal_reference"),
+                         row("5GHz",False,99,100,"unavailable"),
+                         row("2.4GHz",True,9,80,"danger")]}
+        result = _ap_operator_reading(ap,"5GHz")
+        self.assertEqual((result["utilization"], result["concurrent_clients"]), (20,0))
+        self.assertEqual((result["fresh_rows"], result["scope_rows"]), (1,2))
+        self.assertIsNone(result["level"])
+        result = _ap_operator_reading(ap,"")
+        self.assertEqual((result["utilization"], result["concurrent_clients"], result["level"]), (80,9,"danger"))
+        self.assertIsNone(_ap_operator_reading(ap,"6GHz")["concurrent_clients"])
 
     def test_exact_threshold_boundaries_and_invalid_values(self):
         self.assertEqual(OBSERVATION_ATTENTION_LIMIT, 12)

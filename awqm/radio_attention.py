@@ -256,6 +256,7 @@ def summarize_radio_attention(
     attested_assessed_rows=0,
     display_limit=OBSERVATION_ATTENTION_LIMIT,
     page=1,
+    review_mode=None,
 ):
     """Build separated observation-candidate and attested-policy summaries with explicit coverage."""
     scope_rows = len(scoped_records)
@@ -272,6 +273,7 @@ def summarize_radio_attention(
     observed_rows = 0
     first_unavailable_reason = None
     candidates = []
+    review_items = []
 
     for row, row_cls, obs_eval in scoped_records:
         st = obs_eval["status"]
@@ -301,34 +303,44 @@ def summarize_radio_attention(
         elif st == "incomplete":
             incomplete_count += 1
 
-        if obs_eval["candidate"]:
-            candidates.append(
-                {
-                    "id": row["id"],
-                    "ap_name": row.get("ap_name"),
-                    "band": row.get("band"),
-                    "channel": row.get("channel"),
-                    "controller": row.get("controller"),
-                    "observed_at": row.get("observed_at"),
-                    "status": st,
-                    "reason": obs_eval["reason"],
-                    "triggers": obs_eval["triggers"],
-                    "valid_fields": obs_eval["valid_fields"],
-                    "missing_fields": obs_eval["missing_fields"],
-                    "partial_metrics": obs_eval["partial_metrics"],
-                    "utilization": row.get("utilization"),
-                    "interference": row.get("interference"),
-                    "noise": row.get("noise"),
-                    "observation_status": row_cls.get("observation_status"),
-                    "attestation_status": row_cls.get("attestation_status"),
-                    "risk_status": row.get("effective_risk_status", "UNKNOWN"),
-                    "incident_id": row.get("effective_incident_id"),
-                    "reference_only": True,
-                    "field_validated": False,
-                }
-            )
+        if obs_eval["candidate"] or review_mode is not None:
+            item = {
+                "id": row["id"],
+                "ap_name": row.get("ap_name"),
+                "band": row.get("band"),
+                "channel": row.get("channel"),
+                "controller": row.get("controller"),
+                "observed_at": row.get("observed_at"),
+                "status": st,
+                "reason": obs_eval["reason"],
+                "triggers": obs_eval["triggers"],
+                "valid_fields": obs_eval["valid_fields"],
+                "missing_fields": obs_eval["missing_fields"],
+                "partial_metrics": obs_eval["partial_metrics"],
+                "utilization": row.get("utilization"),
+                "interference": row.get("interference"),
+                "noise": row.get("noise"),
+                "observation_status": row_cls.get("observation_status"),
+                "attestation_status": row_cls.get("attestation_status"),
+                "risk_status": row.get("effective_risk_status", "UNKNOWN"),
+                "incident_id": row.get("effective_incident_id"),
+                "reference_only": True,
+                "field_validated": False,
+            }
+            if obs_eval["candidate"]:
+                candidates.append(item)
+            if review_mode is not None:
+                utilization = number(row.get("utilization"), *UTILIZATION_RANGE)
+                if review_mode == "attention" and not obs_eval["candidate"]:
+                    continue
+                if review_mode == "high_utilization" and (utilization is None or utilization < UTILIZATION_DANGER):
+                    continue
+                clients = row.get("clients")
+                clients = clients if row_cls.get("display_fresh") and type(clients) is int and clients >= 0 else None
+                review_items.append({**item, "clients": clients})
 
-    candidates.sort(key=_candidate_sort_key)
+    if review_mode is None:
+        candidates.sort(key=_candidate_sort_key)
     evaluated_rows = complete_metric_rows + partial_metric_rows
     has_gaps = unavailable_rows > 0 or unmeasured_rows > 0 or partial_metric_rows > 0
 
@@ -370,7 +382,15 @@ def summarize_radio_attention(
         coverage_status = "partial"
 
     offset = (page - 1) * display_limit
-    displayed_candidates = candidates[offset:offset + display_limit]
+    if review_mode == "clients":
+        review_items.sort(key=lambda item: (item["clients"] is None,
+                          -(item["clients"] or 0), _candidate_sort_key(item)))
+    elif review_mode is not None:
+        review_items.sort(key=lambda item: (
+            {"danger": 0, "watch": 1, "incomplete": 2, "normal_reference": 3}.get(item["status"], 4),
+            _candidate_sort_key(item)))
+    listed = candidates if review_mode is None else review_items if available else []
+    displayed_candidates = listed[offset:offset + display_limit]
 
     attested_total = len(attested_items_all) if attested_assessed_rows > 0 else None
     if not available:
@@ -408,10 +428,12 @@ def summarize_radio_attention(
             "incomplete_count": incomplete_count,
             "display_limit": display_limit,
             "displayed_count": len(displayed_candidates),
-            "truncated": len(candidates) > display_limit,
+            "truncated": len(listed) > display_limit,
             "page": page,
-            "has_next": offset + display_limit < len(candidates),
+            "has_next": offset + display_limit < len(listed),
             "items": displayed_candidates,
+            **({"review_mode": review_mode, "review_matches": len(listed) if available else None}
+               if review_mode is not None else {}),
         },
         "attested_policy": {
             "reference_only": False,

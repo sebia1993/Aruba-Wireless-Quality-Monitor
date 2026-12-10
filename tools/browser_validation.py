@@ -3,6 +3,7 @@
 Run only in the separate browser-test environment. Browser dependencies are
 not shipped in AWQM. All identities, measurements and certificates invented.
 """
+from tools.ui3_routes import expand_advanced_settings, open_secondary
 import argparse
 import base64
 import csv
@@ -332,7 +333,8 @@ def open_advanced(page):
     settings=page.locator('#nav [data-view="settings"]')
     settings.click()
     expect(settings).to_have_attribute("aria-current","page")
-    advanced=page.locator('[data-settings-tab="advanced"]')
+    expand_advanced_settings(page)
+    advanced = page.locator('[data-settings-tab="advanced"]')
     advanced.click()
     expect(advanced).to_have_attribute("aria-pressed","true")
 
@@ -342,11 +344,11 @@ def cross_menu_search(page):
     expect(page.locator("#global-search")).to_be_hidden()
     page.locator('#nav [data-view="observations"]').click()
     search = page.get_by_role("search", name="통합 검색")
-    search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
     page.locator("#global-wlc").select_option("WLC-1")
     advanced = page.locator("#global-search-advanced")
     if advanced.get_attribute("open") is None:
         advanced.locator("summary").click()
+    search.get_by_role("searchbox").fill("DEMO-BROWSER-0102")
     page.locator("#global-band").select_option("5GHz")
     search.get_by_role("button", name="검색", exact=True).click()
     for heading in ("AP / Radio", "사용자 단말", "장애 이력"):
@@ -552,7 +554,7 @@ def browser_test(output, display_channels=()):
                             if theme=="light":
                                 toggle.click()
                                 expect(toggle).to_have_text("테마: 라이트")
-                            expect(page.locator("#nav [data-view]")).to_have_count(5)
+                            expect(page.locator("#nav [data-view]")).to_have_count(3)
                             for removed in ("radios","clients","rf","admin","operations","noc"):
                                 expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
                             page.locator('#nav [data-view="observations"]').click()
@@ -665,7 +667,7 @@ def browser_test(output, display_channels=()):
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
-                            page.locator('#nav [data-view="incidents"]').click()
+                            open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
@@ -692,7 +694,7 @@ def browser_test(output, display_channels=()):
                                 with incident_page.expect_response(lambda reply: "/api/incident?" in reply.url):
                                     incident_page.get_by_role("button",name="상세 다시 조회").click()
                                 expect(incident_page.get_by_role("link",name="CSV 보고서")).to_be_visible()
-                                expect(incident_page.get_by_text("Radio 혼잡 관측",exact=True).first).to_be_visible()
+                                expect(incident_page.get_by_text("무선 혼잡 (채널 사용률 높음)",exact=True).first).to_be_visible()
                                 expect(incident_page.get_by_text("이전 동일 관측 문맥 정상화 이력",exact=True)).to_be_visible()
                                 expect(incident_page.get_by_text("동일 원인·서비스 장애·실제 정상화 여부는 미확인입니다.",exact=False)).to_be_visible()
                                 expect(incident_page.get_by_role("button",name="이전 정상화 이력 상세")).to_be_visible()

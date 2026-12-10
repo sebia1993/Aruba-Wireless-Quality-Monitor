@@ -48,7 +48,7 @@ MATCHES = """query => {
   return rows.every((row, i) => {
     const name = query || ('DEMO-AP-' + String(1 + Math.floor(i/2)).padStart(4,'0'));
     const band = i % 2 ? '2.4GHz' : '5GHz';
-    return row.cells[0]?.innerText === name && row.cells[2]?.textContent === band;
+    return row.cells[0]?.innerText === name && row.cells[2]?.textContent.split(' / ')[0] === band;
   });
 }"""
 
@@ -205,6 +205,7 @@ async def login(context, url, number, signal, report):
             "radio tab not active")
     report["login_stage"] = "radio_table_dom"
     # MATCHES checks the fixture's AP name order across successive publications.
+    await page.locator("#obs-radio-filter-details > summary").click()
     await page.locator("#obs-hub-radio-sort").select_option("name")
     await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     await page.wait_for_function(MATCHES, arg="")
@@ -301,6 +302,20 @@ async def publication_during_read(page, signal, url, view, publish):
     await render_read(page, url, "")
 
 
+async def expose_radio_sample_columns(page):
+    """Use supported column preferences to inspect the visible exact sample time."""
+    table = page.locator('#obs-hub table[data-column-schema="obs-radios"]')
+    await table.wait_for()
+    await page.locator('#obs-hub button.column-settings[data-schema="obs-radios"]').click()
+    editor = page.locator(".column-editor")
+    for label in ("WLC", "관측 시각 KST"):
+        await editor.get_by_role("checkbox", name=label, exact=True).check()
+    await editor.get_by_role("button", name="적용", exact=True).click()
+    await editor.wait_for(state="detached")
+    for label in ("WLC", "관측 시각 KST"):
+        await table.get_by_role("columnheader", name=label, exact=True).wait_for(state="visible")
+
+
 async def active_collection(pages, signals, url, view, report):
     """Two real standard-mode poll cycles while ten authenticated operators read."""
     metrics = report["active_collection"] = {"completed_cycles": 0, "fresh_radio_observations": 0, "read_rounds": 0,
@@ -330,11 +345,16 @@ async def active_collection(pages, signals, url, view, report):
     async def observe_dom(page, stamps, start):
         await page.wait_for_function("""stamps => {
           if (document.hidden) return false;
-          const rows = [...document.querySelectorAll('#obs-hub .obs-hub-body .table-wrap tbody tr')];
+          const table=document.querySelector('#obs-hub table[data-column-schema="obs-radios"]');
+          const headings=[...(table?.tHead?.rows[0]?.cells||[])];
+          const columns=["WLC","관측 시각 KST","관측 상태"].map(label=>headings.findIndex(cell=>
+            !cell.hidden && cell.textContent.trim()===label));
+          if(columns.some(index=>index<0))return false;
+          const [wlc,time,status]=columns, rows=[...(table?.tBodies[0]?.rows||[])];
           return rows.length > 0 && rows.every(row => {
-            const at = stamps[row.cells[1]?.textContent];
-            return at && row.cells[11]?.textContent === new Date(at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})
-              && row.cells[7]?.textContent.includes('최근 관측');
+            const at = stamps[row.cells[wlc]?.textContent];
+            return at && row.cells[time]?.textContent === new Date(at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})
+              && row.cells[status]?.textContent.includes('최근 관측');
           });
         }""", arg=stamps, timeout=8000)
         await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -502,6 +522,8 @@ async def exercise(root, report, with_collection=False):
                             await asyncio.to_thread(publish)
                         require((await pending.value).status == 200, "passive publication refresh failed")
                         report["passive_revision_refreshes"] = count+1
+                    report["phase"] = "operator_visible_sample_columns"
+                    await asyncio.gather(*(expose_radio_sample_columns(page) for page in pages))
                     report["phase"] = "active_collection_with_ten_browsers"
                     await active_collection(pages, signals, url, view, report)
                 report["phase"] = "operator_role_boundary"

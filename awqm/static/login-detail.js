@@ -1,9 +1,13 @@
 "use strict";
-// A 303 redirect inherits the fragment of the submitted form URL.
-// Only the local detail route is carried through the native login.
+// The native same-origin 303 inherits the submitted form URL fragment. No
+// credential, arbitrary URL, or unvalidated filter is placed in the action.
 function syncDetailDestination(){
-  const route=/^#(radio|incident|client)\/[0-9a-f]{32}$/.test(location.hash)?location.hash:"";
-  document.querySelector("form").action="/auth/login"+route;
+  const hash=location.hash;
+  const detail=/^#(radio|incident|client)\/[0-9a-f]{32}$/.test(hash);
+  // Restrict pre-auth handling to the exact canonical safe vocabulary. The
+  // authenticated screen validates which options are legal for each tab.
+  const share=/^#share=1&view=(observations|incidents)&tab=(wlc|ap|radios|rf-cluster|ssids|client|current|history)(?:&band=(2\.4GHz|5GHz|6GHz|unknown))?(?:&quick=(attention|high_utilization|clients))?(?:&area=1)?(?:&sort=(utilization|interference|clients|name))?$/.test(hash);
+  document.querySelector("form").action="/auth/login"+(detail||share?hash:"");
 }
 syncDetailDestination();
 window.addEventListener("hashchange",syncDetailDestination);

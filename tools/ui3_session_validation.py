@@ -1,4 +1,5 @@
 """Real loopback TLS, shared cookies, two roles, no production credentials."""
+from tools.ui3_routes import expand_advanced_settings
 import tempfile
 import threading
 from ipaddress import IPv4Network
@@ -45,6 +46,7 @@ def exercise(context, url, cert, auth):
     login(old, url, "admin")
     old.locator("#global-query").fill("private-query")
     old.locator("#nav [data-view=settings]").click()
+    expand_advanced_settings(old)
     old.locator("[data-settings-tab=data]").click()
     expect(old.locator("#service-storage")).to_contain_text("산정 기준")
     expect(old.locator("#service-storage dd").first).not_to_have_text("확인 불가")
@@ -79,6 +81,7 @@ def exercise(context, url, cert, auth):
     assert verified_get(context, url, "/api/admin/status", cert)[0] == 403
     assert_revoked(old)
     other.locator("#nav [data-view=settings]").click()
+    expand_advanced_settings(other)
     other.locator("[data-settings-tab=data]").click()
     expect(other.locator("#content")).to_contain_text("관리자만 조회")
     expect(other.locator("#service-storage")).to_have_count(0)

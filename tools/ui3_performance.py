@@ -285,6 +285,11 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     toggle = page.locator("#noc-mode")
     (toggle if toggle.count() else page.locator("#nav [data-view=noc]")).click()
     expect(page.locator("body")).to_have_attribute("data-screen", "noc")
+    expect(page.locator(".operator-noc")).to_be_visible()
+    expect(page.locator("#refresh")).to_be_hidden()
+    expect(page.locator(".operator-noc-card").first).to_be_visible()
+    assert page.locator(".operator-noc-card").count() <= 8
+    page.locator("#noc-detail-mode").click()
     expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
     pause = page.locator('[data-focus-key="pause"]')
     pause.click()

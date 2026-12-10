@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
+from tools.ui3_routes import expand_advanced_settings
 
 
 def run():
@@ -19,6 +20,8 @@ def run():
                 page.goto(base + "devices#settings=" + token)
 
                 def show(tab):
+                    if tab in ("data", "advanced"):
+                        expand_advanced_settings(page)
                     page.locator(f"[data-settings-tab={tab}]").click()
 
                 expect(page.locator("#hosts")).to_be_editable()
@@ -32,6 +35,12 @@ def run():
                 expect(page.locator('[data-settings-tab="account"]')).to_have_attribute("aria-selected", "true")
                 expect(page.locator("#username")).to_have_value("operator-draft")
                 page.locator("#username").fill("fixture")
+                expect(page.locator("#save")).to_be_disabled()
+                expect(page.locator("#configuration-draft")).to_be_hidden()
+                # Re-enter the synthetic credential to exercise a real edit;
+                # the unchanged account should not send a configure request.
+                page.locator("#password").fill("fixture-only-password")
+                expect(page.locator("#save")).to_be_enabled()
                 with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices")
                                           and r.request.post_data_json.get("action") == "configure") as response:
                     page.locator("#save").click()

@@ -5,7 +5,7 @@ import sys
 from .tray_status import TOOLTIP_MAX_UTF16, TrayPresentation, truncate_utf16
 
 
-ICON_KEYS = ("idle", "info", "ok", "warning", "error")
+ICON_KEYS = ("idle", "ok", "warning", "error")
 
 
 def tray_asset_dir() -> Path:

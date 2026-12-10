@@ -66,6 +66,32 @@ class LocalDiagnosticsTests(unittest.TestCase):
         rid = view.resolve_radio(first["id"])[0]
         self.assertIsNone(restored.capture_evidence(rid, first["observed_at"]))
 
+    def test_stale_temp_cleanup_only_after_desktop_writer_owns_collection(self):
+        self.root.mkdir(parents=True)
+        orphan = self.root / (".awqm-" + "a" * 32 + ".awqm.tmp")
+        orphan.write_bytes(b"fixture")
+        active = []
+        @contextmanager
+        def lease():
+            self.assertTrue(orphan.exists())
+            active.append(True)
+            try:
+                yield
+            finally:
+                active.pop()
+        def session(*args, **kwargs):
+            self.assertTrue(active)
+            self.assertFalse(orphan.exists())
+            return Session()
+        monitor = DeviceMonitor(session, owner_factory=lease, diagnostics=self.diag)
+        self.addCleanup(monitor.close)
+        self.diag.view().page()
+        self.assertTrue(orphan.exists())
+        with patch("awqm.fs_safe.time", return_value=time.time() + 7200):
+            monitor.start(profile(), "synthetic", once=True)
+            until(lambda: monitor.ownership_state() == "idle")
+        self.assertFalse(orphan.exists())
+
     def test_critical_disk_prevents_ssh_and_database_creation(self):
         self.diag = LocalDiagnostics(self.root, profiles=lambda: [profile()],
                                      usage=lambda _: SimpleNamespace(free=1,total=100))
@@ -75,6 +101,36 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertEqual(monitor.ownership_state(), "idle")
         self.assertEqual(self.diag.status()["disk_level"], "critical")
+
+    def test_disk_guard_stays_paused_near_limit_and_recovers_without_new_writer(self):
+        available = [50_000_000_000]
+        self.diag = LocalDiagnostics(self.root, profiles=lambda: [profile()],
+                                     usage=lambda _: SimpleNamespace(free=available[0], total=100_000_000_000))
+        self.addCleanup(self.diag.close_writer)
+        self.diag.open_writer(profile())
+        active_runtime = self.diag._runtime
+        for space in (4_000_000_000, 6_000_000_000):
+            available[0] = space
+            with self.assertRaisesRegex(RuntimeError, "저장 공간 부족"):
+                self.diag.check_ready()
+            self.assertEqual(self.diag.status()["storage_error"], "disk_protection")
+        available[0] = 12_000_000_000
+        self.diag.check_ready()
+        self.assertIsNone(self.diag.status()["storage_error"])
+        self.assertIs(self.diag._runtime, active_runtime)
+
+    def test_close_rechecks_free_space_before_opening_recovery_writer(self):
+        available = [50*10**9]
+        self.diag = LocalDiagnostics(self.root, profiles=lambda: [profile()],
+            usage=lambda _: SimpleNamespace(free=available[0], total=100*10**9))
+        self.diag.open_writer(profile())
+        store = self.diag._runtime.engine.store
+        available[0] = 4*10**9
+        with patch.object(store, "recover") as recover:
+            self.diag.close_writer()
+        recover.assert_not_called()
+        self.assertFalse(self.diag.status()["writer_active"])
+        self.assertEqual(self.diag.status()["storage_error"], "disk_protection")
 
     def test_exact_attestation_with_same_authenticated_transport_and_capture(self):
         key = b"synthetic key"

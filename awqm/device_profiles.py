@@ -25,7 +25,7 @@ from .collector import (
     SSH_AUTH_TIMEOUT,
     SSH_BANNER_TIMEOUT,
     SSH_CHANNEL_TIMEOUT,
-    SSH_CONNECT_TIMEOUT,
+    SSH_CONNECT_TIMEOUT, SSH_TCP_DEADLINE,
 )
 from .controller_identity import valid_hostname
 from .service_config import ID, USER
@@ -245,11 +245,7 @@ class Profiles:
             # An explicitly empty mapping is the all-tables reset operation.
             if patch.get("columns"):
                 patch = {**patch, "columns": {**current.get("columns", {}), **patch["columns"]}}
-            prefs = display_settings.validate_preferences({**current, **patch})
-            db.execute("""CREATE TABLE IF NOT EXISTS display_preferences (
-                id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL)""")
-            db.execute("""INSERT INTO display_preferences(id,preferences) VALUES(1,?)
-                ON CONFLICT(id) DO UPDATE SET preferences=excluded.preferences""", (json.dumps(prefs),))
+            display_settings.write_preferences(db, {**current, **patch})
 
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():
@@ -778,7 +774,7 @@ class _DeviceSSH(PinnedSSH):
         self._device_socket = sock
         try:
             if sock is not None:
-                sock.connect_device(self.host, self.port, timeout=self.connect_timeout)
+                sock.connect_device(self.host, self.port, timeout=min(self.connect_timeout, SSH_TCP_DEADLINE))
             client.connect(self.host, port=self.port, username=username, sock=sock,
                            timeout=self.connect_timeout, banner_timeout=SSH_BANNER_TIMEOUT,
                            auth_timeout=SSH_AUTH_TIMEOUT, channel_timeout=SSH_CHANNEL_TIMEOUT,

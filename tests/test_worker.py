@@ -97,6 +97,50 @@ class WorkerTests(unittest.TestCase):
         session.responses["show cpuload"]="Permission denied"
         self.assertEqual(w.tick().status,"permission_denied")
         self.assertEqual(w.schedule.protection.level,"unknown")
+    def test_staggered_radio_slots_do_not_follow_one_workers_backoff(self):
+        from awqm.scheduler import stagger_offsets
+        self.assertEqual(stagger_offsets(0, 60), ())
+        self.assertEqual(stagger_offsets(2, 60), (0, 30))
+        self.assertEqual(stagger_offsets(4, 60), (0, 15, 30, 45))
+        self.assertEqual(stagger_offsets(4, 120), (0, 30, 60, 90))
+        clock = Clock()
+        _, _, radio, _ = sample()
+        observations = [[], [], [], []]
+        missing_attempts = []
+
+        class TimedSession(Session):
+            def __init__(self, index):
+                self.index = index
+                super().__init__({"show cpuload": "user 10%, system 10%, idle 80%",
+                                  "show ap radio-summary": radio})
+
+            def run(self, name, timeout=30):
+                if name == "show ap radio-summary":
+                    observations[self.index].append(clock.t)
+                return super().run(name, timeout)
+
+        def connect(index):
+            if index == 1:
+                missing_attempts.append(clock.t)
+                raise TimeoutError()
+            return TimedSession(index)
+
+        workers = [ControllerWorker(str(i), lambda i=i: connect(i), clock.now, clock.now,
+                                    mode="standard", offset=offset)
+                   for i, offset in enumerate(stagger_offsets(4, 60))]
+        for worker in workers:
+            for name in worker.schedule.due:
+                if name not in {"show cpuload", "show ap radio-summary"}:
+                    worker.disabled.add(name)
+        for second in range(166):
+            clock.t = second
+            for worker in workers:
+                worker.tick()
+                worker.tick()
+        self.assertEqual(observations, [[0, 60, 120], [], [30, 90, 150], [45, 105, 165]])
+        self.assertGreaterEqual(len(missing_attempts), 3)
+        self.assertEqual(missing_attempts[0], 15)
+
     def test_transport_backoff(self):
         clock,session,w=setup()
         session.responses["show cpuload"]=TimeoutError()

@@ -177,6 +177,7 @@ class ControllerWorker:
         self.protection_skips={}
         self.desktop_schedule={}
         self.radio_sample_interval=None
+        self.radio_previous_success_at=None
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
     def _close(self):
@@ -254,6 +255,7 @@ class ControllerWorker:
                 "last_success_generation":latest.generation if latest is not None else None,
                 "scheduled_interval":sched_interval,
                 "sample_interval":self.radio_sample_interval if cmd==RADIO_COMMAND else None,
+                "previous_success_at":self.radio_previous_success_at if cmd==RADIO_COMMAND else None,
                 "next_due_at":next_due_at,
                 "protection_skip_reason":skip_reason,
                 "protection_skip_at":skip_at,
@@ -297,6 +299,7 @@ class ControllerWorker:
             "disabled":tuple(sorted(self.disabled)),
             "connection_error":conn_error,
             "commands":commands,
+            "radio_worker_instance":self.instance_id,
             "raw_radio_at":raw_radio_at,
             "raw_radios":raw_radios,
         }
@@ -390,6 +393,16 @@ class ControllerWorker:
         wall_now=int(self.wall()) if observed_at is None else observed_at
         r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics))
+        if name == RADIO_COMMAND:
+            prior = self.outcomes.get(name)
+            skipped = self.protection_skips.get(name)
+            self.radio_previous_success_at = (
+                prior.observed_at if status == "success" and prior is not None
+                and prior.status == "success" and prior.generation == r.generation
+                and prior.observed_at < r.observed_at
+                and not (skipped and skipped[2] == r.generation and skipped[0] >= prior.observed_at)
+                else None
+            )
         self.outcomes[name]=r
         self.cluster_capture_runs.pop(name, None)
         if name in TRACKED_PIPELINE_COMMANDS:

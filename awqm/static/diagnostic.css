@@ -26,3 +26,24 @@
 #list-filter{margin:0 0 12px;display:block}
 #list-filter[hidden],.detail-page #list-filter,.detail-page #global-search{display:none}
 .search-group{margin:12px 0;min-width:0}
+
+.operator-mini-trend,.history-custom{margin:.4rem 0;min-width:0}
+.operator-mini-trend summary,.history-custom summary{cursor:pointer;color:var(--accent)}
+.operator-mini-trend .panel-tools{gap:.35rem;flex-wrap:wrap;margin:.35rem 0}
+.operator-mini-trend button[aria-pressed="true"]{border-color:var(--accent)}
+.operator-rf-sparkline{min-width:0;max-width:32rem}
+.operator-rf-sparkline svg{display:block;width:100%;min-height:2.2rem;height:auto}
+.operator-rf-sparkline svg path{fill:none;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.operator-rf-sparkline svg .sparkline-single{stroke-width:2.4}
+.operator-rf-sparkline svg .sparkline-threshold{stroke-dasharray:2 3;stroke-width:.7}
+.operator-rf-sparkline small{display:block;color:var(--muted)}
+.history-custom :is(input,select){max-width:100%;margin:.25rem .25rem .25rem 0}
+
+.operator-rf-delta{display:block;color:var(--muted);margin-block-start:.15rem;font-weight:600;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums}
+.operator-rf-delta[data-direction="up"]{color:var(--bad)}
+.operator-rf-delta[data-direction="down"]{color:var(--good)}
+
+/* Keep root rem geometry and responsive breakpoints stable; scale readable content. */
+:root{--awqm-font-size:14px;--awqm-row-height:34px}
+:root[data-font-scale="sm"]{--awqm-font-size:12.5px;--awqm-row-height:31px}
+:root[data-font-scale="lg"]{--awqm-font-size:16px;--awqm-row-height:39px}

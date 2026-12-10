@@ -7,10 +7,12 @@ into verified physical AP records.
 from collections import defaultdict
 import re
 
-from .diagnostic_view import _BAND_ORDER, _quality_visible
-from .radio_attention import evaluate_radio_observation_attention
+from .diagnostic_view import _BAND_ORDER, _quality_visible, operator_rf_delta
+from .model import number
+from .operator_ap_areas import AREA_ID, ap_area, area_groups, cochannel_reference, current_channel_rows
+from .radio_attention import evaluate_radio_observation_attention, UTILIZATION_DANGER
 from .radio_observation_status import classify_radio_row
-from .search_filters import band_matches, matches, validate_filters
+from .search_filters import maintenance_id, maintenance_ids, band_matches, matches, validate_filters, query_channel
 
 
 _RISK_RANK = {
@@ -307,6 +309,7 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             "incident_id": row.get("incident_id") if attested else None,
             **row_cls,
             "observation_attention": obs_att,
+            "_operator_baseline": view._operator_rf_baseline(row, bool(row_cls.get("display_fresh"))),
         }
         physical = view.ap_index.get(row["id"])
         if physical is None:
@@ -440,8 +443,51 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
     return physical_records, unidentified_stored, unidentified_desktop_aps
 
 
+def _ap_operator_reading(ap, band):
+    """Current Radio maxima for the selected band, not unique AP client counts."""
+    rows = [r for r in ap["_radios"] if band_matches(r.get("band"), band)]
+    fresh = [r for r in rows if r.get("display_fresh")]
+    channel_rows = fresh or rows
+
+    def largest(key, upper=None):
+        return max((r[key] for r in fresh
+                    if isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool)
+                    and r[key] >= 0 and (upper is None or r[key] <= upper)), default=None)
+
+    labels = list(dict.fromkeys(
+        (r.get("band") or "대역 미확인") + (f" / {r['channel']}" if r.get("channel") is not None else "")
+        for r in channel_rows
+    ))
+    statuses = [(r.get("observation_attention") or {}).get("status") for r in fresh]
+    delta = None
+    if (rows and len(fresh) == len(rows) and len({r["controller"] for r in fresh if "controller" in r}) == 1
+            and len({r.get("observed_at") for r in fresh}) == 1):
+        comparisons = [r.get("_operator_baseline") for r in fresh]
+        if all(c and c[1] for c in comparisons):
+            def pair(metric, column):
+                current_values = [number(r.get(metric), 0, 100) if metric == "utilization"
+                                  else r.get(metric) for r in fresh]
+                previous_values = [c[0][column] for c in comparisons]
+                both = [max(values) if all(v is not None for v in values) else None
+                        for values in (current_values, previous_values)]
+                return both
+            util, old_util = pair("utilization", 0)
+            clients, old_clients = pair("clients", 1)
+            delta = operator_rf_delta((util, clients), (old_util, old_clients))
+    reading = {"band_channels":labels, "utilization":largest("utilization",100),
+            "interference":largest("interference",100), "concurrent_clients":largest("clients"),
+            "level":"danger" if "danger" in statuses else "watch" if "watch" in statuses else
+                    "normal_reference" if statuses and all(v == "normal_reference" for v in statuses)
+                    and len(fresh)==len(rows) else None,
+            "fresh_rows":len(fresh), "scope_rows":len(rows)}
+    if delta:
+        reading["delta"] = delta
+    return reading
+
+
 def summarize_aps(view, *, source, query="", controller="", band="", freshness="", risk_status="",
-                  page=1, size=50, desktop_cache=None):
+                  page=1, size=50, desktop_cache=None, interests=None, quick="", sort="", operator_summary=False, maintenance="",
+                  areas=False, area="", channel=None, channel_at=None):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
     validate_filters(controller, band)
     q = _validate_query(query)
@@ -449,7 +495,15 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         raise ValueError("invalid freshness filter")
     if risk_status and risk_status not in _POLICY_STATES:
         raise ValueError("invalid risk_status filter")
+    if quick not in ("", "attention", "high_utilization") or sort not in ("", "name", "utilization", "interference", "clients"):
+        raise ValueError("invalid AP quick filter or ordering")
     page, size = _parse_page_args(page, size)
+    paused_aps = maintenance_ids(maintenance)
+    if (area and (not areas or not AREA_ID.fullmatch(area))) or (
+            channel is not None and (not areas or not area or not controller
+                                     or band not in _BAND_ORDER or type(channel) is not int or not 1<=channel<=233)
+    ) or (channel_at is not None and (channel is None or type(channel_at) is not int or channel_at<0)):
+        raise ValueError("invalid operator area scope")
 
     effective_cache = desktop_cache if source == "desktop" else None
     with view.lock:
@@ -473,7 +527,10 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     ]))
 
     folded = q.casefold()
+    channel_query = query_channel(folded)
     matched = []
+    with_reference = 0
+    hidden_ids = set()
     for ap in records:
         if band:
             if band == "unknown":
@@ -491,10 +548,54 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                 *ap["channels"], ap["model"] or "", ap["ap_group"] or "",
                 *ap["ssids"], *ap["bssids"], ap["id"],
             )
-            if not any(folded in str(v).casefold() for v in fields):
+            matching_channel = channel_query is not None and any(
+                r["channel"] == channel_query and band_matches(r.get("band"), band) for r in ap["_radios"]
+            )
+            if not matching_channel and not any(folded in str(v).casefold() for v in fields):
                 continue
+        scoped = current_channel_rows(ap,band,channel,channel_at) if channel is not None else None
+        if scoped == []:
+            continue
+        reading = _ap_operator_reading(ap if scoped is None else {"_radios":scoped}, band)
+        with_reference += reading["level"] is not None
+        ap_display_id = maintenance_id(view, ap["physical_id"])
+        if scoped is not None:
+            reading.pop("delta", None)  # Comparing maxima across channel membership changes is not valid.
+        if ap_display_id in paused_aps:
+            reading.pop("delta", None)
+            hidden_ids.add(ap_display_id)
+            if quick:
+                continue
+        if quick == "attention" and reading["level"] not in ("danger","watch"):
+            continue
+        if quick == "high_utilization" and (reading["utilization"] is None or reading["utilization"] < UTILIZATION_DANGER):
+            continue
         item = {k: v for k, v in ap.items() if not k.startswith("_") and k != "physical_id"}
+        item["operator_reading"] = reading
+        item["maintenance_id"] = ap_display_id
+        if scoped is not None:
+            notes = [r["noise"] for r in scoped if number(r.get("noise"),-130,0) is not None]
+            item.update(max_utilization=reading["utilization"],max_interference=reading["interference"],
+                        worst_noise=max(notes, default=None),radio_count=len(scoped),fresh_radio_count=len(scoped))
         matched.append(item)
+
+    metric = {"utilization":"utilization", "interference":"interference", "clients":"concurrent_clients"}.get(sort)
+    if metric:
+        def rank(ap):
+            value = ap["operator_reading"][metric]
+            return (value is None, 0 if value is None else -value, ap["ap_name"].casefold(), ap["id"])
+        matched.sort(key=rank)
+    if hidden_ids:
+        matched.sort(key=lambda item: item["maintenance_id"] in hidden_ids)
+    summary = None
+    if operator_summary or quick:
+        summary = {"inventory": len(records), "matched": len(matched),
+                   "danger": sum(a["operator_reading"]["level"]=="danger" and a["maintenance_id"] not in hidden_ids for a in matched) if with_reference else None,
+                   "watch": sum(a["operator_reading"]["level"]=="watch" and a["maintenance_id"] not in hidden_ids for a in matched) if with_reference else None,
+                   "bands": sorted({b for ap in records for b in ap["bands"] if b in _BAND_ORDER}, key=_BAND_ORDER.__getitem__),
+                   "reference_only": True}
+        if paused_aps:
+            summary["maintenance_aps"] = len(hidden_ids)
 
     # Filter unidentified observations by the same scope without mixing them into physical APs.
     filtered_stored_unid = [
@@ -510,8 +611,21 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
     ]
 
+    area_data = None
+    if areas:
+        area_data, matched = area_groups(view, matched, {ap["id"]:ap for ap in records}, area,
+                                         hidden=hidden_ids, channel=channel, channel_at=channel_at)
     total = len(matched)
     start = (page - 1) * size
+    displayed = matched[start:start + size]
+    if callable(getattr(interests, "ap_fingerprint", None)) and available:
+        physical_by_token = {r["id"]: r["physical_id"] for r in records}
+        # Expose only the existing opaque interests token, for this page of
+        # admitted APs. The write path still verifies the exact anchor.
+        for row in displayed:
+            if row["display_fresh_radio_count"] > 0:
+                fingerprint = interests.ap_fingerprint(physical_by_token[row["id"]])
+                row["interest_group_id"] = view.token("physical-ap\0" + fingerprint)
     return {
         "source": source,
         "available": available,
@@ -522,7 +636,9 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         "total": total,
         "page": page,
         "size": size,
-        "rows": matched[start:start + size],
+        "rows": displayed,
+        **({"operator_summary":summary} if summary is not None else {}),
+        **({"areas":area_data} if area_data is not None else {}),
         "unidentified": {
             "raw_radio_reference": raw_unidentified,
             "stored_without_physical_id": {
@@ -541,7 +657,43 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     }
 
 
-def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller=""):
+def recent_ap_labels(view, tokens, *, source, controller="", desktop_cache=None):
+    """Resolve only explicitly supplied opaque tokens through the existing physical AP boundary."""
+    validate_filters(controller, "")
+    with view.lock:
+        now = int(view.clock())
+        meta = view.meta
+        available = bool(meta.get("available") and 0 <= now - meta.get("published_at", 0) <= 20)
+        if not available or meta.get("paused"):
+            return []
+        pub_state, ctrl_map, _, _, _ = view._radio_observation_context(now, controller=controller)
+        records, _, _ = _build_physical_ap_groups(
+            view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map,
+            desktop_cache=desktop_cache if source=="desktop" else None, controller_filter=controller,
+        )
+        wanted = set(tokens)
+        labels = {row["id"]: row["ap_name"] for row in records if row["id"] in wanted}
+        return [{"id": token, "ap_name": labels[token]} for token in tokens if token in labels]
+
+
+def _area_neighbors(view, target, records, excluded):
+    """Bounded authorized shortcuts, not a finding of physical proximity."""
+    area, _, controller = ap_area(view, target)
+    if not controller or maintenance_id(view, target["physical_id"]) in excluded:
+        return []
+    candidates = []
+    for record in records:
+        if (record["id"] == target["id"] or ap_area(view, record)[0] != area
+                or maintenance_id(view, record["physical_id"]) in excluded):
+            continue
+        reading = _ap_operator_reading(record, "")
+        candidates.append({"id": record["id"], "ap_name":record["ap_name"], "level":reading["level"]})
+    priority = {"danger":0, "watch":1}
+    return sorted(candidates, key=lambda x:(priority.get(x["level"],2),x["ap_name"].casefold(),x["id"]))[:3]
+
+
+def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller="",
+              area_reference=False, maintenance=""):
     """Detailed read model for one verified physical AP (inventory, radios/RF, SSID/BSSID, clients, history)."""
     validate_filters(controller, "")
     effective_cache = desktop_cache if source == "desktop" else None
@@ -557,6 +709,11 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         target = next((r for r in records if r["id"] == ap_token), None)
         if target is None:
             return None
+        channel_reference = cochannel_reference(view, target, records,
+            excluded=maintenance_ids(maintenance), maintenance_id=maintenance_id
+        ) if area_reference and available and not meta.get("paused") else None
+        area_neighbors = _area_neighbors(view, target, records, maintenance_ids(maintenance)
+                                        ) if area_reference and available and not meta.get("paused") else []
         physical = target["physical_id"]
         identity = interests.ap_fingerprint(physical) if (interests is not None and hasattr(interests, "ap_fingerprint")) else physical
         interest_group_id = view.token("physical-ap\x00" + identity)
@@ -592,7 +749,8 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                         seen_anchor.add(key)
                         anchors.append({k: v for k, v in obs.items() if k != "valid_until"})
 
-    radios = target["_radios"]
+    radios = [{k: v for k, v in row.items() if k != "_operator_baseline"}
+              for row in target["_radios"]]
     bsses = target["_bsses"]
     if source == "desktop":
         ssid_section = {
@@ -615,6 +773,9 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "id": target["id"],
+        "maintenance_id": maintenance_id(view, physical),
+        **({"cochannel_reference":channel_reference} if channel_reference is not None else {}),
+        **({"area_neighbors":area_neighbors} if area_neighbors else {}),
         "ap_name": target["ap_name"],
         "observed_names": target["observed_names"],
         "controller": target["controller"],

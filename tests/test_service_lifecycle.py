@@ -126,13 +126,28 @@ class ConfiguredRuntimeTests(unittest.TestCase):
         self.status.write_text('{"state":"stopped"}')
         self.collection.side_effect = CollectionBusy("owner active")
         ready, stop = Mock(), Event()
-        with patch.object(service_runtime, "secret") as secret, patch.object(service_runtime, "Engine") as engine:
+        with (patch.object(service_runtime, "secret") as secret,
+              patch.object(service_runtime, "Engine") as engine,
+              patch.object(service_runtime, "cleanup_stale_temp_files") as cleanup):
             with self.assertRaises(CollectionBusy):
                 service_runtime.run_service(self.root, stop, ready)
         secret.assert_not_called()
         engine.assert_not_called()
+        cleanup.assert_not_called()
         ready.assert_not_called()
         self.assertEqual(json.loads(self.status.read_text())["state"], "stopped")
+
+    def test_critical_initial_volume_stops_before_credentials_or_database(self):
+        with (patch.object(service_runtime.shutil, "disk_usage", return_value=SimpleNamespace(
+                    free=4*10**9,total=100*10**9)),
+              patch.object(service_runtime, "secret") as secret,
+              patch.object(service_runtime, "build_diagnostic_runtime") as factory):
+            with self.assertRaisesRegex(RuntimeError, "disk_protection"):
+                service_runtime.run_service(self.root, Event(), self.fail)
+        factory.assert_not_called()
+        secret.assert_not_called()
+        self.assertFalse((self.root/"data/core.db").exists())
+        self.assertEqual(json.loads(self.status.read_text())["storage_error"], "disk_protection")
 
     def test_failed_setup_closes_constructed_engine_and_rejects_readiness(self):
         engine, ready, stop = Mock(), Mock(), Event()

@@ -271,9 +271,14 @@ def _verify_desktop(pw):
             p.on("pageerror", lambda e: errors.append(f"{type(e).__name__}: {e}"))
             p.goto(base + "#settings=" + token)
 
-            # Overview: 5 nav buttons, 5 KPI cards, 2 RF cluster cards + 3 unconfirmed WLCs
-            expect(p.locator("#nav button")).to_have_count(5)
+            # Overview: 3 nav buttons, 5 KPI cards, 2 RF cluster cards + 3 unconfirmed WLCs
+            expect(p.locator("#nav button")).to_have_count(3)
             expect(p.locator("#content .ui-kpi")).to_have_count(5)
+            expect(p.locator(".operator-summary")).to_be_visible()
+            expect(p.locator(".operator-summary-signals")).to_contain_text("동시 관측 WLC")
+            assert p.locator("#content > .operator-summary + .ui-kpis").count() == 1
+            expect(p.locator(".operator-hourly-strip button")).to_have_count(24)
+            assert p.locator(".operator-hourly-strip [data-tone=unknown]").count() == 24
             expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-7")
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-8")
@@ -294,6 +299,7 @@ def _verify_desktop(pw):
             p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
             p.locator("#noc-mode").click()
             expect(p.locator("body")).to_have_attribute("data-screen", "noc")
+            p.locator("#noc-detail-mode").click()
             p.locator('select[aria-label="NOC 고정 RF 클러스터"]').select_option(gid_a)
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_have_attribute("data-pinned", "true")
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_b}"]')).to_have_attribute("data-pinned", "false")

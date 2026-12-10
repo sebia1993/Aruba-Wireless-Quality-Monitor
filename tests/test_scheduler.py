@@ -37,6 +37,18 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(s.next(1).name,"show ap radio-summary")
         s.finish(80)
         self.assertGreater(s.due["show ap radio-summary"],80)
+    def test_resume_does_not_replay_ten_minutes_of_missed_cpu_slots(self):
+        cpu = Poll("show cpuload", 30, 10, 0)
+        scheduler = Scheduler(start=0, polls=(cpu,), mode="standard")
+        self.assertEqual(scheduler.next(0), cpu)
+        scheduler.finish(1)
+        self.assertEqual(scheduler.next(601), cpu)
+        self.assertIsNone(scheduler.next(601))
+        scheduler.finish(602)
+        self.assertIsNone(scheduler.next(602))
+        self.assertIsNone(scheduler.next(630))
+        self.assertEqual(scheduler.next(631), cpu)
+
     def test_cpu_protection(self):
         p=Protection();d=Poll("detail",60,30,4,True)
         p.cpu(20,0);self.assertTrue(p.allowed(d,0))

@@ -10,8 +10,9 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 from .archive_retention import ArchiveRetention
+from .fs_safe import atomic_write_text
 from .user_interests import verify_schema as verify_interest_schema
-from .storage import DAY,MONTH,day_for,day_start,disk_level,Store,AggregateCancelled,AggregateRevisionChanged
+from .storage import DAY,MONTH,day_for,day_start,disk_level,Store,AggregateCancelled,AggregateRevisionChanged,require_backup_space
 
 def digest(path):
     h=hashlib.sha256()
@@ -20,28 +21,23 @@ def digest(path):
     return h.hexdigest()
 
 def write_json(path,value):
-    tmp=path.with_name(path.name+".tmp-"+uuid4().hex)
-    try:
-        with tmp.open("w",encoding="utf-8") as f:
-            json.dump(value,f,ensure_ascii=False,sort_keys=True,allow_nan=False)
-            f.flush();os.fsync(f.fileno())
-        os.replace(tmp,path)
-    finally:
-        if tmp.exists():tmp.unlink()
+    atomic_write_text(path,json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False))
 
-def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None):
+def verified_backup(store,destination,include_aggregates=True,include_raw=False,audit_path=None,*,usage=None):
     dst=Path(destination).resolve()
     if dst.exists() or dst==store.root.resolve() or store.root.resolve() in dst.parents:
         raise ValueError("new backup directory outside data root required")
+    require_backup_space(store.root, dst, usage=usage)
     dst.parent.mkdir(parents=True,exist_ok=True)
     stage=dst.parent/(".awqm-stage-"+uuid4().hex)
     stage.mkdir()
     try:
-        snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates)
+        snap=store.backup(stage/"snapshot",include_raw=include_raw,include_aggregates=include_aggregates,usage=usage)
         manifest=json.loads((snap/"manifest.json").read_text(encoding="utf-8"))
         manifest["format"]=1
         manifest["scope"]="radio-core-only"
         if audit_path is not None and Path(audit_path).is_file():
+            require_backup_space(store.root, dst, usage=usage)
             source=Path(audit_path).resolve()
             a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
             b=sqlite3.connect(snap/"web-audit.db")
@@ -54,6 +50,7 @@ def verified_backup(store,destination,include_aggregates=True,include_raw=False,
             manifest["scope"]="radio-core-audit"
         interests_path=store.root/"interests.db"
         if interests_path.is_file() and not interests_path.is_symlink():
+            require_backup_space(store.root, dst, usage=usage)
             source=interests_path.resolve()
             a=sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=2)
             b=sqlite3.connect(snap/"interests.db")
@@ -290,12 +287,20 @@ class Maintenance:
         if not force and now<self.next_at:return dict(self.state)
         self.next_at=now+300
         self.state.update(last_attempt=now,error=None)
+        persist = True
         try:
             data_usage=self.usage(self.store.root);backup_usage=self.usage(self.backup_root)
             level=disk_level(data_usage.free,data_usage.total)
             backup_level=disk_level(backup_usage.free,backup_usage.total)
             self.state.update(disk_level=level,backup_disk_level=backup_level)
             self.state.update(data_free_bytes=data_usage.free,backup_free_bytes=backup_usage.free,database_bytes=None)
+            if level == "critical":
+                # Report in memory; even a passive checkpoint and replacing
+                # maintenance.json can consume space at the wrong time.
+                persist = False
+                self.state["status"] = "disk_protection"
+                self.state.pop("wal_checkpoint", None)
+                return dict(self.state)
             # Read cached summaries from the web. Stat only the immediate SQLite
             # files on the maintenance thread; WAL/SHM can disappear mid-pass.
             try:
@@ -319,6 +324,12 @@ class Maintenance:
             with self.store.lock,self.store._read_db(self.store.root/"core.db") as c:
                 done={r[0] for r in c.execute("SELECT day FROM aggregate_manifest WHERE completed_revision=revision AND raw_count IS NOT NULL")}
             days=sorted(m[1] for p in self.store.root.glob("radio_*.db") if (m:=DAY.fullmatch(p.name)) and m[1]<today and m[1] not in done)
+            # Scope remains opt-in. Do not compete with a closed-day rebuild.
+            if (not days and not self.stop_requested.is_set()
+                    and now - self.state.get("last_optimize_attempt", -10**12) >= 86400):
+                self.state["last_optimize_attempt"] = now
+                if self.store.optimize_idle(usage=self.usage):
+                    self.state["last_optimize"] = now
             if days:
                 self.store.aggregate_day(days[0],now,cancel=self.stop_requested)
                 self.state["last_aggregated_day"]=days[0]
@@ -330,7 +341,7 @@ class Maintenance:
             daily=now-self.state.get("last_core_backup",-10**12)>=86400
             if (weekly or daily) and backup_level not in ("limited","critical"):
                 name=("aggregate-" if weekly else "core-")+str(now)+"-"+uuid4().hex[:8]
-                dst=verified_backup(self.store,self.backup_root/name,include_aggregates=weekly,audit_path=self.audit_path)
+                dst=verified_backup(self.store,self.backup_root/name,include_aggregates=weekly,audit_path=self.audit_path,usage=self.usage)
                 self.state.update(last_core_backup=now,last_backup=dst.name)
                 if weekly:self.state.update(last_aggregate_backup=now,last_aggregate_backup_name=dst.name)
                 if self.archive_retention is not None:
@@ -356,5 +367,6 @@ class Maintenance:
         except (OSError,ValueError,RuntimeError,sqlite3.Error,TypeError) as exc:
             self.state.update(status="failed",error=type(exc).__name__)
         finally:
-            write_json(self.path,self.state)
+            if persist:
+                write_json(self.path,self.state)
         return dict(self.state)

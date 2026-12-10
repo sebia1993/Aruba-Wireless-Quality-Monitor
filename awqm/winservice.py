@@ -1,10 +1,13 @@
 """Windows SCM host for the explicitly authorized diagnostic service."""
+import logging
 import multiprocessing
 import sys,threading,time
 from uuid import uuid4
+from .fs_safe import configure_utf8_output
 from .package_stage import uses_unified_launcher, validated_program_version
 from .service_config import default_root
 from .service_runtime import run_service
+from .watchdog import RecoveryBudget
 
 SERVICE_NAME="AWQM"
 DISPLAY_NAME="Aruba Wireless Quality Monitor (diagnostic)"
@@ -79,9 +82,38 @@ def _collection_worker(root, admitted, stop, ready):
         raise RuntimeError("AWQM collection worker failed") from None
 
 
+class _ReadyWorkerExit(RuntimeError):
+    """Only an admitted, previously ready worker exited without a stop request."""
+
+
 def run_job_worker(root, service_stop, on_ready, *, context=None,
                    job_factory=ServiceWorkerJob, stop_timeout=105):
     context = context or multiprocessing.get_context("spawn")
+    budget = RecoveryBudget()
+    ready_notified = False
+
+    def ready():
+        nonlocal ready_notified
+        budget.mark_ready()
+        if not ready_notified:
+            ready_notified = True
+            on_ready()
+
+    while True:
+        try:
+            return _run_job_worker_once(root, service_stop, ready, context, job_factory, stop_timeout)
+        except _ReadyWorkerExit:
+            if service_stop.is_set():
+                return
+            delay = budget.next_delay()
+            if delay is None:
+                raise RuntimeError("AWQM collection worker recovery exhausted") from None
+            logging.getLogger("awqm.service").warning("collection worker exited; retry in %d seconds", delay)
+            if service_stop.wait(delay):
+                return
+
+
+def _run_job_worker_once(root, service_stop, on_ready, context, job_factory, stop_timeout):
     admitted, child_stop, child_ready = context.Event(), context.Event(), context.Event()
     child = context.Process(target=_collection_worker, args=(root, admitted, child_stop, child_ready),
                             name="AWQM collection worker")
@@ -107,6 +139,8 @@ def run_job_worker(root, service_stop, on_ready, *, context=None,
                 ready_sent = True
                 on_ready()
             child.join(0.15)
+        if not service_stop.is_set() and ready_sent:
+            raise _ReadyWorkerExit("AWQM owned worker exited")
         if child.exitcode != 0 or not service_stop.is_set():
             raise RuntimeError("AWQM worker stopped unexpectedly")
     finally:
@@ -118,8 +152,9 @@ def run_job_worker(root, service_stop, on_ready, *, context=None,
                 if not attached and child.is_alive():
                     child.terminate()  # only the just-created process, still gated
                 child.join(5)
-                if not child.is_alive():
-                    child.close()
+                if child.is_alive():
+                    raise RuntimeError("AWQM owned worker termination unconfirmed")
+                child.close()
 
 
 def service_class(*, service_runner=None):
@@ -161,6 +196,7 @@ def service_class(*, service_runner=None):
     return AWQMService
 
 def main():
+    configure_utf8_output(sys.stdout, sys.stderr)
     if sys.platform!="win32":raise SystemExit("Windows service only")
     if sys.argv[1:]==["--smoke-test"]:
         cls=service_class()

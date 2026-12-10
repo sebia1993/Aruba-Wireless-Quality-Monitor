@@ -1,4 +1,5 @@
 """Exercise explicit opt-out, an injected test provider and the default desktop SSH slot."""
+from tools.ui3_routes import open_secondary
 from contextlib import ExitStack
 import json
 import secrets
@@ -135,7 +136,7 @@ def verify(base, token, devices, browser):
     star.click()
     expect(star).to_have_attribute("aria-pressed","true")
     assert calls==[100,160]
-    page.locator("#nav [data-view=incidents]").click()
+    open_secondary(page, "incidents")
     expect(page.locator('[data-inc-tab=focus]')).to_have_attribute("aria-selected","true")
     page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
     expect(panel).to_contain_text("지정됨 · 수집 대기")
@@ -200,7 +201,7 @@ def verify_desktop_slot(browser):
         star.click()
         expect(star).to_have_attribute("aria-pressed","true")
         expect(page.locator("#notice")).to_contain_text("집중 관측 지정됨 · 첫 표본 대기")
-        page.locator("#nav [data-view=incidents]").click()
+        open_secondary(page, "incidents")
         page.locator('[data-inc-tab=focus]').click()
         page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
         expect(panel).to_contain_text("지정됨 · 수집 대기")

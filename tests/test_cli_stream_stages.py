@@ -34,6 +34,23 @@ class TerminalStreamTests(unittest.TestCase):
         self.assertNotIn("secret", repr(trace))
         self.assertNotIn("02:00", repr(trace))
 
+    def test_corrupt_bytes_never_create_a_successful_numeric_value(self):
+        command = "show cpuload"
+        for damaged, nul, invalid in ((b"1\x002", 1, 0), (b"1\xff\xfe2", 0, 2)):
+            with self.subTest(nul=nul, invalid=invalid):
+                packet = command.encode() + b"\r\nCPU " + damaged + b"%\r\n(lab)>"
+                session = self.open(InteractiveChannel([b"(lab)>"], {command + "\n": [packet]}))
+                with self.assertRaises(ShellError) as failure:
+                    session.run_response(command)
+                diag = failure.exception.diagnostics
+                self.assertEqual(diag.structure["collection_status"], "terminal_uncertain")
+                self.assertEqual(diag.structure["nul_byte_count"], nul)
+                self.assertEqual(diag.structure["invalid_utf8_byte_count"], invalid)
+                from awqm.cli_structure import public_structure
+                safe = public_structure(diag)
+                self.assertEqual(safe["nul_byte_count"], nul)
+                self.assertEqual(safe["invalid_utf8_byte_count"], invalid)
+
     def test_cursor_and_display_tabs(self):
         raw = "Seoul:\tAP\r\n한글\tX\x1b[4C끝\r\ne\u0301\tX\x1b[C!\x1b[0C?"
         expected = "Seoul:  AP\n한글    X    끝\ne\u0301       X ! ?"
@@ -69,6 +86,33 @@ class TerminalStreamTests(unittest.TestCase):
                     session.run_response("show cpuload")
                 self.assertEqual(error.exception.reason_code, "CAPTURE_INCOMPLETE")
                 self.assertEqual(channel.sent, [])
+
+    def test_timeout_and_byte_limit_discard_wire_before_any_new_command(self):
+        command = "show cpuload"
+        for case, chunks in (("timeout", [b"unfinished"]), ("size", [b"x" * 1024])):
+            with self.subTest(case=case):
+                clock = Clock()
+                stale = InteractiveChannel([b"(lab)>"], {command + "\n": chunks})
+                fresh = InteractiveChannel([b"(lab)>"], {command + "\n":
+                    [b"show cpuload\r\nuser 10%, system 10%, idle 80%\r\n(lab)>"]})
+                wires = [stale, fresh]
+                def connect():
+                    return ShellSession(Transport(wires.pop(0)), clock.now, clock.sleep,
+                                        max_bytes=256)
+                from awqm.worker import ControllerWorker
+                worker = ControllerWorker("fixture", connect, clock.now, clock.now, mode="standard")
+                self.assertEqual(worker.tick().status, "transport_error")
+                self.assertIsNone(worker.session)
+                self.assertTrue(stale.closed)
+                self.assertEqual(stale.sent, [command + "\n"])
+                clock.t = worker.next_connect - 1
+                self.assertIsNone(worker.tick())
+                clock.t = worker.next_connect
+                self.assertEqual(worker.tick().status, "success")
+                self.assertEqual(fresh.sent, [command + "\n"])
+                self.assertEqual(stale.sent, [command + "\n"])
+                self.assertFalse(wires)
+                worker.session.close()
 
     def test_console_log_without_repaint_requires_this_commands_echo(self):
         for echo in (True, False):

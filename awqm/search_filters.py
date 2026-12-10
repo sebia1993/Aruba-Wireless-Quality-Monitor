@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import re
 
 _CONTROLLER = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
+_CHANNEL_QUERY = re.compile(r"ch\s*([1-9][0-9]{0,2})", re.ASCII)
 _KNOWN_BANDS = frozenset(("2.4GHz", "5GHz", "6GHz"))
 _BANDS = frozenset(("2.4GHz", "5GHz", "6GHz", "unknown"))
 
@@ -20,6 +21,13 @@ def band_matches(value, band=""):
     if band == "unknown":
         return not value or value not in _KNOWN_BANDS
     return value == band
+
+
+def query_channel(query):
+    """Recognize an exact ch44-style channel token without exposing extra fields."""
+    parsed = _CHANNEL_QUERY.fullmatch(query.strip())
+    channel = int(parsed[1]) if parsed else 0
+    return channel if 1 <= channel <= 233 else None
 
 
 def matches(row, controller="", band=""):
@@ -67,3 +75,21 @@ def inventory_search_claims(snapshots, workers, now):
             addr, group, until, tag = claim
             confirmed[key] = (addr, group if len(groups[key[1]]) == 1 else None, until, tag)
     return confirmed
+
+_MAINTENANCE_ID = re.compile(r"[a-f0-9]{32}", re.ASCII)
+
+
+def maintenance_ids(value):
+    """Bounded, display-only identities. Never grants access or changes monitoring."""
+    if not isinstance(value, str) or len(value) > 659:
+        raise ValueError("invalid maintenance display scope")
+    if not value:
+        return frozenset()
+    values = value.split(",")
+    if len(values) > 20 or any(not _MAINTENANCE_ID.fullmatch(item) for item in values):
+        raise ValueError("invalid maintenance display scope")
+    return frozenset(values)
+
+
+def maintenance_id(view, physical):
+    return view.token("maintenance-ap\0" + physical) if physical is not None else None

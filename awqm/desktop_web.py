@@ -1,4 +1,5 @@
 """Loopback-only HTTP interface for the current desktop user's WLC profiles."""
+import errno
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 import hmac
@@ -38,6 +39,9 @@ _ROUTES = {
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
+    "/tab-good.svg": ("tab-good.svg", "image/svg+xml"),
+    "/tab-warn.svg": ("tab-warn.svg", "image/svg+xml"),
+    "/tab-bad.svg": ("tab-bad.svg", "image/svg+xml"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -211,12 +215,22 @@ def desktop_server(
 ):
     if not settings_token or not settings_token.isascii():
         raise ValueError("A local desktop session token is required")
-    with BoundedLocalHTTPServer(
-        ("127.0.0.1", port),
-        DesktopHandler,
-        max_connections=max_connections,
-        socket_timeout=socket_timeout,
-    ) as server:
+    def bind(port_number):
+        return BoundedLocalHTTPServer(
+            ("127.0.0.1", port_number), DesktopHandler,
+            max_connections=max_connections, socket_timeout=socket_timeout,
+        )
+    try:
+        server = bind(port)
+    except OSError as exc:
+        # Winsock may report WSAEACCES rather than WSAEADDRINUSE for a
+        # port already held exclusively or reserved. Do not reuse that port,
+        # widen the bind address, or retry an OS-selected bind.
+        unavailable = exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (10013, 10048)
+        if port == 0 or not unavailable:
+            raise
+        server = bind(0)
+    with server:
         server.settings_token = settings_token
         server.devices = devices
         yield server

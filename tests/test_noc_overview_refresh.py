@@ -11,11 +11,14 @@ const source = fs.readFileSync(process.argv[1], "utf8");
 const start = source.indexOf("async function refresh(force=false){");
 const end = source.indexOf("\nfunction clearDetail(){", start);
 assert(start !== -1 && end > start);
-const requests = [], publications = [];
-const el = {setAttribute(){},querySelectorAll(){return []}};
+const requests = [], publications = [], noticeFrames = [];
+const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
   view:"noc", busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
+  displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
+  operatorNotificationEpoch:0, operatorNotificationsReady:()=>false,
+  resetOperatorNotifications(){}, checkOperatorNotifications(data){noticeFrames.push(data.published_at);},
   unified:{}, $:id=>id==="content"?el:null, boardView:v=>v==="noc"||v==="overview",
   listView:()=>false, deviceSection:()=>false, scopeParams: filters=>new URLSearchParams(filters),
   render:()=>publications.push(page.overviewData.published_at), notice(){}, syncGlobalWlcOptions(){}, updateScopeBar(){},
@@ -51,6 +54,24 @@ vm.runInContext(source.slice(start,end),page);
   requests[4].resolve({available:true,published_at:500});
   await new Promise(setImmediate);
   assert.deepStrictEqual(publications,[200,300,400,500]);
+  const prefrozen=page.refresh();
+  page.displayEpoch++;
+  page.displayEpoch++;
+  await page.refresh(true);
+  assert.strictEqual(requests.length,6,"only the existing request stays in flight after unfreeze");
+  requests[5].resolve({available:true,published_at:600});
+  await prefrozen;
+  assert.strictEqual(requests.length,7,"one explicit refresh is queued after ignoring the unfrozen old request");
+  requests[6].resolve({available:true,published_at:700});
+  await new Promise(setImmediate);
+  assert.deepStrictEqual(publications,[200,300,400,500,700]);
+  const premute=page.refresh();
+  page.operatorNotificationEpoch++;
+  requests[7].resolve({available:true,published_at:800});
+  await premute;
+  assert.deepStrictEqual(publications,[200,300,400,500,700,800]);
+  assert.deepStrictEqual(noticeFrames,[200,300,400,500,700],
+    "an in-flight frame may update the board but cannot alert after mute or scope reset");
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
 

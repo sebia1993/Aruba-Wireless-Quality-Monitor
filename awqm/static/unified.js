@@ -4,7 +4,7 @@
 window.AwqmUnified = (() => {
   const desktop = document.body.dataset.host === "desktop";
   const fragment = new URLSearchParams(location.hash.slice(1));
-  const credential = desktop ? fragment.get("settings") : null;
+  const credential = desktop && !fragment.has("share") ? fragment.get("settings") : null;
   const number = new Intl.NumberFormat("ko-KR");
   function node(tag, value, className) {
     const result = document.createElement(tag);
@@ -24,6 +24,180 @@ window.AwqmUnified = (() => {
   }
   function time(value) {
     return Number.isFinite(value) ? new Date(value * 1000).toLocaleString("ko-KR", {timeZone:"Asia/Seoul", hour12:false}) + " KST" : "미확인";
+  }
+  const preferenceViews = ["overview", "observations", "incidents", "settings"];
+  const observationTabs = ["ap", "wlc", "client", "radios", "ssids", "rf-cluster"];
+  const operatorApToken=value=>typeof value==="string"&&/^[a-f0-9]{32}$/.test(value);
+  function operatorApNote(value){
+    return typeof value==="string"?value.replace(/[\u0000-\u001f\u007f-\u009f]+/g," ").trim().slice(0,120):"";
+  }
+  function operatorApNotes(value){
+    const out={};
+    if(!value||typeof value!=="object"||Array.isArray(value))return out;
+    for(const [id,item] of Object.entries(value).slice(0,128)){
+      if(!operatorApToken(id))continue;
+      const note=operatorApNote(item);
+      if(note)out[id]=note;
+      if(Object.keys(out).length>=64)break;
+    }
+    return out;
+  }
+  function operatorRecentAps(value){
+    return Array.isArray(value)?[...new Set(value.slice(0,32).filter(operatorApToken))].slice(0,5):[];
+  }
+  function operatorFieldValue(kind, value) {
+    if(typeof value!=="string"||!value||value!==value.trim()||value.length>128||
+       /[\u0000-\u001f\u007f-\u009f]/.test(value))return null;
+    if(kind==="ap")return ["미확인","미측정","확인 중","이름 미확인","—","-"].includes(value)?null:value;
+    if(kind==="bssid")return /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value)?value:null;
+    // No lookup or derivation of intentionally hidden AP IP or wired MAC.
+    return null;
+  }
+  function operatorApComparisonSnapshot(detail, radio){
+    const name=operatorFieldValue("ap",detail?.ap_name);
+    if(!detail?.identity_verified||!operatorApToken(detail.id)||!name)return null;
+    const bounded=(value,min,max)=>typeof value==="number"&&Number.isFinite(value)&&value>=min&&value<=max?value:null;
+    const at=Number.isSafeInteger(radio?.observed_at)&&radio.observed_at>0?radio.observed_at:null;
+    const live=detail.available===true&&!detail.paused&&radio?.display_fresh===true&&radio.freshness==="observed"&&at!==null;
+    const band=["2.4GHz","5GHz","6GHz"].includes(radio?.band)?radio.band:null;
+    const channel=Number.isInteger(radio?.channel)?bounded(radio.channel,1,233):null;
+    const controller=detail.controllers?.length===1&&detail.controller&&detail.controllers[0]===detail.controller&&
+      radio?.controller===detail.controller?detail.controller:null;
+    const status=radio?.observation_attention?.status;
+    return {id:detail.id,name,band,channel,controller,at:live?at:null,
+      utilization:live?bounded(radio.utilization,0,100):null,interference:live?bounded(radio.interference,0,100):null,
+      noise:live?bounded(radio.noise,-150,-1):null,clients:live&&Number.isSafeInteger(radio.clients)&&radio.clients>=0?radio.clients:null,
+      status:live&&["danger","watch","normal_reference","incomplete"].includes(status)?status:null};
+  }
+  function operatorApComparisonWorse(a,b){
+    const measured=x=>["danger","watch","normal_reference"].includes(x?.status);
+    if(!measured(a)||!measured(b)||!a.controller||!a.band||!a.channel||!a.at||
+      a.controller!==b.controller||a.band!==b.band||a.channel!==b.channel||a.at!==b.at)return {};
+    const worse={};
+    for(const metric of ["utilization","interference","noise"]){
+      if(Number.isFinite(a[metric])&&Number.isFinite(b[metric])&&a[metric]!==b[metric])
+        worse[metric]=a[metric]>b[metric]?0:1;
+    }
+    return worse;
+  }
+  function operatorMarkRanges(value,query,channel=false){
+    if(typeof value!=="string"||typeof query!=="string"||query.length>128||!query.trim())return [];
+    const term=query.trim(), ranges=[];
+    const namedChannel=channel&&/^ch\s*([1-9][0-9]{0,2})$/i.exec(term);
+    if(namedChannel){
+      for(const match of value.matchAll(/\/\s*([0-9]{1,3})(?![0-9])/g)){
+        if(match[1]===namedChannel[1]){
+          const index=match.index+match[0].length-match[1].length;
+          ranges.push([index,index+match[1].length]);
+        }
+      }
+    }else{
+      // Quote all regexp syntax before matching the exact, visible text.
+      const literal=new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"giu");
+      for(const match of value.matchAll(literal)){
+        ranges.push([match.index,match.index+match[0].length]);
+        if(ranges.length>=64)break;
+      }
+    }
+    return ranges;
+  }
+  function operatorChangedRows(previous,next){
+    if(!previous||!next||previous.scope!==next.scope||
+       !Number.isSafeInteger(previous.at)||!Number.isSafeInteger(next.at)||next.at<=previous.at)return [];
+    const allowed=["danger","watch","normal_reference"];
+    const valid=row=>Number.isSafeInteger(row?.at)&&row.at>0&&allowed.includes(row.level)&&
+      Number.isFinite(row.usage)&&row.usage>=0&&row.usage<=100;
+    const before=new Map(previous.rows.map(row=>[row.id,row]));
+    const changed=[];
+    for(const row of next.rows){
+      const old=before.get(row.id);
+      if(valid(old)&&valid(row)&&row.at>old.at&&
+        (row.level!==old.level||Math.abs(row.usage-old.usage)>=10)){
+        changed.push(row.id);
+        if(changed.length>=50)return [];
+      }
+    }
+    return changed;
+  }
+  const shareTabs={
+    observations:["wlc","ap","radios","rf-cluster","ssids","client"],
+    incidents:["current","history"],
+  };
+  function operatorShareFragment(state){
+    const view=state?.view, tab=state?.tab;
+    if(!["observations","incidents"].includes(view)||!shareTabs[view].includes(tab))return null;
+    const p=new URLSearchParams({share:"1",view,tab});
+    const radio=view==="observations"&&["ap","radios"].includes(tab);
+    const current=view==="incidents"&&tab==="current";
+    const bands=current?["2.4GHz","5GHz"]:["2.4GHz","5GHz","6GHz","unknown"];
+    if((current||view==="observations"&&["ap","radios","ssids","client"].includes(tab))&&bands.includes(state.band))p.set("band",state.band);
+    if((radio||current)&&(["attention","high_utilization"].includes(state.quick)||current&&state.quick==="clients"))p.set("quick",state.quick);
+    if(view==="observations"&&tab==="ap"&&state.area===true)p.set("area","1");
+    if(radio&&["utilization","interference","clients","name"].includes(state.sort))p.set("sort",state.sort);
+    return p.toString();
+  }
+  function operatorReadShare(hash){
+    if(typeof hash!=="string"||hash.length>160)return null;
+    const p=new URLSearchParams(hash);
+    if(p.get("share")!=="1")return null;
+    const result={view:p.get("view"),tab:p.get("tab")};
+    if(p.has("band"))result.band=p.get("band");
+    if(p.has("quick"))result.quick=p.get("quick");
+    if(p.has("area"))result.area=p.get("area")==="1";
+    if(p.has("sort"))result.sort=p.get("sort");
+    const encoded=operatorShareFragment(result);
+    if(!encoded)return null;
+    const accepted=new URLSearchParams(encoded);
+    if(accepted.size!==p.size||[...p].some(([k,v])=>accepted.get(k)!==v||p.getAll(k).length!==1))return null;
+    return result;
+  }
+  function operatorViewPrefsKey(scope, role) {
+    if(scope==="desktop"&&role==="desktop")return "awqm_ui_prefs_v1-desktop";
+    if(typeof scope!=="string"||!/^[a-f0-9]{64}$/.test(scope)||!["operator","admin"].includes(role))return null;
+    return "awqm_ui_prefs_v1-"+scope+"-"+role;
+  }
+  function operatorViewPrefs(value) {
+    const prefs = {};
+    if(!value||typeof value!=="object"||Array.isArray(value))return prefs;
+    for(const [field, choices] of [
+      ["view",preferenceViews],["tab",observationTabs],
+      ["sort",["utilization","interference","clients","name"]],["areaGrouped",[true,false]],
+      ["hours",[1,6,24]],["theme",["system","dark","light"]],["font",["sm","md","lg"]],
+    ]){
+      if(Object.hasOwn(value,field)&&choices.includes(value[field]))prefs[field]=value[field];
+    }
+    if(Object.hasOwn(value,"drawerWidth")&&Number.isInteger(value.drawerWidth)&&
+      value.drawerWidth>=340&&value.drawerWidth<=680)prefs.drawerWidth=value.drawerWidth;
+    return prefs;
+  }
+  function operatorViewStart(hash, prefs, devices) {
+    const query = new URLSearchParams(hash), parts=hash.split("/");
+    const explicit = query.get("view")||parts[0];
+    const viewNames=[...preferenceViews,"noc","operations","admin","diagnostics","results","interest"];
+    if(viewNames.includes(explicit)){
+      const requested = query.get("tab")||parts.at(-1);
+      const tab = requested==="physical"?"ap":requested;
+      return {view:explicit,tab:explicit==="observations"&&observationTabs.includes(tab)?tab:null};
+    }
+    if(devices)return {view:"settings",tab:null};
+    const saved = operatorViewPrefs(prefs);
+    const view=saved.view||"overview";
+    return {view,tab:view==="observations"?saved.tab||null:null};
+  }
+  const readRequests = new Map();
+  // Guard the body as well as the headers. Callers retain their own stale-view check.
+  function guardRead(key, read) {
+    const pending = readRequests.get(key);
+    if (pending) return pending;
+    if (readRequests.size >= 32) return Promise.reject(Error("조회가 많습니다. 잠시 후 다시 시도하세요."));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const result = Promise.resolve().then(() => read(controller.signal)).finally(() => {
+      clearTimeout(timer);
+      readRequests.delete(key);
+    });
+    readRequests.set(key, result);
+    return result;
   }
   function localResponse(path, options = {}) {
     if (!desktop) return fetch(path, options);
@@ -137,6 +311,8 @@ window.AwqmUnified = (() => {
     storage_error: "진단 DB 저장 실패",
     pending_writes: "진단 DB 쓰기 미완료",
     disk_protection: "디스크 공간 부족으로 저장 중지",
+    database_integrity_failed: "진단 DB 무결성 검사 실패. 기존 DB를 보존하고 복구 절차를 확인하세요.",
+    future_database_schema: "더 최신 버전의 AWQM으로 생성된 데이터베이스입니다. 최신 AWQM.exe로 실행하세요.",
     db_commit_failed: "진단 DB 커밋 실패",
     publication_expired: "대시보드 게시 주기(20초) 초과",
     never_published: "초기 게시 대기",
@@ -1200,7 +1376,10 @@ window.AwqmUnified = (() => {
         const body = t.createTBody();
         for (const r of obs.items) {
           const tr = body.insertRow();
-          tr.insertCell().append(button(r.ap_name || "Radio", () => actions.radio(r.id), "obs-radio-" + r.id));
+          const name=tr.insertCell();
+          name.append(button(r.ap_name || "Radio", () => actions.radio(r.id), "obs-radio-" + r.id));
+          const memo=actions.apNote?.(r.id);
+          if(memo)name.append(memo);
           tr.insertCell().textContent = r.controller ?? "미확인";
           tr.insertCell().textContent = r.band ?? "미확인";
           const badge = node("span", obsAttentionLabels[r.status] || r.status, "attention-badge");
@@ -1405,8 +1584,380 @@ window.AwqmUnified = (() => {
     }
     return box;
   }
+  function operatorHelp(label, explanation) {
+    const details = node("details", null, "operator-help");
+    const summary = node("summary","?");
+    summary.setAttribute("aria-label",label);
+    details.append(summary, node("p", explanation));
+    return details;
+  }
+  function operatorCollectionStatus(data, local, isDesktop, now=Date.now()/1000) {
+    const unknown = {caption:"수집 상태 미확인", tone:"", issues:[]};
+    const paused = {caption:"수집 일시 중지", tone:"", issues:[]};
+    if (isDesktop && (!local || !Number.isFinite(local.seenAt) || now-local.seenAt > 10 || now < local.seenAt)) return unknown;
+    if (isDesktop && local.handoff || !isDesktop && data?.paused) return paused;
+    const publication = data?.radio_observation?.publication;
+    if (!isDesktop && (!publication || !Number.isFinite(publication.published_at) ||
+      !Number.isFinite(publication.ttl_seconds) || now < publication.published_at ||
+      now-publication.published_at > publication.ttl_seconds)) return unknown;
+    const sources = (isDesktop ? local.slots : data?.controllers) || [];
+    if (!sources.length) return unknown;
+    const active = isDesktop ? sources.filter(row=>row.running) : sources;
+    const issues = [];
+    for (const row of sources) {
+      if (typeof row.id !== "string" || (isDesktop && row.isolated)) continue;
+      const reconnecting = isDesktop ? Boolean(row.retry_at) || row.connection === "재접속 중"
+        : row.ssh_connection?.status === "reconnecting";
+      const disconnected = isDesktop ? ["연결 끊김","SSH 인증 성공 · 연결 종료","SSH 연결 실패"].includes(row.connection)
+        : row.ssh_connection?.status === "disconnected";
+      if (reconnecting || disconnected) issues.push({
+        id:row.id, reconnecting,
+        last:isDesktop ? row.observed_at : row.last_success_at,
+        canRetry:isDesktop && disconnected && !reconnecting && !local.testing &&
+          !row.current_command && (row.running === true || row.can_start === true),
+      });
+    }
+    if (issues.length) return {caption:"WLC 수집 연결 확인 필요",tone:"warn",issues};
+    if (isDesktop && active.some(row=>row.current_command)) return {caption:"수집 중",tone:"",issues};
+    const healthy = isDesktop ? active.length > 0 && active.length === sources.length &&
+      active.every(row=>["연결 성공","SSH 인증 성공"].includes(row.connection) &&
+        !row.stale && Number.isFinite(row.observed_at))
+      : data?.available === true && publication.status === "ok" && !data.controllers_truncated &&
+        active.every(row=>row.ssh_connection?.status === "connected" && row.radio_observation_status === "observed");
+    if (!healthy) return unknown;
+    const due = active.map(row=>isDesktop ? row.next_poll_at : row.radio_next_due_at ?? row.next_due_at)
+      .filter(at=>Number.isFinite(at) && at > now);
+    const next = due.length === active.length ? Math.ceil(Math.min(...due)-now) : null;
+    return {caption:"최근 수집"+(next == null ? "" : " · 다음 수집 "+next+"초"),tone:"good",issues};
+  }
+  function maintenanceDeadline(choice, now=Date.now()) {
+    if(!Number.isFinite(now)||now<0)return null;
+    if(choice==="hour")return now+3600000;
+    if(choice==="today"){
+      const offset=9*3600000, day=86400000;
+      return (Math.floor((now+offset)/day)+1)*day-offset;
+    }
+    return null;
+  }
+  function activeMaintenance(items, now=Date.now()) {
+    if(!Array.isArray(items)||!Number.isFinite(now))return new Map();
+    return new Map(items.slice(0,20).filter(entry=>Array.isArray(entry)&&entry.length===2&&
+      typeof entry[0]==="string"&&/^[a-f0-9]{32}$/.test(entry[0])&&
+      Number.isSafeInteger(entry[1])&&entry[1]>now&&entry[1]<=now+86400000));
+  }
+  function operatorShareText(row, {recorded=false, includeClients=false}={}) {
+    const current = row?.display_fresh === true;
+    const bands = {"2.4GHz":"2.4 GHz","5GHz":"5 GHz","6GHz":"6 GHz"};
+    const band = typeof row?.band==="string"&&Object.hasOwn(bands,row.band)?bands[row.band]:"";
+    const channel = Number.isInteger(row?.channel) && 1 <= row.channel && row.channel <= 233 ? row.channel : null;
+    const location = [band, channel===null?"":"ch"+channel].filter(Boolean).join(" ");
+    const labels = {danger:"위험 참고",watch:"주의 참고",normal_reference:"기준선 이내",incomplete:"일부 측정 없음"};
+    const state=row?.observation_attention?.status;
+    const label=typeof state==="string"&&Object.hasOwn(labels,state)?labels[state]:"최근 관측";
+    const category = recorded?"기록상 관측":current?label:"현재 확인 불가";
+    const metrics = [];
+    if(current||recorded){
+      for(const [key,label] of [["utilization","사용률"],["interference","간섭률"]]){
+        const value = row?.[key];
+        if(Number.isFinite(value)&&value>=0&&value<=100)metrics.push(label+" "+measure(value,"%"));
+      }
+      if(includeClients&&Number.isSafeInteger(row?.clients)&&row.clients>=0)metrics.push("연결 단말 "+measure(row.clients,"대"));
+    }
+    const stamp = Number.isFinite(row?.observed_at)&&row.observed_at>0&&row.observed_at<=Date.now()/1000
+      ? time(row.observed_at) : "미확인";
+    return ["[AWQM] 무선 관측"+(location?" ("+location+")":"")+" · "+category,
+      metrics.join(" / ")||"측정값 확인 불가",
+      "관측 시각: "+stamp+" · 실제 서비스 영향 미확인"].join("\n");
+  }
+  function operatorRadioBrief(row) {
+    const ref=row?.observation_attention;
+    if(row?.display_fresh!==true||!ref||["unavailable","unmeasured"].includes(ref.status))
+      return "현재 근거 미확인 · 최근 수집 여부를 확인하세요.";
+    if(ref.status==="normal_reference")return "Radio 관측 기준선 이내(참고) · 서비스 상태는 별도 확인";
+    if(ref.status==="incomplete")return "일부 지표 미측정 · 정상 여부는 확인할 수 없습니다.";
+    if(!["watch","danger"].includes(ref.status))return "현재 근거 미확인 · 최근 수집 값을 확인하세요.";
+    const fields=[["utilization","채널 사용률",0,100,"%"],
+                  ["interference","간섭률",0,100,"%"],["noise","전파 잡음",-130,0," dBm"]];
+    const triggers=new Set(Array.isArray(ref.triggers)?ref.triggers.map(entry=>entry?.metric):[]);
+    const text=fields.flatMap(([key,label,min,max,unit])=>{
+      const value=row[key];
+      return triggers.has(key)&&Number.isFinite(value)&&value>=min&&value<=max?[label+" "+measure(value,unit)]:[];
+    });
+    if(!text.length)return "현재 근거 미확인 · 최근 수집 값을 확인하세요.";
+    if(triggers.has("utilization")&&Number.isSafeInteger(row.clients)&&row.clients>=40)
+      text.push("동시 관측 단말 "+measure(row.clients,"대"));
+    return "기준선 초과 참고: "+text.join(" · ")+" · 원인 미확정";
+  }
+  function incidentObservationDuration(row, now=Date.now()/1000) {
+    if(!row||!["DETECTED","PERSISTENT","RECOVERING"].includes(row.display_state)||row.ended_at!=null||
+       ![row.first_at,row.last_at,now].every(Number.isFinite)||row.first_at<=0||
+       row.last_at<row.first_at||row.last_at>now)return null;
+    const minutes=Math.floor((row.last_at-row.first_at)/60);
+    const text=minutes<2?"방금 관측":minutes<60?minutes+"분 관측":
+      Math.floor(minutes/60)+"시간 "+minutes%60+"분 관측";
+    return {text, emphasized:minutes>=15&&row.display_state!=="RECOVERING"};
+  }
+  function operatorDisplayFreshness(at, interval, now=Date.now()/1000) {
+    if (!Number.isFinite(at) || at <= 0 || !Number.isFinite(now) || at > now) {
+      return {stale:false, minutes:null};
+    }
+    const expected = Number.isFinite(interval) && interval > 0 && interval <= 3600 ? interval : 60;
+    const age = now - at;
+    return {stale:age >= Math.max(180, 2 * expected), minutes:Math.floor(age/60)};
+  }
+  function radioMetricTone(value, kind, current) {
+    if (!current || !Number.isFinite(value) || value < 0 || value > 100) return "";
+    const [watch, danger] = kind === "interference" ? [10, 30] : [50, 75];
+    return value >= danger ? "bad" : value >= watch ? "warn" : "good";
+  }
+  function radioMetric(value, kind, current) {
+    const valid = Number.isFinite(value) && value >= 0 && value <= 100;
+    const cell = node("span", valid ? measure(value, "%") : "미측정", "radio-metric");
+    if (valid) {
+      const bar = node("progress", null, "radio-metric-bar");
+      bar.max = 100;
+      bar.value = value;
+      bar.dataset.tone = radioMetricTone(value, kind, current);
+      bar.setAttribute("aria-hidden", "true");
+      cell.append(bar);
+    }
+    return cell;
+  }
+  function radioReferenceBadge(status, label) {
+    const badge = node("span", label, "radio-reference-badge");
+    badge.dataset.tone = {danger:"bad", watch:"warn", normal_reference:"good"}[status] || "";
+    return badge;
+  }
+  function operatorOverview(data, limited=false) {
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const live = data.available === true && !data.paused && Number.isFinite(data.published_at);
+    const group = data.service_ap_monitoring;
+    const grouped = limited && group?.selected_group;
+    const expected = count(grouped ? group.group_expected_wlcs : data.expected_controllers);
+    const observed = live ? count(grouped ? group.group_observed_wlcs : data.coherent_controllers) : null;
+    const rf = data.rf_candidates;
+    const total = live ? count(rf?.candidate_total) : null;
+    const items = total > 0 && Array.isArray(rf.items)
+      ? rf.items.filter(row => row?.id && ["danger", "watch"].includes(row.status)).slice(0, 10) : [];
+    const clear = total === 0 && rf.coverage_status === "full" && count(rf.scope_rows) > 0 &&
+      !limited && !rf.maintenance_excluded && expected > 0 && observed === expected;
+    return {
+      state: total == null ? "unknown" : total > 0 ? "candidates" : clear ? "clear" : "partial",
+      total, observed, expected, items,
+      danger: total == null ? null : count(rf.danger_count),
+      watch: total == null ? null : count(rf.watch_count),
+      coverage: live ? rf?.coverage_status : null,
+    };
+  }
+  function operatorNocFrame(data, limited, page=0, now=Date.now()/1000) {
+    const source = data?.operator_noc, at = data?.published_at;
+    const blank = state => ({state,page:0,pages:1,items:[],total:null,danger:null,watch:null,coverage:null,at:null});
+    if (!data?.available || data.paused || !Number.isFinite(at) || at<=0 || at>now || !source) return blank("unknown");
+    if (now-at>=180) return blank("stale");
+    const total = source.candidate_total, summary = operatorOverview(data, limited);
+    if (!Number.isSafeInteger(total) || total<0) return blank("unknown");
+    const items = (Array.isArray(source.items)?source.items.slice(0,48):[])
+      .filter(item=>item&&["danger","watch"].includes(item.status)&&
+        Number.isFinite(item.observed_at)&&item.observed_at<=now&&now-item.observed_at<180);
+    const pages=Math.max(1,Math.ceil(items.length/8));
+    page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
+    // A filtered, expired or incomplete sample cannot be called clear.
+    const oldest=source.clear_observed_at;
+    const clear=summary.state==="clear"&&!total&&Number.isFinite(oldest)&&oldest<=now&&now-oldest<180;
+    const state=items.length?"candidates":clear?"clear":"partial";
+    return {state,page,pages,items:items.slice(page*8,(page+1)*8),total,danger:items.filter(item=>item.status==="danger").length,
+      watch:items.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,
+      observed:summary.observed,expected:summary.expected};
+  }
+  function operatorNocPanel(data, actions) {
+    const f=operatorNocFrame(data,actions.limited,actions.nocPage());
+    const root=node("section",null,"operator-noc");
+    root.dataset.frame=f.state;
+    root.dataset.pages=f.pages;
+    root.dataset.page=f.page;
+    root.dataset.listed=f.listed||0;
+    const [label,tone]=f.state==="candidates"
+      ? (f.danger>0?["위험 참고 후보","bad"]:["주의 참고 후보","warn"])
+      : ({clear:["관측 기준 초과 없음","good"],partial:["일부 관측 또는 범위 제한","muted"],
+          stale:["관측 자료 오래됨","muted"],unknown:["현재 관측 확인 불가","muted"]}[f.state]);
+    const signal=node("div",null,"operator-noc-signal");signal.dataset.tone=tone;
+    signal.append(node("h3",label));
+    const meta=f.at===null?"현재 유효한 자료 없음":time(f.at)+" · WLC "+measure(f.observed)+" / "+measure(f.expected)+
+      (actions.limited?" · 선택 범위":"")+(f.coverage==="partial"?" · 일부 측정 누락":"");
+    signal.append(node("p",meta),node("small","관측 참고 기준 · 실제 장애 또는 무선 서비스 상태 판정이 아닙니다."));
+    root.append(signal);
+    if(f.items.length){
+      const list=node("ul",null,"operator-noc-cards");
+      const metric=(value)=>Number.isFinite(value)&&value>=0&&value<=100?value+"%":"미측정";
+      for(const row of f.items){
+        const card=node("li",null,"operator-noc-card");card.dataset.tone=row.status==="danger"?"bad":"warn";
+        card.append(node("strong",row.ap_name||"이름 미확인"),
+          node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
+          node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
+          node("span","노이즈 "+(Number.isFinite(row.noise)?row.noise+" dBm":"미측정")));
+        list.append(card);
+      }
+      root.append(list);
+    }
+    const footer=node("div",null,"operator-noc-footer");
+    footer.append(node("span",f.total!==null&&f.listed<f.total
+      ? "현재 후보 "+measure(f.listed)+" / "+measure(f.total)+" AP 표시":""));
+    if(f.pages>1){
+      footer.append(node("span",(f.page+1)+" / "+f.pages,"operator-noc-page"),
+        button(actions.nocPaused()?"순환 재개":"일시정지",actions.toggleNocPause,"noc-cycle"));
+    }
+    root.append(footer);
+    return root;
+  }
+  function operatorNotificationTracker() {
+    const token=value=>typeof value==="string"&&/^[a-f0-9]{32}$/.test(value);
+    let baseline=null, cooldown=new Map();
+    return {
+      reset(dropCooldown=false){baseline=null;if(dropCooldown)cooldown.clear();},
+      read(frame,scope,now=Date.now()){
+        const rows=frame?.samples,ids=frame?.danger;
+        if(!Array.isArray(rows)||!rows.length||rows.length>64||!Array.isArray(ids)||ids.length>128||
+          !ids.every(token)||!rows.every(row=>Array.isArray(row)&&row.length===2&&token(row[0])&&
+            Number.isSafeInteger(row[1])&&row[1]>0)){
+          baseline=null;return [];
+        }
+        const samples=new Map(rows), danger=new Set(ids), next={scope,samples,danger};
+        if(samples.size!==rows.length){baseline=null;return [];}
+        if(baseline?.scope!==scope||samples.size!==baseline.samples.size||
+           [...samples.keys()].some(key=>!baseline.samples.has(key))){
+          baseline=next;return [];
+        }
+        if([...samples].some(([key,stamp])=>stamp<baseline.samples.get(key))||
+           ![...samples].some(([key,stamp])=>stamp>baseline.samples.get(key)))return [];
+        for(const [id,until] of cooldown)if(until<=now)cooldown.delete(id);
+        const added=[...danger].filter(id=>!baseline.danger.has(id)&&!cooldown.has(id));
+        baseline=next;
+        // Bounded process memory; drop the oldest cooldowns first.
+        for(const id of added)cooldown.set(id,now+300000);
+        while(cooldown.size>512)cooldown.delete(cooldown.keys().next().value);
+        return added;
+      },
+    };
+  }
+  function operatorTabState(data, collection, now=Date.now()/1000) {
+    if(collection?.issues?.some(issue=>issue.reconnecting===false))
+      return {title:"[수집 연결 끊김] AWQM",tone:"bad"};
+    const unknown={title:"AWQM · 관측 확인 중",tone:"unknown"};
+    if(!data||!Number.isFinite(data.published_at)||!Number.isFinite(now)||
+       now<data.published_at||now-data.published_at>20)return unknown;
+    const summary=operatorOverview(data);
+    if(summary.danger>0)return {title:"("+summary.danger+") 위험 참고 · AWQM",tone:"bad"};
+    if(summary.watch>0)return {title:"("+summary.watch+") 주의 참고 · AWQM",tone:"warn"};
+    if(summary.state==="clear")return {title:"AWQM",tone:"good"};
+    return unknown;
+  }
+  function operatorHourlyStrip(data, selectHour) {
+    const box = panel("오늘 시간대별 무선 혼잡도 (KST)");
+    box.classList.add("operator-hourly");
+    const basis = "프로그램 실행 이후의 관측입니다. 빈 칸은 미측정, 점선은 미래 시간입니다. 색은 기준선을 넘은 AP 수를 나타내며 실제 장애 건수는 아닙니다.";
+    const hours = data?.hours;
+    if (!Array.isArray(hours) || hours.length !== 24 || !Number.isSafeInteger(data.day_start) ||
+        !hours.every((sample, h) => sample?.hour === h && sample.start === data.day_start + h*3600)) {
+      box.append(node("p", data?.message || "시간대별 RF 참고 관측을 확인 중입니다."));
+      return box;
+    }
+    const strip = node("div", null, "operator-hourly-strip");
+    strip.setAttribute("role","group");
+    strip.setAttribute("aria-label","00시부터 23시 시간대 선택");
+    const labels = node("div", null, "operator-hourly-labels");
+    for (const row of hours) {
+      const label=String(row.hour).padStart(2,"0")+"시";
+      const observed=row.state==="observed" && [row.watch,row.danger,row.measured].every(n=>Number.isSafeInteger(n)&&n>=0) &&
+        row.watch+row.danger<=row.measured && row.measured>0;
+      const text=observed
+        ? label+": 위험 "+row.danger+"대 · 주의 "+row.watch+"대 (측정 "+row.measured+"대)"
+        : label+": "+({future:"아직 지나지 않은 시간",capacity:"관측 한도 초과"}[row.state]||"관측 미확인");
+      const tone=!observed?"unknown":row.danger>0?"danger":row.watch>=3?"watch":row.watch>0?"light":"clear";
+      const cell=button("",()=>selectHour(row.start),"operator-hour-"+row.hour);
+      cell.dataset.tone=tone;
+      cell.title=text;
+      cell.setAttribute("aria-label",text);
+      cell.disabled=row.state==="future";
+      // Vary fill intensity within a risk level without encoding data as HTML.
+      if(tone==="danger"||tone==="watch") cell.style.setProperty("--hour-alpha",
+        String(Math.min(1,tone==="danger"?.60+row.danger*.10:.55+row.watch*.06)));
+      strip.append(cell);
+      labels.append(node("span",[0,6,12,18,23].includes(row.hour)?label:""));
+    }
+    labels.setAttribute("aria-hidden","true");
+    box.append(strip,labels,node("p",basis,"obs-note"));
+    return box;
+  }
+  function operatorQuietSummary(data, limited, suspended=false, now=Date.now()/1000){
+    const evidence=data?.operator_quiet;
+    if(!evidence||suspended||operatorOverview(data,limited).state!=="clear"||data.controllers_truncated||
+      !Number.isFinite(now)||!Number.isSafeInteger(evidence.verified_at)||
+      evidence.verified_at<=0||evidence.verified_at>data.published_at||data.published_at>now||
+      now-data.published_at>20||now-evidence.verified_at>180||
+      !Number.isSafeInteger(evidence.recoveries)||evidence.recoveries<0)return null;
+    const expected=data.expected_controllers;
+    const statement=evidence.recoveries
+      ?"모든 WLC("+expected+"/"+expected+") 최신 관측 기준 이내 · 최근 1시간 내 기준선 복귀 "+evidence.recoveries+"건"
+      :"모든 WLC("+expected+"/"+expected+") 수집 확인 · 최근 1시간 동안 관측된 위험 없음";
+    return statement+" · 마지막 공통 확인 "+time(evidence.verified_at);
+  }
+  function operatorOverviewPanel(data, actions) {
+    const summary = operatorOverview(data, actions.limited);
+    const box = panel("지금 확인할 무선 품질"), metrics = node("dl", null, "operator-summary-signals");
+    box.classList.add("operator-summary");
+    box.dataset.state = summary.state;
+    function metric(label, value, tone) {
+      const signal = node("div"), number = node("dd", value);
+      if (tone) number.dataset.tone = tone;
+      signal.append(node("dt", label), number);
+      return signal;
+    }
+    const coverage = summary.observed == null || summary.expected == null ? "미확인"
+      : measure(summary.observed) + " / " + measure(summary.expected);
+    metrics.append(metric("동시 관측 WLC", coverage),
+      metric("주의 참고 Radio", measure(summary.watch, "건"), summary.watch > 0 ? "warn" : ""),
+      metric("위험 참고 Radio", measure(summary.danger, "건"), summary.danger > 0 ? "bad" : ""),
+      metric("마지막 게시 시각", time(data.published_at)));
+    box.append(metrics);
+    const status = {
+      unknown: "최신 RF 상태를 확인할 수 없습니다. 미측정은 정상으로 표시하지 않습니다.",
+      clear: "현재 관측 범위에서 무선 품질 기준 초과가 없습니다.",
+      partial: "확인된 범위에서 기준 초과가 없습니다. 전체 정상으로 판단할 수 없습니다.",
+      candidates: "현재 관측에서 확인이 필요한 Radio입니다. 실제 장애를 확정한 수치는 아닙니다.",
+    };
+    box.append(node("p", status[summary.state], "operator-summary-status"));
+    const quiet=operatorQuietSummary(data,actions.limited,actions.suspended);
+    if(quiet)box.append(node("p",quiet,"operator-quiet-summary"));
+    const excluded=data.rf_candidates?.maintenance_excluded;
+    if(Number.isInteger(excluded)&&excluded>0){
+      box.append(node("p","점검 중 "+excluded+"대 제외 · 이 계정 화면의 참고 수치이며 실제 수집·정식 이력은 유지됩니다.","obs-note"));
+    }
+    if (summary.items.length) {
+      const entries = node("ul", null, "operator-summary-candidates");
+      for (const row of summary.items) {
+        const entry = node("li");
+        const label = (row.status === "danger" ? "위험 참고" : "주의 참고") + " · " +
+          [row.ap_name || "Radio", row.band, row.controller].filter(Boolean).join(" · ");
+        entry.append(button(label, () => actions.radio(row.id, row.controller), "operator-radio-" + row.id));
+        const memo=actions.apNote?.(row.id);
+        if(memo)entry.append(memo);
+        const evidence = (row.triggers || []).map(trigger => trigger.summary).filter(Boolean).join(" · ");
+        entry.append(node("small", [evidence, row.partial_metrics ? "일부 지표 미측정" : ""].filter(Boolean).join(" · ")));
+        if(actions.miniTrend)entry.append(actions.miniTrend(row));
+        entries.append(entry);
+      }
+      box.append(entries);
+    }
+    if (summary.total > summary.items.length)
+      box.append(node("p", "현재 후보 " + measure(summary.total, "건") + " 중 " + measure(summary.items.length, "건") + " 표시", "obs-note"));
+    if (summary.state === "candidates")
+      box.append(button("확인 후보 전체 보기", () => actions.kpi("incidents"), "operator-candidates-all"));
+    box.append(button("Radio 전체 목록 보기", () => actions.kpi("radios"), "operator-radio-all"));
+    return box;
+  }
   function renderView(parent,v,data,actions) {
     parent.replaceChildren();
+    if(v==="noc" && !actions.nocDetailed()){parent.append(operatorNocPanel(data,actions));return;}
     const k=data.kpis || {};
     const header = node("div",null,"panel-heading"), right=node("div",null,"panel-tools");
     header.append(node("h3",v==="noc"?"수집 및 무선 관측":"관측 요약"),right);
@@ -1420,6 +1971,7 @@ window.AwqmUnified = (() => {
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
     }
     parent.append(header);
+    if (v === "overview") parent.append(operatorOverviewPanel(data, actions));
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
     const pubStatus=data.radio_observation?.publication?.status;
@@ -1432,6 +1984,7 @@ window.AwqmUnified = (() => {
       item.addEventListener("click",()=>actions.kpi(routes[i]));
     });
     parent.append(kpis);
+    if (v === "overview" && actions.hourly) parent.append(actions.hourly());
     if(!data.available) {
       const reason = data.radio_observation?.publication?.reason;
       const statusText = pubStatus === "storage_failed"
@@ -1443,13 +1996,36 @@ window.AwqmUnified = (() => {
     const rfBox = rfClusterSummaryPanel(data.rf_clusters, v, actions);
     if (rfBox) parent.append(rfBox);
     parent.append(riskTable(data.attention,actions,data.radio_attention,data.rf_candidates));
+    if(v==="overview"&&data.operator_rf_episodes&&actions.rfEpisode){
+      const episodes=data.operator_rf_episodes;
+      if(episodes.repeat?.length){
+        const card=panel("오늘의 반복 문제 AP Top 5");
+        card.append(node("p","오늘 앱에서 확인한 관측 기준 초과 전환만 집계합니다. 장애 횟수는 아닙니다."));
+        const list=node("ul",null,"operator-episodes");
+        for(const item of episodes.repeat){
+          const li=node("li"), button=node("button",item.ap_name+" · 오늘 "+item.count+"회 · 최근 "+time(item.at));
+          button.type="button";button.onclick=()=>actions.rfEpisode(item.ap_id);
+          li.append(button);list.append(li);
+        }
+        card.append(list);parent.append(card);
+      }
+      if(episodes.returned?.length||episodes.missing?.length){
+        const card=panel("최근 RF 관측 변화");
+        for(const item of episodes.returned||[])
+          card.append(node("p","✓ 관측 기준 이내 복귀 (참고) · "+item.ap_name+" · "+time(item.at),"operator-reference-return"));
+        for(const item of episodes.missing||[])
+          card.append(node("p","관측 누락 확인 필요 · "+item.ap_name+" · "+time(item.at),"notice"));
+        card.append(node("small","최근 10분 · 실제 무선 서비스 복구 또는 장비 다운을 뜻하지 않습니다."));
+        parent.append(card);
+      }
+    }
     const radioObsBox = radioObservationPanel(data.radio_observation);
     const clientBox = clientCountPanel(data.client_count);
     const grid=node("div",null,"ui-panels");
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
     if(target?.id) {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
-      const active=actions.hours(), choices=[[0.25,"15분"],[1,"1시간"],[3,"3시간"]];
+      const active=actions.hours(), choices=[[1,"1시간"],[6,"6시간"],[24,"24시간"]];
       for(const [period,caption] of choices) {
         const b=button(caption,()=>actions.setHours(period),"period-"+period);b.setAttribute("aria-pressed",String(active===period));selector.append(b);
       }
@@ -1488,7 +2064,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, detailHref, reportLink, renderView, storage, captureEvidence, time,
+      desktop, localResponse, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, operatorViewPrefs, operatorViewPrefsKey, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorDisplayFreshness, operatorShareText, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, radioMetric, radioMetricTone, radioReferenceBadge, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,

@@ -1,4 +1,5 @@
 """Exercise the dashboard on real browser engines with isolated display profiles."""
+from tools.ui3_routes import expand_advanced_settings, open_secondary
 import json
 import math
 from pathlib import Path
@@ -28,10 +29,15 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
-        menu = page.locator(f'nav button[data-view="{view}"]')
-        menu.click()
+        parent = {"incidents":"observations", "diagnostics":"settings"}.get(view,view)
+        menu = page.locator(f'#nav [data-view="{parent}"]')
+        if view in ("incidents","diagnostics"):
+            open_secondary(page,view)
+        else:
+            menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
         if view == "settings":
+            expand_advanced_settings(page)
             advanced = page.locator('[data-settings-tab="advanced"]')
             advanced.click()
             expect(advanced).to_have_attribute("aria-pressed", "true")
@@ -62,7 +68,26 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     page.locator('#obs-hub button[data-obs-tab="radios"]').click()
     page.locator("#obs-hub-query").fill("DEMO-BROWSER-0001")
     page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
-    page.locator("#obs-hub").get_by_role("button", name="DEMO-BROWSER-0001", exact=True).click()
+    target = page.locator("#obs-hub").get_by_role("button", name="DEMO-BROWSER-0001", exact=True)
+    expect(target).to_be_visible()
+    header_mode = page.wait_for_function("""() => {
+      const header=document.querySelector('#obs-hub table[data-column-schema="obs-radios"] thead th:not([hidden])');
+      return header?.isConnected && getComputedStyle(header).position;
+    }""").json_value()
+    expected_mode = "static" if observed[1] <= 420 else "sticky"
+    if header_mode != expected_mode:
+        raise AssertionError(f"Radio header position {header_mode}, expected {expected_mode} at {observed[:2]}")
+    try:
+        target.click()
+    except Exception as exc:
+        geometry = target.evaluate("""button => {
+          const row=button.getBoundingClientRect(), wrap=button.closest('.table-wrap'),
+            header=wrap.querySelector('thead th');
+          return {viewport:[innerWidth,innerHeight],button:row.toJSON(),
+            header:header.getBoundingClientRect().toJSON(),scrollHeight:wrap.clientHeight,
+            hit:document.elementFromPoint(row.x+row.width/2,row.y+row.height/2)?.tagName};
+        }""")
+        raise AssertionError(f"Radio detail click failed at {width}x{height}/{dpi}/{zoom}: {geometry}") from exc
     expect(page.locator("#detailBody")).to_contain_text("DEMO-BROWSER-0001")
     page.locator("#close").click()
     expect(page.locator("#detail")).to_be_hidden()

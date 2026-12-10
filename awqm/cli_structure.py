@@ -133,6 +133,9 @@ def public_structure(diag):
     rows = _natural(diag.received_row_count)
     declared = _natural(diag.declared_row_count)
     out = {key: _natural(value.get(key)) for key in CAPTURE_METRIC_NAMES}
+    for key in ("nul_byte_count", "invalid_utf8_byte_count"):
+        if (count := _natural(value.get(key))) is not None:
+            out[key] = count
     if (received := _natural(diag.received_bytes)) is not None:
         out["raw_bytes"] = received
     non_ascii, tabs = out["non_ascii_line_count"], out["tab_line_count"]

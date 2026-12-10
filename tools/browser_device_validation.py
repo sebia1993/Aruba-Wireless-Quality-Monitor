@@ -1,4 +1,5 @@
 """Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
+from tools.ui3_routes import expand_advanced_settings
 from contextlib import contextmanager
 from concurrent.futures import Future
 import json
@@ -725,6 +726,7 @@ def verify(output):
             page.locator("#device-nav [data-view=observations]").click()
             expect(page.locator("#readings tbody")).to_have_text("미측정")
             page.locator("#device-nav [data-view=settings]").click()
+            page.locator("#wizard-manual").click()
             ids = [f"WLC-{n}" for n in range(1, 8)]
             addresses = "\n".join(f"192.0.2.{n}" for n in range(10, 17))
             page.locator("#hosts").fill(addresses)
@@ -943,6 +945,7 @@ def verify(output):
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             page.locator("#device-nav [data-view=settings]").click()
+            expand_advanced_settings(page)
             page.locator("[data-settings-tab=advanced]").click()
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
@@ -957,6 +960,7 @@ def verify(output):
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
             page.locator("#device-nav [data-view=settings]").click()
+            expand_advanced_settings(page)
             page.locator("[data-settings-tab=advanced]").click()
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
@@ -978,6 +982,7 @@ def verify(output):
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
             page.locator("#device-nav [data-view=settings]").click()
+            expand_advanced_settings(page)
             page.locator("[data-settings-tab=advanced]").click()
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
