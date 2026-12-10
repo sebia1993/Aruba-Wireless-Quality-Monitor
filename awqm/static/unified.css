@@ -702,3 +702,13 @@ dialog.operator-tour {
   #workspace tr > :is(td,th):nth-child(n+7 of :not([hidden])) {display:none!important;}
   #workspace :is(.awqm-hl,.operator-tour-target,.awqm-row-selected td) {background:none!important;outline:0!important;box-shadow:none!important;}
 }
+
+/* At high browser zoom the effective viewport can be shorter than a wrapped
+   sticky header plus a row. Let the header scroll away rather than cover links. */
+@media screen and (max-height: 420px) {
+  body:is([data-screen="observations"],[data-screen="incidents"]) #content .table-wrap thead th {
+    position: static;
+    inset-block-start: auto;
+    box-shadow: none;
+  }
+}
