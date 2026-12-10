@@ -133,6 +133,29 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(e.closed)
             self.assertEqual(json.loads(status.read_text())["state"],"stopped")
 
+    def test_service_resumes_only_after_disk_hysteresis(self):
+        from types import SimpleNamespace
+        from awqm.service_runtime import _poll
+
+        with tempfile.TemporaryDirectory() as root:
+            status = Path(root) / "status.json"
+            samples = [4_000_000_000, 6_000_000_000, 12_000_000_000]
+            polls = []
+            maintenance = []
+            now = [0]
+            class Stop:
+                def is_set(self):
+                    return now[0] == 15
+                def wait(self, interval):
+                    now[0] += 5
+            engine = SimpleNamespace(store=SimpleNamespace(root=Path(root)), error=None,
+                                     pulse=lambda: polls.append(now[0]) or {"mode": "diagnostic"})
+            guard = SimpleNamespace(tick=lambda: maintenance.append(now[0]))
+            _poll(engine, guard, Stop(), status, clock=lambda: now[0],
+                  usage=lambda _: SimpleNamespace(free=samples.pop(0), total=100_000_000_000))
+            self.assertEqual(polls, [10])
+            self.assertEqual(maintenance, [10])
+
     def test_explicit_collection_profile(self):
         from awqm.service_config import load_profile
         with tempfile.TemporaryDirectory() as root:

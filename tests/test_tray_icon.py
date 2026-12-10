@@ -9,6 +9,11 @@ from awqm.tray_icon import ICON_KEYS, TrayIcon, tray_asset_dir
 from awqm.tray_status import TrayPresentation
 
 
+class TrayPaletteTest(unittest.TestCase):
+    def test_tray_has_four_operational_colors(self):
+        self.assertEqual(ICON_KEYS, ("idle", "ok", "warning", "error"))
+
+
 class FakeTrayBackend:
     def __init__(self):
         self.calls = []

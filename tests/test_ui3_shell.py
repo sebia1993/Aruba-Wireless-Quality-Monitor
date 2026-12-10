@@ -10,11 +10,16 @@ class ConsoleTests(unittest.TestCase):
             page = operations_shell(desktop=desktop, role="operator").decode()
             nav = page.split('<nav id="nav"', 1)[1].split('</nav>', 1)[0]
             self.assertEqual(re.findall('data-view="([^"]+)"', nav),
-                             ['overview', 'observations', 'incidents', 'diagnostics', 'settings'])
+                             ['overview', 'observations', 'settings'])
             self.assertEqual(re.findall('data-settings-tab="([^"]+)"', page),
-                             ['devices', 'groups', 'account', 'collection', 'data', 'display', 'advanced'])
+                             ['devices', 'groups', 'account', 'collection', 'display', 'data', 'advanced'])
             for old in ['operations', 'admin', 'noc']:
                 self.assertIn(f'data-view="{old}"', page)
+            self.assertIn('품질·장애', nav)
+            self.assertIn('<details id="settings-advanced" hidden>', page)
+            self.assertIn('id="quality-pages" aria-label="품질 및 장애 화면" hidden', page)
+            self.assertIn('id="quality-incidents"', page)
+            self.assertNotIn('id="topbar-diagnostics"', page)
             self.assertIn('id="expand-detail"', page)
             self.assertNotIn('{{', page)
 

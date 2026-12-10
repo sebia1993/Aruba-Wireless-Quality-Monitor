@@ -356,6 +356,8 @@ class ShellSession:
         # Setup consumes only the prompt; banners and refusals can use a local code page.
         errors = "replace" if prompt_only else "strict"
         decoder = codecs.getincrementaldecoder("utf-8")(errors)
+        nul_bytes = invalid_utf8_bytes = 0
+
         def boundary_diagnostics(status, reason_code):
             diag = self._failure_diag(
                 command_key, reason_code, received_bytes=size,
@@ -364,6 +366,8 @@ class ShellSession:
             )
             diag.structure = {"collection_status": status, "prompt_truncation_suspected": bool(size),
                               "terminal_uncertain": status == "terminal_uncertain"}
+            if nul_bytes or invalid_utf8_bytes:
+                diag.structure.update(nul_byte_count=nul_bytes, invalid_utf8_byte_count=invalid_utf8_bytes)
             if size and command_key and not prompt_only:
                 raw = "".join(chunks)
                 metrics.add_page(raw, byte_count=size - metrics.raw_bytes)
@@ -375,7 +379,7 @@ class ShellSession:
                     if capture is not None:
                         capture.set_partial(clean)
                     shape = dict(zip(CAPTURE_METRIC_NAMES, metrics.finish(clean)))
-                except TerminalOutputLimit:
+                except (TerminalOutputLimit, TerminalStructureUncertain):
                     if capture is not None:
                         capture.set_partial("".join(completed_pages))
                     shape = dict(zip(CAPTURE_METRIC_NAMES, metrics.finish("")))
@@ -408,12 +412,22 @@ class ShellSession:
                     chunks.append(data[:available].decode("utf-8", "replace"))
                     diag = boundary_diagnostics("byte_limit", "CAPTURE_INCOMPLETE")
                     raise ShellError("CLI response size limit", reason_code=diag.reason_code, diagnostics=diag)
+                buffered = decoder.getstate()[0] if not prompt_only else b""
+                if not prompt_only:
+                    nul_bytes = data.count(b"\x00")
                 try:
                     chunk = decoder.decode(data)
                 except UnicodeDecodeError:
+                    damaged = (buffered + data).decode("utf-8", "surrogateescape")
+                    invalid_utf8_bytes = sum("\udc80" <= char <= "\udcff" for char in damaged)
                     diag = boundary_diagnostics("terminal_uncertain", "CAPTURE_INCOMPLETE")
                     raise ShellError("CLI terminal encoding uncertain", reason_code=diag.reason_code,
                                      diagnostics=diag) from None
+                if nul_bytes:
+                    # Removing an embedded NUL can join digits, headers or prompt text.
+                    diag = boundary_diagnostics("terminal_uncertain", "CAPTURE_INCOMPLETE")
+                    raise ShellError("CLI terminal encoding uncertain", reason_code=diag.reason_code,
+                                     diagnostics=diag)
                 chunks.append(chunk)
                 # Keep preceding bytes when an escape sequence spans packets.
                 suffix = (suffix + chunk[-512:])[-512:]

@@ -64,6 +64,13 @@ def _device(dev_id, now, *, running=True, stale=False, status="조회 완료",
 class TrayStatusTests(unittest.TestCase):
     NOW = 1_700_000_000.0
 
+    def test_critical_disk_cannot_look_healthy_or_starting(self):
+        local = LocalTraySnapshot(disk_protection=True, monitored_ids=("fixture",))
+        result = derive_tray_presentation(TrayInput(local=local, now=100))
+        self.assertEqual((result.phase, result.icon_key, result.reason_code),
+                         ("WARNING","warning","disk_protection"))
+        self.assertIn("공간", result.tooltip)
+
     def test_module_is_pure_and_aligned_with_monitor_constants(self):
         source = Path(ts.__file__).read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -99,7 +106,7 @@ class TrayStatusTests(unittest.TestCase):
             now=self.NOW,
         ))
         self.assertEqual((waiting.phase, waiting.icon_key, waiting.reason_code),
-                         ("STARTING", "info", "awaiting_first_observation"))
+                         ("STARTING", "idle", "awaiting_first_observation"))
         self.assertIsNone(waiting.all_healthy_at)
         self.assertEqual(waiting.checked_at, self.NOW)
 
@@ -375,7 +382,7 @@ class TrayStatusTests(unittest.TestCase):
             service_status="missing",
             now=self.NOW,
         ))
-        self.assertEqual((remote_only.phase, remote_only.icon_key), ("INFORMATION", "info"))
+        self.assertEqual((remote_only.phase, remote_only.icon_key), ("INFORMATION", "idle"))
         self.assertIn("미확인", remote_only.tooltip)
 
         scm_only = derive_tray_presentation(TrayInput(
@@ -383,7 +390,7 @@ class TrayStatusTests(unittest.TestCase):
             service_status="running",
             now=self.NOW,
         ))
-        self.assertEqual((scm_only.phase, scm_only.icon_key), ("INFORMATION", "info"))
+        self.assertEqual((scm_only.phase, scm_only.icon_key), ("INFORMATION", "idle"))
         self.assertIn("미확인", scm_only.tooltip)
 
         # Local monitoring with approved URL present -> local activity wins, error not hidden!

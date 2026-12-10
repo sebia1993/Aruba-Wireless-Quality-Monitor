@@ -70,6 +70,21 @@ class MaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"unsupported backup manifest"):
                 restore_new(backup,p/"restored")
             self.assertFalse((p/"restored").exists())
+    def test_critical_disk_never_enters_wal_checkpoint_or_saves_maintenance_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            store = Store(path / "data")
+            usage = namedtuple("Usage", "total used free")
+            job = Maintenance(store, path / "backups", lambda: 1000,
+                              lambda _: usage(100_000_000_000, 96_000_000_000, 4_000_000_000),
+                              core_only=True)
+            def no_checkpoint(**kwargs):
+                self.fail("checkpoint writes are not permitted while critical")
+            store.checkpoint_wal = no_checkpoint
+            self.assertEqual(job.tick()["status"], "disk_protection")
+            self.assertFalse(job.path.exists())
+            self.assertEqual(list(job.backup_root.iterdir()), [])
+
     def test_low_disk_defers(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);s=Store(p/"data")

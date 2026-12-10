@@ -1,4 +1,5 @@
 """Loopback browser regressions for scoped history, analysis and pinned CLI captures."""
+from tools.ui3_routes import open_secondary
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +20,7 @@ from tools.browser_validation import fixture
 def incidents(p, view):
     loc = p.locator
     loc("#global-wlc").select_option("WLC-2")
-    loc("#nav [data-view=incidents]").click()
+    open_secondary(p, "incidents")
     loc("button[data-inc-tab=history]").click()
     host = loc("#incidents-history-host")
     expect(host).to_contain_text("0건")
@@ -85,6 +86,8 @@ def incidents(p, view):
         expect(target).to_be_focused()
         expect(loc("#global-wlc")).to_have_value("WLC-1")
     p.go_back()
+    expect(loc("body")).to_have_attribute("data-screen", "observations")
+    p.go_back()
     expect(loc("body")).to_have_attribute("data-screen", "overview")
 
 
@@ -114,7 +117,7 @@ def diagnostics(p, devices):
         expect(loc("#capture-stages")).to_be_visible()
         p.keyboard.press("Escape")
         loc("#close").click()
-        loc("#nav [data-view=diagnostics]").click()
+        open_secondary(p, "diagnostics")
         loc("#diag-wlc-filter").select_option("")
         loc("#diag-all-commands > summary").click()
 
@@ -185,7 +188,7 @@ def missing_capture_editor(browser, url):
         expect(loc("#heading")).to_have_text("종합 현황")
         expect(loc("#observations")).to_be_hidden()
         expect(loc("#content .ui-kpi").first).to_be_visible()
-        loc("#nav [data-view=diagnostics]").click()
+        open_secondary(page, "diagnostics")
         expect(loc("#diag-wlc-filter")).to_have_value("")
         loc("#diag-all-commands > summary").click()
         opener = loc('#diag-source-results [data-slot="WLC-1"][data-command="show cpuload"] .diag-raw-open')

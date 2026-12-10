@@ -6,6 +6,7 @@ from .incident_reports import summary
 from .manual_investigation import run_manual_investigation
 from .observations_view import (
     ap_detail,
+    recent_ap_labels,
     summarize_aps,
     summarize_clients,
     summarize_diagnostics,
@@ -13,6 +14,7 @@ from .observations_view import (
     summarize_wlcs,
 )
 from .rf_service import list_rf_groups, query_rf_radio_detail, query_rf_rankings
+from .search_filters import maintenance_ids, validate_filters
 
 
 READ_PATHS = frozenset({
@@ -22,7 +24,7 @@ READ_PATHS = frozenset({
     "/api/incidents/manual-investigation",
     "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
     "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
-    "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio",
+    "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly",
 })
 
 
@@ -63,7 +65,9 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             return 404, {"error": "periods_unavailable"}
         return 200, command_periods()
     if route == "/api/operations/overview":
-        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page"))
+        query = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "cluster_group", "rf_band", "candidate_page", "candidate_mode", "maintenance", "operator_notify"))
+        if query.get("operator_notify", "1") != "1":
+            raise ValueError("invalid operator notification setting")
         return 200, overview(view, query)
     if route == "/api/operations/preflight":
         query_fields(path, ())
@@ -84,7 +88,18 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache,
         )
     if route == "/api/observations/aps":
-        q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size"))
+        q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "sort", "maintenance",
+                                 "areas", "area", "channel", "channel_at", "recent"))
+        if "recent" in q:
+            tokens = q["recent"].split(",") if len(q["recent"]) <= 164 else []
+            if set(q)-{"recent", "controller"} or not 1 <= len(tokens) <= 5 or len(set(tokens)) != len(tokens):
+                raise ValueError("invalid recent AP selection")
+            tokens = tuple(target_id(t) for t in tokens)
+            cache = desktop_cache() if callable(desktop_cache) else desktop_cache
+            return 200, {"rows": recent_ap_labels(
+                view, tokens, source=source, controller=q.get("controller", ""), desktop_cache=cache)}
+        if "areas" in q and q["areas"]!="1":
+            raise ValueError("invalid area grouping mode")
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
         return 200, summarize_aps(
             view, source=source,
@@ -92,15 +107,22 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             band=q.get("band", ""), freshness=q.get("freshness", ""),
             risk_status=q.get("risk_status", ""),
             page=int(q.get("page", 1)), size=int(q.get("size", 50)),
-            desktop_cache=cache,
+            desktop_cache=cache, interests=interests, quick=q.get("quick",""), sort=q.get("sort",""),
+            maintenance=q.get("maintenance",""),
+            operator_summary="sort" in q, areas="areas" in q, area=q.get("area",""),
+            channel=int(q["channel"]) if "channel" in q else None,
+            channel_at=int(q["channel_at"]) if "channel_at" in q else None,
         )
     if route == "/api/observations/ap":
-        q = query_fields(path, {"id"}, ("controller",))
+        q = query_fields(path, {"id"}, ("controller", "area_reference", "maintenance"))
+        if "area_reference" in q and q["area_reference"]!="1":
+            raise ValueError("invalid area reference")
         ident = target_id(q["id"])
         record("ap_radio_view", ident)
         cache = desktop_cache() if callable(desktop_cache) else desktop_cache
         detail = ap_detail(view, ident, source=source, role=role, desktop_cache=cache, interests=interests,
-                           controller=q.get("controller", ""))
+                           controller=q.get("controller", ""), area_reference="area_reference" in q,
+                           maintenance=q.get("maintenance",""))
         return (200, detail) if detail is not None else (404, {"error": "unknown_ap"})
     if route == "/api/observations/ssids":
         q = query_fields(path, (), ("q", "controller", "band", "ssid", "ssid_kind", "page", "size"))
@@ -133,7 +155,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache,
         )
     if route == "/api/radios":
-        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "sort", "rf_group"))
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "sort", "rf_group", "quick", "maintenance"))
         slots = None
         groups = None
         if "sort" in q or q.get("rf_group"):
@@ -152,7 +174,8 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         data=view.page(q["q"], int(q["page"]), int(q.get("size", 100)),
                        controller=q.get("controller", ""), band=q.get("band", ""),
                        freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""),
-                       sort=q.get("sort",""), controller_scope=slots, location_lookup=radio_location)
+                       sort=q.get("sort",""), controller_scope=slots, location_lookup=radio_location,
+                       quick=q.get("quick",""), operator_summary="sort" in q, maintenance=q.get("maintenance",""))
         if groups is not None:
             data.update(rf_groups=groups,location_filter_available=radio_location is not None)
         return 200,data
@@ -235,6 +258,34 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         )
         record("manual_investigation", f"{target_kind}:{tid[:32]}")
         return 200, result
+    if route == "/api/rf/hourly":
+        q = query_fields(path, (), ("cluster_group", "controller", "band", "maintenance", "start", "page", "size"))
+        controller, band = q.get("controller", ""), q.get("band", "")
+        validate_filters(controller, band)
+        if band and band not in ("2.4GHz", "5GHz", "6GHz"):
+            raise ValueError("invalid hourly RF band")
+        if "start" not in q and ("page" in q or "size" in q):
+            raise ValueError("hour required for history paging")
+        group = q.get("cluster_group", "")
+        ctx = rf_context() if callable(rf_context) else (rf_context or {})
+        registered = ctx.get("registered_controllers")
+        if registered is None:
+            with view.lock:
+                registered = view.registered_controllers or tuple(r["controller"] for r in view.rows)
+        slots = set(registered)
+        if group:
+            labels = ctx.get("display_groups") or {}
+            slots = {slot for slot in slots if isinstance(labels.get(slot), dict)
+                     and labels[slot].get("type") == "cluster" and labels[slot].get("id") == group}
+            if ctx.get("display_group_error") or len(slots) < 2 or controller and controller not in slots:
+                raise ValueError("unknown configured hourly RF cluster scope")
+        if controller:
+            slots &= {controller}
+        excluded = maintenance_ids(q.get("maintenance", "")) | view.hourly_rf_service_exclusions
+        return 200, view.operator_hourly_rf.read(
+            int(view.clock()), controllers=slots, band=band, excluded=excluded,
+            start=int(q["start"]) if "start" in q else None,
+            page=int(q.get("page", "1")), size=int(q.get("size", "50")))
     if route == "/api/rf/groups":
         q = query_fields(path, (), ("band", "window"))
         ctx = rf_context() if callable(rf_context) else (rf_context or {})

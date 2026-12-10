@@ -133,7 +133,7 @@ class _SyntheticDashboard:
             raise AssertionError("native tray fixture must use the synthetic local dashboard only")
         return f"http://127.0.0.1:{self.local_port}/"
 
-    def browser_url(self, url):
+    def browser_url(self, url, *, first_controller=False):
         return url
 
     def local_devices(self):
@@ -254,7 +254,7 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
                     raise RuntimeError("Window should hide to tray after initial NIM_ADD")
                 checks["startup_add_and_hide"] = True
 
-                # 2. STARTING (blue info icon, awaiting first observation).
+                # 2. STARTING (gray idle icon, awaiting first observation).
                 now = time.time()
                 dashboard.devices.snapshot = LocalTraySnapshot(
                     available=True,
@@ -263,8 +263,8 @@ def validate_native_tray(*, asset_dir: Path | None = None) -> dict:
                     devices=(_device(now, status="연결 중", sources=()),),
                 )
                 g.SendMessage(hwnd, c.WM_TIMER, 1, 0)
-                if window.presentation.phase != "STARTING" or window.presentation.icon_key != "info":
-                    raise RuntimeError(f"Expected STARTING/info, got {window.presentation}")
+                if window.presentation.phase != "STARTING" or window.presentation.icon_key != "idle":
+                    raise RuntimeError(f"Expected STARTING/idle, got {window.presentation}")
                 checks["starting_modify"] = True
 
                 # 3. OK (green checkmark icon, all 6 basic commands parsed & fresh).

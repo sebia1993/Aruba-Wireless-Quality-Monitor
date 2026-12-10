@@ -1,5 +1,6 @@
 import tempfile,unittest,time
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 from awqm.model import Radio
 from awqm.jobs import Jobs
@@ -84,6 +85,39 @@ class EngineTests(unittest.TestCase):
             finally:
                 gate.set()
                 e.close()
+    def test_observation_disk_pause_is_atomic_and_recovers_at_high_watermark(self):
+        clock, _, worker = setup()
+        for _ in range(5):
+            worker.tick()
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(root)
+            engine = Engine([worker], store, clock=clock.now, wall=clock.now)
+            try:
+                engine.snapshots[worker.controller] = worker.snapshot()
+                observations = [Radio("r", "ap", "DEMO", worker.controller, "5GHz",
+                    44, int(clock.now()), 20, 5, -95, source="aos8-cli-unvalidated")]
+                free = [4]
+                def usage(_):
+                    return SimpleNamespace(total=100 * 10**9, free=free[0] * 10**9)
+                with (patch("awqm.storage.shutil.disk_usage", side_effect=usage),
+                      patch("awqm.engine.merge_radios", return_value=(observations, []))):
+                    for amount in (4, 6):
+                        free[0] = amount
+                        self.assertEqual(engine.pulse()["storage_error"], "disk_protection")
+                        self.assertFalse(store.snapshot()["radios"])
+                        self.assertEqual(store.pending_count(), 0)
+                        self.assertFalse(engine.accepted)
+                        self.assertFalse(engine.inflight)
+                    with patch("awqm.storage.shutil.disk_usage", side_effect=OSError("synthetic probe failure")):
+                        self.assertEqual(engine.pulse()["storage_error"], "disk_protection")
+                    free[0] = 12
+                    self.assertIsNone(engine.pulse()["storage_error"])
+                    self.assertEqual(len(store.snapshot()["radios"]), 1)
+                    self.assertEqual(store.pending_count(), 0)
+            finally:
+                engine.close()
+                store.close()
+
     def test_large_cycle_failure_retains_full_stage_without_partial_publication(self):
         c,s,w=setup()
         for _ in range(5):w.tick()

@@ -85,6 +85,7 @@ class LocalTraySnapshot:
     pending_monitor_ids: tuple[str, ...] = ()
     oneshot_activity: str | None = None
     devices: tuple[dict[str, Any], ...] = ()
+    disk_protection: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,7 +108,7 @@ class TrayPresentation:
     """Derived tray icon, tooltip, menu summary, and structured status metadata."""
 
     phase: str  # "STOPPING" | "ERROR" | "STARTING" | "OK" | "WARNING" | "INFORMATION" | "IDLE"
-    icon_key: str  # "idle" | "info" | "ok" | "warning" | "error"
+    icon_key: str  # "idle" | "ok" | "warning" | "error"
     tooltip: str
     summary: str
     healthy_count: int
@@ -373,6 +374,14 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             checked_at=now,
         )
 
+    if local is not None and local.disk_protection:
+        return _make_presentation(
+            phase="WARNING", icon_key="warning",
+            tooltip="AWQM · 저장 공간 부족 · 수집 중지",
+            summary=_append_remote_note("저장 공간 부족으로 새 저장을 중지했습니다.", value.approved_url_present),
+            reason_code="disk_protection", checked_at=now,
+        )
+
     # 3. Sustained inability to read local state (>5s lock contention / unavailable snapshot).
     if value.snapshot_stale or (local is not None and not local.available):
         return _make_presentation(
@@ -448,7 +457,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             )
             return _make_presentation(
                 phase="STARTING",
-                icon_key="info",
+                icon_key="idle",
                 tooltip=tooltip,
                 summary=summary,
                 healthy_count=0,
@@ -524,7 +533,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
         if local.oneshot_activity == "probe":
             return _make_presentation(
                 phase="STARTING",
-                icon_key="info",
+                icon_key="idle",
                 tooltip="AWQM · 연결 시험 진행 중",
                 summary=_append_remote_note("WLC 연결 시험 진행 중", value.approved_url_present),
                 reason_code="connection_probe",
@@ -533,7 +542,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
         if local.oneshot_activity == "observe_once":
             return _make_presentation(
                 phase="STARTING",
-                icon_key="info",
+                icon_key="idle",
                 tooltip="AWQM · 1회 진단 수집 중",
                 summary=_append_remote_note("1회 정밀 진단 수집 중", value.approved_url_present),
                 reason_code="observe_once",
@@ -554,7 +563,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
         svc_text, svc_reason = svc_labels.get(value.service_status, ("서비스 확인 불가", "service_unknown"))
         return _make_presentation(
             phase="INFORMATION",
-            icon_key="info",
+            icon_key="idle",
             tooltip=f"AWQM · {svc_text} · 수집 상태 미확인",
             summary=f"{svc_text} · 수집 상태 미확인",
             reason_code=svc_reason,
@@ -564,7 +573,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
     if value.mode == "remote_dashboard" or value.approved_url_present:
         return _make_presentation(
             phase="INFORMATION",
-            icon_key="info",
+            icon_key="idle",
             tooltip="AWQM · 운영 대시보드 · 수집 상태 미확인",
             summary="운영 대시보드 모드 · 수집 상태 미확인",
             reason_code="remote_dashboard_unverified",

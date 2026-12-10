@@ -1,4 +1,5 @@
 """Exercise the dashboard on real browser engines with isolated display profiles."""
+from tools.ui3_routes import expand_advanced_settings, open_secondary
 import json
 import math
 from pathlib import Path
@@ -28,10 +29,15 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     if any(abs(a-b) > tolerance for a, b, tolerance in zip(observed, expected, (1, 1, .02, .02))):
         raise AssertionError(f"Wrong CSS viewport, page zoom or DPR: {observed} vs {expected}")
     for view, marker in views.items():
-        menu = page.locator(f'nav button[data-view="{view}"]')
-        menu.click()
+        parent = {"incidents":"observations", "diagnostics":"settings"}.get(view,view)
+        menu = page.locator(f'#nav [data-view="{parent}"]')
+        if view in ("incidents","diagnostics"):
+            open_secondary(page,view)
+        else:
+            menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
         if view == "settings":
+            expand_advanced_settings(page)
             advanced = page.locator('[data-settings-tab="advanced"]')
             advanced.click()
             expect(advanced).to_have_attribute("aria-pressed", "true")

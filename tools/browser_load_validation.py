@@ -48,7 +48,7 @@ MATCHES = """query => {
   return rows.every((row, i) => {
     const name = query || ('DEMO-AP-' + String(1 + Math.floor(i/2)).padStart(4,'0'));
     const band = i % 2 ? '2.4GHz' : '5GHz';
-    return row.cells[0]?.innerText === name && row.cells[2]?.textContent === band;
+    return row.cells[0]?.innerText === name && row.cells[2]?.textContent.split(' / ')[0] === band;
   });
 }"""
 
@@ -205,6 +205,7 @@ async def login(context, url, number, signal, report):
             "radio tab not active")
     report["login_stage"] = "radio_table_dom"
     # MATCHES checks the fixture's AP name order across successive publications.
+    await page.locator("#obs-radio-filter-details > summary").click()
     await page.locator("#obs-hub-radio-sort").select_option("name")
     await page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     await page.wait_for_function(MATCHES, arg="")

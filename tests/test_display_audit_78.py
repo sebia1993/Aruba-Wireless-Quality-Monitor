@@ -31,16 +31,19 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    assert.equal(ui.radioReasonLabel("secret text 192.0.2.1"),"세부 사유 미확인");
  }else if(process.argv[1]==="discard"){
    const calls=[];
-   Object.assign(c,{unifiedShell:true,edited:true,intervalEdited:true,alertsEdited:true,snapshot:{},
+   Object.assign(c,{unifiedShell:true,busy:true,edited:true,intervalEdited:true,alertsEdited:true,snapshot:{},
      groupEditor:{dirty:true,isDirty(){return this.dirty;},reset(){this.dirty=false;calls.push("group");}},
      fill:()=>calls.push("fill"),render:()=>calls.push("render")});
    let choice=false, asks=0;
    c.confirm=()=>{asks++;return choice;};
+   vm.runInContext(part(load("devices"),"function discardSettingsDraft()", "\nfunction renderControls()"),c);
    vm.runInContext(part(load("devices"),"if (unifiedShell) {\n  window.awqmConfirmDiscardDeviceEdits", "\n  window.awqmDiagnosticsHelpers")+"\n}",c);
    const leave=c.window.awqmConfirmDiscardDeviceEdits;
+   assert(!leave());assert(c.edited);assert.equal(asks,0);assert.deepEqual(calls,[]);
+   c.busy=false;
    assert(!leave());assert(c.edited);assert.deepEqual(calls,[]);
    choice=true;
-   assert(leave());assert(leave());assert.equal(asks,2);
+   assert(leave());c.busy=true;assert(leave());assert.equal(asks,2);
    assert(!c.edited&&!c.intervalEdited&&!c.alertsEdited);
    assert.deepEqual(calls,["group","fill","render"]);
  }else{

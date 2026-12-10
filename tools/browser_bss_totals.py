@@ -69,7 +69,7 @@ def verify_bss_totals(browser, server):
             expect(box).to_contain_text("BSS 행 수 2 / Num APs 2 · 일치")
             expect(box.locator("dd")).to_have_text(["3", "9", "−6"])
             expect(box).to_contain_text(normal)
-            expect(source).to_contain_text("조회 성공 · 2건 확인 · BSS 연결 수 합계 차이")
+            expect(source).to_contain_text("조회 성공 · 2건 확인 · 단말 수 일부 불일치")
 
             # Changing the current source while the grant is pinned must leave historical values in place.
             devices.monitor.states["WLC-1"]["sources"][-1]["status"] = "cpu_protection"

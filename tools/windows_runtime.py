@@ -28,6 +28,7 @@ WEB_ASSETS = {
     "devices.html", "devices.css", "devices.js", "observation-filters.js", "style.css", "cli-structure.js", "capture-editor.js", "local-capture.js",
     "diagnostic.html", "diagnostic.css", "diagnostic-dom.js", "diagnostic-charts.js", "diagnostic-panels.js", "diagnostic.js",
     "login-detail.js", "unified.css", "unified.js",
+    "tab-good.svg", "tab-warn.svg", "tab-bad.svg",
 }
 TRAY_ASSETS = {
     "idle.ico", "info.ico", "ok.ico", "warning.ico", "error.ico",

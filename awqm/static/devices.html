@@ -9,7 +9,16 @@
 <section id="overview" hidden><h3>등록 장비 점검</h3><button type="button" class="primary" id="overview-start" disabled>점검 시작</button><div id="cards" class="kpis"></div><p>브라우저를 닫아도 AWQM 실행 중에는 조회가 유지됩니다.</p></section>
 <section id="settings">
   <div id="device-configuration">
-  <h3>장비 및 계정 설정</h3>
+  <h3 id="device-configuration-heading">장비 및 계정 설정</h3>
+  <section id="first-controller-wizard" aria-labelledby="wizard-title" hidden>
+    <h3 id="wizard-title">첫 WLC 연결</h3>
+    <ol aria-label="연결 단계" class="wizard-progress">
+      <li id="wizard-step-1">관리 IP</li>
+      <li id="wizard-step-2">계정과 연결 테스트</li>
+      <li id="wizard-step-3">관제 시작</li>
+    </ol>
+    <p id="wizard-status" role="status"></p>
+  </section>
   <p id="configuration-draft" role="status" hidden>저장하지 않은 변경이 있습니다. 저장하면 계정과 장비 목록이 함께 적용됩니다.</p>
   <fieldset class="config-group" id="account-inputs" disabled>
     <legend>공통 조회 계정</legend>
@@ -23,15 +32,26 @@
   <fieldset class="config-group" id="host-inputs" disabled>
     <legend>WLC 관리 주소</legend>
     <label for="hosts">관리 IP를 한 줄에 하나씩 입력하세요.</label>
-    <textarea id="hosts" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <textarea id="hosts" placeholder="예: 192.0.2.10" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
   </fieldset>
-  <div class="actions">
+  <div id="wizard-actions" class="actions" hidden>
+      <button type="button" id="wizard-next" class="primary">계정 입력으로</button>
+      <button type="button" id="wizard-back">관리 IP로 돌아가기</button>
+      <button type="button" id="wizard-test" class="primary">저장하고 연결 테스트</button>
+      <button type="button" id="wizard-start" class="primary">관제 시작</button>
+      <button type="button" id="wizard-manual">일반 장비 설정으로</button>
+    </div>
+  <div class="actions" id="manual-device-actions">
     <button type="button" class="primary" id="start" disabled>저장하고 점검 시작</button>
     <button type="button" id="save">설정만 저장</button>
   </div>
   <div id="device-health">
   <h3>장비별 점검 상태</h3>
   <p id="test-summary" role="status"></p>
+  <section id="wlc-connection-checks" aria-label="선택 장비의 연결 확인" hidden>
+    <h4>선택 장비 연결 확인</h4>
+    <ol id="wlc-connection-stages"></ol>
+  </section>
   <div class="table-wrap"><table>
     <thead><tr><th>장비 이름 (관리 IP)</th><th>호스트네임 확인</th><th>SSH 연결</th><th>관측 상태</th></tr></thead>
     <tbody id="test-results"></tbody>
@@ -131,18 +151,28 @@
 <div class="table-wrap"><table><thead><tr><th scope="col">목적</th><th scope="col">CLI 명령</th><th scope="col">저장된 값</th><th scope="col">변경 미리보기</th><th scope="col">적용 기준</th></tr></thead><tbody id="local-period-rows"></tbody></table></div>
 </details><p>이미 수행 중인 명령은 중단하지 않습니다. 이후 수집 주기부터 적용되며 명령별 주기는 별도로 유지됩니다.</p><h3>수집 오류 알림</h3><label class="check"><input type="checkbox" id="alerts-enabled"> Windows 트레이 수집 오류 알림 사용</label><button type="button" id="save-alerts">알림 설정 적용</button><p>SSH·CLI 수집 오류 및 갱신 지연을 상태가 바뀔 때 기록합니다. 연결 테스트, 의도적인 중지 및 삭제는 알리지 않습니다. AP Down이나 서비스 장애 확정 알림은 아닙니다. Windows 알림 정책에 따라 팝업이 표시되지 않을 수 있습니다.</p><div id="alert-history"></div></div>
 <div id="advanced-settings">
-<h3>수집 소유권과 Windows 서비스</h3>
-<p>서비스의 설치, 시작, 중지와 프로그램 업데이트는 이 PC의 AWQM 트레이 관리 창에서 진행하세요.</p><p id="local-ownership" role="status">수집 소유권 확인 중</p><p>로컬 조회와 운영 서비스는 동시에 시작할 수 없습니다. 서비스 전환 준비는 모든 로컬 WLC 조회를 중지하고 새 조회를 차단합니다. 로컬 SSH 종료 확인 후 트레이 서비스 관리 창에서 운영 서비스를 시작하세요.</p>
-<p>관리자는 서비스 전용 조회 계정과 WLC Host Key, 신뢰할 HTTPS 인증서와 사용자별 권한을 서비스 호스트에 설정하세요. 다른 PC에서 운영할 때는 관리자가 배포한 승인 주소를 사용합니다.</p>
+<h3>PC 로그오프 후에도 계속 수집하기</h3>
+<p id="local-ownership" role="status">현재 수집 방식 확인 중</p>
+<p>로컬 수집을 끝낸 뒤에만 Windows 서비스를 시작할 수 있습니다.</p>
+<details class="operator-help"><summary aria-label="Windows 서비스 전환 도움말">?</summary>
+<p>이 PC의 AWQM 트레이에서 서비스를 설치·시작·중지하거나 앱을 업데이트합니다. 전환 준비는 로컬 조회를 멈추고 새 조회를 막습니다. 로컬 SSH 종료를 확인한 뒤 트레이에서 서비스를 시작하세요.</p>
+<p>관리자는 서비스 전용 조회 계정, WLC 호스트 키, HTTPS 인증서와 사용자 권한을 설정합니다. 다른 PC에서는 관리자가 승인한 HTTPS 주소로 접속해 Aruba 개인 계정으로 로그인합니다. 로컬 데이터·계정은 전송되지 않으며, 실제 접속 가능 여부는 브라우저에서 확인해야 합니다.</p>
+<p>로컬로 돌아갈 때는 운영 서비스를 먼저 완전히 중지한 뒤 로컬 조회를 허용하세요. 허용만으로 재접속하거나 서비스가 중지되지는 않습니다.</p>
+</details>
 
 <button type="button" id="check-service-setup">서비스 준비 상태 확인</button>
 <p id="service-setup-result" role="status"></p>
-<div class="actions"><button type="button" id="prepare-handoff">운영 서비스 전환 준비</button><button type="button" id="enable-local">로컬 조회 허용</button><button type="button" id="open-service-dashboard" disabled>승인된 서비스 주소 열기</button></div><p>전환 준비 완료 후 승인된 HTTPS 운영 화면을 열 수 있습니다. 운영 화면에서는 기존 Aruba 개인 계정으로 별도 인증해야 하며, 로컬 조회 데이터나 계정은 전송되지 않습니다. 승인 주소가 있어도 실제 접속 가능 여부는 브라우저에서 확인해야 합니다.</p><p id="handoff-status" role="status">전환 상태 확인 중</p><p>로컬 조회로 돌아갈 때는 운영 서비스를 완전히 중지한 후 로컬 조회 허용을 선택하세요. 조회 허용은 자동 재접속 또는 서비스 중지가 아닙니다.</p></div>
+<div class="actions"><button type="button" id="prepare-handoff">운영 서비스 전환 준비</button><button type="button" id="enable-local">로컬 조회 허용</button><button type="button" id="open-service-dashboard" disabled>승인된 서비스 주소 열기</button></div><p id="handoff-status" role="status">전환 상태 확인 중</p></div>
 <div id="data-settings">
 <h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl>
 <div id="storage-policy"></div>
 <p>로컬 진단 저장소가 작동할 때 핵심 DB는 매일, 집계 DB는 매주 백업 대상입니다. 디스크 보호 등으로 보류될 수 있으니 마지막 성공 시각을 확인하세요. 자동 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.</p>
 <p>복구는 수집을 중지한 뒤 관리자가 무결성을 확인한 백업을 새 디렉터리에 복원하고 검증하는 절차입니다. 이 화면에서는 보존 정책을 바꾸거나 기존 DB를 덮어쓸 수 없습니다.</p></div></section>
+<section id="settings-draft-actions" class="settings-draft-actions" aria-label="저장하지 않은 설정" hidden>
+  <span role="status">저장되지 않은 변경 사항이 있습니다.</span>
+  <button id="settings-draft-save" type="button" class="primary">저장</button>
+  <button id="settings-draft-revert" type="button">되돌리기</button>
+</section>
 <dialog id="capture-view" aria-labelledby="capture-title">
   <div class="actions"><h2 id="capture-title">수집 원문 보기</h2><button type="button" id="capture-close">닫기</button></div>
   <label>명령별 최근 수집<select id="capture-command"></select></label>
@@ -154,4 +184,4 @@
   <p>창을 닫아도 보관 중인 일반 점검 원문은 추가 연결 없이 다시 열 수 있습니다.</p>
 </dialog>
 <!-- END DEVICE WORKSPACE -->
-</main><script src="/cli-structure.js" defer></script><script src="/observation-filters.js" defer></script><script src="/devices.js" defer></script><script src="/capture-editor.js" defer></script><script src="/local-capture.js" defer></script></body></html>
+</main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/observation-filters.js" defer></script><script src="/devices.js" defer></script><script src="/capture-editor.js" defer></script><script src="/local-capture.js" defer></script></body></html>

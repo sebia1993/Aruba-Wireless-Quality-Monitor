@@ -1,4 +1,5 @@
 import json
+import re
 import ssl
 import shutil
 import subprocess
@@ -947,10 +948,18 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
                 self.assertNotIn(f'data-view="{removed_view}"', html)
             for removed_label in ("AP 품질 관측", "사용자 분석", "RF 분석", "장애 분석", "장애 및 이력"):
                 self.assertNotIn(removed_label, html)
-            # Final 7 main menus preserved
-            for kept_view in ("overview", "noc", "observations", "incidents", "settings", "operations", "admin"):
-                self.assertIn(f'data-view="{kept_view}"', html)
-            self.assertIn("장애 관리", html)
+            # Top-level navigation is intentionally limited to three menus.
+            nav = html.split('<nav id="nav"',1)[1].split("</nav>",1)[0]
+            self.assertEqual(re.findall(r'data-view="([^"]+)"', nav), ["overview","observations","settings"])
+            self.assertIn('id="noc-mode" data-view="noc"', html)
+            quality = html.split('<nav id="quality-pages"',1)[1].split("</nav>",1)[0]
+            self.assertIn('id="quality-observations"', quality)
+            self.assertIn('id="quality-incidents">장애 관리', quality)
+            self.assertIn('data-settings-tab="collection" data-view="operations"', html)
+            advanced = html.split('<details id="settings-advanced" hidden>',1)[1].split("</details>",1)[0]
+            self.assertIn('id="advanced-diagnostics"', advanced)
+            for tab in ("data","advanced"):
+                self.assertIn(f'data-settings-tab="{tab}"', advanced)
 
         # All legacy API paths and S06 observation endpoints remain intact
         for route in (

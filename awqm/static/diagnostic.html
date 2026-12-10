@@ -1,38 +1,58 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AWQM · 무선 품질 관제</title>
-<link rel="icon" href="/app.ico"><link rel="stylesheet" href="/diagnostic.css">{{DEVICE_STYLES}}<link rel="stylesheet" href="/unified.css"></head>
+<link id="operator-browser-icon" rel="icon" href="/app.ico"><link rel="stylesheet" href="/diagnostic.css">{{DEVICE_STYLES}}<link rel="stylesheet" href="/unified.css"></head>
 <body data-session-view="{{SESSION_VIEW}}" data-preference-scope="{{PREFERENCE_SCOPE}}" data-host="{{HOST_KIND}}">
 <a class="skip-link" href="#workspace">본문으로 이동</a>
 <aside class="sidebar"><div class="brand"><img src="/app.ico" width="37" height="37" alt=""><div><h1>AWQM</h1><p>Wireless Operations</p></div></div>
-<div id="device-nav"><nav id="nav" aria-label="관제 화면"><button type="button" data-view="overview" aria-label="종합 현황" title="종합 현황" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span>종합 현황</span></button>
+<div id="device-nav"><nav id="nav" aria-label="관제 화면"><button type="button" data-view="overview" aria-label="현황" title="현황" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg><span>현황</span></button>
 
-<button type="button" data-view="observations" aria-label="실시간 RF 관측" title="실시간 RF 관측"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12c5-7 15-7 20 0 M5 15c4-5 10-5 14 0 M9 18c2-2 4-2 6 0 M12 21v-1"/></svg><span>실시간 RF 관측</span></button>
-<button type="button" data-view="incidents" aria-label="장애 관리" title="장애 관리"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l9 16H3z M12 9v4 M12 16v.5"/></svg><span>장애 관리</span></button>
-<button type="button" data-view="diagnostics" aria-label="수집 진단" title="수집 진단"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3z M6 9l4 3-4 3 M13 15h5"/></svg><span>수집 진단</span></button>
-<button type="button" data-view="settings" aria-label="환경 설정" title="환경 설정"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v7H3z M3 14h18v7H3z M6 6h2 M6 17h2"/></svg><span>환경 설정</span></button>
+<button type="button" data-view="observations" aria-label="품질·장애" title="품질·장애"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12c5-7 15-7 20 0 M5 15c4-5 10-5 14 0 M9 18c2-2 4-2 6 0 M12 21v-1"/></svg><span>품질·장애</span></button>
+<button type="button" data-view="settings" aria-label="설정" title="설정"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h18v7H3z M3 14h18v7H3z M6 6h2 M6 17h2"/></svg><span>설정</span></button>
 
 </nav></div>
 <div class="session-tools"><p id="role">권한: {{ROLE}}</p><p id="ws-status" role="status" aria-live="polite">갱신 대기</p><form class="service-signout" action="/auth/logout" method="post"><input type="hidden" name="csrf" value="{{CSRF}}"><button>로그아웃</button></form></div></aside>
-<main id="workspace" tabindex="-1"><header class="topbar"><button type="button" id="menu-toggle" aria-label="메뉴 접기" aria-controls="nav" aria-expanded="true">☰</button><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="topbar-diagnostics" class="topbar-diag-btn" type="button">수집 진단</button><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 다크</button></header>
-<div class="workspace-body"><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><button type="button" id="noc-mode" data-view="noc">NOC 모드</button><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
+<main id="workspace" tabindex="-1"><header class="topbar"><button type="button" id="menu-toggle" aria-label="메뉴 접기" aria-controls="nav" aria-expanded="true">☰</button><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 다크</button><div id="operator-font-scale" role="group" aria-label="글자 크기"><button type="button" data-scale="sm" aria-label="글자 작게" aria-pressed="false">가−</button><button type="button" data-scale="md" aria-label="글자 보통" aria-pressed="true">가</button><button type="button" data-scale="lg" aria-label="글자 크게" aria-pressed="false">가+</button></div><button id="operator-tour-open" type="button" aria-label="화면 안내" aria-haspopup="dialog">?</button></header>
+<div class="workspace-body"><div id="operator-print-header" hidden><h1 id="operator-print-title"></h1><p id="operator-print-time"></p></div><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><span id="operator-collection-status" class="operator-collection-status">수집 상태 미확인</span><button type="button" id="operator-display-freeze" aria-pressed="false" hidden>화면 고정</button><button type="button" id="operator-apply-update" hidden>새 데이터 도착 · 지금 반영</button><button type="button" id="noc-detail-mode" aria-pressed="false" hidden>관제 상세</button><button type="button" id="noc-mode" data-view="noc">NOC 전체화면</button><button id="operator-notification-toggle" type="button" aria-label="RF 위험 알림" aria-pressed="false" hidden>🔕</button><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
 <form id="global-search" role="search" aria-label="통합 검색">
   <label class="visually-hidden" for="global-query">통합 검색</label>
-  <div class="search-actions"><input id="global-query" type="search" maxlength="128" autocomplete="off" placeholder="AP · WLC · 단말 · 장애 ID 검색"><button type="submit">검색</button><label class="global-wlc-field"><span>WLC</span><select id="global-wlc" aria-label="기본 WLC 선택"><option value="">전체 WLC</option></select></label><button id="interest-open" type="button">관심 대상</button></div>
-  <details id="global-search-advanced" class="global-search-advanced"><summary>통합 검색 조건</summary><div class="global-filters"><label>대역<select id="global-band"><option value="">전체</option><option value="2.4GHz">2.4 GHz</option><option value="5GHz">5 GHz</option><option value="6GHz">6 GHz</option><option value="unknown">미확인</option></select></label><label>Radio 관측 상태<select id="global-radio-freshness"><option value="">전체</option><option value="observed">최근 관측</option><option value="stale_or_unconfirmed">오래됨 / 확인 불가</option></select></label><label>Radio 정책 상태<select id="global-radio-risk"><option value="">전체</option><option value="NORMAL">정책 정상 범위</option><option value="WATCH">주의 관측</option><option value="DETECTED">최초 위험</option><option value="PERSISTENT">지속 위험</option><option value="RECOVERING">회복 관측 중</option><option value="RESOLVED">RF 정책 정상화</option><option value="UNKNOWN">미확인</option></select></label><label>위험 이력 상태<select id="global-incident-status"><option value="">전체</option><option value="open">미종료</option><option value="closed">종료 기록</option></select></label></div></details>
+  <div class="search-actions"><input id="global-query" type="search" maxlength="128" autocomplete="off" placeholder="AP · WLC · 단말 · 장애 ID 검색"><button class="global-search-submit" type="submit">검색</button><label class="global-wlc-field"><span>WLC</span><select id="global-wlc" aria-label="기본 WLC 선택"><option value="">전체 WLC</option></select></label><button id="interest-open" type="button">관심 대상</button></div>
+  <details id="global-search-advanced" class="global-search-advanced"><summary>전체 화면 통합 검색 및 상세 조건</summary><div class="global-filters"><label>대역<select id="global-band"><option value="">전체</option><option value="2.4GHz">2.4 GHz</option><option value="5GHz">5 GHz</option><option value="6GHz">6 GHz</option><option value="unknown">미확인</option></select></label><label>Radio 관측 상태<select id="global-radio-freshness"><option value="">전체</option><option value="observed">최근 관측</option><option value="stale_or_unconfirmed">오래됨 / 확인 불가</option></select></label><label>Radio 정책 상태<select id="global-radio-risk"><option value="">전체</option><option value="NORMAL">정책 정상 범위</option><option value="WATCH">주의 관측</option><option value="DETECTED">최초 위험</option><option value="PERSISTENT">지속 위험</option><option value="RECOVERING">회복 관측 중</option><option value="RESOLVED">RF 정책 정상화</option><option value="UNKNOWN">미확인</option></select></label><label>위험 이력 상태<select id="global-incident-status"><option value="">전체</option><option value="open">미종료</option><option value="closed">종료 기록</option></select></label></div></details>
   <div id="scope-bar" class="panel-tools scope-bar"><span id="scope-summary" role="status"></span><button type="button" id="clear-global-wlc" hidden>전체 WLC 보기</button><span id="scope-note" role="status"></span></div>
 </form>
+<section id="operator-recent-aps" aria-label="최근 확인한 AP" hidden></section>
+<div id="operator-display-stale" class="operator-display-stale" hidden>
+  <span id="operator-display-age" role="status"></span>
+  <button type="button" id="operator-stale-refresh">지금 새로고침</button>
+</div>
+<details id="operator-maintenance" class="operator-maintenance" hidden>
+  <summary id="operator-maintenance-count"></summary>
+  <p>이 화면의 위험 참고 표시에서만 잠시 제외합니다. 수집·정식 이력은 계속 유지됩니다.</p>
+  <ul id="operator-maintenance-list"></ul>
+</details>
+<div id="operator-collection-alert" class="operator-collection-alert" hidden></div>
 <div class="notice" id="notice" role="status">저장된 관측을 확인하고 있습니다.</div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
+<nav id="quality-pages" aria-label="품질 및 장애 화면" hidden>
+<button type="button" id="quality-observations">실시간 RF 관측</button>
+<button type="button" id="quality-incidents">장애 관리</button>
+</nav>
 <div id="settings-tabs" role="tablist" aria-label="환경 설정 분류" hidden>
 <button type="button" role="tab" data-settings-tab="devices">장비 관리</button>
 <button type="button" role="tab" data-settings-tab="groups">그룹 관리</button>
 <button type="button" role="tab" data-settings-tab="account">계정 관리</button>
 <button type="button" role="tab" data-settings-tab="collection" data-view="operations">수집 설정</button>
-<button type="button" role="tab" data-settings-tab="data">데이터 관리</button>
 <button type="button" role="tab" data-settings-tab="display">화면 설정</button>
-<button type="button" role="tab" data-settings-tab="advanced" data-view="admin">고급 설정</button>
 </div>
+<details id="settings-advanced" hidden>
+<summary>고급 진단 및 관리</summary>
+<div class="advanced-settings-actions">
+<button type="button" id="advanced-diagnostics">수집 진단</button>
+<button type="button" data-settings-tab="data">데이터 관리</button>
+<button type="button" data-settings-tab="advanced" data-view="admin">고급 설정</button>
+</div>
+</details>
 <div id="content"></div>
+<button id="operator-scroll-top" type="button" aria-label="맨 위로" title="맨 위로" hidden>↑</button>
 {{DEVICE_WORKSPACE}}
-<section id="detail" hidden aria-label="상세 관측"><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="expand-detail" hidden>전체 분석 열기</button><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
+<section id="detail" hidden aria-label="상세 관측"><div id="operator-drawer-resize" tabindex="0" role="separator" aria-label="상세 패널 너비" aria-orientation="vertical" aria-controls="detail" aria-valuemin="340" aria-valuemax="680" aria-valuenow="420" title="드래그 또는 방향키로 너비 조절 · 두 번 클릭하면 기본 너비"></div><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="expand-detail" hidden>전체 분석 열기</button><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
 </div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>

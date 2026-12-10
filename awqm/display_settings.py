@@ -4,6 +4,7 @@ import json
 import re
 
 from .service_config import safe_path
+from .internal_diagnostics import record_suppressed_exception
 
 
 _GROUP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
@@ -127,11 +128,48 @@ def replace_groups(db, groups, revision):
                                 for slot, item in indexed.items()])
 
 
+def _display_document(raw):
+    if not isinstance(raw, str) or len(raw) > 1_000_000:
+        raise ValueError("invalid display settings size")
+    return validate_preferences(json.loads(raw))
+
+
+def _pref_row(db, backup=False):
+    table = "display_preferences_last_good" if backup else "display_preferences"
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        return None
+    return db.execute(f"SELECT preferences FROM {table} WHERE id=1").fetchone()
+
+
 def read_preferences(db):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='display_preferences'").fetchone():
+    row = _pref_row(db)
+    # No row is a valid default/reset state, not evidence of corruption.
+    if row is None:
         return {}
-    row = db.execute("SELECT preferences FROM display_preferences WHERE id=1").fetchone()
     try:
-        return validate_preferences(json.loads(row[0])) if row else {}
-    except (ValueError, TypeError, RecursionError):
-        return {}
+        return _display_document(row[0])
+    except (ValueError, TypeError, RecursionError) as exc:
+        record_suppressed_exception("display_settings.preferences_invalid", exc)
+    backup = _pref_row(db, backup=True)
+    if backup is not None:
+        try:
+            valid = _display_document(backup[0])
+        except (ValueError, TypeError, RecursionError) as exc:
+            record_suppressed_exception("display_settings.preferences_backup_invalid", exc)
+        else:
+            # Effective recovery only; leave the bad row intact until an
+            # explicit edit. Do not recover the profiles or credentials DB.
+            record_suppressed_exception("display_settings.preferences_last_good", ValueError())
+            return valid
+    return {}
+
+
+def write_preferences(db, prefs):
+    # The profile owner already holds its serialized write transaction. Mirror
+    # only validated cosmetic settings in that same transaction.
+    encoded = json.dumps(validate_preferences(prefs))
+    for table in ("display_preferences", "display_preferences_last_good"):
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
+            id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL)""")
+        db.execute(f"""INSERT INTO {table}(id,preferences) VALUES(1,?)
+            ON CONFLICT(id) DO UPDATE SET preferences=excluded.preferences""", (encoded,))

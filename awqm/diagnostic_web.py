@@ -273,6 +273,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._send(200,page,"text/html; charset=utf-8")
                 elif self.path == "/app.ico":
                     self._send(200, APP_ICON.read_bytes(), "image/x-icon")
+                elif self.path in ("/tab-good.svg", "/tab-warn.svg", "/tab-bad.svg"):
+                    self._send(200, (STATIC/self.path[1:]).read_bytes(), "image/svg+xml")
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")

@@ -12,16 +12,18 @@ from dataclasses import asdict
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from threading import Lock, RLock
-from time import perf_counter
+from time import monotonic, perf_counter
 from uuid import uuid4
 from weakref import WeakValueDictionary
 import re
 from .internal_diagnostics import record_suppressed_exception
 from .model import Radio
 from .analysis import State
+from .service_config import safe_path
 
 _BUSY_TIMEOUT_MS = 15000
 _READ_TIMEOUT_MS = 5000
+APP_SCHEMA_VERSION = 1
 WAL_TRUNCATE_BYTES = 128 * 1024 * 1024
 _MAX_POOLED_PER_PATH = 4
 _MAX_POOLED_TOTAL = 32
@@ -62,6 +64,65 @@ def disk_level(free,total):
     if free<=20*10**9 or free/total<=.20:return "warning"
     return "normal"
 
+def disk_level_with_recovery(previous, free, total):
+    """After a critical stop, require more than the limited-space threshold."""
+    level = disk_level(free, total)
+    return "critical" if previous == "critical" and level == "limited" else level
+
+
+def require_backup_space(source, destination, *, usage=None):
+    """Refuse before creating a backup directory or running SQLite writes."""
+    usage = usage or shutil.disk_usage
+    for target in (Path(source), Path(destination).parent):
+        mount = next(path for path in (target, *target.parents) if path.exists())
+        space = usage(mount)
+        if disk_level(space.free, space.total) == "critical":
+            raise RuntimeError("disk_protection")
+
+
+
+class ObservationDiskProtection(RuntimeError):
+    """A new storage operation was refused before it could write."""
+
+    code = "disk_protection"
+
+
+class FutureDatabaseSchema(ValueError):
+    """The on-disk database belongs to a newer application schema."""
+
+    code = "future_database_schema"
+
+    def __init__(self):
+        super().__init__("더 최신 버전의 AWQM으로 생성된 데이터베이스입니다. 최신 AWQM.exe로 실행하세요.")
+
+
+class DatabaseIntegrityFailure(ValueError):
+    """Definite SQLite corruption requires recovery, not a silent reset."""
+
+    code = "database_integrity_failed"
+
+    def __init__(self):
+        super().__init__("진단 DB 무결성 검사에 실패했습니다. 기존 DB를 보존하고 복구 절차를 확인하세요.")
+
+
+def _quick_check(connection):
+    # Bound work even if the core DB is unexpectedly large. An interrupted
+    # check is inconclusive, not corruption; SQLite preserves its error code.
+    deadline = monotonic() + 5.0
+    connection.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+    try:
+        return connection.execute("PRAGMA quick_check(1)").fetchall()
+    finally:
+        connection.set_progress_handler(None, 0)
+
+
+def require_supported_schema(connection):
+    # Do this before any journal, schema, or data change. SQLite errors here
+    # are not a future schema and must keep their original failure category.
+    if connection.execute("PRAGMA user_version").fetchone()[0] > APP_SCHEMA_VERSION:
+        raise FutureDatabaseSchema()
+
+
 class AggregateRevisionChanged(RuntimeError):
     """A late observation invalidated the snapshot being aggregated."""
 
@@ -97,9 +158,29 @@ class Store:
         self._scope_depth = 0
         self.mode=mode
         self.pending_limit=pending_limit
+        self._observation_disk_level = "unknown"
         self.last_aggregate_chunk_ms = 0.0
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            safe_path(self.root, "core.db" + suffix)
+        core = self.root / "core.db"
+        # Use a transient read-only handle; don't create or migrate a database
+        # just to decide if an existing file is safe to open.
+        try:
+            core.stat()
+        except FileNotFoundError:
+            pass
+        else:
+            try:
+                with self._read_db(core) as existing_core:
+                    if _quick_check(existing_core) != [("ok",)]:
+                        raise DatabaseIntegrityFailure()
+            except sqlite3.DatabaseError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0)
+                if (code & 0xff) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                    raise DatabaseIntegrityFailure() from None
+                raise
         with self._connection_scope():
-            with self._db(self.root/"core.db") as c:
+            with self._db(core) as c:
                 c.executescript("""
                 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS latest(radio_id TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL);
@@ -114,6 +195,7 @@ class Store:
                 if not existing and c.execute("SELECT 1 FROM latest UNION ALL SELECT 1 FROM pending LIMIT 1").fetchone():
                     raise ValueError("unclassified existing database; use a new directory")
                 c.execute("INSERT OR IGNORE INTO metadata VALUES('mode',?)",(mode,))
+                c.execute(f"PRAGMA user_version={APP_SCHEMA_VERSION}")
             if recover:
                 self.recover()
 
@@ -124,6 +206,7 @@ class Store:
             try:
                 c.execute(f"PRAGMA busy_timeout={_READ_TIMEOUT_MS}")
                 c.execute("PRAGMA query_only=ON")
+                require_supported_schema(c)
             except BaseException:
                 c.close()
                 raise
@@ -131,6 +214,7 @@ class Store:
         c = sqlite3.connect(resolved, timeout=_BUSY_TIMEOUT_MS / 1000.0, check_same_thread=False)
         try:
             c.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            require_supported_schema(c)
             with self._pool_lock:
                 needs_wal = resolved not in self._wal_initialized
             if needs_wal:
@@ -221,17 +305,89 @@ class Store:
         self._pool_order.clear()
         return drained
 
-    def close(self):
-        """Close all cached SQLite connections deterministically."""
+    def _optimize_connection(self, conn):
+        """Best effort: bounded analysis, no wait for locks, no VACUUM."""
+        if conn.in_transaction or conn.execute("PRAGMA query_only").fetchone()[0]:
+            return False
+        deadline = monotonic() + 0.1
+        # Restore both settings even if SQLite hits contention or the budget.
+        # SQLite >=3.46 bounds optimize internally; also cap older builds.
+        busy_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        analysis_limit = conn.execute("PRAGMA analysis_limit").fetchone()
+        if not analysis_limit:
+            return False
+        try:
+            conn.execute("PRAGMA busy_timeout=0")
+            conn.execute("PRAGMA analysis_limit=200")
+            conn.set_progress_handler(lambda: int(monotonic() >= deadline), 250)
+            conn.execute("PRAGMA optimize").fetchall()
+            return True
+        finally:
+            conn.set_progress_handler(None, 0)
+            conn.execute(f"PRAGMA analysis_limit={int(analysis_limit[0])}")
+            conn.execute(f"PRAGMA busy_timeout={int(busy_timeout)}")
+
+    def optimize_idle(self, *, usage=None):
+        """Optimize the existing core only while the foreground is idle."""
+        core = self.root / "core.db"
+        try:
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                safe_path(self.root, "core.db" + suffix)
+            space = (usage or shutil.disk_usage)(self.root)
+            if disk_level(space.free, space.total) in ("limited", "critical"):
+                return False
+            if not core.is_file() or core.is_symlink() or not self.lock.acquire(blocking=False):
+                return False
+            try:
+                lease = self._writer_lease(core.resolve())
+                if not lease.acquire(blocking=False):
+                    return False
+                try:
+                    if self.pending_count():
+                        return False
+                    # Use an existing-file URI; an optional statistic update must
+                    # never create a fresh DB or run a journal/schema migration.
+                    with self._connection_for_optimize(core) as connection:
+                        return self._optimize_connection(connection)
+                finally:
+                    lease.release()
+            finally:
+                self.lock.release()
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            record_suppressed_exception("storage.optimize_idle", exc)
+            return False
+
+    @contextmanager
+    def _connection_for_optimize(self, core):
+        connection = sqlite3.connect(core.resolve().as_uri() + "?mode=rw", uri=True, timeout=0)
+        try:
+            require_supported_schema(connection)
+            yield connection
+        finally:
+            self._safe_close_conn(connection)
+
+    def close(self, *, optimize=True):
+        """Close cached handles; optionally optimize the one idle core writer."""
         pool_lock = getattr(self, "_pool_lock", None)
         if pool_lock is None:
             return
-        to_close = []
         with pool_lock:
+            core_writers = self._conn_pool.get(((self.root / "core.db").resolve(), False), ())
+            core_writer = core_writers[-1] if core_writers else None
             to_close = self._drain_cached_connections()
             self._wal_initialized.clear()
         for conn in to_close:
-            self._safe_close_conn(conn)
+            try:
+                if optimize and conn is core_writer:
+                    space = shutil.disk_usage(self.root)
+                    if (disk_level(space.free, space.total) not in ("limited", "critical")
+                            and not conn.in_transaction
+                            and not conn.execute("SELECT 1 FROM pending LIMIT 1").fetchone()):
+                        self._optimize_connection(conn)
+            except (OSError, sqlite3.Error) as exc:
+                record_suppressed_exception("storage.optimize_close", exc)
+            finally:
+                self._safe_close_conn(conn)
 
     @contextmanager
     def _connection_scope(self):
@@ -260,11 +416,11 @@ class Store:
 
     def __exit__(self, *exc):
         self._persistent_pool = getattr(self, "_prev_persistent_pool", False)
-        self.close()
+        self.close(optimize=not exc or exc[0] is None)
 
     def __del__(self):
         try:
-            self.close()
+            self.close(optimize=False)
         except Exception:
             pass
 
@@ -378,6 +534,13 @@ class Store:
         """
         return self._save_observations(rows,6000)
 
+    def observation_writes_allowed(self):
+        with self.lock:
+            usage = shutil.disk_usage(self.root)
+            self._observation_disk_level = disk_level_with_recovery(
+                self._observation_disk_level, usage.free, usage.total)
+            return self._observation_disk_level != "critical"
+
     def _save_observations(self,rows,max_items,*,on_commit=None):
         items={}
         for row in rows:
@@ -389,6 +552,8 @@ class Store:
             if len(items)>max_items:raise ValueError(f"maximum batch size {max_items}")
         if not items:return 0
         with self.lock, self._connection_scope():
+            if not self.observation_writes_allowed():
+                raise ObservationDiskProtection("disk_protection")
             ordered=sorted(items.values(),key=lambda x:(x[1],x[0]))
             present=self._preflight(ordered)
             with self._db(self.root/"core.db") as c:
@@ -798,7 +963,7 @@ class Store:
                 lease.release()
         return outcomes
 
-    def backup(self,destination,include_raw=False,include_aggregates=True):
+    def backup(self,destination,include_raw=False,include_aggregates=True,*,usage=None):
         """Consistent, checked online SQLite backup to a new directory.
 
         No copying of a live main DB file. Serialized, explicit maintenance.
@@ -807,15 +972,18 @@ class Store:
         dest=Path(destination).resolve()
         if dest.exists() or dest==self.root.resolve() or self.root.resolve() in dest.parents:
             raise ValueError("choose a new backup directory outside data root")
+        require_backup_space(self.root, dest, usage=usage)
         dest.parent.mkdir(parents=True,exist_ok=True)
         temp=dest.parent/(dest.name+".partial-"+uuid4().hex)
         with self._aggregate_lock, self.lock, self._connection_scope():
             if self.pending_count():raise RuntimeError("pending writes must be recovered")
+            require_backup_space(self.root, dest, usage=usage)
             temp.mkdir()
             try:
                 paths=[self.root/"core.db"]+[p for p in self.root.glob("radio_*.db")
                     if (include_aggregates and MONTH.fullmatch(p.name)) or (include_raw and DAY.fullmatch(p.name))]
                 for src in paths:
+                    require_backup_space(self.root, dest, usage=usage)
                     with self._read_db(src) as a:
                         b=sqlite3.connect(temp/src.name)
                         try:

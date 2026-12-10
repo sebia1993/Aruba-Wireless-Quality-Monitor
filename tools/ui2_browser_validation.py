@@ -1,4 +1,5 @@
 """Exercise the unified desktop HTTP shell at physical Windows display sizes using synthetic stores."""
+from tools.ui3_routes import open_secondary
 import argparse
 import base64
 import math
@@ -46,20 +47,22 @@ def check_layout(browser, url, output, size, scale, theme):
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
         for removed in ("radios", "clients", "rf", "workbench", "history"):
             expect(page.locator(f'#nav [data-view="{removed}"]')).to_have_count(0)
-        expect(page.locator("#nav button")).to_have_count(5)
+        expect(page.locator("#nav button")).to_have_count(3)
         for view in ("overview", "noc", "observations", "incidents", "diagnostics", "settings", "operations"):
             if view == "noc":
                 page.locator("#noc-mode").click()
             elif view == "operations":
                 page.locator('[data-settings-tab="collection"]').click()
                 expect(page.locator("#interval")).to_be_visible()
+            elif view in ("incidents","diagnostics"):
+                open_secondary(page,view)
             else:
                 page.locator('#nav [data-view="' + view + '"]').click()
             if view == "diagnostics":
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
-                expect(page.locator("#settings-tabs button")).to_have_count(7)
-            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings"}.get(view, view))
+                expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_count(7)
+            expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
             if view in ("overview", "noc"):
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
             if view == "observations":

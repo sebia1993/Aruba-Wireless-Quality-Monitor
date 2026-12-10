@@ -75,6 +75,38 @@ class ServiceJobWorkerTests(unittest.TestCase):
         self.assertEqual(log, [("start", False), ("job-attached", 123, False),
                                ("sgc-ready", True), ("job-closed",), ("worker-closed", 123)])
 
+    def test_restarts_only_after_job_reap_and_waits_5_15_30_before_exhaustion(self):
+        log = []
+        stop = Mock()
+        stop.is_set.return_value = False
+        stop.wait.side_effect = lambda delay: log.append(("wait", delay)) or False
+        class CrashingContext(FakeContext):
+            def Process(self, **kwargs):
+                worker = super().Process(**kwargs)
+                original = worker.join
+                calls = [0]
+                def join(timeout):
+                    calls[0] += 1
+                    original(timeout)
+                    if calls[0] >= 2:
+                        worker.exitcode = 1
+                worker.join = join
+                return worker
+        context = CrashingContext(log)
+        job = lambda: SimpleNamespace(attach=lambda pid: log.append(("attach", pid)),
+                                      close=lambda: log.append(("job-closed",)))
+        ready = Mock()
+        with self.assertRaisesRegex(RuntimeError, "recovery exhausted"):
+            run_job_worker(Path("synthetic"), stop, ready, context=context, job_factory=job)
+        starts = [i for i, e in enumerate(log) if e[0] == "start"]
+        self.assertEqual(len(starts), 4)
+        self.assertEqual([e[1] for e in log if e[0] == "wait"], [5, 15, 30])
+        ready.assert_called_once()
+        for index in starts[1:]:
+            self.assertEqual(log[index-3][0], "job-closed")
+            self.assertEqual(log[index-2][0], "worker-closed")
+            self.assertEqual(log[index-1][0], "wait")
+
     def test_assignment_failure_never_opens_the_collection_gate(self):
         log = []
         context = FakeContext(log)

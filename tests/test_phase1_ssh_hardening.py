@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import paramiko
 
@@ -302,7 +302,8 @@ class Phase1SSHHardeningTests(unittest.TestCase):
             key = paramiko.RSAKey.generate(2048)
             known.write_text(f"192.0.2.10 {key.get_name()} {key.get_base64()}\n", encoding="ascii")
             ssh = PinnedSSH("192.0.2.10", str(known))
-            with patch.object(paramiko.SSHClient, "connect", side_effect=exc_kex):
+            with (patch("awqm.collector.socket.create_connection", return_value=Mock()),
+                  patch.object(paramiko.SSHClient, "connect", side_effect=exc_kex)):
                 with self.assertRaises(SSHAlgorithmIncompatible) as caught:
                     ssh.connect("common", "fixture-only")
             self.assertEqual(caught.exception.reason_code, SSH_ALGORITHM_INCOMPATIBLE)

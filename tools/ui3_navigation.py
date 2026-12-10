@@ -1,6 +1,9 @@
 """Cross-view scope, keyboard, focus, theme and logout checks on the actual desktop shell."""
+from tools.ui3_routes import expand_advanced_settings, open_secondary
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -14,6 +17,7 @@ def verify_kpi_scope(p):
     overview = p.locator("#nav [data-view=overview]")
     radio = p.locator('[data-focus-key="kpi-radios"]')
     radio.click()
+    p.locator("#obs-radio-filter-details > summary").click()
     for key, value in (("band", "5GHz"), ("freshness", "observed"), ("risk", "WATCH")):
         p.locator("#obs-hub-" + key).select_option(value)
     overview.click()
@@ -27,7 +31,7 @@ def verify_kpi_scope(p):
     assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"], "sort": ["utilization"]}, params
     for key in ("band", "freshness", "risk"):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
-    p.locator("#nav [data-view=incidents]").click()
+    open_secondary(p, "incidents")
     p.locator("[data-inc-tab=manual]").click()
     overview.click()
     p.locator('[data-focus-key="kpi-incidents"]').click()
@@ -39,6 +43,38 @@ def verify_kpi_scope(p):
     p.locator('[data-focus-key="kpi-wlc"]').click()
     expect(p.locator('[data-focus-key^="obs-wlc-"]')).to_have_count(2)
     overview.click()
+
+
+def verify_operator_collection(page, devices):
+    now = time.time()
+    monitor = devices.monitor
+    healthy = dict(running=True, connection="연결 성공", stale=False, observed_at=now-2, next_poll_at=now+35)
+    monitor.states.update({"WLC-1": healthy.copy(), "WLC-2": healthy.copy()})
+    page.evaluate("window.awqmRefreshDevices()")
+    badge = page.locator("#operator-collection-status")
+    expect(badge).to_contain_text("다음 수집")
+    monitor.states["WLC-2"]["current_command"] = "fixture-command"
+    page.evaluate("window.awqmRefreshDevices()")
+    expect(badge).to_have_text("수집 중")
+    monitor.states["WLC-2"] = healthy | {"connection":"연결 끊김"}
+    page.evaluate("window.awqmRefreshDevices()")
+    alert = page.locator("#operator-collection-alert")
+    expect(alert).to_contain_text("WLC-2 · 수집 연결 끊김")
+    assert "fixture-command" not in alert.inner_text()
+    def sample_arrives(slot):
+        monitor.states[slot] = healthy | {"observed_at":time.time()}
+        return "requested"
+    monitor.request_poll = Mock(side_effect=sample_arrives)
+    assert monitor.request_poll.call_count == 0
+    with page.expect_request(lambda r: r.url.endswith("/api/desktop/devices") and
+                             r.post_data_json.get("action") == "retry_collection") as submitted:
+        alert.get_by_role("button", name="지금 다시 연결: WLC-2").click()
+    assert submitted.value.post_data_json == {"action":"retry_collection","id":"WLC-2"}
+    expect(alert).to_be_hidden()
+    monitor.request_poll.assert_called_once_with("WLC-2")
+    monitor.states.clear()
+    page.evaluate("window.awqmRefreshDevices()")
+    expect(badge).to_have_text("수집 상태 미확인")
 
 
 def verify():
@@ -59,6 +95,7 @@ def verify():
             p.locator("#nav [data-view=observations]").click()
             expect(p.locator("#obs-tab-radios")).to_have_attribute("aria-selected", "true")
             p.locator("#nav [data-view=overview]").click()
+            verify_operator_collection(p, devices)
             verify_kpi_scope(p)
             second = p.locator(".controller-card[data-controller=WLC-2]")
             second.click()
@@ -104,6 +141,7 @@ def verify():
             expect(p.locator("#noc-mode")).to_be_focused()
             expect(p.locator("body")).to_have_attribute("data-screen", "overview")
             p.locator("#nav [data-view=settings]").click()
+            expand_advanced_settings(p)
             p.locator("[data-settings-tab=data]").click()
             expect(p.locator("#desktop-storage dd")).to_have_count(5)
             p.route("**/api/desktop/devices", lambda r: r.fulfill(status=403, json={"error":"expired"}))

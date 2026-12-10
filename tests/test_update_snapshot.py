@@ -33,7 +33,11 @@ class SnapshotTests(unittest.TestCase):
             z.writestr("AWQM/VERSION.txt","0.24.0-dev\n")
         self.dest=self.state/"backup/transaction1";self.guard_calls=[]
         self.addCleanup(patch.stopall)
-        patch("awqm.update_snapshot.shutil.disk_usage",return_value=SimpleNamespace(free=100*1024**3)).start()
+        # shutil is a shared module; the startup/close disk gates also
+        # consume this fixture. Match the real total/used/free contract.
+        patch("awqm.update_snapshot.shutil.disk_usage",
+              return_value=SimpleNamespace(total=200*1024**3, used=100*1024**3,
+                                           free=100*1024**3)).start()
 
     def guard(self):self.guard_calls.append(True)
     def prepare(self,**kw):

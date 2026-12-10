@@ -483,7 +483,7 @@ class DesktopOperations:
             manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
-                interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap") else None,
+                interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
                 desktop_cache=(lambda: self.desktop_observation_cache(include_tables=False)) if path.path == "/api/observations/diagnostics" else (self.desktop_observation_cache if path.path.startswith("/api/observations/") else None),

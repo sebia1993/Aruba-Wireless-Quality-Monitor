@@ -282,3 +282,29 @@
 #group-panel input:not([type="checkbox"]) { padding: 10px; }
 #group-panel .device-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 #operations #alerts-enabled { width: auto; margin: 0; }
+
+/* Reserve room for the fixed bar above the bottom of a scrollable settings pane. */
+body:has(#settings-draft-actions:not([hidden])) main {padding-bottom:9rem}
+.settings-draft-actions {
+  position:fixed; inset:auto max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) auto;
+  z-index:18; display:flex; align-items:center; justify-content:flex-end; gap:.65rem; flex-wrap:wrap;
+  box-sizing:border-box; max-width:calc(100vw - 2rem); padding:.8rem 1rem;
+  color:var(--fg); background:var(--panel); border:1px solid var(--line); border-radius:.75rem;
+  box-shadow:0 .5rem 1.5rem #0004;
+}
+.settings-draft-actions button {min-height:44px}
+
+#wlc-connection-checks { margin-block:1rem; padding:.75rem 1rem; border:1px solid var(--line); border-radius:.75rem; }
+#wlc-connection-checks h4 { margin:0; }
+#wlc-connection-checks ol { display:grid; gap:.4rem; margin-block:.75rem 0; padding-inline-start:1.5rem; }
+#wlc-connection-checks li[data-state="failed"] { font-weight:650; }
+
+#device-configuration.first-controller-active {
+  display:flex; flex-direction:column; width:min(100%,42rem); box-sizing:border-box;
+  margin:1rem auto; padding:clamp(1rem, 3vw, 1.75rem);
+  background:var(--panel); border:1px solid var(--line); border-radius:1rem;
+}
+.wizard-progress {
+  display:flex; flex-wrap:wrap; gap:.65rem 1.65rem; padding-inline-start:1.5rem;
+}
+.wizard-progress [aria-current="step"] { color:var(--accent); font-weight:700; }

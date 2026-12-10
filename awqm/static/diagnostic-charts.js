@@ -35,6 +35,45 @@ window.AwqmDiagnosticCharts = (() => {
     service_stopping: "서비스 종료 중"
   };
 
+  const quickPeriods = Object.freeze([1, 6, 24]);
+  function quickRfHistory(target, hours, now=Math.floor(Date.now()/1000)) {
+    if (!/^[a-f0-9]{32}$/.test(target?.id || "") || !quickPeriods.includes(hours) ||
+        !Number.isSafeInteger(target.observed_at) || target.observed_at <= 0 || target.observed_at > now) return null;
+    const end = target.observed_at + 1;
+    const q = new URLSearchParams({id:target.id,start:String(Math.max(0,end-hours*3600)),
+      end:String(end),resolution:"raw"});
+    if (typeof target.controller === "string" && target.controller) q.set("controller",target.controller);
+    return q;
+  }
+
+  function sparklineGeometry(report, maximumGap=360) {
+    if (report?.resolution !== "raw" || !Number.isSafeInteger(report.start) ||
+        !Number.isSafeInteger(report.end) || report.end <= report.start || !Array.isArray(report.rows) ||
+        report.rows.length > 2000 || !Number.isFinite(maximumGap) || maximumGap < 0) return null;
+    const result = {};
+    for (const [key, threshold] of [["utilization",75],["interference",30]]) {
+      const segments = [];
+      let previous = null, segment = null;
+      for (const row of report.rows) {
+        const at = row?.observed_at, value = row?.[key];
+        if (!Number.isSafeInteger(at) || at < report.start || at >= report.end ||
+            !Number.isFinite(value) || value < 0 || value > 100) {
+          previous=null;continue;
+        }
+        const context = typeof row.context_id === "string" && row.context_id || "";
+        if (!previous || !context || context !== previous.context ||
+            at <= previous.at || at-previous.at > maximumGap) {
+          segment=[];segments.push(segment);
+        }
+        const point={at,value,context};
+        segment.push(point);
+        previous=point;
+      }
+      result[key]={threshold,segments};
+    }
+    return result;
+  }
+
   function createCharts(deps) {
     const {
       el,
@@ -212,6 +251,104 @@ window.AwqmDiagnosticCharts = (() => {
       return panel;
     }
 
+    function compactRfChart(report, maximumGap) {
+      const box = el("div",null,"operator-rf-sparkline");
+      const geometry = sparklineGeometry(report,maximumGap);
+      const metrics = [["utilization","사용률","util"],["interference","간섭률","interf"]];
+      if (!geometry || metrics.every(([key])=>!geometry[key].segments.length)) {
+        box.append(el("p","유효한 저장 RF 지표가 없습니다. 미측정은 0이나 정상으로 표시하지 않습니다."));
+        return box;
+      }
+      const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg");
+      svg.setAttribute("viewBox","0 0 168 34");
+      svg.setAttribute("role","img");
+      svg.setAttribute("aria-label","저장된 사용률·간섭률 관측. 끊긴 수집 구간은 연결하지 않습니다.");
+      function shape(tag,attrs) {
+        const part=document.createElementNS(ns,tag);
+        for (const [key,value] of Object.entries(attrs)) part.setAttribute(key,String(value));
+        svg.append(part);
+      }
+      const y=value=>31-value*.28;
+      const display=[];
+      for (const [key,label,css] of metrics) {
+        const {segments,threshold}=geometry[key];
+        const sampleCount=segments.reduce((sum,pts)=>sum+pts.length,0);
+        const cls="chart-"+css;
+        shape("line",{x1:2,x2:166,y1:y(threshold),y2:y(threshold),class:cls+" sparkline-threshold"});
+        let line="", dots="";
+        for (const points of segments) {
+          points.forEach(({at,value},i)=>{
+            const x=(2+164*(at-report.start)/(report.end-report.start)).toFixed(2);
+            const xy=x+","+y(value).toFixed(2);
+            line+=(i?"L":"M")+xy+" ";
+            if (points.length===1) dots+="M"+xy+" h.1 ";
+          });
+        }
+        if(line)shape("path",{d:line,class:cls});
+        if(dots)shape("path",{d:dots,class:cls+" sparkline-single"});
+        display.push(label+" "+(sampleCount?sampleCount+"건":"미측정")+" / 참고 "+threshold+"%");
+      }
+      box.append(svg,el("small",display.join(" · ")),
+        el("small","조회 범위 "+kst(report.start)+" ~ "+kst(report.end)+" KST (종료 미포함)"+
+          (report.truncated?" · 조회 상한에 도달해 일부 자료만 표시":"")));
+      return box;
+    }
+
+    function operatorMiniTrend(target,{row=false, valid=()=>true, controller, initialHours=0}={}) {
+      if(controller)target={...target,controller};
+      const box=el("details",null,"operator-mini-trend");
+      const summary=el("summary",row?"미니 추세 보기":"미니 RF 추세"+(target?.band?" · "+target.band:""));
+      const content=el("div"), bar=el("div",null,"panel-tools"), output=el("div");
+      output.setAttribute("aria-live","polite");
+      content.append(bar,output);box.append(summary,content);
+      const controls=[];
+      let nextTarget=target;
+      let hours=quickPeriods.includes(initialHours)?initialHours:1, generation=0, pending=false, retry=false, loaded=null;
+      box._updateTarget=value=>{
+        nextTarget=value;
+        if(!box.open)target=nextTarget;
+      };
+      const scoped=(active)=>!isExpired()&&box.isConnected&&box.open&&valid()&&active===generation;
+      async function load() {
+        if (!box.open || !valid() || isExpired())return;
+        const attempt=++generation;
+        for (const [period,b] of controls)b.setAttribute("aria-pressed",String(period===hours));
+        if (pending){retry=true;return;}
+        const q=quickRfHistory(target,hours);
+        if (!q){output.replaceChildren(el("p","유효한 기준 Radio 관측 시각이 없습니다."));return;}
+        if (loaded?.query===String(q)){output.replaceChildren(compactRfChart(loaded.report,loaded.gap));return;}
+        output.replaceChildren(el("p","저장 RF 지표 조회 중"));
+        pending=true;
+        try {
+          const report=await request("/api/history?"+q);
+          if (!scoped(attempt))return;
+          if (report.radio_id!==target.id || report.start!==Number(q.get("start")) ||
+              report.end!==Number(q.get("end")) || report.resolution!=="raw")throw Error("history scope mismatch");
+          const cadence=target.controller_radio_status?.sample_radio_interval;
+          const gap=Number.isFinite(cadence)&&cadence>0?Math.min(360,cadence+Math.min(10,cadence/4)):0;
+          loaded={query:String(q),report,gap};
+          output.replaceChildren(compactRfChart(report,gap));
+        } catch {
+          if (scoped(attempt))output.replaceChildren(el("p","저장 RF 지표를 불러오지 못했습니다. 다시 선택해 주세요."));
+        } finally {
+          pending=false;
+          if(retry){retry=false;if(box.open&&box.isConnected)void load();}
+        }
+      }
+      for(const period of quickPeriods){
+        const b=el("button",period+"시간");b.type="button";
+        b.setAttribute("aria-pressed",String(period===hours));
+        b.onclick=()=>{hours=period;void load();};
+        controls.push([period,b]);bar.append(b);
+      }
+      box.addEventListener("toggle",()=>{
+        if(box.open&&box.isConnected)void load();
+        else{generation++;retry=false;target=nextTarget;}
+      });
+      if(initialHours)box.open=true;
+      return box;
+    }
+
     function historyChart(report) {
       const box = el("section", null, "history-chart");
       box.append(el("h3", "채널 사용률·간섭률 추세"));
@@ -362,6 +499,7 @@ window.AwqmDiagnosticCharts = (() => {
       neighborPanel,
       jobsPanel,
       historyChart,
+      operatorMiniTrend,
       physicalApPanel,
       drawTrend,
       manualAttempts,
@@ -372,6 +510,8 @@ window.AwqmDiagnosticCharts = (() => {
   return {
     jobLabels,
     jobReasons,
-    createCharts
+    createCharts,
+    sparklineGeometry,
+    quickRfHistory
   };
 })();

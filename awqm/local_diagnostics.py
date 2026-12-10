@@ -21,6 +21,8 @@ from .cluster import (
 from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
 from .field_validation import fingerprint
+from .fs_safe import cleanup_stale_temp_files
+from .health_metrics import HealthSampler
 from .observed_defaults import ObservedRadio
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
@@ -28,7 +30,7 @@ from .manual_jobs import ManualReservations, ReservationRejected, load_manual_po
 from .selected_history import SelectedHistory
 from .service_config import Config, Target, fixed_local, safe_path, core_only_enabled
 from .service_runtime import DashboardPublication, build_diagnostic_runtime
-from .storage import Store, disk_level
+from .storage import DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection, Store, disk_level_with_recovery, require_supported_schema
 from .worker import DIAGNOSTIC_COMMANDS, CLUSTER_PERIOD_POLLS
 
 RADIO = "show ap radio-summary"
@@ -77,6 +79,7 @@ class _ReadStore(Store):
         db = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=2)
         try:
             db.execute("PRAGMA query_only=ON")
+            require_supported_schema(db)
             yield db
         finally:
             db.close()
@@ -166,12 +169,15 @@ class LocalDiagnostics:
         self._error = None
         self._level = "unknown"
         self._last_status = {}
+        self._health = HealthSampler("desktop")
         self._bindings = {}
         self._captures = None
         self.focus_host = None
         self.focus_enabled = lambda: False
         try:
             self._restore_view()
+        except (FutureDatabaseSchema, DatabaseIntegrityFailure) as exc:
+            self._fail(exc.code)
         except (ValueError, OSError, sqlite3.Error) as exc:
             self._fail(type(exc).__name__)
 
@@ -215,6 +221,10 @@ class LocalDiagnostics:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
                     "storage_error":self._error, "writer_active":self._runtime is not None}
 
+    def tray_disk_protection(self):
+        # Atomic reference read; do not block the Windows UI on storage locks.
+        return self._error == "disk_protection"
+
     def _fail(self, reason):
         self._error = reason
         self._view.publish({"paused":True, "storage_error":reason}, available=False)
@@ -222,14 +232,16 @@ class LocalDiagnostics:
     def _check_disk(self):
         mount = next(p for p in (self.root, *self.root.parents) if p.exists())
         usage = self._usage(mount)
-        self._level = disk_level(usage.free, usage.total)
+        self._level = disk_level_with_recovery(self._level, usage.free, usage.total)
         if self._level == "critical":
             self._fail("disk_protection")
-            raise RuntimeError("진단 저장 공간 부족 · 수집 중지")
+            raise ObservationDiskProtection("진단 저장 공간 부족 · 수집 중지")
+        if self._error == "disk_protection":
+            self._error = None
 
     def check_ready(self):
         with self._lock:
-            if self._runtime is None or self._error:
+            if self._runtime is None or self._error not in (None, "disk_protection"):
                 raise RuntimeError("진단 저장소 확인 필요")
             try:
                 self._check_disk()
@@ -268,6 +280,9 @@ class LocalDiagnostics:
                 if self.root.exists():
                     for entry in self.root.iterdir():
                         safe_path(self.root, entry.name)
+                    # DeviceMonitor owns the collection lease here. Never
+                    # scan user-chosen report destinations or settings roots.
+                    cleanup_stale_temp_files((self.root,))
                 def _desktop_proof(slot, ip):
                     owner = getattr(self._profiles, "__self__", None)
                     if owner is not None and hasattr(owner, "host_key_fingerprints"):
@@ -305,6 +320,9 @@ class LocalDiagnostics:
                     self._heartbeat = threading.Thread(target=self._refresh, args=(self._stop,), daemon=True,
                                                        name="AWQM-diagnostic-publication")
                     self._heartbeat.start()
+            except (FutureDatabaseSchema, DatabaseIntegrityFailure) as exc:
+                self._fail(exc.code)
+                raise RuntimeError(str(exc)) from None
             except Exception as exc:
                 self._fail(self._error or type(exc).__name__)
                 raise RuntimeError("진단 저장소를 열 수 없습니다. 저장 공간과 접근 권한을 확인하세요.") from exc
@@ -312,7 +330,7 @@ class LocalDiagnostics:
     def _refresh(self, stop):
         while not stop.wait(5):
             with self._lock:
-                if stop.is_set() or self._runtime is None or self._error:
+                if stop.is_set() or self._runtime is None or self._error not in (None, "disk_protection"):
                     continue
                 try:
                     self._check_disk()
@@ -338,6 +356,7 @@ class LocalDiagnostics:
         maintenance = self._runtime.maintenance
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
+        self._last_status["health"] = self._health.sample(self.root)
         return engine.store.new_sample_keys
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
@@ -605,12 +624,18 @@ class LocalDiagnostics:
                 if self._resources:
                     self._resources.close()
                 if self._runtime and not self._error:
+                    try:
+                        self._check_disk()
+                    except ObservationDiskProtection:
+                        # Closing resources was still required, but don't open a
+                        # new writer just to replay or checkpoint while critical.
+                        return
                     store = self._runtime.engine.store
                     store.recover()
                     with store._db(self.root / "core.db", full_sync=True) as db:
                         db.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except Exception as exc:
-                self._fail(type(exc).__name__)
+                self._fail(exc.code if isinstance(exc, ObservationDiskProtection) else type(exc).__name__)
                 raise
             finally:
                 if self._runtime is not None:

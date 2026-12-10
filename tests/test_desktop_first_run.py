@@ -7,6 +7,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
+from awqm.desktop_app import Dashboard
 from awqm.device_profiles import Profiles
 from awqm.device_web import DeviceWeb
 from awqm.maintenance import verified_backup
@@ -14,6 +15,18 @@ from awqm.storage import Store
 
 
 class DesktopFirstRunTests(unittest.TestCase):
+    def test_first_controller_landing_reuses_the_local_admin_origin_only(self):
+        with Dashboard() as dashboard:
+            dashboard.local_port = 8765
+            root = "http://127.0.0.1:8765/"
+            self.assertEqual(dashboard.browser_url(root, first_controller=True).split("#")[0],
+                             root + "devices")
+            self.assertEqual(dashboard.browser_url(root).split("#")[0], root)
+            remote = "https://awqm.example.test/"
+            self.assertEqual(dashboard.browser_url(remote, first_controller=True), remote)
+            dashboard.service_origin = remote
+            self.assertEqual(dashboard.browser_url(remote, first_controller=True), remote)
+
     def test_read_before_first_device_creates_only_operator_metadata(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "desktop"

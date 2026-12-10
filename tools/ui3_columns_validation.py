@@ -1,4 +1,5 @@
 """Synthetic Chromium checks of UI 3 observation tabs, table preferences and expired scopes."""
+from tools.ui3_routes import open_secondary
 import json
 import tempfile
 from contextlib import ExitStack
@@ -23,10 +24,11 @@ def check_observations(browser, url):
         page.locator('#nav [data-view="observations"]').click()
         tabs = page.locator("#obs-hub [role=tab]")
         expect(tabs).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
+        page.locator("#obs-radio-filter-details > summary").click()
         scope = page.locator("#obs-hub-wlc")
         scope.select_option("WLC-1")
         expect(page.locator("#global-wlc")).to_have_value("WLC-1")
-        page.locator('#nav [data-view="diagnostics"]').click()
+        open_secondary(page, "diagnostics")
         expect(page.locator("#diag-wlc-filter")).to_have_value("WLC-1")
         page.locator("#diag-wlc-filter").select_option("")
         expect(page.locator("#global-wlc")).to_have_value("")
@@ -39,9 +41,61 @@ def check_observations(browser, url):
         expect(tabs.nth(2)).to_be_focused()
         radio = page.locator('#obs-hub table[data-column-schema="obs-radios"]')
         expect(radio.locator("tbody tr")).to_have_count(50)
+        assert radio.locator("progress.radio-metric-bar").count() > 0, "missing measured Radio bars"
+        expect(radio.locator("tbody .radio-reference-badge")).to_have_count(50)
+        scroll_box = radio.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]")
+        top = page.get_by_role("button", name="맨 위로")
+        expect(top).to_be_hidden()
+        scroll_box.evaluate("node => {node.scrollTop = 470;}")
+        expect(top).to_be_visible()
+        assert scroll_box.evaluate("""node => {
+          const th = node.querySelector('th:not([hidden])');
+          return getComputedStyle(th).position === 'sticky' &&
+            getComputedStyle(th).zIndex === '5' &&
+            Math.abs(th.getBoundingClientRect().top - node.getBoundingClientRect().top) <= 3;
+        }"""), "Radio heading did not stick to its scroll container"
+        top.click()
+        expect(top).to_be_hidden()
+        page.wait_for_function("node => node.scrollTop === 0", arg=scroll_box.element_handle())
+
         expect(radio.locator("thead th", has_text="NF dBm")).to_be_hidden()
         expect(radio.locator("thead th", has_text="관측 상태")).to_be_visible()
+        expected = ["AP명","대역 / 채널","채널 사용률 (%)","간섭률 (%)","연결 단말 수","관측 상태"]
+        expect(radio.locator("thead th:visible")).to_have_text(expected)
+        page.set_viewport_size({"width":1366,"height":768})
+        assert radio.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
+            "n => n.scrollWidth <= n.clientWidth + 1"), "default Radio columns overflow at 1366px"
+        page.locator("#obs-tab-ap").click()
+        physical=page.locator('table[data-column-schema="obs-ap"]')
+        expect(physical.locator("thead th:visible")).to_have_text([
+            "AP명","대역 / 채널","채널 사용률 최대 (%)","간섭률 최대 (%)","Radio 최대 단말 수","관측 상태"])
+        assert physical.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]").evaluate(
+            "n => n.scrollWidth <= n.clientWidth + 1"), "default AP columns overflow at 1366px"
+        expect(page.locator(".obs-radio-count")).to_contain_text("물리 AP")
+        with page.expect_request(lambda request: request.url.endswith("/api/desktop/analysis")
+                                 and "/api/observations/aps?" in request.post_data_json["source"]
+                                 and "quick=attention" in request.post_data_json["source"]):
+            page.get_by_role("button",name="주의/위험만").click()
+        expect(page.locator(".obs-radio-count")).to_contain_text("주의/위험만")
+        page.locator(".obs-radio-count").get_by_role("button",name="모든 필터 해제").click()
+        expect(page.locator('[data-radio-quick=""]')).to_have_attribute("aria-pressed","true")
+        page.locator("#obs-tab-radios").click()
+
+        expect(page.locator(".obs-radio-count")).to_contain_text("저장된 Radio")
+        page.locator('[data-operator-band="5GHz"]').click()
+        expect(page.locator("#obs-hub-band")).to_have_value("5GHz")
+        with page.expect_request(lambda request: request.url.endswith("/api/desktop/analysis")
+                                 and "quick=high_utilization" in request.post_data_json["source"]) as req:
+            page.get_by_role("button",name="사용률 75%↑").click()
+        assert "band=5GHz" in req.value.post_data_json["source"]
+        expect(page.locator(".obs-radio-count")).to_contain_text("사용률 75%↑")
+        page.locator(".obs-radio-count").get_by_role("button",name="모든 필터 해제").click()
+        expect(page.locator('[data-operator-band=""]')).to_have_attribute("aria-pressed","true")
+        expect(page.locator('[data-radio-quick=""]')).to_have_attribute("aria-pressed","true")
         query = page.locator("#obs-hub-query")
+        query.fill("NO-SUCH-AWQM-AP")
+        expect(page.locator(".obs-radio-count")).to_contain_text("조건 일치 0개")
+        expect(page.locator(".obs-radio-count").get_by_role("button",name="모든 필터 해제")).to_be_visible()
         query.fill("DEMO-BROWSER-0001")
         query.press("Enter")
         expect(radio.locator("tbody tr")).to_have_count(1)
@@ -135,9 +189,9 @@ def check_new_defaults(browser):
         page.set_content('<body data-host="service"></body>')
         page.add_script_tag(path=Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js")
         defaults = {
-            "obs-wlc": (10, [6, 7]), "obs-ap": (9, [2, 4]),
+            "obs-wlc": (10, [6, 7]), "obs-ap": (12, [0, 2, 3, 4, 5, 6]),
             "obs-ssids": (9, [5, 7]), "obs-client": (15, [4, 5, 6, 9]),
-            "obs-radios": (14, []),
+            "obs-radios": (14, [0, 2, 4, 5, 7, 8]),
         }
         for key, (count, visible) in defaults.items():
             data = page.evaluate("""args => {
@@ -148,8 +202,8 @@ def check_new_defaults(browser):
               return [...wrap.querySelectorAll("th")].map(n=>n.hidden);
             }""", [key, count])
             assert len(data) == count and all(not data[i] for i in visible), (key, data)
-            if key == "obs-radios":
-                assert data[6], "default NF column became visible"
+            if key in ("obs-radios","obs-ap"):
+                assert [i for i, hidden in enumerate(data) if not hidden] == visible, (key, data)
     finally:
         page.close()
 
