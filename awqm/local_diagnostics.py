@@ -608,15 +608,17 @@ class LocalDiagnostics:
                     # while allowing its writer/lease cleanup to complete.
                     self._fail(self._error or type(exc).__name__)
 
-    def recovery_released(self, slot_id):
-        """A stalled worker may restart only after its writer and borrowed shell are quiescent."""
+    def recovery_state(self, slot_id):
+        """Only shared pending receipts can be retried after the target shell has detached."""
         with self._lock:
             if self._error:
-                return False
+                return "unconfirmed"
             if self._runtime is None:
-                return True
+                return "released"
             worker = self._runtime.engine.workers.get(slot_id)
-            return (worker is None or worker.session is None) and self._runtime.engine.store.pending_count() == 0
+            if worker is not None and worker.session is not None:
+                return "unconfirmed"
+            return "pending_writes" if self._runtime.engine.store.pending_count() else "released"
 
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""

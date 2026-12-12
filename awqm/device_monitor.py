@@ -31,6 +31,7 @@ DEFAULT_MAX_CONCURRENT_LOGINS = 4
 DEFAULT_MAX_CONCURRENT_POLLS = 4
 DEFAULT_MAX_SESSIONS = 64
 MIN_ROUND_COOLDOWN = 15
+RECOVERY_DRAIN_RECHECKS = (1, 2, 4)
 
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
@@ -649,12 +650,14 @@ class DeviceMonitor:
 
     def _stop_locked(self, id):
         token = None
-        if slot := self._slots.get(id):
+        slot = self._slots.get(id)
+        recovering = slot is not None and slot.recovery_due is not None
+        if slot is not None:
             token = slot.active_token
             slot.cancel()
             self._changed.notify_all()
         state = self._states.get(id)
-        if state and state["running"]:
+        if state and (state["running"] or recovering):
             self._states[id] = dict(state, status="중지됨", running=False,
                 connection="연결 중단", retry_at=None, next_poll_at=None, current_command=None,
                 stale=state["observed_at"] is not None)
@@ -848,14 +851,23 @@ class DeviceMonitor:
                                max(0, slot.recovery_due - time.monotonic()))
         if slot.recovery_due is None or self._closed:
             return
-        slot.recovery_due = None
-        if (slot.pending is not None or self._owner_failed or dev_id in self._isolated_slots
-                or slot.session is not None or (self._login_disallowed(request[4]) and not request[10])):
-            self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
-            return
+        def superseded():
+            return slot.recovery_due is None or self._closed or slot.pending is not None
+
         try:
-            if self.diagnostics is not None and not self.diagnostics.recovery_released(dev_id):
-                raise RuntimeError("writer ownership unconfirmed")
+            for delay in (*RECOVERY_DRAIN_RECHECKS, None):
+                if superseded():
+                    return
+                if (self._owner_failed or dev_id in self._isolated_slots or slot.session is not None
+                        or (self._login_disallowed(request[4]) and not request[10])):
+                    raise RuntimeError("collection ownership unconfirmed")
+                release = self.diagnostics.recovery_state(dev_id) if self.diagnostics is not None else "released"
+                if release == "released":
+                    break
+                if release != "pending_writes" or delay is None:
+                    raise RuntimeError("writer ownership unconfirmed")
+                self._changed.wait_for(superseded, timeout=delay)
+            slot.recovery_due = None
             if len(self._slots) == 1:
                 # Release even the shared DB/file and machine lease when this worker was its last user.
                 if self.diagnostics is not None:
@@ -868,6 +880,7 @@ class DeviceMonitor:
                 if self.diagnostics is not None:
                     self.diagnostics.open_writer(request[0])
         except Exception as exc:
+            slot.recovery_due = None
             record_suppressed_exception("collection_watchdog.release_check", exc)
             self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
             self._states[dev_id] = dict(self._states[dev_id], status="수집 복구 보류 · 소유권 확인 필요")

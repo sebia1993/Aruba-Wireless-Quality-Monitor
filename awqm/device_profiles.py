@@ -280,13 +280,17 @@ class Profiles:
             db.execute("INSERT INTO desktop_settings(id, interval) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET interval=excluded.interval", (seconds,))
 
     def dashboard_port(self):
-        if not (self.root / "devices.sqlite3").exists():
+        path = self.root / "devices.sqlite3"
+        if not path.exists():
             return 0
-        with self._lock, self._database() as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_port'").fetchone():
-                return 0
-            row = db.execute("SELECT port FROM desktop_port WHERE id=1").fetchone()
-            return row[0] if row else 0
+        try:
+            with self._lock, closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_port'").fetchone():
+                    return 0
+                row = db.execute("SELECT port FROM desktop_port WHERE id=1").fetchone()
+                return row[0] if row else 0
+        except sqlite3.Error:
+            raise RuntimeError("저장한 로컬 포트를 읽을 수 없습니다.") from None
 
     def set_dashboard_port(self, port):
         if type(port) is not int or not 0 <= port <= 65535:

@@ -8,11 +8,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from awqm.device_monitor import DeviceMonitor, _Slot
-from awqm.maintenance import Maintenance
+from awqm.maintenance import Maintenance, verify as verify_backup
 from awqm.retention import RawHistoryChoice
 from awqm.storage import day_start
 from test_device_monitor import Session, profile, until
-from test_retention import DAY, prepare
+from test_retention import DAY, prepare, sample
 
 
 class RawHistoryChoiceTests(unittest.TestCase):
@@ -38,6 +38,51 @@ class RawHistoryChoiceTests(unittest.TestCase):
             self.assertTrue(list((root / "backup").glob("aggregate-*")))
             store.close()
 
+    def test_held_day_cools_down_without_blocking_next_day_or_changed_window(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store, _ = prepare(root, open_incident=True)
+            next_day = "20261102"
+            now = day_start("20261118")
+            store.save(sample(day_start(next_day) + 3600))
+            store.aggregate_day(next_day, now)
+            choice = RawHistoryChoice(root)
+            choice.set(7)
+            maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice)
+            with patch("awqm.maintenance.verify", wraps=verify_backup) as verify:
+                self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+                self.assertEqual(maint.tick(force=True)["retention"], "retired")
+                self.assertFalse((store.root / f"radio_{next_day}.db").exists())
+                self.assertEqual(maint.tick(force=True)["retention"], "cooldown")
+                self.assertEqual(verify.call_count, 0)  # Creation already checked and hashed the copies.
+                choice.set(14)
+                self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+                now += 86401
+                self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+                self.assertEqual(verify.call_count, 1)
+                self.assertTrue((store.root / f"radio_{DAY}.db").exists())
+            store.close()
+
+    def test_changed_backup_refuses_deletion_and_rate_limits_full_checks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            store, _ = prepare(root, open_incident=True)
+            now = day_start("20261210")
+            choice = RawHistoryChoice(root)
+            maint = Maintenance(store, root / "backup", clock=lambda: now, core_only=True, raw_history_choice=choice)
+            choice.set(7)
+            self.assertEqual(maint.tick(force=True)["retention"], "open_incident_evidence")
+            backup = root / "backup" / maint.state["raw_history_backup"]
+            with (backup / "core.db").open("ab") as output:
+                output.write(b"fixture corruption")
+            with patch("awqm.maintenance.verify", wraps=verify_backup) as verify:
+                for days in (14, 30):
+                    choice.set(days)
+                    self.assertEqual(maint.tick(force=True)["status"], "failed")
+                self.assertEqual(verify.call_count, 1)
+            self.assertTrue((store.root / f"radio_{DAY}.db").exists())
+            store.close()
+
     def test_open_incident_and_disk_protection_hold_the_expired_day(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -56,12 +101,14 @@ class RawHistoryChoiceTests(unittest.TestCase):
 
 
 class CollectionRecoveryTests(unittest.TestCase):
-    def exercise_stall(self, *, manual_stop=False, unconfirmed=False):
+    def exercise_stall(self, *, manual_stop=False, unconfirmed=False, release_states=None):
         log = []
         first_poll = threading.Event()
         closing = threading.Event()
         allow_close = threading.Event()
         recovered = threading.Event()
+        releases = iter(release_states or ["released"])
+        release_reads = []
 
         class StalledSession(Session):
             def close(self):
@@ -86,7 +133,10 @@ class CollectionRecoveryTests(unittest.TestCase):
             def close_writer(self): log.append("writer-closed")
             def disconnect(self, dev_id, session): log.append("db-detached")
             def check_ready(self): pass
-            def recovery_released(self, dev_id): return "db-detached" in log
+            def recovery_state(self, dev_id):
+                assert "db-detached" in log
+                release_reads.append(dev_id)
+                return next(releases)
             def status(self): return {"storage_error": None}
 
         def factory(*args, **kwargs):
@@ -100,7 +150,7 @@ class CollectionRecoveryTests(unittest.TestCase):
             return {}
 
         monitor = DeviceMonitor(factory, diagnostics=Diagnostics(), owner_factory=owner)
-        with patch.object(monitor, "_poll", side_effect=poll):
+        with patch.object(monitor, "_poll", side_effect=poll), patch("awqm.device_monitor.RECOVERY_DRAIN_RECHECKS", (0.01, 0.02)):
             try:
                 monitor.start(profile(), "fixture").result(3)
                 self.assertTrue(first_poll.wait(3))
@@ -114,9 +164,14 @@ class CollectionRecoveryTests(unittest.TestCase):
                 if manual_stop:
                     monitor.stop(profile().id)
                 allow_close.set()
-                if manual_stop or unconfirmed:
+                if manual_stop or unconfirmed or (release_states and release_states[-1] != "released"):
                     until(lambda: not monitor._slots)
                     self.assertEqual(log.count("connected"), 1)
+                    if manual_stop:
+                        self.assertEqual(monitor.state(profile().id)["status"], "중지됨")
+                    if release_states:
+                        self.assertEqual(monitor.recovery_log()[-1]["code"], "COLLECTION_RECOVERY_HELD")
+                        self.assertEqual(len(release_reads), len(release_states))
                 else:
                     self.assertTrue(recovered.wait(3))
                     self.assertEqual(log[:9], ["lease-acquired", "writer-open", "connected", "ssh-released",
@@ -129,6 +184,11 @@ class CollectionRecoveryTests(unittest.TestCase):
 
     def test_stalled_collection_waits_for_ssh_writer_and_lease(self):
         self.exercise_stall()
+
+    def test_only_shared_transient_writes_get_a_bounded_recheck(self):
+        self.exercise_stall(release_states=["pending_writes", "released"])
+        self.exercise_stall(release_states=["pending_writes"] * 3)
+        self.exercise_stall(release_states=["unconfirmed"])
 
     def test_operator_stop_cancels_pending_recovery(self):
         self.exercise_stall(manual_stop=True)

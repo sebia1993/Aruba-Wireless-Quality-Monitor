@@ -12,7 +12,6 @@ from .desktop_endpoint import approved_endpoint
 from .desktop_browser import DesktopBrowser
 from .desktop_panels import DesktopPanels
 from . import desktop_preferences
-from .device_profiles import Profiles
 from .desktop_web import desktop_server
 from .internal_diagnostics import install_runtime_crash_guards, record_suppressed_exception
 from .tray_icon import TrayIcon, tray_asset_dir
@@ -45,7 +44,7 @@ TRAY_HELP_TEXT = (
 class Dashboard:
     def __init__(self):
         self.resources = ExitStack()
-        self.profiles = Profiles()
+        self._profiles = None
         self.local_port = None
         self.service_origin = None
         self.settings_token = secrets.token_urlsafe(32)
@@ -58,6 +57,13 @@ class Dashboard:
 
     def __enter__(self):
         return self
+
+    @property
+    def profiles(self):
+        if self._profiles is None:
+            from . import device_web
+            self._profiles = device_web.Profiles()
+        return self._profiles
 
     def close(self):
         with self._close_lock:
