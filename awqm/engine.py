@@ -34,6 +34,8 @@ from .client_count_aggregation import (
     evaluate_association_freshness,
 )
 from .cluster_load import verified_active_ap_fallback
+from .service_collection_watch import ServiceCollectionWatch
+from .worker import ControllerWorker
 import json
 
 class Engine:
@@ -687,6 +689,19 @@ class Engine:
                 "controllers":{k:self.outcomes.get(k,{"status":"waiting"}) for k in self.workers}}
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
+                    if isinstance(w, ControllerWorker):
+                        if w.service_collection_watch is None:
+                            w.service_collection_watch = ServiceCollectionWatch(w.clock, w.wall)
+                        watch = w.service_collection_watch
+                        hold = watch.hold(w, inflight=name in self.inflight,
+                                          committed=name not in self.selected_pending,
+                                          eligible=name not in maintenance_blocked and not w.blocked
+                                          and not w.maintenance_requested and not w.schedule.paused)
+                        status = watch.status()
+                        if status is not None:
+                            self.last_result.setdefault("collection_recovery", {})[name] = status
+                        if hold:
+                            continue
                     if name not in maintenance_blocked and name not in self.inflight and now>=self.next_tick.get(name,0):
                         cluster_load=bool(self.cluster_monitor and self.cluster_monitor.is_representative(name))
                         if self.selected_history:

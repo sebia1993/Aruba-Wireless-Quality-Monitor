@@ -168,6 +168,7 @@ class ControllerWorker:
         self.detail_disabled=set()
         self.detail_outcomes={}
         self.last_heartbeat=self.clock()
+        self.service_collection_watch = None
         self.maintenance_requested=False
         # Private, immutable last-success identity frames. Readers never
         # acquire another worker's lock while a CLI is running.
@@ -583,7 +584,12 @@ class ControllerWorker:
                 prev_success_at = (prev_success.diagnostics or {}).get("last_success_at")
             was_ssh=isinstance(self.session, ShellSession)
             try:
-                reply=receive_reply(self.session,p.name,timeout=p.timeout)
+                if self.service_collection_watch is None:
+                    reply=receive_reply(self.session,p.name,timeout=p.timeout)
+                else:
+                    period = self.schedule.interval(p, self.clock())
+                    with self.service_collection_watch.command(self.session, p.timeout, period):
+                        reply=receive_reply(self.session,p.name,timeout=p.timeout)
             except Exception as exc:
                 self.schedule.finish(self.clock())
                 self._failed(type(exc).__name__)
