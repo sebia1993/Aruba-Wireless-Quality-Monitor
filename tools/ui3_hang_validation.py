@@ -1,5 +1,6 @@
 """Exercise operator actions and masked downloads through both loopback hosts."""
 from contextlib import ExitStack, contextmanager
+import argparse
 from ipaddress import IPv4Network
 import json
 from pathlib import Path
@@ -149,4 +150,10 @@ def run():
 
 
 if __name__ == "__main__":
-    print(json.dumps(run()))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    evidence = json.dumps(run(), ensure_ascii=False)
+    if args.output:
+        args.output.write_text(evidence + "\n", encoding="utf-8")
+    print(evidence)
