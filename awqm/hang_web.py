@@ -47,7 +47,7 @@ def _header(row, view):
     keys = ("incident_id", "stage", "service_impact", "entry_reason", "symptom_flags",
             "diag_class", "close_reason", "first_auto_utc", "first_report_utc",
             "first_registered_utc", "first_observed_utc", "service_recovered_utc",
-            "recovered_utc", "closed_utc", "current_revision", "updated_utc")
+            "recovered_utc", "closed_utc", "current_revision", "updated_utc", "lead_class")
     result = {key: row.get(key) for key in keys}
     result["ap_name"] = None
     with view.lock:
@@ -62,7 +62,11 @@ def read(path, view, audit, *, owners=None):
     ledger = HangStore(view.store, readonly=True)
     if path.path == "/api/hang/summary":
         query_fields(path, ())
-        return 200, {"groups": ledger.summary()}
+        result = {"groups":ledger.summary()}
+        counts = ledger.lead_counts()
+        if counts:
+            result["lead_counts"] = counts
+        return 200,result
     if path.path in {"/api/hang/detail", "/api/hang/export"}:
         q = query_fields(path, {"id"}, {"revision"} if path.path.endswith("/detail") else ())
         audit("hang_detail" if path.path.endswith("/detail") else "hang_export")

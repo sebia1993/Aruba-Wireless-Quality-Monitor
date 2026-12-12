@@ -14,6 +14,9 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     H03_CLIENT_ANOMALY:"단말 활동 이상", H04_RADIO_ERROR:"Radio 오류", H05_TARGET_TIMEOUT:"대상 조회 시간 초과",
     WLC_ASSOC_FAILURE:"WLC 접속 실패 관측", OPERATOR_REPORT:"운영자 신고",
     COMMON_SERVICE:"공통 서비스 영향", CPU_UNKNOWN:"CPU 측정 대기", CPU_PROTECTED:"CPU 보호 중",
+    BEFORE_REPORT:"신고 전 자동 발견", SAME_TIME:"신고와 동시", AFTER_REPORT:"신고 후 자동 발견",
+    NO_REPORT:"자동 관측만 있음", REPORT_ONLY:"신고만 있음", REPORT_TIME_UNKNOWN:"실제 신고 시각 미확인",
+    TIME_INCONSISTENT:"시각 불일치", SYMPTOM_UNMATCHED:"자동 관측과 신고 증상 일치 미확인",
     WLC_BUDGET:"WLC 조회 시간 예산 소진", SLOT_INTERVAL:"다음 조회 시각 대기", QUEUED:"조사 대기 중",
     build_unverified:"장비 빌드 미확인", trust_required:"호스트 키 승인 필요", key_changed:"호스트 키 변경",
     awaiting_role:"역할 판정 대기", mapping_unavailable:"현장 역할 매핑 없음", verified:"현장 등록값 일치"
@@ -126,6 +129,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
           ["실제 최초 신고 접수",time(item.first_report_utc)],["최초 신고 등록",time(item.first_registered_utc)],
           ["마지막 유효 관측",time(item.last_valid_utc)],["관측상 회복",time(item.recovered_utc)],
           ["서비스 복구 확인",time(item.service_recovered_utc)],
+          ["신고 대비 자동 발견",label(item.lead_class)],
           ["실제 신고 접수 − 자동 후보 저장",Number.isFinite(item.lead_seconds)?item.lead_seconds+"초":"미측정"]
         ]),download);
       const measurements={client_count:"현재 단말 수",baseline:"기준선",baseline_samples:"기준 표본",observed_members:"관측 대상",
@@ -148,6 +152,17 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   function list(parent, {anchor=null, group=null}={}) {
     const rows=el("div"), selected=el("div"), status=el("p");
     status.setAttribute("role","status"); parent.append(status,rows,selected);
+    if (!anchor && !group) {
+      const counts=el("div");
+      parent.append(button("전체 사건의 신고 대비 발견 집계", async()=>{
+        try {
+          const summary=await read("/api/hang/summary");
+          if(!usable(counts))return;
+          const items=Object.entries(summary.lead_counts||{}).map(([kind,n])=>[label(kind),String(n)]);
+          counts.replaceChildren(items.length?table(["분류","사건 수"],items):el("p","집계할 사건이 없습니다."));
+        } catch { if(usable(counts))counts.textContent="집계를 조회할 수 없습니다."; }
+      }),counts);
+    }
     let offset=0, serial=0;
     const load=async()=>{
       const ticket=++serial;

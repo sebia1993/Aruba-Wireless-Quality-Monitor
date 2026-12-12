@@ -103,12 +103,43 @@ def _rows(db, sql, args=()):
     return [dict(zip(keys, row)) for row in cursor]
 
 
-def _header(row):
+_LEAD_FACTS = """SELECT i.first_auto_utc,i.first_report_utc,i.first_registered_utc,
+    i.first_observed_utc,i.closed_utc,
+    (SELECT e.event_type FROM hang_events e WHERE e.incident_id=i.incident_id AND e.event_type IN
+     ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING','H03_CLIENT_ANOMALY','H04_RADIO_ERROR',
+      'H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE') ORDER BY e.revision LIMIT 1) AS auto_reason,
+    (SELECT group_concat(DISTINCT a.symptom_type) FROM hang_operator_actions a
+     WHERE a.incident_id=i.incident_id AND a.action_type='REPORT'
+     AND a.action_utc=i.first_report_utc AND a.created_utc>=a.action_utc) AS first_symptoms
+    FROM hang_incidents i"""
+
+
+def _lead_result(facts):
+    auto, report, registered, observed, closed, reason, symptoms = facts
+    if auto is None:
+        return "REPORT_ONLY", None
+    if observed is None or observed > auto or (closed is not None and auto > closed):
+        return "TIME_INCONSISTENT", None
+    if registered is None and report is None:
+        return "NO_REPORT", None
+    if report is None:
+        return "REPORT_TIME_UNKNOWN", None
+    if not symptoms or (closed is not None and report > closed):
+        return "TIME_INCONSISTENT", None
+    symptom = {"H03_CLIENT_ANOMALY":"DATA_STALL","WLC_ASSOC_FAILURE":"CONNECTION_FAILURE"}.get(reason)
+    if not symptom or symptom not in symptoms.split(","):
+        return "SYMPTOM_UNMATCHED", None
+    seconds = report-auto
+    if seconds == 0:
+        return "SAME_TIME", seconds
+    return ("BEFORE_REPORT" if seconds > 0 else "AFTER_REPORT"), seconds
+
+
+def _header(db, row):
     if row:
         row["symptom_flags"] = json.loads(row["symptom_flags"])
-        first = row["first_report_utc"]
-        auto = row["first_auto_utc"]
-        row["lead_seconds"] = first - auto if first is not None and auto is not None else None
+        facts = db.execute(_LEAD_FACTS+" WHERE i.incident_id=?",(row["incident_id"],)).fetchone()
+        row["lead_class"], row["lead_seconds"] = _lead_result(facts)
     return row
 
 
@@ -328,6 +359,28 @@ class HangStore:
             db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN'
                 WHERE owner_wlc_ip=? AND observation_quality='OBSERVED'""", (owner,))
 
+    def record_investigation_stops(self, stops):
+        """Append an optional-query interruption without changing the last WLC sample."""
+        now = _ts(self.clock())
+        with self._write() as db:
+            for (owner, ident, session, started, reason), (ap, step) in stops.items():
+                incident = _one(db, """SELECT i.* FROM hang_incidents i JOIN hang_ap_state s
+                    ON s.active_incident_id=i.incident_id AND s.ap_key=i.ap_key
+                    WHERE i.incident_id=? AND s.ap_key=? AND s.owner_wlc_ip=? AND s.session_gen=?
+                    AND i.closed_utc IS NULL""", (ident, ap, owner, session))
+                if not incident:
+                    continue
+                run = _key(ident, session, started)
+                dedupe = _key(ap, None, step, run, reason)
+                if db.execute("SELECT 1 FROM hang_events WHERE dedupe_key=?", (dedupe,)).fetchone():
+                    continue
+                _event(db, incident, radio=None, kind=reason, source=step, run=run, observed=now,
+                       device=None, evidence={}, now=now)
+                _save_header(db, incident)
+                db.execute("UPDATE hang_ap_state SET latest_revision=? WHERE active_incident_id=?",
+                           (incident["current_revision"], ident))
+            self._limits(db, now)
+
     @contextmanager
     def _read(self):
         if not self.path.is_file():
@@ -480,7 +533,7 @@ class HangStore:
             if replay:
                 if not hmac.compare_digest(replay["request_hash"], digest):
                     raise HangConflict("HANG_REQUEST_ID_REUSED")
-                return _header(_one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (replay["incident_id"],)))
+                return _header(db,_one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (replay["incident_id"],)))
             if ident:
                 incident = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (ident,))
                 if incident is None:
@@ -546,7 +599,7 @@ class HangStore:
                 state["updated_utc"] = now
                 _save_state(db, state)
             self._limits(db, now)
-            return _header(incident)
+            return _header(db,incident)
 
     @staticmethod
     def _impact(db, incident, symptoms):
@@ -586,7 +639,7 @@ class HangStore:
                 return []
             rows = _rows(db, "SELECT * FROM hang_incidents" + where +
                          " ORDER BY updated_utc DESC,incident_id LIMIT ? OFFSET ?", (*args, limit, offset))
-            return [_header(row) for row in rows]
+            return [_header(db,row) for row in rows]
 
     def detail(self, incident_id, *, revision=None, limit=100, offset=0):
         _page(limit, offset)
@@ -603,7 +656,7 @@ class HangStore:
             if revision is not None:
                 where += " AND revision=?"
                 args.append(revision)
-            row = _header(row)
+            row = _header(db,row)
             row["events"] = _rows(db, "SELECT * FROM hang_events" + where +
                                   " ORDER BY revision DESC LIMIT ? OFFSET ?", (*args, limit, offset))
             for event in row["events"]:
@@ -661,6 +714,15 @@ class HangStore:
                 MAX(last_valid_utc) AS last_valid_utc
                 FROM hang_ap_state GROUP BY cluster_group ORDER BY cluster_group""")
 
+    def lead_counts(self):
+        """Count qualifying and excluded incident headers in one read-only pass."""
+        with self._read() as db:
+            counts = {}
+            for facts in db.execute(_LEAD_FACTS) if db is not None else ():
+                status,_ = _lead_result(facts)
+                counts[status] = counts.get(status,0)+1
+            return counts
+
     def _prune(self, db, now):
         cutoff = now - self.raw_retention_days * 86400
         # Only top-level raw is retained as event-local CLI text. All normalized
@@ -714,7 +776,7 @@ class HangStore:
             row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (incident_id,)) if db else None
             if row is None:
                 raise KeyError("HANG_INCIDENT_NOT_FOUND")
-            header = _header(row)
+            header = _header(db,row)
             result = {key: header[key] for key in (
                 "entry_reason", "diag_class", "stage", "service_impact", "symptom_flags", "close_reason",
                 "first_auto_utc", "first_observed_utc", "first_report_utc", "first_registered_utc",
