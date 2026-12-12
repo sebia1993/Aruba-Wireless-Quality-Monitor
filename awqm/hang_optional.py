@@ -4,7 +4,7 @@ No vendor field map ships as verified. An adapter must supply a verified
 scope and normalized observations before any optional evidence can be used.
 """
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import re
 from threading import RLock
@@ -247,9 +247,11 @@ class OptionalSlots:
         with self.lock:
             self._expire(now)
             jobs = self.queue.setdefault(owner, deque())
-            if (profile not in plans or len(jobs) >= 20 or (owner, incident) in self.cooldown
-                    or any(j.incident == incident for j in jobs)
-                    or (owner in self.active and self.active[owner].incident == incident)):
+            crash = profile == "CRASH"
+            cooldown_key = (owner,incident,"crash") if crash else (owner,incident)
+            if (profile not in plans or len(jobs) >= 20 or cooldown_key in self.cooldown
+                    or any(j.incident == incident and (not crash or j.steps[0] == "crash_info") for j in jobs)
+                    or (not crash and owner in self.active and self.active[owner].incident == incident)):
                 return False
             steps = deque(s for s in plans[profile] if supported is None or s in supported)
             if not steps:
@@ -321,7 +323,8 @@ class OptionalSlots:
             if preempt or not job.steps or job.attempts >= 8:
                 if not preempt:
                     self.active.pop(owner, None)
-                self.cooldown[(owner, job.incident)] = now + 600
+                cooldown_key = (owner,job.incident,"crash") if step == "crash_info" else (owner,job.incident)
+                self.cooldown[cooldown_key] = now + 600
             return job.ap, step, min(10, seconds, 900 - (now - job.created))
 
 
@@ -349,22 +352,122 @@ class OptionalRuntime:
         self.failures = FailureEvidence(adapter.is_demoted, adapter.demote)
         self.packets = PacketStalls()
         self.support = DetailEvidence()
+        self.cached_support = DetailEvidence()
         self.results_lock = RLock()
         self.timeouts = {}
         self.bindings = {}
+        self.report_cursors = {}
+        self.crash_runs = {}
 
-    def observe_candidate(self, row, incident, now):
-        if (not incident or not row.get("entry_reason") or row.get("stage") != "WATCH"
+    def target_approval(self, worker, proof):
+        from .hang_roles import confirmed_md
+        policy = self.policy()
+        if (not policy.enabled or not policy.allow_targeted_detail or worker.blocked
+                or worker.maintenance_requested or not proof or confirmed_md(worker.session) != proof):
+            return None
+        approval = self.adapter.approval(proof[0])
+        if (not approval or not approval.targeted or not approval.target_opt_in or not approval.targeted_syntax
+                or approval.path(policy,proof,self.adapter.verified_build(worker),worker.wall(),
+                                 self.adapter.is_demoted(proof[0],approval.revision)) == PATH_C):
+            return None
+        return approval
+
+    def observe_candidate(self, row, incident, now, *, worker, proof, approval=None):
+        crash = row.get("event_type") == "CRASH_EDGE" and row.get("evidence",{}).get("crash_transition") == "N_TO_Y"
+        if (not incident or not proof or row.get("owner_wlc_ip") != proof[0]
+                or row.get("session_gen") != f"{worker.instance_id}:{worker.generation}"
+                or not crash and (not row.get("entry_reason") or row.get("stage") != "WATCH")
                 or row.get("evidence",{}).get("reason") == "COMMON_WLC_IMPACT"):
             return
-        proof = self.adapter.approval(row["owner_wlc_ip"])
-        if proof is None:
+        approval = approval or self.target_approval(worker,proof)
+        if not approval:
             return
-        if proof.targeted and proof.target_opt_in and self.policy().allow_targeted_detail:
-            profile = "DATA" if row["entry_reason"] == "H03_CLIENT_ANOMALY" else "JOIN"
-            recent = self.adapter.has_prior_packet_activity(proof.owner, row["ap_key"], row["session_gen"]) is True
-            self.slots.enqueue(incident, proof.owner, row["ap_key"], row["session_gen"], proof.binding(),
-                               now, profile, recent_activity=recent, supported=self.adapter.supported_steps(proof))
+        ap,session = row["ap_key"],row["session_gen"]
+        supported = {step for step in self.adapter.supported_steps(approval)
+                     if self.adapter.target_permits(worker,incident,ap,step,session)}
+        if not supported:
+            return
+        profile = "JOIN"
+        if crash:
+            run = row.get("run_id")
+            if not run or "crash_info" not in supported:
+                return
+            profile = "CRASH"
+            key = (proof[0],session,ap,run)
+            if key in self.crash_runs:
+                return
+        elif row["entry_reason"] == "H03_CLIENT_ANOMALY" or row.get("symptom_type") == "DATA_STALL":
+            profile = "DATA"
+        recent = (profile == "DATA" and self.adapter.has_prior_packet_activity(proof[0],ap,session) is True)
+        queued = self.slots.enqueue(incident,proof[0],ap,session,approval.binding(),now,profile,
+                                    recent_activity=recent,supported=supported)
+        if queued and crash:
+            self.crash_runs = {k:t for k,t in self.crash_runs.items() if 0 <= now-t < 900}
+            if len(self.crash_runs) >= 1024:
+                self.crash_runs.pop(next(iter(self.crash_runs)))
+            self.crash_runs[key] = now
+        if queued:
+            return True
+        with self.slots.lock:
+            active = self.slots.active.get(proof[0])
+            return ((proof[0],incident) in self.slots.cooldown or active is not None and active.incident == incident
+                    or any(j.incident == incident for j in self.slots.queue.get(proof[0],())))
+
+    def reconcile_reports(self, store, worker, proof, now):
+        owner, session = proof[0], f"{worker.instance_id}:{worker.generation}"
+        previous = self.report_cursors.get(owner)
+        if previous and previous[0] == session and 0 <= now-previous[3] < 5:
+            return
+        approval = self.target_approval(worker,proof)
+        if not approval:
+            self.report_cursors[owner] = (session,None,0,now,{})
+            return
+        binding = approval.binding()
+        utc = worker.wall()
+        cursor, pending = 0, {}
+        if previous and previous[:2] == (session,binding):
+            cursor = previous[2]
+            pending = {key:r for key,r in previous[4].items() if 0 <= utc-r["created_utc"] < 900}
+        if len(pending) < 32:
+            for report in store.recent_reports(owner,session,cursor,utc,32-len(pending)):
+                cursor = report["action_id"]
+                pending[cursor] = report
+        eligible = self.adapter.open_targets(owner) if pending else set()
+        for key,report in list(pending.items()):
+            row = dict(ap_key=report["ap_key"],owner_wlc_ip=owner,session_gen=session,stage="WATCH",
+                       entry_reason="OPERATOR_REPORT",symptom_type=report["symptom_type"])
+            if (row["ap_key"] not in eligible or
+                    self.observe_candidate(row,report["incident_id"],now,worker=worker,proof=proof,approval=approval)):
+                del pending[key]
+        self.report_cursors[owner] = (session,binding,cursor,now,pending)
+
+    def cached_crash_edges(self, worker, proof, reading):
+        """Accept only an admitted field decoder's normalized markers from an existing receipt."""
+        from .hang_support import DetailSample
+        from itertools import islice
+        decoder = getattr(self.adapter,"cached_crash_markers",None)
+        if (not callable(decoder) or not reading or reading.status != "success" or not reading.run_id
+                or reading.received_mono is None or reading.generation != worker.generation):
+            return []
+        approval = self.target_approval(worker,proof)
+        if not approval or "crash_info" not in self.adapter.supported_steps(approval):
+            return []
+        session = f"{worker.instance_id}:{worker.generation}"
+        open_aps = self.adapter.open_targets(proof[0])
+        if not open_aps:
+            return []
+        rows = []
+        for s in islice(decoder(worker,reading,open_aps),128):
+            if (not isinstance(s,DetailSample) or not s.verified or not s.context or s.source != "crash_marker"
+                    or (s.owner,s.session,s.run,s.utc,s.mono) !=
+                       (proof[0],session,reading.run_id,reading.observed_at,reading.received_mono)
+                    or not 0 <= worker.wall()-s.utc <= 150 or s.ap not in open_aps):
+                continue
+            with self.results_lock:
+                row = self.cached_support.observe(replace(s,context=approval.binding()+":"+s.context))
+            if row:
+                rows.append(row)
+        return rows if self.target_approval(worker,proof) == approval else []
 
     def confirm_timeouts(self, frame):
         from .hang_observations import ACTIVE, RADIO

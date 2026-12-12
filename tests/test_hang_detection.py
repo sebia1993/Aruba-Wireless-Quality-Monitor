@@ -141,6 +141,10 @@ class PassiveCollectionTests(unittest.TestCase):
                 self.assertEqual(store.hang.ap_summary(AP_KEY)["snapshot"]["packet_stall_quality"],"UNKNOWN")
                 worker.session_factory.assert_not_called()
                 worker.session.run.assert_not_called()
+                self.assertEqual(store.hang.ap_summary(AP_KEY)["observation_quality"],"OBSERVED")
+                engine.close()
+                self.assertEqual(store.hang.ap_summary(AP_KEY)["observation_quality"],"UNKNOWN")
+                self.assertEqual(store.hang.list_incidents()[0]["current_revision"],events[0]["current_revision"])
             finally:
                 engine.close()
                 store.close()

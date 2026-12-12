@@ -639,6 +639,17 @@ class HangStore:
                 return []
             return [_state(r) for r in _rows(db, _STATE_SQL + " WHERE s.active_incident_id IS NOT NULL")]
 
+    def recent_reports(self, owner, session, after, now, limit):
+        """Read only committed operator reports attached to this live owner and generation."""
+        with self._read() as db:
+            if db is None:
+                return []
+            return _rows(db, """SELECT a.action_id,a.symptom_type,a.incident_id,a.created_utc,s.ap_key
+                FROM hang_operator_actions a JOIN hang_ap_state s ON s.active_incident_id=a.incident_id
+                WHERE a.action_id>? AND a.action_type='REPORT' AND a.created_utc BETWEEN ? AND ?
+                AND s.owner_wlc_ip=? AND s.session_gen=? AND s.observation_quality='OBSERVED'
+                ORDER BY a.action_id LIMIT ?""",(after,now-900,now,owner,session,min(32,max(0,limit))))
+
     def summary(self):
         with self._read() as db:
             if db is None:

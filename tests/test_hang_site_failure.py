@@ -112,7 +112,7 @@ class SiteFailureTests(unittest.TestCase):
                                     no_paging_status="completed_no_error",received_bytes=len(data),elapsed_ms=4))
                 worker.session.run_response.side_effect=target_read
                 incident=store.hang.list_incidents()[0]["incident_id"]
-                option.observe_candidate(event,incident,now[0])
+                option.observe_candidate(event,incident,now[0],worker=worker,proof=(OWNER,KEY))
                 worker.schedule.protection.cpu(None,now[0]+1)
                 self.assertEqual(option.wait_reasons(worker,(OWNER,KEY)),{SITE_AP:"CPU_UNKNOWN"})
                 receipt=tick()

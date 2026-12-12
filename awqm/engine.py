@@ -962,6 +962,8 @@ class Engine:
             for w in self.workers.values():
                 w.identity_peers=()
                 w.retain_selected_history=False
+            if self.hang_detector:
+                self.hang_detector.suspend()
     def wait_for_work(self,stop,interval):
         """Wait until worker completion/receipt handoff, stop signal, or interval expiry."""
         if self._wake.is_set() or stop.is_set():

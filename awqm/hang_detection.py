@@ -430,9 +430,21 @@ class PassiveMonitor:
         self.rules = None
         self.attempts = {}
 
+    def suspend(self):
+        if self.ledger is not None:
+            for owner in self.admitted:
+                self.ledger.invalidate_owner(owner)
+        self.admitted.clear()
+
     def resume(self):
         from .hang_store import HangStore
         self.ledger = HangStore.resume_if_installed(self.store)
+
+    def _commit(self, rows, worker, proof, mono):
+        ids = self.store.hang.record_observations(rows)
+        if self.optional:
+            for row, incident in zip(rows,ids):
+                self.optional.observe_candidate(row,incident,mono,worker=worker,proof=proof)
 
     def accept(self, engine, name, result=None):
         worker = engine.workers[name]
@@ -445,6 +457,8 @@ class PassiveMonitor:
             self.rules = None
             self.attempts.clear()
             self.support.last.clear()
+            if self.optional:
+                self.optional.report_cursors.clear()
             return
         from .hang_roles import confirmed_md
         proof = confirmed_md(worker.session)
@@ -460,16 +474,20 @@ class PassiveMonitor:
             self.ledger = self.store.hang
         self.ledger.raw_retention_days = policy.raw_retention_days
         self.admitted.add(self.targets[name])
+        if self.optional:
+            self.optional.reconcile_reports(self.ledger,worker,proof,worker.clock())
         if (self.optional and result and result.command == "AP_HANG_OPTIONAL" and result.status == "success"
                 and result.generation == worker.generation and result.data and self.optional.still_allowed(worker,result.hang_scope)):
             rows = [self.rules.correlate_detail(row) for row in result.data] if self.rules else result.data
-            self.store.hang.record_observations(rows)
+            self._commit(rows,worker,proof,worker.clock())
         now = int(engine.wall())
         support = self.support.cached(engine, name, worker, policy, proof, result, now)
+        if self.optional:
+            support.extend(self.optional.cached_crash_edges(worker,proof,result))
         if support:
             try:
                 rows = [self.rules.correlate_detail(row) for row in support] if self.rules else support
-                self.store.hang.record_observations(rows)
+                self._commit(rows,worker,proof,worker.clock())
             except Exception:
                 self.support.reset_owner(self.targets[name])
                 raise
@@ -496,10 +514,7 @@ class PassiveMonitor:
                 if self.optional:
                     observations.extend(self.optional.confirm_timeouts(frame))
                 if observations:
-                    incident_ids = self.store.hang.record_observations(observations)
-                    if self.optional:
-                        for row, incident in zip(observations, incident_ids):
-                            self.optional.observe_candidate(row, incident, frame.mono)
+                    self._commit(observations,worker,proof,frame.mono)
             except Exception:
                 self.rules = None
                 raise
