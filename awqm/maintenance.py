@@ -235,6 +235,12 @@ class BackgroundMaintenance:
                    "revision_changed", "cancelled")
         current = state.get("status")
         core_only = bool(getattr(self.maintenance, "core_only", False))
+        raw_days = state.get("raw_history_days")
+        if core_only:
+            retention_days = {"raw": raw_days} if raw_days in (7, 14, 30) else {}
+        else:
+            retention_days = {"raw": 7, "five_minute": 30, "hourly": 365,
+                              "association": 30, "closed_incident": 365, "audit": 365}
         return {
             "available": True,
             "status": "running" if self.pending is not None else current if current in allowed else "unknown",
@@ -247,9 +253,8 @@ class BackgroundMaintenance:
             "core_backup_interval_days": None if core_only else 1,
             "aggregate_backup_interval_days": None if core_only else 7,
             "core_only": core_only,
-            "retention_enabled": bool(retention_enabled and not core_only),
-            "retention_days": {} if core_only else {"raw": 7, "five_minute": 30, "hourly": 365,
-                               "association": 30, "closed_incident": 365, "audit": 365},
+            "retention_enabled": bool(raw_days in (7, 14, 30) or retention_enabled and not core_only),
+            "retention_days": retention_days,
             "archive_expiration_days": None if core_only else archive_days,
             "last_retention_attempt": timestamp("last_retention_attempt"),
             "last_archive_retention_attempt": timestamp("last_archive_retention_attempt"),
@@ -264,12 +269,13 @@ class BackgroundMaintenance:
 
 class Maintenance:
     def __init__(self,store,backup_root,clock=time.time,usage=shutil.disk_usage,retention=None,audit_path=None,
-                 archive_days=None,retire_cl02=False,*,core_only=False):
+                 archive_days=None,retire_cl02=False,*,core_only=False,raw_history_choice=None):
         self.store=store;self.backup_root=Path(backup_root).resolve()
         if self.backup_root==store.root.resolve() or store.root.resolve() in self.backup_root.parents:
             raise ValueError("backup root must be outside data root")
         self.backup_root.mkdir(parents=True,exist_ok=True)
         self.core_only=bool(core_only)
+        self.raw_history_choice=raw_history_choice
         self.archive_retention = ArchiveRetention(store, backup_root, archive_days) if archive_days is not None and not self.core_only else None
         self.path=store.root/"maintenance.json"
         self.clock=clock;self.usage=usage;self.retention=retention;self.audit_path=audit_path
@@ -277,6 +283,52 @@ class Maintenance:
         self.state=json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.next_at=0
         self.stop_requested = Event()
+
+    def _selected_raw_history(self, now, days, backup_level):
+        """Process at most one closed raw partition on this background maintenance turn."""
+        from .retention import raw_day_hold, readonly
+        cutoff = day_start(day_for(now)) - days * 86400
+        eligible = sorted(m[1] for path in self.store.root.glob("radio_*.db")
+                          if (m := DAY.fullmatch(path.name)) and day_start(m[1]) + 86400 <= cutoff)
+        if not eligible or self.stop_requested.is_set():
+            return "idle"
+        if backup_level in ("critical", "limited"):
+            return "disk_protection"
+        cursor = self.state.get("raw_history_cursor", "")
+        day = next((d for d in eligible if d > cursor), eligible[0])
+        self.state["raw_history_cursor"] = day
+        with self.store.lock, self.store._read_db(self.store.root / "core.db") as db:
+            complete = db.execute("SELECT 1 FROM aggregate_manifest WHERE day=? AND revision=completed_revision "
+                                  "AND raw_count IS NOT NULL", (day,)).fetchone()
+        if not complete:
+            self.store.aggregate_day(day, now, cancel=self.stop_requested)
+        if self.stop_requested.is_set() or self.store.pending_count():
+            return "pending_writes"
+        name = self.state.get("raw_history_backup")
+        if (not isinstance(name, str) or not name.startswith("aggregate-") or Path(name).name != name
+                or not (self.backup_root / name).is_dir()
+                or now - self.state.get("raw_history_backup_at", 0) >= 7 * 86400):
+            name = f"aggregate-{now}-{uuid4().hex[:8]}"
+            verified_backup(self.store, self.backup_root / name, include_aggregates=True, usage=self.usage)
+            self.state.update(raw_history_backup=name, raw_history_backup_at=now)
+        backup = self.backup_root / name
+        if backup.is_symlink() or backup.resolve().parent != self.backup_root:
+            return "verified_backup_required"
+        manifest = verify(backup)
+        if manifest.get("include_aggregates") is not True:
+            return "verified_backup_required"
+        with self.store.lock:
+            if self.store.pending_count():
+                return "pending_writes"
+            with self.store._read_db(self.store.root / "core.db") as db, readonly(backup / "core.db") as saved:
+                reason = raw_day_hold(self.store, db, saved, backup, day, set(manifest["files"]))
+            if reason:
+                return reason
+            with self.raw_history_choice.lock:
+                if self.stop_requested.is_set() or self.raw_history_choice.get() != days:
+                    return "choice_changed"
+                return "retired" if self.store.prune_raw(now, [day], days=days) else "held"
+
     def tick(self,force=False):
         """One closed-day rebuild per run; daily core / weekly aggregate backup.
 
@@ -316,9 +368,12 @@ class Maintenance:
             if level in ("limited","critical"):
                 self.state["status"]="disk_protection";return dict(self.state)
             if self.core_only:
-                # Keep health signals and bounded passive SQLite checkpointing.
-                # Existing retained observations and backups are left untouched.
                 self.state.update(status="ok",retention="disabled_core_only",archive_retention="disabled")
+                days = self.raw_history_choice.get() if self.raw_history_choice is not None else None
+                self.state["raw_history_days"] = days
+                if days is not None:
+                    self.state["last_retention_attempt"] = now
+                    self.state["retention"] = self._selected_raw_history(now, days, backup_level)
                 return dict(self.state)
             today=day_for(now)
             with self.store.lock,self.store._read_db(self.store.root/"core.db") as c:

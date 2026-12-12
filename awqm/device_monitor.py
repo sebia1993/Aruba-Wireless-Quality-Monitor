@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from contextlib import nullcontext
 from datetime import datetime
 import secrets
+import logging
+from collections import deque
 from types import MappingProxyType
 from threading import BoundedSemaphore, Condition, Event, Lock, Thread
 import time
@@ -343,15 +345,22 @@ class _Slot:
     session: object = None
     retry_poll: bool = False
     last_retry_poll: float | None = None
+    poll_progress: float | None = None
+    scheduled_until: float = 0
+    waiting_for_capacity: bool = False
+    recovery_due: float | None = None
+    recovery_attempts: int = 0
 
     def cancel(self):
+        self.poll_progress = self.recovery_due = None
         self.stopped.set()
         if self.session is not None:
             cancel = getattr(self.session, "cancel", None)
             if cancel is not None:
                 cancel()
         if self.pending is not None:
-            self.pending[9].set_result("cancelled")  # pending login Future; isolated-account flag follows
+            if not self.pending[9].done():
+                self.pending[9].set_result("cancelled")
             self.pending = None
 
 
@@ -406,6 +415,9 @@ class DeviceMonitor:
         self._states = {}
         self._histories = {}
         self._closed = False
+        self._watching = False
+        self._recovery_events = deque(maxlen=64)
+        self._recovery_sequence = 0
 
     @property
     def owner_failed(self):
@@ -474,6 +486,7 @@ class DeviceMonitor:
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
+                slot.recovery_attempts = 0
                 slot.pending = request
                 self._changed.notify_all()
             else:
@@ -746,6 +759,122 @@ class DeviceMonitor:
         with self._lock:
             if not stopped.is_set():
                 self._states[id] = dict(self._states[id], **fields)
+                slot = self._slots.get(id)
+                if slot and slot.stopped is stopped and slot.poll_progress is not None:
+                    slot.poll_progress = time.monotonic()
+
+    def _watch_collection(self):
+        """Cancel only an authenticated routine poll with no progress in three periods."""
+        try:
+            last_scan = time.monotonic()
+            while True:
+                with self._changed:
+                    if self._closed or not self._slots:
+                        return
+                    self._changed.wait(timeout=5)
+                    if self._closed:
+                        return
+                    now = time.monotonic()
+                    if now - last_scan > 30:
+                        # Time asleep is not evidence of a stalled collector.
+                        for slot in self._slots.values():
+                            if slot.poll_progress is not None:
+                                slot.poll_progress = now
+                    last_scan = now
+                    cancellations = self._find_stalled_locked(now)
+                for session in cancellations:
+                    try:
+                        cancel = getattr(session, "cancel", None)
+                        if cancel is not None:
+                            cancel()
+                    except Exception as exc:
+                        record_suppressed_exception("collection_watchdog.cancel", exc)
+        finally:
+            with self._lock:
+                self._watching = False
+                if not self._closed and any(s.poll_progress is not None for s in self._slots.values()):
+                    self._ensure_watchdog_locked()
+
+    def _ensure_watchdog_locked(self):
+        if not self._watching:
+            self._watching = True
+            Thread(target=self._watch_collection, name="AWQM-collection-watchdog", daemon=True).start()
+
+    def _record_recovery(self, code, slot):
+        self._recovery_sequence += 1
+        self._recovery_events.append(dict(seq=self._recovery_sequence, at=int(time.time()),
+                                          code=code, attempt=slot.recovery_attempts))
+        logging.getLogger(__name__).warning("%s attempt=%d", code, slot.recovery_attempts)
+
+    def recovery_log(self, after=0):
+        if not self._lock.acquire(blocking=False):
+            return []
+        try:
+            return [event.copy() for event in self._recovery_events if event["seq"] > after]
+        finally:
+            self._lock.release()
+
+    def _find_stalled_locked(self, now):
+        cancellations = []
+        for dev_id, slot in self._slots.items():
+            if (slot.poll_progress is None or slot.stopped.is_set() or slot.pending is not None
+                    or slot.waiting_for_capacity or now < slot.scheduled_until
+                    or now - slot.poll_progress < 3 * max(60, self._interval)):
+                continue
+            slot.poll_progress = None
+            slot.stopped.set()
+            delays = (5, 15, 30)
+            if slot.recovery_attempts < len(delays):
+                slot.recovery_due = now + delays[slot.recovery_attempts]
+                slot.recovery_attempts += 1
+                status = "수집 정체 · 기존 작업 종료 대기"
+            else:
+                slot.recovery_due = None
+                status = "수집 복구 한도 도달 · 수동 재개 필요"
+            self._states[dev_id] = dict(self._states[dev_id], status=status,
+                                        running=False, stale=True, next_poll_at=None)
+            if slot.session is not None:
+                cancellations.append(slot.session)
+            self._record_recovery("COLLECTION_STALLED" if slot.recovery_due is not None else
+                                  "COLLECTION_RECOVERY_LIMIT", slot)
+            self._changed.notify_all()
+        return cancellations
+
+    def _resume_stalled_locked(self, dev_id, slot, request):
+        """The previous call, including its synchronous SSH and writer cleanup, has returned."""
+        if slot.recovery_due is None:
+            return
+        self._changed.wait_for(lambda: slot.recovery_due is None or self._closed,
+                               max(0, slot.recovery_due - time.monotonic()))
+        if slot.recovery_due is None or self._closed:
+            return
+        slot.recovery_due = None
+        if (slot.pending is not None or self._owner_failed or dev_id in self._isolated_slots
+                or slot.session is not None or (self._login_disallowed(request[4]) and not request[10])):
+            self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
+            return
+        try:
+            if self.diagnostics is not None and not self.diagnostics.recovery_released(dev_id):
+                raise RuntimeError("writer ownership unconfirmed")
+            if len(self._slots) == 1:
+                # Release even the shared DB/file and machine lease when this worker was its last user.
+                if self.diagnostics is not None:
+                    self.diagnostics.close_writer()
+                self._owner.__exit__(None, None, None)
+                self._owner = None
+                lease = self._owner_factory()
+                lease.__enter__()
+                self._owner = lease
+                if self.diagnostics is not None:
+                    self.diagnostics.open_writer(request[0])
+        except Exception as exc:
+            record_suppressed_exception("collection_watchdog.release_check", exc)
+            self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
+            self._states[dev_id] = dict(self._states[dev_id], status="수집 복구 보류 · 소유권 확인 필요")
+            return
+        slot.pending = (*request[:7], secrets.token_hex(16), None, request[9], request[10])
+        self._states[dev_id] = dict(self._states[dev_id], running=True, status="수집 워커 재시작 중")
+        self._record_recovery("COLLECTION_RECOVERY_STARTED", slot)
 
     def reset_login_block(self):
         """Re-enable new login requests after the operator explicitly retries."""
@@ -872,7 +1001,22 @@ class DeviceMonitor:
                 stopped = slot.stopped = Event()
                 slot.retry_poll = False
                 slot.last_retry_poll = None
-            self._monitor_request(slot, stopped, *request)
+                slot.scheduled_until = 0
+                slot.waiting_for_capacity = False
+            try:
+                self._monitor_request(slot, stopped, *request)
+            except Exception as exc:
+                # Unexpected cleanup failure: the host must retain its guard until exit.
+                record_suppressed_exception("device_monitor.worker_cleanup", exc)
+                with self._changed:
+                    self._owner_failed = True
+                    slot.cancel()
+                    if id in self._states:
+                        self._states[id] = dict(self._states[id], running=False, status="수집 자원 종료 확인 실패")
+                    if not request[9].done():
+                        request[9].set_result("close_failed")
+            with self._changed:
+                self._resume_stalled_locked(id, slot, request)
             del request
 
     def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False):
@@ -947,6 +1091,11 @@ class DeviceMonitor:
                     started = time.monotonic()
                     prev_observed = max((at for cmd, at in history.times.items() if cmd != MEMORY), default=None)
                     identity_epoch = self.captures.identity_epoch(id) if self.captures is not None else 0
+                    if not once:
+                        with self._lock:
+                            if not stopped.is_set():
+                                slot.poll_progress = time.monotonic()
+                                self._ensure_watchdog_locked()
                     final = self._poll(profile, session, stopped, once, history, capture=capture, detail=detail,
                                        identity_epoch=identity_epoch, request_token=request_token)
                     retry = final.pop("retryable_disconnect", False)
@@ -981,6 +1130,8 @@ class DeviceMonitor:
                 else:
                     final = dict(status="조회 실패", connection="SSH 인증 성공 · 연결 종료", cli="조회 처리 실패")
             finally:
+                with self._lock:
+                    slot.poll_progress = None
                 if session is not None:
                     self._close_session(id, slot, session)
                     if self.diagnostics is not None:
@@ -1083,7 +1234,17 @@ class DeviceMonitor:
                     record_suppressed_exception("device_monitor.begin_recent", exc)
                     recent_run = None
                     round_capture = None
-            if not self._acquire_poll_slot(stopped):
+            with self._changed:
+                active_slot = self._slots.get(profile.id)
+                if active_slot is not None and active_slot.stopped is stopped:
+                    active_slot.waiting_for_capacity = True
+            acquired = self._acquire_poll_slot(stopped)
+            with self._changed:
+                if active_slot is not None and active_slot.stopped is stopped:
+                    active_slot.waiting_for_capacity = False
+                    if active_slot.poll_progress is not None:
+                        active_slot.poll_progress = time.monotonic()
+            if not acquired:
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
                 break
@@ -1300,8 +1461,12 @@ class DeviceMonitor:
                 slot = self._slots.get(profile.id)
                 managed = slot is not None and slot.stopped is stopped
                 if managed:
+                    slot.scheduled_until = deadline
                     self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
                                            timeout=remaining)
+                    slot.scheduled_until = 0
+                    if slot.poll_progress is not None:
+                        slot.poll_progress = time.monotonic()
             if not managed:
                 stopped.wait(remaining)
         return {}
