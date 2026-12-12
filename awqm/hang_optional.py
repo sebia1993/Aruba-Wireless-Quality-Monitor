@@ -190,24 +190,37 @@ class FailureEvidence:
             events.append(row)
         self.seen = {k: t for k, t in self.seen.items() if 0 <= table.utc - t <= 900}
         affected = {}
+        group_clients = {}
+        ap_clients = {}
         for row in events:
             if row.reason in COMMON:
-                affected.setdefault((row.ssid, row.reason), set()).add(row.ap)
+                group = row.ssid,row.reason
+                affected.setdefault(group,set()).add(row.ap)
+                group_clients.setdefault(group,set()).add(row.client_token)
+            else:
+                ap_clients.setdefault((row.ap,row.radio),set()).add(row.client_token)
         grouped = set()
         result = []
         for row in events:
             group = (row.ssid, row.reason)
+            ap, radio = row.ap, row.radio
             if row.reason in COMMON:
                 if len(affected[group]) < 2 or group in grouped:
                     continue
                 grouped.add(group)
-            result.append(dict(ap_key=row.ap, radio_id=row.radio, owner_wlc_ip=table.owner,
+                # A shared service group has its own durable identity, independent of
+                # result ordering, the participating APs and the per-session client salt.
+                ap = "service-group:"+sha256(repr((table.owner,*group)).encode()).hexdigest()
+                radio = ""
+                clients = group_clients[group]
+            else:
+                clients = ap_clients[(ap,radio)]
+            result.append(dict(ap_key=ap, radio_id=radio, owner_wlc_ip=table.owner,
                                session_gen=table.session, run_id=table.run, observed_utc=table.utc,
                                source_cmd="targeted-association-failure" if targeted else "bulk-association-failure",
                                observation_quality="OBSERVED", stage="WATCH", entry_reason="WLC_ASSOC_FAILURE",
                                diag_class="COMMON_SERVICE" if row.reason in COMMON else "UNKNOWN",
-                               evidence={"reason": row.reason, "distinct_clients": len({r.client_token for r in events
-                                         if r.ap == row.ap and r.radio == row.radio}),
+                               evidence={"reason": row.reason, "distinct_clients": len(clients),
                                          "affected_count": len(affected.get(group, ())) or 1,
                                          "detection_path": PATH_B if targeted else PATH_A}))
         return result
@@ -424,7 +437,7 @@ class OptionalRuntime:
 
     def observe_candidate(self, row, incident, now, *, worker, proof, approval=None):
         crash = row.get("event_type") == "CRASH_EDGE" and row.get("evidence",{}).get("crash_transition") == "N_TO_Y"
-        if (not incident or not proof or row.get("owner_wlc_ip") != proof[0]
+        if (not incident or not proof or row.get("diag_class") == "COMMON_SERVICE" or row.get("owner_wlc_ip") != proof[0]
                 or row.get("session_gen") != f"{worker.instance_id}:{worker.generation}"
                 or not crash and (not row.get("entry_reason") or row.get("stage") != "WATCH")
                 or row.get("evidence",{}).get("reason") == "COMMON_WLC_IMPACT"):

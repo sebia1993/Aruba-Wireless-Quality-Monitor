@@ -414,7 +414,13 @@ class HangStore:
         return results
 
     def _observe(self, db, p, now):
-        ap = _ap(p.get("ap_key"))
+        key = p.get("ap_key")
+        shared = isinstance(key,str) and re.fullmatch(r"service-group:[0-9a-f]{64}",key) is not None
+        if shared and not (p.get("diag_class") == "COMMON_SERVICE" and p.get("entry_reason") == "WLC_ASSOC_FAILURE"
+                and p.get("observation_quality") == "OBSERVED" and p.get("evidence",{}).get("reason") in {"AAA","DHCP","DNS"}
+                and p["evidence"].get("affected_count",0) >= 2):
+            raise ValueError("HANG_COMMON_SERVICE_CONTEXT_INVALID")
+        ap = key if shared else _ap(key)
         quality = _enum(p.get("observation_quality", "UNKNOWN"), QUALITIES)
         reason = p.get("entry_reason") or None
         if reason:
@@ -470,7 +476,7 @@ class HangStore:
                 (incident["incident_id"], source, radio, reason)).fetchone()
             changed = bool(close or stage and stage != incident["stage"] or
                            reason and incident["first_auto_utc"] is None or p.get("event_type") or first_source)
-            if changed:
+            if changed or shared:
                 if reason and incident["first_auto_utc"] is None:
                     incident["first_auto_utc"] = now
                     incident["first_observed_utc"] = observed
@@ -496,6 +502,8 @@ class HangStore:
             state["snapshot_json"] = "{}"
         if not same_scope:
             state.update(last_valid_utc=None, last_valid_run_id=None)
+        if shared:
+            return incident["incident_id"] if incident else None
         state.update(owner_wlc_ip=owner, cluster_group=cluster, observation_quality=quality,
                      session_gen=session, updated_utc=now, last_sample_utc=observed)
         if quality == "OBSERVED":
@@ -541,6 +549,8 @@ class HangStore:
                 if base != incident["current_revision"] or incident["closed_utc"] is not None and kind == "CLOSE":
                     raise HangConflict("HANG_REVISION_CONFLICT")
                 ap = incident["ap_key"]
+                if ap.startswith("service-group:") and kind not in {"MITIGATION","CLOSE"}:
+                    raise HangConflict("HANG_PHYSICAL_AP_REQUIRED")
                 if p.get("ap_key") and _ap(p["ap_key"]) != ap:
                     raise HangConflict("HANG_AP_CHANGED")
             else:
@@ -594,7 +604,8 @@ class HangStore:
             _event(db, incident, radio="", kind=kind, source="OPERATOR", run=request,
                    observed=action_time, device=None, evidence={"symptom_type":symptom}, now=now)
             _save_header(db, incident)
-            if incident["closed_utc"] is None or state["active_incident_id"] == incident["incident_id"]:
+            if not ap.startswith("service-group:") and (incident["closed_utc"] is None or
+                    state["active_incident_id"] == incident["incident_id"]):
                 _sync_state(state, incident)
                 state["updated_utc"] = now
                 _save_state(db, state)
@@ -718,7 +729,7 @@ class HangStore:
         """Count qualifying and excluded incident headers in one read-only pass."""
         with self._read() as db:
             counts = {}
-            for facts in db.execute(_LEAD_FACTS) if db is not None else ():
+            for facts in db.execute(_LEAD_FACTS+" WHERE i.ap_key NOT LIKE 'service-group:%'") if db is not None else ():
                 status,_ = _lead_result(facts)
                 counts[status] = counts.get(status,0)+1
             return counts

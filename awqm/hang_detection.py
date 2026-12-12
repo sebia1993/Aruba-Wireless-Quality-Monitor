@@ -14,6 +14,7 @@ SOURCES = (ACTIVE, RADIO, BSS, ASSOC)
 
 @dataclass
 class Baseline:
+    slot_bands: dict = field(default_factory=dict)
     samples: int = 0
     last: float | None = None
     values: deque = field(default_factory=lambda: deque(maxlen=5))
@@ -267,16 +268,24 @@ class PassiveRules:
 
     def _members(self, ap, frame, base, members):
         observed = set(members)
+        value = frame.aps[ap]
+        base.slot_bands.update((slot,band) for slot,band,_ in value.radios)
+        service_slots = {slot for slot,_ in observed}
+        held = {slot for slot,band in base.slot_bands.items() if band in value.held_bands} - service_slots
         if base.last_present is not None and frame.mono - base.last_present > 86400:
             base.expected.clear()
             base.previous.clear()
         if not self.signals.get(ap):
             base.expected.update(base.previous & observed)
-        missing = base.expected - observed
+        missing = {(slot,member) for slot,member in base.expected-observed if slot not in held}
         radios = {r for r, _ in missing}
         radios.update(k[1] for k in self.signals.get(ap, {}) if k[0] == frame.source)
         rows = []
-        for radio in sorted(radios):
+        for radio in held:
+            signal = self.signals.get(ap,{}).get((frame.source,radio))
+            if signal:
+                signal.last = None
+        for radio in sorted(radios-held):
             signal = self.signals.get(ap, {}).get((frame.source, radio))
             reference = signal.reference if signal else sorted(v for r, v in missing if r == radio)
             bad = any((radio, member) not in observed for member in reference)
@@ -285,7 +294,11 @@ class PassiveRules:
         if not missing and observed:
             base.last_present = frame.mono
         base.previous = observed
-        return rows or [self._payload(ap, frame, observed_members=len(observed))]
+        if rows:
+            return rows
+        if held and not observed:
+            return [self._payload(ap,frame,"SUPPRESSED",reason="RADIO_MODE_EXCLUDED")]
+        return [self._payload(ap, frame, observed_members=len(observed))]
 
     def _roster(self, frame, policy):
         states = self.rosters.setdefault(frame.owner, {})

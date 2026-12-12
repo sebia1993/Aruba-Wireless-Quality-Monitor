@@ -64,7 +64,8 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   }
   function form(anchor, item, saved) {
     const node = el("form", null, "obs-hub-filters");
-    const types = item ? ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST","CLOSE"] : ["REPORT"];
+    const types = item?.shared_service ? ["MITIGATION","CLOSE"] :
+      item ? ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST","CLOSE"] : ["REPORT"];
     const type = select(types.map(value=>[value,label(value)]));
     const symptom = select(["CONNECTION_FAILURE","DATA_STALL"].map(value=>[value,label(value)]));
     const received = el("input"); received.type="datetime-local"; received.step="1";

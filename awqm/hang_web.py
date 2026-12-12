@@ -49,7 +49,8 @@ def _header(row, view):
             "first_registered_utc", "first_observed_utc", "service_recovered_utc",
             "recovered_utc", "closed_utc", "current_revision", "updated_utc", "lead_class")
     result = {key: row.get(key) for key in keys}
-    result["ap_name"] = None
+    result["shared_service"] = (row.get("ap_key") or "").startswith("service-group:")
+    result["ap_name"] = "공통 서비스" if result["shared_service"] else None
     with view.lock:
         for item in view.rows:
             if view.ap_index.get(item["id"]) == row.get("ap_key") and row.get("ap_key"):

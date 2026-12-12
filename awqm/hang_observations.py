@@ -24,6 +24,7 @@ class AP:
     up: bool = True
     config: tuple = ()
     name: str = ""
+    held_bands: frozenset = frozenset()
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,7 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
     for ap, current_ap in list(aps.items()):
         rows = related[ap]
         members, count = None, None
+        held_bands = set()
         if cmd == ASSOC and current_ap.radios:
             count = len({r["client_mac"] for r in rows if r["active"]})
         if cmd in (BSS, RADIO) and current_ap.radios:
@@ -153,8 +155,7 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
                     # A positively observed non-service mode is not a missing service radio.
                     if cmd == RADIO and any(r["mode"].split(":")[0].rstrip("^?").casefold() == m.casefold()
                                             for m in policy.exclude_ap_modes):
-                        observed = None
-                        break
+                        held_bands.add(r["band"])
                     continue
                 slots = [s[0] for s in current_ap.radios if s[1:] == (r["band"], r["channel"])]
                 if len(slots) != 1:
@@ -164,5 +165,5 @@ def source_frame(site, owner, worker, reading, policy, now, peers):
             if observed is not None and len(observed) <= 256:
                 members = frozenset(observed)
         aps[ap] = AP(current_ap.radios, members, count, current_ap.excluded,
-                     current_ap.up, current_ap.config, current_ap.name)
+                     current_ap.up, current_ap.config, current_ap.name, frozenset(held_bands))
     return result(aps)
