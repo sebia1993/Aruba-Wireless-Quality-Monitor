@@ -554,7 +554,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                 r["channel"] == channel_query and band_matches(r.get("band"), band) for r in ap["_radios"]
             )
             if not matches_ap(terms, macs, ap["observed_names"], ap["physical_id"], ap["bssids"]) and (
-                len(terms) > 1 or not matching_channel and not any(folded in str(v).casefold() for v in fields)
+                terms.bulk or not matching_channel and not any(folded in str(v).casefold() for v in fields)
             ):
                 continue
         scoped = current_channel_rows(ap,band,channel,channel_at) if channel is not None else None
@@ -606,15 +606,15 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         r for r in unid_stored
         if (not controller or r["controller"] == controller)
         and band_matches(r.get("band"), band)
-        and (not folded or r["ap_name"].casefold() in terms or
-             len(terms) == 1 and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
+        and (not folded or terms.matches(r["ap_name"]) or
+             not terms.bulk and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
     ]
     filtered_desktop_unid = [
         r for r in unid_desktop
         if (not controller or r["controller"] == controller)
         and (not band or band == "unknown")
-        and (not folded or r["ap_name"].casefold() in terms or
-             len(terms) == 1 and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
+        and (not folded or terms.matches(r["ap_name"]) or
+             not terms.bulk and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
     ]
 
     area_data = None

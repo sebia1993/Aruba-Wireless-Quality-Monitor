@@ -501,7 +501,7 @@ class DiagnosticView:
             if query:
                 channel_query=query_channel(query)
                 terms, _ = ap_search_terms(query)
-                ref_rows=[r for r in ref_rows if (r.get("ap_name") or "").casefold() in terms or (channel_query is not None and r.get("channel")==channel_query) or len(terms)==1 and any(
+                ref_rows=[r for r in ref_rows if terms.matches(r.get("ap_name")) or (channel_query is not None and r.get("channel")==channel_query) or not terms.bulk and any(
                     query in str(r.get(k) if r.get(k) is not None else "").casefold()
                     for k in ("ap_name","controller","band","channel","identification_reason")
                 )]
@@ -545,9 +545,9 @@ class DiagnosticView:
                 rows=[r for r in self.rows if physical is not None and self.ap_index.get(r["id"])==physical]
             elif token is None:
                 def text_matches(r):
-                    if (len(terms) > 1 or macs) and matches_ap(terms, macs, [r["ap_name"]], self.ap_index.get(r["id"])):
+                    if matches_ap(terms, macs, [r["ap_name"]], self.ap_index.get(r["id"])):
                         return True
-                    if len(terms) > 1:
+                    if terms.bulk:
                         return False
                     if channel_query is not None and r["channel"]==channel_query:
                         return True

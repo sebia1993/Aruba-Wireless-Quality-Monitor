@@ -19,14 +19,35 @@ from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 
 
+def verify_name_search(query, names):
+    for text, expected in (("ㄱㅇㅎ", ["강의홀-동관"]),
+                           ("labap002", ["LAB-AP-002"]),
+                           ("ㄱㅇㅎ, labap002, LAB-AP-002, UNKNOWN-AP", ["LAB-AP-002", "강의홀-동관"])):
+        query.fill("")
+        if "," in text:
+            query.evaluate("""(input,text)=>{
+                const clipboard=new DataTransfer();
+                clipboard.setData('text',text);
+                input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:clipboard}));
+            }""", text)
+        else:
+            query.fill(text)
+        query.press("Enter")
+        expect(names).to_have_count(len(expected))
+        for name in expected:
+            expect(names.filter(has_text=name)).to_have_count(1)
+        assert sorted(names.all_text_contents()) == expected
+
+
 def exercise(pw, root, desktop):
     store = Store(root / "records", mode="diagnostic")
     now = int(time()) - 5
     records = []
     for number in range(1, 206):
         physical = f"fixture:02:00:00:00:00:{number:02x}"
+        name = "강의홀-동관" if number == 204 else f"LAB-AP-{number:03d}"
         for slot, band in enumerate(("5GHz", "2.4GHz")):
-            records.append(Radio(f"{physical}:{slot}", physical, f"LAB-AP-{number:03d}", "WLC-1",
+            records.append(Radio(f"{physical}:{slot}", physical, name, "WLC-1",
                                  band, 44 if slot == 0 else 1, now, 40, 2, -96, 3,
                                  source="aos8-cli-unvalidated"))
     view = DiagnosticView(store, lambda: now)
@@ -182,6 +203,7 @@ def exercise(pw, root, desktop):
             document.querySelector('#obs-hub-query').focus({preventScroll:true});
             window.fixtureRow=table.tBodies[0].rows[0];
             window.fixtureTable=table;
+            window.fixtureColumns=wrap.querySelector('button.column-settings');
             return [scrollY,wrap.scrollLeft,wrap.scrollTop];
         }""")
         assert min(state) > 0, state
@@ -194,9 +216,14 @@ def exercise(pw, root, desktop):
             assert names.all_text_contents() == all_names
             after = page.evaluate("""() => {
                 const t=document.querySelector('table[data-column-schema=obs-ap]'), w=t.closest('.table-wrap');
-                return [t===fixtureTable,t.tBodies[0].rows[0]===fixtureRow,scrollY,w.scrollLeft,w.scrollTop];
+                return [t===fixtureTable,t.tBodies[0].rows[0]===fixtureRow,
+                        w.querySelector('button.column-settings')===fixtureColumns,scrollY,w.scrollLeft,w.scrollTop];
             }""")
-            assert after == [True, True, *state], (tick, after, state)
+            assert after == [True, True, True, *state], (tick, after, state)
+        page.locator("button[data-schema=obs-ap]").click()
+        dialog.get_by_role("checkbox", name="WLC", exact=True).uncheck()
+        dialog.get_by_role("button", name="적용", exact=True).click()
+        expect(page.locator("table[data-column-schema=obs-ap] thead").get_by_text("WLC", exact=True)).to_be_hidden()
         page.locator("#obs-reorder").click()
         expect(names.first).to_have_text("LAB-AP-205")
         for count in (3, 20):
@@ -210,6 +237,7 @@ def exercise(pw, root, desktop):
             query.press("Enter")
             expect(names).to_have_count(count)
             assert set(names.all_text_contents()) == {f"LAB-AP-{i:03d}" for i in range(1, count + 1)}
+        verify_name_search(query, names)
         query.fill("")
         query.press("Enter")
         size.select_option("100")

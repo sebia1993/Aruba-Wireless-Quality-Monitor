@@ -325,9 +325,11 @@ window.AwqmDiagnosticDom = (() => {
   // The source tree is temporary. Scroll containers and keyboard focus stay mounted.
   function refreshKey(node) {
     if (node.nodeType !== 1) return null;
-    return node.awqmRowKey || node.id || node.dataset.focusKey || node.dataset.schema ||
+    const key = node.awqmRowKey || node.id || node.dataset.focusKey || node.dataset.schema ||
       (node.tagName === "TABLE" && node.dataset.columnSchema) ||
-      (node.tagName === "SECTION" && node.querySelector(":scope > h3")?.textContent) || null;
+      (node.tagName === "SECTION" && node.querySelector(":scope > h3")?.textContent);
+    // A column editor button and its sibling table deliberately share the schema ID.
+    return key ? node.nodeName + ":" + key : null;
   }
 
   // A detached draft must not take a cached chart, input or details node off screen.
@@ -372,12 +374,13 @@ window.AwqmDiagnosticDom = (() => {
           } else {
             const selected = live.matches("tr.row-selected");
             const nextValue = sample.tagName === "SELECT" ? sample.value : null;
-            for (const attr of [...live.attributes]) {
-              if (attr.name !== "open" && !sample.hasAttribute(attr.name)) live.removeAttribute(attr.name);
+            // Reading NamedNodeMap items creates persistent Attr nodes on every live cell.
+            for (const name of live.getAttributeNames()) {
+              if (name !== "open" && !sample.hasAttribute(name)) live.removeAttribute(name);
             }
-            for (const attr of sample.attributes) {
-              if (attr.name !== "open" && live.getAttribute(attr.name) !== attr.value)
-                live.setAttribute(attr.name, attr.value);
+            for (const name of sample.getAttributeNames()) {
+              const value = sample.getAttribute(name);
+              if (name !== "open" && live.getAttribute(name) !== value) live.setAttribute(name, value);
             }
             if (selected) live.classList.add("row-selected");
             if (sample.awqmRefreshAction) live.onclick = sample.onclick;

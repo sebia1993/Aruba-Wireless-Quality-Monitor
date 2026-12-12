@@ -5,6 +5,19 @@ from awqm.observation_list import ap_search_terms, matches_ap, observed_page
 
 
 class ObservationListTests(unittest.TestCase):
+    def test_initial_consonants_and_hyphenless_names_in_single_and_pasted_search(self):
+        for text in ("ㄱㅇㅎ", "ᄀᄋᄒ", "ㄱㅇㅎ,NO-SUCH-AP", "강의홀동관,another"):
+            with self.subTest(query=text):
+                terms, macs = ap_search_terms(text)
+                self.assertTrue(matches_ap(terms, macs, ["강의홀-동관"], None))
+                self.assertFalse(matches_ap(terms, macs, ["강당-동관"], None))
+        terms, macs = ap_search_terms("LaBaP002,ㄱㅇㅎ,LAB-AP-002")
+        self.assertTrue(matches_ap(terms, macs, ["LAB-AP-002"], None))
+        self.assertFalse(matches_ap(terms, macs, ["LAB-AP-0020"], None))
+        self.assertFalse(matches_ap(terms, macs, ["wrong"], None, ["강의홀-동관"]))
+        terms, macs = ap_search_terms("-")
+        self.assertFalse(matches_ap(terms, macs, ["everyname"], None))
+
     def test_exact_paste_and_wired_mac_variants(self):
         for mac in ("021122334455", "02:11:22:33:44:55", "02-11-22-33-44-55", "0211.2233.4455"):
             terms, macs = ap_search_terms("AP-01," + mac)
