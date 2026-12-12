@@ -457,10 +457,9 @@ class DesktopOperations:
         fields = request.get("fields")
         service_state = self._service_state()
         if service_state == "running":
-            from .hang_local_client import LocalServiceUnavailable, service_request
+            from .hang_local_client import LocalServiceUnavailable, delegated_hang_request
             try:
-                return service_request("POST" if "fields" in request else "GET",
-                                       request["source"], fields if "fields" in request else {})
+                return delegated_hang_request(self.devices, self.diagnostics.view(), path, request)
             except LocalServiceUnavailable:
                 return 503, {"error": "service_owner_required"}
         if self.devices.handoff_pending:

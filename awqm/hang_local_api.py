@@ -56,6 +56,28 @@ def dispatch(cfg, view, workers, audit, principal, method, target, data, stop):
             return 200, {"enabled":policy.enabled,"mode":"shadow","path":"PATH_C_PASSIVE_ONLY","roles":roles}
     if method != "POST" or route.query:
         return 404, {"error":"local_route_unknown"}
+    if route.path == "/api/hang/resolve-anchor":
+        from .ap_detail_target import binding_from_physical_id
+        if set(data) != {"owner","binding"} or not isinstance(data["binding"],str) or len(data["binding"]) != 64:
+            raise ValueError("invalid AP binding")
+        owner = next((t.id for t in cfg.targets if t.ip == data["owner"]), None)
+        matches = {}
+        with view.lock:
+            now = int(view.clock())
+            if owner and view.meta.get("available") and 0 <= now - view.meta["published_at"] <= 20:
+                for row in view.rows:
+                    physical = view.ap_index.get(row["id"])
+                    if not physical or row.get("freshness") != "observed":
+                        continue
+                    try:
+                        same = binding_from_physical_id(physical) == data["binding"]
+                    except (ValueError, RuntimeError):
+                        continue
+                    if same:
+                        matches[(physical,row.get("controller"))] = row["id"]
+        if len(matches) != 1 or next(iter(matches))[1] != owner:
+            return 409, {"error":"hang_ap_unverified"}
+        return 200, {"anchor":next(iter(matches.values()))}
     if route.path == "/api/hang/action":
         if data.get("action_type") == "REPORT" and not load_hang_policy(cfg.root,cfg.hang_detection).enabled:
             return 409, {"error":"hang_detection_disabled"}

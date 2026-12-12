@@ -103,3 +103,38 @@ def service_request(method, path, data=None):
     except Exception:
         # No retries of writes, URL redirects, CLI fallback, or direct DB writes.
         raise LocalServiceUnavailable("service_owner_unavailable") from None
+
+
+def delegated_hang_request(devices, view, path, request):
+    """Translate a desktop-only Radio token into the service's current physical AP."""
+    from urllib.parse import urlencode
+    from .ap_detail_target import binding_from_physical_id
+    from .operations_queries import query_fields, target_id
+    method = "POST" if "fields" in request else "GET"
+    if method == "POST" and (not isinstance(request["fields"],dict) or path.query):
+        raise ValueError("invalid delegated hang action")
+    fields = dict(request.get("fields", {}))
+    route = request["source"]
+    query = query_fields(path, {"anchor"}, {"offset"}) if path.path == "/api/hang/ap" else {}
+    anchor = query.get("anchor") or (fields.get("anchor") if path.path == "/api/hang/action" else None)
+    if anchor:
+        anchor = target_id(anchor)
+        with view.lock:
+            physical = view.ap_index.get(anchor)
+            row = next((r for r in view.rows if r["id"] == anchor), None)
+        target = next((p for p in devices.profiles.list() if row and p.id == row.get("controller")), None)
+        if not physical or target is None:
+            return 409, {"error":"hang_ap_unverified"}
+        try:
+            binding = binding_from_physical_id(physical)
+        except (ValueError, RuntimeError):
+            return 409, {"error":"hang_ap_unverified"}
+        status, match = service_request("POST","/api/hang/resolve-anchor",{"binding":binding,"owner":target.host})
+        if status != 200:
+            return status, match
+        authoritative = target_id(match.get("anchor"))
+        if query:
+            route = path.path + "?" + urlencode({**query, "anchor":authoritative})
+        else:
+            fields["anchor"] = authoritative
+    return service_request(method, route, fields)
