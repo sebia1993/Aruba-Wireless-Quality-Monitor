@@ -5,6 +5,7 @@ is eligible only after both aggregates, backup coverage and incident evidence
 are verified. Existing backups are not automatically removed.
 """
 import json,sqlite3
+import threading
 from pathlib import Path
 from contextlib import contextmanager,nullcontext
 from itertools import zip_longest
@@ -13,6 +14,47 @@ from .storage import AGG_COLUMNS,DAY,day_for,day_start
 
 POLICY={"version":1,"enabled":True,"authorized":True,"policy":"balanced-7-30-365-v1"}
 CL02_POLICY={"version":1,"enabled":True,"authorized":True,"policy":"cl02-receipt-retirement-v1"}
+
+
+class RawHistoryChoice:
+    """Separate consent for raw Radio history only. Existing policies and archives keep their scope."""
+    lock = threading.RLock()
+
+    def __init__(self, root):
+        self.root = root
+
+    def get(self):
+        path = safe_path(self.root, "config/radio-history-days.json")
+        with self.lock:
+            if not path.exists():
+                return None
+            if path.stat().st_size > 1024:
+                raise ValueError("invalid raw history policy")
+            policy = json.loads(path.read_text(encoding="utf-8"))
+            days = policy.get("days") if isinstance(policy, dict) else None
+            if (policy != {"version": 1, "scope": "raw-radio", "days": days}
+                    or days is not None and (type(days) is not int or days not in (7, 14, 30))):
+                raise ValueError("invalid raw history policy")
+            return days
+
+    def set(self, days):
+        from .fs_safe import atomic_write_text
+        if days is not None and (type(days) is not int or days not in (7, 14, 30)):
+            raise ValueError("보관 기간을 7일, 14일 또는 30일 중에서 선택하세요.")
+        with self.lock:
+            path = safe_path(self.root, "config/radio-history-days.json")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(path, json.dumps({"version": 1, "scope": "raw-radio", "days": days}))
+
+
+def raw_day_hold(store, live, saved, backup, day, verified_files):
+    state = live.execute("SELECT revision,completed_revision,raw_count FROM aggregate_manifest WHERE day=?",
+                         (day,)).fetchone()
+    if not state or state[0] != state[1] or state[2] is None:
+        return "aggregates_incomplete"
+    if not _backup_day(store, backup, day, state, verified_files):
+        return "aggregate_backup_behind"
+    return _incident_evidence(live, saved, day_start(day), day_start(day) + 86400)
 
 def load_retention(cfg):
     p=safe_path(cfg.root,"config/retention.json")
@@ -368,11 +410,7 @@ class Retention:
                 with self.store._db(self.store.root/"core.db") as c,readonly(backup/"core.db") as b:
                     for day in raw_days:
                         if len(ready)>=max_days:break
-                        state=c.execute("SELECT revision,completed_revision,raw_count FROM aggregate_manifest WHERE day=?",(day,)).fetchone()
-                        if not state or state[0]!=state[1] or state[2] is None:
-                            reason="aggregates_incomplete"
-                        elif not _backup_day(self.store,backup,day,state,verified_files):reason="aggregate_backup_behind"
-                        else:reason=_incident_evidence(c,b,day_start(day),day_start(day)+86400)
+                        reason=raw_day_hold(self.store,c,b,backup,day,verified_files)
                         if reason:
                             if len(result["raw_held"])<31:result["raw_held"][day]=reason
                         else:ready.append(day)

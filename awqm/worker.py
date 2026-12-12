@@ -4,6 +4,7 @@ No live connection is created by the current launcher. Session factories are
 provided by tests; a future approved service will inject the pinned SSH session.
 Only commands with a parser are enabled in this increment.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from math import isfinite
 from threading import Lock
@@ -177,6 +178,7 @@ class ControllerWorker:
         self.detail_disabled=set()
         self.detail_outcomes={}
         self.last_heartbeat=self.clock()
+        self.service_collection_watch = None
         self.maintenance_requested=False
         # Private, immutable last-success identity frames. Readers never
         # acquire another worker's lock while a CLI is running.
@@ -456,6 +458,10 @@ class ControllerWorker:
             self.association_snapshot=self._build_association_snapshot_locked()
     def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None,run_id=None):
         wall_now=int(self.wall()) if observed_at is None else observed_at
+        if self.service_collection_watch is not None and name in ("connection", "show cpuload", RADIO_COMMAND):
+            poll = self.schedule.polls.get(name)
+            period = self.schedule.interval(poll, self.clock()) if poll is not None else 0
+            self.service_collection_watch.cycle(name, status, period)
         r=Reading(name,status,wall_now,data,reason,self.generation,
                   diagnostics=sanitize_diagnostics(diagnostics), run_id=run_id,
                   received_mono=self.clock() if run_id else None)
@@ -557,13 +563,21 @@ class ControllerWorker:
             if self.session is None:
                 if detail_only:
                     return None
+                ticket = None
                 try:
+                    # Trust/role preparation happens before any SSH connect so an
+                    # untrusted key or held role never reaches the transport.
                     ticket = (self.role_gate.prepare(self.controller,self.role_ip)
                               if self.role_gate is not None else None)
-                    self.session = self.role_connect(ticket.keys) if ticket is not None else self.session_factory()
-                    self.session.open()
-                    if ticket is not None:
-                        self.session = self.role_gate.admit(self.session,ticket)
+                    watch = self.service_collection_watch
+                    with watch.stage("connect", None) if watch is not None else nullcontext():
+                        self.session = self.role_connect(ticket.keys) if ticket is not None else self.session_factory()
+                    with watch.stage("shell_open", self.session) if watch is not None else nullcontext():
+                        self.session.open()
+                        if ticket is not None:
+                            # Admission (and its single attested role probe, if any)
+                            # uses the same opened shell and remains watched.
+                            self.session = self.role_gate.admit(self.session,ticket)
                 except RoleHeld as exc:
                     self._failed(exc.role)
                     self.blocked = exc.role
@@ -671,7 +685,12 @@ class ControllerWorker:
                 prev_success_at = (prev_success.diagnostics or {}).get("last_success_at")
             was_ssh=isinstance(self.session, ShellSession)
             try:
-                reply=receive_reply(self.session,p.name,timeout=p.timeout)
+                if self.service_collection_watch is None:
+                    reply=receive_reply(self.session,p.name,timeout=p.timeout)
+                else:
+                    period = self.schedule.interval(p, self.clock())
+                    with self.service_collection_watch.command(self.session, p.timeout, period):
+                        reply=receive_reply(self.session,p.name,timeout=p.timeout)
             except Exception as exc:
                 self.schedule.finish(self.clock())
                 self._failed(type(exc).__name__)

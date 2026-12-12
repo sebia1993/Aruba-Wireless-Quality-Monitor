@@ -16,7 +16,8 @@ window.AwqmUnified = (() => {
     const b = node("button", label);
     b.type = "button";
     if(focusKey)b.dataset.focusKey=focusKey;
-    b.addEventListener("click", action);
+    b.onclick = action;
+    b.awqmRefreshAction = true;
     return b;
   }
   function measure(value, suffix="") {
@@ -162,7 +163,7 @@ window.AwqmUnified = (() => {
     for(const [field, choices] of [
       ["view",preferenceViews],["tab",observationTabs],
       ["sort",["utilization","interference","clients","name"]],["areaGrouped",[true,false]],
-      ["hours",[1,6,24]],["theme",["system","dark","light"]],["font",["sm","md","lg"]],
+      ["apPageSize",[25,50,100,200]],["hours",[1,6,24]],["theme",["system","dark","light"]],["font",["sm","md","lg"]],
     ]){
       if(Object.hasOwn(value,field)&&choices.includes(value[field]))prefs[field]=value[field];
     }
@@ -1935,7 +1936,7 @@ window.AwqmUnified = (() => {
     if (summary.items.length) {
       const entries = node("ul", null, "operator-summary-candidates");
       for (const row of summary.items) {
-        const entry = node("li");
+        const entry = node("li");entry.awqmRowKey=row.id;
         const label = (row.status === "danger" ? "위험 참고" : "주의 참고") + " · " +
           [row.ap_name || "Radio", row.band, row.controller].filter(Boolean).join(" · ");
         entry.append(button(label, () => actions.radio(row.id, row.controller), "operator-radio-" + row.id));
@@ -2022,6 +2023,7 @@ window.AwqmUnified = (() => {
     const radioObsBox = radioObservationPanel(data.radio_observation);
     const clientBox = clientCountPanel(data.client_count);
     const grid=node("div",null,"ui-panels");
+    if(v==="noc"){
     const trend=panel("RF 품질 추세"), target=data.trend_radio;
     if(target?.id) {
       const selector=node("div",null,"panel-tools"), display=node("div"), label=node("p",(target.ap_name || "Radio")+" · "+(target.band || "대역 미확인")+" · "+(target.controller || "WLC 미확인"));
@@ -2033,10 +2035,13 @@ window.AwqmUnified = (() => {
       actions.trend(target,active,display);
     } else trend.append(node("p","선택 범위에 시계열을 연결할 수 있는 최근 Radio가 없습니다."));
     grid.append(trend);
+    }
     grid.append(distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band || "대역 미확인"));
+    if(v==="noc"){
     const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band || "대역 미확인")+" · "+(r.channel??"채널 미확인"));
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
     grid.append(channels);
+    }
     parent.append(grid);
     if (radioObsBox) {
       const d = node("details", null, "ui-collapsible-panel");

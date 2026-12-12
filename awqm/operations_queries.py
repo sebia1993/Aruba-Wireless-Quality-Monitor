@@ -89,7 +89,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
         )
     if route == "/api/observations/aps":
         q = query_fields(path, (), ("q", "controller", "band", "freshness", "risk_status", "page", "size", "quick", "sort", "maintenance",
-                                 "areas", "area", "channel", "channel_at", "recent"))
+                                 "areas", "area", "channel", "channel_at", "recent", "observed_order"))
         if "recent" in q:
             tokens = q["recent"].split(",") if len(q["recent"]) <= 164 else []
             if set(q)-{"recent", "controller"} or not 1 <= len(tokens) <= 5 or len(set(tokens)) != len(tokens):
@@ -111,7 +111,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             maintenance=q.get("maintenance",""),
             operator_summary="sort" in q, areas="areas" in q, area=q.get("area",""),
             channel=int(q["channel"]) if "channel" in q else None,
-            channel_at=int(q["channel_at"]) if "channel_at" in q else None,
+            channel_at=int(q["channel_at"]) if "channel_at" in q else None, observed_order=q.get("observed_order",""),
         )
     if route == "/api/observations/ap":
         q = query_fields(path, {"id"}, ("controller", "area_reference", "maintenance"))
@@ -155,7 +155,7 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
             desktop_cache=cache,
         )
     if route == "/api/radios":
-        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "sort", "rf_group", "quick", "maintenance"))
+        q = query_fields(path, {"q", "page"}, ("size", "controller", "band", "freshness", "risk_status", "sort", "rf_group", "quick", "maintenance", "observed_order"))
         slots = None
         groups = None
         if "sort" in q or q.get("rf_group"):
@@ -175,7 +175,8 @@ def read_query(path, view, record, *, interests=None, evidence=None, overview=No
                        controller=q.get("controller", ""), band=q.get("band", ""),
                        freshness=q.get("freshness", ""), risk_status=q.get("risk_status", ""),
                        sort=q.get("sort",""), controller_scope=slots, location_lookup=radio_location,
-                       quick=q.get("quick",""), operator_summary="sort" in q, maintenance=q.get("maintenance",""))
+                       quick=q.get("quick",""), operator_summary="sort" in q, maintenance=q.get("maintenance",""),
+                       **({"observed_order": q["observed_order"]} if "observed_order" in q else {}))
         if groups is not None:
             data.update(rf_groups=groups,location_filter_available=radio_location is not None)
         return 200,data

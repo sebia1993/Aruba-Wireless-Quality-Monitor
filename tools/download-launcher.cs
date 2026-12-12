@@ -58,7 +58,7 @@ internal static class DownloadLauncher
                           StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("다운로드 EXE를 설치 폴더 안의 AWQM.exe에 덮어쓰지 마세요.");
         using (Process process = Process.Start(new ProcessStartInfo(exe) {
-            WorkingDirectory = directory, UseShellExecute = false }))
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true }))
         {
             if (process == null) throw new InvalidOperationException("AWQM을 시작할 수 없습니다.");
         }

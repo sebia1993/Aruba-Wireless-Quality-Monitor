@@ -20,7 +20,7 @@ from .live_radio_stats import load_stats_approvals
 from .live_monitor_ap import load_monitor_approvals
 from .live_cluster_peer import ClusterPeerApproval, COMMAND_IDS, load_cluster_peer_approvals
 from .live_client_trail import ClientTrailApproval, load_client_trail_approvals
-from .retention import Retention,load_retention,load_cl02_retention
+from .retention import RawHistoryChoice,Retention,load_retention,load_cl02_retention
 from .selected_history import load_selected_history_policy
 from .archive_retention import load_archive_retention
 from .live_neighbors import LiveNeighbors
@@ -514,7 +514,8 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     maintenance=BackgroundMaintenance(Maintenance(store,backup_root,
         retention=Retention(store,backup_root,audit_path) if retention_enabled else None,
         audit_path=audit_path,archive_days=archive_days,
-        retire_cl02=bool(retention_enabled and cl02_retention_enabled), core_only=True))
+        retire_cl02=bool(retention_enabled and cl02_retention_enabled), core_only=True,
+        raw_history_choice=RawHistoryChoice(cfg.root)))
     resources.callback(maintenance.close)
     return DiagnosticRuntime(engine, maintenance, quality, history, selected_disclosure_days,
                              manual_enabled, retention_enabled, archive_days)

@@ -7,7 +7,10 @@ function syncDetailDestination(){
   // Restrict pre-auth handling to the exact canonical safe vocabulary. The
   // authenticated screen validates which options are legal for each tab.
   const share=/^#share=1&view=(observations|incidents)&tab=(wlc|ap|radios|rf-cluster|ssids|client|current|history)(?:&band=(2\.4GHz|5GHz|6GHz|unknown))?(?:&quick=(attention|high_utilization|clients))?(?:&area=1)?(?:&sort=(utilization|interference|clients|name))?$/.test(hash);
-  document.querySelector("form").action="/auth/login"+(detail||share?hash:"");
+  const native = /^#awqm_window=([a-f0-9]{12})$/.exec(hash);
+  if (native && !document.title.endsWith(" [AWQM-" + native[1] + "]"))
+    document.title += " [AWQM-" + native[1] + "]";
+  document.querySelector("form").action="/auth/login"+(detail||share||native?hash:"");
 }
 syncDetailDestination();
 window.addEventListener("hashchange",syncDetailDestination);

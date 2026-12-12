@@ -86,6 +86,7 @@ class LocalTraySnapshot:
     oneshot_activity: str | None = None
     devices: tuple[dict[str, Any], ...] = ()
     disk_protection: bool = False
+    paused: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class TrayPresentation:
     reason_code: str
     checked_at: float | None = None
     all_healthy_at: float | None = None
+    issue_count: int | None = None
 
 
 def utf16_length(text: str) -> int:
@@ -321,6 +323,7 @@ def _make_presentation(
     reason_code: str,
     checked_at: float | None = None,
     all_healthy_at: float | None = None,
+    issue_count: int | None = None,
 ) -> TrayPresentation:
     return TrayPresentation(
         phase=phase,
@@ -332,6 +335,7 @@ def _make_presentation(
         reason_code=reason_code,
         checked_at=checked_at,
         all_healthy_at=all_healthy_at,
+        issue_count=issue_count,
     )
 
 
@@ -393,6 +397,12 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             checked_at=now,
         )
 
+    if local is not None and local.paused:
+        return _make_presentation(
+            phase="PAUSED", icon_key="idle", tooltip="AWQM · 수집 일시정지",
+            summary="수집 일시정지 · 트레이에서 재개", reason_code="operator_pause", checked_at=now,
+        )
+
     # 4. Active local continuous monitoring takes priority even when an approved URL exists.
     if local is not None and not local.closed and (local.monitored_ids or local.pending_monitor_ids):
         monitored_set = set(local.monitored_ids)
@@ -447,6 +457,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
                 reason_code="healthy",
                 checked_at=now,
                 all_healthy_at=all_healthy_at,
+                issue_count=0,
             )
 
         if starting_count == target_count:
@@ -482,6 +493,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
                 healthy_count=0,
                 target_count=target_count,
                 reason_code=first_error_reason,
+                issue_count=error_count,
                 checked_at=now,
             )
 
@@ -507,6 +519,7 @@ def derive_tray_presentation(value: TrayInput) -> TrayPresentation:
             healthy_count=healthy_count,
             target_count=target_count,
             reason_code=reason_code,
+            issue_count=sum(1 for verdict, *_ in verdicts if verdict in ("error", "warning")),
             checked_at=now,
         )
 

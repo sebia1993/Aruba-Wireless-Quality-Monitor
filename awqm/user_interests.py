@@ -42,9 +42,12 @@ class UserInterests:
         self.path = Path(path)
         self.clock = clock
         self.lock = Lock()
+        legacy_install = self.path.is_file()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
+            from .release_notice import prepare
+            prepare(c, legacy_install)
             c.execute("""CREATE TABLE IF NOT EXISTS user_interests(
                 username TEXT NOT NULL,
                 radio_id TEXT NOT NULL,
@@ -85,6 +88,13 @@ class UserInterests:
         if not isinstance(username, str) or not 1 <= len(username) <= 128 or username != username.strip():
             raise InterestRejected("invalid_user", 400)
         return username
+
+    def dashboard_release_notice(self, username):
+        from .release_notice import claim
+        user = self._user(username)
+        with self.lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return claim(db, user)
 
     def list(self, username, view):
         user = self._user(username)
