@@ -165,6 +165,7 @@ function invalidate(){
 }
 const readJson = dom.createRequest(hostFetch, invalidate);
 const request = path => unified.guardRead("diagnostic:" + path, signal => readJson(path, signal));
+const hangPanel = window.AwqmHangPanel({el,button:unified.button,table,read:request,hostFetch,active:()=>!expired});
 const parseReasons={
   RESPONSE_EMPTY:"장비 응답이 비어 있음",RESPONSE_INVALID:"응답 크기 또는 자료형 오류",
   CLI_ERROR_RESPONSE:"CLI 오류 응답",PAGING_INCOMPLETE:"페이지 표시 또는 제어문자가 남음",
@@ -2291,6 +2292,16 @@ async function openApDetail(apToken,trendHours=0){
       el("p","이 화면을 열면 저장된 관측만 표시됩니다. AP의 실제 가동 상태와 서비스 장애 여부는 현장에서 확인하세요."),
       actions, invSec, radioSec, ssidSec, clSec, histSec
     );
+    if(d.anchor_radio_id){
+      const hang = el("details",null,"obs-detail-section");
+      hang.append(el("summary","AP 행 근거와 현장 신고"));
+      hang.addEventListener("toggle",()=>{
+        if(hang.open && !hang.dataset.loaded && selected===ticket){
+          hang.dataset.loaded="true";hangPanel.list(hang,{anchor:d.anchor_radio_id});
+        }
+      });
+      out.append(hang);
+    }
     if(unified){
       rememberOperatorAp(d);
       const areaNeighbors=operatorAreaNeighbors(d.area_neighbors,()=>selected===ticket);
@@ -3281,6 +3292,7 @@ async function renderObservationsHub(parent){
           }else if(op.level)state.append(unified.radioReferenceBadge(op.level,
             {danger:"위험 참고",watch:"주의 참고",normal_reference:"기준선 이내(참고)"}[op.level]));
           const name=el("span",null,"operator-ap-name");name.append(b);
+          hangPanel.rowStatus(state,ap.hang_status);
           const memo=operatorApNoteBadge(ap.maintenance_id);
           if(memo)name.append(memo);
           if(ap.interest_group_id&&ap.anchor_radio_id)name.prepend(operatorPinButton(ap.interest_group_id,ap.anchor_radio_id));
@@ -3433,6 +3445,7 @@ async function renderObservationsHub(parent){
           const status=el("div",obsText,"radio-default-status");
           if(hidden)status.replaceChildren(operatorMaintenanceBadge(r.maintenance_id,r.ap_name));
           else status.append(badge);
+          hangPanel.rowStatus(status,r.hang_status);
           const channel=r.channel == null ? (r.band || "미확인") : (r.band || "대역 미확인")+" / "+r.channel;
           const delta=current&&!hidden?r.operator_delta:null;
           return [cell,r.controller,markOperatorMatch(null,channel,obsHubState.q,true),r.channel??"미측정",
@@ -3880,7 +3893,7 @@ async function renderIncidentsHub(parent){
   if(incidentsHubState.hourly?.generation!==sessionGeneration)incidentsHubState.hourly=null;
   if(incidentsHubState.tab==="hourly"&&!incidentsHubState.hourly)incidentsHubState.tab="history";
   const incidentTabs=[...(incidentsHubState.hourly?[["hourly","시간대 RF 이력"]]:[]),...(desktopHost?[["focus","집중 관측"]]:[]),["current","RF 확인 후보 전체"],
-    ...(desktopHost?[["ended","종료 이력"]]:[]),["history","정식 장애 이력"],["manual","수동 조사"]];
+    ...(desktopHost?[["ended","종료 이력"]]:[]),["history","정식 장애 이력"],["hang","AP 행 사건"],["manual","수동 조사"]];
   for(const [key,label] of incidentTabs){
     const b=el("button",label);
     b.type="button";b.dataset.incTab=key;b.setAttribute("role","tab");
@@ -3888,6 +3901,7 @@ async function renderIncidentsHub(parent){
     b.tabIndex=incidentsHubState.tab===key?0:-1;
     b.addEventListener("click",()=>{
       if(incidentsHubState.tab===key)return;
+      incidentsHubState.hangGroup=null;
       incidentsHubState.tab=key;
       incidentsHubState.autoRun=false;
       clearDetail();
@@ -3902,6 +3916,10 @@ async function renderIncidentsHub(parent){
   hub.append(top,tabBar,body);
   parent.replaceChildren(hub);
 
+  if(incidentsHubState.tab==="hang"){
+    incidentsHubState.reload=hangPanel.list(body,{group:incidentsHubState.hangGroup});
+    return;
+  }
   if(incidentsHubState.tab==="hourly"){
     return renderOperatorHourlyHistory(body,incidentsHubState.hourly);
   }
@@ -4483,6 +4501,10 @@ function serviceCommandPeriods(){
   return panel;
 }
 function showSettings(c){
+  if(settingsTab==="hang"){
+    hangPanel.settings(c,desktopHost||$("role").textContent.trim()==="권한: admin");
+    return;
+  }
   if(settingsTab==="display"){
     const panel=el("section",null,"panel display-options");
     const choice=el("select");
@@ -4723,6 +4745,22 @@ function renderBoard(c) {
     }
   });
   renderServiceApMonitoring(c, overviewData.service_ap_monitoring);
+  if(overviewData.hang_summary_unavailable || overviewData.hang_write_unavailable){
+    const section=el("section",null,"panel");
+    section.append(el("h3","AP 행 의심·지속"),el("p",overviewData.hang_write_unavailable
+      ?"새 AP 행 근거를 평가하거나 저장할 수 없습니다. 기존 이력과 저장 공간을 확인하세요."
+      :"AP 행 집계를 읽을 수 없습니다. 관측 상태는 미확인입니다."));
+    c.append(section);
+  }else if(Array.isArray(overviewData.hang_groups)){
+    const section=el("section",null,"panel");
+    section.append(el("h3","AP 행 의심·지속"));
+    const groups=overviewData.hang_groups;
+    section.append(groups.length?table(["클러스터","의심·지속 AP","관측 AP","마지막 유효 관측 (KST)","사건"],groups.map(g=>[
+      g.cluster_group||"그룹 미확인",g.suspected,g.observed,hangPanel.time(g.last_valid_utc),
+      unified.button("사건 보기",()=>{incidentsHubState.tab="hang";incidentsHubState.hangGroup=g.cluster_group;navigate("incidents");})
+    ])):el("p","확인된 MD에서 유효한 AP 관측을 기다립니다."));
+    c.append(section);
+  }
   if(view==="overview"){syncOperatorPins();void loadOperatorPins();}
 }
 function render(){

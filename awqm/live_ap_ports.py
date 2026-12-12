@@ -295,6 +295,10 @@ class ApPorts:
             "previous_received_at": prev_at,
             "previous_ports": prev_ports,
             "ports": [dict(r) for r in record[2]],
+            # Internal validated frame only. The per-port binding includes the
+            # reported physical identity and link context and never enters the
+            # public projection, receipt archive or Hang event payload.
+            "port_contexts": dict(record[3]),
             "row_count_verified": False,
             "sample_time_verified": False,
             "physical_uplink_verified": False,

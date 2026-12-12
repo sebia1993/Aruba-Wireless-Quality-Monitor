@@ -31,6 +31,8 @@ from wsproto.utilities import LocalProtocolError,RemoteProtocolError
 from .http_bounds import BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
 from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
+from . import hang_web
+from .service_config import load_hang_policy, set_hang_pilot
 
 STATIC = Path(__file__).with_name("static")
 COOKIE="__Host-awqm_session"
@@ -129,7 +131,7 @@ class RestrictedTLS(ThreadingHTTPServer):
             try:self.shutdown_request(conn if conn is not None else request)
             finally:self.capacity.release()
 
-def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False):
+def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False,service_config=None):
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     class Handler(BaseHTTPRequestHandler):
@@ -278,10 +280,28 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
-                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js"):
+                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/hang-panel.js"):
                     self._send(200,(STATIC/self.path[1:]).read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
+                elif path.path in hang_web.READS:
+                    if s.role not in ("admin", "operator"):
+                        self._json(403, {"error": "access_denied"});return
+                    owners = {t.ip: t.id for t in service_config.targets} if service_config and path.path == "/api/hang/detail" else None
+                    code, data = hang_web.read(path, view, lambda event: audit.record(s.username, event), owners=owners)
+                    self._json(code, data)
+                elif path.path == "/api/hang/policy" and not path.query:
+                    if s.role not in ("admin", "operator"):
+                        self._json(403, {"error": "access_denied"});return
+                    if service_config is None:
+                        self._json(503, {"error": "service_owner_required"});return
+                    policy = load_hang_policy(service_config.root, service_config.hang_detection)
+                    roles = []
+                    for target in service_config.targets:
+                        gate = getattr((workers or {}).get(target.id), "role_gate", None)
+                        if gate:
+                            roles.append(hang_web.node_status(service_config.root, target.id, target.ip, gate, policy))
+                    self._json(200, {"enabled": policy.enabled, "mode": "shadow", "path": "PATH_C_PASSIVE_ONLY", "roles": roles})
                 elif path.path in READ_PATHS:
                     def overview(active_view, filters):
                         svc_status = []
@@ -304,9 +324,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                     "retry_after_seconds": pipe.get("retry_after_seconds"),
                                     "connection_error": pipe.get("connection_error"),
                                 })
-                        return summarize(active_view, filters, source="service", storage={"scope":"service"},
+                        result = summarize(active_view, filters, source="service", storage={"scope":"service"},
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
+                        if service_config is not None and s.role in ("operator", "admin"):
+                            result.update(hang_web.overview(active_view, service_config.root, service_config.hang_detection))
+                        return result
                     def command_periods():
                         outputs = []
                         for target in service_targets or ():
@@ -324,6 +347,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
                                               rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
                                               command_periods=command_periods)
+                    if status == 200 and service_config and s.role in ("admin", "operator") and path.path in hang_web.ROW_ROUTES:
+                        hang_web.mark_rows(view, path.path, data, service_config.root, service_config.hang_detection)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]
@@ -472,6 +497,61 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if manual is None:raise ReservationRejected("manual_detail_disabled")
                     if reserve:self._json(200,manual.reserve(s.username,d["epoch"],d["request_id"],d["id"]))
                     else:self._json(200,manual.cancel(s.username,d["epoch"],d["receipt_id"]))
+                elif self.path == "/api/hang/paths":
+                    s = auth.session(self._token(), view_id=self._view_id())
+                    if s.role != "admin":
+                        self._json(403, {"error": "access_denied"});return
+                    form = self._form({"csrf", "id", "bulk", "targeted"})
+                    csrf = form.pop("csrf")
+                    if not csrf.isascii() or not hmac.compare_digest(csrf, s.csrf):
+                        self._json(403, {"error": "invalid_request"});return
+                    if service_config is None or stop is not None and stop.is_set():
+                        self._json(503, {"error": "service_owner_required"});return
+                    target = next((t for t in service_config.targets if t.id == form["id"]), None)
+                    gate = getattr((workers or {}).get(form["id"]), "role_gate", None)
+                    self._json(*hang_web.set_paths(service_config.root, getattr(target, "ip", None), gate,
+                                                   load_hang_policy(service_config.root, service_config.hang_detection),
+                                                   form, lambda event: audit.record(s.username, event)))
+                elif self.path in ("/api/hang/action", "/api/hang/policy", "/api/hang/role", "/api/hang/trust"):
+                    s = auth.session(self._token(), view_id=self._view_id())
+                    if s.role not in ("admin", "operator") or self.path != "/api/hang/action" and s.role != "admin":
+                        self._json(403, {"error": "access_denied"});return
+                    optional = hang_web.ACTION_FIELDS if self.path.endswith("/action") else ()
+                    required = {"csrf"} if optional else {"csrf", "id" if self.path.endswith(("/role","/trust")) else "enabled"}
+                    if self.path.endswith("/trust"):
+                        required.update(("public_key", "fingerprint"))
+                    form = self._form(required, optional=optional)
+                    csrf = form.pop("csrf")
+                    if not csrf.isascii() or not hmac.compare_digest(csrf, s.csrf):
+                        self._json(403, {"error": "invalid_request"});return
+                    if service_config is None or stop is not None and stop.is_set():
+                        self._json(503, {"error": "service_owner_required"});return
+                    if self.path.endswith("/policy"):
+                        if form["enabled"] not in ("true","false"):
+                            raise ValueError("invalid policy")
+                        enabled = form["enabled"] == "true"
+                        audit.record(s.username, "hang_policy")
+                        set_hang_pilot(service_config.root, enabled)
+                        self._json(200, {"enabled": enabled, "restart_required": True})
+                    elif self.path.endswith("/trust"):
+                        worker = (workers or {}).get(form["id"])
+                        if not getattr(worker, "role_gate", None):
+                            self._json(409, {"error": "hang_role_unavailable"});return
+                        audit.record(s.username, "hang_host_trust")
+                        self._json(200, worker.approve_role_key(form["public_key"], form["fingerprint"]))
+                    elif self.path.endswith("/role"):
+                        worker = (workers or {}).get(form["id"])
+                        if not getattr(worker, "role_gate", None):
+                            self._json(409, {"error": "hang_role_unavailable"});return
+                        audit.record(s.username, "hang_role_recheck")
+                        worker.recheck_role()
+                        self._json(202, {"queued": True})
+                    else:
+                        if form.get("action_type") == "REPORT" and not load_hang_policy(service_config.root, service_config.hang_detection).enabled:
+                            self._json(409, {"error": "hang_detection_disabled"});return
+                        status, result = hang_web.record_action(view.store, view, form, s.username,
+                                                                lambda event: audit.record(s.username,event))
+                        self._json(status, result)
                 elif self.path=="/api/incident/review":
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
@@ -713,4 +793,4 @@ def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,
     groups, group_error = service_groups(service_cfg)
     return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,
         maintenance_status=maintenance_status,interests=interests,service_targets=service_cfg.targets,
-        workers=workers,display_groups=groups,display_group_error=group_error),tls_context(cfg.cert,cfg.key))
+        workers=workers,display_groups=groups,display_group_error=group_error,service_config=service_cfg),tls_context(cfg.cert,cfg.key))

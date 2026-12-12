@@ -17,6 +17,8 @@ from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
 from .operations_queries import READ_PATHS, local_path, query_fields, read_query, target_id
+from . import hang_web
+from .service_config import load_hang_policy, set_hang_pilot
 from .user_interests import UserInterests
 
 
@@ -257,12 +259,23 @@ class DesktopOperations:
         if captures is not None and hasattr(captures, "source_sidecar"):
             def capture_lookup(owner, command, status, run_id):
                 return captures.source_sidecar(owner, command, source_status=status, source_run_id=run_id)
-        return summarize(
+        summary = summarize(
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
             capture_lookup=capture_lookup,
         )
+        state = self._service_state()
+        if state == "running":
+            from .hang_local_client import LocalServiceUnavailable, service_request
+            try:
+                code, current = service_request("GET", "/api/hang/overview", {})
+                summary.update(current if code == 200 else {"hang_summary_unavailable": True})
+            except LocalServiceUnavailable:
+                summary["hang_summary_unavailable"] = True
+        elif state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
+            summary.update(hang_web.overview(view, self.root))
+        return summary
 
     def cluster_sources(self, slot):
         """Only local, redacted capture metadata. No raw bytes or account identifiers."""
@@ -435,12 +448,89 @@ class DesktopOperations:
             "registered_controllers": registered,
         }
 
+    def _service_state(self):
+        status = getattr(self.devices, "service_status", None)
+        return status() if status else "missing"
+
+    def _hang(self, path, request):
+        route = path.path
+        fields = request.get("fields")
+        service_state = self._service_state()
+        if service_state == "running":
+            from .hang_local_client import LocalServiceUnavailable, delegated_hang_request
+            try:
+                return delegated_hang_request(self.devices, self.diagnostics.view(), path, request)
+            except LocalServiceUnavailable:
+                return 503, {"error": "service_owner_required"}
+        if self.devices.handoff_pending:
+            return 503, {"error": "service_owner_required"}
+        if service_state not in ("missing", "stopped"):
+            return 503, {"error": "service_owner_required"}
+        if "fields" not in request and route in hang_web.READS:
+            owners = {p.host: p.id for p in self.devices.profiles.list()} if route == "/api/hang/detail" else None
+            return hang_web.read(path, self.diagnostics.view(), self.record, owners=owners)
+        if path.query or not isinstance(fields, dict) and "fields" in request:
+            raise ValueError("invalid hang request")
+        with self.devices.lock:
+            if self.devices.handoff_pending or self.devices.closed:
+                return 503, {"error": "service_owner_required"}
+            if route == "/api/hang/action" and isinstance(fields, dict):
+                return self.diagnostics.record_hang_action(fields, self.record)
+            if route == "/api/hang/policy" and "fields" not in request:
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                policy = load_hang_policy(self.root)
+                roles = [hang_web.node_status(self.root, p.id, p.host, gate, policy)
+                         for p in self.devices.profiles.list()] if gate else []
+                return 200, {"enabled": policy.enabled, "mode": "shadow",
+                             "path": "PATH_C_PASSIVE_ONLY", "roles": roles}
+            if route == "/api/hang/paths" and fields is not None:
+                profile = self.devices._saved().get(fields.get("id"))
+                with self.devices.monitor.configuration_lease():
+                    return hang_web.set_paths(self.root, getattr(profile, "host", None),
+                                              getattr(self.devices.monitor, "role_gate", None),
+                                              load_hang_policy(self.root), fields, self.record)
+            if route == "/api/hang/policy" and fields is not None and set(fields) == {"enabled"}:
+                from .collection_owner import local_collection_lease
+                if fields["enabled"] not in ("true", "false"):
+                    raise ValueError("invalid pilot toggle")
+                if self.devices._ownership() != "idle" or self.devices.batch:
+                    return 409, {"error": "stop_collection_before_policy_change"}
+                enabled = fields["enabled"] == "true"
+                with local_collection_lease():
+                    gate = self.devices.make_role_gate() if enabled else None
+                    self.record("hang_policy")
+                    set_hang_pilot(self.root, enabled)
+                    self.devices.monitor.role_gate = gate
+                return 200, {"enabled": enabled}
+            if route == "/api/hang/trust" and isinstance(fields, dict) and set(fields) == {"id", "public_key", "fingerprint"}:
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                profile = self.devices._saved().get(fields["id"])
+                if not gate or not profile:
+                    return 409, {"error": "hang_role_unavailable"}
+                self.record("hang_host_trust")
+                return 200, self.devices.monitor.approve_role_key(
+                    self.devices.profiles, profile, fields["public_key"], fields["fingerprint"])
+            if route == "/api/hang/role" and fields is not None and set(fields) == {"id"}:
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                profile = self.devices._saved().get(fields["id"])
+                if not gate or not profile:
+                    return 409, {"error": "hang_role_unavailable"}
+                username, password, _ = self.devices.profiles.shared_credentials()
+                if not password or username != profile.username:
+                    return 409, {"error": "credentials_required"}
+                self.record("hang_role_recheck")
+                self.devices.monitor.recheck_role(profile, password)
+                return 202, {"queued": True}
+        raise ValueError("unknown hang route")
+
     def dispatch(self, request):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path.startswith("/api/hang/"):
+            return self._hang(path, request)
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):
             raise ExportDenied("Service administrator controls require an authorized service session")
         if path.path=="/api/ap-focus" or path.path.startswith("/api/ap-focus/"):
@@ -498,6 +588,10 @@ class DesktopOperations:
                         physical=view.physical_interest_target(row["id"])
                         if physical:
                             row["focus_id"]=active.get(self.interests.ap_fingerprint(physical))
+            if status == 200 and path.path in hang_web.ROW_ROUTES and not getattr(self.devices, "handoff_pending", False):
+                state = self._service_state()
+                if state in ("stopped", "missing"):
+                    hang_web.mark_rows(view, path.path, data, self.root)
             return status,data
         if path.path in {
             "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",

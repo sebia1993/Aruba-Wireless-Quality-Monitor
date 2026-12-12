@@ -199,6 +199,15 @@ class Store:
             if recover:
                 self.recover()
 
+    @property
+    def hang(self):
+        """The single AP-hang repository owned by this running writer."""
+        from .hang_store import HangStore
+        with self.lock:
+            if not hasattr(self, "_hang_store"):
+                self._hang_store = HangStore(self)
+            return self._hang_store
+
     def _open_conn(self, resolved, *, read_only=False):
         if read_only:
             c = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True,

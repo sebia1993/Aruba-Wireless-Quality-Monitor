@@ -200,6 +200,61 @@ class Profiles:
                 pins.setdefault(host, fp)
             return pins
 
+    def trusted_role_keys(self, slot, ip):
+        """Return previously approved keys for this registered endpoint, never enroll a key."""
+        profile = next((p for p in self.list() if p.id == slot and p.host == ip), None)
+        if profile is None:
+            return ()
+        saved = self.host_key_fingerprints().get(ip, "")
+        if saved and profile.fingerprint and saved != profile.fingerprint:
+            return ()
+        required = saved or profile.fingerprint
+        try:
+            keys, revoked = _configured_keys(ip, 22, required, profile.known_hosts)
+        except HostKeyUnapproved:
+            return ()
+        if required:
+            return (required,) if required not in revoked else ()
+        return tuple(key.fingerprint for key in keys if key.fingerprint not in revoked)
+
+    def approve_role_key(self, profile, public_key, expected):
+        from .hang_trust import approved_key
+        key = approved_key(public_key,expected)
+        configured,revoked = _configured_keys(profile.host,22,"",profile.known_hosts)
+        if expected in revoked or configured and not any(k.fingerprint == expected for k in configured):
+            raise ValueError("기존 known_hosts 신뢰 정책을 현장 관리자와 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current=db.execute(f"SELECT {_COLUMNS}, credential FROM profiles WHERE id=?", (profile.id,)).fetchone()
+            if current is None or DeviceProfile(*current[:5])!=profile:
+                raise ValueError("변경된 WLC 등록을 다시 확인하세요.")
+            db.execute("""INSERT OR REPLACE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)""",
+                       (profile.host,key.fingerprint))
+            if profile.fingerprint and profile.fingerprint != expected:
+                updated = replace(profile, fingerprint=expected)
+                def rebind(blob, old, new, revision=None):
+                    if blob is None:
+                        return None
+                    data = json.loads(dpapi.unprotect(blob))
+                    if not isinstance(data, dict) or data.get("profile") != asdict(old):
+                        raise ValueError("저장된 계정의 장비 범위를 확인하세요.")
+                    if revision is not None and (data.get("revision") != revision.hex() or data.get("scope") != "single-wlc-account"):
+                        raise ValueError("개별 계정의 적용 범위를 확인하세요.")
+                    _validate_password(data.get("password"), required=True)
+                    data["profile"] = asdict(new)
+                    return dpapi.protect(json.dumps(data,ensure_ascii=False).encode("utf-8"))
+                db.execute("UPDATE profiles SET fingerprint=?, credential=? WHERE id=?",
+                           (expected,rebind(current[5], profile, updated),profile.id))
+                override = db.execute("""SELECT username,revision,credential FROM wlc_account_exceptions
+                                       WHERE id=? AND host=? AND known_hosts=? AND fingerprint=?""",
+                                      (profile.id, profile.host, profile.known_hosts, profile.fingerprint)).fetchone()
+                if override:
+                    blob = rebind(override[2], replace(profile, username=override[0]),
+                                  replace(updated, username=override[0]), override[1])
+                    db.execute("UPDATE wlc_account_exceptions SET fingerprint=?, credential=? WHERE id=?",
+                               (expected, blob, profile.id))
+            db.execute("DELETE FROM controller_names WHERE host=? AND fingerprint<>?",(profile.host,expected))
+
     def record_hostname(self, profile, fingerprint, hostname, checked_at):
         """Only the still-configured endpoint with this authenticated SSH key may update its name."""
         if not fingerprint or not valid_hostname(hostname):
@@ -733,9 +788,10 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
+        self.role_keys = role_keys
         self.stopped = stopped
         self._device_socket = None
 
@@ -764,6 +820,8 @@ class _DeviceSSH(PinnedSSH):
         def verified_password():
             # Called after key exchange and known_hosts verification on this transport.
             key = client.get_transport().get_remote_server_key()
+            if self.role_keys is not None and key.fingerprint not in self.role_keys:
+                raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
             _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
@@ -797,12 +855,12 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout)
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

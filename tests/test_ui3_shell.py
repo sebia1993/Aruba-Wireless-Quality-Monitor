@@ -12,7 +12,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(re.findall('data-view="([^"]+)"', nav),
                              ['overview', 'observations', 'settings'])
             self.assertEqual(re.findall('data-settings-tab="([^"]+)"', page),
-                             ['devices', 'groups', 'account', 'collection', 'display', 'data', 'advanced'])
+                             ['devices', 'groups', 'account', 'collection', 'display', 'hang', 'data', 'advanced'])
+            self.assertIn('data-settings-tab="hang">AP 행 관찰</button>', page)
             for old in ['operations', 'admin', 'noc']:
                 self.assertIn(f'data-view="{old}"', page)
             self.assertIn('품질·장애', nav)

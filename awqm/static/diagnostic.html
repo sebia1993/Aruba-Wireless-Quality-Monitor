@@ -42,6 +42,7 @@
 <button type="button" role="tab" data-settings-tab="account">계정 관리</button>
 <button type="button" role="tab" data-settings-tab="collection" data-view="operations">수집 설정</button>
 <button type="button" role="tab" data-settings-tab="display">화면 설정</button>
+<button type="button" role="tab" data-settings-tab="hang">AP 행 관찰</button>
 </div>
 <details id="settings-advanced" hidden>
 <summary>고급 진단 및 관리</summary>
@@ -55,4 +56,4 @@
 <button id="operator-scroll-top" type="button" aria-label="맨 위로" title="맨 위로" hidden>↑</button>
 {{DEVICE_WORKSPACE}}
 <section id="detail" hidden aria-label="상세 관측"><div id="operator-drawer-resize" tabindex="0" role="separator" aria-label="상세 패널 너비" aria-orientation="vertical" aria-controls="detail" aria-valuemin="340" aria-valuemax="680" aria-valuenow="420" title="드래그 또는 방향키로 너비 조절 · 두 번 클릭하면 기본 너비"></div><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="expand-detail" hidden>전체 분석 열기</button><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
-</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>
+</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script><script src="/hang-panel.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>
