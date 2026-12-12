@@ -68,6 +68,22 @@ def exercise(pw, root, desktop):
             login(page, base, "operator")
         board = page.locator("#content")
         expect(board.get_by_role("heading", name="대역별 Radio 분포")).to_have_count(1)
+        # Older embedded browsers only implement insertBefore for a live row move.
+        assert page.evaluate("""() => {
+            const group=document.createElement('div'), fresh=document.createElement('div');
+            group.moveBefore=undefined;
+            for(const key of ['first','second']){
+                const b=document.createElement('button');b.dataset.focusKey=key;group.append(b);
+            }
+            document.body.append(group);
+            try{
+                const focused=group.lastElementChild;
+                focused.focus({preventScroll:true});
+                fresh.append(focused.cloneNode(true),group.firstElementChild.cloneNode(true));
+                window.AwqmDiagnosticDom.patchChildren(group,fresh);
+                return group.firstElementChild===focused && document.activeElement===focused;
+            }finally{group.remove();}
+        }"""), "키보드 초점이 구형 브라우저의 행 이동 중 사라짐"
         for label in ("RF 품질 추세", "채널별 Radio 분포"):
             expect(board.get_by_role("heading", name=label)).to_have_count(0)
         for theme in ("light", "dark"):

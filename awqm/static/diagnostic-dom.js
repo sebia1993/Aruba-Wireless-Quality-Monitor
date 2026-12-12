@@ -340,8 +340,13 @@ window.AwqmDiagnosticDom = (() => {
   }
 
   function place(parent, node, before) {
-    if (node.isConnected && parent.isConnected && parent.moveBefore) parent.moveBefore(node, before);
-    else parent.insertBefore(node, before);
+    if (node.isConnected && parent.isConnected && parent.moveBefore) {
+      parent.moveBefore(node, before);
+      return;
+    }
+    const focused = node.isConnected && node.contains(document.activeElement) ? document.activeElement : null;
+    parent.insertBefore(node, before);
+    if (focused?.isConnected && document.activeElement === document.body) focused.focus({preventScroll: true});
   }
 
   function patchChildren(parent, fresh) {

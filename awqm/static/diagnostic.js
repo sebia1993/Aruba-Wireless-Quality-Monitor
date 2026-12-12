@@ -48,7 +48,7 @@ const viewContext = new Map();
 const deviceSection = v => desktopHost && ["observations","settings","operations"].includes(v);
 const dom = window.AwqmDiagnosticDom;
 const {kst, scopeParams, el, table, metric, radioBoundaryLabel, portBoundaryLabel} = dom;
-let boardFilters={}, overviewError="", refreshPaused=false, trendCache=null;
+let boardFilters={}, overviewError="", refreshPaused=false, trendCache=null, boardTrendElement=null;
 const expandedLoadGroups=new Set();
 let boardRfBand="5GHz";
 const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 RF 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상"};
@@ -65,7 +65,7 @@ function stopNocClock(){
   clearInterval(nocClock);nocClock=null;nocNext=0;
 }
 function resetNocDisplay(){
-  stopNocClock();nocDetailed=nocPaused=false;nocPage=0;nocScope=null;
+  stopNocClock();nocDetailed=nocPaused=false;nocPage=0;nocScope=null;boardTrendElement=null;
   delete document.body.dataset.nocDetail;
 }
 function syncNocClock(){
@@ -4727,12 +4727,12 @@ function renderServiceApMonitoring(c, data) {
   }
   c.prepend(box);
 }
-let boardTrendElement=null;
-
 function updateBoard(content) {
   const active=document.activeElement, focusKey=active?.dataset.focusKey;
   const x=window.scrollX, y=window.scrollY;
-  const scrolls=Array.from(content.querySelectorAll(".table-wrap"),node=>[node,node.scrollLeft,node.scrollTop]);
+  const scrollers=[...content.querySelectorAll(".table-wrap")];
+  if(document.fullscreenElement)scrollers.push(document.fullscreenElement);
+  const scrolls=scrollers.map(node=>[node,node.scrollLeft,node.scrollTop]);
   const next=el("div");
   renderBoard(next,true);
   const pins=content.querySelector("#operator-ap-pins");
@@ -5083,7 +5083,7 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   resetOperatorNotifications(true);
   operatorPublicationRevision=null;
   overviewSparklines.clear();
-  overviewData=null;operatorLocal=null;operatorRetry=null;trendCache=null;overviewError="";snapshot=null;
+  overviewData=null;operatorLocal=null;operatorRetry=null;trendCache=null;boardTrendElement=null;overviewError="";snapshot=null;
   showOperatorCollection();
   viewContext.clear();clearDetail();$("restore-target").hidden=true;
   if(closed){invalidate();return;}

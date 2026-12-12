@@ -487,10 +487,8 @@ window.AwqmDiagnosticCharts = (() => {
       try {
         const report = await cache.pending;
         if (!out.isConnected || isExpired() || getTrendCache() !== cache || out.awqmTrendCache === cache) return;
+        out.replaceChildren(report.rows?.length ? historyChart(report) : el("p", "이 기간에 저장된 RF 지표가 없습니다."));
         out.awqmTrendCache = cache;
-        const draft = el("div");
-        draft.append(report.rows?.length ? historyChart(report) : el("p", "이 기간에 저장된 RF 지표가 없습니다."));
-        window.AwqmDiagnosticDom.patchChildren(out,draft);
       } catch {
         if (getTrendCache() !== cache) return;
         setTrendCache(null);
