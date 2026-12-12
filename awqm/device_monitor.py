@@ -362,7 +362,7 @@ class _Slot:
         if self.healthy_since is None:
             self.healthy_since = now
         self.healthy_rounds += 1
-        if self.healthy_rounds >= 3 and now - self.healthy_since >= 3 * max(60, interval):
+        if self.healthy_rounds >= 3 and now >= self.healthy_since + 3 * max(60, interval):
             self.recovery_attempts = 0
             self.healthy_since = None
             self.healthy_rounds = 0
@@ -837,7 +837,7 @@ class DeviceMonitor:
         for dev_id, slot in self._slots.items():
             if (slot.poll_progress is None or slot.stopped.is_set() or slot.pending is not None
                     or slot.waiting_for_capacity or now < slot.scheduled_until
-                    or now - slot.poll_progress < 3 * max(60, self._interval)):
+                    or now < slot.poll_progress + 3 * max(60, self._interval)):
                 continue
             slot.poll_progress = None
             slot.stopped.set()

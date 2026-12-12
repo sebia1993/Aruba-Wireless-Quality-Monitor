@@ -1,4 +1,5 @@
 import sqlite3
+import math
 import tempfile
 import threading
 import time
@@ -231,3 +232,13 @@ class CollectionRecoveryTests(unittest.TestCase):
         self.assertEqual(slot.recovery_attempts, 2)
         slot.observe_recovery(True, 360, 60)
         self.assertEqual(slot.recovery_attempts, 0)
+
+    def test_stop_starts_at_exact_deadline_with_fractional_monotonic_origin(self):
+        monitor = DeviceMonitor(session_factory=lambda *_: None)
+        slot = _Slot(poll_progress=76.4, session=object())
+        monitor._slots["fixture"] = slot
+        monitor._states["fixture"] = {}
+        deadline = slot.poll_progress + 180
+        with monitor._changed:
+            self.assertEqual(monitor._find_stalled_locked(math.nextafter(deadline, -math.inf)), [])
+            self.assertEqual(monitor._find_stalled_locked(deadline), [slot.session])
