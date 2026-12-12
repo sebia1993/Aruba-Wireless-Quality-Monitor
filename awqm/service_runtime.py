@@ -32,6 +32,7 @@ from .durable_jobs import ProtectedJobs
 from .operations import configured_ops
 from .diagnostic_web import create_listener
 from .collector import PinnedSSH
+from .hang_roles import RoleGate
 from .collection_owner import collection_lease
 from .fs_safe import cleanup_stale_temp_files
 from .health_metrics import HealthSampler
@@ -41,7 +42,7 @@ from .scheduler import stagger_offsets
 from .storage import DatabaseIntegrityFailure, FutureDatabaseSchema, ObservationDiskProtection, Store, disk_level, disk_level_with_recovery
 from .engine import Engine
 from .maintenance import BackgroundMaintenance,Maintenance,write_json
-from .service_config import load_config,secret,safe_path,load_profile,core_only_enabled
+from .service_config import load_config,secret,safe_path,load_profile,core_only_enabled,load_hang_policy
 from .internal_diagnostics import install_runtime_crash_guards, record_suppressed_exception
 from .cause_candidates import (
     AttestedCauseInputProvider,
@@ -55,13 +56,33 @@ class SharedCredentialRejected(RuntimeError):pass
 class CredentialUnavailable(RuntimeError):pass
 class LoginBusy(RuntimeError):pass
 
+
+class _RolePinnedSSH(PinnedSSH):
+    """Limit Paramiko host keys before login to the very keys admitted by the pilot."""
+    def __init__(self, host, known_hosts, allowed):
+        super().__init__(host, known_hosts)
+        self.allowed = allowed
+
+    def _configure_trust(self, client):
+        import paramiko
+        from .collector import HostKeyUnapproved
+        from .device_profiles import _configured_keys
+        keys, _ = _configured_keys(self.host, self.port, "", self.known_hosts)
+        approved = [key for key in keys if key.fingerprint in self.allowed]
+        if not approved:
+            raise HostKeyUnapproved("no approved role key")
+        for key in approved:
+            client.get_host_keys().add(self.host, key.get_name(), key)
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+
+
 class ConnectionGate:
     """Serialize new SSH authentication and suppress shared-account retries."""
     def __init__(self,known_hosts,load_secret=secret,transport_factory=PinnedSSH,shell_factory=ShellSession,stop=None):
         self.known_hosts=known_hosts;self.load_secret=load_secret
         self.transport_factory=transport_factory;self.shell_factory=shell_factory
         self.lock=Lock();self.rejected=set();self.stop=stop
-    def connect(self,target):
+    def connect(self,target,*,role_keys=None):
         key=target.username.casefold()
         if not self.lock.acquire(blocking=False):raise LoginBusy("another authentication is running")
         try:
@@ -69,7 +90,9 @@ class ConnectionGate:
             if key in self.rejected:raise SharedCredentialRejected("credential rejected earlier")
             try:password=self.load_secret(target)
             except Exception:raise CredentialUnavailable("collection credential unavailable") from None
-            ssh=self.transport_factory(target.ip,str(self.known_hosts))
+            ssh=(_RolePinnedSSH(target.ip,str(self.known_hosts),role_keys)
+                 if role_keys is not None and self.transport_factory is PinnedSSH
+                 else self.transport_factory(target.ip,str(self.known_hosts)))
             try:
                 ssh.connect(target.username,password)
                 return self.shell_factory(ssh)
@@ -372,7 +395,7 @@ def _service_proof_provider(cfg):
 
 
 def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None, store_factory=None,
-                             rf_proof_provider=None, core_only=None):
+                             rf_proof_provider=None, core_only=None, role_gate=None, hang_source_adapter=None):
     """Both owners use the same approved workers, analysis, ledger and maintenance."""
     if core_only is None:
         core_only=core_only_enabled(cfg.root)
@@ -440,6 +463,11 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     # Nominal service radio period; the worker still owns effective intervals.
     offsets = stagger_offsets(len(cfg.targets), 60)
     workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=offset,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only) for t,offset in zip(cfg.targets,offsets)]
+    if role_gate is not None:
+        for worker, target in zip(workers, cfg.targets):
+            worker.role_gate = role_gate
+            worker.role_ip = target.ip
+            worker.role_connect = lambda keys, t=target: connect(t, role_keys=keys)
     configure_detail_jobs(cfg,workers,store,time.time(),stop)
     # Always open the local history ledger so old incidents remain
     # inspectable after an attestation is revoked or expires.
@@ -456,7 +484,18 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     )
     if rf_collector._active_initialized:
         rf_collector.sync(active_slots=set(targets_map), now=int(time.time()))
-    engine=Engine(workers,store,site=cfg.site,
+    from .hang_detection import PassiveMonitor
+    from .service_config import load_hang_policy
+    def current_hang_policy():
+        return load_hang_policy(cfg.root, getattr(cfg, "hang_detection", None))
+    optional_hang = None
+    if hang_source_adapter is not None:
+        from .hang_optional import OptionalRuntime
+        optional_hang = OptionalRuntime(hang_source_adapter, current_hang_policy)
+        for worker in workers:
+            worker.hang_optional = optional_hang
+    hang_detector = PassiveMonitor(store, targets_map, current_hang_policy, optional_hang)
+    engine=Engine(workers,store,site=cfg.site,hang_detector=hang_detector,
                   quality_ledger=quality,live_clients=live_clients,
                   cluster_monitor=ClusterMonitor(targets_map),
                   live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=keep_summaries,
@@ -487,16 +526,31 @@ def run_service(root,stop,on_ready=None):
         if disk_level(space.free, space.total) == "critical":
             raise ObservationDiskProtection("disk_protection")
         cleanup_stale_temp_files((data_path, status_path.parent))
+        role_gate = None
+        if load_hang_policy(cfg.root, cfg.hang_detection).enabled:
+            from .device_profiles import _configured_keys
+            def known_role_keys(slot, ip):
+                if not any(t.id == slot and t.ip == ip for t in cfg.targets):
+                    return ()
+                try:
+                    keys, _ = _configured_keys(ip,22,"",str(cfg.known_hosts))
+                except (OSError, RuntimeError, ValueError):
+                    return ()
+                return tuple(key.fingerprint for key in keys)
+            role_gate = RoleGate(safe_path(cfg.root,"data/controller-roles.sqlite3"),trusted_keys=known_role_keys)
         def verify_credentials():
             # Preflight all blobs and known host entries before creating any session.
             import paramiko
             keys=paramiko.HostKeys(str(cfg.known_hosts))
             for t in cfg.targets:
+                if role_gate is not None and not role_gate.trusted_keys(t.id,t.ip):
+                    continue
                 if keys.lookup(t.ip) is None:raise ValueError("unapproved host key")
                 secret(t)
         operations=configured_ops(cfg)
         gate=ConnectionGate(cfg.known_hosts,stop=stop)
-        runtime=build_diagnostic_runtime(cfg,resources,gate.connect,stop,before_store=verify_credentials)
+        runtime=build_diagnostic_runtime(cfg,resources,gate.connect,stop,before_store=verify_credentials,
+                                         role_gate=role_gate)
         engine,maintenance=runtime.engine,runtime.maintenance
         manual_enabled,retention_enabled,archive_days=runtime.manual_enabled,runtime.retention_enabled,runtime.archive_days
         view=DiagnosticView(engine.store,time.time,incidents=runtime.quality.incidents,association_history=runtime.history,

@@ -1,7 +1,7 @@
 """In-memory observations for the local user's native device window."""
 from collections import Counter, defaultdict
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from contextlib import nullcontext
 from datetime import datetime
 import secrets
@@ -23,6 +23,7 @@ from .internal_diagnostics import record_suppressed_exception
 from .local_capture import CaptureStore
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
+from .hang_roles import RoleHeld
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
@@ -366,6 +367,7 @@ class DeviceMonitor:
         captures=None,
         diagnostics=None,
         memory_policy=None,
+        role_gate=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
         max_sessions=DEFAULT_MAX_SESSIONS,
@@ -380,6 +382,10 @@ class DeviceMonitor:
         self._factory = session_factory
         self.diagnostics = diagnostics
         self._memory_policy = memory_policy
+        self.role_gate = role_gate
+        self._role_recheck_lock = Lock()
+        self._role_rechecks = {}
+        self._continuous_requests = set()
         # Injected sessions are fixtures; the shipped live factory always uses
         # the shared machine guard unless an explicit test lease is injected.
         self._owner_factory = owner_factory if owner_factory is not None else (
@@ -468,6 +474,8 @@ class DeviceMonitor:
                                observation="이전 관측 · 새 수집 대기")
             self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중",
                                             isolated=False, isolation_reason=None, error_code=None)
+            if not once and not probe:
+                self._continuous_requests.add((profile.id,profile.host))
             login = Future()
             request_token = secrets.token_hex(16)
             request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account)
@@ -494,6 +502,22 @@ class DeviceMonitor:
         if superseded_token is not None and self.captures is not None:
             self.captures.cancel_owner_runs(profile.id, superseded_token)
         return login
+
+    def recheck_role(self, profile, password):
+        if self.role_gate is None:
+            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+        with self._role_recheck_lock:
+            current = self._role_rechecks.get(profile.id)
+            if current and current[0] == profile.host and not current[1].done():
+                return current[1]
+            self.role_gate.invalidate(profile.id, profile.host)
+            if self.captures is not None:
+                self.captures.invalidate_owner(profile.id)
+            with self._lock:
+                was_collecting = (profile.id,profile.host) in self._continuous_requests
+            result = self.start(profile, password, once=not was_collecting, probe=not was_collecting)
+            self._role_rechecks[profile.id] = (profile.host, result)
+            return result
 
     def _release_idle_owner(self):
         # Called under _lock, only after all pending logins and session closes
@@ -671,6 +695,7 @@ class DeviceMonitor:
 
     def stop(self, id):
         with self._lock:
+            self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
             token = self._stop_locked(id)
         if self.captures is not None:
             self.captures.cancel_owner_runs(id, token)
@@ -683,6 +708,7 @@ class DeviceMonitor:
         """
         cancelled = []
         with self._lock:
+            self._continuous_requests.clear()
             for id in tuple(self._slots):
                 cancelled.append((id, self._stop_locked(id)))
         if self.captures is not None:
@@ -768,7 +794,7 @@ class DeviceMonitor:
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
-    def _connect(self, profile, password, stopped, generation, isolated_account=False):
+    def _connect(self, profile, password, stopped, generation, isolated_account=False, *, role_keys=None):
         stage_serial = False
         with self._changed:
             while True:
@@ -790,7 +816,10 @@ class DeviceMonitor:
                     break
                 self._changed.wait()
         try:
-            session = self._factory(profile, password, stopped=stopped)
+            if role_keys is not None and self._factory is open_session:
+                session = self._factory(profile, password, stopped=stopped, role_keys=role_keys)
+            else:
+                session = self._factory(profile, password, stopped=stopped)
             with self._changed:
                 if not isolated_account and not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
                     self._login_verified_generation = generation
@@ -898,8 +927,19 @@ class DeviceMonitor:
             try:
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
-                session = (self._connect(profile,password,stopped,generation,True) if isolated_account
-                           else self._connect(profile,password,stopped,generation))
+                ticket = self.role_gate.prepare(id, profile.host) if self.role_gate is not None else None
+                target = profile
+                if ticket is not None and len(ticket.keys) == 1:
+                    # Pin the exact saved key before Paramiko can transmit the password.
+                    target = replace(profile, fingerprint=ticket.keys[0])
+                if ticket is not None:
+                    session = self._connect(target,password,stopped,generation,isolated_account,role_keys=ticket.keys)
+                elif isolated_account:
+                    session = self._connect(target,password,stopped,generation,True)
+                else:
+                    session = self._connect(target,password,stopped,generation)
+                if ticket is not None:
+                    session = self.role_gate.admit(session, ticket)
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -957,6 +997,10 @@ class DeviceMonitor:
                     new_observed = max((at for cmd, at in history.times.items() if cmd != MEMORY), default=None)
                     if time.monotonic() - started >= self._interval or (new_observed is not None and new_observed != prev_observed):
                         failures = 0
+            except RoleHeld as exc:
+                result = "role_held"
+                final = dict(status="장비 역할 확인 필요", connection="수집 보류", cli="미실행",
+                             device_role=exc.role, role_reason=exc.reason)
             except _LoginBlocked:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
@@ -997,6 +1041,8 @@ class DeviceMonitor:
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
                              hostname_status="unavailable")
             if result == "key_changed":
+                if self.role_gate is not None:
+                    self.role_gate.reject_key(id, profile.host)
                 with self._lock:
                     self._histories.pop(id, None)
                 if self.captures is not None:

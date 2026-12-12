@@ -200,6 +200,20 @@ class Profiles:
                 pins.setdefault(host, fp)
             return pins
 
+    def trusted_role_keys(self, slot, ip):
+        """Return previously approved keys for this registered endpoint, never enroll a key."""
+        profile = next((p for p in self.list() if p.id == slot and p.host == ip), None)
+        if profile is None:
+            return ()
+        saved = self.host_key_fingerprints().get(ip, "")
+        if saved and profile.fingerprint and saved != profile.fingerprint:
+            return ()
+        required = saved or profile.fingerprint
+        keys, revoked = _configured_keys(ip, 22, required, profile.known_hosts)
+        if required:
+            return (required,) if required not in revoked else ()
+        return tuple(key.fingerprint for key in keys if key.fingerprint not in revoked)
+
     def record_hostname(self, profile, fingerprint, hostname, checked_at):
         """Only the still-configured endpoint with this authenticated SSH key may update its name."""
         if not fingerprint or not valid_hostname(hostname):
@@ -733,9 +747,10 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
+        self.role_keys = role_keys
         self.stopped = stopped
         self._device_socket = None
 
@@ -764,6 +779,8 @@ class _DeviceSSH(PinnedSSH):
         def verified_password():
             # Called after key exchange and known_hosts verification on this transport.
             key = client.get_transport().get_remote_server_key()
+            if self.role_keys is not None and key.fingerprint not in self.role_keys:
+                raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
             _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
@@ -797,12 +814,12 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout)
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

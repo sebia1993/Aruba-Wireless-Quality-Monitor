@@ -385,6 +385,7 @@ class LocalDiagnostics:
                         if cmd not in CLUSTER_COMMANDS:
                             worker.schedule.due[cmd] = float("inf")
             last = None
+            source_runs = {source["command"]: source.get("run_id") for source in sources}
             for item in attempted:
                 cmd = item["command"]
                 if cmd not in DIAGNOSTIC_COMMANDS:
@@ -393,6 +394,7 @@ class LocalDiagnostics:
                 last = worker._record(cmd, "success" if status == "parsed" else status,
                                       readings.get(cmd), reason=item.get("reason_code") or "",
                                       diagnostics=item.get("diagnostics"),
+                                      run_id=source_runs.get(cmd),
                                       observed_at=at.get(cmd),
                                       sample_interval=((schedule or {}).get(cmd) or {}).get("interval"))
                 if cmd == CPU:
@@ -570,6 +572,25 @@ class LocalDiagnostics:
             if action == "cancel":
                 return self._manual.cancel("desktop-user",fields["epoch"],fields["receipt_id"])
             raise ValueError("invalid reservation action")
+
+    def record_hang_action(self, fields, audit):
+        from .collection_owner import local_collection_lease
+        from .hang_web import record_action
+        from .service_config import load_hang_policy
+        with self._lock:
+            self._check_disk()
+            if not load_hang_policy(self.root.parent).enabled and fields.get("action_type") == "REPORT":
+                return 409, {"error": "hang_detection_disabled"}
+            if self._runtime:
+                return record_action(self._runtime.engine.store, self._view, fields, "desktop-user", audit)
+            # The service can start between the GUI's status check and submission.
+            # Keep the writer lease even while editing a historical incident offline.
+            with local_collection_lease():
+                store = _LocalStore(self.root, mode="diagnostic")
+                try:
+                    return record_action(store, self._view, fields, "desktop-user", audit)
+                finally:
+                    store.close()
 
     def review(self, ident, revision, request_id, actor, verdict, reason, candidate):
         with self._lock:
