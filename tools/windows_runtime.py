@@ -27,14 +27,14 @@ EXPECTED = {
 WEB_ASSETS = {
     "devices.html", "devices.css", "devices.js", "observation-filters.js", "style.css", "cli-structure.js", "capture-editor.js", "local-capture.js",
     "diagnostic.html", "diagnostic.css", "diagnostic-dom.js", "diagnostic-charts.js", "diagnostic-panels.js", "diagnostic.js",
-    "login-detail.js", "unified.css", "unified.js",
+    "hang-panel.js", "login-detail.js", "unified.css", "unified.js",
     "tab-good.svg", "tab-warn.svg", "tab-bad.svg",
 }
 TRAY_ASSETS = {
     "idle.ico", "info.ico", "ok.ico", "warning.ico", "error.ico",
 }
 OPERATOR_DOCUMENTS = {
-    "AIRTIME_VALIDATION.md", "AP_ANCHORS.md", "AP_PORT_OBSERVATION.md",
+    "AIRTIME_VALIDATION.md", "AP_ANCHORS.md", "AP_HANG_DETECTION.md", "AP_PORT_OBSERVATION.md",
     "ARM_HISTORY_OBSERVATION.md", "ASSOCIATION_HISTORY.md", "CLI_VALIDATION.md",
     "CLIENT_CORRELATION.md", "CLIENT_VALIDATION.md", "CLUSTER.md",
     "CONTROLLER_RESOURCES.md", "DATA_ROLLBACK.md", "DIAGNOSTIC.md",

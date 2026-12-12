@@ -89,6 +89,9 @@ class DeviceWeb:
             self.captures = CaptureStore()
             self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
                                          memory_policy=(lambda _profile: False) if self.core_only else getattr(self.profiles,"memory_enabled",None))
+            from .service_config import load_hang_policy
+            if load_hang_policy(self.profiles.root).enabled:
+                self.monitor.role_gate = self.make_role_gate()
         else:
             self.monitor = monitor
             existing = getattr(monitor, "captures", None)
@@ -125,6 +128,12 @@ class DeviceWeb:
             self._ap_thread.start()
         if monitor is None:
             self.monitor.configure_interval(self.interval)
+
+    def make_role_gate(self):
+        from .hang_roles import RoleGate
+        from .service_config import safe_path
+        return RoleGate(safe_path(self.profiles.root, "controller-roles.sqlite3"),
+                        trusted_keys=self.profiles.trusted_role_keys)
 
     @property
     def ap_detail(self):
@@ -716,6 +725,24 @@ class DeviceWeb:
         with self.lock:
             if self.closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
+            if self.service_status is not None and action in ("test_one","test_all","test_wlc_exception"):
+                from .hang_local_client import LocalServiceUnavailable, service_request
+                service_state = self.service_status()
+                if service_state not in ("stopped","missing"):
+                    if service_state != "running" or action == "test_wlc_exception":
+                        raise LocalServiceUnavailable("service_owner_unavailable")
+                    saved = self._saved()
+                    if action == "test_one" and set(data) == {"action","id"} and data["id"] in saved:
+                        targets = [saved[data["id"]]]
+                    elif action == "test_all" and set(data) == {"action"}:
+                        targets = list(saved.values())
+                    else:
+                        raise ValueError("저장된 WLC의 연결 시험을 선택하세요.")
+                    result, payload = service_request("POST","/api/hang/probe",{
+                        "targets":[{"id":t.id,"ip":t.host} for t in targets]})
+                    if result != 200:
+                        raise LocalServiceUnavailable("service_owner_unavailable")
+                    return payload
             if action == "read":
                 if set(data) - {"filters"} != {"action", "id", "table", "page"}:
                     raise ValueError("조회 요청을 확인하세요.")

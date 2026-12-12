@@ -1,0 +1,385 @@
+"""Contracts for field-qualified optional observations on an admitted MD.
+
+No vendor field map ships as verified. An adapter must supply a verified
+scope and normalized observations before any optional evidence can be used.
+"""
+from collections import deque
+from dataclasses import dataclass, field
+from hashlib import sha256
+from threading import RLock
+
+
+PATH_A = "PATH_A_BULK_FAIL"
+PATH_B = "PATH_B_TARGETED"
+PATH_C = "PATH_C_PASSIVE_ONLY"
+DEMOTED = "PATH_A_AUTO_DEMOTED"
+NOISE = {"STEERING", "LOAD_BALANCE", "LOW_RSSI", "CLIENT_CREDENTIAL"}
+CANDIDATE = {"AP_TIMEOUT", "RESOURCE", "UNKNOWN_REJECTION"}
+COMMON = {"AAA", "DHCP", "DNS"}
+
+
+@dataclass(frozen=True)
+class Approval:
+    owner: str
+    key: str
+    build: str
+    scope: str
+    revision: str
+    expires: int
+    bulk: bool = False
+    targeted: bool = False
+    bulk_opt_in: bool = False
+    target_opt_in: bool = False
+    idle_recurrence: bool = False
+    count_recurrence: bool = False
+
+    def path(self, policy, proof, build, utc, demoted):
+        if (not policy.enabled or proof != (self.owner, self.key) or not self.scope or not self.revision
+                or not self.build or self.build != build or utc >= self.expires):
+            return PATH_C
+        if self.bulk and self.bulk_opt_in and policy.allow_bulk_assoc_failure and not demoted:
+            return PATH_A
+        if self.targeted and self.target_opt_in and policy.allow_targeted_detail:
+            return PATH_B
+        return PATH_C
+
+
+@dataclass(frozen=True)
+class FailureRow:
+    ap: str
+    radio: str
+    bssid: str
+    client_token: str
+    ssid: str
+    reason: str
+    idle: int | None = None
+    counter: int | None = None
+    stable_id: str = ""
+
+    def identity(self):
+        return self.ap, self.radio, self.bssid, self.client_token, self.reason, self.stable_id
+
+
+@dataclass(frozen=True)
+class FailureTable:
+    owner: str
+    session: str
+    scope: str
+    run: str
+    utc: int
+    duration: float
+    byte_count: int
+    row_count: int
+    rows: tuple
+    status: str = "complete"
+    target: str | None = None
+
+
+class FailureEvidence:
+    """One baseline per current session and scope, with an explicit persistent demotion latch."""
+    def __init__(self, is_demoted, demote):
+        self.is_demoted, self.demote = is_demoted, demote
+        self.tables = {}
+        self.seen = {}
+
+    def ingest(self, approval, policy, proof, build, table, current, open_aps):
+        """current maps (physical AP, actual radio, BSSID) to confirmed Up.
+
+        Receiving a fresh report never establishes a failure time on the device.
+        The caller commits resulting events to the single writer.
+        """
+        if table.owner != approval.owner or not table.run:
+            return []
+        slot = (table.owner, approval.revision)
+        mode = approval.path(policy, proof, build, table.utc, self.is_demoted(*slot))
+        targeted = table.target is not None
+        if targeted:
+            if (not approval.targeted or not approval.target_opt_in or not policy.allow_targeted_detail
+                    or mode == PATH_C or table.target not in open_aps):
+                return []
+        elif mode != PATH_A:
+            return []
+        key = (table.owner, table.target)
+        if (table.status != "complete" or table.scope != approval.scope or not table.session
+                or not 0 <= table.duration <= policy.bulk_fail_max_sec
+                or not 0 <= table.byte_count <= policy.bulk_fail_max_bytes
+                or table.row_count != len(table.rows) or not 0 <= table.row_count <= policy.bulk_fail_max_rows):
+            if not targeted:
+                self.demote(*slot, "SCOPE_OR_COST_UNVERIFIED")
+            self.tables.pop(key, None)
+            return []
+        records = {row.identity(): row for row in table.rows}
+        if len(records) != len(table.rows) or any(targeted and row.ap != table.target for row in table.rows):
+            if not targeted:
+                self.demote(*slot, "FAILURE_TABLE_AMBIGUOUS")
+            self.tables.pop(key, None)
+            return []
+        context = (approval.revision, approval.key, table.session, table.scope)
+        old = self.tables.get(key)
+        if old and old[0] == context and (table.run == old[1] or table.utc <= old[2]):
+            return []
+        # Never accept a reappearing row as a new failure after output rotation.
+        history = set() if not old or old[0] != context else old[4]
+        if len(history | records.keys()) > policy.bulk_fail_max_rows * 2:
+            if not targeted:
+                self.demote(*slot, "FAILURE_IDENTITY_HISTORY_FULL")
+            self.tables.pop(key, None)
+            return []
+        prior = old[3] if old and old[0] == context else None
+        self.tables[key] = context, table.run, table.utc, records, history | records.keys()
+        if prior is None:
+            return []
+        events = []
+        for identity, row in records.items():
+            if not current.get((row.ap, row.radio, row.bssid)) or not row.client_token:
+                continue
+            prev = prior.get(identity)
+            fresh = prev is None and identity not in history
+            repeated = prev is not None and (
+                approval.idle_recurrence and row.idle is not None and prev.idle is not None and 0 <= row.idle < prev.idle
+                or approval.count_recurrence and row.counter is not None and prev.counter is not None
+                and 0 <= prev.counter < row.counter)
+            if not (fresh or repeated) or row.reason not in CANDIDATE | COMMON:
+                continue
+            # The token is an opaque local identifier, never written to events.
+            fingerprint = sha256(repr((table.owner, context, identity, row.counter if repeated else None,
+                                        row.idle if repeated else None)).encode()).digest()
+            if fingerprint in self.seen and table.utc - self.seen[fingerprint] <= 900:
+                continue
+            self.seen[fingerprint] = table.utc
+            events.append(row)
+        self.seen = {k: t for k, t in self.seen.items() if 0 <= table.utc - t <= 900}
+        affected = {}
+        for row in events:
+            if row.reason in COMMON:
+                affected.setdefault((row.ssid, row.reason), set()).add(row.ap)
+        grouped = set()
+        result = []
+        for row in events:
+            group = (row.ssid, row.reason)
+            if row.reason in COMMON:
+                if len(affected[group]) < 2 or group in grouped:
+                    continue
+                grouped.add(group)
+            result.append(dict(ap_key=row.ap, radio_id=row.radio, owner_wlc_ip=table.owner,
+                               session_gen=table.session, run_id=table.run, observed_utc=table.utc,
+                               source_cmd="targeted-association-failure" if targeted else "bulk-association-failure",
+                               observation_quality="OBSERVED", stage="WATCH", entry_reason="WLC_ASSOC_FAILURE",
+                               diag_class="COMMON_SERVICE" if row.reason in COMMON else "UNKNOWN",
+                               evidence={"reason": row.reason, "distinct_clients": len({r.client_token for r in events
+                                         if r.ap == row.ap and r.radio == row.radio}),
+                                         "affected_count": len(affected.get(group, ())) or 1,
+                                         "detection_path": PATH_B if targeted else PATH_A}))
+        return result
+
+
+@dataclass
+class Investigation:
+    incident: str
+    owner: str
+    ap: str
+    session: str
+    revision: str
+    created: float
+    steps: deque
+    attempts: int = 0
+    last: dict = field(default_factory=dict)
+
+
+class OptionalSlots:
+    """Reserve a bounded optional slot at the end of an existing worker turn.
+
+    This planner owns no SSH session. A field adapter must perform the same
+    admission/target check immediately before executing its catalog command.
+    """
+    def __init__(self):
+        self.queue = {}
+        self.active = {}
+        self.cooldown = {}
+        self.last_slot = {}
+        self.lock = RLock()
+
+    def enqueue(self, incident, owner, ap, session, revision, now, profile, *, recent_activity=False):
+        plans = {"JOIN": ("targeted_failure", "radio_stats", "radio_stats"),
+                 "DATA": ("client_table",) * 4 + ("radio_stats",) * 2 if recent_activity else
+                         ("radio_stats", "targeted_failure"),
+                 "UPLINK": ("port_status",) * 3, "CRASH": ("crash_info",)}
+        with self.lock:
+            self._expire(now)
+            jobs = self.queue.setdefault(owner, deque())
+            if (profile not in plans or len(jobs) >= 20 or (owner, incident) in self.cooldown
+                    or any(j.incident == incident for j in jobs)
+                    or (owner in self.active and self.active[owner].incident == incident)):
+                return False
+            job = Investigation(incident, owner, ap, session, revision, now, deque(plans[profile]))
+            if profile == "CRASH":
+                jobs.appendleft(job)
+            else:
+                jobs.append(job)
+            return True
+
+    def cancel(self, owner):
+        with self.lock:
+            self.queue.pop(owner, None)
+            self.active.pop(owner, None)
+
+    def reserve_bulk(self, owner, now, protection, policy):
+        with self.lock:
+            if (owner in self.active or self.queue.get(owner)
+                    or now - self.last_slot.get(owner, -1e12) < 60
+                    or protection.effective(now) != "normal" or protection.last_cpu is None
+                    or protection.last_cpu >= 70):
+                return None
+            timeout = min(10, policy.bulk_fail_max_sec, 10 - protection.budget(now, 60, True),
+                          150 - protection.budget(now, 300))
+            if timeout < 1:
+                return None
+            self.last_slot[owner] = now
+            return timeout
+
+    def _expire(self, now):
+        for owner, jobs in self.queue.items():
+            self.queue[owner] = deque(j for j in jobs if 0 <= now - j.created < 900)
+        for owner, job in list(self.active.items()):
+            if now - job.created >= 900:
+                self.cooldown[(owner, job.incident)] = now + 600
+                del self.active[owner]
+        self.cooldown = {key: end for key, end in self.cooldown.items() if now < end}
+
+    def reserve(self, owner, session, revision, now, protection, permits, *, has_priority_work=False):
+        with self.lock:
+            self._expire(now)
+            if (has_priority_work or protection.effective(now) != "normal" or protection.last_cpu is None
+                    or protection.last_cpu >= 70 or now - self.last_slot.get(owner, -1e12) < 60):
+                return None
+            seconds = min(10 - protection.budget(now, 60, True), 150 - protection.budget(now, 300))
+            if seconds < 1:
+                return None
+            jobs = self.queue.get(owner)
+            preempt = jobs and jobs[0].steps[0] == "crash_info" and owner in self.active
+            if preempt:
+                job = jobs.popleft()
+            else:
+                job = self.active.get(owner)
+                if job is None:
+                    if not jobs or len(self.active) >= 2:
+                        return None
+                    job = self.active[owner] = jobs.popleft()
+            step = job.steps[0]
+            if job.session != session or job.revision != revision or not permits(job, step):
+                if not preempt:
+                    self.active.pop(owner, None)
+                return None
+            if now - job.last.get(step, -1e12) < (120 if step == "port_status" else 60):
+                return None
+            self.last_slot[owner] = job.last[step] = now
+            job.attempts += 1
+            job.steps.popleft()
+            if preempt or not job.steps or job.attempts >= 8:
+                if not preempt:
+                    self.active.pop(owner, None)
+                self.cooldown[(owner, job.incident)] = now + 600
+            return job.ap, step, min(10, seconds, 900 - (now - job.created))
+
+
+def target_timeout_evidence(requests, owner, ap, session, normal_before, normal_after, peer_response):
+    if not (normal_before and normal_after and peer_response):
+        return None
+    eligible = sorted({(run, at) for run, at, node, target, epoch, status in requests
+                       if node == owner and target == ap and epoch == session and status == "TARGET_TIMEOUT"})
+    return ("H05_TARGET_TIMEOUT" if any(a[0] != b[0] and abs(a[1] - b[1]) >= 60
+                                         for a in eligible for b in eligible) else None)
+
+
+class OptionalRuntime:
+    """Run only a site-verified decoder/command adapter on an existing serial worker.
+
+    The adapter is a trusted build dependency, never loaded from configuration.
+    Field evidence, the resulting reason map and approved wire grammar must be
+    provided before the application can construct one for a real installation.
+    """
+    def __init__(self, adapter, policy):
+        from .hang_packets import PacketStalls
+        self.adapter, self.policy = adapter, policy
+        self.slots = OptionalSlots()
+        self.failures = FailureEvidence(adapter.is_demoted, adapter.demote)
+        self.packets = PacketStalls()
+        self.results_lock = RLock()
+
+    def observe_candidate(self, row, incident, now):
+        proof = self.adapter.approval(row["owner_wlc_ip"])
+        if proof is None or not incident or not row.get("entry_reason") or row.get("stage") != "WATCH":
+            return
+        if proof.targeted and proof.target_opt_in and self.policy().allow_targeted_detail:
+            profile = "DATA" if row["entry_reason"] == "H03_CLIENT_ANOMALY" else "JOIN"
+            self.slots.enqueue(incident, proof.owner, row["ap_key"], row["session_gen"], proof.revision,
+                               now, profile, recent_activity=False)
+
+    def idle_turn(self, worker):
+        from .hang_roles import confirmed_md
+        from .hang_packets import PacketSample
+        from .worker import Reading
+        proof = confirmed_md(worker.session)
+        if proof is None:
+            return None
+        owner, _ = proof
+        policy, now, utc = self.policy(), worker.clock(), int(worker.wall())
+        approval = self.adapter.approval(owner)
+        if (approval is None or not policy.enabled or worker.maintenance_requested or worker.blocked
+                or worker.schedule.paused or worker.jobs.pending(utc)):
+            self.slots.cancel(owner)
+            return None
+        build = self.adapter.verified_build(worker)
+        mode = approval.path(policy, proof, build, utc, self.adapter.is_demoted(owner, approval.revision))
+        if mode == PATH_C:
+            self.slots.cancel(owner)
+            return None
+        session = f"{worker.instance_id}:{worker.generation}"
+        prot = worker.schedule.protection
+        def permits(job, step):
+            return (approval.targeted and approval.target_opt_in and policy.allow_targeted_detail
+                    and self.adapter.target_permits(worker, job.incident, job.ap, step, session))
+        reservation = self.slots.reserve(owner, session, approval.revision, now, prot, permits)
+        if reservation:
+            target, step, timeout = reservation
+        elif mode == PATH_A:
+            timeout = self.slots.reserve_bulk(owner, now, prot, policy)
+            if timeout is None:
+                return None
+            target, step = None, "bulk_failure"
+        else:
+            return None
+        # No other work can dispatch on this worker while it is in idle_turn.
+        # Check revocation after queue selection and again in the admitted SSH wrapper.
+        if (confirmed_md(worker.session) != proof or self.policy() != policy
+                or self.adapter.approval(owner) != approval or worker.maintenance_requested):
+            self.slots.cancel(owner)
+            return None
+        try:
+            table = self.adapter.read_verified(worker, step, target, timeout)
+        except (TimeoutError, PermissionError, OSError):
+            if step == "bulk_failure":
+                self.adapter.demote(owner, approval.revision, "FAILURE_TABLE_UNAVAILABLE")
+            return None
+        finally:
+            prot.account(now, worker.clock(), True)
+        if confirmed_md(worker.session) != proof or self.policy() != policy:
+            return None
+        if table.owner != owner or table.session != session or not table.run:
+            return None
+        with self.results_lock:
+            if isinstance(table, FailureTable):
+                if table.target != target:
+                    return None
+                events = self.failures.ingest(approval, policy, proof, build, table,
+                                              self.adapter.current_bssids(worker), self.adapter.open_targets(owner))
+            elif isinstance(table, PacketSample) and step == "client_table" and table.ap == target:
+                confirmation = self.adapter.current_bssids(worker).get((table.ap, table.radio, table.bssid))
+                if not confirmation:
+                    return None
+                record = self.packets.observe(table, policy.h03_min_active_clients)
+                events = [record] if record else []
+            else:
+                return None
+        return Reading("AP_HANG_OPTIONAL", "success", table.utc, events, generation=worker.generation,
+                       run_id=table.run, received_mono=worker.clock())

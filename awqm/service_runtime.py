@@ -527,7 +527,7 @@ def run_service(root,stop,on_ready=None):
             raise ObservationDiskProtection("disk_protection")
         cleanup_stale_temp_files((data_path, status_path.parent))
         role_gate = None
-        if load_hang_policy(cfg.root, cfg.hang_detection).enabled:
+        if load_hang_policy(cfg.root, getattr(cfg, "hang_detection", None)).enabled:
             from .device_profiles import _configured_keys
             def known_role_keys(slot, ip):
                 if not any(t.id == slot and t.ip == ip for t in cfg.targets):
@@ -569,6 +569,13 @@ def run_service(root,stop,on_ready=None):
             resources.callback(thread.join)
             resources.callback(server.shutdown)
             resources.callback(view.publish, {"paused": True}, available=False)
+        from .hang_local_api import local_service_api
+        try:
+            resources.enter_context(local_service_api(cfg,web,view,engine.workers,stop))
+        except Exception as exc:
+            # A missing/invalid delegation cannot make the existing protected
+            # web service unavailable or turn desktop into a second writer.
+            record_suppressed_exception("hang_local_api.unavailable",exc)
         if on_ready is not None and not stop.is_set():
             on_ready()
         _poll(engine,maintenance,stop,status_path,view=view,operations=operations,web_listener=web_listener)

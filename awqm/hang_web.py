@@ -1,0 +1,120 @@
+"""AP incident queries and operator writes shared by the two authenticated hosts."""
+from .operations_queries import query_fields, target_id
+from .hang_store import HangConflict, HangStore
+
+
+READS = {"/api/hang/incidents", "/api/hang/detail", "/api/hang/ap", "/api/hang/summary",
+         "/api/hang/export"}
+ACTION_FIELDS = {"request_id", "action_type", "anchor", "incident_id", "base_revision",
+                 "symptom_type", "action_utc", "retest_result", "original_ap", "bssid",
+                 "last_ok_step", "first_fail_step", "neighbor_check", "note"}
+
+
+def _header(row, view):
+    # A stored private AP key may contain the wired MAC. Browser-facing rows use
+    # the same display label as the current publication or an incident handle.
+    keys = ("incident_id", "stage", "service_impact", "entry_reason", "symptom_flags",
+            "diag_class", "close_reason", "first_auto_utc", "first_report_utc",
+            "first_registered_utc", "first_observed_utc", "service_recovered_utc",
+            "recovered_utc", "closed_utc", "current_revision", "updated_utc")
+    result = {key: row.get(key) for key in keys}
+    result["ap_name"] = None
+    with view.lock:
+        for item in view.rows:
+            if view.ap_index.get(item["id"]) == row.get("ap_key") and row.get("ap_key"):
+                result["ap_name"] = item.get("ap_name")
+                break
+    return result
+
+
+def read(path, view, audit):
+    ledger = HangStore(view.store, readonly=True)
+    if path.path == "/api/hang/summary":
+        query_fields(path, ())
+        return 200, ledger.summary()
+    if path.path in {"/api/hang/detail", "/api/hang/export"}:
+        q = query_fields(path, {"id"}, {"revision"} if path.path.endswith("/detail") else ())
+        audit("hang_detail" if path.path.endswith("/detail") else "hang_export")
+        try:
+            if path.path.endswith("/export"):
+                return 200, ledger.export(q["id"])
+            item = ledger.detail(q["id"], revision=int(q["revision"]) if "revision" in q else None)
+        except KeyError:
+            return 404, {"error": "hang_incident_unknown"}
+        if not item:
+            return 404, {"error": "hang_incident_unknown"}
+        result = _header(item, view)
+        result["lead_seconds"] = item.get("lead_seconds")
+        state = item.get("ap_state") or {}
+        snapshot = state.get("snapshot") or {}
+        result["ap_name"] = result["ap_name"] or snapshot.get("ap_name")
+        result["observation_quality"] = state.get("observation_quality", "UNKNOWN")
+        result["last_valid_utc"] = state.get("last_valid_utc")
+        result["packet_stall_quality"] = snapshot.get("packet_stall_quality", "UNKNOWN")
+        permitted = ("client_count", "baseline", "baseline_samples", "observed_members",
+                     "missing_count", "consecutive", "valid_duration_seconds", "affected_count")
+        result["events"] = []
+        for event in item.get("events", ()):
+            values = event.get("evidence") or {}
+            public = {key: event.get(key) for key in
+                      ("revision", "event_type", "source_cmd", "observed_utc", "raw_expired")}
+            public["evidence"] = {key: values[key] for key in permitted if type(values.get(key)) in (int,float)}
+            result["events"].append(public)
+        result["actions"] = [{key: action.get(key) for key in
+                              ("action_type", "symptom_type", "action_utc", "created_utc",
+                               "last_ok_step", "first_fail_step", "neighbor_check", "note",
+                               "retest_result", "original_ap")}
+                             for action in item.get("actions", ())]
+        return 200, result
+    ap_key = None
+    if path.path == "/api/hang/ap":
+        q = query_fields(path, {"anchor"}, {"offset"})
+        ap_key = view.physical_interest_target(target_id(q["anchor"]))
+        if not ap_key:
+            return 404, {"error": "hang_ap_unverified"}
+    else:
+        q = query_fields(path, (), {"offset", "cluster_group"})
+    offset = int(q.get("offset", 0))
+    if not 0 <= offset <= 1000000:
+        raise ValueError("invalid hang history offset")
+    rows = ledger.list_incidents(limit=26, offset=offset, ap_key=ap_key,
+                                 cluster_group=q.get("cluster_group"))
+    result = {"rows": [_header(row, view) for row in rows[:25]], "offset": offset,
+              "has_next": len(rows) > 25}
+    if ap_key:
+        state = ledger.ap_summary(ap_key)
+        result["observation_quality"] = (state or {}).get("observation_quality", "UNKNOWN")
+        result["last_valid_utc"] = (state or {}).get("last_valid_utc")
+    return 200, result
+
+
+def overview(view, root, base=None):
+    from .service_config import load_hang_policy
+    if not load_hang_policy(root, base).enabled:
+        return {}
+    return {"hang_groups": HangStore(view.store, readonly=True).summary()}
+
+
+def record_action(store, view, fields, actor, audit):
+    if not isinstance(fields, dict) or fields.keys() - ACTION_FIELDS:
+        raise ValueError("invalid hang action")
+    data = dict(fields)
+    if "anchor" in data:
+        ap = view.physical_interest_target(target_id(data.pop("anchor")))
+        if not ap:
+            return 409, {"error": "hang_ap_unverified"}
+        data["ap_key"] = ap
+    if "base_revision" in data:
+        data["base_revision"] = int(data["base_revision"])
+    if "original_ap" in data:
+        if data["original_ap"] not in ("true", "false"):
+            raise ValueError("invalid retest target")
+        data["original_ap"] = data["original_ap"] == "true"
+    audit("hang_operator_action")
+    try:
+        row = store.hang.operator_action(data, actor=actor)
+    except HangConflict:
+        return 409, {"error": "hang_revision_conflict"}
+    except KeyError:
+        return 404, {"error": "hang_incident_unknown"}
+    return 200, _header(row, view)
