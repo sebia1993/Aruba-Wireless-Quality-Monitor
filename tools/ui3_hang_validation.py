@@ -1,4 +1,4 @@
-"""Exercise incident evidence and a real operator submission on both loopback hosts."""
+"""Exercise operator actions and masked downloads through both loopback hosts."""
 from contextlib import ExitStack, contextmanager
 from ipaddress import IPv4Network
 import json
@@ -27,7 +27,9 @@ def populate(root):
         ap_key="fixture:02:00:00:00:00:01", owner_wlc_ip="192.0.2.2",
         observation_quality="OBSERVED", entry_reason="H03_CLIENT_ANOMALY", stage="WATCH",
         source_cmd="association", run_id="synthetic-hang-1", observed_utc=int(time.time()),
-        snapshot={"packet_stall_quality":"UNKNOWN"}, evidence={"baseline":10,"client_count":2},
+        snapshot={"packet_stall_quality":"UNKNOWN"},
+        evidence={"baseline":10,"client_count":2,"client_ip":"192.0.2.77",
+                  "username":"fixture-local-user","raw":"fixture-local-capture"},
     ))
     return view
 
@@ -72,7 +74,46 @@ def exercise(page, store):
     assert item["first_report_utc"] == 1735788840, item["first_report_utc"]
     assert item["first_registered_utc"] > item["first_report_utc"]
     assert item["current_revision"] == 2
-    return {"revision":item["current_revision"], "source":"synthetic", "result":"pass"}
+
+    for action, action_label, revision in (("CONFIRM_IMPACT", "영향 확인", 3),
+                                           ("MITIGATION", "현장 조치", 4),
+                                           ("RETEST", "재시험", 5)):
+        panel.get_by_role("combobox", name="기록 종류", exact=True).select_option(action)
+        panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
+        if action == "MITIGATION":
+            panel.get_by_label("현장 메모", exact=True).fill("fixture-private-field-note")
+        if action == "RETEST":
+            panel.get_by_role("combobox", name="재시험 대상", exact=True).select_option("true")
+            panel.get_by_role("combobox", name="재시험 결과", exact=True).select_option("SUCCESS")
+        panel.get_by_role("button", name="기록 저장", exact=True).click()
+        action_row = panel.get_by_role("row").filter(has=page.get_by_role("cell", name=action_label, exact=True))
+        expect(action_row.filter(has_text="연결 후 통신 불가")).to_have_count(1)
+        item = store.hang.list_incidents()[0]
+        assert item["current_revision"] == revision and item["first_report_utc"] == 1735788840
+        if action == "RETEST":
+            label, impact = "서비스 복구 확인", "RECOVERY_CONFIRMED"
+            assert item["service_recovered_utc"] is not None and item["recovered_utc"] is None
+        else:
+            label, impact = "서비스 영향 확인", "IMPACT_CONFIRMED"
+        impact_row = panel.get_by_role("row").filter(has=page.get_by_role("cell",name="서비스 영향",exact=True))
+        expect(impact_row.get_by_role("cell", name=label, exact=True)).to_be_visible()
+        assert item["service_impact"] == impact
+
+    with page.expect_download() as saved:
+        panel.get_by_role("button", name="마스킹한 근거 내려받기", exact=True).click()
+    download = saved.value
+    assert download.suggested_filename == "AWQM-AP-incident.json" and download.failure() is None
+    serialized = Path(download.path()).read_text(encoding="utf8")
+    exported = json.loads(serialized)
+    assert exported["masked"] is True and exported["current_revision"] == 5
+    assert exported["events"][0]["evidence"] == {"baseline":10, "client_count":2}
+    assert [row["action_type"] for row in exported["actions"]] == ["REPORT","CONFIRM_IMPACT","MITIGATION","RETEST"]
+    retest = exported["actions"][-1]
+    assert retest["original_ap"] and retest["retest_result"] == "SUCCESS"
+    for private in ("192.0.2.77","192.0.2.2","02:00:00:00:00:01","fixture-local-user",
+                    "fixture-local-capture","fixture-private-field-note"):
+        assert private not in serialized
+    return {"report_revision":2, "revision":5, "masked_download":"pass", "source":"synthetic", "result":"pass"}
 
 
 def run():

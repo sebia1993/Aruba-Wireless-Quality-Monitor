@@ -141,23 +141,22 @@ def states_and_exports(browser, url):
             page.locator("#theme-toggle").click()
         page.reload()
         expect(page.locator("#theme-toggle")).to_have_text(expected)
-        saved = []
-        def hold(route):
-            if scope_request(route):
-                saved.append(route)
-            else:
+        failures = iter(("forbidden", "offline"))
+        def fail_overview(route):
+            if not scope_request(route):
                 route.continue_()
-        page.route("**/api/desktop/analysis", hold)
+                return
+            expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
+            if next(failures) == "forbidden":
+                route.fulfill(status=403, content_type="application/json", body="{}")
+            else:
+                route.abort("internetdisconnected")
+        page.route("**/api/desktop/analysis", fail_overview)
         page.locator("#refresh").click()
-        expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
-        assert saved
-        saved.pop().fulfill(status=403, content_type="application/json", body="{}")
         expect(page.locator("#content")).to_contain_text("권한 부족")
         page.locator("#refresh").click()
-        expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
-        saved.pop().abort("internetdisconnected")
         expect(page.locator("#content")).to_contain_text("관측 조회 실패")
-        page.unroute("**/api/desktop/analysis", hold)
+        page.unroute("**/api/desktop/analysis", fail_overview)
         page.locator("#refresh").click()
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
     finally:
