@@ -62,9 +62,10 @@ def service_groups(cfg):
 
 
 def validate_preferences(values):
-    if (type(values) is not dict or set(values) - {"theme", "collapsed", "columns"}
+    if (type(values) is not dict or set(values) - {"theme", "collapsed", "columns", "apPageSize"}
             or values.get("theme", "dark") not in ("dark", "light", "system")
-            or type(values.get("collapsed", False)) is not bool):
+            or type(values.get("collapsed", False)) is not bool
+            or type(values.get("apPageSize", 25)) is not int or values.get("apPageSize", 25) not in (25, 50, 100, 200)):
         raise ValueError("화면 설정을 확인하세요.")
     columns = values.get("columns", {})
     if type(columns) is not dict or len(columns) > 100:

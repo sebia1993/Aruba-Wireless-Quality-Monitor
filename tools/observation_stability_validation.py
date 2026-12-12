@@ -1,0 +1,264 @@
+"""Exercise stable physical AP pages on the production Desktop and authenticated Service routes."""
+import argparse
+import os
+from contextlib import ExitStack
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import time
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.diagnostic_view import DiagnosticView
+from awqm.model import Radio
+from awqm.storage import Store
+from awqm.user_interests import UserInterests
+from tools.browser_device_validation import server
+from tools.browser_validation import fixture_spki, login
+from tools.ui3_incident_rf_filters import service_fixture
+
+
+def verify_name_search(query, names):
+    for text, expected in (("ㄱㅇㅎ", ["강의홀-동관"]),
+                           ("labap002", ["LAB-AP-002"]),
+                           ("ㄱㅇㅎ, labap002, LAB-AP-002, UNKNOWN-AP", ["LAB-AP-002", "강의홀-동관"])):
+        query.fill("")
+        if "," in text:
+            query.evaluate("""(input,text)=>{
+                const clipboard=new DataTransfer();
+                clipboard.setData('text',text);
+                input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:clipboard}));
+            }""", text)
+        else:
+            query.fill(text)
+        query.press("Enter")
+        expect(names).to_have_count(len(expected))
+        for name in expected:
+            expect(names.filter(has_text=name)).to_have_count(1)
+        assert sorted(names.all_text_contents()) == expected
+
+
+def exercise(pw, root, desktop):
+    store = Store(root / "records", mode="diagnostic")
+    now = int(time()) - 5
+    records = []
+    for number in range(1, 206):
+        physical = f"fixture:02:00:00:00:00:{number:02x}"
+        name = "강의홀-동관" if number == 204 else f"LAB-AP-{number:03d}"
+        for slot, band in enumerate(("5GHz", "2.4GHz")):
+            records.append(Radio(f"{physical}:{slot}", physical, name, "WLC-1",
+                                 band, 44 if slot == 0 else 1, now, 40, 2, -96, 3,
+                                 source="aos8-cli-unvalidated"))
+    view = DiagnosticView(store, lambda: now)
+
+    def publish(changes, step=1):
+        nonlocal records, now
+        now += step
+        records = [replace(r, observed_at=now, utilization=changes.get(r.ap_name, r.utilization))
+                   for r in records]
+        store.save_batch(records)
+        pipeline = {"mode": "standard", "generation": 1, "connected": True, "commands": {
+            "show ap radio-summary": {"status": "success", "last_success_at": now,
+                                      "last_success_generation": 1, "sample_interval": 60, "scheduled_interval": 60}}}
+        view.publish({"coherent_controllers": 1, "expected_controllers": 1, "radio_observation": {
+            "controllers": {"WLC-1": {"pipeline": pipeline, "strict_fresh": True,
+                                      "identified_count": len(records), "last_db_commit_at": now}}}},
+                     [(r.radio_id, now) for r in records])
+
+    publish({})
+    with ExitStack() as stack:
+        stack.callback(store.close)
+        host = os.getenv("AWQM_VALIDATION_CHROMIUM")
+        options = {"executable_path": host} if host else {}
+        if desktop:
+            base, token, devices = stack.enter_context(server(root / "desktop"))
+            devices.profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1"])
+            stack.enter_context(patch.object(devices.operations.diagnostics, "view", return_value=view))
+        else:
+            base, cert = stack.enter_context(service_fixture(root / "service", view, interests=UserInterests(root / "interests.db")))
+            options["args"] = ["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]
+        browser = stack.enter_context(pw.chromium.launch(**options))
+        page = browser.new_page(viewport={"width": 1366, "height": 700})
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(exc.name))
+        page.clock.install()
+        if desktop:
+            page.goto(base + "#settings=" + token)
+        else:
+            login(page, base, "operator")
+        board = page.locator("#content")
+        expect(board.get_by_role("heading", name="대역별 Radio 분포")).to_have_count(1)
+        # Older embedded browsers only implement insertBefore for a live row move.
+        assert page.evaluate("""() => {
+            const group=document.createElement('div'), fresh=document.createElement('div');
+            group.moveBefore=undefined;
+            for(const key of ['first','second']){
+                const b=document.createElement('button');b.dataset.focusKey=key;group.append(b);
+            }
+            document.body.append(group);
+            try{
+                const focused=group.lastElementChild;
+                focused.focus({preventScroll:true});
+                fresh.append(focused.cloneNode(true),group.firstElementChild.cloneNode(true));
+                window.AwqmDiagnosticDom.patchChildren(group,fresh);
+                return group.firstElementChild===focused && document.activeElement===focused;
+            }finally{group.remove();}
+        }"""), "키보드 초점이 구형 브라우저의 행 이동 중 사라짐"
+        for label in ("RF 품질 추세", "채널별 Radio 분포"):
+            expect(board.get_by_role("heading", name=label)).to_have_count(0)
+        for theme in ("light", "dark"):
+            page.locator("html").evaluate("(e,theme)=>e.dataset.theme=theme", theme)
+            assert board.locator(".ui-panel > h3").first.evaluate("""h=>{
+                const card=getComputedStyle(h.parentElement), title=getComputedStyle(h);
+                return card.borderTopStyle==='solid' && card.boxShadow!=='none'
+                  && title.backgroundColor!==card.backgroundColor && title.borderBottomStyle==='solid';
+            }""")
+        page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
+        size = page.locator("#obs-ap-page-size")
+        names = page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")
+        expect(size).to_have_value("25")
+        expect(names).to_have_count(25)
+        # Pin through the actual user action so a refresh must retain its live section.
+        pin = names.first.locator("xpath=ancestor::tr[1]").locator(".operator-ap-pin")
+        pin.click()
+        expect(pin).to_have_attribute("aria-pressed", "true")
+        publish({f"LAB-AP-{n:03d}": 80 for n in range(1, 17)})
+        page.locator("#nav [data-view=overview]").click()
+        pins = board.locator("#operator-ap-pins")
+        expect(pins).to_contain_text("LAB-AP-001")
+        mini = board.locator(".operator-mini-trend").first
+        expect(mini).to_be_visible()
+        mini.locator("summary").click()
+        hourly = board.locator(".operator-hourly-strip button:not(:disabled)").first
+        expect(hourly).to_be_enabled()
+        page.evaluate("""() => {
+            const b=document.querySelector('#content');
+            window.fixtureBoard=[b.querySelector('#operator-ap-pins'),b.querySelector('.operator-mini-trend[open]'),
+              b.querySelector('.operator-hourly-strip button:not(:disabled)')];
+            fixtureBoard[2].focus({preventScroll:true});window.scrollTo(0,190);
+        }""")
+        def board_publication(tick):
+            before = page.locator("#last-published").text_content()
+            publish({"LAB-AP-001": 80 + tick}, step=10)
+            page.clock.fast_forward(10500)
+            page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
+        for tick in range(1, 6):
+            board_publication(tick)
+            assert page.evaluate("""() => fixtureBoard.every(n=>n.isConnected) &&
+              fixtureBoard[1].open && document.activeElement===fixtureBoard[2] && scrollY===190""")
+        # Also preserve focus inside the async-owned disclosure itself.
+        mini.locator("summary").focus()
+        board_publication(6)
+        expect(mini.locator("summary")).to_be_focused()
+        page.locator("#noc-mode").click()
+        root_noc = board.locator(".operator-noc")
+        expect(root_noc).to_be_visible()
+        cycle = root_noc.locator("[data-focus-key=noc-cycle]")
+        cycle.click()
+        cycle.focus()
+        page.evaluate("window.fixtureNoc=document.querySelector('.operator-noc')")
+        for tick in range(1, 6):
+            board_publication(tick)
+            expect(cycle).to_be_focused()
+            assert page.evaluate("fixtureNoc.isConnected")
+        page.locator("#noc-detail-mode").click()
+        disclosure = board.locator(".ui-collapsible-panel").first
+        disclosure.locator("summary").click()
+        page.evaluate("""() => {
+          window.fixtureDetail=document.querySelector('.ui-collapsible-panel[open]');
+          fixtureDetail.querySelector('summary').focus({preventScroll:true});
+          window.fixtureNocScroll=document.fullscreenElement||document.scrollingElement;
+          fixtureNocScroll.scrollTop=175;
+        }""")
+        for tick in range(1, 6):
+            board_publication(tick)
+            detail_state=page.evaluate("""() => [fixtureDetail.isConnected,fixtureDetail.open,
+                document.activeElement===fixtureDetail.querySelector('summary'),fixtureNocScroll.scrollTop]""")
+            assert detail_state == [True,True,True,175], (tick,detail_state)
+        page.locator("#noc-mode").click()
+        publish({f"LAB-AP-{n:03d}": 40 for n in range(1, 17)})
+        page.locator("#nav [data-view=observations]").click()
+        page.set_viewport_size({"width": 540, "height": 540})
+        expect(names).to_have_count(25)
+        for count in (50, 100, 200, 25):
+            size.select_option(str(count))
+            expect(names).to_have_count(count)
+        query = page.locator("#obs-hub-query")
+        first_row = page.locator("tr").filter(has=page.locator("[data-physical-ap]", has_text="LAB-AP-001"))
+        all_names = names.all_text_contents()
+        # Operators can expose all RF columns on a narrow monitor.
+        page.locator("button[data-schema=obs-ap]").click()
+        dialog = page.get_by_role("dialog")
+        for checkbox in dialog.locator("input:enabled").all():
+            checkbox.check()
+        dialog.get_by_role("button", name="적용", exact=True).click()
+        expect(dialog).to_have_count(0)
+        details = page.locator("#obs-radio-filter-details")
+        details.locator("summary").evaluate("b=>b.click()")
+        state = page.evaluate("""() => {
+            const table=document.querySelector('table[data-column-schema=obs-ap]');
+            const wrap=table.closest('.table-wrap');
+            wrap.scrollTo(48,84);window.scrollTo(0,90);
+            document.querySelector('#obs-hub-query').focus({preventScroll:true});
+            window.fixtureRow=table.tBodies[0].rows[0];
+            window.fixtureTable=table;
+            window.fixtureColumns=wrap.querySelector('button.column-settings');
+            return [scrollY,wrap.scrollLeft,wrap.scrollTop];
+        }""")
+        assert min(state) > 0, state
+        for tick in range(1, 6):
+            publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
+            page.clock.fast_forward(10500)
+            expect(first_row).to_contain_text(str(40 + tick) + "%")
+            expect(query).to_be_focused()
+            expect(details).to_have_attribute("open", "")
+            assert names.all_text_contents() == all_names
+            after = page.evaluate("""() => {
+                const t=document.querySelector('table[data-column-schema=obs-ap]'), w=t.closest('.table-wrap');
+                return [t===fixtureTable,t.tBodies[0].rows[0]===fixtureRow,
+                        w.querySelector('button.column-settings')===fixtureColumns,scrollY,w.scrollLeft,w.scrollTop];
+            }""")
+            assert after == [True, True, True, *state], (tick, after, state)
+        page.locator("button[data-schema=obs-ap]").click()
+        dialog.get_by_role("checkbox", name="WLC", exact=True).uncheck()
+        dialog.get_by_role("button", name="적용", exact=True).click()
+        expect(page.locator("table[data-column-schema=obs-ap] thead").get_by_text("WLC", exact=True)).to_be_hidden()
+        page.locator("#obs-reorder").click()
+        expect(names.first).to_have_text("LAB-AP-205")
+        for count in (3, 20):
+            terms = [f"LAB-AP-{i:03d}" if i % 2 else f"02-00-00-00-00-{i:02x}" for i in range(1, count + 1)]
+            text = "".join(t + (", " if i % 3 == 0 else "\n" if i % 3 == 1 else " ") for i, t in enumerate(terms)).strip()
+            query.fill("")
+            query.evaluate("""(input, text) => {
+                const cb=new DataTransfer();cb.setData('text',text);
+                input.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:cb}));
+            }""", text)
+            query.press("Enter")
+            expect(names).to_have_count(count)
+            assert set(names.all_text_contents()) == {f"LAB-AP-{i:03d}" for i in range(1, count + 1)}
+        verify_name_search(query, names)
+        query.fill("")
+        query.press("Enter")
+        size.select_option("100")
+        expect(names).to_have_count(100)
+        page.reload()
+        page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
+        expect(size).to_have_value("100")
+        expect(names).to_have_count(100)
+        assert not errors, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", choices=("both", "desktop", "service"), default="both")
+    args = parser.parse_args()
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        for host in ("desktop", "service"):
+            if args.host in ("both", host):
+                exercise(pw, Path(tmp) / host, host == "desktop")
+                print(f"{host}: PASS, five publications per Overview/NOC/observation view, retained live row/scroll/focus, reorder, page sizes and bulk AP search")
+
+
+if __name__ == "__main__":
+    main()

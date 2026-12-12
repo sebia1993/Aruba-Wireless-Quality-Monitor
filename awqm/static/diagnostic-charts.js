@@ -486,11 +486,12 @@ window.AwqmDiagnosticCharts = (() => {
       }
       try {
         const report = await cache.pending;
-        if (!out.isConnected || isExpired()) return;
-        if (report.rows?.length) out.replaceChildren(historyChart(report));
-        else out.replaceChildren(el("p", "이 기간에 저장된 RF 지표가 없습니다."));
+        if (!out.isConnected || isExpired() || getTrendCache() !== cache || out.awqmTrendCache === cache) return;
+        out.replaceChildren(report.rows?.length ? historyChart(report) : el("p", "이 기간에 저장된 RF 지표가 없습니다."));
+        out.awqmTrendCache = cache;
       } catch {
-        if (getTrendCache() === cache) setTrendCache(null);
+        if (getTrendCache() !== cache) return;
+        setTrendCache(null);
         if (out.isConnected && !isExpired()) out.replaceChildren(el("p", "저장 이력 조회 실패 · 새로 고침으로 다시 확인하세요."));
       }
     }

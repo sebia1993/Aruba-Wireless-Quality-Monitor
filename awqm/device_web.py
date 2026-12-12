@@ -12,6 +12,7 @@ from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
+from .retention import RawHistoryChoice
 from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
                                         validate_observation_filters)
 from .local_capture import CaptureStore, SNAPSHOT_ID, VIEW_KEY
@@ -95,7 +96,7 @@ class DeviceWeb:
             self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
         self._ap_detail = ap_detail
         if isinstance(diagnostics, LocalDiagnostics):
-            diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._ap_detail)
+            diagnostics.focus_enabled = lambda: not (self.closed or self.handoff_pending or self._paused_targets or self._ap_detail)
         self.operations = DesktopOperations(self, diagnostics)
         self._tray_disk_protection = getattr(diagnostics, "tray_disk_protection", lambda: False)
         self.lock = RLock()
@@ -105,8 +106,14 @@ class DeviceWeb:
         self.service_endpoint = service_endpoint
         self.service_status = service_status
         self.interval = self.profiles.poll_interval()
+        self.raw_history_choice = RawHistoryChoice(self.profiles.root)
+        try:
+            self.raw_history_days = self.raw_history_choice.get()
+        except (OSError, ValueError):
+            self.raw_history_days = "unavailable"
         self.alerts_enabled = self.profiles.alerts_enabled()
         self.monitored = set()
+        self._paused_targets = ()
         self.alert_conditions = {}
         self.alert_history = deque(maxlen=50)
         self.batch = None
@@ -160,7 +167,7 @@ class DeviceWeb:
     def poll_ap_detail(self):
         """Run an opted-in, lease-bound local provider from a background collector."""
         with self.lock:
-            host=None if self.closed or self.handoff_pending else self.ap_detail
+            host=None if self.closed or self.handoff_pending or self._paused_targets else self.ap_detail
         if host is not None:
             host.tick()
 
@@ -203,6 +210,36 @@ class DeviceWeb:
     def _ownership(self):
         owner_state = getattr(self.monitor, "ownership_state", None)
         return owner_state() if owner_state else "unknown"
+
+    def toggle_collection_pause(self):
+        """Remember only the operator's continuous targets, never one-shot probes or new devices."""
+        with self.lock:
+            if self.closed or self.handoff_pending:
+                raise ValueError("로컬 수집을 사용할 수 없습니다.")
+            saved = self._saved()
+            if self._paused_targets:
+                if self._ownership() != "idle":
+                    raise ValueError("기존 수집 연결 정리 후 다시 시도하세요.")
+                targets = [p for p in self._paused_targets if saved.get(p.id) == p]
+                if not targets:
+                    self._paused_targets = ()
+                    raise ValueError("장비 설정이 바뀌었습니다. 대시보드에서 점검을 시작하세요.")
+                self._begin_sequence("resume", None, targets=targets)
+                self._paused_targets = ()
+                return
+            ids = set(self.monitored)
+            if self.batch is not None and not self.batch.probe:
+                ids.update(p.id for p in self.batch.remaining)
+            targets = tuple(p for p in saved.values() if p.id in ids)
+            if not targets:
+                raise ValueError("대시보드에서 연속 수집을 먼저 시작하세요.")
+            self._paused_targets = targets
+            self._cancel_batch()
+            self._cancel_exception_probe()
+            self.monitored.clear()
+            self._oneshot_kinds.clear()
+            self.alert_conditions.clear()
+            self.monitor.stop_all()
 
     def tray_snapshot(self, *, blocking=True):
         """Read lightweight in-memory monitoring intent and metadata without SQLite or SSH."""
@@ -286,6 +323,7 @@ class DeviceWeb:
                 available=True,
                 closed=bool(self.closed or monitor_closed),
                 handoff_pending=bool(self.handoff_pending),
+                paused=bool(self._paused_targets),
                 ownership=ownership,
                 interval=self.interval,
                 registered_count=len(self._registered_ids),
@@ -408,6 +446,7 @@ class DeviceWeb:
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
+                "raw_history_days": self.raw_history_days,
                 "command_periods": local_period_plan(self.interval,core_only=self.core_only),
                 "supplemental_periods": (self.operations.diagnostics.supplemental_periods()
                                           if hasattr(self.operations.diagnostics,"supplemental_periods") else []),
@@ -539,7 +578,7 @@ class DeviceWeb:
         except (ValueError, RuntimeError, OSError):
             self.unsaved_names.add(id)
 
-    def _begin_sequence(self, action, id):
+    def _begin_sequence(self, action, id, *, targets=None):
         if self.batch is not None:
             if action == "start_all" and not self.batch.probe:
                 return {"ok": True}
@@ -548,7 +587,8 @@ class DeviceWeb:
         single = action in ("test_one","start_one")
         if single and id not in saved:
             raise ValueError("등록된 WLC를 선택하세요.")
-        targets = [saved[id]] if single else list(saved.values())
+        if targets is None:
+            targets = [saved[id]] if single else list(saved.values())
         probe = action in ("test_all", "test_one")
         targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
         if not targets:
@@ -716,6 +756,9 @@ class DeviceWeb:
         with self.lock:
             if self.closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
+            if self._paused_targets and action in ("configure_start", "start_all", "test_all", "test_one",
+                                                   "test_wlc_exception", "retry_collection"):
+                raise ValueError("트레이에서 수집을 재개한 뒤 다시 시도하세요.")
             if action == "read":
                 if set(data) - {"filters"} != {"action", "id", "table", "page"}:
                     raise ValueError("조회 요청을 확인하세요.")
@@ -769,6 +812,7 @@ class DeviceWeb:
                     if not self.handoff_pending:
                         self.observation_scope_revision += 1
                     self.handoff_pending = True
+                    self._paused_targets = ()
                     self.captures.clear()
                     self._cancel_batch()
                     self._cancel_exception_probe()
@@ -798,8 +842,16 @@ class DeviceWeb:
                 return {"ok": True}
             if action == "display_preferences" and set(data) == {"action"}:
                 return self.profiles.display_preferences()
+            if action == "dashboard_release_notice" and set(data) == {"action"}:
+                return self.profiles.dashboard_release_notice()
             if action == "set_display_preferences" and set(data) == {"action", "preferences"}:
                 self.profiles.set_display_preferences(data["preferences"])
+                return {"ok": True}
+            if action == "raw_history_days":
+                if set(data) != {"action", "days"} or self.handoff_pending:
+                    raise ValueError("로컬 수집 설정과 보관 기간을 확인하세요.")
+                self.raw_history_choice.set(data["days"])
+                self.raw_history_days = data["days"]
                 return {"ok": True}
             if action == "interval":
                 if set(data) != {"action", "seconds"}:
@@ -828,6 +880,7 @@ class DeviceWeb:
                     if self.checks.get(id) == "pending":
                         self.checks.pop(id, None)
                 self.monitored.discard(id)
+                self._paused_targets = tuple(p for p in self._paused_targets if p.id != id)
                 self._oneshot_kinds.pop(id, None)
                 self.alert_conditions.pop(id, None)
                 if action == "stop":

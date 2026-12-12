@@ -29,6 +29,10 @@ function renderLocalPeriods(){
   const base=field.valueAsNumber, saved=snapshot.interval;
   const valid=Number.isInteger(base)&&base>=60&&base<=600;
   $("save-interval").disabled=busy||!valid||base===saved;
+  for(const button of document.querySelectorAll("[data-poll-seconds]")){
+    button.disabled=busy;
+    button.setAttribute("aria-pressed",String(Number(button.dataset.pollSeconds)===base));
+  }
   $("cancel-interval").disabled=busy||!intervalEdited;
   $("local-period-preview").textContent=!valid?"60~600초 사이의 정수를 입력하세요.":
     base===saved?"현재 저장값: "+saved+"초":"저장 전 미리보기: "+saved+"초 → "+base+"초";
@@ -709,6 +713,9 @@ function render() {
     cards.append(card);
   }
   syncDeviceMenus();
+  const retentionField = $("raw-history-days");
+  if (!retentionField.dataset.edited) retentionField.value = String(snapshot.raw_history_days ?? "");
+  $("save-raw-history-days").disabled = busy || snapshot.handoff_pending || !retentionField.dataset.edited;
   if(!intervalEdited)$("interval").value=snapshot.interval;
   renderLocalPeriods();
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
@@ -1170,6 +1177,7 @@ if (unifiedShell) {
   window.awqmDisplayPreferences = {
     read: () => api({action:"display_preferences"}),
     save: preferences => api({action:"set_display_preferences", preferences}),
+    releaseNotice: () => api({action:"dashboard_release_notice"}),
   };
   window.awqmShowBss = ({controller,band,q,risk_status,freshness}) => {
     if(controller && !snapshot?.slots.some(slot=>slot.id===controller)){
@@ -1294,6 +1302,22 @@ $("settings-draft-save").addEventListener("click",()=>{
 });
 $("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
+$("raw-history-days").addEventListener("change", event => {
+  event.target.dataset.edited = "1";
+  $("save-raw-history-days").disabled = busy || !!snapshot?.handoff_pending;
+});
+$("save-raw-history-days").addEventListener("click", () => {
+  const field = $("raw-history-days");
+  act({action:"raw_history_days", days:field.value ? Number(field.value) : null}, "보관 기간을 저장했습니다.",
+      () => { delete field.dataset.edited; });
+});
+for(const button of document.querySelectorAll("[data-poll-seconds]")){
+  button.addEventListener("click",()=>{
+    if(!snapshot||busy)return;
+    $("interval").value=button.dataset.pollSeconds;
+    $("interval").dispatchEvent(new Event("input"));
+  });
+}
 observationFilters.render($("table").value, null);
 renderControls();
 document.addEventListener("visibilitychange", () => {

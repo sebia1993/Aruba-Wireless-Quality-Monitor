@@ -324,6 +324,10 @@ class DiagnosticHTTPTests(unittest.TestCase):
                     code,_,response=req("POST",association_path,urlencode(search_form),request_headers)
                     self.assertEqual(code,expected)
                     self.assertNotIn(b"private-network-filter",response)
+                    synthetic_mac = "02:00:00:10:20:30"
+                    code,_,response=req("POST",association_path,urlencode(search_form|{"id":synthetic_mac}),request_headers)
+                    self.assertEqual(code,expected)
+                    self.assertNotIn(synthetic_mac.encode(),response)
                 self.assertEqual(req("POST",association_path,urlencode(search_form|{"csrf":"bad"}),{**form,**admin_h})[0],401)
                 with audit._db() as db:
                     self.assertEqual(db.execute("SELECT DISTINCT target FROM audit WHERE event='association_history'").fetchall(),[(None,)])

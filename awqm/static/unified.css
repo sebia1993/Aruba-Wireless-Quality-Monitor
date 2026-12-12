@@ -666,6 +666,30 @@ dialog.operator-tour {
 }
 .operator-tour h2 {font-size:1.06rem;margin-bottom:.45rem;}
 
+@media screen {
+  body:is([data-screen="overview"],[data-screen="observations"]) #content {
+    --section-line: color-mix(in srgb, var(--fg) 27%, var(--panel));
+    --section-heading: color-mix(in srgb, var(--fg) 8%, var(--panel));
+  }
+  #content :is(.ui-panel,.operator-summary,.obs-hub,.ui-collapsible-panel) {
+    border:1px solid var(--section-line,var(--line));
+    box-shadow:0 2px 5px rgb(0 0 0 / 10%);
+  }
+  #content :is(.ui-panel,.operator-summary) > h3:first-child,
+  #content .obs-hub-top {
+    padding:8px 10px; background:var(--section-heading,var(--field));
+    border-bottom:1px solid var(--section-line,var(--line));
+  }
+  body:is([data-screen="overview"],[data-screen="observations"]) #content .table-wrap thead th {
+    border-bottom:2px solid var(--section-line);
+  }
+  body:is([data-screen="overview"],[data-screen="observations"]) #content .table-wrap td {
+    border-bottom:1px solid var(--section-line);
+  }
+  body[data-screen="overview"] #content > :is(section,.ui-panels,.ui-collapsible-panel) {margin-block-end:16px;}
+  #obs-ap-page-size {margin-inline-start:.35rem;}
+}
+
 @media print {
   @page {size:auto;margin:12mm;}
   html:root, html:root body {

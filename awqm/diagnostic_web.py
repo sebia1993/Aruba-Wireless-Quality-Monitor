@@ -481,13 +481,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     # decision and timestamp in one core transaction.
                     self._json(200,view.incident_review(d["id"],int(d["revision"]),d["request_id"],
                         s.username,d["verdict"],d["reason"],d["candidate"]))
+                elif self.path=="/api/dashboard-release-notice":
+                    s=auth.session(self._token(),view_id=self._view_id())
+                    d=self._form({"csrf"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    self._json(200,interests.dashboard_release_notice(s.username) if interests else {"changes":[]})
                 elif self.path=="/api/association-history/search":
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     d=self._form({"csrf","id","page","q","ssid","controller","band","start","end"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
                     audit.record(s.username,"association_history")
-                    self._json(200,view.association_page(d["id"],int(d["page"]),query=d["q"],
+                    self._json(200,view.association_page(d["id"],int(d["page"]),query=d["q"],allow_mac=True,
                         ssid=d["ssid"],controller=d["controller"],band=d["band"],
                         start=int(d["start"]) if d["start"] else None,end=int(d["end"]) if d["end"] else None))
                 elif self.path=="/api/admin/radio-inventory/search":
