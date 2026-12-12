@@ -1936,7 +1936,7 @@ window.AwqmUnified = (() => {
     if (summary.items.length) {
       const entries = node("ul", null, "operator-summary-candidates");
       for (const row of summary.items) {
-        const entry = node("li");
+        const entry = node("li");entry.awqmRowKey=row.id;
         const label = (row.status === "danger" ? "위험 참고" : "주의 참고") + " · " +
           [row.ap_name || "Radio", row.band, row.controller].filter(Boolean).join(" · ");
         entry.append(button(label, () => actions.radio(row.id, row.controller), "operator-radio-" + row.id));

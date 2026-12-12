@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from awqm.storage import Store
+from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
@@ -20,7 +21,7 @@ from tools.ui3_incident_rf_filters import service_fixture
 
 def exercise(pw, root, desktop):
     store = Store(root / "records", mode="diagnostic")
-    now = int(time())
+    now = int(time()) - 5
     records = []
     for number in range(1, 206):
         physical = f"fixture:02:00:00:00:00:{number:02x}"
@@ -30,16 +31,23 @@ def exercise(pw, root, desktop):
                                  source="aos8-cli-unvalidated"))
     view = DiagnosticView(store, lambda: now)
 
-    def publish(changes):
+    def publish(changes, step=1):
         nonlocal records, now
-        now += 1
+        now += step
         records = [replace(r, observed_at=now, utilization=changes.get(r.ap_name, r.utilization))
                    for r in records]
         store.save_batch(records)
-        view.publish({}, [(r.radio_id, now) for r in records])
+        pipeline = {"mode": "standard", "generation": 1, "connected": True, "commands": {
+            "show ap radio-summary": {"status": "success", "last_success_at": now,
+                                      "last_success_generation": 1, "sample_interval": 60, "scheduled_interval": 60}}}
+        view.publish({"coherent_controllers": 1, "expected_controllers": 1, "radio_observation": {
+            "controllers": {"WLC-1": {"pipeline": pipeline, "strict_fresh": True,
+                                      "identified_count": len(records), "last_db_commit_at": now}}}},
+                     [(r.radio_id, now) for r in records])
 
     publish({})
     with ExitStack() as stack:
+        stack.callback(store.close)
         host = os.getenv("AWQM_VALIDATION_CHROMIUM")
         options = {"executable_path": host} if host else {}
         if desktop:
@@ -47,10 +55,10 @@ def exercise(pw, root, desktop):
             devices.profiles.configure_shared("fixture", "fixture-only", False, ["192.0.2.1"])
             stack.enter_context(patch.object(devices.operations.diagnostics, "view", return_value=view))
         else:
-            base, cert = stack.enter_context(service_fixture(root / "service", view))
+            base, cert = stack.enter_context(service_fixture(root / "service", view, interests=UserInterests(root / "interests.db")))
             options["args"] = ["--ignore-certificate-errors-spki-list=" + fixture_spki(cert)]
         browser = stack.enter_context(pw.chromium.launch(**options))
-        page = browser.new_page(viewport={"width": 540, "height": 540})
+        page = browser.new_page(viewport={"width": 1366, "height": 700})
         errors = []
         page.on("pageerror", lambda exc: errors.append(exc.name))
         page.clock.install()
@@ -73,6 +81,68 @@ def exercise(pw, root, desktop):
         size = page.locator("#obs-ap-page-size")
         names = page.locator("table[data-column-schema=obs-ap] [data-physical-ap]")
         expect(size).to_have_value("25")
+        expect(names).to_have_count(25)
+        # Pin through the actual user action so a refresh must retain its live section.
+        pin = names.first.locator("xpath=ancestor::tr[1]").locator(".operator-ap-pin")
+        pin.click()
+        expect(pin).to_have_attribute("aria-pressed", "true")
+        publish({f"LAB-AP-{n:03d}": 80 for n in range(1, 17)})
+        page.locator("#nav [data-view=overview]").click()
+        pins = board.locator("#operator-ap-pins")
+        expect(pins).to_contain_text("LAB-AP-001")
+        mini = board.locator(".operator-mini-trend").first
+        expect(mini).to_be_visible()
+        mini.locator("summary").click()
+        hourly = board.locator(".operator-hourly-strip button:not(:disabled)").first
+        expect(hourly).to_be_enabled()
+        page.evaluate("""() => {
+            const b=document.querySelector('#content');
+            window.fixtureBoard=[b.querySelector('#operator-ap-pins'),b.querySelector('.operator-mini-trend[open]'),
+              b.querySelector('.operator-hourly-strip button:not(:disabled)')];
+            fixtureBoard[2].focus({preventScroll:true});window.scrollTo(0,190);
+        }""")
+        def board_publication(tick):
+            before = page.locator("#last-published").text_content()
+            publish({"LAB-AP-001": 80 + tick}, step=10)
+            page.clock.fast_forward(10500)
+            page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
+        for tick in range(1, 6):
+            board_publication(tick)
+            assert page.evaluate("""() => fixtureBoard.every(n=>n.isConnected) &&
+              fixtureBoard[1].open && document.activeElement===fixtureBoard[2] && scrollY===190""")
+        # Also preserve focus inside the async-owned disclosure itself.
+        mini.locator("summary").focus()
+        board_publication(6)
+        expect(mini.locator("summary")).to_be_focused()
+        page.locator("#noc-mode").click()
+        root_noc = board.locator(".operator-noc")
+        expect(root_noc).to_be_visible()
+        cycle = root_noc.locator("[data-focus-key=noc-cycle]")
+        cycle.click()
+        cycle.focus()
+        page.evaluate("window.fixtureNoc=document.querySelector('.operator-noc')")
+        for tick in range(1, 6):
+            board_publication(tick)
+            expect(cycle).to_be_focused()
+            assert page.evaluate("fixtureNoc.isConnected")
+        page.locator("#noc-detail-mode").click()
+        disclosure = board.locator(".ui-collapsible-panel").first
+        disclosure.locator("summary").click()
+        page.evaluate("""() => {
+          window.fixtureDetail=document.querySelector('.ui-collapsible-panel[open]');
+          fixtureDetail.querySelector('summary').focus({preventScroll:true});
+          window.fixtureNocScroll=document.fullscreenElement||document.scrollingElement;
+          fixtureNocScroll.scrollTop=175;
+        }""")
+        for tick in range(1, 6):
+            board_publication(tick)
+            detail_state=page.evaluate("""() => [fixtureDetail.isConnected,fixtureDetail.open,
+                document.activeElement===fixtureDetail.querySelector('summary'),fixtureNocScroll.scrollTop]""")
+            assert detail_state == [True,True,True,175], (tick,detail_state)
+        page.locator("#noc-mode").click()
+        publish({f"LAB-AP-{n:03d}": 40 for n in range(1, 17)})
+        page.locator("#nav [data-view=observations]").click()
+        page.set_viewport_size({"width": 540, "height": 540})
         expect(names).to_have_count(25)
         for count in (50, 100, 200, 25):
             size.select_option(str(count))
@@ -100,7 +170,7 @@ def exercise(pw, root, desktop):
         }""")
         assert min(state) > 0, state
         for tick in range(1, 6):
-            publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99})
+            publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
             page.clock.fast_forward(10500)
             expect(first_row).to_contain_text(str(40 + tick) + "%")
             expect(query).to_be_focused()
@@ -143,7 +213,7 @@ def main():
         for host in ("desktop", "service"):
             if args.host in ("both", host):
                 exercise(pw, Path(tmp) / host, host == "desktop")
-                print(f"{host}: PASS, five publications, retained live row/scroll/focus, reorder, page sizes and bulk AP search")
+                print(f"{host}: PASS, five publications per Overview/NOC/observation view, retained live row/scroll/focus, reorder, page sizes and bulk AP search")
 
 
 if __name__ == "__main__":

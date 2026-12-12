@@ -330,12 +330,27 @@ window.AwqmDiagnosticDom = (() => {
       (node.tagName === "SECTION" && node.querySelector(":scope > h3")?.textContent) || null;
   }
 
+  // A detached draft must not take a cached chart, input or details node off screen.
+  function retainedSlot(node) {
+    if (!node.isConnected) return node;
+    const slot = document.createElement("template");
+    slot.dataset.awqmRetained = "";
+    slot.awqmRetained = node;
+    return slot;
+  }
+
+  function place(parent, node, before) {
+    if (node.isConnected && parent.isConnected && parent.moveBefore) parent.moveBefore(node, before);
+    else parent.insertBefore(node, before);
+  }
+
   function patchChildren(parent, fresh) {
     const old = [...parent.childNodes];
     const keyed = new Map(old.filter(refreshKey).map(node => [refreshKey(node), node]));
     const available = new Set(old);
     let cursor = parent.firstChild;
-    for (const sample of [...fresh.childNodes]) {
+    for (const entry of [...fresh.childNodes]) {
+      const sample = entry.awqmRetained || entry;
       const key = refreshKey(sample);
       let live = key ? keyed.get(key) : cursor;
       if (!live || !available.has(live) || live.nodeName !== sample.nodeName ||
@@ -368,10 +383,19 @@ window.AwqmDiagnosticDom = (() => {
         }
       }
       available.delete(live);
-      if (live !== cursor) parent.insertBefore(live, cursor);
+      if (live !== cursor) {
+        place(parent, live, cursor);
+        // Resolve slots nested inside an entirely new parent as well.
+        if (live === sample && live.nodeType === 1) {
+          for (const slot of live.querySelectorAll("template[data-awqm-retained]")) {
+            place(slot.parentNode, slot.awqmRetained, slot);
+            slot.remove();
+          }
+        }
+      }
       cursor = live.nextSibling;
     }
-    for (const node of available) node.remove();
+    for (const node of available) if (node.parentNode === parent) node.remove();
   }
 
   function metric(n, v) {
@@ -422,7 +446,7 @@ window.AwqmDiagnosticDom = (() => {
   return {
     kst,
     scopeParams,
-    patchChildren,
+    patchChildren, retainedSlot,
     el,
     table,
     configureTable, setColumnStore, resetColumns, clearColumnSession,
