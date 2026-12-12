@@ -28,6 +28,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   };
   const messages = {
     hang_revision_conflict:"다른 근거가 추가됐습니다. 사건을 다시 열어 변경 내용을 확인하세요.",
+    hang_write_unavailable:"저장하지 못했습니다. 저장 공간과 이력 DB 상태를 확인한 뒤 다시 시도하세요.",
     hang_detection_disabled:"새 신고를 등록하려면 AP 행 관찰을 켜세요.",
     hang_ap_unverified:"물리 AP를 확인할 수 없습니다. AP 목록에서 대상을 다시 선택하세요.",
     service_owner_required:"서비스 대시보드에서 확인하세요. 현재 소유자의 연결을 확인할 수 없습니다.",
@@ -54,9 +55,12 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     const body = new URLSearchParams(data);
     body.set("csrf", document.querySelector("input[name=csrf]")?.value || "");
     const response = await hostFetch("/api/hang/" + route, {method:"POST", body, cache:"no-store"});
-    const result = await response.json();
-    if (!response.ok) throw Error(messages[result.error] || "저장하지 못했습니다. 입력값과 권한을 확인하세요.");
-    return result;
+    if (!response.ok) {
+      const result = await response.json().catch(()=>({}));
+      throw Error(messages[result?.error] || (response.status===503?messages.hang_write_unavailable:
+        "저장하지 못했습니다. 입력값과 권한을 확인하세요."));
+    }
+    return response.json();
   }
   function form(anchor, item, saved) {
     const node = el("form", null, "obs-hub-filters");

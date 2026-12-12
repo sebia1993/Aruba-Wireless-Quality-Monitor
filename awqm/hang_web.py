@@ -174,11 +174,13 @@ def record_action(store, view, fields, actor, audit):
         if data["original_ap"] not in ("true", "false"):
             raise ValueError("invalid retest target")
         data["original_ap"] = data["original_ap"] == "true"
-    audit("hang_operator_action")
     try:
+        audit("hang_operator_action")
         row = store.hang.operator_action(data, actor=actor)
     except HangConflict:
         return 409, {"error": "hang_revision_conflict"}
     except KeyError:
         return 404, {"error": "hang_incident_unknown"}
+    except (sqlite3.Error, OSError):
+        return 503, {"error": "hang_write_unavailable"}
     return 200, _header(row, view)
