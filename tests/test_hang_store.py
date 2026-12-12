@@ -1,0 +1,224 @@
+"""Synthetic AP-hang database contracts against a real, isolated SQLite core."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from awqm.hang_store import HangCapacityError, HangConflict, HangStore, backup_before_hang_rollback
+from awqm.storage import Store
+
+
+AP = "lab:02:00:00:00:00:01"
+OTHER = "lab:02:00:00:00:00:02"
+
+
+def sample(run="r1", at=100, **overrides):
+    row = dict(ap_key=AP, owner_wlc_ip="192.0.2.4", cluster_group="test-1", session_gen="1",
+               run_id=run, source_cmd="association", radio_id="radio-1", observed_utc=at,
+               observation_quality="OBSERVED", entry_reason="H03_CLIENT_ANOMALY", stage="WATCH",
+               evidence={"before":25,"after":3})
+    row.update(overrides)
+    return row
+
+
+class HangStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Store(Path(self.tmp.name), recover=False)
+        self.addCleanup(self.base.close)
+        self.now = 150
+        self.ledger = HangStore(self.base, clock=lambda:self.now)
+
+    def operator(self, request, kind, *, incident=None, **kwargs):
+        p = dict(request_id=request, action_type=kind, **kwargs)
+        if incident:
+            p.update(incident_id=incident["incident_id"], base_revision=incident["current_revision"])
+        return self.ledger.operator_action(p, actor="test_operator")
+
+    def test_migration_backup_rollback_and_legacy_data(self):
+        # Both snapshots survive and still open with the previous Store schema.
+        backup = self.base.root / "core.db.pre-v1.5.bak"
+        with closing(sqlite3.connect(backup)) as old:
+            self.assertEqual(old.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(old.execute("SELECT * FROM metadata WHERE key='mode'").fetchone(), ("mode","diagnostic"))
+            self.assertFalse(old.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'hang_*'").fetchall())
+        self.ledger.record_observation(sample())
+        saved = backup_before_hang_rollback(self.base.root)
+        with closing(sqlite3.connect(saved)) as latest:
+            self.assertEqual(latest.execute("SELECT count(*) FROM hang_events").fetchone()[0], 1)
+            self.assertEqual(latest.execute("PRAGMA quick_check").fetchone(), ("ok",))
+        with Store(self.base.root, recover=False) as legacy:
+            self.assertEqual(legacy.snapshot()["mode"], "diagnostic")
+
+    def test_readonly_historical_view_never_creates_tables_or_writes(self):
+        with TemporaryDirectory() as tmp:
+            with Store(tmp, recover=False) as unmodified:
+                view = HangStore(unmodified, readonly=True)
+                self.assertEqual(view.list_incidents(), [])
+                self.assertIsNone(view.ap_summary(AP))
+                self.assertEqual(view.summary(), [])
+                with self.assertRaises(PermissionError):
+                    view.record_observation(sample())
+                self.assertFalse((Path(tmp) / "core.db.pre-v1.5.bak").exists())
+
+    def test_radio_dedupe_same_run_and_heartbeat_revisions(self):
+        ids = self.ledger.record_observations([sample(),sample(radio_id="radio-2"),sample(ap_key=OTHER),sample()])
+        self.assertEqual(ids[0], ids[1])
+        self.assertEqual(ids[0], ids[3])
+        self.assertNotEqual(ids[0], ids[2])
+        for sec in range(101,161):
+            self.ledger.record_observation(sample("heartbeat-" + str(sec), sec))
+        self.assertEqual(self.ledger.detail(ids[0])["current_revision"], 2)
+        self.assertEqual(self.ledger.ap_summary(AP)["last_valid_utc"], 160)
+        item = self.operator("test","CONFIRM_IMPACT",incident=self.ledger.detail(ids[0]),symptom_type="DATA_STALL")
+        self.assertEqual(item["current_revision"], 3)
+        self.assertEqual(len(self.ledger.detail(ids[0],revision=1)["events"]), 1)
+        self.assertEqual(len(self.ledger.list_incidents(limit=1,offset=1)), 1)
+        with self.assertRaises(ValueError):
+            self.ledger.list_incidents(limit=101)
+
+    def test_actual_receipt_registration_and_auto_candidate_time(self):
+        incident_id = self.ledger.record_observation(sample(at=100))
+        self.now = 400
+        report = self.operator("q1","REPORT",ap_key=AP,symptom_type="CONNECTION_FAILURE")
+        self.assertEqual(report["incident_id"], incident_id)
+        self.assertEqual(report["first_registered_utc"], 400)
+        self.assertIsNone(report["first_report_utc"])
+        self.assertIsNone(report["lead_seconds"])
+        reported = self.operator("q2","REPORT",incident=report,symptom_type="DATA_STALL",action_utc=125)
+        self.assertEqual(reported["first_report_utc"], 125)
+        self.assertEqual(reported["first_observed_utc"], 100)
+        self.assertEqual(reported["first_auto_utc"], 150)
+        self.assertEqual(reported["lead_seconds"], -25)
+        self.assertCountEqual(reported["symptom_flags"], ["CONNECTION_FAILURE", "DATA_STALL"])
+        self.assertEqual(self.ledger.detail(incident_id)["actions"][1]["action_utc"], None)
+        with self.assertRaises(ValueError):
+            self.operator("bad","REPORT",ap_key="ambiguous",symptom_type="DATA_STALL")
+
+    def test_resolution_per_symptom_on_original_ap_and_late_action(self):
+        report = self.operator("a","REPORT",ap_key=AP,symptom_type="DATA_STALL",action_utc=105)
+        both = self.operator("b","CONFIRM_IMPACT",incident=report,symptom_type="CONNECTION_FAILURE",action_utc=110)
+        connection = self.operator("c","RETEST",incident=both,symptom_type="CONNECTION_FAILURE",
+                                   retest_result="SUCCESS",original_ap=True,action_utc=120)
+        self.assertEqual(connection["service_impact"], "IMPACT_CONFIRMED")
+        neighbor = self.operator("d","RETEST",incident=connection,symptom_type="DATA_STALL",
+                                 retest_result="SUCCESS",original_ap=False,action_utc=130)
+        self.assertIsNone(neighbor["service_recovered_utc"])
+        recovered = self.operator("e","RETEST",incident=neighbor,symptom_type="DATA_STALL",
+                                  retest_result="SUCCESS",original_ap=True,action_utc=135)
+        self.assertEqual(recovered["service_impact"], "RECOVERY_CONFIRMED")
+        self.assertEqual(recovered["service_recovered_utc"], 135)
+        self.assertIsNone(recovered["recovered_utc"])
+        late = self.operator("f","RETEST",incident=recovered,symptom_type="DATA_STALL",
+                             retest_result="FAILURE",original_ap=True,action_utc=133)
+        self.assertEqual(late["service_recovered_utc"], 135)
+
+    def test_concurrent_request_and_revision_conflict(self):
+        data = {"request_id":"same", "action_type":"REPORT", "ap_key":AP, "symptom_type":"DATA_STALL"}
+        def post(_):
+            return self.ledger.operator_action(data, actor="test_operator")
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            ids = [r["incident_id"] for r in pool.map(post,range(10))]
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(len(self.ledger.detail(ids[0])["actions"]), 1)
+        with self.assertRaises(HangConflict):
+            self.ledger.operator_action(dict(data,note="different"), actor="test_operator")
+        report = self.ledger.detail(ids[0])
+        self.operator("second","MITIGATION",incident=report,note="local-only")
+        with self.assertRaises(HangConflict):
+            self.operator("third","CLOSE",incident=report)
+
+    def test_observed_recovery_does_not_close_unresolved_operator_symptoms(self):
+        ident = self.ledger.record_observation(sample())
+        self.operator("report", "REPORT", incident=self.ledger.detail(ident), symptom_type="DATA_STALL")
+        self.ledger.record_observation(sample("recovered",130,stage="RECOVERED",close_reason="RECOVERED_OBSERVED"))
+        item = self.ledger.detail(ident)
+        self.assertEqual(item["recovered_utc"], 130)
+        self.assertIsNone(item["closed_utc"])
+        final = self.operator("retest", "RETEST", incident=item, symptom_type="DATA_STALL",
+                              retest_result="SUCCESS", original_ap=True)
+        self.assertEqual(final["closed_utc"], self.now)
+        self.assertEqual(final["service_recovered_utc"], self.now)
+
+    def test_restart_stale_replay_and_owner_change(self):
+        i = self.ledger.record_observation(sample(snapshot={"state":"synthetic"}))
+        self.ledger = HangStore(self.base, clock=lambda:self.now)
+        before = self.ledger.open_states()[0]
+        self.assertEqual(before["observation_quality"], "UNKNOWN")
+        self.assertEqual(before["snapshot"], {"state":"synthetic"})
+        self.ledger.record_observation(sample("late",99,stage="RECOVERED",close_reason="RECOVERED_OBSERVED"))
+        self.assertIsNone(self.ledger.detail(i)["closed_utc"])
+        self.ledger.record_observation(sample("good",102))
+        self.assertEqual(self.ledger.ap_summary(AP)["observation_quality"], "OBSERVED")
+        self.ledger.record_observation(sample("early",103,owner_wlc_ip="192.0.2.5"))
+        self.assertIsNone(self.ledger.detail(i)["closed_utc"])
+        self.ledger.record_observation(sample("transfer",104,owner_wlc_ip="192.0.2.5",
+                                             entry_reason=None,event_type="OWNER_CHANGED"))
+        self.assertEqual(self.ledger.detail(i)["close_reason"], "OWNER_CHANGED")
+        self.assertIsNone(self.ledger.detail(i)["recovered_utc"])
+        second = self.ledger.record_observation(sample("new",106,owner_wlc_ip="192.0.2.5"))
+        self.assertNotEqual(i, second)
+        old = self.ledger.detail(i)
+        self.operator("late-old","MITIGATION",incident=old)
+        self.assertEqual(self.ledger.ap_summary(AP)["active_incident_id"], second)
+
+    def test_raw_pruning_capacity_and_atomic_batch(self):
+        open_id, closed_id = self.ledger.record_observations([
+            sample(evidence={"raw":"local text", "before":5}),
+            sample(ap_key=OTHER,evidence={"raw":"local text", "before":7})])
+        self.operator("close","CLOSE",incident=self.ledger.detail(closed_id))
+        self.now += 14 * 86400 + 1
+        self.assertEqual(self.ledger.prune_raw(), 1)
+        old = self.ledger.detail(closed_id,revision=1)["events"][0]
+        self.assertEqual((old["raw_expired"],old["evidence"]), (1,{"before":7}))
+        self.assertEqual(self.ledger.detail(open_id)["events"][0]["evidence"]["raw"], "local text")
+        with patch("awqm.hang_store.MAX_EVENTS",3), self.assertRaises(HangCapacityError):
+            self.ledger.record_observation(sample("new",200,stage="SUSTAINED"))
+        self.assertEqual(self.ledger.detail(open_id)["current_revision"], 1)
+        with self.assertRaises(ValueError):
+            self.ledger.record_observations([sample("new",200,stage="SUSTAINED"),
+                                            sample("oversize",210,snapshot={"x":"한"*25000})])
+        self.assertEqual(self.ledger.detail(open_id)["current_revision"], 1)
+
+    def test_masked_exports_drop_site_fields_and_salt_each_batch(self):
+        private = dict(client_mac="02:00:02:ab:cd:ef", username="secret-user",
+                       raw="secret-user 192.0.2.22", client_ip="192.0.2.22", before=44)
+        i = self.ledger.record_observation(sample(evidence=private))
+        self.ledger.record_observation(sample("new",110,stage="SUSTAINED",evidence=private))
+        self.operator("report","REPORT",incident=self.ledger.detail(i),symptom_type="DATA_STALL",note="secret note")
+        first = self.ledger.export(i)
+        a,b = (e["evidence"]["client_macs"][0] for e in first["events"][:2])
+        self.assertEqual(a,b)
+        self.assertTrue(a.startswith("02:00:02:"))
+        self.assertNotEqual(a, self.ledger.export(i)["events"][0]["evidence"]["client_macs"][0])
+        encoded = json.dumps(first)
+        for forbidden in ("secret", "192.0.2.", AP, "test_operator", "02:00:02:ab:cd:ef", "radio-1"):
+            self.assertNotIn(forbidden, encoded)
+
+
+class GuardedHangRollbackTests(unittest.TestCase):
+    def test_actual_rollback_restores_legacy_core_and_retains_displaced_evidence(self):
+        import test_data_rollback
+        scenario = test_data_rollback.DataRollbackTests()
+        scenario.setUp()
+        self.addCleanup(scenario.doCleanups)
+        scenario.switch_and_write()
+        ident = scenario.store.hang.record_observation(sample())
+        unrelated = scenario.state / "data/core.db.pre-rollback-v1.5.bak"
+        unrelated.write_bytes(b"previous local backup")
+        result = scenario.undo()
+        self.assertTrue(result["newer_data_preserved"])
+        self.assertTrue(result["config_secrets_unchanged"])
+        self.assertEqual((scenario.installed/"AWQM.exe").read_bytes(), b"old")
+        saved = scenario.dest.parent / (scenario.dest.name + ".data-rollback") / "displaced/data"
+        self.assertEqual((saved / unrelated.name).read_bytes(), b"previous local backup")
+        [candidate] = saved.glob("core.db.pre-rollback-v1.5.bak.*.bak")
+        with closing(sqlite3.connect(candidate)) as db:
+            self.assertEqual(db.execute("SELECT incident_id FROM hang_incidents").fetchone()[0], ident)
+        with closing(sqlite3.connect(scenario.state/"data/core.db")) as db:
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='hang_incidents'").fetchone())

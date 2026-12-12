@@ -1,0 +1,662 @@
+"""Transactional AP hang observations and operator evidence in the owning core DB."""
+from contextlib import closing, contextmanager
+from datetime import datetime
+import hashlib
+import hmac
+import json
+import math
+import os
+import re
+import secrets
+import sqlite3
+import time
+from uuid import uuid4
+
+from .hang_storage_schema import SCHEMA
+from .service_config import safe_path
+from .storage import require_backup_space, require_supported_schema
+
+
+STAGES = {"WATCH", "INVESTIGATING", "SUSPECTED", "SUSTAINED", "RECOVERING", "RECOVERED"}
+QUALITIES = {"OBSERVED", "UNKNOWN", "UNSUPPORTED", "SUPPRESSED"}
+REASONS = {"H01_AP_MISSING", "H02_RADIO_BSSID_MISSING", "H03_CLIENT_ANOMALY",
+           "H04_RADIO_ERROR", "H05_TARGET_TIMEOUT", "WLC_ASSOC_FAILURE", "OPERATOR_REPORT"}
+CLOSE = {"RECOVERED_OBSERVED", "OPERATOR_CLOSED", "AP_DISAPPEARED", "OWNER_CHANGED",
+         "EXCLUDED_POLICY"}
+SYMPTOMS = {"CONNECTION_FAILURE", "DATA_STALL"}
+ACTIONS = {"REPORT", "CONFIRM_IMPACT", "MITIGATION", "RETEST", "CLOSE"}
+MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
+MAX_EVENTS = 50_000
+MAX_BYTES = 128 * 1024 * 1024
+
+
+class HangConflict(ValueError):
+    """The evidence changed, the incident closed or a request ID was reused."""
+
+
+class HangCapacityError(RuntimeError):
+    """No evidence may be silently discarded to make a new write fit."""
+
+
+def _text(value, limit=256, *, required=False):
+    if value is None or value == "":
+        if required:
+            raise ValueError("HANG_FIELD_REQUIRED")
+        return ""
+    if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+        raise ValueError("HANG_FIELD_INVALID")
+    return value
+
+
+def _enum(value, choices):
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError("HANG_VALUE_INVALID")
+    return value
+
+
+def _ap(value):
+    value = _text(value, required=True)
+    parts = value.rsplit(":", 6)
+    if len(parts) != 7 or not parts[0].strip() or not MAC.fullmatch(":".join(parts[1:])):
+        raise ValueError("HANG_PHYSICAL_AP_REQUIRED")
+    return parts[0] + ":" + ":".join(parts[1:]).lower()
+
+
+def _ts(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                raise ValueError()
+            value = dt.timestamp()
+        except (ValueError, OverflowError, OSError):
+            raise ValueError("HANG_UTC_INVALID") from None
+    if type(value) not in (float, int) or not math.isfinite(value) or not 0 <= value < 253402300800:
+        raise ValueError("HANG_UTC_INVALID")
+    return value
+
+
+def _json(value, max_bytes=None):
+    encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if max_bytes is not None and len(encoded.encode("utf-8")) > max_bytes:
+        raise ValueError("HANG_EVIDENCE_TOO_LARGE")
+    return encoded
+
+
+def _object(value, limit):
+    if not isinstance(value, dict):
+        raise ValueError("HANG_OBJECT_REQUIRED")
+    return _json(value, limit)
+
+
+def _one(db, sql, args=()):
+    cursor = db.execute(sql, args)
+    row = cursor.fetchone()
+    return dict(zip((col[0] for col in cursor.description), row)) if row is not None else None
+
+
+def _rows(db, sql, args=()):
+    cursor = db.execute(sql, args)
+    keys = [col[0] for col in cursor.description]
+    return [dict(zip(keys, row)) for row in cursor]
+
+
+def _header(row):
+    if row:
+        row["symptom_flags"] = json.loads(row["symptom_flags"])
+        first = row["first_report_utc"]
+        auto = row["first_auto_utc"]
+        row["lead_seconds"] = first - auto if first is not None and auto is not None else None
+    return row
+
+
+def _state(row):
+    if row:
+        row["snapshot"] = json.loads(row.pop("snapshot_json"))
+    return row
+
+
+def _page(limit, offset):
+    if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+        raise ValueError("HANG_PAGE_INVALID")
+    return limit, offset
+
+
+def _key(*parts):
+    return hashlib.sha256(_json(parts).encode()).hexdigest()
+
+
+def _event(db, incident, *, radio, kind, source, run, observed, device, evidence, now):
+    revision = incident["current_revision"] + 1
+    db.execute("""INSERT INTO hang_events(incident_id, revision, ap_key, radio_id, event_type,
+        source_cmd,run_id,observed_utc,device_ts_utc,evidence_json,dedupe_key,created_utc)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (incident["incident_id"], revision, incident["ap_key"], radio, kind, source, run, observed,
+         device, _object(evidence, 2 * 1024 * 1024), _key(incident["ap_key"], radio, source, run, kind), now))
+    incident["current_revision"] = revision
+    incident["updated_utc"] = now
+
+
+def _save_header(db, row):
+    db.execute("""UPDATE hang_incidents SET owner_wlc_ip=:owner_wlc_ip,cluster_group=:cluster_group,
+        symptom_flags=:symptom_flags,diag_class=:diag_class,
+        stage=:stage,service_impact=:service_impact,close_reason=:close_reason,first_auto_utc=:first_auto_utc,
+        first_report_utc=:first_report_utc,recovered_utc=:recovered_utc,closed_utc=:closed_utc,
+        current_revision=:current_revision,updated_utc=:updated_utc,first_observed_utc=:first_observed_utc,
+        first_registered_utc=:first_registered_utc,service_recovered_utc=:service_recovered_utc
+        WHERE incident_id=:incident_id""", row)
+
+
+def _new_incident(db, ap, owner, cluster, reason, now):
+    ident = uuid4().hex
+    db.execute("""INSERT INTO hang_incidents(incident_id,ap_key,owner_wlc_ip,cluster_group,
+        symptom_flags,entry_reason,diag_class,stage,service_impact,current_revision,updated_utc)
+        VALUES(?,?,?,?,'[]',?,'UNKNOWN','WATCH','UNVERIFIED',0,?)""",
+        (ident, ap, owner, cluster, reason, now))
+    return _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (ident,))
+
+
+def _save_state(db, row):
+    db.execute("""INSERT INTO hang_ap_state(ap_key,owner_wlc_ip,cluster_group,session_gen,
+       observation_quality,stage,service_impact,active_incident_id,last_valid_run_id,last_valid_utc,
+       latest_revision,snapshot_json,updated_utc,last_sample_utc) VALUES(:ap_key,:owner_wlc_ip,
+       :cluster_group,:session_gen,:observation_quality,:stage,:service_impact,:active_incident_id,
+       :last_valid_run_id,:last_valid_utc,:latest_revision,:snapshot_json,:updated_utc,:last_sample_utc)
+       ON CONFLICT(ap_key) DO UPDATE SET owner_wlc_ip=excluded.owner_wlc_ip,cluster_group=excluded.cluster_group,
+       session_gen=excluded.session_gen,observation_quality=excluded.observation_quality,stage=excluded.stage,
+       service_impact=excluded.service_impact,active_incident_id=excluded.active_incident_id,
+       last_valid_run_id=excluded.last_valid_run_id,last_valid_utc=excluded.last_valid_utc,
+       latest_revision=excluded.latest_revision,snapshot_json=excluded.snapshot_json,
+       updated_utc=excluded.updated_utc,last_sample_utc=excluded.last_sample_utc""", row)
+
+
+def _empty_state(ap):
+    return dict(ap_key=ap, owner_wlc_ip="", cluster_group="", session_gen="", observation_quality="UNKNOWN",
+                stage=None, service_impact="UNVERIFIED", active_incident_id=None, last_valid_run_id=None,
+                last_valid_utc=None, latest_revision=0, snapshot_json="{}", updated_utc=0, last_sample_utc=None)
+
+
+def _sync_state(state, incident):
+    state.update(stage=incident["stage"], service_impact=incident["service_impact"],
+                 latest_revision=incident["current_revision"],
+                 active_incident_id=incident["incident_id"] if incident["closed_utc"] is None else None)
+
+
+_STATE_SQL = """SELECT s.*, i.entry_reason FROM hang_ap_state s LEFT JOIN hang_incidents i
+                ON i.incident_id=s.active_incident_id"""
+
+
+def _checkpoint_backup(db, path, name):
+    destination = safe_path(path.parent, name)
+    require_backup_space(path, destination)
+    if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        raise RuntimeError("HANG_CHECKPOINT_BUSY")
+    temp = safe_path(path.parent, name + "." + uuid4().hex + ".tmp")
+    try:
+        with closing(sqlite3.connect(temp)) as copied:
+            db.backup(copied)
+            if copied.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                raise RuntimeError("HANG_BACKUP_VERIFY_FAILED")
+            copied.execute("PRAGMA journal_mode=DELETE")
+        # Keep every prior backup, including an existing administrator-owned
+        # file with the suggested name. Publish a complete copy atomically.
+        while True:
+            try:
+                if os.name == "nt":
+                    os.rename(temp, destination)
+                else:
+                    os.link(temp, destination)
+                break
+            except FileExistsError:
+                destination = safe_path(path.parent, name + "." + uuid4().hex + ".bak")
+    finally:
+        temp.unlink(missing_ok=True)
+    return destination
+
+
+def backup_before_hang_rollback(data_root, protect=None):
+    """Called under the existing stopped-service rollback guard before tree capture."""
+    path = safe_path(data_root, "core.db")
+    for name in ("core.db","core.db-wal","core.db-shm","core.db-journal"):
+        item = safe_path(data_root, name)
+        if protect and item.exists():
+            protect(item)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as reader:
+        if not reader.execute("SELECT 1 FROM sqlite_schema WHERE name='hang_incidents' AND type='table'").fetchone():
+            return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=5)) as writer:
+        require_supported_schema(writer)
+        saved = _checkpoint_backup(writer, path, "core.db.pre-rollback-v1.5.bak")
+    if protect:
+        protect(saved)
+    return saved
+
+
+class HangStore:
+    def __init__(self, store, *, readonly=False, clock=time.time, raw_retention_days=14):
+        self.store = store
+        self.path = safe_path(store.root, "core.db")
+        self.clock = clock
+        self.readonly = readonly
+        if type(raw_retention_days) is not int or raw_retention_days < 0:
+            raise ValueError("HANG_RETENTION_INVALID")
+        self.raw_retention_days = raw_retention_days
+        self.next_prune = 0
+        if not readonly:
+            self._initialize()
+
+    def _initialize(self):
+        with self.store.lock, self.store._db(self.path, pooled=False) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'hang_*'")}
+            if not tables:
+                _checkpoint_backup(db, self.path, "core.db.pre-v1.5.bak")
+                db.execute("BEGIN IMMEDIATE")
+                for statement in SCHEMA:
+                    db.execute(statement)
+            elif not {"hang_ap_state", "hang_incidents", "hang_events", "hang_operator_actions"} <= tables:
+                raise RuntimeError("HANG_SCHEMA_INCOMPLETE")
+            db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN'
+                          WHERE observation_quality='OBSERVED'""")
+
+    def prepare_rollback(self):
+        if self.readonly:
+            raise PermissionError("HANG_READ_ONLY")
+        with self.store.lock, self.store._db(self.path, pooled=False) as db:
+            return _checkpoint_backup(db, self.path, "core.db.pre-rollback-v1.5.bak")
+
+    @contextmanager
+    def _read(self):
+        if not self.path.is_file():
+            yield None
+            return
+        with self.store._read_db(self.path) as db:
+            db.execute("BEGIN")
+            try:
+                exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hang_incidents'").fetchone()
+                yield db if exists else None
+            finally:
+                db.rollback()
+
+    @contextmanager
+    def _write(self):
+        if self.readonly:
+            raise PermissionError("HANG_READ_ONLY")
+        with self.store.lock, self.store._db(self.path, pooled=False) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def record_observation(self, payload):
+        return self.record_observations((payload,))[0]
+
+    def record_observations(self, payloads):
+        now = _ts(self.clock())
+        with self._write() as db:
+            results = [self._observe(db, item, now) for item in payloads]
+            self._limits(db, now)
+        return results
+
+    def _observe(self, db, p, now):
+        ap = _ap(p.get("ap_key"))
+        quality = _enum(p.get("observation_quality", "UNKNOWN"), QUALITIES)
+        reason = p.get("entry_reason") or None
+        if reason:
+            _enum(reason, REASONS - {"OPERATOR_REPORT"})
+        stage = p.get("stage") or None
+        if stage:
+            _enum(stage, STAGES)
+        close = p.get("close_reason") or None
+        if close:
+            _enum(close, CLOSE - {"OPERATOR_CLOSED"})
+        if stage == "RECOVERED" and close != "RECOVERED_OBSERVED":
+            raise ValueError("HANG_RECOVERY_REASON_REQUIRED")
+        if close == "RECOVERED_OBSERVED" and (stage != "RECOVERED" or quality != "OBSERVED"):
+            raise ValueError("HANG_VALID_RECOVERY_REQUIRED")
+        run = _text(p.get("run_id"), required=True)
+        source = _text(p.get("source_cmd"), required=True)
+        radio = _text(p.get("radio_id"))
+        observed = _ts(p.get("observed_utc"))
+        if observed is None:
+            raise ValueError("HANG_OBSERVATION_TIME_REQUIRED")
+        state = _one(db, "SELECT * FROM hang_ap_state WHERE ap_key=?", (ap,)) or _empty_state(ap)
+        if state["last_sample_utc"] is not None and observed < state["last_sample_utc"]:
+            return state["active_incident_id"]
+        owner = _text(p.get("owner_wlc_ip")) or state["owner_wlc_ip"]
+        cluster = _text(p.get("cluster_group")) or state["cluster_group"]
+        incident = _one(db, "SELECT * FROM hang_incidents WHERE ap_key=? AND closed_utc IS NULL", (ap,))
+        kind = _text(p.get("event_type")) or close or (reason or "STAGE_" + (stage or "WATCH"))
+        seen = db.execute("SELECT incident_id FROM hang_events WHERE dedupe_key=?",
+                          (_key(ap, radio, source, run, kind),)).fetchone()
+        if seen:
+            return seen[0]
+        owner_changed = bool(incident and owner and incident["owner_wlc_ip"]
+                             and owner != incident["owner_wlc_ip"])
+        if owner_changed:
+            if quality != "OBSERVED" or "OWNER_CHANGED" not in (close, kind):
+                return incident["incident_id"]
+            # Never carry the previous owner's streak / recovery into the next context.
+            close = kind = "OWNER_CHANGED"
+            stage = None
+        if quality != "OBSERVED" and close not in {"EXCLUDED_POLICY", "AP_DISAPPEARED"}:
+            reason = stage = close = None
+        if not incident and reason and not close:
+            incident = _new_incident(db, ap, owner, cluster, reason, now)
+        if incident:
+            if not incident["owner_wlc_ip"] and owner:
+                incident.update(owner_wlc_ip=owner, cluster_group=cluster)
+            first_source = bool(reason) and not db.execute("""SELECT 1 FROM hang_events
+                WHERE incident_id=? AND source_cmd=? AND radio_id=? AND event_type=? LIMIT 1""",
+                (incident["incident_id"], source, radio, reason)).fetchone()
+            changed = bool(close or stage and stage != incident["stage"] or
+                           reason and incident["first_auto_utc"] is None or p.get("event_type") or first_source)
+            if changed:
+                if reason and incident["first_auto_utc"] is None:
+                    incident["first_auto_utc"] = now
+                    incident["first_observed_utc"] = observed
+                if stage:
+                    incident["stage"] = stage
+                if p.get("diag_class"):
+                    incident["diag_class"] = _enum(p["diag_class"], {"AP03","AP04","AP05","AP06","COMMON_SERVICE","UNKNOWN"})
+                if close == "RECOVERED_OBSERVED":
+                    incident["recovered_utc"] = observed
+                    if incident["symptom_flags"] == "[]" or incident["service_impact"] == "RECOVERY_CONFIRMED":
+                        incident.update(close_reason=close, closed_utc=now)
+                elif close:
+                    incident.update(close_reason=close, closed_utc=now)
+                evidence = p.get("evidence", {})
+                _event(db, incident, radio=radio, kind=kind, source=source, run=run, observed=observed,
+                       device=_ts(p.get("device_ts_utc")), evidence=evidence, now=now)
+                _save_header(db, incident)
+            _sync_state(state, incident)
+        state.update(owner_wlc_ip=owner, cluster_group=cluster, observation_quality=quality,
+                     session_gen=_text(str(p.get("session_gen", state["session_gen"]))),
+                     updated_utc=now, last_sample_utc=observed)
+        if "snapshot" in p:
+            state["snapshot_json"] = _object(p["snapshot"], 65536)
+        if quality == "OBSERVED":
+            state.update(last_valid_utc=observed, last_valid_run_id=run)
+        _save_state(db, state)
+        return incident["incident_id"] if incident else None
+
+    def operator_action(self, payload, *, actor):
+        p = payload
+        kind = _enum(p.get("action_type"), ACTIONS)
+        actor = _text(actor, 256, required=True)
+        request = _text(p.get("request_id"), 128, required=True)
+        digest = _key(actor, p)
+        symptom = p.get("symptom_type") or None
+        if symptom or kind in {"REPORT", "CONFIRM_IMPACT", "RETEST"}:
+            _enum(symptom, SYMPTOMS)
+        original = p.get("original_ap")
+        if original is not None and type(original) is not bool:
+            raise ValueError("HANG_RETEST_TARGET_INVALID")
+        result = p.get("retest_result") or None
+        if kind == "RETEST":
+            _enum(result, {"SUCCESS", "FAILURE", "UNKNOWN"})
+        now = _ts(self.clock())
+        action_time = _ts(p.get("action_utc"))
+        if action_time is not None and action_time > now:
+            raise ValueError("HANG_ACTION_IN_FUTURE")
+        if kind != "REPORT" and action_time is None:
+            action_time = now
+        base = p.get("base_revision")
+        if base is not None and (type(base) is not int or base < 0):
+            raise ValueError("HANG_REVISION_INVALID")
+        ident = _text(p.get("incident_id"))
+        with self._write() as db:
+            replay = _one(db, "SELECT incident_id, request_hash FROM hang_operator_actions WHERE request_id=?", (request,))
+            if replay:
+                if not hmac.compare_digest(replay["request_hash"], digest):
+                    raise HangConflict("HANG_REQUEST_ID_REUSED")
+                return _header(_one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (replay["incident_id"],)))
+            if ident:
+                incident = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (ident,))
+                if incident is None:
+                    raise KeyError("HANG_INCIDENT_NOT_FOUND")
+                if base != incident["current_revision"] or incident["closed_utc"] is not None and kind == "CLOSE":
+                    raise HangConflict("HANG_REVISION_CONFLICT")
+                ap = incident["ap_key"]
+                if p.get("ap_key") and _ap(p["ap_key"]) != ap:
+                    raise HangConflict("HANG_AP_CHANGED")
+            else:
+                if kind != "REPORT":
+                    raise ValueError("HANG_INCIDENT_REQUIRED")
+                ap = _ap(p.get("ap_key"))
+                incident = _one(db, "SELECT * FROM hang_incidents WHERE ap_key=? AND closed_utc IS NULL", (ap,))
+                if base is not None and (not incident or base != incident["current_revision"]):
+                    raise HangConflict("HANG_REVISION_CONFLICT")
+            state = _one(db, "SELECT * FROM hang_ap_state WHERE ap_key=?", (ap,)) or _empty_state(ap)
+            if not incident:
+                incident = _new_incident(db, ap, state["owner_wlc_ip"], state["cluster_group"],
+                                         "OPERATOR_REPORT", now)
+            revision = incident["current_revision"] + 1
+            values = [_text(p.get(key), size) or None for key, size in
+                      (("bssid",64),("last_ok_step",128),("first_fail_step",128),
+                       ("neighbor_check",512),("note",2048))]
+            bssid, last_ok, first_fail, neighbor, note = values
+            if bssid and not MAC.fullmatch(bssid):
+                raise ValueError("HANG_BSSID_INVALID")
+            db.execute("""INSERT INTO hang_operator_actions(request_id,incident_id,base_revision,
+                action_type,symptom_type,bssid,last_ok_step,first_fail_step,neighbor_check,actor,note,
+                action_utc,created_utc,revision,retest_result,original_ap,request_hash)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (request,incident["incident_id"],base,kind,symptom,bssid,last_ok,first_fail,neighbor,
+                 actor,note,action_time,now,revision,result,original,digest))
+            symptoms = set(json.loads(incident["symptom_flags"]))
+            if kind in {"REPORT", "CONFIRM_IMPACT"}:
+                symptoms.add(symptom)
+                incident["symptom_flags"] = _json(sorted(symptoms))
+            if kind == "REPORT":
+                if incident["first_registered_utc"] is None:
+                    incident["first_registered_utc"] = now
+                if action_time is not None:
+                    first = incident["first_report_utc"]
+                    incident["first_report_utc"] = min(first, action_time) if first is not None else action_time
+            if kind == "CONFIRM_IMPACT":
+                incident["service_impact"] = "IMPACT_CONFIRMED"
+            if kind == "RETEST" and symptom not in symptoms:
+                raise ValueError("HANG_SYMPTOM_NOT_REPORTED")
+            if kind in {"REPORT", "CONFIRM_IMPACT", "RETEST"}:
+                self._impact(db, incident, symptoms)
+                if (incident["stage"] == "RECOVERED" and incident["service_impact"] == "RECOVERY_CONFIRMED"
+                        and incident["closed_utc"] is None):
+                    incident.update(close_reason="RECOVERED_OBSERVED", closed_utc=now)
+            if kind == "CLOSE":
+                incident.update(close_reason="OPERATOR_CLOSED", closed_utc=now)
+            _event(db, incident, radio="", kind=kind, source="OPERATOR", run=request,
+                   observed=action_time, device=None, evidence={"symptom_type":symptom}, now=now)
+            _save_header(db, incident)
+            if incident["closed_utc"] is None or state["active_incident_id"] == incident["incident_id"]:
+                _sync_state(state, incident)
+                state["updated_utc"] = now
+                _save_state(db, state)
+            self._limits(db, now)
+            return _header(incident)
+
+    @staticmethod
+    def _impact(db, incident, symptoms):
+        # Replay by the actual test time. Delayed entry of an older test cannot
+        # reverse a later failure or claim recovery on the neighboring AP.
+        rows = db.execute("""SELECT action_type,symptom_type,retest_result,original_ap,
+            COALESCE(action_utc,created_utc) AS tested FROM hang_operator_actions
+            WHERE incident_id=? AND action_type IN ('CONFIRM_IMPACT','REPORT','RETEST')
+            ORDER BY tested,revision""", (incident["incident_id"],))
+        successes = {}
+        confirmed = False
+        for action, symptom, result, original, tested in rows:
+            if action == "RETEST" and not original:
+                continue
+            if action == "RETEST" and result == "SUCCESS":
+                successes[symptom] = tested
+            elif action != "RETEST" or result == "FAILURE":
+                successes.pop(symptom, None)
+                confirmed |= action == "CONFIRM_IMPACT" or result == "FAILURE"
+        if symptoms and symptoms <= successes.keys():
+            incident.update(service_impact="RECOVERY_CONFIRMED",
+                            service_recovered_utc=max(successes[s] for s in symptoms))
+        else:
+            incident.update(service_impact="IMPACT_CONFIRMED" if confirmed else "UNVERIFIED",
+                            service_recovered_utc=None)
+
+    def list_incidents(self, *, limit=50, offset=0, ap_key=None, stage=None, cluster_group=None):
+        _page(limit, offset)
+        terms, args = [], []
+        for field, value in (("ap_key", ap_key), ("stage", stage), ("cluster_group", cluster_group)):
+            if value is not None:
+                terms.append(field + "=?")
+                args.append(value)
+        where = " WHERE " + " AND ".join(terms) if terms else ""
+        with self._read() as db:
+            if db is None:
+                return []
+            rows = _rows(db, "SELECT * FROM hang_incidents" + where +
+                         " ORDER BY updated_utc DESC,incident_id LIMIT ? OFFSET ?", (*args, limit, offset))
+            return [_header(row) for row in rows]
+
+    def detail(self, incident_id, *, revision=None, limit=100, offset=0):
+        _page(limit, offset)
+        if revision is not None and (type(revision) is not int or revision < 1):
+            raise ValueError("HANG_REVISION_INVALID")
+        with self._read() as db:
+            row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (incident_id,)) if db else None
+            if not row:
+                raise KeyError("HANG_INCIDENT_NOT_FOUND")
+            if revision is not None and revision > row["current_revision"]:
+                raise KeyError("HANG_REVISION_NOT_FOUND")
+            where = " WHERE incident_id=?"
+            args = [incident_id]
+            if revision is not None:
+                where += " AND revision=?"
+                args.append(revision)
+            row = _header(row)
+            row["events"] = _rows(db, "SELECT * FROM hang_events" + where +
+                                  " ORDER BY revision DESC LIMIT ? OFFSET ?", (*args, limit, offset))
+            for event in row["events"]:
+                event["evidence"] = json.loads(event.pop("evidence_json"))
+            row["actions"] = _rows(db, """SELECT action_id,request_id,incident_id,base_revision,action_type,
+                symptom_type,bssid,last_ok_step,first_fail_step,neighbor_check,actor,note,action_utc,
+                created_utc,revision,retest_result,original_ap FROM hang_operator_actions""" +
+                where + " ORDER BY revision DESC LIMIT ? OFFSET ?", (*args, limit, offset))
+            row["ap_state"] = _state(_one(db, _STATE_SQL + " WHERE s.ap_key=?", (row["ap_key"],)))
+            return row
+
+    def ap_summary(self, ap_key):
+        with self._read() as db:
+            return _state(_one(db, _STATE_SQL + " WHERE s.ap_key=?", (_ap(ap_key),))) if db else None
+
+    def open_states(self):
+        with self._read() as db:
+            if db is None:
+                return []
+            return [_state(r) for r in _rows(db, _STATE_SQL + " WHERE s.active_incident_id IS NOT NULL")]
+
+    def summary(self):
+        with self._read() as db:
+            if db is None:
+                return []
+            return _rows(db, """SELECT cluster_group,
+                SUM(CASE WHEN observation_quality='OBSERVED' THEN 1 ELSE 0 END) AS observed,
+                SUM(CASE WHEN observation_quality='OBSERVED' AND active_incident_id IS NOT NULL
+                    AND stage IN ('SUSPECTED','SUSTAINED') THEN 1 ELSE 0 END) AS suspected,
+                MAX(last_valid_utc) AS last_valid_utc
+                FROM hang_ap_state GROUP BY cluster_group ORDER BY cluster_group""")
+
+    def _prune(self, db, now):
+        cutoff = now - self.raw_retention_days * 86400
+        # Only top-level raw is retained as event-local CLI text. All normalized
+        # evidence, open incidents, timestamps and immutable revisions survive.
+        return db.execute("""UPDATE hang_events SET evidence_json=json_remove(evidence_json,'$.raw'),
+            raw_expired=1 WHERE raw_expired=0 AND json_type(evidence_json,'$.raw') IS NOT NULL
+            AND incident_id IN (SELECT incident_id FROM hang_incidents WHERE closed_utc <= ?)""",
+            (cutoff,)).rowcount
+
+    def prune_raw(self):
+        with self._write() as db:
+            return self._prune(db, _ts(self.clock()))
+
+    def _limits(self, db, now):
+        if now >= self.next_prune:
+            self._prune(db, now)
+        if db.execute("SELECT COUNT(*) FROM hang_events").fetchone()[0] > MAX_EVENTS:
+            raise HangCapacityError("HANG_EVENT_LIMIT")
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        if db.execute("PRAGMA page_count").fetchone()[0] * page_size > MAX_BYTES:
+            # dbstat counts only our four tables and their indexes in a shared core.
+            try:
+                size = db.execute("""SELECT COALESCE(SUM(pgsize),0) FROM dbstat WHERE name IN
+                    (SELECT name FROM sqlite_schema WHERE tbl_name GLOB 'hang_*')""").fetchone()[0]
+            except sqlite3.OperationalError as exc:
+                if "no such table: dbstat" not in str(exc):
+                    raise
+                # Some Windows builds lack dbstat. Use a conservative size estimate
+                # for the four side tables without counting unrelated RF history.
+                size = self._storage_size(db)
+            if size > MAX_BYTES:
+                raise HangCapacityError("HANG_STORAGE_LIMIT")
+        # Next retry always checks quotas and can re-run pruning explicitly.
+        self.next_prune = now + 3600 if now >= self.next_prune else self.next_prune
+
+    @staticmethod
+    def _storage_size(db):
+        # Conservative accounting on builds without dbstat. Lengths include text
+        # and index keys, with per-record/page overhead for the bounded side tables.
+        total = 0
+        for table in ("hang_events","hang_incidents","hang_ap_state","hang_operator_actions"):
+            cols = [c[1] for c in db.execute("PRAGMA table_info(" + table + ")")]
+            fields = "+".join("COALESCE(length(CAST(" + c + " AS BLOB)),0)" for c in cols)
+            total += db.execute("SELECT COALESCE(SUM(" + fields + "+384),0) FROM " + table).fetchone()[0]
+        return total
+
+    def export(self, incident_id):
+        """Create one masked TAC dossier. No raw text, device addresses or free text leave it."""
+        salt = secrets.token_bytes(32)
+        with self._read() as db:
+            row = _one(db, "SELECT * FROM hang_incidents WHERE incident_id=?", (incident_id,)) if db else None
+            if row is None:
+                raise KeyError("HANG_INCIDENT_NOT_FOUND")
+            header = _header(row)
+            result = {key: header[key] for key in (
+                "entry_reason", "diag_class", "stage", "service_impact", "symptom_flags", "close_reason",
+                "first_auto_utc", "first_observed_utc", "first_report_utc", "first_registered_utc",
+                "recovered_utc", "service_recovered_utc", "closed_utc", "current_revision")}
+            result["masked"] = True
+            result["events"] = []
+            for rev, kind, observed, created, expired, encoded in db.execute("""SELECT revision,event_type,
+                observed_utc,created_utc,raw_expired,evidence_json FROM hang_events WHERE incident_id=?
+                ORDER BY revision""", (incident_id,)):
+                allowed = (REASONS | CLOSE | ACTIONS | {"SOURCE_" + s for s in STAGES}
+                           | {"STAGE_" + s for s in STAGES})
+                item = dict(revision=rev, event_type=kind if kind in allowed else "EVIDENCE",
+                            observed_utc=observed, created_utc=created, raw_expired=bool(expired))
+                item["evidence"] = _masked_evidence(json.loads(encoded), salt)
+                result["events"].append(item)
+            result["actions"] = _rows(db, """SELECT revision,action_type,symptom_type,action_utc,
+                created_utc,retest_result,original_ap FROM hang_operator_actions WHERE incident_id=?
+                ORDER BY revision""", (incident_id,))
+            return result
+
+
+def _masked_evidence(evidence, salt):
+    normalized = {}
+    for key in ("baseline", "baseline_samples", "client_count", "consecutive", "valid_duration_seconds",
+                "missing_count", "observed_members", "affected_count", "before", "after", "roster_present"):
+        value = evidence.get(key)
+        if type(value) in (float, int, bool):
+            normalized[key] = value
+    # Keep correlation within this export only. Neither addresses embedded in
+    # arbitrary text nor unknown field names are copied to the output.
+    clients = []
+    macs = evidence.get("client_macs", [])
+    if not isinstance(macs, list):
+        macs = []
+    for candidate in [evidence.get("client_mac"), *macs]:
+        if isinstance(candidate, str) and MAC.fullmatch(candidate):
+            mac = candidate.lower()
+            tail = hmac.new(salt, mac.encode("ascii"), hashlib.sha256).hexdigest()[:6]
+            clients.append(mac[:9] + ":".join(tail[i:i+2] for i in (0, 2, 4)))
+    if clients:
+        normalized["client_macs"] = clients
+    return normalized
