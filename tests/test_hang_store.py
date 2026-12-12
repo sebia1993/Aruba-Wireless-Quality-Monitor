@@ -147,7 +147,11 @@ class HangStorageTests(unittest.TestCase):
 
     def test_restart_stale_replay_and_owner_change(self):
         i = self.ledger.record_observation(sample(snapshot={"state":"synthetic"}))
-        self.ledger = HangStore(self.base, clock=lambda:self.now)
+        duplicate_handle = HangStore(self.base, clock=lambda:self.now)
+        self.assertEqual(duplicate_handle.ap_summary(AP)["observation_quality"], "OBSERVED")
+        restarted = Store(self.base.root, recover=False)
+        self.addCleanup(restarted.close)
+        self.ledger = HangStore(restarted, clock=lambda:self.now)
         before = self.ledger.open_states()[0]
         self.assertEqual(before["observation_quality"], "UNKNOWN")
         self.assertEqual(before["snapshot"], {"state":"synthetic"})
@@ -163,6 +167,9 @@ class HangStorageTests(unittest.TestCase):
         self.assertIsNone(self.ledger.detail(i)["recovered_utc"])
         second = self.ledger.record_observation(sample("new",106,owner_wlc_ip="192.0.2.5"))
         self.assertNotEqual(i, second)
+        self.assertEqual(self.ledger.record_observation(sample()), i)
+        with self.assertRaises(HangConflict):
+            self.operator("unlinked-past","REPORT",ap_key=AP,symptom_type="DATA_STALL",action_utc=100)
         old = self.ledger.detail(i)
         self.operator("late-old","MITIGATION",incident=old)
         self.assertEqual(self.ledger.ap_summary(AP)["active_incident_id"], second)

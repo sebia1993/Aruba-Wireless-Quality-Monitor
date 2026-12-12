@@ -63,7 +63,18 @@ class HangPolicy:
 def load_hang_policy(root, default=None):
     """The pilot toggle is separate so a 1.0.39 installation can still read its settings."""
     from dataclasses import replace
-    base = default if default is not None else HangPolicy()
+    base = default
+    if base is None:
+        profile = safe_path(root, "config/hang-policy.json")
+        try:
+            with profile.open("rb") as stream:
+                limits = stream.read(16385)
+        except FileNotFoundError:
+            base = HangPolicy()
+        else:
+            if len(limits) > 16384:
+                raise ValueError("invalid desktop hang policy")
+            base = HangPolicy.from_settings(json.loads(limits))
     path = safe_path(root, "config/hang-pilot.json")
     try:
         with path.open("rb") as stream:

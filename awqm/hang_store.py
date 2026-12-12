@@ -245,7 +245,11 @@ class HangStore:
         self.raw_retention_days = raw_retention_days
         self.next_prune = 0
         if not readonly:
-            self._initialize()
+            with store.lock:
+                if not getattr(store, "_hang_session_started", False):
+                    self._initialize()
+                    # Set only after schema and startup invalidation committed.
+                    store._hang_session_started = True
 
     def _initialize(self):
         with self.store.lock, self.store._db(self.path, pooled=False) as db:
@@ -266,6 +270,18 @@ class HangStore:
             raise PermissionError("HANG_READ_ONLY")
         with self.store.lock, self.store._db(self.path, pooled=False) as db:
             return _checkpoint_backup(db, self.path, "core.db.pre-rollback-v1.5.bak")
+
+    @classmethod
+    def resume_if_installed(cls, store):
+        # Checking for an optional feature does not migrate a v1.0.39 DB.
+        with cls(store, readonly=True)._read() as db:
+            installed = db is not None
+        return store.hang if installed else None
+
+    def invalidate_owner(self, owner):
+        with self._write() as db:
+            db.execute("""UPDATE hang_ap_state SET observation_quality='UNKNOWN'
+                WHERE owner_wlc_ip=? AND observation_quality='OBSERVED'""", (owner,))
 
     @contextmanager
     def _read(self):
@@ -321,22 +337,24 @@ class HangStore:
         observed = _ts(p.get("observed_utc"))
         if observed is None:
             raise ValueError("HANG_OBSERVATION_TIME_REQUIRED")
-        state = _one(db, "SELECT * FROM hang_ap_state WHERE ap_key=?", (ap,)) or _empty_state(ap)
-        if state["last_sample_utc"] is not None and observed < state["last_sample_utc"]:
-            return state["active_incident_id"]
-        owner = _text(p.get("owner_wlc_ip")) or state["owner_wlc_ip"]
-        cluster = _text(p.get("cluster_group")) or state["cluster_group"]
-        incident = _one(db, "SELECT * FROM hang_incidents WHERE ap_key=? AND closed_utc IS NULL", (ap,))
         kind = _text(p.get("event_type")) or close or (reason or "STAGE_" + (stage or "WATCH"))
         seen = db.execute("SELECT incident_id FROM hang_events WHERE dedupe_key=?",
                           (_key(ap, radio, source, run, kind),)).fetchone()
         if seen:
             return seen[0]
+        state = _one(db, "SELECT * FROM hang_ap_state WHERE ap_key=?", (ap,)) or _empty_state(ap)
+        if state["last_sample_utc"] is not None and observed < state["last_sample_utc"]:
+            return None
+        owner = _text(p.get("owner_wlc_ip")) or state["owner_wlc_ip"]
+        cluster = _text(p.get("cluster_group")) or state["cluster_group"]
+        incident = _one(db, "SELECT * FROM hang_incidents WHERE ap_key=? AND closed_utc IS NULL", (ap,))
+        if not incident and p.get("event_type") in {"UPLINK_COUNTER_STALL", "CRASH_EDGE", "RADIO_COUNTER_CHANGE"} and not reason:
+            return None
         owner_changed = bool(incident and owner and incident["owner_wlc_ip"]
                              and owner != incident["owner_wlc_ip"])
         if owner_changed:
             if quality != "OBSERVED" or "OWNER_CHANGED" not in (close, kind):
-                return incident["incident_id"]
+                return None
             # Never carry the previous owner's streak / recovery into the next context.
             close = kind = "OWNER_CHANGED"
             stage = None
@@ -425,6 +443,9 @@ class HangStore:
                 if kind != "REPORT":
                     raise ValueError("HANG_INCIDENT_REQUIRED")
                 ap = _ap(p.get("ap_key"))
+                if action_time is not None and db.execute("""SELECT 1 FROM hang_incidents WHERE ap_key=?
+                        AND closed_utc>=? LIMIT 1""", (ap, action_time)).fetchone():
+                    raise HangConflict("HANG_REPORT_CONTEXT_AMBIGUOUS")
                 incident = _one(db, "SELECT * FROM hang_incidents WHERE ap_key=? AND closed_utc IS NULL", (ap,))
                 if base is not None and (not incident or base != incident["current_revision"]):
                     raise HangConflict("HANG_REVISION_CONFLICT")
@@ -627,7 +648,8 @@ class HangStore:
             for rev, kind, observed, created, expired, encoded in db.execute("""SELECT revision,event_type,
                 observed_utc,created_utc,raw_expired,evidence_json FROM hang_events WHERE incident_id=?
                 ORDER BY revision""", (incident_id,)):
-                allowed = (REASONS | CLOSE | ACTIONS | {"SOURCE_" + s for s in STAGES}
+                allowed = (REASONS | CLOSE | ACTIONS | {"RADIO_COUNTER_CHANGE","UPLINK_COUNTER_STALL","CRASH_EDGE"}
+                           | {"SOURCE_" + s for s in STAGES}
                            | {"STAGE_" + s for s in STAGES})
                 item = dict(revision=rev, event_type=kind if kind in allowed else "EVIDENCE",
                             observed_utc=observed, created_utc=created, raw_expired=bool(expired))
@@ -640,12 +662,8 @@ class HangStore:
 
 
 def _masked_evidence(evidence, salt):
-    normalized = {}
-    for key in ("baseline", "baseline_samples", "client_count", "consecutive", "valid_duration_seconds",
-                "missing_count", "observed_members", "affected_count", "before", "after", "roster_present"):
-        value = evidence.get(key)
-        if type(value) in (float, int, bool):
-            normalized[key] = value
+    from .hang_support import public_measurements
+    normalized = public_measurements(evidence)
     # Keep correlation within this export only. Neither addresses embedded in
     # arbitrary text nor unknown field names are copied to the output.
     clients = []

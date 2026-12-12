@@ -1,0 +1,111 @@
+"""Exercise incident evidence and a real operator submission on both loopback hosts."""
+from contextlib import ExitStack, contextmanager
+from ipaddress import IPv4Network
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
+from types import SimpleNamespace
+
+from playwright.sync_api import expect, sync_playwright
+
+from awqm.audit import AuditLog
+from awqm.auth import Auth
+from awqm.diagnostic_web import RestrictedTLS, handler_for
+from awqm.service_config import HangPolicy, set_hang_pilot
+from awqm.web_config import WebConfig, cert_expiry, tls_context
+from tools.browser_device_validation import server as desktop_server
+from tools.browser_validation import PASSWORD, ROLES, certificate, fixture, fixture_spki, login
+from tools.ui3_routes import open_secondary
+
+
+def populate(root):
+    view = fixture(root)
+    set_hang_pilot(root, True)
+    view.store.hang.record_observation(dict(
+        ap_key="fixture:02:00:00:00:00:01", owner_wlc_ip="192.0.2.2",
+        observation_quality="OBSERVED", entry_reason="H03_CLIENT_ANOMALY", stage="WATCH",
+        source_cmd="association", run_id="synthetic-hang-1", observed_utc=int(time.time()),
+        snapshot={"packet_stall_quality":"UNKNOWN"}, evidence={"baseline":10,"client_count":2},
+    ))
+    return view
+
+
+@contextmanager
+def service_server(root, view):
+    audit = AuditLog(root / "browser-audit.db")
+    auth = Auth(ROLES, lambda u, p: p == PASSWORD, audit_sink=audit.auth_event)
+    cert, key = certificate(root)
+    cfg = SimpleNamespace(**vars(WebConfig("127.0.0.1","127.0.0.1:0",0,
+        (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, ROLES, cert_expiry(cert,"127.0.0.1"))))
+    service = SimpleNamespace(root=root, hang_detection=HangPolicy(), targets=())
+    stop = Event()
+    with RestrictedTLS(cfg, handler_for(view,auth,audit,cfg,stop=stop,service_config=service),
+                       tls_context(cert,key)) as http:
+        cfg.authority = "127.0.0.1:" + str(http.server_port)
+        thread = Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield "https://" + cfg.authority, fixture_spki(cert)
+        finally:
+            stop.set()
+            http.shutdown()
+            thread.join()
+
+
+def exercise(page, store):
+    open_secondary(page, "incidents")
+    page.get_by_role("tab", name="AP 행 사건").click()
+    page.get_by_role("button", name="근거 보기", exact=True).click()
+    panel = page.locator("#incidents-hub .obs-detail-section")
+    expect(panel).to_contain_text("기준선 10")
+    expect(panel).to_contain_text("단말 동시 정체")
+    expect(panel).to_contain_text("관측 불가")
+    panel.get_by_label("증상", exact=True).select_option("DATA_STALL")
+    panel.get_by_label("실제 접수 시각", exact=False).fill("2025-01-02T12:34:00")
+    panel.get_by_role("button", name="기록 저장", exact=True).click()
+    expect(panel).to_contain_text("연결 후 통신 불가")
+    # Wait for the new event and action rows (the symptom selector already contains its label).
+    expect(panel.get_by_role("cell", name="연결 후 통신 불가", exact=True)).to_have_count(1)
+    item = store.hang.list_incidents()[0]
+    assert item["first_report_utc"] == 1735788840, item["first_report_utc"]
+    assert item["first_registered_utc"] > item["first_report_utc"]
+    assert item["current_revision"] == 2
+    return {"revision":item["current_revision"], "source":"synthetic", "result":"pass"}
+
+
+def run():
+    with ExitStack() as resources:
+        root = Path(resources.enter_context(TemporaryDirectory()))
+        pw = resources.enter_context(sync_playwright())
+        local = root / "desktop"
+        local.mkdir()
+        view = populate(local)
+        resources.callback(view.store.close)
+        base, token, devices = resources.enter_context(desktop_server(local))
+        devices.operations.diagnostics._view = view
+        remote = root / "service"
+        remote.mkdir()
+        service_view = populate(remote)
+        resources.callback(service_view.store.close)
+        url, key = resources.enter_context(service_server(remote, service_view))
+        browser = pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + key])
+        resources.callback(browser.close)
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror",lambda err:errors.append(type(err).__name__))
+        page.goto(base + "#settings=" + token)
+        desktop_result = exercise(page, view.store)
+        assert not devices.monitor.requests
+        page.close()
+        page = browser.new_page()
+        page.on("pageerror",lambda err:errors.append(type(err).__name__))
+        login(page,url,"operator")
+        service_result = exercise(page,service_view.store)
+        assert not errors, errors
+        return {"desktop":desktop_result,"authenticated_service":service_result,"desktop_ssh":0}
+
+
+if __name__ == "__main__":
+    print(json.dumps(run()))

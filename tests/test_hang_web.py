@@ -41,7 +41,7 @@ class HangWebTests(unittest.TestCase):
                                       "synthetic-operator", self.events.append)
 
     def test_reading_unused_feature_leaves_legacy_schema_untouched(self):
-        self.assertEqual((200, []), self.get("summary"))
+        self.assertEqual((200, {"groups": []}), self.get("summary"))
         self.assertEqual([], self.get("incidents")[1]["rows"])
         self.assertEqual("UNKNOWN", self.get("ap?anchor=" + self.view.anchor)[1]["observation_quality"])
         self.assertEqual(404, self.get("ap?anchor=" + "b" * 32)[0])
@@ -69,6 +69,11 @@ class HangWebTests(unittest.TestCase):
         self.assertEqual(1, len(self.get("incidents")[1]["rows"]))
         self.assertNotIn(self.view.physical, json.dumps(self.get("export?id=" + row["incident_id"])[1]))
         self.assertIn("hang_export", self.events)
+
+    def test_invalid_optional_policy_keeps_existing_overview_available(self):
+        set_hang_pilot(self.root, True)
+        (self.root / "config/hang-pilot.json").write_bytes(b"!")
+        self.assertEqual({"hang_summary_unavailable": True}, hang_web.overview(self.view, self.root))
 
     def test_optional_settings_round_trip_leaves_baseline_settings_readable(self):
         config_dir = self.root / "config"

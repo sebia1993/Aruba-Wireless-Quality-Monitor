@@ -4743,7 +4743,11 @@ function renderBoard(c) {
     }
   });
   renderServiceApMonitoring(c, overviewData.service_ap_monitoring);
-  if(Array.isArray(overviewData.hang_groups)){
+  if(overviewData.hang_summary_unavailable){
+    const section=el("section",null,"panel");
+    section.append(el("h3","AP 행 의심·지속"),el("p","AP 행 집계를 읽을 수 없습니다. 관측 상태는 미확인입니다."));
+    c.append(section);
+  }else if(Array.isArray(overviewData.hang_groups)){
     const section=el("section",null,"panel");
     section.append(el("h3","AP 행 의심·지속"));
     const groups=overviewData.hang_groups;

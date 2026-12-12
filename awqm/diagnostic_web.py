@@ -299,7 +299,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     for target in service_config.targets:
                         gate = getattr((workers or {}).get(target.id), "role_gate", None)
                         if gate:
-                            roles.append({"id": target.id, **gate.status(target.id, target.ip)})
+                            roles.append(hang_web.node_status(service_config.root, target.id, target.ip, gate, policy))
                     self._json(200, {"enabled": policy.enabled, "mode": "shadow", "path": "PATH_C_PASSIVE_ONLY", "roles": roles})
                 elif path.path in READ_PATHS:
                     def overview(active_view, filters):
@@ -494,12 +494,29 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if manual is None:raise ReservationRejected("manual_detail_disabled")
                     if reserve:self._json(200,manual.reserve(s.username,d["epoch"],d["request_id"],d["id"]))
                     else:self._json(200,manual.cancel(s.username,d["epoch"],d["receipt_id"]))
-                elif self.path in ("/api/hang/action", "/api/hang/policy", "/api/hang/role"):
+                elif self.path == "/api/hang/paths":
+                    s = auth.session(self._token(), view_id=self._view_id())
+                    if s.role != "admin":
+                        self._json(403, {"error": "access_denied"});return
+                    form = self._form({"csrf", "id", "bulk", "targeted"})
+                    csrf = form.pop("csrf")
+                    if not csrf.isascii() or not hmac.compare_digest(csrf, s.csrf):
+                        self._json(403, {"error": "invalid_request"});return
+                    if service_config is None or stop is not None and stop.is_set():
+                        self._json(503, {"error": "service_owner_required"});return
+                    target = next((t for t in service_config.targets if t.id == form["id"]), None)
+                    gate = getattr((workers or {}).get(form["id"]), "role_gate", None)
+                    self._json(*hang_web.set_paths(service_config.root, getattr(target, "ip", None), gate,
+                                                   load_hang_policy(service_config.root, service_config.hang_detection),
+                                                   form, lambda event: audit.record(s.username, event)))
+                elif self.path in ("/api/hang/action", "/api/hang/policy", "/api/hang/role", "/api/hang/trust"):
                     s = auth.session(self._token(), view_id=self._view_id())
                     if s.role not in ("admin", "operator") or self.path != "/api/hang/action" and s.role != "admin":
                         self._json(403, {"error": "access_denied"});return
                     optional = hang_web.ACTION_FIELDS if self.path.endswith("/action") else ()
-                    required = {"csrf"} if optional else {"csrf", "id" if self.path.endswith("/role") else "enabled"}
+                    required = {"csrf"} if optional else {"csrf", "id" if self.path.endswith(("/role","/trust")) else "enabled"}
+                    if self.path.endswith("/trust"):
+                        required.update(("public_key", "fingerprint"))
                     form = self._form(required, optional=optional)
                     csrf = form.pop("csrf")
                     if not csrf.isascii() or not hmac.compare_digest(csrf, s.csrf):
@@ -513,6 +530,12 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         audit.record(s.username, "hang_policy")
                         set_hang_pilot(service_config.root, enabled)
                         self._json(200, {"enabled": enabled, "restart_required": True})
+                    elif self.path.endswith("/trust"):
+                        worker = (workers or {}).get(form["id"])
+                        if not getattr(worker, "role_gate", None):
+                            self._json(409, {"error": "hang_role_unavailable"});return
+                        audit.record(s.username, "hang_host_trust")
+                        self._json(200, worker.approve_role_key(form["public_key"], form["fingerprint"]))
                     elif self.path.endswith("/role"):
                         worker = (workers or {}).get(form["id"])
                         if not getattr(worker, "role_gate", None):

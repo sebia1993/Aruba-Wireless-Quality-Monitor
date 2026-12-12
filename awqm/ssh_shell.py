@@ -593,6 +593,7 @@ class ShellSession:
         self._command_sequence = 0
         try:
             _, mode, _, _, _, _ = self._receive(20, 20, prompt_only=True)
+            self.prompt_mode = mode
             if mode == "#":
                 # AOS 8 applies this only to the current enable-mode session.
                 # An AAA rejection is fine once the prompt returns: later show

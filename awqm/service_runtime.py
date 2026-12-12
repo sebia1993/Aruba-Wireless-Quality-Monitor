@@ -464,10 +464,12 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     offsets = stagger_offsets(len(cfg.targets), 60)
     workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=offset,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only) for t,offset in zip(cfg.targets,offsets)]
     if role_gate is not None:
+        from .hang_trust import approve_service_key
         for worker, target in zip(workers, cfg.targets):
             worker.role_gate = role_gate
             worker.role_ip = target.ip
             worker.role_connect = lambda keys, t=target: connect(t, role_keys=keys)
+            worker.role_key_writer = lambda ip, key, expected: approve_service_key(cfg.known_hosts,ip,key,expected)
     configure_detail_jobs(cfg,workers,store,time.time(),stop)
     # Always open the local history ledger so old incidents remain
     # inspectable after an attestation is revoked or expires.
@@ -489,12 +491,18 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     def current_hang_policy():
         return load_hang_policy(cfg.root, getattr(cfg, "hang_detection", None))
     optional_hang = None
+    if hang_source_adapter is None:
+        from .hang_site_failure import MANIFEST, SiteFailureAdapter
+        if safe_path(cfg.root, MANIFEST).is_file():
+            hang_source_adapter = SiteFailureAdapter(cfg.root, store, cfg.site, targets_map, current_hang_policy)
     if hang_source_adapter is not None:
         from .hang_optional import OptionalRuntime
         optional_hang = OptionalRuntime(hang_source_adapter, current_hang_policy)
         for worker in workers:
             worker.hang_optional = optional_hang
     hang_detector = PassiveMonitor(store, targets_map, current_hang_policy, optional_hang)
+    hang_detector.cluster_aliases = cluster_aliases
+    hang_detector.resume()
     engine=Engine(workers,store,site=cfg.site,hang_detector=hang_detector,
                   quality_ledger=quality,live_clients=live_clients,
                   cluster_monitor=ClusterMonitor(targets_map),
@@ -527,8 +535,10 @@ def run_service(root,stop,on_ready=None):
             raise ObservationDiskProtection("disk_protection")
         cleanup_stale_temp_files((data_path, status_path.parent))
         role_gate = None
-        if load_hang_policy(cfg.root, getattr(cfg, "hang_detection", None)).enabled:
+        hang_policy = load_hang_policy(cfg.root, getattr(cfg, "hang_detection", None))
+        if hang_policy.enabled:
             from .device_profiles import _configured_keys
+            from .hang_role_scope import load_field_role_probe
             def known_role_keys(slot, ip):
                 if not any(t.id == slot and t.ip == ip for t in cfg.targets):
                     return ()
@@ -537,7 +547,8 @@ def run_service(root,stop,on_ready=None):
                 except (OSError, RuntimeError, ValueError):
                     return ()
                 return tuple(key.fingerprint for key in keys)
-            role_gate = RoleGate(safe_path(cfg.root,"data/controller-roles.sqlite3"),trusted_keys=known_role_keys)
+            role_gate = RoleGate(safe_path(cfg.root,"data/controller-roles.sqlite3"),trusted_keys=known_role_keys,
+                probe=load_field_role_probe(cfg.root,allow_fallback=hang_policy.role_probe_allow_switches_fallback))
         def verify_credentials():
             # Preflight all blobs and known host entries before creating any session.
             import paramiko

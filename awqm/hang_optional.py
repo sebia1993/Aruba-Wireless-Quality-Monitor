@@ -6,6 +6,7 @@ scope and normalized observations before any optional evidence can be used.
 from collections import deque
 from dataclasses import dataclass, field
 from hashlib import sha256
+import re
 from threading import RLock
 
 
@@ -16,6 +17,33 @@ DEMOTED = "PATH_A_AUTO_DEMOTED"
 NOISE = {"STEERING", "LOAD_BALANCE", "LOW_RSSI", "CLIENT_CREDENTIAL"}
 CANDIDATE = {"AP_TIMEOUT", "RESOURCE", "UNKNOWN_REJECTION"}
 COMMON = {"AAA", "DHCP", "DNS"}
+
+
+def verified_failure_request(base, *, ap_name=None, wired_mac=None, mac_syntax=False, quoted_names=False):
+    """Render only the attested form; never execute a free-form target or grammar."""
+    if base not in {"show ap debug association-failure", "show ap remote debug association-failure"}:
+        raise ValueError("FAILURE_COMMAND_UNVERIFIED")
+    if wired_mac and mac_syntax:
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", wired_mac):
+            raise ValueError("TARGET_MAC_INVALID")
+        return f"{base} wired-mac {wired_mac.lower()}"
+    if ap_name is None:
+        if wired_mac:
+            raise ValueError("TARGET_SYNTAX_UNVERIFIED")
+        return base
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", ap_name):
+        if (not quoted_names or not re.fullmatch(r"[A-Za-z0-9][ A-Za-z0-9_.-]{0,63}", ap_name)
+                or ap_name.endswith(" ")):
+            raise ValueError("TARGET_NAME_UNSAFE")
+        ap_name = '"' + ap_name + '"'
+    return f"{base} ap-name {ap_name}"
+
+
+class ExecutedTargetTimeout(TimeoutError):
+    """The verified adapter has sent this target command and timed out awaiting its reply."""
+    def __init__(self, run_id, target, session):
+        super().__init__("TARGET_COMMAND_TIMEOUT")
+        self.run_id, self.target, self.session = run_id, target, session
 
 
 @dataclass(frozen=True)
@@ -32,14 +60,18 @@ class Approval:
     target_opt_in: bool = False
     idle_recurrence: bool = False
     count_recurrence: bool = False
+    bulk_syntax: str = ""
+    targeted_syntax: str = ""
+    mac_syntax: bool = False
+    quoted_names: bool = False
 
     def path(self, policy, proof, build, utc, demoted):
         if (not policy.enabled or proof != (self.owner, self.key) or not self.scope or not self.revision
                 or not self.build or self.build != build or utc >= self.expires):
             return PATH_C
-        if self.bulk and self.bulk_opt_in and policy.allow_bulk_assoc_failure and not demoted:
+        if self.bulk and self.bulk_syntax and self.bulk_opt_in and policy.allow_bulk_assoc_failure and not demoted:
             return PATH_A
-        if self.targeted and self.target_opt_in and policy.allow_targeted_detail:
+        if self.targeted and self.targeted_syntax and self.target_opt_in and policy.allow_targeted_detail:
             return PATH_B
         return PATH_C
 
@@ -199,7 +231,7 @@ class OptionalSlots:
         self.last_slot = {}
         self.lock = RLock()
 
-    def enqueue(self, incident, owner, ap, session, revision, now, profile, *, recent_activity=False):
+    def enqueue(self, incident, owner, ap, session, revision, now, profile, *, recent_activity=False, supported=None):
         plans = {"JOIN": ("targeted_failure", "radio_stats", "radio_stats"),
                  "DATA": ("client_table",) * 4 + ("radio_stats",) * 2 if recent_activity else
                          ("radio_stats", "targeted_failure"),
@@ -211,7 +243,10 @@ class OptionalSlots:
                     or any(j.incident == incident for j in jobs)
                     or (owner in self.active and self.active[owner].incident == incident)):
                 return False
-            job = Investigation(incident, owner, ap, session, revision, now, deque(plans[profile]))
+            steps = deque(s for s in plans[profile] if supported is None or s in supported)
+            if not steps:
+                return False
+            job = Investigation(incident, owner, ap, session, revision, now, steps)
             if profile == "CRASH":
                 jobs.appendleft(job)
             else:
@@ -300,30 +335,67 @@ class OptionalRuntime:
     """
     def __init__(self, adapter, policy):
         from .hang_packets import PacketStalls
+        from .hang_support import DetailEvidence
         self.adapter, self.policy = adapter, policy
         self.slots = OptionalSlots()
         self.failures = FailureEvidence(adapter.is_demoted, adapter.demote)
         self.packets = PacketStalls()
+        self.support = DetailEvidence()
         self.results_lock = RLock()
+        self.timeouts = {}
 
     def observe_candidate(self, row, incident, now):
+        if (not incident or not row.get("entry_reason") or row.get("stage") != "WATCH"
+                or row.get("evidence",{}).get("reason") == "COMMON_WLC_IMPACT"):
+            return
         proof = self.adapter.approval(row["owner_wlc_ip"])
-        if proof is None or not incident or not row.get("entry_reason") or row.get("stage") != "WATCH":
+        if proof is None:
             return
         if proof.targeted and proof.target_opt_in and self.policy().allow_targeted_detail:
             profile = "DATA" if row["entry_reason"] == "H03_CLIENT_ANOMALY" else "JOIN"
+            recent = self.adapter.has_prior_packet_activity(proof.owner, row["ap_key"], row["session_gen"]) is True
             self.slots.enqueue(incident, proof.owner, row["ap_key"], row["session_gen"], proof.revision,
-                               now, profile, recent_activity=False)
+                               now, profile, recent_activity=recent, supported=self.adapter.supported_steps(proof))
+
+    def confirm_timeouts(self, frame):
+        from .hang_observations import ACTIVE, RADIO
+        if not frame.complete or frame.source not in (ACTIVE, RADIO):
+            return []
+        results = []
+        with self.results_lock:
+            for key, attempts in list(self.timeouts.items()):
+                owner, ap, session = key
+                if owner != frame.owner:
+                    continue
+                if frame.session != session or frame.mono-attempts[-1][1] > 300:
+                    del self.timeouts[key]
+                    continue
+                if not 0 < frame.mono - attempts[-1][1] <= 150 or ap not in frame.aps:
+                    continue
+                healthy_peer = any(k != ap and v.up and not v.excluded and v.radios for k,v in frame.aps.items())
+                if target_timeout_evidence(attempts, owner, ap, session, True, True, healthy_peer):
+                    results.append(dict(ap_key=ap, owner_wlc_ip=owner, session_gen=session, source_cmd=frame.source,
+                                        run_id=frame.run, observed_utc=frame.utc, observation_quality="OBSERVED",
+                                        entry_reason="H05_TARGET_TIMEOUT", stage="WATCH",
+                                        evidence={"reason":"TARGET_TIMEOUT_WITH_HEALTHY_WLC",
+                                                  "independent_attempts":len(attempts)}))
+                    del self.timeouts[key]
+        return results
 
     def idle_turn(self, worker):
         from .hang_roles import confirmed_md
         from .hang_packets import PacketSample
+        from .hang_support import DetailSample
         from .worker import Reading
+        policy = self.policy()
         proof = confirmed_md(worker.session)
         if proof is None:
             return None
         owner, _ = proof
-        policy, now, utc = self.policy(), worker.clock(), int(worker.wall())
+        if not policy.enabled or not (policy.allow_bulk_assoc_failure or policy.allow_targeted_detail):
+            self.slots.cancel(owner)
+            return None
+        now, utc = worker.clock(), int(worker.wall())
         approval = self.adapter.approval(owner)
         if (approval is None or not policy.enabled or worker.maintenance_requested or worker.blocked
                 or worker.schedule.paused or worker.jobs.pending(utc)):
@@ -356,10 +428,31 @@ class OptionalRuntime:
             self.slots.cancel(owner)
             return None
         try:
-            table = self.adapter.read_verified(worker, step, target, timeout)
-        except (TimeoutError, PermissionError, OSError):
+            wire = None
+            if step == "bulk_failure":
+                wire = verified_failure_request(approval.bulk_syntax)
+            elif step == "targeted_failure":
+                if approval.mac_syntax:
+                    mac = ":".join(target.rsplit(":",6)[-6:])
+                    wire = verified_failure_request(approval.targeted_syntax,wired_mac=mac,mac_syntax=True)
+                else:
+                    name = self.adapter.verified_ap_name(worker,target)
+                    if not name:
+                        return None
+                    wire = verified_failure_request(approval.targeted_syntax,ap_name=name,
+                                                    quoted_names=approval.quoted_names)
+            table = self.adapter.read_verified(worker, step, target, timeout, wire_command=wire)
+        except (TimeoutError, PermissionError, OSError) as exc:
             if step == "bulk_failure":
                 self.adapter.demote(owner, approval.revision, "FAILURE_TABLE_UNAVAILABLE")
+            elif (isinstance(exc, ExecutedTargetTimeout) and exc.target == target and target
+                  and exc.session == session and exc.run_id):
+                from .hang_observations import ACTIVE, RADIO, complete
+                if any(complete(worker.outcomes.get(cmd), worker, utc, age)
+                       for cmd, age in ((ACTIVE,150),(RADIO,90))):
+                    with self.results_lock:
+                        rows = self.timeouts.setdefault((owner, target, session), deque(maxlen=8))
+                        rows.append((exc.run_id, now, owner, target, session, "TARGET_TIMEOUT"))
             return None
         finally:
             prot.account(now, worker.clock(), True)
@@ -377,7 +470,14 @@ class OptionalRuntime:
                 confirmation = self.adapter.current_bssids(worker).get((table.ap, table.radio, table.bssid))
                 if not confirmation:
                     return None
-                record = self.packets.observe(table, policy.h03_min_active_clients)
+                record = self.packets.observe(table, policy.h03_min_active_clients,
+                      independent_radio_error=self.adapter.has_verified_radio_error(table) is True,
+                      confirmed_data_failure=self.adapter.has_confirmed_data_failure(table) is True)
+                events = [record] if record else []
+            elif isinstance(table, DetailSample) and table.ap == target and table.source == step:
+                if target not in self.adapter.open_targets(owner):
+                    return None
+                record = self.support.observe(table)
                 events = [record] if record else []
             else:
                 return None

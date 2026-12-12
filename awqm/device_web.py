@@ -131,9 +131,12 @@ class DeviceWeb:
 
     def make_role_gate(self):
         from .hang_roles import RoleGate
-        from .service_config import safe_path
+        from .hang_role_scope import load_field_role_probe
+        from .service_config import load_hang_policy, safe_path
+        policy = load_hang_policy(self.profiles.root)
         return RoleGate(safe_path(self.profiles.root, "controller-roles.sqlite3"),
-                        trusted_keys=self.profiles.trusted_role_keys)
+                        trusted_keys=self.profiles.trusted_role_keys,
+                        probe=load_field_role_probe(self.profiles.root,allow_fallback=policy.role_probe_allow_switches_fallback))
 
     @property
     def ap_detail(self):

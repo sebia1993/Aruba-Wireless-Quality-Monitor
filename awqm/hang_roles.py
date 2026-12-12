@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import dataclass
+from functools import wraps
 import ipaddress
 from pathlib import Path
 import secrets
@@ -51,6 +52,7 @@ class _AdmittedSession:
         operation = getattr(self._shell, name)
         if name not in ("run", "run_response"):
             return operation
+        @wraps(operation)
         def guarded(*args, **kwargs):
             if not confirmed_md(self):
                 raise RoleHeld(UNKNOWN, "approval_revoked")
@@ -131,10 +133,12 @@ class RoleGate:
             with closing(self._db()) as db, db:
                 self._reset(db, slot, str(ipaddress.ip_address(ip)))
 
-    def reject_key(self, slot, ip):
+    def reject_key(self, slot, ip, epoch=None):
         with self.lock:
-            self.active.pop(slot, None)
             with closing(self._db()) as db, db:
+                row = self._row(db, slot)
+                if row and (row["ip"] != ip or epoch is not None and row["epoch"] != epoch):
+                    return
                 self._reset(db, slot, ip)
                 db.execute("UPDATE controller_role SET role=?,reason='key_changed' WHERE slot=?", (UNTRUSTED,slot))
 
@@ -160,7 +164,10 @@ class RoleGate:
                 raise RoleHeld(UNTRUSTED, "key_changed")
             if row["role"] not in (PENDING, MD):
                 raise RoleHeld(row["role"], row["reason"])
-            if row["role"] == PENDING and self.probe is None:
+            scoped = (self.probe is not None and
+                      (not hasattr(self.probe, "matches") or self.probe.matches(ip, keys)))
+            if not scoped:
+                self.active.pop(slot, None)
                 db.execute("UPDATE controller_role SET role=?,reason='mapping_unavailable',checked_at=? WHERE slot=?",
                            (UNKNOWN, int(self.clock()), slot))
                 db.commit()
@@ -170,12 +177,21 @@ class RoleGate:
     def admit(self, shell, ticket):
         key = getattr(shell, "host_key_fingerprint", None) or fingerprint(shell)
         if key not in ticket.keys:
-            self.reject_key(ticket.slot, ticket.ip)
+            self.reject_key(ticket.slot, ticket.ip, ticket.epoch)
             raise RoleHeld(UNTRUSTED, "key_changed")
         with self.lock, closing(self._db()) as db, db:
             row = self._row(db, ticket.slot)
             if not row or row["epoch"] != ticket.epoch:
                 raise RoleHeld(UNKNOWN, "approval_revoked")
+            # Reuse a prior role only if this new authenticated session still
+            # matches the locally attested firmware, account and CLI context.
+            if self.probe is None or (hasattr(self.probe,"confirms_context") and
+                                      not self.probe.confirms_context(shell,ticket.ip,key)):
+                self.active.pop(ticket.slot,None)
+                db.execute("UPDATE controller_role SET role=?,reason='context_unverified' WHERE slot=?",
+                           (UNKNOWN,ticket.slot))
+                db.commit()
+                raise RoleHeld(UNKNOWN,"context_unverified")
             if row["role"] == MD and row["key"] == key:
                 self.active[ticket.slot] = (ticket.ip,ticket.epoch,key)
                 return _AdmittedSession(shell,self,ticket,key)

@@ -50,11 +50,14 @@ def cluster_peers(engine, name, targets, now):
             or reading.generation != worker.generation or not 0 <= now - reading.observed_at <= MEMBERSHIP_MAX_AGE):
         return None
     members = reading.data
-    if not any(r["type"] == "self" and r["address"] == targets[name] for r in members):
+    aliases = getattr(engine.hang_detector, "cluster_aliases", {}) if getattr(engine, "hang_detector", None) else {}
+    canonical = {str(ip): str(ip) for ip in targets.values()}
+    canonical.update({ip:str(targets[slot]) for slot,ip in aliases.items() if slot in targets})
+    if not any(r["type"] == "self" and canonical.get(r["address"]) == str(targets[name]) for r in members):
         return None
-    if not all(r["state"] == "CONNECTED" and r["address"] in targets.values() for r in members):
+    if not all(r["state"] == "CONNECTED" and r["address"] in canonical for r in members):
         return None
-    return tuple(sorted({r["address"] for r in members} - {targets[name]}))
+    return tuple(sorted({canonical[r["address"]] for r in members} - {str(targets[name])}))
 
 
 def group_id(frame):

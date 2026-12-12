@@ -19,6 +19,8 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     hang_detection_disabled:"새 신고를 등록하려면 AP 행 관찰을 켜세요.",
     hang_ap_unverified:"물리 AP를 확인할 수 없습니다. AP 목록에서 대상을 다시 선택하세요.",
     service_owner_required:"서비스 대시보드에서 확인하세요. 현재 소유자의 연결을 확인할 수 없습니다.",
+    hang_role_unavailable:"이 장비의 역할 확인을 사용할 수 없습니다. 수집 소유자와 관찰 설정을 확인하세요.",
+    hang_scope_unverified:"선택 경로를 켜려면 MD 역할, 현장 지원 근거, 관리 정책을 먼저 확인하세요.",
     stop_collection_before_policy_change:"수집을 중지한 뒤 관찰 설정을 변경하세요.",
     credentials_required:"장비 관리에서 공통 조회 계정을 확인하세요."
   };
@@ -119,9 +121,14 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
           ["신고 선행 시간",Number.isFinite(item.lead_seconds)?item.lead_seconds+"초":"미측정"]
         ]),download);
       const measurements={client_count:"현재 단말 수",baseline:"기준선",baseline_samples:"기준 표본",observed_members:"관측 대상",
-        missing_count:"누락",consecutive:"연속 표본",valid_duration_seconds:"유효 구간(초)",affected_count:"영향 대상"};
+        missing_count:"누락",consecutive:"연속 표본",valid_duration_seconds:"유효 구간(초)",affected_count:"영향 대상",
+        tx_packets:"송신 패킷",rx_packets:"수신 패킷",port:"포트",unchanged_intervals:"변화 없는 구간"};
+      function measure([k,v]){
+        if(k==="counter_changes")return Object.entries(v).map(([name,pair])=>name+" "+pair.join(" → ")).join(" · ");
+        return (measurements[k]||k)+" "+(typeof v==="boolean"?(v?"예":"아니요"):v);
+      }
       if (item.events?.length) panel.append(table(["revision","관측 시각 (KST)","근거","출처·측정값"],item.events.map(event=>[
-        event.revision,time(event.observed_utc),label(event.event_type),[event.source_cmd,...Object.entries(event.evidence||{}).map(([k,v])=>(measurements[k]||k)+" "+v)].filter(Boolean).join(" · ")
+        event.revision,time(event.observed_utc),label(event.event_type),[event.source_cmd,...Object.entries(event.evidence||{}).map(measure)].filter(Boolean).join(" · ")
       ])));
       if (item.actions?.length) panel.append(table(["기록","증상","발생 시각 (KST)","등록 시각 (KST)","확인 내용"],item.actions.map(action=>[
         label(action.action_type),label(action.symptom_type),time(action.action_utc),time(action.created_utc),
@@ -159,6 +166,48 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
   }
   function settings(parent, editable) {
     const section=el("section",null,"panel");parent.append(section);
+    function trustForm(row, status) {
+      const details=el("details");
+      const key=el("input"), fingerprint=el("input");
+      key.required=true; key.maxLength=8192; key.autocomplete="off";
+      fingerprint.required=true; fingerprint.maxLength=80; fingerprint.autocomplete="off";
+      const submit=el("button","확인한 키 저장"); submit.type="submit";
+      const form=el("form");
+      form.append(el("p","장비 담당자에게 별도로 확인한 공개 키와 SHA256 지문을 입력하세요. 저장하면 이 장비의 역할을 다시 확인합니다."),
+        field("OpenSSH 공개 키",key),field("확인한 SHA256 지문",fingerprint),submit);
+      form.onsubmit=async event=>{
+        event.preventDefault(); submit.disabled=true;
+        try {
+          await write("trust",{id:row.id,public_key:key.value.trim(),fingerprint:fingerprint.value.trim()});
+          if(usable(section))await load("공개 키를 저장했습니다. 장비 역할을 확인하세요.");
+        } catch(error){if(usable(section))status.textContent=error.message;}
+        finally{submit.disabled=false;}
+      };
+      details.append(el("summary","호스트 키 등록·교체"),form);
+      return details;
+    }
+    function pathControls(row, status) {
+      const node=el("div");
+      if(!row.bulk_supported && !row.targeted_supported && !row.bulk_opt_in && !row.targeted_opt_in){
+        node.textContent="경로 C · A/B 현장 근거 없음";
+        return node;
+      }
+      const bulk=el("input"), targeted=el("input");
+      for(const [input,name,checked,supported] of [
+        [bulk,"A · 전체 실패표",row.bulk_opt_in,row.bulk_supported && row.bulk_allowed],
+        [targeted,"B · 대상 조회",row.targeted_opt_in,row.targeted_supported && row.targeted_allowed]]){
+        input.type="checkbox";input.checked=checked;
+        input.disabled=!editable || !checked && (!supported || row.role!=="MD_CONFIRMED");
+        node.append(field(name,input));
+      }
+      if(editable)node.append(button("경로 선택 저장",async()=>{
+        try{
+          await write("paths",{id:row.id,bulk:String(bulk.checked),targeted:String(targeted.checked)});
+          if(usable(section))await load("장비의 경로 선택을 저장했습니다.");
+        }catch(error){if(usable(section))status.textContent=error.message;}
+      }));
+      return node;
+    }
     async function load(notice="") {
       try {
         const policy=await read("/api/hang/policy"); if(!usable(section))return;
@@ -170,11 +219,11 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
             if(usable(section))await load(value.restart_required?"서비스를 다시 시작해 장비 역할 정책을 적용하세요.":"설정을 저장했습니다.");
           } catch(error){if(usable(section))status.textContent=error.message;}
         }));
-        if(policy.roles?.length) section.append(table(["장비","역할","확인 시각 (KST)","사유",""],policy.roles.map(r=>[
+        if(policy.roles?.length) section.append(table(["장비","역할","확인 시각 (KST)","사유","역할 확인","호스트 키","선택 경로"],policy.roles.map(r=>[
           r.id,label(r.role),time(r.checked_at),r.reason||"—",editable?button("역할 다시 확인",async()=>{
             try {await write("role",{id:r.id});if(usable(section))await load("역할 확인을 요청했습니다.");}
             catch(error){if(usable(section))status.textContent=error.message;}
-          }):""
+          }):"",editable?trustForm(r,status):"",pathControls(r,status)
         ])));
       } catch {if(usable(section))section.textContent="AP 행 관찰 설정을 조회할 수 없습니다.";}
     }

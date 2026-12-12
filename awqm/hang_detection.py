@@ -1,6 +1,7 @@
 """Passive-only candidate evaluation. No connection, probe, alert or device command."""
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from statistics import median
 
 from .hang_observations import ACTIVE, ASSOC, BSS, RADIO, cluster_peers, group_id, source_frame
@@ -27,6 +28,8 @@ class Signal:
     source: str
     radio: str
     reference: object
+    owner: str = ""
+    config: tuple = ()
     stage: str = "WATCH"
     consecutive: int = 0
     first: float | None = None
@@ -43,6 +46,14 @@ class Signal:
             "RECOVERED" if sustained else "RECOVERING")
 
 
+@dataclass
+class CommonGroup:
+    anchor: str
+    identifier: str
+    members: set
+    recovery: list = field(default_factory=list)
+
+
 class PassiveRules:
     def __init__(self):
         self.sources = {}
@@ -51,6 +62,8 @@ class PassiveRules:
         self.rosters = {}
         self.pending = {}
         self.names = {}
+        self.common = {}
+        self.absent_since = {}
 
     def restore(self, states):
         # Only frozen abnormal references survive restart. Relearn normal
@@ -61,13 +74,33 @@ class PassiveRules:
                 self.names[record["ap_key"]] = saved["ap_name"]
             for item in saved.get("passive_signals", ()):
                 if item["reason"] in (MISSING, RADIO_MISSING, CLIENT_DROP):
-                    s = Signal(**{k: item[k] for k in ("reason", "source", "radio", "reference", "stage")})
+                    s = Signal(**{k: item[k] for k in ("reason", "source", "radio", "reference", "stage")},
+                               owner=item.get("owner", record.get("owner_wlc_ip", "")),
+                               config=tuple(item.get("config", ())))
                     self.signals.setdefault(record["ap_key"], {})[(s.source, s.radio)] = s
+
+    def correlate_detail(self, row):
+        if row.get("entry_reason") != "H04_RADIO_ERROR":
+            return row
+        ap, radio, owner = row["ap_key"], row["radio_id"], row["owner_wlc_ip"]
+        for source in (RADIO, BSS):
+            signal = self.signals.get(ap, {}).get((source,radio))
+            frame = self.sources.get((owner,source))
+            if (signal and signal.reason == RADIO_MISSING and signal.stage == "SUSTAINED"
+                    and frame and frame.complete and frame.session == row["session_gen"]
+                    and frame.run != row["run_id"] and 0 <= row["observed_utc"]-frame.utc <= frame.period
+                    and ap in frame.aps and frame.aps[ap].up and not frame.aps[ap].excluded):
+                return {**row, "stage":"SUSPECTED", "diag_class":"AP03",
+                        "evidence":{**row["evidence"],"corroborating_source":source,
+                                    "corroborating_run":frame.run}}
+        return row
 
     def reset_owner(self, owner):
         affected = set((self.rosters.get(owner) or {}))
         affected.update(k[2] for k in self.baselines if k[0] == owner)
         self.rosters.pop(owner, None)
+        self.common.pop(owner, None)
+        self.absent_since.pop(owner, None)
         for identity in [key for key in self.sources if key[0] == owner]:
             self.sources.pop(identity)
         for identity in [key for key in self.baselines if key[0] == owner]:
@@ -84,7 +117,7 @@ class PassiveRules:
 
     def _payload(self, ap, frame, quality="OBSERVED", signal=None, **evidence):
         signals = self.signals.get(ap, {})
-        packed = [{key: getattr(s, key) for key in ("reason", "source", "radio", "reference", "stage")}
+        packed = [{key: getattr(s, key) for key in ("reason","source","radio","reference","stage","owner","config")}
                   for s in signals.values()]
         snap = {"detection_path": "PATH_C_PASSIVE_ONLY", "packet_stall_quality": "UNKNOWN",
                 "packet_stall_reason": "NO_VERIFIED_CLIENT_PACKET_COUNTERS",
@@ -105,13 +138,20 @@ class PassiveRules:
         return item
 
     def _assess(self, ap, frame, reason, radio, reference, bad, **evidence):
-        signals = self.signals.setdefault(ap, {})
+        signals = self.signals.get(ap, {})
         key = (frame.source, radio)
         s = signals.get(key)
+        current_ap = frame.aps.get(ap)
+        config = () if not current_ap else tuple(current_ap.config)
         if s is None:
             if not bad:
                 return self._payload(ap, frame, **evidence)
-            s = signals[key] = Signal(reason, frame.source, radio, reference)
+            self.signals[ap] = signals
+            s = signals[key] = Signal(reason, frame.source, radio, reference,
+                                      owner=frame.owner, config=config)
+        elif (s.owner and s.owner != frame.owner) or (s.config and config and s.config != config):
+            s.last = None
+            return self._payload(ap, frame, "UNKNOWN", reason="SOURCE_CONTEXT_CHANGED")
         old_stage = s.stage
         s.advance(bad, frame)
         result = self._payload(ap, frame, signal=s, consecutive=s.consecutive,
@@ -141,6 +181,11 @@ class PassiveRules:
             self.invalidate_source(frame.owner, frame.source)
             return rows
         rows = []
+        if frame.source != ACTIVE:
+            # Retire missing physical identities when the source is complete.
+            # Their incident headers remain in SQLite until explicit resolution.
+            for k in [k for k in self.baselines if k[:2] == source_key and k[2] not in frame.aps]:
+                self.baselines.pop(k)
         for ap, value in frame.aps.items():
             if value.name:
                 self.names[ap] = value.name
@@ -157,7 +202,15 @@ class PassiveRules:
             base_key = (frame.owner, frame.source, ap)
             base = self.baselines.setdefault(base_key, Baseline())
             config = (value.config, value.radios)
-            if base.last is not None and (frame.mono - base.last > 2.5 * frame.period or config != base.config):
+            changed = False
+            if base.config:
+                old_group, old_slots = base.config
+                by_slot = {r[0]:r[1:] for r in old_slots}
+                changed = old_group != value.config or any(
+                    r[0] in by_slot and r[1:] != by_slot[r[0]] for r in value.radios)
+                if frame.source == ASSOC:
+                    changed |= old_slots != value.radios
+            if base.last is not None and (frame.mono - base.last > 2.5 * frame.period or changed):
                 self.baselines[base_key] = base = Baseline()
                 for s in self.signals.get(ap, {}).values():
                     if s.source == frame.source:
@@ -179,6 +232,8 @@ class PassiveRules:
                 if signal.source == source:
                     signal.last = None
         if source == ACTIVE:
+            self.absent_since.pop(owner, None)
+            self.common.pop(owner, None)
             for ap in self.rosters.pop(owner, {}):
                 signal = self.signals.get(ap, {}).get((ACTIVE, ""))
                 if signal:
@@ -227,7 +282,9 @@ class PassiveRules:
         states = self.rosters.setdefault(frame.owner, {})
         previous = set(states)
         present = set(frame.aps)
+        absent_since = self.absent_since.setdefault(frame.owner, {})
         for ap, observed in frame.aps.items():
+            absent_since.pop(ap, None)
             if not observed.up or observed.excluded or not observed.radios:
                 states.pop(ap, None)
                 self.pending.pop((frame.owner, ap), None)
@@ -242,22 +299,32 @@ class PassiveRules:
             repeats, at = states[ap]
             if repeats >= 2 and 0 <= frame.mono - at <= 86400:
                 missing.add(ap)
+                absent_since.setdefault(ap, frame.mono)
             else:
                 states.pop(ap)
+                absent_since.pop(ap,None)
+                self.pending.pop((frame.owner,ap),None)
         size = len(states)
-        common = (len(missing) >= policy.common_impact_min_aps and
-                  (len(missing) >= policy.common_impact_abs_aps or len(missing) >= size * policy.common_impact_ratio))
+        # Pending peer grace needs timestamps, scope and run identity, not an
+        # historical copy of every AP in each of many asynchronous frames.
+        receipt = replace(frame, aps={})
         for ap in missing:
-            self.pending.setdefault((frame.owner, ap), (frame, len(missing) if common else 0))
+            k = (frame.owner, ap)
+            prior = self.pending.get(k)
+            if prior is None or prior[0].peers != receipt.peers:
+                self.pending[k] = (receipt, size)
         rows = []
+        confirmed = {}
         for ap in present:
             if self.signals.get(ap, {}).get((ACTIVE, "")) and states.get(ap):
                 rows.append(self._assess(ap, frame, MISSING, "", True, False, roster_present=True))
-        for (owner, ap), (first, grouped) in list(self.pending.items()):
+        for (owner, ap), (first, prior_size) in list(self.pending.items()):
             if frame.owner != owner and frame.owner not in (first.peers or ()):
                 continue
             owner_frame = self.sources.get((owner, ACTIVE))
             if owner_frame is None or first.peers is None or first.peers != owner_frame.peers:
+                continue
+            if frame.mono - owner_frame.mono > 2.5 * owner_frame.period:
                 continue
             peers = [self.sources.get((node, ACTIVE)) for node in first.peers]
             if any(p is None or not p.complete or p.mono <= first.mono or
@@ -268,20 +335,48 @@ class PassiveRules:
                 if len(transferred) != 1:
                     continue
                 self.signals.pop(ap, None)
-                for k in [k for k in self.baselines if k[2] == ap]:
-                    self.baselines.pop(k)
+                for node in (owner, transferred[0].owner):
+                    for source in SOURCES:
+                        self.baselines.pop((node, source, ap), None)
                 row = self._payload(ap, transferred[0], previous_owner=owner, reason="OWNER_CHANGED")
                 row["event_type"] = "OWNER_CHANGED"
                 rows.append(row)
                 self.rosters.get(owner, {}).pop(ap, None)
-            elif grouped:
-                # Expose scope/count in the AP summary; retain independent open
-                # incidents without generating one AP incident per member.
-                rows.append(self._payload(ap, owner_frame, "SUPPRESSED", reason="COMMON_WLC_IMPACT",
-                                          affected_count=grouped))
+                self.absent_since.get(owner, {}).pop(ap, None)
             else:
-                rows.append(self._assess(ap, owner_frame, MISSING, "", True, True, roster_present=False))
+                confirmed.setdefault((owner, first.run, prior_size), []).append(ap)
             del self.pending[(owner, ap)]
+        for (owner, run, prior_size), members in confirmed.items():
+            owner_frame = self.sources[(owner, ACTIVE)]
+            radio = self.sources.get((owner, RADIO))
+            # Use the 60-second nominal floor when a comparable effective
+            # Radio period has not yet been observed.
+            window = 2 * (radio.period if radio and radio.complete else 60)
+            existing = self.common.get(owner)
+            same_window = [ap for ap in members if
+                           (existing and ap in existing.members)
+                           or owner_frame.mono - self.absent_since[owner][ap] <= window]
+            count = len(same_window)
+            grouped = count >= policy.common_impact_min_aps and (
+                count >= policy.common_impact_abs_aps or count >= prior_size * policy.common_impact_ratio)
+            if grouped:
+                bundle = self.common.setdefault(owner, CommonGroup(min(same_window),
+                    sha256(f"{owner}|{run}".encode()).hexdigest()[:20], set(same_window)))
+                bundle.recovery.clear()
+                bundle.members.update(same_window)
+                for ap in same_window:
+                    row = self._payload(ap, owner_frame, "OBSERVED" if ap == bundle.anchor else "SUPPRESSED",
+                                        reason="COMMON_WLC_IMPACT", affected_count=count,
+                                        prior_service_aps=prior_size, common_group=bundle.identifier)
+                    if ap == bundle.anchor:
+                        row.update(entry_reason=MISSING, stage="WATCH")
+                    rows.append(row)
+            for ap in set(members) - (set(same_window) if grouped else set()):
+                if existing and ap in existing.members:
+                    rows.append(self._payload(ap, owner_frame, "SUPPRESSED", reason="COMMON_WLC_IMPACT",
+                                              common_group=existing.identifier, affected_count=len(existing.members)))
+                else:
+                    rows.append(self._assess(ap, owner_frame, MISSING, "", True, True, roster_present=False))
         for ap in missing:
             if (frame.owner, ap) in self.pending:
                 rows.append(self._payload(ap, frame, "UNKNOWN", reason="PEER_POLL_PENDING"))
@@ -289,34 +384,86 @@ class PassiveRules:
         for ap in present - emitted:
             if states.get(ap):
                 rows.append(self._payload(ap, frame, roster_present=True))
+        bundle = self.common.get(frame.owner)
+        if bundle and all(ap in present and ap in states for ap in bundle.members):
+            if bundle.recovery and frame.mono - bundle.recovery[-1] > 2.5 * frame.period:
+                bundle.recovery.clear()
+            bundle.recovery.append(frame.mono)
+            done = len(bundle.recovery) >= 3 and frame.mono - bundle.recovery[0] >= 180
+            row = self._payload(bundle.anchor, frame, reason="COMMON_ROSTER_PRESENT",
+                                affected_count=len(bundle.members), common_group=bundle.identifier)
+            row.update(entry_reason=MISSING, stage="RECOVERED" if done else "RECOVERING")
+            if done:
+                row["close_reason"] = "RECOVERED_OBSERVED"
+                self.common.pop(frame.owner)
+            rows.append(row)
+        elif bundle:
+            bundle.recovery.clear()
+        retained = set(self.signals)
+        for roster in self.rosters.values():
+            retained.update(roster)
+        for node_frame in self.sources.values():
+            retained.update(node_frame.aps)
+        self.names = {ap: name for ap, name in self.names.items() if ap in retained}
         return rows
 
 
 class PassiveMonitor:
     """Single writer adapter shared by the desktop and service engines."""
     def __init__(self, store, targets, policy, optional=None):
+        from .hang_support import DetailEvidence
         self.store, self.targets, self.policy = store, targets, policy
+        self.ledger = None
+        self.admitted = set()
+        self.support = DetailEvidence()
         self.optional = optional
+        self.cluster_aliases = {}
         self.rules = None
         self.attempts = {}
+
+    def resume(self):
+        from .hang_store import HangStore
+        self.ledger = HangStore.resume_if_installed(self.store)
 
     def accept(self, engine, name, result=None):
         worker = engine.workers[name]
         policy = self.policy()
         if not policy.enabled:
+            if self.admitted and self.ledger:
+                for owner in self.admitted:
+                    self.ledger.invalidate_owner(owner)
+            self.admitted.clear()
             self.rules = None
             self.attempts.clear()
+            self.support.last.clear()
             return
         from .hang_roles import confirmed_md
         proof = confirmed_md(worker.session)
         if engine.paused or worker.maintenance_requested or worker.blocked or not proof or proof[0] != self.targets[name]:
+            if self.targets[name] in self.admitted:
+                self.ledger.invalidate_owner(self.targets[name])
+                self.admitted.discard(self.targets[name])
+            self.support.reset_owner(self.targets[name])
             if self.rules:
                 self.rules.reset_owner(self.targets[name])
             return
+        if self.ledger is None:
+            self.ledger = self.store.hang
+        self.ledger.raw_retention_days = policy.raw_retention_days
+        self.admitted.add(self.targets[name])
         if (self.optional and result and result.command == "AP_HANG_OPTIONAL" and result.status == "success"
                 and result.generation == worker.generation and result.data):
-            self.store.hang.record_observations(result.data)
+            rows = [self.rules.correlate_detail(row) for row in result.data] if self.rules else result.data
+            self.store.hang.record_observations(rows)
         now = int(engine.wall())
+        support = self.support.cached(engine, name, worker, policy, proof, result, now)
+        if support:
+            try:
+                rows = [self.rules.correlate_detail(row) for row in support] if self.rules else support
+                self.store.hang.record_observations(rows)
+            except Exception:
+                self.support.reset_owner(self.targets[name])
+                raise
         incoming = [worker.outcomes[c] for c in SOURCES if c in worker.outcomes
                     and worker.outcomes[c] is not self.attempts.get((name, c))]
         if not incoming:
@@ -334,6 +481,8 @@ class PassiveMonitor:
                 self.rules.restore(self.store.hang.open_states())
             try:
                 observations = self.rules.evaluate(frame, policy)
+                if self.optional:
+                    observations.extend(self.optional.confirm_timeouts(frame))
                 if observations:
                     incident_ids = self.store.hang.record_observations(observations)
                     if self.optional:

@@ -3,7 +3,6 @@ from contextlib import ExitStack
 import hashlib
 import hmac
 import http.client
-import ipaddress
 import json
 import re
 import socket
@@ -81,12 +80,12 @@ def _send(descriptor, method, path, data, timeout):
         with tls.wrap_socket(sock,server_hostname=hostname) as verified:
             if not hmac.compare_digest(hashlib.sha256(verified.getpeercert(binary_form=True)).digest(),expected):
                 raise LocalServiceUnavailable("untrusted_service_endpoint")
-            http = http.client.HTTPConnection("127.0.0.1",descriptor["port"],timeout=timeout)
-            http.sock = verified
+            connection = http.client.HTTPConnection("127.0.0.1",descriptor["port"],timeout=timeout)
+            connection.sock = verified
             try:
-                http.request("POST","/v1",body=payload,headers={"Content-Type":"application/json",
+                connection.request("POST","/v1",body=payload,headers={"Content-Type":"application/json",
                              "Authorization":"Bearer " + descriptor["token"]})
-                response = http.getresponse()
+                response = connection.getresponse()
                 raw = response.read(2 * 1024 * 1024 + 1)
                 if len(raw)>2*1024*1024:
                     raise LocalServiceUnavailable("invalid_service_response")
@@ -95,7 +94,7 @@ def _send(descriptor, method, path, data, timeout):
                     raise LocalServiceUnavailable("invalid_service_response")
                 return response.status,value
             finally:
-                http.close()
+                connection.close()
 
 
 def service_request(method, path, data=None):

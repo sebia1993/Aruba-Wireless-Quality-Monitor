@@ -209,10 +209,30 @@ class Profiles:
         if saved and profile.fingerprint and saved != profile.fingerprint:
             return ()
         required = saved or profile.fingerprint
-        keys, revoked = _configured_keys(ip, 22, required, profile.known_hosts)
+        try:
+            keys, revoked = _configured_keys(ip, 22, required, profile.known_hosts)
+        except HostKeyUnapproved:
+            return ()
         if required:
             return (required,) if required not in revoked else ()
         return tuple(key.fingerprint for key in keys if key.fingerprint not in revoked)
+
+    def approve_role_key(self, profile, public_key, expected):
+        from .hang_trust import approved_key
+        key = approved_key(public_key,expected)
+        configured,revoked = _configured_keys(profile.host,22,"",profile.known_hosts)
+        if expected in revoked or configured and not any(k.fingerprint == expected for k in configured):
+            raise ValueError("기존 known_hosts 신뢰 정책을 현장 관리자와 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current=db.execute(f"SELECT {_COLUMNS} FROM profiles WHERE id=?", (profile.id,)).fetchone()
+            if current is None or DeviceProfile(*current)!=profile:
+                raise ValueError("변경된 WLC 등록을 다시 확인하세요.")
+            db.execute("""INSERT OR REPLACE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)""",
+                       (profile.host,key.fingerprint))
+            if profile.fingerprint and profile.fingerprint != expected:
+                db.execute("UPDATE profiles SET fingerprint=? WHERE id=?",(expected,profile.id))
+            db.execute("DELETE FROM controller_names WHERE host=? AND fingerprint<>?",(profile.host,expected))
 
     def record_hostname(self, profile, fingerprint, hostname, checked_at):
         """Only the still-configured endpoint with this authenticated SSH key may update its name."""

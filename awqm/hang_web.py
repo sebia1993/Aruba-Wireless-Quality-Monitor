@@ -1,6 +1,9 @@
 """AP incident queries and operator writes shared by the two authenticated hosts."""
+import sqlite3
+
 from .operations_queries import query_fields, target_id
 from .hang_store import HangConflict, HangStore
+from .hang_support import public_measurements
 
 
 READS = {"/api/hang/incidents", "/api/hang/detail", "/api/hang/ap", "/api/hang/summary",
@@ -8,6 +11,34 @@ READS = {"/api/hang/incidents", "/api/hang/detail", "/api/hang/ap", "/api/hang/s
 ACTION_FIELDS = {"request_id", "action_type", "anchor", "incident_id", "base_revision",
                  "symptom_type", "action_utc", "retest_result", "original_ap", "bssid",
                  "last_ok_step", "first_fail_step", "neighbor_check", "note"}
+
+
+def node_status(root, slot, owner, gate, policy):
+    from .hang_site_failure import node_setting
+    paths = node_setting(root, owner)
+    return {"id": slot, **gate.status(slot, owner), **paths,
+            "bulk_allowed": policy.allow_bulk_assoc_failure,
+            "targeted_allowed": policy.allow_targeted_detail}
+
+
+def set_paths(root, owner, gate, policy, fields, audit):
+    from .hang_site_failure import set_node_opt_in
+    if not isinstance(fields, dict) or set(fields) != {"id", "bulk", "targeted"} or any(
+            fields[key] not in ("true", "false") for key in ("bulk", "targeted")):
+        raise ValueError("invalid path selection")
+    if owner is None or gate is None:
+        return 409, {"error": "hang_role_unavailable"}
+    bulk, targeted = fields["bulk"] == "true", fields["targeted"] == "true"
+    if (bulk or targeted) and (not policy.enabled or gate.status(fields["id"], owner)["role"] != "MD_CONFIRMED"):
+        return 409, {"error": "hang_scope_unverified"}
+    if bulk and not policy.allow_bulk_assoc_failure or targeted and not policy.allow_targeted_detail:
+        return 409, {"error": "hang_scope_unverified"}
+    audit("hang_policy")
+    try:
+        saved = set_node_opt_in(root, owner, bulk=bulk, targeted=targeted)
+    except ValueError:
+        return 409, {"error": "hang_scope_unverified"}
+    return 200, saved
 
 
 def _header(row, view):
@@ -31,7 +62,7 @@ def read(path, view, audit):
     ledger = HangStore(view.store, readonly=True)
     if path.path == "/api/hang/summary":
         query_fields(path, ())
-        return 200, ledger.summary()
+        return 200, {"groups": ledger.summary()}
     if path.path in {"/api/hang/detail", "/api/hang/export"}:
         q = query_fields(path, {"id"}, {"revision"} if path.path.endswith("/detail") else ())
         audit("hang_detail" if path.path.endswith("/detail") else "hang_export")
@@ -51,14 +82,12 @@ def read(path, view, audit):
         result["observation_quality"] = state.get("observation_quality", "UNKNOWN")
         result["last_valid_utc"] = state.get("last_valid_utc")
         result["packet_stall_quality"] = snapshot.get("packet_stall_quality", "UNKNOWN")
-        permitted = ("client_count", "baseline", "baseline_samples", "observed_members",
-                     "missing_count", "consecutive", "valid_duration_seconds", "affected_count")
         result["events"] = []
         for event in item.get("events", ()):
             values = event.get("evidence") or {}
             public = {key: event.get(key) for key in
                       ("revision", "event_type", "source_cmd", "observed_utc", "raw_expired")}
-            public["evidence"] = {key: values[key] for key in permitted if type(values.get(key)) in (int,float)}
+            public["evidence"] = public_measurements(values)
             result["events"].append(public)
         result["actions"] = [{key: action.get(key) for key in
                               ("action_type", "symptom_type", "action_utc", "created_utc",
@@ -90,9 +119,13 @@ def read(path, view, audit):
 
 def overview(view, root, base=None):
     from .service_config import load_hang_policy
-    if not load_hang_policy(root, base).enabled:
-        return {}
-    return {"hang_groups": HangStore(view.store, readonly=True).summary()}
+    try:
+        if not load_hang_policy(root, base).enabled:
+            return {}
+        return {"hang_groups": HangStore(view.store, readonly=True).summary()}
+    except (sqlite3.Error, OSError, ValueError):
+        # An unreadable optional ledger must not hide the regular NOC overview.
+        return {"hang_summary_unavailable": True}
 
 
 def record_action(store, view, fields, actor, audit):

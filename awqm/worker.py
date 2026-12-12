@@ -139,6 +139,7 @@ class ControllerWorker:
                 history_approval=None
         self.controller=controller;self.session_factory=session_factory
         self.role_gate = self.role_ip = self.role_connect = None
+        self.role_key_writer = None
         self._role_recheck_lock = Lock()
         self._role_recheck_pending = False
         self.clock=clock;self.wall=wall
@@ -257,6 +258,22 @@ class ControllerWorker:
             return {**role, "connection": "queued"}
         finally:
             self.lock.release()
+
+    def approve_role_key(self, public_key, expected):
+        from .hang_trust import approved_key
+        if self.role_gate is None or self.role_key_writer is None:
+            raise ValueError("역할 확인 대상을 확인하세요.")
+        approved_key(public_key,expected)
+        self.role_gate.invalidate(self.controller,self.role_ip)
+        with self.lock:
+            self._close()
+            self._cancel_role_jobs()
+            self.blocked = "HOSTKEY_UNTRUSTED"
+            self.role_key_writer(self.role_ip,public_key,expected)
+            self.role_gate.invalidate(self.controller,self.role_ip)
+            self.blocked = None
+            self.next_connect = self.clock()
+        return self.role_gate.status(self.controller,self.role_ip)
     def _build_radio_pipeline_locked(self):
         """Build an immutable snapshot of Radio pipeline tracking for lock-free engine reads."""
         now_mono=self.clock()
@@ -620,7 +637,11 @@ class ControllerWorker:
                 if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list or self.cluster_peer_obs or self.client_trail_obs) and not self.jobs.pending(self.wall()):
                     reading=self._selected_detail_tick()
                 if reading is None and self.hang_optional is not None:
-                    reading = self.hang_optional.idle_turn(self)
+                    try:
+                        reading = self.hang_optional.idle_turn(self)
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        from .internal_diagnostics import record_suppressed_exception
+                        record_suppressed_exception("hang.optional_evidence_unavailable", exc)
                 if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST,CLUSTER_HISTORY,CLUSTER_HEARTBEAT,CLUSTER_VLAN_PROBE,CLIENT_TRAIL)):
                     # Do not retain AP/client targets, payloads or exception text.
                     outcome = (reading.status, reading.observed_at, reading.generation)
@@ -1063,7 +1084,10 @@ class ControllerWorker:
                                 and getattr(getattr(path, "approval", None), "targets", ()) is None):
                             self._selected_pair = (path, target)
             # Generic engine ingestion must never treat these as client data.
-            return Reading(cmd,status,int(self.wall()),generation=self.generation,selected_receipt=receipt)
+            return Reading(cmd,status,at if status=="success" else int(self.wall()),
+                           generation=self.generation,selected_receipt=receipt,
+                           run_id=uuid4().hex if status=="success" else None,
+                           received_mono=self.clock() if status=="success" else None)
         except Exception as exc:
             self._failed(type(exc).__name__)
             return Reading(cmd,"transport_error",int(self.wall()),generation=self.generation)

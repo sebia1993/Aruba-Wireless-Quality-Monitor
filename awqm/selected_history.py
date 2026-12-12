@@ -353,6 +353,13 @@ def receipt_summary(receipt, token):
                 raise ValueError("invalid historical Radio counter boundary hint")
             detail = {"radio_detail": _radio_history_detail(obs),
                       "counter_boundary_hint": hint}
+            # An old receipt can predate a particular field. Absence is
+            # unmeasured and a reported cause-specific count is not a delta.
+            from .hang_support import RADIO_ERRORS, RESET_CONTEXT
+            detail["reported_reset_evidence"] = {
+                key: _reported_uint64(obs["counters"].get(key))
+                for key in (*RADIO_ERRORS, *RESET_CONTEXT)
+            }
         else:
             raise ValueError("invalid historical command")
         return {"ap_token": token("selected-history:" + binding),

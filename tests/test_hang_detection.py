@@ -1,14 +1,18 @@
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from awqm.cli_response import CliReply, ParseContext, ReceiveEvidence
 from awqm.hang_detection import CLIENT_DROP, MISSING, RADIO_MISSING, PassiveMonitor, PassiveRules
 from awqm.hang_observations import ACTIVE, ASSOC, BSS, INVENTORY, RADIO, AP, Frame, source_frame
+from awqm.engine import Engine
 from awqm.service_config import HangPolicy
+from awqm.storage import Store
 from awqm.worker import ControllerWorker, PARSERS
-from test_aos8 import sample
+from test_aos8 import sample, table
 
 
 AP_KEY = "test:02:00:00:00:00:10"
@@ -101,10 +105,43 @@ class PassiveRuleTests(unittest.TestCase):
         grouped = [r for r in rows if r["evidence"].get("reason") == "COMMON_WLC_IMPACT"]
         self.assertEqual(len(grouped), 24)
         self.assertEqual({r["evidence"]["affected_count"] for r in grouped}, {24})
-        self.assertFalse(any(r.get("entry_reason") for r in rows))
+        self.assertEqual(sum(r.get("entry_reason") == MISSING for r in rows), 1)
+        self.assertEqual(len({r["evidence"]["common_group"] for r in grouped}), 1)
 
 
 class PassiveCollectionTests(unittest.TestCase):
+    def test_shared_engine_parsed_samples_to_sqlite_without_ssh(self):
+        wall = [1000]
+        worker = ControllerWorker("W1", Mock(), clock=lambda:wall[0], wall=lambda:wall[0], mode="standard")
+        worker.session = Mock()
+        inv, active, radio, _ = sample()
+        fields = ["Name","bssid","mac","auth","assoc","essid","Flags"]
+        with TemporaryDirectory() as tmp, patch("awqm.hang_roles.confirmed_md",return_value=(OWNER,"fixture")):
+            store = Store(Path(tmp), recover=False)
+            engine = Engine([worker],store,site="test",clock=lambda:wall[0],wall=lambda:wall[0],
+                            hang_detector=PassiveMonitor(store, {"W1":OWNER}, lambda:POLICY))
+            try:
+                for n in [10,10,10,10,10,2]:
+                    wall[0] += 120
+                    station_rows = [["DEMO-AP","02:00:00:00:00:11",f"02:00:00:00:01:{i:02x}","y","y","demo","A"]
+                                    for i in range(n)]
+                    assoc = table("Association Table",fields,station_rows,f"Num Clients:{n}")
+                    for cmd, raw in ((INVENTORY,inv),(ACTIVE,active),(RADIO,radio),(ASSOC,assoc)):
+                        reply = CliReply(raw,ReceiveEvidence(cmd,source="ssh",sequence=wall[0],prompt_status="matched"))
+                        ctx=ParseContext.from_reply(reply)
+                        data=PARSERS[cmd](raw,context=ctx)
+                        last=worker._record(cmd,"success",data,diagnostics=ctx.diagnostics.to_dict(),run_id=str(wall[0]))
+                    engine._accept_frame("W1",engine.observation_frame(worker,last))
+                events = store.hang.list_incidents()
+                self.assertIsNone(engine.hang_error)
+                self.assertEqual([(e["ap_key"],e["entry_reason"]) for e in events],[(AP_KEY, CLIENT_DROP)])
+                self.assertEqual(store.hang.ap_summary(AP_KEY)["snapshot"]["packet_stall_quality"],"UNKNOWN")
+                worker.session_factory.assert_not_called()
+                worker.session.run.assert_not_called()
+            finally:
+                engine.close()
+                store.close()
+
     def test_parsed_response_to_physical_ap_without_new_cli(self):
         worker = ControllerWorker("W1", Mock(), clock=lambda: 100, wall=lambda: 100, mode="standard")
         raw = sample()

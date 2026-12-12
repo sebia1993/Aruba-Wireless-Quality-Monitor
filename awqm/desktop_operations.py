@@ -465,9 +465,18 @@ class DesktopOperations:
                 return self.diagnostics.record_hang_action(fields, self.record)
             if route == "/api/hang/policy" and "fields" not in request:
                 gate = getattr(self.devices.monitor, "role_gate", None)
-                roles = [{"id": p.id, **gate.status(p.id, p.host)} for p in self.devices.profiles.list()] if gate else []
-                return 200, {"enabled": load_hang_policy(self.root).enabled, "mode": "shadow",
+                policy = load_hang_policy(self.root)
+                roles = [hang_web.node_status(self.root, p.id, p.host, gate, policy)
+                         for p in self.devices.profiles.list()] if gate else []
+                return 200, {"enabled": policy.enabled, "mode": "shadow",
                              "path": "PATH_C_PASSIVE_ONLY", "roles": roles}
+            if route == "/api/hang/paths" and fields is not None:
+                from .collection_owner import local_collection_lease
+                profile = self.devices._saved().get(fields.get("id"))
+                with local_collection_lease():
+                    return hang_web.set_paths(self.root, getattr(profile, "host", None),
+                                              getattr(self.devices.monitor, "role_gate", None),
+                                              load_hang_policy(self.root), fields, self.record)
             if route == "/api/hang/policy" and fields is not None and set(fields) == {"enabled"}:
                 from .collection_owner import local_collection_lease
                 if fields["enabled"] not in ("true", "false"):
@@ -481,6 +490,20 @@ class DesktopOperations:
                     set_hang_pilot(self.root, enabled)
                     self.devices.monitor.role_gate = gate
                 return 200, {"enabled": enabled}
+            if route == "/api/hang/trust" and isinstance(fields, dict) and set(fields) == {"id", "public_key", "fingerprint"}:
+                from .collection_owner import local_collection_lease
+                from .hang_trust import approved_key
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                profile = self.devices._saved().get(fields["id"])
+                if not gate or not profile:
+                    return 409, {"error": "hang_role_unavailable"}
+                approved_key(fields["public_key"], fields["fingerprint"])
+                with local_collection_lease():
+                    self.record("hang_host_trust")
+                    gate.invalidate(profile.id, profile.host)
+                    self.devices.monitor.stop(profile.id)
+                    self.devices.profiles.approve_role_key(profile, fields["public_key"], fields["fingerprint"])
+                    return 200, gate.status(profile.id, profile.host)
             if route == "/api/hang/role" and fields is not None and set(fields) == {"id"}:
                 gate = getattr(self.devices.monitor, "role_gate", None)
                 profile = self.devices._saved().get(fields["id"])
