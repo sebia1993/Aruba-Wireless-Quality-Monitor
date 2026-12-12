@@ -43,6 +43,7 @@ class PassiveRuleTests(unittest.TestCase):
         self.assertEqual((event["entry_reason"], event["stage"], event["evidence"]["baseline"]),
                          (CLIENT_DROP, "WATCH", 10))
         self.assertEqual(event["snapshot"]["packet_stall_quality"], "UNKNOWN")
+        self.assertEqual(event["snapshot"]["source_sample_counts"], {"association":6})
         self.assertEqual(self.count(600, 2), [])
         self.assertEqual(self.count(590, 1), [])
         self.assertEqual(self.count(720, 1)[0]["stage"], "WATCH")
@@ -79,7 +80,9 @@ class PassiveRuleTests(unittest.TestCase):
     def test_partial_gap_is_not_a_missing_table(self):
         for t in (0, 120):
             self.rules.evaluate(frame(ACTIVE, t), POLICY)
-        self.assertEqual(self.rules.evaluate(frame(ACTIVE, 240, {}, complete=False), POLICY)[0]["observation_quality"], "UNKNOWN")
+        invalid, = self.rules.evaluate(frame(ACTIVE, 240, {}, complete=False), POLICY)
+        self.assertEqual(invalid["observation_quality"], "UNKNOWN")
+        self.assertEqual(invalid["snapshot"]["source_sample_counts"], {"active":0})
         self.assertEqual(self.rules.evaluate(frame(ACTIVE, 360, {}), POLICY), [])
 
     def test_peer_grace_transfer_and_missing(self):
@@ -133,7 +136,7 @@ class PassiveCollectionTests(unittest.TestCase):
                         last=worker._record(cmd,"success",data,diagnostics=ctx.diagnostics.to_dict(),run_id=str(wall[0]))
                     engine._accept_frame("W1",engine.observation_frame(worker,last))
                 events = store.hang.list_incidents()
-                self.assertIsNone(engine.hang_error)
+                self.assertFalse(engine.hang_errors)
                 self.assertEqual([(e["ap_key"],e["entry_reason"]) for e in events],[(AP_KEY, CLIENT_DROP)])
                 self.assertEqual(store.hang.ap_summary(AP_KEY)["snapshot"]["packet_stall_quality"],"UNKNOWN")
                 worker.session_factory.assert_not_called()

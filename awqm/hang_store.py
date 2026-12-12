@@ -184,6 +184,51 @@ def _sync_state(state, incident):
                  active_incident_id=incident["incident_id"] if incident["closed_utc"] is None else None)
 
 
+_SAMPLE_SOURCES = {"show ap active details":"active", "show ap radio-summary":"radio",
+                   "show ap bss-table":"bss", "show ap association":"association"}
+
+
+def _snapshot(state, incoming, *, source, quality, observed, same_scope):
+    """Keep the latest valid source-local evidence across unrelated heartbeats."""
+    from .hang_support import public_measurements
+
+    if not isinstance(incoming, dict):
+        raise ValueError("HANG_OBJECT_REQUIRED")
+    old = json.loads(state["snapshot_json"]) if same_scope else {}
+    # Passive rules emit a full current set of signals. Only explicitly shared
+    # metadata and the four separate source histories cross a partial update.
+    merged = {k:old[k] for k in ("ap_name", "passive_signals", "investigation_wait_reason",
+                                 "detection_path", "packet_stall_quality", "packet_stall_reason",
+                                 "new_join_quality", "new_join_reason") if k in old}
+    merged.update((k,v) for k,v in incoming.items() if k not in {"source_evidence","source_sample_counts"})
+    counts = dict(old.get("source_sample_counts", {}))
+    new_counts = incoming.get("source_sample_counts", {})
+    if not isinstance(new_counts, dict):
+        raise ValueError("HANG_SOURCE_COUNTS_INVALID")
+    names = _SAMPLE_SOURCES.values()
+    for name, value in new_counts.items():
+        name = _SAMPLE_SOURCES.get(name, name)
+        if name not in names or type(value) is not int or value < 0:
+            raise ValueError("HANG_SOURCE_COUNT_INVALID")
+        counts[name] = value
+    history = dict(old.get("source_evidence", {}))
+    actual = _SAMPLE_SOURCES.get(source, source)
+    if actual in names:
+        if quality != "OBSERVED":
+            counts[actual] = 0
+        local = dict(observed_utc=observed, observation_quality=quality)
+        local.update(public_measurements(incoming))
+        reason = incoming.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[A-Z0-9_]{1,80}", reason):
+            local["reason"] = reason
+        history[actual] = local
+    if counts:
+        merged["source_sample_counts"] = counts
+    if history:
+        merged["source_evidence"] = history
+    return _object(merged, 65536)
+
+
 _STATE_SQL = """SELECT s.*, i.entry_reason FROM hang_ap_state s LEFT JOIN hang_incidents i
                 ON i.incident_id=s.active_incident_id"""
 
@@ -347,6 +392,8 @@ class HangStore:
             return None
         owner = _text(p.get("owner_wlc_ip")) or state["owner_wlc_ip"]
         cluster = _text(p.get("cluster_group")) or state["cluster_group"]
+        session = _text(str(p.get("session_gen", state["session_gen"])))
+        same_scope = bool(owner and session and owner == state["owner_wlc_ip"] and session == state["session_gen"])
         incident = _one(db, "SELECT * FROM hang_incidents WHERE ap_key=? AND closed_utc IS NULL", (ap,))
         if not incident and p.get("event_type") in {"UPLINK_COUNTER_STALL", "CRASH_EDGE", "RADIO_COUNTER_CHANGE"} and not reason:
             return None
@@ -389,11 +436,15 @@ class HangStore:
                        device=_ts(p.get("device_ts_utc")), evidence=evidence, now=now)
                 _save_header(db, incident)
             _sync_state(state, incident)
-        state.update(owner_wlc_ip=owner, cluster_group=cluster, observation_quality=quality,
-                     session_gen=_text(str(p.get("session_gen", state["session_gen"]))),
-                     updated_utc=now, last_sample_utc=observed)
         if "snapshot" in p:
-            state["snapshot_json"] = _object(p["snapshot"], 65536)
+            state["snapshot_json"] = _snapshot(state, p["snapshot"], source=source, quality=quality,
+                                               observed=observed, same_scope=same_scope)
+        elif not same_scope:
+            state["snapshot_json"] = "{}"
+        if not same_scope:
+            state.update(last_valid_utc=None, last_valid_run_id=None)
+        state.update(owner_wlc_ip=owner, cluster_group=cluster, observation_quality=quality,
+                     session_gen=session, updated_utc=now, last_sample_utc=observed)
         if quality == "OBSERVED":
             state.update(last_valid_utc=observed, last_valid_run_id=run)
         _save_state(db, state)
@@ -567,6 +618,20 @@ class HangStore:
     def ap_summary(self, ap_key):
         with self._read() as db:
             return _state(_one(db, _STATE_SQL + " WHERE s.ap_key=?", (_ap(ap_key),))) if db else None
+
+    def page_status(self, ap_keys):
+        keys = tuple(dict.fromkeys(ap_keys))
+        if not keys:
+            return {}
+        if len(keys) > 500:
+            raise ValueError("HANG_PAGE_INVALID")
+        with self._read() as db:
+            if db is None:
+                return {}
+            placeholders = ",".join("?" for _ in keys)
+            rows = _rows(db, "SELECT ap_key,observation_quality,stage FROM hang_ap_state "
+                         "WHERE ap_key IN (" + placeholders + ")", keys)
+            return {r["ap_key"]: {"quality": r["observation_quality"], "stage": r["stage"]} for r in rows}
 
     def open_states(self):
         with self._read() as db:

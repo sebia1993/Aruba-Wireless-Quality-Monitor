@@ -66,4 +66,3 @@ def approve_service_key(path, ip, public_key, expected):
         if path.read_bytes()!=original:
             raise ValueError("변경된 known_hosts를 다시 확인하세요.")
         atomic_write_bytes(path,data)
-

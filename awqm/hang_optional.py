@@ -46,6 +46,10 @@ class ExecutedTargetTimeout(TimeoutError):
         self.run_id, self.target, self.session = run_id, target, session
 
 
+class EligibilityLost(Exception):
+    """Local authorization/identity changed before dispatch; no query was executed."""
+
+
 @dataclass(frozen=True)
 class Approval:
     owner: str
@@ -64,6 +68,10 @@ class Approval:
     targeted_syntax: str = ""
     mac_syntax: bool = False
     quoted_names: bool = False
+    opt_epoch: str = ""
+
+    def binding(self):
+        return sha256(repr(self).encode()).hexdigest()
 
     def path(self, policy, proof, build, utc, demoted):
         if (not policy.enabled or proof != (self.owner, self.key) or not self.scope or not self.revision
@@ -146,7 +154,7 @@ class FailureEvidence:
                 self.demote(*slot, "FAILURE_TABLE_AMBIGUOUS")
             self.tables.pop(key, None)
             return []
-        context = (approval.revision, approval.key, table.session, table.scope)
+        context = (approval.binding(), table.session, table.scope)
         old = self.tables.get(key)
         if old and old[0] == context and (table.run == old[1] or table.utc <= old[2]):
             return []
@@ -343,6 +351,7 @@ class OptionalRuntime:
         self.support = DetailEvidence()
         self.results_lock = RLock()
         self.timeouts = {}
+        self.bindings = {}
 
     def observe_candidate(self, row, incident, now):
         if (not incident or not row.get("entry_reason") or row.get("stage") != "WATCH"
@@ -354,7 +363,7 @@ class OptionalRuntime:
         if proof.targeted and proof.target_opt_in and self.policy().allow_targeted_detail:
             profile = "DATA" if row["entry_reason"] == "H03_CLIENT_ANOMALY" else "JOIN"
             recent = self.adapter.has_prior_packet_activity(proof.owner, row["ap_key"], row["session_gen"]) is True
-            self.slots.enqueue(incident, proof.owner, row["ap_key"], row["session_gen"], proof.revision,
+            self.slots.enqueue(incident, proof.owner, row["ap_key"], row["session_gen"], proof.binding(),
                                now, profile, recent_activity=recent, supported=self.adapter.supported_steps(proof))
 
     def confirm_timeouts(self, frame):
@@ -364,10 +373,13 @@ class OptionalRuntime:
         results = []
         with self.results_lock:
             for key, attempts in list(self.timeouts.items()):
-                owner, ap, session = key
+                owner, ap, session, binding = key
                 if owner != frame.owner:
                     continue
-                if frame.session != session or frame.mono-attempts[-1][1] > 300:
+                policy, approval = self.policy(), self.adapter.approval(owner)
+                if (frame.session != session or frame.mono-attempts[-1][1] > 300 or not policy.enabled
+                        or not policy.allow_targeted_detail or not approval or not approval.target_opt_in
+                        or approval.binding() != binding or ap not in self.adapter.open_targets(owner)):
                     del self.timeouts[key]
                     continue
                 if not 0 < frame.mono - attempts[-1][1] <= 150 or ap not in frame.aps:
@@ -381,6 +393,50 @@ class OptionalRuntime:
                                                   "independent_attempts":len(attempts)}))
                     del self.timeouts[key]
         return results
+
+    def still_allowed(self, worker, scope):
+        from .hang_roles import confirmed_md
+        proof = confirmed_md(worker.session)
+        if not scope or not proof or worker.maintenance_requested or worker.blocked:
+            return False
+        binding, step, target = scope
+        approval, policy = self.adapter.approval(proof[0]), self.policy()
+        if not approval or approval.binding() != binding:
+            return False
+        mode = approval.path(policy, proof, self.adapter.verified_build(worker), worker.wall(),
+                             self.adapter.is_demoted(proof[0], approval.revision))
+        if step == "bulk_failure":
+            return mode == PATH_A and self.adapter.bulk_scope_ready(worker)
+        return (mode != PATH_C and policy.allow_targeted_detail and approval.target_opt_in
+                and target in self.adapter.open_targets(proof[0]))
+
+    def wait_reasons(self, worker, proof):
+        owner = proof[0]
+        with self.slots.lock:
+            jobs = list(self.slots.queue.get(owner, ()))
+            if owner in self.slots.active:
+                jobs.append(self.slots.active[owner])
+            if not jobs:
+                return {}
+            approval, policy = self.adapter.approval(owner), self.policy()
+            if (not approval or not approval.target_opt_in or not policy.allow_targeted_detail
+                    or approval.path(policy, proof, self.adapter.verified_build(worker), worker.wall(),
+                                     self.adapter.is_demoted(owner, approval.revision)) == PATH_C):
+                return {}
+            now, protection = worker.clock(), worker.schedule.protection
+            level = protection.effective(now)
+            if level == "unknown":
+                reason = "CPU_UNKNOWN"
+            elif level != "normal" or protection.last_cpu >= 70:
+                reason = "CPU_PROTECTED"
+            elif protection.budget(now,60,True) >= 10 or protection.budget(now,300) >= 150:
+                reason = "WLC_BUDGET"
+            elif now - self.slots.last_slot.get(owner, -1e12) < 60:
+                reason = "SLOT_INTERVAL"
+            else:
+                reason = "QUEUED"
+            return {j.ap:reason for j in jobs if j.revision == approval.binding() and 0 <= now-j.created < 900
+                    and j.session == f"{worker.instance_id}:{worker.generation}"}
 
     def idle_turn(self, worker):
         from .hang_roles import confirmed_md
@@ -411,10 +467,12 @@ class OptionalRuntime:
         def permits(job, step):
             return (approval.targeted and approval.target_opt_in and policy.allow_targeted_detail
                     and self.adapter.target_permits(worker, job.incident, job.ap, step, session))
-        reservation = self.slots.reserve(owner, session, approval.revision, now, prot, permits)
+        reservation = self.slots.reserve(owner, session, approval.binding(), now, prot, permits)
         if reservation:
             target, step, timeout = reservation
         elif mode == PATH_A:
+            if not self.adapter.bulk_scope_ready(worker):
+                return None
             timeout = self.slots.reserve_bulk(owner, now, prot, policy)
             if timeout is None:
                 return None
@@ -442,7 +500,11 @@ class OptionalRuntime:
                     wire = verified_failure_request(approval.targeted_syntax,ap_name=name,
                                                     quoted_names=approval.quoted_names)
             table = self.adapter.read_verified(worker, step, target, timeout, wire_command=wire)
+        except EligibilityLost:
+            return None
         except (TimeoutError, PermissionError, OSError) as exc:
+            if self.adapter.approval(owner) != approval or self.policy() != policy:
+                return None
             if step == "bulk_failure":
                 self.adapter.demote(owner, approval.revision, "FAILURE_TABLE_UNAVAILABLE")
             elif (isinstance(exc, ExecutedTargetTimeout) and exc.target == target and target
@@ -451,16 +513,22 @@ class OptionalRuntime:
                 if any(complete(worker.outcomes.get(cmd), worker, utc, age)
                        for cmd, age in ((ACTIVE,150),(RADIO,90))):
                     with self.results_lock:
-                        rows = self.timeouts.setdefault((owner, target, session), deque(maxlen=8))
+                        rows = self.timeouts.setdefault((owner, target, session, approval.binding()), deque(maxlen=8))
                         rows.append((exc.run_id, now, owner, target, session, "TARGET_TIMEOUT"))
             return None
         finally:
             prot.account(now, worker.clock(), True)
-        if confirmed_md(worker.session) != proof or self.policy() != policy:
+        scope = (approval.binding(), step, target)
+        if self.policy() != policy or not self.still_allowed(worker, scope):
             return None
         if table.owner != owner or table.session != session or not table.run:
             return None
         with self.results_lock:
+            if self.bindings.get(owner) != scope[0]:
+                self.bindings[owner] = scope[0]
+                for cache in (self.failures.tables,self.packets.samples,self.packets.open,self.support.last):
+                    for key in [k for k in cache if k[0] == owner]:
+                        del cache[key]
             if isinstance(table, FailureTable):
                 if table.target != target:
                     return None
@@ -482,4 +550,4 @@ class OptionalRuntime:
             else:
                 return None
         return Reading("AP_HANG_OPTIONAL", "success", table.utc, events, generation=worker.generation,
-                       run_id=table.run, received_mono=worker.clock())
+                       run_id=table.run, received_mono=worker.clock(), hang_scope=scope)

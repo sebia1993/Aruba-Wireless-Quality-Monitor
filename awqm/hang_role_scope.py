@@ -13,10 +13,23 @@ from .service_config import safe_path
 
 HEX = re.compile(r"[0-9a-f]{64}")
 FP = re.compile(r"SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]")
+BUILD = re.compile(r"(?<![A-Za-z0-9._])[0-9]{1,5}(?:\.[0-9]{1,5}){3}(?:[_-][0-9]{1,10})?(?![A-Za-z0-9._-])")
 
 
 def literal_hash(text):
     return hashlib.sha256(text.replace("\r\n","\n").strip().encode("utf-8")).hexdigest()
+
+
+def login_build_witnesses(greeting, size):
+    """Hash only complete, printable build lines from this authenticated CLI opening."""
+    if not isinstance(greeting,str) or not 0 < size <= 8192 or len(greeting)>8192 or "\ufffd" in greeting:
+        return frozenset()
+    lines = greeting.splitlines()
+    if len(lines) > 128:
+        return frozenset()
+    return frozenset((literal_hash(line), match.group()) for line in lines
+                     if len(line)<=512 and line.isprintable()
+                     for match in BUILD.finditer(line))
 
 
 def _digest_map(mapping):
@@ -35,6 +48,8 @@ class _Scope:
     banner: str
     mode: str
     switches: object
+    build_source: str
+    login_line: str
 
 
 def _text(value, limit):
@@ -53,12 +68,18 @@ class FieldRoleProbe:
         if scope is None:
             return False
         transport = session.transport.client.get_transport()
-        # Only the authenticated SSH handshake is available before base
-        # collection. A generic banner does not attest an ArubaOS build.
-        build = r"(?<![A-Za-z0-9.])" + re.escape(scope.build) + r"(?![A-Za-z0-9.])"
-        return (transport.is_authenticated() and transport.get_username() == scope.account
-                and transport.remote_version == scope.banner and re.search(build,scope.banner) is not None
-                and getattr(session,"prompt_mode",None) == scope.mode)
+        if not (transport.is_authenticated() and transport.get_username() == scope.account
+                and transport.remote_version == scope.banner and getattr(session,"prompt_mode",None) == scope.mode):
+            return False
+        if scope.build_source == "login_line":
+            return (scope.login_line,scope.build) in getattr(session,"login_build_witnesses",())
+        if scope.build_source == "roleinfo":
+            # The sole authorized role query must establish both role and build.
+            return True
+        return scope.build in BUILD.findall(transport.remote_version)
+
+    def can_reuse_context(self, session, ip, key):
+        return self.scopes[(ip,key)].build_source != "roleinfo" and self.confirms_context(session,ip,key)
 
     @staticmethod
     def _read(session, name):
@@ -81,6 +102,8 @@ class FieldRoleProbe:
             return UNKNOWN,"incomplete"
         denied = bool(DENIED.search(body))
         unsupported = bool(UNSUPPORTED.search(body))
+        if scope.build_source == "roleinfo" and (denied or unsupported or scope.build not in BUILD.findall(body)):
+            return UNKNOWN,"build_unverified"
         if not (denied or unsupported):
             role = scope.roleinfo.get(literal_hash(body))
             return (role,"verified") if role else (UNKNOWN,"unmapped")
@@ -120,15 +143,23 @@ def load_field_role_probe(root, *, allow_fallback=False):
     scopes = {}
     for row in data["nodes"]:
         required = {"ip","fingerprint","approved_build","account","ssh_banner","prompt_mode","roleinfo"}
-        if not isinstance(row,dict) or row.keys()-{"switches"} != required:
+        if not isinstance(row,dict) or row.keys()-{"switches","build_source","login_build_line_sha256"} != required:
             raise ValueError("invalid role scope")
         ip = str(ipaddress.ip_address(row["ip"]))
         key = row["fingerprint"]
         if (not isinstance(key,str) or not FP.fullmatch(key) or (ip,key) in scopes
-                or not _text(row["approved_build"],128) or not _text(row["account"],128)
+                or not _text(row["approved_build"],32) or not BUILD.fullmatch(row["approved_build"])
+                or not _text(row["account"],128)
                 or not _text(row["ssh_banner"],255) or not row["ssh_banner"].startswith("SSH-2.0-")
                 or row["prompt_mode"] not in ("#",">")):
             raise ValueError("invalid role scope identity")
+        source = row.get("build_source", "ssh_banner")
+        login_line = row.get("login_build_line_sha256", "")
+        if (source not in ("ssh_banner","login_line","roleinfo")
+                or not isinstance(login_line,str)
+                or (source=="login_line" and not HEX.fullmatch(login_line))
+                or (source!="login_line" and "login_build_line_sha256" in row)):
+            raise ValueError("invalid build witness scope")
         switches = None
         if "switches" in row:
             spec = row["switches"]
@@ -138,6 +169,6 @@ def load_field_role_probe(root, *, allow_fallback=False):
             values = _digest_map(spec["self_rows"])
             if allow_fallback:
                 switches = (" ".join(spec["header"].split()),spec["ip_column"],values)
-        scopes[(ip,key)] = _Scope(_digest_map(row["roleinfo"]),row["approved_build"],row["account"],row["ssh_banner"],row["prompt_mode"],switches)
+        scopes[(ip,key)] = _Scope(_digest_map(row["roleinfo"]),row["approved_build"],row["account"],
+                                  row["ssh_banner"],row["prompt_mode"],switches,source,login_line)
     return FieldRoleProbe(scopes)
-

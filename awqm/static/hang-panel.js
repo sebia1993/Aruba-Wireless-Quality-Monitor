@@ -12,7 +12,11 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     ROLE_UNKNOWN:"역할 미확인", HOSTKEY_UNTRUSTED:"호스트 키 승인 대기",
     H01_AP_MISSING:"AP 관측 소실", H02_RADIO_BSSID_MISSING:"Radio·BSSID 소실",
     H03_CLIENT_ANOMALY:"단말 활동 이상", H04_RADIO_ERROR:"Radio 오류", H05_TARGET_TIMEOUT:"대상 조회 시간 초과",
-    WLC_ASSOC_FAILURE:"WLC 접속 실패 관측", OPERATOR_REPORT:"운영자 신고"
+    WLC_ASSOC_FAILURE:"WLC 접속 실패 관측", OPERATOR_REPORT:"운영자 신고",
+    COMMON_SERVICE:"공통 서비스 영향", CPU_UNKNOWN:"CPU 측정 대기", CPU_PROTECTED:"CPU 보호 중",
+    WLC_BUDGET:"WLC 조회 시간 예산 소진", SLOT_INTERVAL:"다음 조회 시각 대기", QUEUED:"조사 대기 중",
+    build_unverified:"장비 빌드 미확인", trust_required:"호스트 키 승인 필요", key_changed:"호스트 키 변경",
+    awaiting_role:"역할 판정 대기", mapping_unavailable:"현장 역할 매핑 없음", verified:"현장 등록값 일치"
   };
   const messages = {
     hang_revision_conflict:"다른 근거가 추가됐습니다. 사건을 다시 열어 변경 내용을 확인하세요.",
@@ -66,7 +70,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     const submit = el("button","기록 저장"); submit.type="submit";
     const status = el("p"); status.setAttribute("role","status");
     function update() {
-      receiptLabel.hidden = type.value !== "REPORT";
+      receiptLabel.firstChild.textContent=type.value==="REPORT"?"실제 접수 시각 (KST, 모르면 비움)":"실제 확인·조치 시각 (KST, 모르면 비움)";
       retest.hidden = type.value !== "RETEST";
     }
     type.onchange = update; update();
@@ -77,7 +81,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
       const data = {action_type:type.value, symptom_type:symptom.value};
       if (anchor) data.anchor=anchor;
       if (item) { data.incident_id=item.incident_id; data.base_revision=String(item.current_revision); }
-      if (type.value === "REPORT" && received.value) {
+      if (received.value) {
         data.action_utc=received.value + (received.value.length===16 ? ":00" : "") + "+09:00";
       }
       for (const [key,input] of [["note",note],["bssid",bssid],["last_ok_step",last],["first_fail_step",first],["neighbor_check",neighbor]]) {
@@ -113,12 +117,16 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
       panel.replaceChildren(el("h4",(item.ap_name || "AP 사건") + " · " + label(item.stage)),
         table(["항목","기록"],[
           ["진입 근거",label(item.entry_reason)],["서비스 영향",label(item.service_impact)],
-          ["관측 품질",label(item.observation_quality)],["단말 동시 정체",label(item.packet_stall_quality)],
+          ["진단 분류",item.diag_class==="UNKNOWN"?"원인 미확인":label(item.diag_class)],
+          ["관측 품질",label(item.observation_quality)],["최근 소유 WLC",item.owner_label||"미확인"],
+          ["새 단말 접속 가능 여부",label(item.new_join_quality)],["단말 동시 정체",label(item.packet_stall_quality)],
+          ["출처별 유효 표본",Object.entries(item.sample_counts||{}).map(([k,v])=>k+" "+v).join(" · ")||"미측정"],
+          ["조사 대기 사유",item.wait_reason?label(item.wait_reason):"기록 없음"],
           ["최초 유효 관측",time(item.first_observed_utc)],["최초 자동 후보 저장",time(item.first_auto_utc)],
           ["실제 최초 신고 접수",time(item.first_report_utc)],["최초 신고 등록",time(item.first_registered_utc)],
           ["마지막 유효 관측",time(item.last_valid_utc)],["관측상 회복",time(item.recovered_utc)],
           ["서비스 복구 확인",time(item.service_recovered_utc)],
-          ["신고 선행 시간",Number.isFinite(item.lead_seconds)?item.lead_seconds+"초":"미측정"]
+          ["실제 신고 접수 − 자동 후보 저장",Number.isFinite(item.lead_seconds)?item.lead_seconds+"초":"미측정"]
         ]),download);
       const measurements={client_count:"현재 단말 수",baseline:"기준선",baseline_samples:"기준 표본",observed_members:"관측 대상",
         missing_count:"누락",consecutive:"연속 표본",valid_duration_seconds:"유효 구간(초)",affected_count:"영향 대상",
@@ -128,11 +136,11 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         return (measurements[k]||k)+" "+(typeof v==="boolean"?(v?"예":"아니요"):v);
       }
       if (item.events?.length) panel.append(table(["revision","관측 시각 (KST)","근거","출처·측정값"],item.events.map(event=>[
-        event.revision,time(event.observed_utc),label(event.event_type),[event.source_cmd,...Object.entries(event.evidence||{}).map(measure)].filter(Boolean).join(" · ")
+        event.revision,time(event.observed_utc),label(event.event_type),[event.source_cmd,...Object.entries(event.evidence||{}).map(measure),event.raw_expired?"원문 만료":""].filter(Boolean).join(" · ")
       ])));
       if (item.actions?.length) panel.append(table(["기록","증상","발생 시각 (KST)","등록 시각 (KST)","확인 내용"],item.actions.map(action=>[
         label(action.action_type),label(action.symptom_type),time(action.action_utc),time(action.created_utc),
-        [action.last_ok_step,action.first_fail_step,action.neighbor_check,action.retest_result,action.note].filter(Boolean).join(" · ")
+        [action.bssid,action.last_ok_step,action.first_fail_step,action.neighbor_check,action.retest_result,action.note].filter(Boolean).join(" · ")
       ])));
       if (!item.closed_utc) panel.append(form(null,item,saved=>detail(parent,saved)));
     }).catch(()=>{if(usable(panel))panel.replaceChildren(el("p","사건 근거를 조회할 수 없습니다."));});
@@ -188,6 +196,9 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     }
     function pathControls(row, status) {
       const node=el("div");
+      if(row.demotion?.demoted){
+        node.append(el("p","경로 A 자동 보류 · "+row.demotion.reason+" · "+time(row.demotion.at_utc)));
+      }
       if(!row.bulk_supported && !row.targeted_supported && !row.bulk_opt_in && !row.targeted_opt_in){
         node.textContent="경로 C · A/B 현장 근거 없음";
         return node;
@@ -220,7 +231,7 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
           } catch(error){if(usable(section))status.textContent=error.message;}
         }));
         if(policy.roles?.length) section.append(table(["장비","역할","확인 시각 (KST)","사유","역할 확인","호스트 키","선택 경로"],policy.roles.map(r=>[
-          r.id,label(r.role),time(r.checked_at),r.reason||"—",editable?button("역할 다시 확인",async()=>{
+          r.id,label(r.role),time(r.checked_at),r.reason?label(r.reason):"—",editable?button("역할 다시 확인",async()=>{
             try {await write("role",{id:r.id});if(usable(section))await load("역할 확인을 요청했습니다.");}
             catch(error){if(usable(section))status.textContent=error.message;}
           }):"",editable?trustForm(r,status):"",pathControls(r,status)
@@ -229,5 +240,8 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     }
     load();
   }
-  return {list,settings,time};
+  function rowStatus(parent,state){
+    if(state)parent.append(el("span","AP 행 · "+[state.stage,state.quality].filter(Boolean).map(label).join(" · "),"muted"));
+  }
+  return {list,settings,time,rowStatus};
 };

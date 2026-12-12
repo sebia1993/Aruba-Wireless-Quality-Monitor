@@ -114,6 +114,7 @@ class Reading:
     diagnostics: dict|None=None
     run_id: str|None=None
     received_mono: float|None=None
+    hang_scope: tuple|None=None
 
 
 class _IdentityFrame(NamedTuple):
@@ -572,7 +573,7 @@ class ControllerWorker:
                     label=type(exc).__name__
                     self._failed(label)
                     if self.role_gate is not None and label in ("BadHostKeyException","HostKeyMismatch"):
-                        self.role_gate.reject_key(self.controller,self.role_ip)
+                        self.role_gate.reject_key(self.controller,self.role_ip,ticket.epoch if ticket else None)
                         self._cancel_role_jobs()
                         self.blocked="HOSTKEY_UNTRUSTED"
                     if label in AUTH_ERRORS:self.blocked=label

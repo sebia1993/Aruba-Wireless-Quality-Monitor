@@ -1,11 +1,13 @@
 """Synthetic role admission at the store, desktop monitor and service worker boundaries."""
 import base64
 import hashlib
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from awqm.device_monitor import DeviceMonitor
 from awqm.device_profiles import DeviceProfile
@@ -45,9 +47,36 @@ class Roles(unittest.TestCase):
         self.probes += 1
         return self.role, "verified"
 
+    def test_admission_receipt_belongs_to_one_current_transport(self):
+        gate=self.gate()
+        old=gate.admit(Shell(),gate.prepare(SLOT,IP))
+        fresh=gate.admit(Shell(),gate.prepare(SLOT,IP))
+        self.assertIsNone(confirmed_md(old))
+        old.close()
+        self.assertEqual(confirmed_md(fresh),(IP,KEY))
+        fresh.close()
+        self.assertIsNone(confirmed_md(fresh))
+
     def gate(self, use_probe=True):
         return RoleGate(self.path, trusted_keys=lambda slot,ip:self.pins.get(ip,()),
                         probe=self.probe if use_probe else None)
+
+    def test_journal_error_holds_selected_target_without_repolling_its_peer(self):
+        self.pins["192.0.2.2"]=(KEY,)
+        gate=self.gate()
+        peer=gate.admit(Shell(),gate.prepare("WLC-2","192.0.2.2"))
+        with patch.object(gate,"_db",side_effect=sqlite3.OperationalError("fixture")):
+            with self.assertRaises(RoleHeld):
+                gate.prepare(SLOT,IP)
+        with self.assertRaises(RoleHeld) as held:
+            gate.prepare(SLOT,IP)
+        self.assertEqual(held.exception.reason,"role_store_unavailable")
+        self.assertEqual(gate.status(SLOT,IP)["role"],UNKNOWN)
+        self.assertEqual(confirmed_md(peer),("192.0.2.2",KEY))
+        self.assertEqual(self.probes,1)
+        gate.invalidate(SLOT,IP)
+        gate.admit(Shell(),gate.prepare(SLOT,IP))
+        self.assertEqual(self.probes,2)
 
     def test_no_field_mapping_no_connection_or_role_cli(self):
         gate = self.gate(False)
@@ -174,4 +203,3 @@ class Roles(unittest.TestCase):
         result=m.start(DeviceProfile(SLOT,IP,"fixture"),"fixture",once=True,probe=True).result(4)
         self.assertEqual(result,"role_held")
         self.assertEqual(m.state(SLOT)["device_role"],UNTRUSTED)
-

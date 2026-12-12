@@ -7,7 +7,7 @@ import unittest
 
 from awqm.cli_command_keys import ROLE_PROBE
 from awqm.collector import command
-from awqm.hang_role_scope import literal_hash, load_field_role_probe
+from awqm.hang_role_scope import literal_hash, load_field_role_probe, login_build_witnesses
 from awqm.hang_roles import MD, MM, UNKNOWN, RoleGate, RoleHeld
 from tests.test_hang_roles import IP, KEY, OTHER, SLOT
 
@@ -19,9 +19,9 @@ class _Session:
     def __init__(self):
         self.calls = []
         self.account = "labuser"
-        handshake = SimpleNamespace(remote_version="SSH-2.0-fixture 8.10.0.99",is_authenticated=lambda:True,
+        self.handshake = SimpleNamespace(remote_version="SSH-2.0-fixture 8.10.0.99",is_authenticated=lambda:True,
                                     get_username=lambda:self.account)
-        self.transport=SimpleNamespace(client=SimpleNamespace(get_transport=lambda:handshake))
+        self.transport=SimpleNamespace(client=SimpleNamespace(get_transport=lambda:self.handshake))
         self.responses = {"show roleinfo":"synthetic self mode"}
         self.prompt_status = "matched"
 
@@ -87,6 +87,54 @@ class SiteScope(unittest.TestCase):
         self.assertEqual(probe(self.session,IP),(UNKNOWN,"unmapped"))
         self.assertEqual(self.session.calls,["show roleinfo"])
 
+    def test_cached_role_requires_current_context_with_independent_build_observation(self):
+        gate=RoleGate(self.root/"r.db",trusted_keys=lambda *_:(KEY,),probe=self.load())
+        gate.admit(self.session,gate.prepare(SLOT,IP))
+        self.assertEqual(self.session.calls,["show roleinfo"])
+        for banner in ("SSH-2.0-fixture", "SSH-2.0-fixture 18.10.0.99"):
+            self.row["ssh_banner"]=banner
+            self.session.handshake.remote_version=banner
+            gate.probe=self.load()
+            with self.assertRaises(RoleHeld) as caught:
+                gate.admit(self.session,gate.prepare(SLOT,IP))
+            self.assertEqual(caught.exception.reason,"context_unverified")
+            self.assertEqual(self.session.calls,["show roleinfo"])
+            gate.invalidate(SLOT,IP)
+
+    def test_generic_ssh_banner_can_use_approved_complete_cli_login_build_line(self):
+        self.row["ssh_banner"]=self.session.handshake.remote_version="SSH-2.0-fixture"
+        line="synthetic firmware 8.10.0.99"
+        self.row.update(build_source="login_line",login_build_line_sha256=literal_hash(line))
+        self.session.login_build_witnesses=login_build_witnesses("Welcome\n"+line,128)
+        gate=RoleGate(self.root/"r.db",trusted_keys=lambda *_:(KEY,),probe=self.load())
+        gate.admit(self.session,gate.prepare(SLOT,IP))
+        gate.admit(self.session,gate.prepare(SLOT,IP))
+        self.assertEqual(self.session.calls,["show roleinfo"])
+        self.session.login_build_witnesses=login_build_witnesses(line+"_88888",128)
+        with self.assertRaises(RoleHeld):
+            gate.admit(self.session,gate.prepare(SLOT,IP))
+        self.assertEqual(self.session.calls,["show roleinfo"])
+        self.assertFalse(login_build_witnesses(line,8193))
+
+    def test_generic_ssh_with_build_only_in_role_output_never_requeries_on_reconnect(self):
+        self.row.update(build_source="roleinfo", ssh_banner="SSH-2.0-fixture")
+        self.session.handshake.remote_version=self.row["ssh_banner"]
+        with_build="synthetic firmware 8.10.0.99\nrole fixture"
+        self.row["roleinfo"]={literal_hash(with_build):MD,literal_hash("synthetic self mode"):MD}
+        gate=RoleGate(self.root/"r.db",trusted_keys=lambda *_:(KEY,),probe=self.load())
+        self.session.responses["show roleinfo"]=with_build
+        gate.admit(self.session,gate.prepare(SLOT,IP))
+        with self.assertRaises(RoleHeld) as denied:
+            gate.admit(self.session,gate.prepare(SLOT,IP))
+        self.assertEqual(denied.exception.reason,"build_unverified")
+        self.assertEqual(self.session.calls,["show roleinfo"])
+        gate.invalidate(SLOT,IP)
+        self.session.responses["show roleinfo"]="synthetic self mode"
+        with self.assertRaises(RoleHeld) as denied:
+            gate.admit(self.session,gate.prepare(SLOT,IP))
+        self.assertEqual(denied.exception.reason,"build_unverified")
+        self.assertEqual(self.session.calls,["show roleinfo","show roleinfo"])
+
     def test_role_commands_require_private_capability(self):
         for name in ("show roleinfo","show switches"):
             with self.assertRaises(ValueError):
@@ -94,4 +142,3 @@ class SiteScope(unittest.TestCase):
             with self.assertRaises(ValueError):
                 command(name,"role_probe")
             self.assertEqual(command(name,ROLE_PROBE),name)
-

@@ -287,7 +287,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif path.path in hang_web.READS:
                     if s.role not in ("admin", "operator"):
                         self._json(403, {"error": "access_denied"});return
-                    code, data = hang_web.read(path, view, lambda event: audit.record(s.username, event))
+                    owners = {t.ip: t.id for t in service_config.targets} if service_config and path.path == "/api/hang/detail" else None
+                    code, data = hang_web.read(path, view, lambda event: audit.record(s.username, event), owners=owners)
                     self._json(code, data)
                 elif path.path == "/api/hang/policy" and not path.query:
                     if s.role not in ("admin", "operator"):
@@ -346,6 +347,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
                                               rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
                                               command_periods=command_periods)
+                    if status == 200 and service_config and s.role in ("admin", "operator") and path.path in hang_web.ROW_ROUTES:
+                        hang_web.mark_rows(view, path.path, data, service_config.root, service_config.hang_detection)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]

@@ -62,7 +62,7 @@ def exercise(page, store):
     expect(panel).to_contain_text("기준선 10")
     expect(panel).to_contain_text("단말 동시 정체")
     expect(panel).to_contain_text("관측 불가")
-    panel.get_by_label("증상", exact=True).select_option("DATA_STALL")
+    panel.get_by_role("combobox", name="증상", exact=True).select_option("DATA_STALL")
     panel.get_by_label("실제 접수 시각", exact=False).fill("2025-01-02T12:34:00")
     panel.get_by_role("button", name="기록 저장", exact=True).click()
     expect(panel).to_contain_text("연결 후 통신 불가")

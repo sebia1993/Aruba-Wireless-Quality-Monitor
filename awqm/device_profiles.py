@@ -225,13 +225,34 @@ class Profiles:
             raise ValueError("기존 known_hosts 신뢰 정책을 현장 관리자와 확인하세요.")
         with self._lock,self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            current=db.execute(f"SELECT {_COLUMNS} FROM profiles WHERE id=?", (profile.id,)).fetchone()
-            if current is None or DeviceProfile(*current)!=profile:
+            current=db.execute(f"SELECT {_COLUMNS}, credential FROM profiles WHERE id=?", (profile.id,)).fetchone()
+            if current is None or DeviceProfile(*current[:5])!=profile:
                 raise ValueError("변경된 WLC 등록을 다시 확인하세요.")
             db.execute("""INSERT OR REPLACE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)""",
                        (profile.host,key.fingerprint))
             if profile.fingerprint and profile.fingerprint != expected:
-                db.execute("UPDATE profiles SET fingerprint=? WHERE id=?",(expected,profile.id))
+                updated = replace(profile, fingerprint=expected)
+                def rebind(blob, old, new, revision=None):
+                    if blob is None:
+                        return None
+                    data = json.loads(dpapi.unprotect(blob))
+                    if not isinstance(data, dict) or data.get("profile") != asdict(old):
+                        raise ValueError("저장된 계정의 장비 범위를 확인하세요.")
+                    if revision is not None and (data.get("revision") != revision.hex() or data.get("scope") != "single-wlc-account"):
+                        raise ValueError("개별 계정의 적용 범위를 확인하세요.")
+                    _validate_password(data.get("password"), required=True)
+                    data["profile"] = asdict(new)
+                    return dpapi.protect(json.dumps(data,ensure_ascii=False).encode("utf-8"))
+                db.execute("UPDATE profiles SET fingerprint=?, credential=? WHERE id=?",
+                           (expected,rebind(current[5], profile, updated),profile.id))
+                override = db.execute("""SELECT username,revision,credential FROM wlc_account_exceptions
+                                       WHERE id=? AND host=? AND known_hosts=? AND fingerprint=?""",
+                                      (profile.id, profile.host, profile.known_hosts, profile.fingerprint)).fetchone()
+                if override:
+                    blob = rebind(override[2], replace(profile, username=override[0]),
+                                  replace(updated, username=override[0]), override[1])
+                    db.execute("UPDATE wlc_account_exceptions SET fingerprint=?, credential=? WHERE id=?",
+                               (expected, blob, profile.id))
             db.execute("DELETE FROM controller_names WHERE host=? AND fingerprint<>?",(profile.host,expected))
 
     def record_hostname(self, profile, fingerprint, hostname, checked_at):

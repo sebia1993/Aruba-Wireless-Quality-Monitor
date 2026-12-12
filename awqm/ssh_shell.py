@@ -11,6 +11,7 @@ from .cli_sanitize import (
     parse_echo_line, pending_pager_prefix,
 )
 from .collector import DENIED, PinnedSSH, UNSUPPORTED, command
+from .cli_command_keys import HANG_FAILURE_PROBE
 from .internal_diagnostics import record_suppressed_exception
 
 
@@ -50,6 +51,14 @@ class ShellPromptTimeout(ShellError):
 
 class ShellDisconnected(ShellError):
     """An established command channel closed or lost its response boundary."""
+
+
+class DispatchedProbeTimeout(ShellDisconnected):
+    """The site-qualified command was written before its receive deadline elapsed."""
+    def __init__(self, sequence, diagnostics):
+        super().__init__("CLI response deadline exceeded", reason_code=diagnostics.reason_code,
+                         diagnostics=diagnostics)
+        self.sequence = sequence
 
 
 def is_ssh_algorithm_incompatible(exc):
@@ -592,7 +601,9 @@ class ShellSession:
         self.no_paging_status = "unknown"
         self._command_sequence = 0
         try:
-            _, mode, _, _, _, _ = self._receive(20, 20, prompt_only=True)
+            greeting, mode, _, size, _, _ = self._receive(20, 20, prompt_only=True)
+            from .hang_role_scope import login_build_witnesses
+            self.login_build_witnesses = login_build_witnesses(greeting, size)
             self.prompt_mode = mode
             if mode == "#":
                 # AOS 8 applies this only to the current enable-mode session.
@@ -713,6 +724,7 @@ class ShellSession:
         if not self.lock.acquire(blocking=False):
             raise ShellError("another CLI command is running")
         tap = None
+        sent_sequence = None
         try:
             if capture is not None and name in _LOCAL_CAPTURE_COMMANDS:
                 tap = _CommandCapture(capture, name, cmd, self.prompt, self.max_bytes)
@@ -733,6 +745,7 @@ class ShellSession:
             self._command_sequence += 1
             sequence = self._command_sequence
             self.channel.sendall(cmd + "\n")
+            sent_sequence = sequence
             # The hostname reply fits on a single line. Its text can legally
             # contain the pager marker, including at a packet boundary.
             raw_body, _, raw_offsets, received_bytes, elapsed_ms, metrics = self._receive(
@@ -779,6 +792,11 @@ class ShellSession:
                 tap.emit(partial, capture_status, pages,
                          bool(diag and diag.prompt_status == "matched"))
             self.close()
+            diag = getattr(exc, "diagnostics", None)
+            if (isinstance(exc, ShellDisconnected) and sent_sequence is not None
+                    and isinstance(target, tuple) and target[0] is HANG_FAILURE_PROBE
+                    and diag and diag.command_key == name and (diag.structure or {}).get("collection_status") == "timeout"):
+                raise DispatchedProbeTimeout(sent_sequence, diag) from None
             raise
         finally:
             try:

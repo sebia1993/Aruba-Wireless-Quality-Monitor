@@ -79,7 +79,7 @@ class Engine:
         self.cluster_monitor=cluster_monitor;self.cluster_frames={};self.cluster_view=None;self.anchor_views={}
         self.rf_collector=rf_collector;self.rf_last_ingest=None
         self.hang_detector=hang_detector
-        self.hang_error=None
+        self.hang_errors=set()
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
         # One attempted frame per controller. No per-incident unbounded map.
         self.common_recovery_attempts={}
@@ -389,10 +389,10 @@ class Engine:
         if self.hang_detector and not self.error:
             try:
                 self.hang_detector.accept(self, name, reading)
-                self.hang_error = None
+                self.hang_errors.discard(name)
             except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
                 # The passive pilot must not stop the primary collection engine.
-                self.hang_error = type(exc).__name__
+                self.hang_errors.add(name)
                 record_suppressed_exception("engine.passive_hang_evaluation", exc)
 
     def pulse(self, *, external_frames=None):

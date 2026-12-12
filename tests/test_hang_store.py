@@ -154,7 +154,7 @@ class HangStorageTests(unittest.TestCase):
         self.ledger = HangStore(restarted, clock=lambda:self.now)
         before = self.ledger.open_states()[0]
         self.assertEqual(before["observation_quality"], "UNKNOWN")
-        self.assertEqual(before["snapshot"], {"state":"synthetic"})
+        self.assertEqual(before["snapshot"]["state"], "synthetic")
         self.ledger.record_observation(sample("late",99,stage="RECOVERED",close_reason="RECOVERED_OBSERVED"))
         self.assertIsNone(self.ledger.detail(i)["closed_utc"])
         self.ledger.record_observation(sample("good",102))
@@ -191,6 +191,28 @@ class HangStorageTests(unittest.TestCase):
             self.ledger.record_observations([sample("new",200,stage="SUSTAINED"),
                                             sample("oversize",210,snapshot={"x":"한"*25000})])
         self.assertEqual(self.ledger.detail(open_id)["current_revision"], 1)
+
+    def test_partial_snapshot_merge_stays_in_one_verified_owner_session(self):
+        self.ledger.record_observation(sample(snapshot={"source_sample_counts":{"association":5},
+            "baseline":8,"investigation_wait_reason":"CPU_PROTECTED"}))
+        self.ledger.record_observation(sample("radio",101,source_cmd="show ap radio-summary",
+            snapshot={"source_sample_counts":{"radio":2}, "observed_members":2},entry_reason=None))
+        snap = self.ledger.ap_summary(AP)["snapshot"]
+        self.assertEqual(snap["source_sample_counts"], {"association":5,"radio":2})
+        self.assertEqual(snap["source_evidence"]["association"]["baseline"], 8)
+        self.assertEqual(snap["investigation_wait_reason"], "CPU_PROTECTED")
+        self.ledger.record_observation(sample("miss",102,observation_quality="UNKNOWN",entry_reason=None,
+            snapshot={"reason":"TABLE_OR_IDENTITY_UNAVAILABLE","investigation_wait_reason":None}))
+        snap = self.ledger.ap_summary(AP)["snapshot"]
+        self.assertEqual(snap["source_sample_counts"], {"association":0,"radio":2})
+        self.assertEqual(snap["source_evidence"]["radio"]["observed_members"], 2)
+        self.assertIsNone(snap["investigation_wait_reason"])
+        self.assertNotIn("baseline",snap["source_evidence"]["association"])
+        self.ledger.record_observation(sample("reconnected",103,session_gen="new",entry_reason=None,
+                                              snapshot={"source_sample_counts":{"association":1}}))
+        snap = self.ledger.ap_summary(AP)["snapshot"]
+        self.assertEqual(snap["source_sample_counts"], {"association":1})
+        self.assertNotIn("radio",snap["source_evidence"])
 
     def test_masked_exports_drop_site_fields_and_salt_each_batch(self):
         private = dict(client_mac="02:00:02:ab:cd:ef", username="secret-user",

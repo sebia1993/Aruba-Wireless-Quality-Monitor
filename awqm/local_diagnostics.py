@@ -165,6 +165,7 @@ class LocalDiagnostics:
         self._manual = self._config = None
         self._reader = _ReadStore(self.root)
         self._view = DiagnosticView(self._reader, time.time, key=self._key)
+        self._view.hang_storage_problem = lambda: bool(getattr(getattr(self._runtime, "engine", None), "hang_errors", ()))
         self._publication = DashboardPublication(self._view)
         self._error = None
         self._level = "unknown"

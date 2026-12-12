@@ -41,8 +41,11 @@ def dispatch(cfg, view, workers, audit, principal, method, target, data, stop):
         return 403, {"error": "local_service_denied"}
     event = lambda name: audit.record(actor,name)
     if method == "GET" and not data:
+        if route.path == "/api/hang/overview" and not route.query:
+            return 200, hang_web.overview(view, cfg.root, cfg.hang_detection)
         if route.path in hang_web.READS:
-            return hang_web.read(route,view,event)
+            owners = {t.ip:t.id for t in cfg.targets} if route.path == "/api/hang/detail" else None
+            return hang_web.read(route,view,event,owners=owners)
         if route.path == "/api/hang/policy" and not route.query:
             policy = load_hang_policy(cfg.root,cfg.hang_detection)
             roles = []
@@ -229,4 +232,3 @@ def local_service_api(cfg, web, view, workers, stop):
                 target.unlink(missing_ok=True)
             except OSError as exc:
                 record_suppressed_exception("hang_local_api.cleanup",exc)
-

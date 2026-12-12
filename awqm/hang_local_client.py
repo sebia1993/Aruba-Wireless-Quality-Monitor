@@ -103,4 +103,3 @@ def service_request(method, path, data=None):
     except Exception:
         # No retries of writes, URL redirects, CLI fallback, or direct DB writes.
         raise LocalServiceUnavailable("service_owner_unavailable") from None
-

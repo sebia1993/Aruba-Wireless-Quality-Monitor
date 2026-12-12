@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import secrets
 from types import MappingProxyType
@@ -503,6 +503,28 @@ class DeviceMonitor:
             self.captures.cancel_owner_runs(profile.id, superseded_token)
         return login
 
+    @contextmanager
+    def configuration_lease(self):
+        # Keep an existing desktop lease alive throughout a settings change.
+        with self._lock:
+            if self._closed or self._owner_failed:
+                raise CollectionBusy(reason="close_unconfirmed")
+            with self._owner_factory() if self._owner is None else nullcontext():
+                yield
+
+    def approve_role_key(self, profiles, profile, public_key, expected):
+        from .hang_trust import approved_key
+        approved_key(public_key, expected)
+        with self._role_recheck_lock, self.configuration_lease():
+            if self.role_gate is None:
+                raise ValueError("로컬 수집 소유권을 확인하세요.")
+            self.role_gate.invalidate(profile.id, profile.host)
+            self._stop_locked(profile.id)
+            if self.captures is not None:
+                self.captures.invalidate_owner(profile.id)
+            profiles.approve_role_key(profile, public_key, expected)
+            return self.role_gate.status(profile.id, profile.host)
+
     def recheck_role(self, profile, password):
         if self.role_gate is None:
             raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
@@ -922,7 +944,7 @@ class DeviceMonitor:
                 self.on_connection_result(id, result)
 
         while not stopped.is_set():
-            session, retry = None, False
+            session, retry, ticket = None, False, None
             result, final = "failed", {}
             try:
                 if self.diagnostics is not None and not probe:
@@ -1042,7 +1064,7 @@ class DeviceMonitor:
                              hostname_status="unavailable")
             if result == "key_changed":
                 if self.role_gate is not None:
-                    self.role_gate.reject_key(id, profile.host)
+                    self.role_gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
                 with self._lock:
                     self._histories.pop(id, None)
                 if self.captures is not None:

@@ -3292,6 +3292,7 @@ async function renderObservationsHub(parent){
           }else if(op.level)state.append(unified.radioReferenceBadge(op.level,
             {danger:"위험 참고",watch:"주의 참고",normal_reference:"기준선 이내(참고)"}[op.level]));
           const name=el("span",null,"operator-ap-name");name.append(b);
+          hangPanel.rowStatus(state,ap.hang_status);
           const memo=operatorApNoteBadge(ap.maintenance_id);
           if(memo)name.append(memo);
           if(ap.interest_group_id&&ap.anchor_radio_id)name.prepend(operatorPinButton(ap.interest_group_id,ap.anchor_radio_id));
@@ -3444,6 +3445,7 @@ async function renderObservationsHub(parent){
           const status=el("div",obsText,"radio-default-status");
           if(hidden)status.replaceChildren(operatorMaintenanceBadge(r.maintenance_id,r.ap_name));
           else status.append(badge);
+          hangPanel.rowStatus(status,r.hang_status);
           const channel=r.channel == null ? (r.band || "미확인") : (r.band || "대역 미확인")+" / "+r.channel;
           const delta=current&&!hidden?r.operator_delta:null;
           return [cell,r.controller,markOperatorMatch(null,channel,obsHubState.q,true),r.channel??"미측정",
@@ -4743,9 +4745,11 @@ function renderBoard(c) {
     }
   });
   renderServiceApMonitoring(c, overviewData.service_ap_monitoring);
-  if(overviewData.hang_summary_unavailable){
+  if(overviewData.hang_summary_unavailable || overviewData.hang_write_unavailable){
     const section=el("section",null,"panel");
-    section.append(el("h3","AP 행 의심·지속"),el("p","AP 행 집계를 읽을 수 없습니다. 관측 상태는 미확인입니다."));
+    section.append(el("h3","AP 행 의심·지속"),el("p",overviewData.hang_write_unavailable
+      ?"새 AP 행 근거를 평가하거나 저장할 수 없습니다. 기존 이력과 저장 공간을 확인하세요."
+      :"AP 행 집계를 읽을 수 없습니다. 관측 상태는 미확인입니다."));
     c.append(section);
   }else if(Array.isArray(overviewData.hang_groups)){
     const section=el("section",null,"panel");

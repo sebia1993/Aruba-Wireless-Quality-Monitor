@@ -565,6 +565,7 @@ def browser_test(output, display_channels=()):
                             table=page.locator("#obs-hub .obs-hub-body .table-wrap tbody tr")
                             expect(table).to_have_count(50)
                             page.locator("#obs-hub").get_by_role("button",name="다음",exact=True).click()
+                            expect(page.locator("#obs-hub .pager span")).to_have_text("2 / 3 · 102건")
                             expect(table).to_have_count(50)
                             page.locator("#obs-hub").get_by_role("button",name="다음",exact=True).click()
                             expect(table).to_have_count(2)
@@ -668,7 +669,8 @@ def browser_test(output, display_channels=()):
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
-                            expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
+                            expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
+                                "RF 확인 후보 전체", "정식 장애 이력", "AP 행 사건", "수동 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.

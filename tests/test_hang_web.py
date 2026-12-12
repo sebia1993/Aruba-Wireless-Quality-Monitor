@@ -75,6 +75,28 @@ class HangWebTests(unittest.TestCase):
         (self.root / "config/hang-pilot.json").write_bytes(b"!")
         self.assertEqual({"hang_summary_unavailable": True}, hang_web.overview(self.view, self.root))
 
+    def test_visible_ap_and_radio_rows_share_status_without_exposing_physical_keys(self):
+        set_hang_pilot(self.root, True)
+        self.submit(action_type="REPORT", request_id="page-status", anchor=self.view.anchor,
+                    symptom_type="CONNECTION_FAILURE")
+        for route, field in hang_web.ROW_ROUTES.items():
+            page = {"rows": [{field:self.view.anchor}, {field:"unknown"}]}
+            hang_web.mark_rows(self.view, route, page, self.root)
+            self.assertEqual({"quality":"UNKNOWN", "stage":"WATCH"}, page["rows"][0]["hang_status"])
+            self.assertNotIn("hang_status", page["rows"][1])
+            self.assertNotIn(self.view.physical, json.dumps(page))
+
+    def test_unqualified_optional_path_cannot_be_enabled_or_mask_role_reason(self):
+        from types import SimpleNamespace
+        gate = SimpleNamespace(status=lambda slot, ip: {"role":"MD_CONFIRMED", "reason":"verified"})
+        policy = HangPolicy(enabled=True, allow_bulk_assoc_failure=True)
+        node = hang_web.node_status(self.root, "WLC-1", "192.0.2.1", gate, policy)
+        self.assertEqual("verified", node["reason"])
+        self.assertFalse(node["bulk_supported"])
+        status, result = hang_web.set_paths(self.root, "192.0.2.1", gate, policy,
+                                            {"id":"WLC-1", "targeted":"false", "bulk":"true"}, self.events.append)
+        self.assertEqual((409, {"error":"hang_scope_unverified"}), (status, result))
+
     def test_optional_settings_round_trip_leaves_baseline_settings_readable(self):
         config_dir = self.root / "config"
         config_dir.mkdir()

@@ -15,7 +15,8 @@ from .aos8 import ParseError, cleaned, mac, norm, table
 from .cli_command_keys import HANG_FAILURE_COMMANDS, HANG_FAILURE_PROBE
 from .collector import DENIED, UNSUPPORTED
 from .hang_observations import BSS, source_frame
-from .hang_optional import Approval, CANDIDATE, COMMON, NOISE, FailureRow, FailureTable
+from .hang_optional import (Approval, CANDIDATE, COMMON, NOISE, EligibilityLost, ExecutedTargetTimeout,
+                            FailureRow, FailureTable)
 from .hang_roles import confirmed_md
 from .service_config import safe_path
 
@@ -132,6 +133,19 @@ def node_setting(root, owner):
                     bulk_opt_in=setting.get("bulk") is True, targeted_opt_in=setting.get("targeted") is True)
 
 
+def node_demotion(root, owner):
+    with LOCK:
+        owner = str(ipaddress.ip_address(owner))
+        p = _profiles(root).get(owner)
+        row = _read(root,LATCHES).get(owner)
+        if (not p or not isinstance(row,dict) or row.get("tag") != _tag(p)
+                or row.get("reason") not in {"SCOPE_OR_COST_UNVERIFIED","FAILURE_TABLE_AMBIGUOUS",
+                                             "FAILURE_IDENTITY_HISTORY_FULL","FAILURE_TABLE_UNAVAILABLE"}
+                or type(row.get("utc")) is not int):
+            return dict(demoted=False,reason=None,at_utc=None)
+        return dict(demoted=True,reason=row["reason"],at_utc=row["utc"])
+
+
 def set_node_opt_in(root, owner, *, bulk, targeted):
     with LOCK:
         if type(bulk) is not bool or type(targeted) is not bool:
@@ -143,7 +157,9 @@ def set_node_opt_in(root, owner, *, bulk, targeted):
         p = _profiles(root).get(owner)
         settings = _read(root,SETTINGS)
         if p and (bulk or targeted):
-            settings[owner] = {"tag":_tag(p),"bulk":bulk,"targeted":targeted}
+            prior = _options(root,p)
+            epoch = prior.get("epoch") if prior.get("bulk") is bulk and prior.get("targeted") is targeted else None
+            settings[owner] = {"tag":_tag(p),"bulk":bulk,"targeted":targeted,"epoch":epoch or uuid4().hex}
         else:
             settings.pop(owner,None)
         _replace(root,SETTINGS,settings)
@@ -165,7 +181,8 @@ class SiteFailureAdapter:
             return Approval(owner, p["fingerprint"], p["build"], p["scope"], _tag(p), p["expires_utc"],
                             bool(p["bulk_syntax"]),bool(p["targeted_syntax"]),s.get("bulk") is True,
                             s.get("targeted") is True,p["idle_recurrence"],p["count_recurrence"],
-                            p["bulk_syntax"],p["targeted_syntax"],p["mac_syntax"],p["quoted_names"])
+                            p["bulk_syntax"],p["targeted_syntax"],p["mac_syntax"],p["quoted_names"],
+                            s.get("epoch",""))
 
     def supported_steps(self, approval):
         return {"targeted_failure"} if approval.targeted else set()
@@ -190,7 +207,8 @@ class SiteFailureAdapter:
         if row is None or row["fingerprint"] != proof[1]:
             return None
         shell = getattr(worker.session,"source",worker.session)
-        transport = shell.transport.client.get_transport()
+        client = getattr(getattr(shell,"transport",None),"client",None)
+        transport = client.get_transport() if client else None
         version = worker.outcomes.get("show version")
         if (not transport or not transport.is_authenticated() or transport.get_username() != row["account"]
                 or getattr(shell,"no_paging_status",None) != "completed_no_error"
@@ -212,6 +230,9 @@ class SiteFailureAdapter:
     def current_bssids(self, worker):
         return {(ap,radio,bss):True for ap,v in self._bss(worker).items() for radio,bss in v.members}
 
+    def bulk_scope_ready(self,worker):
+        return bool(self._bss(worker))
+
     def open_targets(self, owner):
         return {s["ap_key"] for s in self.store.hang.open_states() if s["owner_wlc_ip"] == owner}
 
@@ -231,34 +252,45 @@ class SiteFailureAdapter:
         return False
 
     def read_verified(self, worker, step, target, timeout, *, wire_command):
-        from .ssh_shell import ShellError
+        from .ssh_shell import DispatchedProbeTimeout, ShellError
         owner = self.targets[worker.controller]
         proof, p = confirmed_md(worker.session), _profiles(self.root).get(owner)
         approval = self.approval(owner)
         bulk = step == "bulk_failure"
-        if not p or not approval or step not in {"bulk_failure","targeted_failure"}:
-            raise PermissionError("HANG_SITE_APPROVAL_REQUIRED")
-        path = approval.path(self.policy(), proof, self.verified_build(worker), worker.wall(),
+        if not p or not approval or _tag(p) != approval.revision or step not in {"bulk_failure","targeted_failure"}:
+            raise EligibilityLost("HANG_SITE_APPROVAL_REQUIRED")
+        policy, build = self.policy(), self.verified_build(worker)
+        path = approval.path(policy, proof, build, worker.wall(),
                              self.is_demoted(owner,approval.revision))
         if ((bulk and path != "PATH_A_BULK_FAIL") or (not bulk and (path == "PATH_C_PASSIVE_ONLY"
-                or not self.policy().allow_targeted_detail or not approval.target_opt_in
+                or not policy.allow_targeted_detail or not approval.target_opt_in
                 or target not in self.open_targets(owner)))):
-            raise PermissionError("HANG_SITE_APPROVAL_REQUIRED")
+            raise EligibilityLost("HANG_SITE_APPROVAL_REQUIRED")
+        scope = self._bss(worker)
+        if (bulk and not scope) or (not bulk and target not in scope):
+            raise EligibilityLost("HANG_CURRENT_BSSID_UNAVAILABLE")
         base = p["bulk_syntax"] if bulk else p["targeted_syntax"]
+        session = f"{worker.instance_id}:{worker.generation}"
         try:
             reply = worker.session.run_response(base,target=(HANG_FAILURE_PROBE,wire_command),
                                                 timeout=timeout,idle_timeout=min(10,timeout))
+        except DispatchedProbeTimeout as exc:
+            if not bulk and target and self.approval(owner) == approval and self.policy() == policy:
+                raise ExecutedTargetTimeout(f"{session}:{exc.sequence}",target,session) from None
+            raise OSError("HANG_FAILURE_TABLE_TRANSPORT") from None
         except ShellError:
             raise OSError("HANG_FAILURE_TABLE_TRANSPORT") from None
+        if (self.approval(owner) != approval or confirmed_md(worker.session) != proof or self.policy() != policy
+                or self.verified_build(worker) != build or (bulk and self.is_demoted(owner,approval.revision))
+                or (not bulk and target not in self.open_targets(owner))):
+            raise EligibilityLost("HANG_SITE_APPROVAL_REQUIRED")
         ev, body = reply.evidence, reply.text
-        session = f"{worker.instance_id}:{worker.generation}"
         out = FailureTable(owner,session,approval.scope,f"{session}:{ev.sequence}",int(worker.wall()),
                            (ev.elapsed_ms or 0)/1000,ev.received_bytes or 0,0,(),target=target)
         if (ev.sequence is None or ev.elapsed_ms is None or ev.received_bytes is None or ev.command_key != base
                 or ev.source != "ssh" or ev.no_paging_status != "completed_no_error" or ev.prompt_status != "matched"
                 or ev.echo_status == "mismatch" or ev.pager_break_offsets or DENIED.search(body) or UNSUPPORTED.search(body)):
             return replace(out,status="incomplete")
-        policy = self.policy()
         if (out.byte_count > policy.bulk_fail_max_bytes or out.duration > policy.bulk_fail_max_sec
                 or len(body) > policy.bulk_fail_max_bytes or body.count("\n") > policy.bulk_fail_max_rows + 16):
             return replace(out,status="over_budget")

@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from types import SimpleNamespace
 import secrets
+import os
 import ssl
 import time
 import unittest
@@ -19,6 +20,25 @@ from tools.fixtures.loopback_certificate import certificate
 
 
 class LocalDelegation(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt","Windows ACL")
+    def test_only_mapped_reader_receives_read_access_on_isolated_descriptor(self):
+        import win32security as w
+        from awqm.hang_local_api import _set_reader
+        from awqm.windows_security import current_sid
+        reader="S-1-5-21-123456-24680-13579-7777"
+        with TemporaryDirectory() as temp:
+            path=Path(temp)/"synthetic"
+            path.touch()
+            owner=current_sid()
+            _set_reader(path,owner,reader)
+            sd=w.GetNamedSecurityInfo(str(path),w.SE_FILE_OBJECT,w.DACL_SECURITY_INFORMATION)
+            self.assertTrue(sd.GetSecurityDescriptorControl()[0] & w.SE_DACL_PROTECTED)
+            acl=sd.GetSecurityDescriptorDacl()
+            entries={w.ConvertSidToStringSid(acl.GetAce(i)[2]):acl.GetAce(i)[1]
+                     for i in range(acl.GetAceCount())}
+            self.assertEqual(set(entries),{owner,"S-1-5-18","S-1-5-32-544",reader})
+            self.assertEqual(entries[reader],0x120089)
+
     def test_absent_grant_creates_no_endpoint(self):
         with TemporaryDirectory() as root:
             cfg=SimpleNamespace(root=Path(root))
@@ -82,4 +102,3 @@ class LocalDelegation(unittest.TestCase):
                 dev.dispatch({"action":"test_one","id":"WLC-1"})
             self.assertEqual(request.call_count,1)
         dev._begin_sequence.assert_not_called()
-

@@ -14,9 +14,9 @@ ACTION_FIELDS = {"request_id", "action_type", "anchor", "incident_id", "base_rev
 
 
 def node_status(root, slot, owner, gate, policy):
-    from .hang_site_failure import node_setting
+    from .hang_site_failure import node_demotion, node_setting
     paths = node_setting(root, owner)
-    return {"id": slot, **gate.status(slot, owner), **paths,
+    return {"id": slot, **gate.status(slot, owner), **paths, "demotion": node_demotion(root, owner),
             "bulk_allowed": policy.allow_bulk_assoc_failure,
             "targeted_allowed": policy.allow_targeted_detail}
 
@@ -58,7 +58,7 @@ def _header(row, view):
     return result
 
 
-def read(path, view, audit):
+def read(path, view, audit, *, owners=None):
     ledger = HangStore(view.store, readonly=True)
     if path.path == "/api/hang/summary":
         query_fields(path, ())
@@ -81,6 +81,11 @@ def read(path, view, audit):
         result["ap_name"] = result["ap_name"] or snapshot.get("ap_name")
         result["observation_quality"] = state.get("observation_quality", "UNKNOWN")
         result["last_valid_utc"] = state.get("last_valid_utc")
+        result["owner_label"] = (owners or {}).get(state.get("owner_wlc_ip"))
+        result["new_join_quality"] = snapshot.get("new_join_quality", "UNKNOWN")
+        result["wait_reason"] = snapshot.get("investigation_wait_reason")
+        result["sample_counts"] = {k: v for k, v in (snapshot.get("source_sample_counts") or {}).items()
+                                   if k in {"active","radio","bss","association"} and type(v) is int and 0 <= v <= 2**31}
         result["packet_stall_quality"] = snapshot.get("packet_stall_quality", "UNKNOWN")
         result["events"] = []
         for event in item.get("events", ()):
@@ -90,7 +95,7 @@ def read(path, view, audit):
             public["evidence"] = public_measurements(values)
             result["events"].append(public)
         result["actions"] = [{key: action.get(key) for key in
-                              ("action_type", "symptom_type", "action_utc", "created_utc",
+                              ("action_type", "symptom_type", "action_utc", "created_utc", "bssid",
                                "last_ok_step", "first_fail_step", "neighbor_check", "note",
                                "retest_result", "original_ap")}
                              for action in item.get("actions", ())]
@@ -117,11 +122,33 @@ def read(path, view, audit):
     return 200, result
 
 
+ROW_ROUTES = {"/api/radios": "id", "/api/observations/aps": "anchor_radio_id"}
+
+
+def mark_rows(view, route, data, root, base=None):
+    from .service_config import load_hang_policy
+    try:
+        if not load_hang_policy(root, base).enabled:
+            return
+        rows = data.get("rows", ())
+        with view.lock:
+            keys = [view.ap_index.get(row.get(ROW_ROUTES[route])) for row in rows]
+        statuses = HangStore(view.store, readonly=True).page_status(key for key in keys if key)
+        for row, key in zip(rows, keys):
+            if key:
+                row["hang_status"] = statuses.get(key, {"quality": "UNKNOWN", "stage": None})
+    except (sqlite3.Error, OSError, ValueError):
+        # Keep the regular observation list available when optional state cannot be read.
+        return
+
+
 def overview(view, root, base=None):
     from .service_config import load_hang_policy
     try:
         if not load_hang_policy(root, base).enabled:
             return {}
+        if getattr(view, "hang_storage_problem", lambda: False)():
+            return {"hang_write_unavailable": True}
         return {"hang_groups": HangStore(view.store, readonly=True).summary()}
     except (sqlite3.Error, OSError, ValueError):
         # An unreadable optional ledger must not hide the regular NOC overview.

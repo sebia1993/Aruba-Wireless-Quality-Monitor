@@ -14,6 +14,7 @@ SOURCES = (ACTIVE, RADIO, BSS, ASSOC)
 
 @dataclass
 class Baseline:
+    samples: int = 0
     last: float | None = None
     values: deque = field(default_factory=lambda: deque(maxlen=5))
     expected: set = field(default_factory=set)
@@ -123,6 +124,12 @@ class PassiveRules:
                 "packet_stall_reason": "NO_VERIFIED_CLIENT_PACKET_COUNTERS",
                 "new_join_quality": "UNKNOWN", "ap_name": self.names.get(ap),
                 "passive_signals": packed, **evidence}
+        source_name = {ACTIVE:"active", RADIO:"radio", BSS:"bss", ASSOC:"association"}.get(frame.source)
+        if source_name:
+            base = self.baselines.get((frame.owner,frame.source,ap))
+            count = (self.rosters.get(frame.owner,{}).get(ap,(0,))[0] if frame.source == ACTIVE
+                     else base.samples if base else 0)
+            snap["source_sample_counts"] = {source_name:count if quality == "OBSERVED" and frame.complete else 0}
         item = dict(ap_key=ap, owner_wlc_ip=frame.owner, cluster_group=group_id(frame) or "",
                     session_gen=frame.session, source_cmd=frame.source, run_id=frame.run,
                     radio_id=signal.radio if signal else "", observed_utc=frame.utc,
@@ -217,8 +224,10 @@ class PassiveRules:
                         s.last = None
             base.last, base.config = frame.mono, config
             if frame.source == ASSOC and value.clients is not None:
+                base.samples = min(2**31-1,base.samples+1)
                 rows.append(self._client_count(ap, frame, base, value.clients))
             elif frame.source in (RADIO, BSS) and value.members is not None:
+                base.samples = min(2**31-1,base.samples+1)
                 rows.extend(self._members(ap, frame, base, value.members))
             else:
                 rows.append(self._payload(ap, frame, "UNKNOWN", reason="SERVICE_SCOPE_UNRESOLVED"))
@@ -292,7 +301,7 @@ class PassiveRules:
                 repeats, last = states.get(ap, (0, 0))
                 if frame.mono - last > 2.5 * frame.period:
                     repeats = 0
-                states[ap] = (min(2, repeats + 1), frame.mono)
+                states[ap] = (min(2**31-1, repeats + 1), frame.mono)
                 self.pending.pop((frame.owner, ap), None)
         missing = set()
         for ap in previous - present:
@@ -452,7 +461,7 @@ class PassiveMonitor:
         self.ledger.raw_retention_days = policy.raw_retention_days
         self.admitted.add(self.targets[name])
         if (self.optional and result and result.command == "AP_HANG_OPTIONAL" and result.status == "success"
-                and result.generation == worker.generation and result.data):
+                and result.generation == worker.generation and result.data and self.optional.still_allowed(worker,result.hang_scope)):
             rows = [self.rules.correlate_detail(row) for row in result.data] if self.rules else result.data
             self.store.hang.record_observations(rows)
         now = int(engine.wall())
@@ -469,6 +478,7 @@ class PassiveMonitor:
         if not incoming:
             return
         peers = cluster_peers(engine, name, self.targets, now)
+        wait_reasons = self.optional.wait_reasons(worker, proof) if self.optional else {}
         for reading in sorted(incoming, key=lambda r: r.observed_at):
             if not reading.run_id or reading.received_mono is None:
                 if self.rules:
@@ -481,6 +491,8 @@ class PassiveMonitor:
                 self.rules.restore(self.store.hang.open_states())
             try:
                 observations = self.rules.evaluate(frame, policy)
+                for item in observations:
+                    item["snapshot"]["investigation_wait_reason"] = wait_reasons.get(item["ap_key"])
                 if self.optional:
                     observations.extend(self.optional.confirm_timeouts(frame))
                 if observations:

@@ -569,6 +569,7 @@ def run_service(root,stop,on_ready=None):
                             selected_disclosure_days=runtime.disclosure_days) if web else None
         web_listener = None
         if web:
+            view.hang_storage_problem=lambda: bool(engine.hang_errors)
             server=create_listener(web,cfg,engine.workers,gate,view,stop,manual_enabled=manual_enabled,
                 operations=operations,maintenance_status=lambda: maintenance.web_status(retention_enabled,archive_days))
             resources.callback(server.server_close)

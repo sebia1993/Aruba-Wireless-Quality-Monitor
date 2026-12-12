@@ -15,11 +15,13 @@ AP_KEY = "lab:02:00:00:00:00:02"
 class DetailEvidenceTests(TestCase):
     def test_measurement_projection_keeps_only_known_valid_numeric_fields(self):
         evidence = {"radio_name":"private", "baseline":8.5, "port":0, "rx_packets":"sensitive",
+                    "tx_packets":2**63+1,
                     "before":float("nan"), "distinct_clients":True, "client_count":3, "roster_present":False,
                     "counter_changes":{"beacon_fail_resets":[0,2**64-1], "tx_timeouts":[0,"private"],
                                        "private_metric":[0,1], "radio_resets":[False,3]}}
         self.assertEqual(public_measurements(evidence), {"baseline":8.5,"client_count":3,"port":0,
-                         "roster_present":False,"counter_changes":{"beacon_fail_resets":[0,2**64-1]}})
+                         "tx_packets":str(2**63+1), "roster_present":False,
+                         "counter_changes":{"beacon_fail_resets":["0",str(2**64-1)]}})
 
     def setUp(self):
         self.rules = DetailEvidence()

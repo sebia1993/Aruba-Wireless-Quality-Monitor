@@ -1,6 +1,6 @@
 """Per-management-endpoint role admission for the opt-in AP hang pilot."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import wraps
 import ipaddress
@@ -19,7 +19,7 @@ MM = "MM_EXCLUDED"
 UNKNOWN = "ROLE_UNKNOWN"
 UNTRUSTED = "HOSTKEY_UNTRUSTED"
 REASONS = frozenset(("verified", "mapping_unavailable", "unmapped", "truncated", "permission_denied",
-                     "unsupported", "conflict", "transport_error", "incomplete", "parse_error"))
+                     "unsupported", "conflict", "transport_error", "incomplete", "parse_error", "build_unverified"))
 
 
 class RoleHeld(RuntimeError):
@@ -42,6 +42,15 @@ class _AdmittedSession:
     def __init__(self, shell, gate, ticket, key):
         self._shell = shell
         self._admission = (gate, ticket, key)
+        self._receipt = (ticket.ip,ticket.epoch,key,object())
+        gate.active[ticket.slot] = self._receipt
+
+    def close(self):
+        gate,ticket,_ = self._admission
+        with gate.lock:
+            if gate.active.get(ticket.slot) == self._receipt:
+                gate.active.pop(ticket.slot, None)
+        return self._shell.close()
 
     @property
     def __class__(self):
@@ -68,7 +77,7 @@ def confirmed_md(session):
         return None
     gate, ticket, key = session._admission
     with gate.lock:
-        if gate.active.get(ticket.slot) == (ticket.ip, ticket.epoch, key):
+        if gate.active.get(ticket.slot) == session._receipt:
             return ticket.ip, key
     return None
 
@@ -87,6 +96,7 @@ class RoleGate:
         self.clock = clock
         self.lock = threading.RLock()
         self.active = {}
+        self.storage_held = set()
 
     def _db(self):
         path = safe_path(self.path.parent, self.path.name)
@@ -101,6 +111,18 @@ class RoleGate:
             connection.close()
             raise
 
+    @contextmanager
+    def _transaction(self, slot):
+        # Caller owns the role lock. Never retry a possibly committed probe
+        # after a journal failure, and keep unrelated active receipts valid.
+        try:
+            with closing(self._db()) as db, db:
+                yield db
+        except (OSError, ValueError, sqlite3.Error):
+            self.active.pop(slot,None)
+            self.storage_held.add(slot)
+            raise RoleHeld(UNKNOWN,"role_store_unavailable") from None
+
     @staticmethod
     def _row(db, slot):
         return db.execute("SELECT * FROM controller_role WHERE slot=?", (slot,)).fetchone()
@@ -114,6 +136,8 @@ class RoleGate:
         ip = str(ipaddress.ip_address(ip))
         with self.lock:
             try:
+                if slot in self.storage_held:
+                    return dict(role=UNKNOWN, reason="role_store_unavailable", checked_at=None)
                 if not self.trusted_keys(slot, ip):
                     return dict(role=UNTRUSTED, reason="trust_required", checked_at=None)
                 if self.path.exists():
@@ -130,12 +154,13 @@ class RoleGate:
     def invalidate(self, slot, ip):
         with self.lock:
             self.active.pop(slot, None)
-            with closing(self._db()) as db, db:
+            with self._transaction(slot) as db:
                 self._reset(db, slot, str(ipaddress.ip_address(ip)))
+            self.storage_held.discard(slot)
 
     def reject_key(self, slot, ip, epoch=None):
         with self.lock:
-            with closing(self._db()) as db, db:
+            with self._transaction(slot) as db:
                 row = self._row(db, slot)
                 if row and (row["ip"] != ip or epoch is not None and row["epoch"] != epoch):
                     return
@@ -144,6 +169,9 @@ class RoleGate:
 
     def prepare(self, slot, ip):
         ip = str(ipaddress.ip_address(ip))
+        with self.lock:
+            if slot in self.storage_held:
+                raise RoleHeld(UNKNOWN,"role_store_unavailable")
         try:
             keys = tuple(self.trusted_keys(slot, ip))
         except (ValueError, RuntimeError, OSError):
@@ -154,7 +182,7 @@ class RoleGate:
                 if previous and previous[0] == ip:
                     self.active.pop(slot,None)
             raise RoleHeld(UNTRUSTED, "trust_required")
-        with self.lock, closing(self._db()) as db, db:
+        with self.lock, self._transaction(slot) as db:
             row = self._row(db, slot)
             if row is None or row["ip"] != ip:
                 self._reset(db, slot, ip)
@@ -179,7 +207,7 @@ class RoleGate:
         if key not in ticket.keys:
             self.reject_key(ticket.slot, ticket.ip, ticket.epoch)
             raise RoleHeld(UNTRUSTED, "key_changed")
-        with self.lock, closing(self._db()) as db, db:
+        with self.lock, self._transaction(ticket.slot) as db:
             row = self._row(db, ticket.slot)
             if not row or row["epoch"] != ticket.epoch:
                 raise RoleHeld(UNKNOWN, "approval_revoked")
@@ -193,7 +221,11 @@ class RoleGate:
                 db.commit()
                 raise RoleHeld(UNKNOWN,"context_unverified")
             if row["role"] == MD and row["key"] == key:
-                self.active[ticket.slot] = (ticket.ip,ticket.epoch,key)
+                if hasattr(self.probe, "can_reuse_context") and not self.probe.can_reuse_context(shell,ticket.ip,key):
+                    self.active.pop(ticket.slot,None)
+                    db.execute("UPDATE controller_role SET role=?,reason='build_unverified' WHERE slot=?", (UNKNOWN,ticket.slot))
+                    db.commit()
+                    raise RoleHeld(UNKNOWN,"build_unverified")
                 return _AdmittedSession(shell,self,ticket,key)
             if row["role"] != PENDING:
                 raise RoleHeld(row["role"], row["reason"])
@@ -207,7 +239,7 @@ class RoleGate:
                 role, reason = UNKNOWN, "unmapped"
         except Exception:
             role, reason = UNKNOWN, "transport_error"
-        with self.lock, closing(self._db()) as db, db:
+        with self.lock, self._transaction(ticket.slot) as db:
             row = self._row(db,ticket.slot)
             if (row is None or row["epoch"] != ticket.epoch or key not in self.trusted_keys(ticket.slot,ticket.ip)):
                 raise RoleHeld(UNKNOWN,"approval_revoked")
@@ -216,6 +248,4 @@ class RoleGate:
             db.commit()
             if role != MD:
                 raise RoleHeld(role,reason)
-            self.active[ticket.slot] = (ticket.ip,ticket.epoch,key)
             return _AdmittedSession(shell,self,ticket,key)
-

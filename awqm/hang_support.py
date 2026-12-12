@@ -15,7 +15,7 @@ def public_measurements(evidence):
     selected = {}
     for key in ("baseline","baseline_samples","client_count","consecutive","valid_duration_seconds",
                 "missing_count","observed_members","affected_count","before","after","port",
-                "unchanged_intervals","tx_packets","rx_packets","distinct_clients",
+                "unchanged_intervals","distinct_clients",
                 "consecutive_intervals","prior_service_aps","timeout_count"):
         value = evidence.get(key)
         if type(value) is int and 0 <= value < 2**64 or type(value) is float and isfinite(value) and value >= 0:
@@ -23,9 +23,13 @@ def public_measurements(evidence):
     for key in ("roster_present","independent_radio_error","confirmed_data_failure"):
         if type(evidence.get(key)) is bool:
             selected[key] = evidence[key]
+    for key in ("tx_packets", "rx_packets"):
+        value = _counter(evidence.get(key))
+        if value is not None:
+            selected[key] = str(value)
     changes = evidence.get("counter_changes")
     if isinstance(changes, dict):
-        pairs = {k:list(v) for k,v in changes.items() if k in RADIO_ERRORS + RESET_CONTEXT
+        pairs = {k:[str(n) for n in v] for k,v in changes.items() if k in RADIO_ERRORS + RESET_CONTEXT
                  and isinstance(v, list) and len(v) == 2
                  and all(type(n) is int and 0 <= n < 2**64 for n in v)}
         if pairs:
