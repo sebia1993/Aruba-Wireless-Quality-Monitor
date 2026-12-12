@@ -172,6 +172,51 @@ class IntegratedDispatch(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertFalse(self.optional.slots.queue.get(OWNER))
 
+    def test_permission_denial_preserves_incident_and_missing_evidence(self):
+        self.normal_sources(10)
+        ident = self.report_b()["incident_id"]
+        self.now += 6
+        self.accept()
+        self.adapter.read_verified.side_effect = PermissionError("synthetic")
+        self.turn()
+        for _ in range(3):
+            self.now += 60
+            self.turn()
+        detail = self.store.hang.detail(ident)
+        stops = [event for event in detail["events"]
+                 if event["event_type"] == "INVESTIGATION_PERMISSION_DENIED"]
+        self.assertEqual([event["source_cmd"] for event in stops], ["targeted_failure"])
+        self.assertEqual(self.adapter.read_verified.call_count, 1)
+        self.assertIsNone(detail["first_auto_utc"])
+        self.assertIsNone(detail["recovered_utc"])
+
+    def test_disabled_and_expired_queued_reports_have_no_false_recovery_or_extra_query(self):
+        self.normal_sources(10)
+        ident = self.report_b()["incident_id"]
+        self.now += 6
+        self.accept()
+        self.assertTrue(self.optional.slots.queue[OWNER])
+        self.now += 900
+        self.turn()
+        self.assertFalse(self.calls)
+        detail = self.store.hang.detail(ident)
+        stops = [event["source_cmd"] for event in detail["events"]
+                 if event["event_type"] == "INVESTIGATION_EXPIRED"]
+        self.assertEqual(stops, ["targeted_failure"])
+        self.now += 601
+        self.assertTrue(self.optional.slots.enqueue(ident, OWNER, AP_B, self.session,
+            self.grant.binding(), self.now, "JOIN", supported={"targeted_failure"}))
+        self.policy = replace(self.policy, enabled=False)
+        self.accept()
+        self.assertFalse(self.optional.slots.queue.get(OWNER))
+        self.assertFalse(self.calls)
+        detail = self.store.hang.detail(ident)
+        latest = max(detail["events"], key=lambda event: event["revision"])
+        self.assertEqual((latest["event_type"], latest["source_cmd"]),
+                         ("INVESTIGATION_DISABLED", "targeted_failure"))
+        self.assertIsNone(detail["closed_utc"])
+        self.assertIsNone(detail["recovered_utc"])
+
     def test_report_retried_when_current_target_scope_is_temporarily_incomplete(self):
         self.normal_sources(10)
         self.report_b()

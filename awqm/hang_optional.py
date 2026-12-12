@@ -235,6 +235,8 @@ class OptionalSlots:
     def __init__(self):
         self.queue = {}
         self.active = {}
+        self.reading = {}
+        self.stops = {}
         self.cooldown = {}
         self.last_slot = {}
         self.lock = RLock()
@@ -263,14 +265,48 @@ class OptionalSlots:
                 jobs.append(job)
             return True
 
-    def cancel(self, owner):
+    def _stop(self, job, reason, step=None):
+        missing = step or (job.steps[0] if job.steps else None)
+        if missing:
+            key = (job.owner, job.incident, job.session, job.created, reason)
+            self.stops[key] = (job.ap, missing)
+            if len(self.stops) > 1024:
+                self.stops.pop(next(iter(self.stops)))
+
+    def cancel(self, owner, reason="INVESTIGATION_STOPPED"):
         with self.lock:
-            self.queue.pop(owner, None)
-            self.active.pop(owner, None)
+            for job in self.queue.pop(owner, ()):
+                self._stop(job, reason)
+            job = self.active.pop(owner, None)
+            if job:
+                self._stop(job, reason)
+            if owner in self.reading:
+                job, step = self.reading[owner]
+                self._stop(job, reason, step)
+
+    def flush_stops(self, store, owner):
+        with self.lock:
+            pending = {key: value for key, value in self.stops.items() if key[0] == owner}
+        if pending:
+            store.record_investigation_stops(pending)
+            with self.lock:
+                for key, value in pending.items():
+                    if self.stops.get(key) == value:
+                        del self.stops[key]
+
+    def stop_read(self, owner, reason, now):
+        with self.lock:
+            if owner not in self.reading:
+                return
+            job, step = self.reading[owner]
+            self._stop(job, reason, step)
+            if self.active.get(owner) is job:
+                del self.active[owner]
+            self.cooldown[(owner, job.incident)] = now + 600
 
     def reserve_bulk(self, owner, now, protection, policy):
         with self.lock:
-            if (owner in self.active or self.queue.get(owner)
+            if (owner in self.reading or owner in self.active or self.queue.get(owner)
                     or now - self.last_slot.get(owner, -1e12) < 60
                     or protection.effective(now) != "normal" or protection.last_cpu is None
                     or protection.last_cpu >= 70):
@@ -284,17 +320,23 @@ class OptionalSlots:
 
     def _expire(self, now):
         for owner, jobs in self.queue.items():
+            for job in jobs:
+                if now - job.created >= 900:
+                    self._stop(job, "INVESTIGATION_EXPIRED")
+                    self.cooldown[(owner, job.incident)] = now + 600
             self.queue[owner] = deque(j for j in jobs if 0 <= now - j.created < 900)
         for owner, job in list(self.active.items()):
             if now - job.created >= 900:
+                self._stop(job, "INVESTIGATION_EXPIRED")
                 self.cooldown[(owner, job.incident)] = now + 600
                 del self.active[owner]
         self.cooldown = {key: end for key, end in self.cooldown.items() if now < end}
 
-    def reserve(self, owner, session, revision, now, protection, permits, *, has_priority_work=False):
+    def reserve(self, owner, session, revision, now, protection, permits, *, has_priority_work=False,
+                hold_until_reply=False):
         with self.lock:
             self._expire(now)
-            if (has_priority_work or protection.effective(now) != "normal" or protection.last_cpu is None
+            if (owner in self.reading or has_priority_work or protection.effective(now) != "normal" or protection.last_cpu is None
                     or protection.last_cpu >= 70 or now - self.last_slot.get(owner, -1e12) < 60):
                 return None
             seconds = min(10 - protection.budget(now, 60, True), 150 - protection.budget(now, 300))
@@ -307,11 +349,13 @@ class OptionalSlots:
             else:
                 job = self.active.get(owner)
                 if job is None:
-                    if not jobs or len(self.active) >= 2:
+                    if not jobs or len(self.active.keys() | self.reading.keys()) >= 2:
                         return None
                     job = self.active[owner] = jobs.popleft()
             step = job.steps[0]
             if job.session != session or job.revision != revision or not permits(job, step):
+                self._stop(job, "INVESTIGATION_SCOPE_CHANGED")
+                self.cooldown[(owner, job.incident)] = now + 600
                 if not preempt:
                     self.active.pop(owner, None)
                 return None
@@ -320,7 +364,13 @@ class OptionalSlots:
             self.last_slot[owner] = job.last[step] = now
             job.attempts += 1
             job.steps.popleft()
+            if hold_until_reply:
+                # The final step may leave the queue before its reply arrives.
+                # Other WLC workers must still count this AP against the fleet cap.
+                self.reading[owner] = (job, step)
             if preempt or not job.steps or job.attempts >= 8:
+                if job.attempts >= 8 and job.steps:
+                    self._stop(job, "INVESTIGATION_ATTEMPT_LIMIT")
                 if not preempt:
                     self.active.pop(owner, None)
                 cooldown_key = (owner,job.incident,"crash") if step == "crash_info" else (owner,job.incident)
@@ -552,7 +602,7 @@ class OptionalRuntime:
             return None
         owner, _ = proof
         if not policy.enabled or not (policy.allow_bulk_assoc_failure or policy.allow_targeted_detail):
-            self.slots.cancel(owner)
+            self.slots.cancel(owner, "INVESTIGATION_DISABLED")
             return None
         now, utc = worker.clock(), int(worker.wall())
         approval = self.adapter.approval(owner)
@@ -570,7 +620,7 @@ class OptionalRuntime:
         def permits(job, step):
             return (approval.targeted and approval.target_opt_in and policy.allow_targeted_detail
                     and self.adapter.target_permits(worker, job.incident, job.ap, step, session))
-        reservation = self.slots.reserve(owner, session, approval.binding(), now, prot, permits)
+        reservation = self.slots.reserve(owner, session, approval.binding(), now, prot, permits, hold_until_reply=True)
         if reservation:
             target, step, timeout = reservation
         elif mode == PATH_A:
@@ -584,11 +634,11 @@ class OptionalRuntime:
             return None
         # No other work can dispatch on this worker while it is in idle_turn.
         # Check revocation after queue selection and again in the admitted SSH wrapper.
-        if (confirmed_md(worker.session) != proof or self.policy() != policy
-                or self.adapter.approval(owner) != approval or worker.maintenance_requested):
-            self.slots.cancel(owner)
-            return None
         try:
+            if (confirmed_md(worker.session) != proof or self.policy() != policy
+                    or self.adapter.approval(owner) != approval or worker.maintenance_requested):
+                self.slots.cancel(owner)
+                return None
             wire = None
             if step == "bulk_failure":
                 wire = verified_failure_request(approval.bulk_syntax)
@@ -604,12 +654,15 @@ class OptionalRuntime:
                                                     quoted_names=approval.quoted_names)
             table = self.adapter.read_verified(worker, step, target, timeout, wire_command=wire)
         except EligibilityLost:
+            self.slots.stop_read(owner, "INVESTIGATION_SCOPE_CHANGED", now)
             return None
         except (TimeoutError, PermissionError, OSError) as exc:
             if self.adapter.approval(owner) != approval or self.policy() != policy:
                 return None
             if step == "bulk_failure":
                 self.adapter.demote(owner, approval.revision, "FAILURE_TABLE_UNAVAILABLE")
+            elif isinstance(exc, PermissionError):
+                self.slots.stop_read(owner, "INVESTIGATION_PERMISSION_DENIED", now)
             elif (isinstance(exc, ExecutedTargetTimeout) and exc.target == target and target
                   and exc.session == session and exc.run_id):
                 from .hang_observations import ACTIVE, RADIO, complete
@@ -620,6 +673,9 @@ class OptionalRuntime:
                         rows.append((exc.run_id, now, owner, target, session, "TARGET_TIMEOUT"))
             return None
         finally:
+            if reservation:
+                with self.slots.lock:
+                    self.slots.reading.pop(owner, None)
             prot.account(now, worker.clock(), True)
         scope = (approval.binding(), step, target)
         if self.policy() != policy or not self.still_allowed(worker, scope):

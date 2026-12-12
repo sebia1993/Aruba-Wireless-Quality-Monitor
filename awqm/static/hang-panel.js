@@ -18,6 +18,11 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
     NO_REPORT:"자동 관측만 있음", REPORT_ONLY:"신고만 있음", REPORT_TIME_UNKNOWN:"실제 신고 시각 미확인",
     TIME_INCONSISTENT:"시각 불일치", SYMPTOM_UNMATCHED:"자동 관측과 신고 증상 일치 미확인",
     WLC_BUDGET:"WLC 조회 시간 예산 소진", SLOT_INTERVAL:"다음 조회 시각 대기", QUEUED:"조사 대기 중",
+    INVESTIGATION_EXPIRED:"조사 시간 만료", INVESTIGATION_ATTEMPT_LIMIT:"조사 시도 한도 소진",
+    INVESTIGATION_DISABLED:"관찰 기능 꺼짐", INVESTIGATION_STOPPED:"수집 중지",
+    INVESTIGATION_PERMISSION_DENIED:"조회 권한 거부", INVESTIGATION_SCOPE_CHANGED:"조회 승인 또는 대상 변경",
+    targeted_failure:"대상 AP 접속 실패표", client_table:"단말별 송수신 표", radio_stats:"Radio 통계",
+    port_status:"유선 포트 상태", crash_info:"Crash 상세",
     build_unverified:"장비 빌드 미확인", trust_required:"호스트 키 승인 필요", key_changed:"호스트 키 변경",
     awaiting_role:"역할 판정 대기", mapping_unavailable:"현장 역할 매핑 없음", verified:"현장 등록값 일치"
   };
@@ -140,7 +145,10 @@ window.AwqmHangPanel = function ({el, button, table, read, hostFetch, active}) {
         return (measurements[k]||k)+" "+(typeof v==="boolean"?(v?"예":"아니요"):v);
       }
       if (item.events?.length) panel.append(table(["revision","관측 시각 (KST)","근거","출처·측정값"],item.events.map(event=>[
-        event.revision,time(event.observed_utc),label(event.event_type),[event.source_cmd,...Object.entries(event.evidence||{}).map(measure),event.raw_expired?"원문 만료":""].filter(Boolean).join(" · ")
+        event.revision,time(event.observed_utc),label(event.event_type),[
+          event.event_type.startsWith("INVESTIGATION_")?"미수집 · "+label(event.source_cmd):event.source_cmd,
+          ...Object.entries(event.evidence||{}).map(measure),event.raw_expired?"원문 만료":""
+        ].filter(Boolean).join(" · ")
       ])));
       if (item.actions?.length) panel.append(table(["기록","증상","발생 시각 (KST)","등록 시각 (KST)","확인 내용"],item.actions.map(action=>[
         label(action.action_type),label(action.symptom_type),time(action.action_utc),time(action.created_utc),

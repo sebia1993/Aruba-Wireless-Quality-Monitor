@@ -433,6 +433,9 @@ class PassiveMonitor:
     def suspend(self):
         if self.ledger is not None:
             for owner in self.admitted:
+                if self.optional:
+                    self.optional.slots.cancel(owner)
+                    self.optional.slots.flush_stops(self.ledger, owner)
                 self.ledger.invalidate_owner(owner)
         self.admitted.clear()
 
@@ -452,6 +455,9 @@ class PassiveMonitor:
         if not policy.enabled:
             if self.admitted and self.ledger:
                 for owner in self.admitted:
+                    if self.optional:
+                        self.optional.slots.cancel(owner, "INVESTIGATION_DISABLED")
+                        self.optional.slots.flush_stops(self.ledger, owner)
                     self.ledger.invalidate_owner(owner)
             self.admitted.clear()
             self.rules = None
@@ -464,6 +470,9 @@ class PassiveMonitor:
         proof = confirmed_md(worker.session)
         if engine.paused or worker.maintenance_requested or worker.blocked or not proof or proof[0] != self.targets[name]:
             if self.targets[name] in self.admitted:
+                if self.optional:
+                    self.optional.slots.cancel(self.targets[name])
+                    self.optional.slots.flush_stops(self.ledger, self.targets[name])
                 self.ledger.invalidate_owner(self.targets[name])
                 self.admitted.discard(self.targets[name])
             self.support.reset_owner(self.targets[name])
@@ -475,6 +484,7 @@ class PassiveMonitor:
         self.ledger.raw_retention_days = policy.raw_retention_days
         self.admitted.add(self.targets[name])
         if self.optional:
+            self.optional.slots.flush_stops(self.ledger, proof[0])
             self.optional.reconcile_reports(self.ledger,worker,proof,worker.clock())
         if (self.optional and result and result.command == "AP_HANG_OPTIONAL" and result.status == "success"
                 and result.generation == worker.generation and result.data and self.optional.still_allowed(worker,result.hang_scope)):

@@ -287,9 +287,11 @@ class SiteFailureAdapter:
         ev, body = reply.evidence, reply.text
         out = FailureTable(owner,session,approval.scope,f"{session}:{ev.sequence}",int(worker.wall()),
                            (ev.elapsed_ms or 0)/1000,ev.received_bytes or 0,0,(),target=target)
+        if DENIED.search(body):
+            raise PermissionError("HANG_COMMAND_DENIED")
         if (ev.sequence is None or ev.elapsed_ms is None or ev.received_bytes is None or ev.command_key != base
                 or ev.source != "ssh" or ev.no_paging_status != "completed_no_error" or ev.prompt_status != "matched"
-                or ev.echo_status == "mismatch" or ev.pager_break_offsets or DENIED.search(body) or UNSUPPORTED.search(body)):
+                or ev.echo_status == "mismatch" or ev.pager_break_offsets or UNSUPPORTED.search(body)):
             return replace(out,status="incomplete")
         if (out.byte_count > policy.bulk_fail_max_bytes or out.duration > policy.bulk_fail_max_sec
                 or len(body) > policy.bulk_fail_max_bytes or body.count("\n") > policy.bulk_fail_max_rows + 16):

@@ -1,4 +1,6 @@
 from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -69,6 +71,83 @@ class FailureTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_parallel_last_steps_hold_two_slots_until_the_wire_returns(self):
+        owners = [f"192.0.2.{n}" for n in (1, 2, 3)]
+        grants = {owner: replace(GREEN, owner=owner, bulk=False) for owner in owners}
+        times = dict.fromkeys(owners, 1000)
+        adapter = Mock()
+        adapter.approval.side_effect = grants.get
+        adapter.verified_build.return_value = GREEN.build
+        adapter.is_demoted.return_value = False
+        adapter.target_permits.return_value = True
+        adapter.verified_ap_name.return_value = "demo-ap"
+        runtime = OptionalRuntime(adapter, lambda: POLICY)
+        workers = []
+        for owner in owners:
+            worker = ControllerWorker(owner, Mock(), clock=lambda o=owner: times[o],
+                                      wall=lambda o=owner: times[o], mode="standard")
+            worker.session = Mock()
+            worker.session.proof = (owner, GREEN.key)
+            worker.hang_optional = runtime
+            for command in worker.schedule.polls:
+                worker.schedule.due[command] = float("inf")
+            worker.schedule.protection.cpu(15, times[owner])
+            runtime.slots.enqueue("incident", owner, AP, worker.instance_id + ":0",
+                                  grants[owner].binding(), times[owner], "JOIN",
+                                  supported={"targeted_failure"})
+            workers.append(worker)
+
+        entered = [Event(), Event(), Event()]
+        release = Event()
+        def read(worker, step, target, timeout, *, wire_command):
+            index = workers.index(worker)
+            entered[index].set()
+            if index < 2 and not release.wait(10):
+                raise AssertionError("timed out waiting for the synthetic reply")
+            raise PermissionError("fixture")
+        adapter.read_verified.side_effect = read
+        with patch("awqm.hang_roles.confirmed_md", side_effect=lambda session: session.proof):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                running = [pool.submit(w.tick) for w in workers[:2]]
+                try:
+                    self.assertTrue(all(event.wait(5) for event in entered[:2]))
+                    workers[2].tick()
+                    self.assertFalse(entered[2].is_set(), "three concurrent targeted reads")
+                finally:
+                    release.set()
+                for future in running:
+                    future.result()
+            workers[2].tick()
+            self.assertTrue(entered[2].is_set())
+            self.assertEqual(adapter.read_verified.call_count, 3)
+            for worker in workers:
+                worker.session_factory.assert_not_called()
+
+    def test_queue_saturation_under_cpu_protection_and_cancel(self):
+        slots, protection = OptionalSlots(), Protection()
+        owners = ["md-a", "md-b", "md-c"]
+        def reserve(owner, now):
+            return slots.reserve(owner, "session", "approval", now, protection, lambda job, step: True)
+        for owner in owners:
+            for n in range(21):
+                queued = slots.enqueue(f"case-{n}", owner, f"ap-{n}", "session", "approval",
+                                       0, "DATA", recent_activity=True)
+                self.assertEqual(queued, n < 20)
+            self.assertIsNone(reserve(owner, 0))
+        protection.cpu(70, 1)
+        self.assertTrue(all(reserve(owner, 1) is None for owner in owners))
+        protection.cpu(15, 60)
+        self.assertIsNotNone(reserve(owners[0], 60))
+        self.assertIsNotNone(reserve(owners[1], 60))
+        self.assertIsNone(reserve(owners[2], 60))
+        self.assertIsNone(reserve(owners[0], 119))
+        slots.cancel(owners[1])
+        self.assertIsNotNone(reserve(owners[2], 119))
+        self.assertFalse(slots.queue.get(owners[1]))
+        for owner in owners:
+            protection.cpu(15, 900)
+            self.assertIsNone(reserve(owner, 900))
+
     def test_only_field_approved_target_syntax(self):
         base = "show ap remote debug association-failure"
         for target in ('name; command', 'name"second', 'a\nnext', '-f', 'a|next', 'a\\b'):

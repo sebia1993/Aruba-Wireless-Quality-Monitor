@@ -371,10 +371,10 @@ class HangStore:
                 if not incident:
                     continue
                 run = _key(ident, session, started)
-                dedupe = _key(ap, None, step, run, reason)
+                dedupe = _key(ap, "", step, run, reason)
                 if db.execute("SELECT 1 FROM hang_events WHERE dedupe_key=?", (dedupe,)).fetchone():
                     continue
-                _event(db, incident, radio=None, kind=reason, source=step, run=run, observed=now,
+                _event(db, incident, radio="", kind=reason, source=step, run=run, observed=now,
                        device=None, evidence={}, now=now)
                 _save_header(db, incident)
                 db.execute("UPDATE hang_ap_state SET latest_revision=? WHERE active_incident_id=?",
