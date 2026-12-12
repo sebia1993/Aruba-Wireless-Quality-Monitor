@@ -219,3 +219,15 @@ class CollectionRecoveryTests(unittest.TestCase):
         events = monitor.recovery_log()
         self.assertEqual([event["attempt"] for event in events], [1, 2, 3, 3])
         self.assertEqual(monitor.recovery_log(3)[0]["code"], "COLLECTION_RECOVERY_LIMIT")
+
+    def test_retry_budget_only_resets_after_sustained_good_rounds(self):
+        slot = _Slot(recovery_attempts=2)
+        for now in (0, 1, 2):
+            slot.observe_recovery(True, now, 60)
+        self.assertEqual(slot.recovery_attempts, 2)
+        slot.observe_recovery(False, 120, 60)
+        for now in (180, 240, 300):
+            slot.observe_recovery(True, now, 60)
+        self.assertEqual(slot.recovery_attempts, 2)
+        slot.observe_recovery(True, 360, 60)
+        self.assertEqual(slot.recovery_attempts, 0)

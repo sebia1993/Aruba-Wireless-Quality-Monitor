@@ -351,6 +351,21 @@ class _Slot:
     waiting_for_capacity: bool = False
     recovery_due: float | None = None
     recovery_attempts: int = 0
+    healthy_since: float | None = None
+    healthy_rounds: int = 0
+
+    def observe_recovery(self, healthy, now, interval):
+        if not healthy or not self.recovery_attempts:
+            self.healthy_since = None
+            self.healthy_rounds = 0
+            return
+        if self.healthy_since is None:
+            self.healthy_since = now
+        self.healthy_rounds += 1
+        if self.healthy_rounds >= 3 and now - self.healthy_since >= 3 * max(60, interval):
+            self.recovery_attempts = 0
+            self.healthy_since = None
+            self.healthy_rounds = 0
 
     def cancel(self):
         self.poll_progress = self.recovery_due = None
@@ -1016,6 +1031,8 @@ class DeviceMonitor:
                 slot.last_retry_poll = None
                 slot.scheduled_until = 0
                 slot.waiting_for_capacity = False
+                slot.healthy_since = None
+                slot.healthy_rounds = 0
             try:
                 self._monitor_request(slot, stopped, *request)
             except Exception as exc:
@@ -1145,6 +1162,8 @@ class DeviceMonitor:
             finally:
                 with self._lock:
                     slot.poll_progress = None
+                    slot.healthy_since = None
+                    slot.healthy_rounds = 0
                 if session is not None:
                     self._close_session(id, slot, session)
                     if self.diagnostics is not None:
@@ -1474,6 +1493,9 @@ class DeviceMonitor:
                 slot = self._slots.get(profile.id)
                 managed = slot is not None and slot.stopped is stopped
                 if managed:
+                    good_round = (not gated and CPU in at and RADIO in at and
+                                  all(outcomes[command]["status"] == "parsed" for command in (CPU, RADIO)))
+                    slot.observe_recovery(good_round, time.monotonic(), self._interval)
                     slot.scheduled_until = deadline
                     self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
                                            timeout=remaining)
