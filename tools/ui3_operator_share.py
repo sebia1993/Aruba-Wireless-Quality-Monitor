@@ -37,6 +37,7 @@ def verify(browser):
         with patch.object(devices.operations.diagnostics, "view", return_value=view):
             page.goto(base + "#settings=" + token)
             page.locator("#nav [data-view=observations]").click()
+            page.locator("#obs-tab-radios").click()
             p=page.locator("#content")
             p.locator("button[data-focus-key^='radio-']").first.click()
             out=page.locator("#detailBody")
