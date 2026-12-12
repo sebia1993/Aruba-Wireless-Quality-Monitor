@@ -9,6 +9,7 @@ from time import monotonic, sleep
 from copy import deepcopy
 from collections import defaultdict
 from threading import RLock
+from .observation_list import ap_search_terms, matches_ap, observed_page
 from .reporting import csv_report,html_report,WINDOWS,timestamp
 from .search_filters import maintenance_id, maintenance_ids, band_matches, validate_filters, matches, query_channel
 from .cluster_transition_archive import history_page as cl02_history_page
@@ -499,7 +500,8 @@ class DiagnosticView:
                 ref_rows=[r for r in ref_rows if band_matches(r.get("band"), band)]
             if query:
                 channel_query=query_channel(query)
-                ref_rows=[r for r in ref_rows if (channel_query is not None and r.get("channel")==channel_query) or any(
+                terms, _ = ap_search_terms(query)
+                ref_rows=[r for r in ref_rows if (r.get("ap_name") or "").casefold() in terms or (channel_query is not None and r.get("channel")==channel_query) or len(terms)==1 and any(
                     query in str(r.get(k) if r.get(k) is not None else "").casefold()
                     for k in ("ap_name","controller","band","channel","identification_reason")
                 )]
@@ -513,7 +515,7 @@ class DiagnosticView:
             }
         return pub_state, ctrl_map, ctrl_items, ctrl_basis, unidentified
 
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None,location_lookup=None,quick="",operator_summary=False,maintenance=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None,location_lookup=None,quick="",operator_summary=False,maintenance="",observed_order=""):
         validate_filters(controller,band)
         if sort not in ("","name","utilization","interference","clients"):
             raise ValueError("invalid Radio ordering")
@@ -524,7 +526,8 @@ class DiagnosticView:
             raise ValueError("invalid Radio freshness filter")
         if not isinstance(risk_status,str) or (risk_status and risk_status not in _POLICY_STATES):
             raise ValueError("invalid Radio policy status filter")
-        if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
+        terms, macs = ap_search_terms(query)
+        if not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
         channel_query=query_channel(query)
@@ -542,6 +545,10 @@ class DiagnosticView:
                 rows=[r for r in self.rows if physical is not None and self.ap_index.get(r["id"])==physical]
             elif token is None:
                 def text_matches(r):
+                    if (len(terms) > 1 or macs) and matches_ap(terms, macs, [r["ap_name"]], self.ap_index.get(r["id"])):
+                        return True
+                    if len(terms) > 1:
+                        return False
                     if channel_query is not None and r["channel"]==channel_query:
                         return True
                     if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id")):
@@ -630,8 +637,9 @@ class DiagnosticView:
                 order = sorted(zip(rows, all_classifications), key=lambda item: item[0]["id"] in hidden_ids)
                 rows, all_classifications = zip(*order) if order else ([], [])
             data=[]
-            start=(page-1)*size
-            for r,row_cls in zip(rows[start:start+size],all_classifications[start:start+size]):
+            indices, changed = observed_page(rows, (row["id"] for row in rows), page, size, observed_order)
+            for i in indices:
+                r, row_cls = rows[i], all_classifications[i]
                 x=dict(r)
                 if stale:x["freshness"]="stale_or_unconfirmed"
                 anchor=x.pop("ap_anchor",None)
@@ -722,6 +730,7 @@ class DiagnosticView:
                             resource.update(status="stale",data=None)
             return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows),
                     "radio_observation":radio_summary,"client_count":client_count,
+                    "order_changed":changed,
                     **({"operator_summary":summary} if summary is not None else {}),
                     "registered_controllers":list(self.registered_controllers)}
     def physical_interest_target(self, anchor):

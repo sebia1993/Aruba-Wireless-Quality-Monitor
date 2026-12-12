@@ -7,6 +7,7 @@ into verified physical AP records.
 from collections import defaultdict
 import re
 
+from .observation_list import ap_search_terms, matches_ap, observed_page
 from .diagnostic_view import _BAND_ORDER, _quality_visible, operator_rf_delta
 from .model import number
 from .operator_ap_areas import AREA_ID, ap_area, area_groups, cochannel_reference, current_channel_rows
@@ -47,10 +48,10 @@ _POLICY_STATES = frozenset(_RISK_RANK)
 _FRESHNESS_STATES = frozenset(("", "observed", "stale_or_unconfirmed"))
 
 
-def _parse_page_args(page, size, *, default_size=50):
+def _parse_page_args(page, size, *, default_size=50, limit=100):
     if type(page) is not int or not 1 <= page <= 10000:
         raise ValueError("invalid page")
-    if type(size) is not int or not 1 <= size <= 100:
+    if type(size) is not int or not (1 <= size <= 100 or size == limit):
         raise ValueError("invalid page size")
     return page, size
 
@@ -487,17 +488,18 @@ def _ap_operator_reading(ap, band):
 
 def summarize_aps(view, *, source, query="", controller="", band="", freshness="", risk_status="",
                   page=1, size=50, desktop_cache=None, interests=None, quick="", sort="", operator_summary=False, maintenance="",
-                  areas=False, area="", channel=None, channel_at=None):
+                  areas=False, area="", channel=None, channel_at=None, observed_order=""):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
     validate_filters(controller, band)
-    q = _validate_query(query)
+    terms, macs = ap_search_terms(query)
+    q = query.strip()
     if freshness not in _FRESHNESS_STATES:
         raise ValueError("invalid freshness filter")
     if risk_status and risk_status not in _POLICY_STATES:
         raise ValueError("invalid risk_status filter")
     if quick not in ("", "attention", "high_utilization") or sort not in ("", "name", "utilization", "interference", "clients"):
         raise ValueError("invalid AP quick filter or ordering")
-    page, size = _parse_page_args(page, size)
+    page, size = _parse_page_args(page, size, limit=200)
     paused_aps = maintenance_ids(maintenance)
     if (area and (not areas or not AREA_ID.fullmatch(area))) or (
             channel is not None and (not areas or not area or not controller
@@ -551,7 +553,9 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             matching_channel = channel_query is not None and any(
                 r["channel"] == channel_query and band_matches(r.get("band"), band) for r in ap["_radios"]
             )
-            if not matching_channel and not any(folded in str(v).casefold() for v in fields):
+            if not matches_ap(terms, macs, ap["observed_names"], ap["physical_id"], ap["bssids"]) and (
+                len(terms) > 1 or not matching_channel and not any(folded in str(v).casefold() for v in fields)
+            ):
                 continue
         scoped = current_channel_rows(ap,band,channel,channel_at) if channel is not None else None
         if scoped == []:
@@ -602,13 +606,15 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         r for r in unid_stored
         if (not controller or r["controller"] == controller)
         and band_matches(r.get("band"), band)
-        and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
+        and (not folded or r["ap_name"].casefold() in terms or
+             len(terms) == 1 and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
     ]
     filtered_desktop_unid = [
         r for r in unid_desktop
         if (not controller or r["controller"] == controller)
         and (not band or band == "unknown")
-        and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
+        and (not folded or r["ap_name"].casefold() in terms or
+             len(terms) == 1 and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
     ]
 
     area_data = None
@@ -616,8 +622,8 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         area_data, matched = area_groups(view, matched, {ap["id"]:ap for ap in records}, area,
                                          hidden=hidden_ids, channel=channel, channel_at=channel_at)
     total = len(matched)
-    start = (page - 1) * size
-    displayed = matched[start:start + size]
+    indices, changed = observed_page(matched, (row["id"] for row in matched), page, size, observed_order)
+    displayed = [matched[i] for i in indices]
     if callable(getattr(interests, "ap_fingerprint", None)) and available:
         physical_by_token = {r["id"]: r["physical_id"] for r in records}
         # Expose only the existing opaque interests token, for this page of
@@ -637,6 +643,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         "page": page,
         "size": size,
         "rows": displayed,
+        "order_changed": changed,
         **({"operator_summary":summary} if summary is not None else {}),
         **({"areas":area_data} if area_data is not None else {}),
         "unidentified": {
@@ -1102,7 +1109,9 @@ def summarize_clients(view, overview_fn, *, source, role, query="", controller="
                 "admin_only": True,
                 "permitted": source == "service" and role == "admin",
                 "enabled": admin_history_enabled,
-                "note": "보호된 단말 접속 이력(최근 30일)은 서비스 관리자만 별도 조회합니다." if source == "service" else "로컬 데스크톱 화면에서는 서비스 관리자 접속 이력을 제공하지 않습니다.",
+                "note": ("최근 30일간 승인된 관측에서 단말 MAC으로 AP 이동을 조회합니다."
+                         if admin_history_enabled else
+                         "단말 로밍 이력 미측정. 관리자 인증을 거친 서비스의 운영 관리에서 승인된 저장 이력을 조회할 수 있습니다."),
             },
         },
         "field_validated": False,

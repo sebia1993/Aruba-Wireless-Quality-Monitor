@@ -1,5 +1,25 @@
 "use strict";
 
+// The marker identifies one native AWQM session to the Windows tab selector.
+// It grants no access and is unrelated to the local settings capability.
+(() => {
+  if (typeof window === "undefined" || !window.location || !window.document) return;
+  let id = new URLSearchParams(window.location.hash.slice(1)).get("awqm_window");
+  try {
+    if (!id && performance.getEntriesByType("navigation")[0]?.type === "reload")
+      id = sessionStorage.getItem("awqm.native-tab");
+    if (/^[a-f0-9]{12}$/.test(id)) sessionStorage.setItem("awqm.native-tab", id);
+  } catch { /* The current launch still works with storage disabled. */ }
+  const title = document.querySelector("title");
+  if (!title || !/^[a-f0-9]{12}$/.test(id)) return;
+  const suffix = " [AWQM-" + id + "]";
+  const mark = () => {
+    if (!document.title.endsWith(suffix)) document.title += suffix;
+  };
+  mark();
+  new MutationObserver(mark).observe(title, {childList:true, characterData:true, subtree:true});
+})();
+
 // Shared DOM builders, formatters, and authenticated API client for diagnostic views.
 window.AwqmDiagnosticDom = (() => {
   const kst = t => t == null ? "미확인" : new Date(t * 1000).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"});
@@ -26,6 +46,7 @@ window.AwqmDiagnosticDom = (() => {
   };
   const columnId = /^[a-z][a-z0-9-]{0,40}$/;
   const configured = new WeakMap();
+  const columnSources = new WeakMap();
   let preferences = {}, persist = null, editor = null, generation = 0;
   // Only static headings are used for the generic diagnostic tables. Do not
   // use the row contents, raw CLI or a controller/account name as a key.
@@ -233,7 +254,7 @@ window.AwqmDiagnosticDom = (() => {
     button.onclick = () => editColumns(key, schema, button);
     t.before(button);
     t.dataset.columnSchema = key;
-    const original = rows.map(r => [...r.cells]);
+    for (const row of rows) columnSources.set(row, [...row.cells]);
     const positions = new Map(schema.map((column, i) => [column.id, i]));
     for (const action of t.querySelectorAll("tbody button, tbody a, tbody input, tbody select")) {
       const cell = action.closest("td");
@@ -246,8 +267,9 @@ window.AwqmDiagnosticDom = (() => {
       button.title = persist ? "열 설정" : "사용자 표시 설정을 확인할 수 없습니다.";
       const {order, hidden} = currentColumns(schema, key);
       const indices = order.map(id => positions.get(id));
-      for (const [i, row] of rows.entries()) {
-        const source = original[i];
+      for (const row of t.rows) {
+        const source = columnSources.get(row);
+        if (!source) continue;
         for (const [j, pos] of indices.entries()) {
           const cell = source[pos];
           const hide = hidden.includes(schema[pos].id);
@@ -257,9 +279,8 @@ window.AwqmDiagnosticDom = (() => {
       }
     }
     function restore() {
-      for (const [i, row] of rows.entries()) {
-        if (!t.contains(row)) continue;
-        for (const [j, cell] of original[i].entries()) {
+      for (const row of t.rows) {
+        for (const [j, cell] of (columnSources.get(row) || []).entries()) {
           if (cell.parentNode !== row) continue;
           if (cell.hidden) cell.hidden = false;
           if (row.cells[j] !== cell) row.insertBefore(cell, row.cells[j]);
@@ -298,6 +319,59 @@ window.AwqmDiagnosticDom = (() => {
       row.classList.add("row-selected");
     });
     return wrap;
+  }
+
+  // Match live rows and controls by identity before updating their presentation.
+  // The source tree is temporary. Scroll containers and keyboard focus stay mounted.
+  function refreshKey(node) {
+    if (node.nodeType !== 1) return null;
+    return node.awqmRowKey || node.id || node.dataset.focusKey || node.dataset.schema ||
+      (node.tagName === "TABLE" && node.dataset.columnSchema) ||
+      (node.tagName === "SECTION" && node.querySelector(":scope > h3")?.textContent) || null;
+  }
+
+  function patchChildren(parent, fresh) {
+    const old = [...parent.childNodes];
+    const keyed = new Map(old.filter(refreshKey).map(node => [refreshKey(node), node]));
+    const available = new Set(old);
+    let cursor = parent.firstChild;
+    for (const sample of [...fresh.childNodes]) {
+      const key = refreshKey(sample);
+      let live = key ? keyed.get(key) : cursor;
+      if (!live || !available.has(live) || live.nodeName !== sample.nodeName ||
+          refreshKey(live) !== key || (sample.awqmLiveHost && live !== sample)) {
+        live = sample;
+      } else if (live !== sample) {
+        if (live.nodeType === Node.TEXT_NODE) {
+          if (live.data !== sample.data) live.data = sample.data;
+        } else if (live.nodeType === Node.ELEMENT_NODE) {
+          if (live.matches("button[data-focus-key^='focus-']") &&
+              live.getAttribute("aria-pressed") !== sample.getAttribute("aria-pressed")) {
+            // The star's command and focus ID belong to this collection.
+            live = sample;
+          } else {
+            const selected = live.matches("tr.row-selected");
+            const nextValue = sample.tagName === "SELECT" ? sample.value : null;
+            for (const attr of [...live.attributes]) {
+              if (attr.name !== "open" && !sample.hasAttribute(attr.name)) live.removeAttribute(attr.name);
+            }
+            for (const attr of sample.attributes) {
+              if (attr.name !== "open" && live.getAttribute(attr.name) !== attr.value)
+                live.setAttribute(attr.name, attr.value);
+            }
+            if (selected) live.classList.add("row-selected");
+            if (sample.awqmRefreshAction) live.onclick = sample.onclick;
+            patchChildren(live, sample);
+            if (nextValue !== null && document.activeElement !== live && live.value !== nextValue)
+              live.value = nextValue;
+          }
+        }
+      }
+      available.delete(live);
+      if (live !== cursor) parent.insertBefore(live, cursor);
+      cursor = live.nextSibling;
+    }
+    for (const node of available) node.remove();
   }
 
   function metric(n, v) {
@@ -348,6 +422,7 @@ window.AwqmDiagnosticDom = (() => {
   return {
     kst,
     scopeParams,
+    patchChildren,
     el,
     table,
     configureTable, setColumnStore, resetColumns, clearColumnSession,
