@@ -718,12 +718,25 @@ class HangStore:
         with self._read() as db:
             if db is None:
                 return []
-            return _rows(db, """SELECT cluster_group,
+            # Preserve the sustained count drop in its timeline while excluding
+            # a normal mass departure from the count of suspected AP hangs.
+            return _rows(db, """SELECT s.cluster_group,
                 SUM(CASE WHEN observation_quality='OBSERVED' THEN 1 ELSE 0 END) AS observed,
                 SUM(CASE WHEN observation_quality='OBSERVED' AND active_incident_id IS NOT NULL
-                    AND stage IN ('SUSPECTED','SUSTAINED') THEN 1 ELSE 0 END) AS suspected,
+                    AND (stage='SUSPECTED' OR (stage='SUSTAINED' AND (
+                        service_impact='IMPACT_CONFIRMED' OR EXISTS (
+                            SELECT 1 FROM hang_events e WHERE e.incident_id=s.active_incident_id AND (
+                                e.event_type IN ('H01_AP_MISSING','H02_RADIO_BSSID_MISSING',
+                                    'H04_RADIO_ERROR','H05_TARGET_TIMEOUT','WLC_ASSOC_FAILURE')
+                                OR (e.source_cmd='verified-client-table' AND e.event_type='H03_CLIENT_ANOMALY'
+                                    AND json_extract(e.evidence_json,'$.reason')='RECENT_ACTIVE_BIDIRECTIONAL_STALL'
+                                    AND (json_extract(e.evidence_json,'$.independent_radio_error')=1
+                                         OR json_extract(e.evidence_json,'$.confirmed_data_failure')=1))
+                            )
+                        )
+                    ))) THEN 1 ELSE 0 END) AS suspected,
                 MAX(last_valid_utc) AS last_valid_utc
-                FROM hang_ap_state GROUP BY cluster_group ORDER BY cluster_group""")
+                FROM hang_ap_state s GROUP BY s.cluster_group ORDER BY s.cluster_group""")
 
     def lead_counts(self):
         """Count qualifying and excluded incident headers in one read-only pass."""
