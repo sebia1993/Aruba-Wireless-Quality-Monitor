@@ -18,6 +18,7 @@ from .jobs import Jobs
 from .durable_jobs import JobJournalError
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity,fingerprint,pin_frame
+from .hang_roles import RoleHeld
 from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
 from .cluster import (
     MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,CLUSTER_COMMANDS,
@@ -111,6 +112,9 @@ class Reading:
     target: str|None=None
     selected_receipt: Receipt|None=None
     diagnostics: dict|None=None
+    run_id: str|None=None
+    received_mono: float|None=None
+    hang_scope: tuple|None=None
 
 
 class _IdentityFrame(NamedTuple):
@@ -126,6 +130,7 @@ CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + C
 class ControllerWorker:
     def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False):
         self.core_only=bool(core_only)
+        self.hang_optional = None
         if self.core_only:
             enable_cluster=live_detail=manual_detail=False
             client_approval=station_approval=neighbor_approval=resource_approval=anchor_approval=None
@@ -134,6 +139,10 @@ class ControllerWorker:
             if field_approval is None:
                 history_approval=None
         self.controller=controller;self.session_factory=session_factory
+        self.role_gate = self.role_ip = self.role_connect = None
+        self.role_key_writer = None
+        self._role_recheck_lock = Lock()
+        self._role_recheck_pending = False
         self.clock=clock;self.wall=wall
         self.field_approval=field_approval;self.enable_cluster=enable_cluster;self.neighbor_approval=neighbor_approval;self.history_approval=history_approval;self.manual_detail=bool(manual_detail);self.resource_approval=resource_approval;self.anchor_approval=anchor_approval
         self.live_detail=live_detail;self.client_approval=client_approval;self.station_approval=station_approval
@@ -210,6 +219,62 @@ class ControllerWorker:
             self.blocked=None;self.failures=0;self.next_connect=self.clock()
             self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             self.association_snapshot=self._build_association_snapshot_locked()
+
+    def _cancel_role_jobs(self):
+        now = self.wall()
+        for job in self.jobs.pending(now):
+            self.jobs.cancel(job.job_id, now)
+
+    def recheck_role(self):
+        if self.role_gate is None:
+            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+        # Revoke before waiting for a current command to finish. Its late
+        # result cannot grant the new role or authorize the next command.
+        with self._role_recheck_lock:
+            if self._role_recheck_pending:
+                return self.role_gate.status(self.controller,self.role_ip)
+            self.role_gate.invalidate(self.controller, self.role_ip)
+            self._role_recheck_pending = True
+        with self.lock:
+            self._close()
+            self._cancel_role_jobs()
+            self.blocked = None
+            self.failures = 0
+            self.next_connect = self.clock()
+        return self.role_gate.status(self.controller, self.role_ip)
+
+    def request_connection_probe(self):
+        if self.role_gate is None:
+            return {"connection": "role_gate_unavailable"}
+        role = self.role_gate.status(self.controller,self.role_ip)
+        if not self.lock.acquire(blocking=False):
+            return {**role, "connection": "busy"}
+        try:
+            from .hang_roles import confirmed_md
+            if confirmed_md(self.session):
+                return {**role, "connection": "authenticated"}
+            if self.blocked or self.maintenance_requested or self.schedule.paused or role["role"] not in ("MD_CONFIRMED","ROLE_PENDING"):
+                return {**role, "connection": "held"}
+            self.next_connect = self.clock()
+            return {**role, "connection": "queued"}
+        finally:
+            self.lock.release()
+
+    def approve_role_key(self, public_key, expected):
+        from .hang_trust import approved_key
+        if self.role_gate is None or self.role_key_writer is None:
+            raise ValueError("역할 확인 대상을 확인하세요.")
+        approved_key(public_key,expected)
+        self.role_gate.invalidate(self.controller,self.role_ip)
+        with self.lock:
+            self._close()
+            self._cancel_role_jobs()
+            self.blocked = "HOSTKEY_UNTRUSTED"
+            self.role_key_writer(self.role_ip,public_key,expected)
+            self.role_gate.invalidate(self.controller,self.role_ip)
+            self.blocked = None
+            self.next_connect = self.clock()
+        return self.role_gate.status(self.controller,self.role_ip)
     def _build_radio_pipeline_locked(self):
         """Build an immutable snapshot of Radio pipeline tracking for lock-free engine reads."""
         now_mono=self.clock()
@@ -389,10 +454,11 @@ class ControllerWorker:
                         self.protection_skips.pop(cmd,None)
             self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             self.association_snapshot=self._build_association_snapshot_locked()
-    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None):
+    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None,run_id=None):
         wall_now=int(self.wall()) if observed_at is None else observed_at
         r=Reading(name,status,wall_now,data,reason,self.generation,
-                  diagnostics=sanitize_diagnostics(diagnostics))
+                  diagnostics=sanitize_diagnostics(diagnostics), run_id=run_id,
+                  received_mono=self.clock() if run_id else None)
         if name == RADIO_COMMAND:
             prior = self.outcomes.get(name)
             skipped = self.protection_skips.get(name)
@@ -492,13 +558,29 @@ class ControllerWorker:
                 if detail_only:
                     return None
                 try:
-                    self.session=self.session_factory()
+                    ticket = (self.role_gate.prepare(self.controller,self.role_ip)
+                              if self.role_gate is not None else None)
+                    self.session = self.role_connect(ticket.keys) if ticket is not None else self.session_factory()
                     self.session.open()
+                    if ticket is not None:
+                        self.session = self.role_gate.admit(self.session,ticket)
+                except RoleHeld as exc:
+                    self._failed(exc.role)
+                    self.blocked = exc.role
+                    self._cancel_role_jobs()
+                    return self._record("connection","failed",reason=exc.role)
                 except Exception as exc:
                     label=type(exc).__name__
                     self._failed(label)
+                    if self.role_gate is not None and label in ("BadHostKeyException","HostKeyMismatch"):
+                        self.role_gate.reject_key(self.controller,self.role_ip,ticket.epoch if ticket else None)
+                        self._cancel_role_jobs()
+                        self.blocked="HOSTKEY_UNTRUSTED"
                     if label in AUTH_ERRORS:self.blocked=label
                     return self._record("connection","failed",reason=label)
+                finally:
+                    with self._role_recheck_lock:
+                        self._role_recheck_pending = False
                 self.generation+=1
                 self.schedule.reconnect(self.clock())
                 for k in self.disabled:self.schedule.due[k]=float("inf")
@@ -555,6 +637,12 @@ class ControllerWorker:
                 # Existing detail reservations take priority over selected investigations.
                 if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list or self.cluster_peer_obs or self.client_trail_obs) and not self.jobs.pending(self.wall()):
                     reading=self._selected_detail_tick()
+                if reading is None and self.hang_optional is not None:
+                    try:
+                        reading = self.hang_optional.idle_turn(self)
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        from .internal_diagnostics import record_suppressed_exception
+                        record_suppressed_exception("hang.optional_evidence_unavailable", exc)
                 if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST,CLUSTER_HISTORY,CLUSTER_HEARTBEAT,CLUSTER_VLAN_PROBE,CLIENT_TRAIL)):
                     # Do not retain AP/client targets, payloads or exception text.
                     outcome = (reading.status, reading.observed_at, reading.generation)
@@ -613,7 +701,9 @@ class ControllerWorker:
                         status="partial" if ctx.diagnostics.dropped_row_count or ctx.diagnostics.batch_complete is False else "success"
                         if status == "success":
                             ctx.diagnostics.last_success_at = int(self.wall())
-                        r=self._record(p.name,status,result,diagnostics=ctx.diagnostics.to_dict())
+                        sequence = reply.evidence.sequence
+                        run_id = f"{self.instance_id}:{self.generation}:{sequence}" if sequence is not None else None
+                        r=self._record(p.name,status,result,diagnostics=ctx.diagnostics.to_dict(),run_id=run_id)
                         # Only successful CLI execution resets the retry streak.
                         self.failures=0
                     except (ParseError,ValueError,TypeError) as exc:
@@ -995,7 +1085,10 @@ class ControllerWorker:
                                 and getattr(getattr(path, "approval", None), "targets", ()) is None):
                             self._selected_pair = (path, target)
             # Generic engine ingestion must never treat these as client data.
-            return Reading(cmd,status,int(self.wall()),generation=self.generation,selected_receipt=receipt)
+            return Reading(cmd,status,at if status=="success" else int(self.wall()),
+                           generation=self.generation,selected_receipt=receipt,
+                           run_id=uuid4().hex if status=="success" else None,
+                           received_mono=self.clock() if status=="success" else None)
         except Exception as exc:
             self._failed(type(exc).__name__)
             return Reading(cmd,"transport_error",int(self.wall()),generation=self.generation)

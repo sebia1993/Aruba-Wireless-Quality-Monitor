@@ -535,6 +535,8 @@ jobs:
         run: python -m tools.ui3_profile_rollback
       - name: Verify scoped incidents, manual investigations and command-bound captures
         run: python -m tools.ui3_incident_diagnostics
+      - name: Verify AP incident evidence and operator actions in Desktop and authenticated Service
+        run: python -m tools.ui3_hang_validation --output browser-unified/ap-hang.json
       - name: Verify CLI stages and downloads without initiating SSH
         run: python -m tools.ui3_read_actions
       - name: Verify Cluster RF 4+2 flow, NOC pinning, 2-track chart and XLSX/HTML parity

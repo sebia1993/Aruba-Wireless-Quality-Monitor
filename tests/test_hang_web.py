@@ -1,0 +1,125 @@
+from pathlib import Path
+import json
+import tempfile
+import threading
+import unittest
+from urllib.parse import urlsplit
+
+from awqm import hang_web
+from awqm.service_config import HangPolicy, load_config, load_hang_policy, set_hang_pilot
+from awqm.storage import Store
+
+
+class PublishedView:
+    anchor = "a" * 32
+    physical = "test:02:00:00:00:00:08"
+
+    def __init__(self, store):
+        self.store = store
+        self.lock = threading.RLock()
+        self.rows = [{"id": self.anchor, "ap_name": "Synthetic AP"}]
+        self.ap_index = {self.anchor: self.physical}
+
+    def physical_interest_target(self, anchor):
+        return self.ap_index.get(anchor)
+
+
+class HangWebTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.view = PublishedView(Store(self.root / "data"))
+        self.addCleanup(self.view.store.close)
+        self.events = []
+
+    def get(self, path):
+        return hang_web.read(urlsplit("/api/hang/" + path), self.view, self.events.append)
+
+    def submit(self, **fields):
+        return hang_web.record_action(self.view.store, self.view, fields,
+                                      "synthetic-operator", self.events.append)
+
+    def test_reading_unused_feature_leaves_legacy_schema_untouched(self):
+        self.assertEqual((200, {"groups": []}), self.get("summary"))
+        self.assertEqual([], self.get("incidents")[1]["rows"])
+        self.assertEqual("UNKNOWN", self.get("ap?anchor=" + self.view.anchor)[1]["observation_quality"])
+        self.assertEqual(404, self.get("ap?anchor=" + "b" * 32)[0])
+        with self.view.store._read_db(self.root / "data/core.db") as db:
+            self.assertEqual([], db.execute("SELECT name FROM sqlite_master WHERE name GLOB 'hang_*'").fetchall())
+        self.assertFalse((self.root / "data/core.db.pre-v1.5.bak").exists())
+
+    def test_report_actual_time_history_after_disappearance_and_idempotent_writes(self):
+        fields = dict(action_type="REPORT", request_id="synthetic-report", anchor=self.view.anchor,
+                      symptom_type="CONNECTION_FAILURE", action_utc="2026-01-01T09:00:00+09:00")
+        code, row = self.submit(**fields)
+        self.assertEqual(200, code)
+        self.assertEqual(row, self.submit(**fields)[1])
+        self.assertEqual("Synthetic AP", row["ap_name"])
+        self.assertNotIn(self.view.physical, json.dumps(row))
+        self.assertIsNone(row["first_auto_utc"])
+        self.assertGreater(row["first_registered_utc"], row["first_report_utc"])
+        self.view.rows.clear()
+        code, item = self.get("detail?id=" + row["incident_id"])
+        self.assertEqual(200, code)
+        self.assertEqual(1, len(item["actions"]))
+        code, _ = self.submit(action_type="CONFIRM_IMPACT", request_id="stale", incident_id=row["incident_id"],
+                              base_revision="0", symptom_type="CONNECTION_FAILURE")
+        self.assertEqual(409, code)
+        self.assertEqual(1, len(self.get("incidents")[1]["rows"]))
+        self.assertNotIn(self.view.physical, json.dumps(self.get("export?id=" + row["incident_id"])[1]))
+        self.assertIn("hang_export", self.events)
+
+    def test_invalid_optional_policy_keeps_existing_overview_available(self):
+        set_hang_pilot(self.root, True)
+        (self.root / "config/hang-pilot.json").write_bytes(b"!")
+        self.assertEqual({"hang_summary_unavailable": True}, hang_web.overview(self.view, self.root))
+
+    def test_visible_ap_and_radio_rows_share_status_without_exposing_physical_keys(self):
+        set_hang_pilot(self.root, True)
+        self.submit(action_type="REPORT", request_id="page-status", anchor=self.view.anchor,
+                    symptom_type="CONNECTION_FAILURE")
+        for route, field in hang_web.ROW_ROUTES.items():
+            page = {"rows": [{field:self.view.anchor}, {field:"unknown"}]}
+            hang_web.mark_rows(self.view, route, page, self.root)
+            self.assertEqual({"quality":"UNKNOWN", "stage":"WATCH"}, page["rows"][0]["hang_status"])
+            self.assertNotIn("hang_status", page["rows"][1])
+            self.assertNotIn(self.view.physical, json.dumps(page))
+
+    def test_unqualified_optional_path_cannot_be_enabled_or_mask_role_reason(self):
+        from types import SimpleNamespace
+        gate = SimpleNamespace(status=lambda slot, ip: {"role":"MD_CONFIRMED", "reason":"verified"})
+        policy = HangPolicy(enabled=True, allow_bulk_assoc_failure=True)
+        node = hang_web.node_status(self.root, "WLC-1", "192.0.2.1", gate, policy)
+        self.assertEqual("verified", node["reason"])
+        self.assertFalse(node["bulk_supported"])
+        status, result = hang_web.set_paths(self.root, "192.0.2.1", gate, policy,
+                                            {"id":"WLC-1", "targeted":"false", "bulk":"true"}, self.events.append)
+        self.assertEqual((409, {"error":"hang_scope_unverified"}), (status, result))
+
+    def test_optional_settings_round_trip_leaves_baseline_settings_readable(self):
+        config_dir = self.root / "config"
+        config_dir.mkdir()
+        secrets = self.root / "secrets"
+        secrets.mkdir()
+        (secrets / "known_hosts").touch()
+        legacy = {"version":1, "mode":"diagnostic", "site":"synthetic", "known_hosts":"secrets/known_hosts",
+                  "windows_account":"SyntheticService", "controllers":[{"id":"A", "ip":"192.0.2.2",
+                  "username":"synthetic", "credential":"secrets/fixture.dpapi"}]}
+        service = config_dir / "service.json"
+        service.write_text(json.dumps(legacy), encoding="utf8")
+        old_bytes = service.read_bytes()
+        self.assertFalse(load_config(self.root).hang_detection.enabled)
+        set_hang_pilot(self.root, True)
+        self.assertTrue(load_hang_policy(self.root).enabled)
+        self.assertFalse(load_hang_policy(self.root).allow_bulk_assoc_failure)
+        self.assertEqual(old_bytes, service.read_bytes())
+        service.write_text(json.dumps({**legacy, "hang_detection":{"common_impact_ratio":0.25},
+                                       "ssh":{"allow_legacy_tofu_on_upgrade":False}}), encoding="utf8")
+        cfg = load_config(self.root)
+        self.assertEqual(0.25, load_hang_policy(self.root, cfg.hang_detection).common_impact_ratio)
+        set_hang_pilot(self.root, False)
+        self.assertFalse(load_hang_policy(self.root).enabled)
+        for bad in ({"enabled":"false"}, {"common_impact_ratio":True}, {"allow_all":True}):
+            with self.assertRaises(ValueError):
+                HangPolicy.from_settings(bad)

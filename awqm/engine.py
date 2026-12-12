@@ -37,7 +37,7 @@ from .cluster_load import verified_active_ap_fallback
 import json
 
 class Engine:
-    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None,rf_collector=None):
+    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None,rf_collector=None,hang_detector=None):
         self.workers={w.controller:w for w in workers}
         if not workers or len(self.workers)!=len(workers):
             raise ValueError("unique workers required")
@@ -78,6 +78,8 @@ class Engine:
         self.live_details={};self.live_client_views=[]
         self.cluster_monitor=cluster_monitor;self.cluster_frames={};self.cluster_view=None;self.anchor_views={}
         self.rf_collector=rf_collector;self.rf_last_ingest=None
+        self.hang_detector=hang_detector
+        self.hang_errors=set()
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
         # One attempted frame per controller. No per-incident unbounded map.
         self.common_recovery_attempts={}
@@ -384,6 +386,14 @@ class Engine:
         if self.live_clients and reading and reading.target and reading.command!=NEIGHBOR and (reading.status=="success" or reading.command in ("show ap debug client-stats","show ap debug client-table")):
             self.live_details[name]=(reading,snapshot,bss,assoc)
         if reading:self.outcomes[name]={"command":reading.command,"status":reading.status,"observed_at":reading.observed_at}
+        if self.hang_detector and not self.error:
+            try:
+                self.hang_detector.accept(self, name, reading)
+                self.hang_errors.discard(name)
+            except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                # The passive pilot must not stop the primary collection engine.
+                self.hang_errors.add(name)
+                record_suppressed_exception("engine.passive_hang_evaluation", exc)
 
     def pulse(self, *, external_frames=None):
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
@@ -952,6 +962,8 @@ class Engine:
             for w in self.workers.values():
                 w.identity_peers=()
                 w.retain_selected_history=False
+            if self.hang_detector:
+                self.hang_detector.suspend()
     def wait_for_work(self,stop,interval):
         """Wait until worker completion/receipt handoff, stop signal, or interval expiry."""
         if self._wake.is_set() or stop.is_set():

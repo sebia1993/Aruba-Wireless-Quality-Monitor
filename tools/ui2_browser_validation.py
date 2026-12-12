@@ -61,7 +61,8 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "diagnostics":
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
-                expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_count(7)
+                expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_text([
+                    "장비 관리", "그룹 관리", "계정 관리", "수집 설정", "화면 설정", "AP 행 관찰", "데이터 관리", "고급 설정"])
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
             if view == "overview":
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
@@ -78,7 +79,8 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "observations":
                 expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
             if view == "incidents":
-                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(5)
+                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
+                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 행 사건", "수동 조사"])
                 expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
                 expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
@@ -139,23 +141,22 @@ def states_and_exports(browser, url):
             page.locator("#theme-toggle").click()
         page.reload()
         expect(page.locator("#theme-toggle")).to_have_text(expected)
-        saved = []
-        def hold(route):
-            if scope_request(route):
-                saved.append(route)
-            else:
+        failures = iter(("forbidden", "offline"))
+        def fail_overview(route):
+            if not scope_request(route):
                 route.continue_()
-        page.route("**/api/desktop/analysis", hold)
+                return
+            expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
+            if next(failures) == "forbidden":
+                route.fulfill(status=403, content_type="application/json", body="{}")
+            else:
+                route.abort("internetdisconnected")
+        page.route("**/api/desktop/analysis", fail_overview)
         page.locator("#refresh").click()
-        expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
-        assert saved
-        saved.pop().fulfill(status=403, content_type="application/json", body="{}")
         expect(page.locator("#content")).to_contain_text("권한 부족")
         page.locator("#refresh").click()
-        expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
-        saved.pop().abort("internetdisconnected")
         expect(page.locator("#content")).to_contain_text("관측 조회 실패")
-        page.unroute("**/api/desktop/analysis", hold)
+        page.unroute("**/api/desktop/analysis", fail_overview)
         page.locator("#refresh").click()
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
     finally:

@@ -13,7 +13,7 @@ import json
 from . import __version__
 from .cli_observation import new_run_id
 from .cli_structure import inspect_structure, public_structure
-from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
+from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS, ROLE_COMMANDS
 
 class TerminalState(Enum):
     AUTH_BANNER = "auth_banner"
@@ -66,7 +66,7 @@ VALID_SECONDARY_CONSISTENCY = frozenset(
 MAX_DIAGNOSTICS_BYTES = 16 * 1024
 MAX_POSITION_ITEMS = 20
 
-_COMMAND_KEYS = BASE_COMMANDS | AP_COMMANDS | PROTECTED_CLUSTER_COMMANDS | {
+_COMMAND_KEYS = BASE_COMMANDS | AP_COMMANDS | PROTECTED_CLUSTER_COMMANDS | ROLE_COMMANDS | {
     "no paging", "show ap active", "show ap database", "show ap association client-mac",
     "show ap arm neighbors bssid", "show ap client trail-info", "show ap debug radio-stats",
     "show ap debug client-stats",

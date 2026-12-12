@@ -9,7 +9,9 @@ PROMPT = re.compile(
     r"[ \t]*(?:\^\*?|\*\^?)?[ \t]*(?:\[[^#>\[\]\x00-\x1f\x7f]+\][ \t]*)?"
     r"(?:\(config(?:-[\w-]+)?\)[ \t]*)?(?P<mode>[#>])[ \t]*"
 )
-_EXACT_COMMANDS = BASE_COMMANDS | PROTECTED_CLUSTER_COMMANDS | frozenset(("no paging",))
+from .cli_command_keys import ROLE_COMMANDS
+
+_EXACT_COMMANDS = BASE_COMMANDS | PROTECTED_CLUSTER_COMMANDS | ROLE_COMMANDS | frozenset(("no paging",))
 _AP_ECHO = re.compile(
     r"^(" + "|".join(re.escape(c) for c in sorted(AP_COMMANDS)) + r") ap-name " + AP.pattern + r"$",
     re.ASCII,

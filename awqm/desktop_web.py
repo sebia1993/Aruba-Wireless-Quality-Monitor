@@ -36,6 +36,7 @@ _ROUTES = {
     "/diagnostic-dom.js": ("diagnostic-dom.js", "text/javascript"),
     "/diagnostic-charts.js": ("diagnostic-charts.js", "text/javascript"),
     "/diagnostic-panels.js": ("diagnostic-panels.js", "text/javascript"),
+    "/hang-panel.js": ("hang-panel.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
