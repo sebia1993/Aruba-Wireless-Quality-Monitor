@@ -253,9 +253,11 @@ window.AwqmDiagnosticPanels = (() => {
         return label;
       };
       let p = 1, serial = 0;
-      input.placeholder = "보호된 단말 ID (전체 조회는 공란)";
+      input.placeholder = "단말 MAC 또는 보호 ID (전체 조회는 공란)";
       input.maxLength = 32;
-      input.setAttribute("aria-label", "보호된 단말 ID");
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", "단말 MAC 또는 보호된 단말 ID");
       async function load() {
         const attempt = ++serial;
         pager.replaceChildren();
@@ -287,7 +289,12 @@ window.AwqmDiagnosticPanels = (() => {
             conflict: "역할 관측 충돌",
             not_applicable_or_unverified: "터널 모드 미확인 또는 비대상"
           };
-          if (d.rows.length) {
+          if (d.timeline) {
+            const labels = {observed:"접속 AP 관측",ap_changed:"접속 AP 변경",gap:"관측 공백 후",unverified:"AP 연결 미검증"};
+            out.replaceChildren(el("p",d.total ? "저장된 단말 접속 이력 "+d.total+"건 (시간순)" : "선택한 범위에 저장된 단말 접속 이력이 없습니다."));
+            if(d.rows.length)out.append(table(["첫 관측","최근 관측","접속 AP","관측 결과"],
+              d.rows.map(row=>[kst(row.first_at),kst(row.last_at),row.ap_name,labels[row.ap_observation]])));
+          } else if (d.rows.length) {
             out.append(table(
               ["보호 ID", "AP", "대역", "AAC", "A-UAC 관측", "S-UAC 관측", "UAC 판정 상태", "관측 유형", "첫 관측", "최근 관측"],
               d.rows.map(r => [
@@ -312,7 +319,7 @@ window.AwqmDiagnosticPanels = (() => {
           pager.replaceChildren(prev, el("span", p + " / " + Math.max(1, Math.ceil(d.total / d.size)) + " · " + d.total + "건"), next);
         } catch (e) {
           if (!isExpired() && panel.isConnected && attempt === serial) {
-            out.textContent = e.message === "invalid" ? "최근 30일 이내의 시각 범위, 보호 ID 또는 SSID를 확인하세요." : "관리자 권한 필요 또는 이력 조회 불가";
+            out.textContent = e.message === "invalid" ? "최근 30일 이내의 시각 범위, 단말 MAC, 보호 ID 또는 SSID를 확인하세요." : "관리자 권한 필요 또는 이력 조회 불가";
           }
         } finally {
           if (attempt === serial) button.disabled = false;
@@ -320,8 +327,8 @@ window.AwqmDiagnosticPanels = (() => {
       }
       button.addEventListener("click", () => { p = 1; load(); });
       panel.setAttribute("aria-label", "보호된 단말 접속 이력");
-      panel.append(el("h3", "보호된 단말 접속 이력"), el("p", "관리자 전용 · 수집 대상 WLC의 접속 관측을 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
-        field("보호된 단말 ID", input), field("정확한 SSID", network), field("시작 시각 KST", start), field("종료 시각 KST", end), button, out, pager);
+      panel.append(el("h3", "보호된 단말 접속 이력"), el("p", "단말 MAC을 입력하면 승인된 로컬 이력에서 AP 이동을 시간순으로 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
+        field("단말 MAC 또는 보호된 단말 ID", input), field("정확한 SSID", network), field("시작 시각 KST", start), field("종료 시각 KST", end), button, out, pager);
       return panel;
     }
 
@@ -1115,7 +1122,7 @@ window.AwqmDiagnosticPanels = (() => {
       const days = value.retention_days || {};
       const mib = n => Number.isSafeInteger(n) && n >= 0 ? (n / 1048576).toFixed(1) + " MiB" : "미확인";
       root.append(el("p", "유지보수 상태: " + (statuses[value.status] || "미확인") + " · 최근 시도 " + kst(value.last_attempt)),
-        el("p", value.core_only ? "자동 백업과 장기 집계는 꺼져 있습니다. 기존 데이터와 백업은 유지됩니다." : "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
+        el("p", value.core_only ? (days.raw ? "만료된 Radio 원시 이력은 집계와 백업을 확인한 뒤 정리합니다." : "자동 백업과 장기 집계는 꺼져 있습니다. 기존 데이터와 백업은 유지됩니다.") : "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
         el("p", "데이터 디스크: " + (levels[value.disk_level] || "미확인") + " · 백업 디스크: " + (levels[value.backup_disk_level] || "미확인")),
         el("p", "최근 점검 시점 SQLite 파일 합계 " + mib(value.database_bytes) + " · 데이터 여유 " + mib(value.data_free_bytes) + " · 백업 여유 " + mib(value.backup_free_bytes)),
         el("p", "데이터 보존: " + (value.retention_enabled ? "보호된 정책 승인됨" : "자동 삭제 비활성") + " · 최근 시도 " + kst(value.last_retention_attempt)),

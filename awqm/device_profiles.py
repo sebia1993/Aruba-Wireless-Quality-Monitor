@@ -101,6 +101,7 @@ class Profiles:
                 local = Path.home() / ("AppData/Local" if sys.platform == "win32" else ".local/share")
             root = Path(local) / "AWQM" / "desktop"
         self.root = Path(root)
+        self._legacy_install = (self.root / "devices.sqlite3").is_file()
         self._transient = {}
         self._exception_session = {}
         self._shared_session = None
@@ -112,6 +113,13 @@ class Profiles:
         try:
             with closing(sqlite3.connect(self.root / "devices.sqlite3")) as db, db:
                 db.execute("PRAGMA secure_delete=ON")
+                # Persist the initial version at the first database access on fresh
+                # installs, even when the operator opens settings before the dashboard.
+                if self._legacy_install is not None:
+                    from .release_notice import prepare
+                    prepare(db, self._legacy_install)
+                    db.commit()
+                    self._legacy_install = None
                 db.execute("""CREATE TABLE IF NOT EXISTS profiles (
                     id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE, username TEXT NOT NULL,
                     fingerprint TEXT NOT NULL, known_hosts TEXT NOT NULL, revision BLOB NOT NULL,
@@ -247,6 +255,12 @@ class Profiles:
                 patch = {**patch, "columns": {**current.get("columns", {}), **patch["columns"]}}
             display_settings.write_preferences(db, {**current, **patch})
 
+    def dashboard_release_notice(self):
+        from .release_notice import claim
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return claim(db, "desktop")
+
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():
             return 60
@@ -264,6 +278,23 @@ class Profiles:
         with self._lock, self._database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS desktop_settings (id INTEGER PRIMARY KEY CHECK(id=1), interval INTEGER NOT NULL)")
             db.execute("INSERT INTO desktop_settings(id, interval) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET interval=excluded.interval", (seconds,))
+
+    def dashboard_port(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return 0
+        with self._lock, self._database() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_port'").fetchone():
+                return 0
+            row = db.execute("SELECT port FROM desktop_port WHERE id=1").fetchone()
+            return row[0] if row else 0
+
+    def set_dashboard_port(self, port):
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("포트 범위를 확인하세요.")
+        with self._lock, self._database() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_port (
+                id INTEGER PRIMARY KEY CHECK(id=1), port INTEGER NOT NULL CHECK(port BETWEEN 0 AND 65535))""")
+            db.execute("INSERT OR REPLACE INTO desktop_port(id,port) VALUES(1,?)", (port,))
 
     def alerts_enabled(self):
         if not (self.root / "devices.sqlite3").exists():
