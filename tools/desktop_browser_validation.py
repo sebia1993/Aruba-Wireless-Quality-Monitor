@@ -9,6 +9,16 @@ from awqm.desktop_app import Dashboard
 from awqm.desktop_browser import DesktopBrowser
 
 
+def wait_for_selected_title(read_title, pump, marker, *, timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
+        if marker in read_title():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        pump(50)
+
+
 def validate(channel):
     import win32gui
     from playwright.sync_api import sync_playwright
@@ -35,14 +45,15 @@ def validate(channel):
                 other = ctx.new_page()
                 other.set_content("<title>AWQM synthetic secondary tab</title>")
                 other.bring_to_front()
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline and "synthetic secondary" not in win32gui.GetWindowText(hwnd):
-                    page.wait_for_timeout(50)
-                assert "synthetic secondary" in win32gui.GetWindowText(hwnd)
+                read_title = lambda: win32gui.GetWindowText(hwnd)
+                assert wait_for_selected_title(read_title, page.wait_for_timeout, "synthetic secondary")
                 while time.monotonic() - browser.opened_at < 1.6:
                     page.wait_for_timeout(100)
                 assert browser.open(dash.browser_url(url))
-                assert marker in win32gui.GetWindowText(hwnd), "Native foreground tab did not return to AWQM"
+                # UI Automation can acknowledge Select() before Chromium
+                # publishes the selected tab title to the exact same HWND.
+                assert wait_for_selected_title(read_title, page.wait_for_timeout, marker), (
+                    "Native foreground tab did not return to AWQM")
                 assert launch.call_count == 1 and len(ctx.pages) == 2, "Dashboard opened an extra tab"
                 print("Existing AWQM tab restored in isolated Windows Chromium; two tabs, one launch.")
         finally:
