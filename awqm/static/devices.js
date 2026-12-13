@@ -1021,6 +1021,8 @@ async function act(data, message, after) {
   clearTimeout(pollTimer);
   const controls = ["interval","alerts-enabled","save-interval","save-alerts","quiet-collection","save-quiet-collection","slot","observed-slot","prepare-handoff","enable-local","open-service-dashboard"];
   for(const id of controls) $(id).disabled = true;
+  const cadencePresets = document.querySelectorAll("[data-poll-seconds]");
+  for(const preset of cadencePresets) preset.disabled = true;
   renderControls();
   try {
     if (typeof data === "function") await data();
@@ -1043,10 +1045,14 @@ async function act(data, message, after) {
     status(error.message);
   }
   finally {
-    busy = false;
-    for(const id of controls) $(id).disabled = false;
-    await refresh();
-    render();
+    // Keep input locked until the saved snapshot replaces the pre-save state.
+    try { await refresh(); }
+    finally {
+      busy = false;
+      for(const id of controls) $(id).disabled = false;
+      for(const preset of cadencePresets) preset.disabled = false;
+      render();
+    }
   }
 }
 function openObservations() {

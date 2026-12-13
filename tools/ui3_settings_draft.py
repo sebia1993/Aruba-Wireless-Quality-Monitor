@@ -69,9 +69,35 @@ def verify(browser):
             preset.click()
             expect(interval).to_have_value(str(seconds))
             expect(preset).to_have_attribute("aria-pressed", "true")
-            page.locator("#save-interval").click()
-            expect(page.locator("#save-interval")).to_be_disabled()
-            assert devices.profiles.poll_interval() == seconds
+            blocked = []
+            def hold_cadence_requests(route):
+                request = route.request
+                if request.method == "POST":
+                    action = request.post_data_json.get("action")
+                    if action == "interval" or (blocked and action == "read" and len(blocked) == 1):
+                        blocked.append(route)
+                        return
+                route.continue_()
+            endpoint = "**/api/desktop/devices"
+            page.route(endpoint, hold_cadence_requests)
+            try:
+                with page.expect_request(lambda request: request.url.endswith("/api/desktop/devices")
+                        and request.method == "POST" and request.post_data_json.get("action") == "interval"):
+                    page.locator("#save-interval").click()
+                expect(interval).to_be_disabled()
+                expect(page.locator("[data-poll-seconds='120']")).to_be_disabled()
+                with page.expect_request(lambda request: request.url.endswith("/api/desktop/devices")
+                        and request.method == "POST" and request.post_data_json.get("action") == "read"):
+                    blocked[0].continue_()
+                expect(interval).to_be_disabled()
+                expect(page.locator("[data-poll-seconds='120']")).to_be_disabled()
+                assert devices.profiles.poll_interval() == seconds
+                blocked[1].continue_()
+                expect(interval).to_be_editable()
+                expect(page.locator("#local-period-preview")).to_have_text(f"현재 저장값: {seconds}초")
+                expect(page.locator("#save-interval")).to_be_disabled()
+            finally:
+                page.unroute(endpoint, hold_cadence_requests)
         assert devices.profiles.poll_interval() == 60
         assert not devices.monitor.requests
         expect(notice).to_have_count(0)
