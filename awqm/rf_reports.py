@@ -1,7 +1,8 @@
 """Offline RF exports from the same *authorized* ranked snapshot as the UI."""
+import csv
 from datetime import datetime, timedelta, timezone
 from html import escape
-from io import BytesIO
+from io import BytesIO, StringIO
 from math import isfinite
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -174,7 +175,7 @@ def xlsx_report(report, *, label, coverage, show_radios, show_controllers=None, 
     ET.SubElement(types, "Override", PartName="/xl/styles.xml", ContentType=prefix + "styles+xml")
     ET.SubElement(rels, "Relationship", Id="rIdStyles", Type=DOCREL + "/styles", Target="styles.xml")
     styles = f'''<styleSheet xmlns="{SHEET}">
-    <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>
+    <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss &quot;KST&quot;"/></numFmts>
     <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
     <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
     <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
@@ -196,3 +197,27 @@ def xlsx_report(report, *, label, coverage, show_radios, show_controllers=None, 
             z.writestr(path, _xml(root))
         z.writestr("xl/styles.xml", styles.encode())
     return output.getvalue()
+
+
+def csv_report(report, *, label, coverage, show_radios, show_controllers=None, extra_meta=()):
+    """Text-safe CSV of the same public columns; keep absolute KST after export."""
+    out = StringIO(newline="")
+    writer = csv.writer(out, lineterminator="\r\n", quoting=csv.QUOTE_ALL)
+
+    def value(cell):
+        if isinstance(cell, datetime):
+            return cell.strftime("%Y-%m-%d %H:%M:%S KST")
+        if cell is None:
+            return "미측정"
+        if isinstance(cell, str):
+            cleaned = "".join(ch if ch.isprintable() else " " for ch in cell)
+            if cleaned.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
+                return "'" + cleaned
+            return cleaned
+        return cell
+
+    for name, rows in _sections(report, label=label, coverage=coverage, show_radios=show_radios,
+                                show_controllers=show_controllers, extra_meta=extra_meta):
+        writer.writerow([value(name)])
+        writer.writerows([value(cell) for cell in row] for row in rows)
+    return out.getvalue().encode("utf-8-sig")

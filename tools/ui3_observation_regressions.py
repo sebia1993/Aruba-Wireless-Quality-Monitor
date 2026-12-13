@@ -104,6 +104,8 @@ def check_desktop(browser, root, view):
 
         page.locator('#nav [data-view="observations"]').click()
         tab("ap")
+        # Start can open the default AP view before this synthetic cache update.
+        refresh()
         panel = page.locator(".obs-unidentified-box .table-wrap").filter(has_text="활성 목록")
         panel.locator(".column-settings").click()
         expect(page.locator(".column-editor").get_by_role(

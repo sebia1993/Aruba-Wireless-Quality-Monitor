@@ -74,6 +74,32 @@ window.AwqmDiagnosticCharts = (() => {
     return result;
   }
 
+  function historyRangeStats(report,start,end){
+    const step={raw:0,"5m":300,"1h":3600}[report?.resolution];
+    if(!Number.isInteger(step)||!Array.isArray(report.rows)||report.rows.length>9000||
+       ![start,end,report.start,report.end].every(Number.isSafeInteger)||
+       start<report.start||end>report.end||end<=start)return null;
+    const valid=v=>Number.isFinite(v)&&v>=0&&v<=100;
+    const util={samples:0,sum:0,maximum:null},intr={samples:0,sum:0,maximum:null};
+    let excludedBoundaryRows=0;
+    function collect(m,count,value,max){
+      if(!valid(value))return;
+      m.samples+=count;m.sum+=count*value;
+      if(valid(max))m.maximum=m.maximum===null?max:Math.max(m.maximum,max);
+    }
+    for(const row of report.rows){
+      const at=step?row?.bucket:row?.observed_at;
+      if(!Number.isSafeInteger(at)||at>=end||at+step<start||(step&&at+step===start))continue;
+      if(step&&(at<start||at+step>end)){excludedBoundaryRows++;continue;}
+      const weight=step?row.valid:1;
+      if(!Number.isSafeInteger(weight)||weight<=0||weight>1e9)continue;
+      collect(util,weight,step?row.utilization_avg:row.utilization,step?row.utilization_max:row.utilization);
+      collect(intr,weight,step?row.interference_avg:row.interference,step?null:row.interference);
+    }
+    const shape=m=>({samples:m.samples,average:m.samples?m.sum/m.samples:null,maximum:m.maximum});
+    return {utilization:shape(util),interference:shape(intr),excludedBoundaryRows};
+  }
+
   function createCharts(deps) {
     const {
       el,
@@ -349,7 +375,7 @@ window.AwqmDiagnosticCharts = (() => {
       return box;
     }
 
-    function historyChart(report) {
+    function historyChart(report, exportScope=null) {
       const box = el("section", null, "history-chart");
       box.append(el("h3", "채널 사용률·간섭률 추세"));
       const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
@@ -370,14 +396,16 @@ window.AwqmDiagnosticCharts = (() => {
       }
       const raw = report.resolution === "raw", tf = raw ? "observed_at" : "bucket";
       const gap = raw ? 360 : report.resolution === "5m" ? 300 : 3600;
+      const pngTracks=[];
       for (const [key, cls] of [[raw ? "utilization" : "utilization_avg", "chart-util"], [raw ? "interference" : "interference_avg", "chart-interf"]]) {
-        let path = "", dots = "", prev = null;
+        let path = "", dots = "", prev = null, maximum=null;
         for (const row of report.rows) {
           const t = row[tf], value = row[key];
           if (!Number.isFinite(t) || !Number.isFinite(value) || value < 0 || value > 100) {
             prev = null;
             continue;
           }
+          maximum=maximum===null?value:Math.max(maximum,value);
           const x = 44 + 744 * (t - report.start) / (report.end - report.start), y = 190 - 1.7 * value;
           const join = prev && t > prev.t && t - prev.t <= gap && prev.context === row.context_id;
           path += (join ? "L" : "M") + x.toFixed(2) + "," + y.toFixed(2) + " ";
@@ -387,12 +415,176 @@ window.AwqmDiagnosticCharts = (() => {
         shape("path", {d: path, fill: "none", class: cls, "stroke-width": 1.6, "stroke-linejoin": "round"});
         // Render all isolated observations in a single SVG path.
         shape("path", {d: dots, fill: "none", class: cls, "stroke-width": 3, "stroke-linecap": "round"});
+        pngTracks.push({cls,path,dots,maximum});
       }
       shape("text", {x: 44, y: 213, class: "chart-text"}, kst(report.start));
       shape("text", {x: 788, y: 213, "text-anchor": "end", class: "chart-text"}, kst(report.end));
       const legend = el("div", null, "history-legend");
       legend.append(el("span", "● 사용률", "legend-util"), el("span", "● 간섭률", "legend-interf"));
       box.append(svg, legend, el("p", "조회 범위의 실제 저장 관측만 표시합니다. 빈 구간은 미수집·미집계·보존기간 만료 등일 수 있으며 정상 상태로 해석하지 않습니다."));
+      if(exportScope&&unified?.operatorPngButton&&report.rows.length<=9000&&
+         pngTracks.some(row=>row.maximum!==null)){
+        const {radio,active}=exportScope;
+        box.append(unified.operatorPngButton("추세 PNG 저장",{
+          kind:"trend",width:1100,height:410,active:()=>box.isConnected&&!isExpired()&&active(),
+          paint:ctx=>{
+            const first=unified.operatorAbsoluteKst(report.start),last=unified.operatorAbsoluteKst(report.end);
+            if(!first||!last||report.end<=report.start)return false;
+            const label=val=>unified.operatorPngLabel(val);
+            const area=radio.location||radio.area_name||radio.location_label;
+            ctx.fillStyle="#111827";ctx.font="bold 24px sans-serif";
+            ctx.fillText("AWQM · 채널 사용률·간섭률 추세",24,32,1050);
+            ctx.font="16px sans-serif";
+            ctx.fillText("AP "+label(radio.ap_name)+" · WLC "+label(radio.controller)+" · "+label(radio.band)+
+              (area?" · 구역 "+label(area):""),24,60,1050);
+            ctx.fillText(first+" ~ "+last+" (종료 제외) · "+label(report.resolution),24,87,1050);
+            ctx.save();ctx.translate(22,96);ctx.scale(1.33,1.18);
+            ctx.font="13px sans-serif";
+            for(const p of [0,25,50,75,100]){
+              const y=190-p*1.7;
+              ctx.strokeStyle="#d1d5db";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(44,y);ctx.lineTo(788,y);ctx.stroke();
+              ctx.fillStyle="#374151";ctx.fillText(p+"%",5,y+4,38);
+            }
+            const channels=[["#0f766e","사용률"],["#b45309","간섭률"]];
+            pngTracks.forEach((track,index)=>{
+              const [color,metric]=channels[index];
+              ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=1.6;ctx.lineJoin="round";
+              ctx.stroke(new Path2D(track.path));ctx.lineCap="round";ctx.lineWidth=3.5;
+              ctx.stroke(new Path2D(track.dots));ctx.lineCap="butt";
+              const value=track.maximum===null?"미측정":Math.round(track.maximum*100)/100+"%";
+              ctx.fillText(metric+" 최고 "+value,44+index*250,215);
+            });
+            ctx.restore();
+            ctx.fillStyle="#374151";ctx.font="14px sans-serif";
+            ctx.fillText("실제 저장 관측만 표시 · 빈 구간은 미측정 · 장애 시간 아님"+
+              (report.truncated?" · 조회 상한 도달: 일부만 표시":""),24,382,1050);
+            return true;
+          }
+        }));
+      }
+      if(typeof unified?.operatorAbsoluteKst==="function"&&Number.isSafeInteger(report.start)&&
+         Number.isSafeInteger(report.end)&&report.start>0&&
+         report.end>report.start&&report.end<253402268400&&report.rows.length<=9000){
+        const options=el("details"),result=el("p",null,"operator-range-stats obs-note");
+        result.setAttribute("role","status");
+        const first=el("input"),last=el("input");
+        const stamp=t=>unified.operatorAbsoluteKst(t).slice(0,19).replace(" ","T");
+        const bounds=[[first,"시작 시각 (KST)",report.start],[last,"종료 시각 (KST, 제외)",report.end]];
+        options.append(el("summary","시각을 입력해 구간 분석"));
+        for(const [input,label,at] of bounds){
+          input.type="datetime-local";input.step="1";input.min=stamp(report.start);input.max=stamp(report.end);input.value=stamp(at);
+          input.setAttribute("aria-label",label);
+          const wrap=el("label",label+" ");wrap.append(input);options.append(wrap);
+        }
+        const check=el("button","이 구간의 평균·최대"),reset=el("button","구간 선택 해제");
+        check.type=reset.type="button";options.append(check,reset);
+        const prompt="차트의 가로 구간을 드래그하거나 시작·종료 시각을 입력하세요.";
+        result.textContent=prompt;box.append(options,result);
+        const shade=shape("rect",{x:44,y:20,width:0,height:170,fill:"#60a5fa","fill-opacity":0.20,
+          "pointer-events":"none","aria-hidden":"true"});
+        svg.prepend(shade);
+        const x=at=>44+744*(at-report.start)/(report.end-report.start);
+        const at=ax=>Math.round(report.start+(report.end-report.start)*(ax-44)/744);
+        const active=()=>box.isConnected&&!isExpired()&&(!exportScope||exportScope.active());
+        function mark(a,b){shade.setAttribute("x",Math.min(a,b));shade.setAttribute("width",Math.abs(b-a));}
+        const number=n=>n===null?"미측정":Math.round(n*100)/100+"%";
+        let saved=null;
+        function show(start,end){
+          if(!active())return;
+          const stats=historyRangeStats(report,start,end);
+          if(!stats){result.textContent="조회 안에서 종료 시각이 시작 시각보다 늦어야 합니다.";return;}
+          saved=[x(start),x(end)];mark(...saved);result.dataset.rangeActive="true";
+          first.value=stamp(start);last.value=stamp(end);
+          const explain=(name,m)=>name+" 평균 "+number(m.average)+(raw||name==="사용률"?" / 최대 "+number(m.maximum):
+            " (최대 원본 미제공)")+" · 유효 "+m.samples+"개";
+          result.textContent=unified.operatorAbsoluteKst(start)+" ~ "+unified.operatorAbsoluteKst(end)+
+            " (종료 제외) · "+explain("사용률",stats.utilization)+" · "+explain("간섭률",stats.interference)+
+            (raw?"":" · 선택 범위에 완전히 포함된 집계만 사용"+(stats.excludedBoundaryRows?" (경계 "+stats.excludedBoundaryRows+"행 제외)":""))+
+            (report.truncated?" · 조회 상한으로 일부 자료만 반영":"");
+        }
+        check.onclick=()=>show(Date.parse(first.value+"+09:00")/1000,Date.parse(last.value+"+09:00")/1000);
+        reset.onclick=()=>{if(active()){
+          saved=null;mark(44,44);delete result.dataset.rangeActive;first.value=stamp(report.start);last.value=stamp(report.end);result.textContent=prompt;
+        }};
+        let drag=null;
+        const coords=e=>{
+          const m=svg.getScreenCTM();
+          if(!m)return null;
+          const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
+          return Number.isFinite(p.x)&&Number.isFinite(p.y)?p:null;
+        };
+        const clamp=v=>Math.min(788,Math.max(44,v));
+        const restore=()=>{if(saved)mark(...saved);else mark(44,44);};
+        svg.addEventListener("pointerdown",e=>{
+          if(!active()||e.button!==0||e.pointerType!=="mouse"||e.target.closest(".operator-history-event-track"))return;
+          const p=coords(e);
+          if(!p||p.x<44||p.x>788||p.y<20||p.y>190)return;
+          drag={id:e.pointerId,start:p.x,screen:e.clientX};svg.setPointerCapture(e.pointerId);e.preventDefault();
+        });
+        svg.addEventListener("pointermove",e=>{
+          if(drag?.id!==e.pointerId||!active()||Math.abs(e.clientX-drag.screen)<4)return;
+          const p=coords(e);if(p)mark(drag.start,clamp(p.x));
+        });
+        svg.addEventListener("pointerup",e=>{
+          if(drag?.id!==e.pointerId)return;
+          const d=drag;drag=null;
+          const p=coords(e);
+          if(!active()||!p||Math.abs(e.clientX-d.screen)<4){restore();return;}
+          const a=at(d.start),b=at(clamp(p.x));
+          if(a===b){restore();return;}
+          show(Math.min(a,b),Math.max(a,b));
+        });
+        svg.addEventListener("pointercancel",e=>{if(drag?.id===e.pointerId){drag=null;restore();}});
+        svg.addEventListener("lostpointercapture",e=>{if(drag?.id===e.pointerId){drag=null;restore();}});
+      }
+      box.setEventMarkers=(events,onSelect)=>{
+        svg.querySelector(".operator-history-event-track")?.remove();
+        box.querySelector(".operator-history-event-inspect")?.remove();
+        svg.setAttribute("role",events.length?"group":"img");
+        svg.setAttribute("viewBox",events.length?"0 -24 800 244":"0 0 800 220");
+        if(!events.length)return;
+        const rail=shape("g",{class:"operator-history-event-track","aria-label":"관측 이벤트 시각"});
+        const baseline=shape("line",{x1:44,x2:788,y1:-4,y2:-4,class:"chart-grid"});
+        rail.append(baseline);
+        const inspect=el("section",null,"operator-history-event-inspect");
+        const selected=el("p","점을 누르면 관측 시각과 출처를 볼 수 있습니다.","operator-history-event-detail obs-note");
+        selected.setAttribute("role","status");
+        const choose=el("select");
+        choose.setAttribute("aria-label","이벤트 시각 선택");
+        const empty=el("option","이벤트 시각 선택");empty.value="";
+        choose.append(empty);
+        const points=new Map();
+        for(const {at,label} of events){
+          if(!points.has(at))points.set(at,[]);
+          points.get(at).push(label);
+        }
+        const selectors=[];
+        for(const [at,labels] of points){
+          const time=kst(at)+" KST";
+          const title=time+" · "+labels.join(" / ");
+          const value=String(at);
+          const x=(44+744*(at-report.start)/(report.end-report.start)).toFixed(2);
+          const point=shape("circle",{cx:x,cy:-4,r:6,role:"button",tabindex:0,
+            "aria-label":title,"aria-pressed":"false",class:"operator-history-event-point"});
+          rail.append(point);
+          const option=el("option",title);option.value=value;choose.append(option);
+          const activate=()=>{
+            choose.value=value;
+            selected.textContent=title+" · 수집 근거이며 서비스 장애·원인 확정이 아닙니다.";
+            selectors.forEach(p=>p.setAttribute("aria-pressed",String(p===point)));
+            if(typeof onSelect==="function")onSelect(at,labels.join(" / "));
+          };
+          point.onclick=activate;
+          point.onkeydown=e=>{
+            if(e.key==="Enter"||e.key===" "){e.preventDefault();activate();}
+          };
+          selectors.push(point);
+          option._activate=activate;
+        }
+        choose.onchange=()=>choose.selectedOptions[0]?._activate?.();
+        inspect.append(choose,selected);
+        svg.after(inspect);
+      };
       return box;
     }
 
@@ -486,11 +678,15 @@ window.AwqmDiagnosticCharts = (() => {
       }
       try {
         const report = await cache.pending;
-        if (!out.isConnected || isExpired()) return;
-        if (report.rows?.length) out.replaceChildren(historyChart(report));
+        if (!out.isConnected || isExpired() || getTrendCache() !== cache || out.awqmTrendCache === cache) return;
+        if (report.rows?.length) out.replaceChildren(historyChart(report,{
+          radio:target,active:()=>out.isConnected&&getTrendCache()===cache&&report.radio_id===target.id,
+        }));
         else out.replaceChildren(el("p", "이 기간에 저장된 RF 지표가 없습니다."));
+        out.awqmTrendCache = cache;
       } catch {
-        if (getTrendCache() === cache) setTrendCache(null);
+        if (getTrendCache() !== cache) return;
+        setTrendCache(null);
         if (out.isConnected && !isExpired()) out.replaceChildren(el("p", "저장 이력 조회 실패 · 새로 고침으로 다시 확인하세요."));
       }
     }
@@ -512,6 +708,7 @@ window.AwqmDiagnosticCharts = (() => {
     jobReasons,
     createCharts,
     sparklineGeometry,
+    historyRangeStats,
     quickRfHistory
   };
 })();

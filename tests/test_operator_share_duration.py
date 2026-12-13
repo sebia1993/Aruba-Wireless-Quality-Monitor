@@ -28,6 +28,24 @@ assert.match(blocked,/현재 확인 불가/);
 assert(!blocked.match(/https|192\.0\.2\.1|84\.2|38%|위험 참고/));
 assert.match(ui.operatorShareText({...base,duration:"SECRET"},{recorded:true}),/기록상 관측/);
 assert(!ui.operatorShareText({display_fresh:true, utilization:101, interference:NaN, clients:3.5},{includeClients:true}).includes("101"));
+const one=ui.operatorIncidentLine;
+const now=1700000100;
+const ap="[AWQM] AP 대표 Radio: 위험 참고 · 관측 2023-11-15 07:13:20 KST · 서비스 영향 미확인";
+assert.equal(one("ap",base,now),ap);
+assert.match(one("ap",{...base,display_fresh:false},now),/현재 확인 불가 · 관측 시각 미확인/);
+assert.match(one("ap",{...base,observed_at:now+1},now),/현재 확인 불가/);
+const wlc={available:true,published_at:1700000000,ssh_connection:{status:"disconnected",label:"raw SECRET\n"}};
+assert.match(one("wlc",wlc,now),/WLC SSH: 연결 끊김 · 스냅샷 2023-11-15 07:13:20 KST/);
+assert.match(one("wlc",{...wlc,available:false},now),/현재 확인 불가 · 스냅샷 시각 미확인/);
+assert.match(one("wlc",{...wlc,paused:true,ssh_connection:{status:"connected"}},now),/수집 일시 중지/);
+const record={display_state:"RESOLVED",last_at:1700000000,ap_name:"SECRET"};
+assert.match(one("incident",record,now),/AP RF 이력: RF 정책 정상화 · 마지막 기록 2023-11-15 07:13:20 KST/);
+for(const result of [ap,one("wlc",wlc,now),one("incident",record,now),
+                      one("incident",{...record,display_state:"constructor"},now)]){
+  assert(!result.match(/PRIVATE|SECRET|\r|\n|function/));
+}
+assert(!one("incident",{...record,last_at:Infinity},now).includes("정상화"));
+assert.equal(one("other",base,now),"");
 const explain=ui.operatorRadioBrief;
 const high={...base,noise:-95,observation_attention:{status:"danger",triggers:[
   {metric:"utilization",level:"danger",summary:"RAW LINK"}, {metric:"interference",level:"danger"}]}};

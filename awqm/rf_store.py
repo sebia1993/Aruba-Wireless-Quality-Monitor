@@ -1,7 +1,8 @@
 """RF repository backed by the owning AWQM Store, not a shared/global database."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import hmac
+import re
 import secrets
 import sqlite3
 from collections import defaultdict
@@ -12,13 +13,19 @@ from .rf_history import RawHistory
 from .rf_identity import Generations
 from .rf_membership import Ledger, diagnose_discovery
 from .rf_metrics import INTERVAL_PAD, _valid, rankings
+from .repeat_rf_aps import rank_repeat_rf_aps
 from .rf_observations import observations_with_catalog
-from .rf_rollup import Rollups
+from .rf_rollup import ClosedHourReadBudget, Rollups
 from .service_config import safe_path
+from .operator_hourly_rf import kst_business_hour, kst_day
+from .weekly_rf_heatmap import weekly_heatmap, weekly_heatmap_window
+from .weekly_rf_comparison import compare_weekly_rf, weekly_comparison_windows
 
 RF_SCHEMA = 1
 RF_EXT_SCHEMA = 3
 RF_CURRENT_SECONDS = 120
+_REPEAT_RF_CATALOG_LIMIT = 16384
+_RF_PHYSICAL_AP = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}",re.ASCII)
 
 
 class RFStore:
@@ -818,11 +825,17 @@ class RFStore:
                                         "at":max(times),"members":len(members)}
         return empty
 
-    def interference_rank(self, *, group, band, start, end, now, top, order, controllers=None, channel=None):
+    def interference_rank(self, *, group, band, start, end, now, top, order, controllers=None, channel=None,
+                          business_hours=False):
         """Rank currently retained confirmed raw interference (no historic rollup backfill)."""
         rank_by = {"max":"maximum", "mean":"average", "p95":"maximum", "current":"current_rank"}[order]
         constraints = ""
         args = [group,band,start,end]
+        if business_hours:
+            # Integer arithmetic for nonnegative RF epoch seconds, matching kst_business_hour.
+            constraints += """ AND ((i.sample_at+32400)/86400+3)%7<5
+                               AND (i.sample_at+32400)%86400>=32400
+                               AND (i.sample_at+32400)%86400<64800"""
         if channel is not None:
             constraints += " AND r.channel=?"
             args.append(channel)
@@ -864,6 +877,183 @@ class RFStore:
                   "p95":None,"peak":{"at":at,"channel":ch,"controller":gen,"source":"radio_summary"}},
                  "first_at":first,"last_at":last}
                 for rid,count,maximum,mean,current,at,ch,gen,first,last in values]
+
+    def _weekly_rf_read_db(self):
+        path = self.store._rf_reference_path("core.db")
+        return closing(self.store._open_conn(path, read_only=True, read_timeout_ms=150))
+
+    @staticmethod
+    def _weekly_rf_inputs(group, registered_slots):
+        if (not isinstance(group,str) or not 1 <= len(group) <= 128
+                or type(registered_slots) not in (tuple,list,set,frozenset)
+                or not 1 <= len(registered_slots) <= 128
+                or any(not isinstance(slot,str) or not 1 <= len(slot) <= 64 for slot in registered_slots)):
+            raise ValueError("RF group unavailable")
+        return tuple(sorted(set(registered_slots)))
+
+    def _weekly_rf_members(self, db, group, slots, endpoint_proofs=None):
+        required = ("rf_generations_v1", "rf_membership_v1", "rf_retired_generations_v1")
+        if not self._available(db) or not all(self._has_table(db, name) for name in required):
+            raise ValueError("RF group unavailable")
+        # Only exact currently registered, nonretired generations with an open
+        # interval in this group. A display slot never inherits its old owner's samples.
+        placeholders = ",".join("?" for _ in slots)
+        rows = db.execute(f"""
+            SELECT g.generation,m.start_at,g.slot,g.proof_key FROM rf_generations_v1 g
+            JOIN rf_membership_v1 m ON m.controller=g.generation
+            WHERE g.slot IN ({placeholders}) AND m.group_id=? AND m.end_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM rf_retired_generations_v1 r WHERE r.generation=g.generation)
+            ORDER BY g.generation LIMIT 129
+        """, (*slots,group)).fetchall()
+        if endpoint_proofs is not None:
+            salt = db.execute("SELECT value FROM metadata WHERE key='rf_proof_salt'").fetchone()
+            if not salt or not isinstance(salt[0],str):
+                raise ValueError("RF group unavailable")
+            valid = []
+            for gen, stamp, slot, saved in rows:
+                proof = endpoint_proofs.get(slot)
+                if not proof or not isinstance(saved,str):
+                    continue
+                host, fingerprint = proof
+                payload = f"rf-gen-v1|{slot}|{host}|{fingerprint}".encode("utf-8")
+                expected = hmac.new(salt[0].encode("ascii"), payload, hashlib.sha256).hexdigest()
+                if fingerprint and hmac.compare_digest(saved,expected):
+                    valid.append((gen,stamp,slot,saved))
+            rows = valid
+        scope = tuple((gen,stamp) for gen,stamp,_,_ in rows)
+        if (not scope or len(scope) > len(slots)
+                or len({key for key,_ in scope}) != len(scope)
+                or any(not isinstance(gen,str) or not 1 <= len(gen) <= 192
+                       or type(stamp) is not int or stamp<0 for gen,stamp in scope)):
+            raise ValueError("RF group unavailable")
+        return scope
+
+    def weekly_rf_scope(self, group, registered_slots, *, endpoint_proofs=None):
+        """Internal exact generation proof for an authenticated weekly request/cache."""
+        slots = self._weekly_rf_inputs(group, registered_slots)
+        if not self._exists():
+            raise ValueError("RF group unavailable")
+        with self._weekly_rf_read_db() as db:
+            return self._weekly_rf_members(db, group, slots, endpoint_proofs)
+
+    def weekly_rf_heatmap(self, *, group, band, now, registered_slots, issued_scope, threshold=75, business_hours=False, endpoint_proofs=None):
+        slots = self._weekly_rf_inputs(group, registered_slots)
+        start, end = weekly_heatmap_window(now)
+        if band not in ("5GHz","2.4GHz") or type(business_hours) is not bool or not self._exists():
+            raise ValueError("invalid weekly RF request")
+        with self._weekly_rf_read_db() as db:
+            db.execute("BEGIN")  # Read-only snapshot binds scope and rollup rows.
+            scope = self._weekly_rf_members(db, group, slots, endpoint_proofs)
+            if scope != issued_scope:
+                raise ValueError("weekly RF scope changed")
+            scope_by_hour = {at: tuple(gen for gen, since in scope if since <= at)
+                             for at in range(start,end,3600)}
+            rows = Rollups(RawHistory(db,initialize=False),initialize=False).closed_hour_coverage(
+                group=group,band=band,start=start,end=end,admitted_hours=scope_by_hour,threshold=threshold,
+            )
+        self._recheck_weekly_rf_scope(group, slots, scope, endpoint_proofs)
+        return weekly_heatmap(now, rows, business_hours=business_hours)
+
+    def _recheck_weekly_rf_scope(self, group, slots, scope, endpoint_proofs):
+        # Revoke a just-reassigned cohort instead of publishing an old snapshot.
+        try:
+            current = self.weekly_rf_scope(group, slots, endpoint_proofs=endpoint_proofs)
+        except ValueError:
+            raise ValueError("weekly RF scope changed") from None
+        if current != scope:
+            raise ValueError("weekly RF scope changed")
+
+    def weekly_rf_comparison(self, *, group, band, now, registered_slots, issued_scope,
+                             threshold=75, business_hours=False, endpoint_proofs=None):
+        """Read both calendar ranges in one authorized snapshot and decode budget."""
+        slots = self._weekly_rf_inputs(group, registered_slots)
+        (start,end),(prior,prior_end) = weekly_comparison_windows(now)
+        if (band not in ("5GHz","2.4GHz") or type(business_hours) is not bool
+                or number(threshold,0,100) is None or not self._exists()):
+            raise ValueError("invalid weekly RF request")
+        offset = start-prior
+        with self._weekly_rf_read_db() as db:
+            db.execute("BEGIN")
+            scope = self._weekly_rf_members(db, group, slots, endpoint_proofs)
+            if scope != issued_scope:
+                raise ValueError("weekly RF scope changed")
+            common = {}
+            for at in range(start,end,3600):
+                day = kst_day(at)
+                if business_hours and not kst_business_hour(day,(at-day)//3600):
+                    continue
+                # Current-only owners never inflate this week's side. Both
+                # reads need the exact same continuously admitted members.
+                owners = tuple(gen for gen,since in scope if since<=at-offset)
+                if owners:
+                    common[at] = owners
+            rows, history = (), ()
+            if common:
+                roll = Rollups(RawHistory(db,initialize=False),initialize=False)
+                budget = ClosedHourReadBudget()
+                rows = roll.closed_hour_coverage(group=group,band=band,start=start,end=end,
+                                                  admitted_hours=common,threshold=threshold,read_budget=budget)
+                history = roll.closed_hour_coverage(group=group,band=band,start=prior,end=prior_end,
+                                                     admitted_hours={at-offset:owners for at,owners in common.items()},
+                                                     threshold=threshold,read_budget=budget)
+        self._recheck_weekly_rf_scope(group, slots, scope, endpoint_proofs)
+        return compare_weekly_rf(now,rows,history,business_hours=business_hours)
+
+    def weekly_rf_recurrent_aps(self, *, group, band, now, registered_slots, issued_scope,
+                                threshold=75, business_hours=False, endpoint_proofs=None):
+        """Rank the same proven physical AP across closed group-specific Radio hours."""
+        slots = self._weekly_rf_inputs(group, registered_slots)
+        start,end = weekly_heatmap_window(now)
+        if (band not in ("5GHz","2.4GHz") or type(business_hours) is not bool
+                or number(threshold,0,100) is None or not self._exists()):
+            raise ValueError("invalid weekly RF request")
+        with self._weekly_rf_read_db() as db:
+            db.execute("BEGIN")
+            scope = self._weekly_rf_members(db,group,slots,endpoint_proofs)
+            if scope != issued_scope:
+                raise ValueError("weekly RF scope changed")
+            owners_now = frozenset(gen for gen,_ in scope)
+            catalog, capacity = {}, False
+            if self._has_table(db, "rf_radio_catalog_v1"):
+                rows = db.execute("""
+                    SELECT substr(radio,1,193),substr(ap_id,1,161),substr(ap_name,1,129),
+                           radio_slot,substr(last_controller,1,193),last_at
+                    FROM rf_radio_catalog_v1 WHERE group_id=? ORDER BY radio LIMIT ?
+                """, (group,_REPEAT_RF_CATALOG_LIMIT+1))
+                for i,(rid,ap,name,slot,generation,at) in enumerate(rows):
+                    if i == _REPEAT_RF_CATALOG_LIMIT:
+                        capacity = True
+                        break
+                    if (generation in owners_now and isinstance(ap,str) and _RF_PHYSICAL_AP.fullmatch(ap)
+                            and type(slot) is int and 0<=slot<=255 and rid==f"{ap}:{slot}"
+                            and type(at) is int and start<=at<=now
+                            and isinstance(name,str) and 1<=len(name.strip())<=128 and len(name)<=128
+                            and not any(ord(c)<32 or 127<=ord(c)<160 for c in name)):
+                        catalog[rid] = (ap,name,generation,at)
+
+            def project(at, owners, coverage):
+                samples = []
+                for rid,observed,congested in coverage:
+                    record = catalog.get(rid)
+                    if (record is None or record[2] not in owners or record[3]<at):
+                        return None  # Unattributed positive evidence makes the hour unverifiable.
+                    samples.append((record[0],rid,record[1],observed,congested))
+                return samples
+
+            hours = {}
+            for at in range(start,end,3600):
+                day = kst_day(at)
+                if not business_hours or kst_business_hour(day,(at-day)//3600):
+                    hours[at] = tuple(gen for gen,since in scope if since<=at)
+            available = () if capacity else Rollups(
+                RawHistory(db,initialize=False),initialize=False,
+            ).project_closed_hours(group=group,band=band,start=start,end=end,
+                                   admitted_hours=hours,threshold=threshold,projector=project)
+            result = rank_repeat_rf_aps(now,available,business_hours=business_hours)
+            if capacity:
+                result.update(status="capacity",candidate_count=None,rows=[])
+        self._recheck_weekly_rf_scope(group,slots,scope,endpoint_proofs)
+        return result
 
     def rank(self, *, group, allowed_groups, band, start, end, max_step=86400, historical_members=False, **options):
         """No implicit 'all groups'; caller provides authorized groups for this store."""

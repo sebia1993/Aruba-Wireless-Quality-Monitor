@@ -1,5 +1,6 @@
 import re
 import unittest
+from unittest.mock import patch
 
 from awqm.operations_shell import operations_shell
 
@@ -12,7 +13,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(re.findall('data-view="([^"]+)"', nav),
                              ['overview', 'observations', 'settings'])
             self.assertEqual(re.findall('data-settings-tab="([^"]+)"', page),
-                             ['devices', 'groups', 'account', 'collection', 'display', 'data', 'advanced'])
+                             ['devices', 'groups', 'account', 'collection', 'display', 'hang', 'data', 'advanced'])
+            self.assertIn('data-settings-tab="hang">AP 행 관찰</button>', page)
             for old in ['operations', 'admin', 'noc']:
                 self.assertIn(f'data-view="{old}"', page)
             self.assertIn('품질·장애', nav)
@@ -30,3 +32,14 @@ class ConsoleTests(unittest.TestCase):
         scope = 'c' * 64
         self.assertIn(f'data-preference-scope="{scope}"', operations_shell(
             desktop=False, role='operator', preference_scope=scope).decode())
+
+    def test_runtime_version_applies_to_both_hosts_and_ignores_invalid_text(self):
+        for desktop in (True, False):
+            with patch("awqm.operations_shell.__version__", "2.3.4-rc.5", create=True):
+                page = operations_shell(desktop=desktop, role="operator").decode()
+            self.assertIn('id="awqm-runtime-version" class="app-runtime-version">AWQM v2.3.4-rc.5</span>', page)
+            self.assertIn('id="awqm-settings-version" class="app-runtime-version" hidden>현재 AWQM 버전: v2.3.4-rc.5</p>', page)
+            with patch("awqm.operations_shell.__version__", "<img src=FIXTURE-SENTINEL>", create=True):
+                page = operations_shell(desktop=desktop, role="operator").decode()
+            self.assertNotIn("FIXTURE-SENTINEL", page)
+            self.assertIn("현재 AWQM 버전: 미확인", page)

@@ -32,12 +32,15 @@ def _valid(row):
     return row.metric=="clients" and type(row.value) is int and row.value>=0
 
 
+RF_EXPORT_ROW_CAP = 1000
+
+
 def rankings(samples, *, group, band="5GHz", start, end, top=10, order="max",
              controller=None, channel=None, threshold=75, pairing_seconds=30,
              freshness_seconds=120):
     """Rank Radio, not names or controllers; do not infer historical membership."""
     if (not group or band not in {"5GHz","2.4GHz"} or start>=end or
-            top not in (10,20,50,100) or order not in {"current","max","mean","p95"} or
+            top not in (10,20,50,100,RF_EXPORT_ROW_CAP+1) or order not in {"current","max","mean","p95"} or
             number(threshold,0,100) is None or pairing_seconds<0 or freshness_seconds<0):
         raise ValueError("invalid RF range")
     samples=tuple(samples)

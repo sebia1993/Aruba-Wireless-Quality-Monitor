@@ -101,6 +101,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertEqual(monitor.ownership_state(), "idle")
         self.assertEqual(self.diag.status()["disk_level"], "critical")
+        self.assertEqual(self.diag.history_storage(), {"suspended": True, "reason": "disk_low"})
 
     def test_disk_guard_stays_paused_near_limit_and_recovers_without_new_writer(self):
         available = [50_000_000_000]
@@ -216,6 +217,8 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.diag.view().page()["total"],0)
         self.assertEqual(self.diag.status()["storage_error"],"OperationalError")
         self.assertFalse(self.diag.status()["writer_active"])
+        self.assertEqual(self.diag.history_storage(), {"suspended": True, "reason": "write_unavailable"})
+        self.assertEqual(self.diag.collector_health()["history_storage"], self.diag.history_storage())
 
     def test_disconnect_job_journal_error_is_reported_and_drain_continues(self):
         shell = Session()

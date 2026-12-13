@@ -8,6 +8,56 @@ from awqm.ap_focus_history import APFocusHistory, FocusConflict
 
 
 class APFocusHistoryTests(TestCase):
+    def test_desktop_alias_backup_keeps_old_labels_and_rechecks_exact_scope(self):
+        import hashlib
+        import hmac
+        from awqm.ap_alias_backup import decode_alias_backup, encode_alias_backup
+        with TemporaryDirectory() as folder:
+            h=APFocusHistory(Path(folder)/"focus.db",lambda:100)
+            raw_a,raw_b,raw_c=("a"*64,"b"*64,"c"*64)
+            ref_a,ref_b,ref_c=("1"*64,"2"*64,"3"*64)
+            current={ref_a:raw_a,ref_b:raw_b,ref_c:raw_c}
+            sign=lambda proof:hmac.digest(b"private test key",proof,hashlib.sha256).hex()
+            h.set_location(raw_a,"북관")
+            h.set_location(raw_b,"legacy/private/location")
+            h.set_location(raw_c,"유지")
+            active=h.track(raw_a,"AP-A","북관","5GHz")
+            raw,unsafe=h.export_location_backup(lambda:current)
+            self.assertEqual(unsafe,1)
+            self.assertEqual(decode_alias_backup(raw),{ref_a:"북관",ref_c:"유지"})
+            self.assertNotIn(raw_a.encode(),raw)
+            incoming=encode_alias_backup({ref_a:"새 북관",ref_b:"새 남관"})
+            plan=h.preview_location_backup(lambda:current,sign,incoming,"replace")
+            self.assertEqual((plan["changes"],plan["unavailable"]),(1,1))
+            self.assertEqual(h.preview_location_backup(lambda:current,sign,incoming,"merge")["changes"],0)
+            with self.assertRaisesRegex(FocusConflict,"stale_ap_alias_backup"):
+                h.restore_location_backup(lambda:{ref_a:raw_c,ref_b:raw_b},sign,incoming,"replace",plan["revision"])
+            self.assertEqual(h.current(raw_a)["location"],"북관")
+            h.set_location(raw_a,"동시 변경")
+            with self.assertRaisesRegex(FocusConflict,"stale_ap_alias_backup"):
+                h.restore_location_backup(lambda:current,sign,incoming,"replace",plan["revision"])
+            fresh=h.preview_location_backup(lambda:current,sign,incoming,"replace")
+            self.assertEqual(h.restore_location_backup(lambda:current,sign,incoming,"replace",fresh["revision"]),
+                             {"changed":1,"unavailable":1})
+            self.assertEqual(h.detail(active["id"])["location"],"새 북관")
+            self.assertEqual(h.locations()[raw_b],"legacy/private/location")
+            self.assertEqual(h.locations()[raw_c],"유지")
+
+    def test_preview_location_subset_reads_only_requested_fingerprints(self):
+        with TemporaryDirectory() as folder:
+            h = APFocusHistory(Path(folder)/"focus.db", lambda: 100)
+            a, b, c = ("a"*64, "b"*64, "c"*64)
+            h.set_location(a, "1층")
+            h.set_location(b, "2층")
+            self.assertEqual(h.locations_for((b,b,c)), {b:"2층"})
+            self.assertEqual(h.locations_for(()), {})
+            with self.assertRaises(ValueError):
+                h.locations_for(("malformed",))
+            with self.assertRaises(ValueError):
+                h.locations_for(tuple(f"{i:064x}" for i in range(201)))
+            h.set_location(b, "")
+            self.assertEqual(h.locations_for((b,)), {})
+
     def test_cross_band_one_run_notes_latest_edit_and_local_reopen(self):
         with TemporaryDirectory() as folder:
             now = [100]

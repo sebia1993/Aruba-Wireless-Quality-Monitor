@@ -4,12 +4,28 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 from tools.browser_device_validation import server
+from tools.ui3_routes import expand_advanced_settings
 
 
 def verify(browser):
     with TemporaryDirectory() as root, server(root) as (base, token, devices):
         page = browser.new_page(viewport={"width": 1366, "height": 768})
-        page.goto(base + "#settings=" + token)
+        def notice_response(response):
+            if not response.url.endswith("/api/desktop/devices") or response.request.method != "POST":
+                return False
+            return response.request.post_data_json.get("action") == "dashboard_release_notice"
+        with page.expect_response(notice_response) as fresh:
+            page.goto(base + "#settings=" + token)
+        assert fresh.value.json()["changes"] == []
+        notice = page.get_by_role("region", name="업데이트 변경사항")
+        expect(notice).to_have_count(0)
+        with devices.profiles._database() as db:
+            db.execute("UPDATE dashboard_versions SET version='0.1.0' WHERE scope='desktop'")
+        page.reload()
+        expect(notice.locator("li")).to_have_count(3)
+        notice.get_by_role("button", name="확인").click()
+        expect(notice).to_have_count(0)
+        page.reload()
         page.locator("#device-nav [data-view=settings]").click()
         page.locator("#wizard-manual").click()
         bar = page.locator("#settings-draft-actions")
@@ -41,6 +57,17 @@ def verify(browser):
         page.locator("[data-settings-tab=collection]").click()
         interval = page.locator("#interval")
         expect(interval).to_have_value("60")
+        for seconds in (300, 120, 60):
+            preset = page.locator(f"[data-poll-seconds='{seconds}']")
+            preset.click()
+            expect(interval).to_have_value(str(seconds))
+            expect(preset).to_have_attribute("aria-pressed", "true")
+            page.locator("#save-interval").click()
+            expect(page.locator("#save-interval")).to_be_disabled()
+            assert devices.profiles.poll_interval() == seconds
+        assert devices.profiles.poll_interval() == 60
+        assert not devices.monitor.requests
+        expect(notice).to_have_count(0)
         interval.fill("61")
         expect(bar).to_be_visible()
         bar.get_by_role("button", name="되돌리기", exact=True).click()
@@ -89,6 +116,36 @@ def verify(browser):
         page.locator("[data-settings-tab=collection]").click()
         expect(interval).to_have_value("62")
         expect(page.locator("#alerts-enabled")).to_be_checked()
+        def open_retention():
+            expand_advanced_settings(page)
+            page.locator('[data-settings-tab="data"]').click()
+
+        open_retention()
+        days = page.get_by_label("로컬 Radio 원시 이력 보관 기간")
+        save_days = page.get_by_role("button", name="보관 기간 저장", exact=True)
+        expect(days).to_have_value("")
+        expect(save_days).to_be_disabled()
+        assert devices.raw_history_choice.get() is None
+        for choice in (7, 14, 30, None):
+            previous = devices.raw_history_choice.get()
+            selected = str(choice) if choice is not None else ""
+            days.select_option(selected)
+            assert devices.raw_history_choice.get() == previous
+            with page.expect_response(lambda response:
+                    response.url.endswith("/api/desktop/devices") and response.request.method == "POST"
+                    and response.request.post_data_json.get("action") == "raw_history_days") as saved:
+                save_days.click()
+            assert saved.value.ok and devices.raw_history_choice.get() == choice
+            page.reload()
+            open_retention()
+            expect(days).to_have_value(selected)
+            expect(save_days).to_be_disabled()
+        assert not devices.monitor.requests
+        page.locator("#nav [data-view=observations]").click()
+        page.locator('#obs-hub [data-obs-tab="client"]').click()
+        expect(page.locator("#obs-hub")).to_contain_text("단말 로밍 이력 미측정")
+        expect(page.locator("#obs-hub")).to_contain_text("관리자 인증")
+        assert not devices.monitor.requests
         page.close()
 
 

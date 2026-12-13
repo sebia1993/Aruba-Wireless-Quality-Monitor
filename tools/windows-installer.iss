@@ -132,3 +132,14 @@ begin
   if not Result and not UninstallSilent then
     MsgBox('서비스를 등록 해제한 후 프로그램을 제거하세요.', mbInformation, MB_OK);
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  RunKey, Saved: String;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if RegQueryStringValue(HKCU, RunKey, 'AWQM Desktop', Saved) and
+     (CompareText(Saved, '"' + ExpandConstant('{app}\AWQM.exe') + '" --start-in-tray') = 0) then
+    RegDeleteValue(HKCU, RunKey, 'AWQM Desktop');
+end;

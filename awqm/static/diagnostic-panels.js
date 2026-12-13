@@ -12,6 +12,7 @@ window.AwqmDiagnosticPanels = (() => {
       invalidate,
       isExpired,
       queueReportDownload,
+      copyTextButton,
       radioBoundaryLabel,
       portBoundaryLabel,
       jobLabels,
@@ -253,9 +254,11 @@ window.AwqmDiagnosticPanels = (() => {
         return label;
       };
       let p = 1, serial = 0;
-      input.placeholder = "보호된 단말 ID (전체 조회는 공란)";
+      input.placeholder = "단말 MAC 또는 보호 ID (전체 조회는 공란)";
       input.maxLength = 32;
-      input.setAttribute("aria-label", "보호된 단말 ID");
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", "단말 MAC 또는 보호된 단말 ID");
       async function load() {
         const attempt = ++serial;
         pager.replaceChildren();
@@ -287,7 +290,12 @@ window.AwqmDiagnosticPanels = (() => {
             conflict: "역할 관측 충돌",
             not_applicable_or_unverified: "터널 모드 미확인 또는 비대상"
           };
-          if (d.rows.length) {
+          if (d.timeline) {
+            const labels = {observed:"접속 AP 관측",ap_changed:"접속 AP 변경",gap:"관측 공백 후",unverified:"AP 연결 미검증"};
+            out.replaceChildren(el("p",d.total ? "저장된 단말 접속 이력 "+d.total+"건 (시간순)" : "선택한 범위에 저장된 단말 접속 이력이 없습니다."));
+            if(d.rows.length)out.append(table(["첫 관측","최근 관측","접속 AP","관측 결과"],
+              d.rows.map(row=>[kst(row.first_at),kst(row.last_at),row.ap_name,labels[row.ap_observation]])));
+          } else if (d.rows.length) {
             out.append(table(
               ["보호 ID", "AP", "대역", "AAC", "A-UAC 관측", "S-UAC 관측", "UAC 판정 상태", "관측 유형", "첫 관측", "최근 관측"],
               d.rows.map(r => [
@@ -312,7 +320,7 @@ window.AwqmDiagnosticPanels = (() => {
           pager.replaceChildren(prev, el("span", p + " / " + Math.max(1, Math.ceil(d.total / d.size)) + " · " + d.total + "건"), next);
         } catch (e) {
           if (!isExpired() && panel.isConnected && attempt === serial) {
-            out.textContent = e.message === "invalid" ? "최근 30일 이내의 시각 범위, 보호 ID 또는 SSID를 확인하세요." : "관리자 권한 필요 또는 이력 조회 불가";
+            out.textContent = e.message === "invalid" ? "최근 30일 이내의 시각 범위, 단말 MAC, 보호 ID 또는 SSID를 확인하세요." : "관리자 권한 필요 또는 이력 조회 불가";
           }
         } finally {
           if (attempt === serial) button.disabled = false;
@@ -320,8 +328,8 @@ window.AwqmDiagnosticPanels = (() => {
       }
       button.addEventListener("click", () => { p = 1; load(); });
       panel.setAttribute("aria-label", "보호된 단말 접속 이력");
-      panel.append(el("h3", "보호된 단말 접속 이력"), el("p", "관리자 전용 · 수집 대상 WLC의 접속 관측을 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
-        field("보호된 단말 ID", input), field("정확한 SSID", network), field("시작 시각 KST", start), field("종료 시각 KST", end), button, out, pager);
+      panel.append(el("h3", "보호된 단말 접속 이력"), el("p", "단말 MAC을 입력하면 승인된 로컬 이력에서 AP 이동을 시간순으로 조회합니다. 시각을 비우면 최근 30일을 조회합니다."),
+        field("단말 MAC 또는 보호된 단말 ID", input), field("정확한 SSID", network), field("시작 시각 KST", start), field("종료 시각 KST", end), button, out, pager);
       return panel;
     }
 
@@ -1115,7 +1123,7 @@ window.AwqmDiagnosticPanels = (() => {
       const days = value.retention_days || {};
       const mib = n => Number.isSafeInteger(n) && n >= 0 ? (n / 1048576).toFixed(1) + " MiB" : "미확인";
       root.append(el("p", "유지보수 상태: " + (statuses[value.status] || "미확인") + " · 최근 시도 " + kst(value.last_attempt)),
-        el("p", value.core_only ? "자동 백업과 장기 집계는 꺼져 있습니다. 기존 데이터와 백업은 유지됩니다." : "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
+        el("p", value.core_only ? (days.raw ? "만료된 Radio 원시 이력은 집계와 백업을 확인한 뒤 정리합니다." : "자동 백업과 장기 집계는 꺼져 있습니다. 기존 데이터와 백업은 유지됩니다.") : "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
         el("p", "데이터 디스크: " + (levels[value.disk_level] || "미확인") + " · 백업 디스크: " + (levels[value.backup_disk_level] || "미확인")),
         el("p", "최근 점검 시점 SQLite 파일 합계 " + mib(value.database_bytes) + " · 데이터 여유 " + mib(value.data_free_bytes) + " · 백업 여유 " + mib(value.backup_free_bytes)),
         el("p", "데이터 보존: " + (value.retention_enabled ? "보호된 정책 승인됨" : "자동 삭제 비활성") + " · 최근 시도 " + kst(value.last_retention_attempt)),
@@ -1279,7 +1287,281 @@ window.AwqmDiagnosticPanels = (() => {
       const headStatus = el("small", "클러스터 목록 확인 중…");
       head.append(headStatus);
       const body = el("div");
-      root.append(head, body);
+      const weekly = el("section", null, "rf-weekly-section");
+      weekly.id = "rf-weekly-heatmap";
+      weekly.hidden = true;
+      const weeklyButton=el("button","7일 혼잡 히트맵 보기");
+      weeklyButton.type="button";
+      const weeklyCompare=el("button","이번 주·지난주 비교");
+      weeklyCompare.type="button";
+      const recurrentButton=el("button","반복 혼잡 AP Top 5");
+      recurrentButton.type="button";
+      const weeklyButtons=[weeklyButton,weeklyCompare,recurrentButton];
+      const weeklyBiz=el("input");
+      weeklyBiz.type="checkbox";
+      const businessOptions=new URLSearchParams(location.search).getAll("biz_hours");
+      weeklyBiz.checked=businessOptions.length===1&&businessOptions[0]==="1";
+      const weeklyBizLabel=el("label");
+      weeklyBizLabel.append(weeklyBiz," 평일 업무시간만");
+      const weeklyControls=el("div",null,"pager");
+      weeklyControls.append(...weeklyButtons,weeklyBizLabel);
+      const weeklyScope=el("p",null,"rf-note"),weeklyStatus=el("p",null,"rf-note"),weeklyOutput=el("div");
+      weeklyStatus.setAttribute("role","status");
+      weekly.append(el("h4","RF 혼잡 이력"),weeklyScope,weeklyControls,weeklyStatus,weeklyOutput);
+      root.append(head,weekly,body);
+      let weeklyKey="",weeklySerial=0,weeklyGroup=null;
+      const weekdays=["월","화","수","목","금","토","일"];
+      const dayLabel=new Intl.DateTimeFormat("ko-KR",{timeZone:"Asia/Seoul",month:"numeric",day:"numeric"});
+      const int=(n,lo,hi)=>Number.isSafeInteger(n)&&n>=lo&&n<=hi;
+      const scopeKey=g=>g?JSON.stringify([g.group,state.band,(g.member_slots||[]).slice().sort()]):"";
+      function resetWeekly(note){
+        weeklySerial++;
+        weeklyButtons.forEach(button=>{button.disabled=false;});
+        weeklyOutput.replaceChildren();
+        weeklyStatus.textContent=note;
+      }
+      function syncWeekly(group){
+        weeklyGroup=group||null;
+        weekly.hidden=!group;
+        if(group)weeklyScope.textContent=(group.label||group.confirmed_label||"선택 클러스터")+" · "+state.band+
+          " · 그룹 전체 · 순위 화면의 WLC·채널·기간 필터와 별도";
+        const key=scopeKey(group);
+        if(key!==weeklyKey){
+          weeklyKey=key;
+          resetWeekly("버튼을 눌러 오늘을 제외한 최근 7일을 확인합니다.");
+        }
+      }
+      function changeBusinessHours(enabled){
+        if(isExpired()||!root.isConnected)return;
+        weeklyBiz.checked=enabled;
+        const url=new URL(location.href);
+        if(enabled)url.searchParams.set("biz_hours","1");
+        else url.searchParams.delete("biz_hours");
+        history.replaceState(history.state,"",url.pathname+url.search+url.hash);
+        resetWeekly("범위가 바뀌었습니다. 다시 조회해 주세요.");
+        state.lastRanking=null;
+        if(state.groupId)void loadRankings();
+      }
+      weeklyBiz.onchange=()=>changeBusinessHours(weeklyBiz.checked);
+      function renderWeekly(data,business,{label,band,active}){
+        const {start,end,threshold,days,coverage}=data||{};
+        if(data?.tz!=="KST"||data.basis!=="observed_radio_seconds"||data.business_hours!==business||
+          !int(start,0,253402268400)||!int(end,1,253402268400)||end-start!==7*86400||
+          !int(threshold,0,100)||!Array.isArray(days)||days.length!==7||
+          !int(coverage?.eligible_hours,0,168)||!int(coverage?.observed_hours,0,coverage.eligible_hours)||
+          !int(coverage?.unknown_hours,0,168)||!int(coverage?.withheld_hours,0,168)||
+          coverage.observed_hours+coverage.unknown_hours+coverage.withheld_hours!==coverage.eligible_hours){
+          throw Error("invalid weekly RF grid");
+        }
+        const scroll=el("div",null,"table-wrap rf-weekly-scroll");
+        scroll.setAttribute("role","region");
+        scroll.setAttribute("aria-label","요일과 시간별 RF 혼잡 히트맵");
+        scroll.tabIndex=0;
+        const grid=el("table"), caption=el("caption","요일 × 시간 (KST) · 관측 시간 중 채널 사용률 "+threshold+"% 이상 비중");
+        grid.append(caption);
+        const header=grid.createTHead().insertRow();
+        const hourText=hour=>String(hour).padStart(2,"0")+":00";
+        ["요일 · 날짜",...Array.from({length:24},(_,h)=>hourText(h))].forEach(label=>{
+          const th=el("th",label);th.scope="col";header.append(th);
+        });
+        const tbody=grid.createTBody(),dates=new Set(),pngCells=[];
+        days.forEach((day,index)=>{
+          const first=day?.day_start;
+          if(day?.weekday!==index||!int(first,start,end-1)||(first-start)%86400||dates.has(first)||
+             !Array.isArray(day.hours)||day.hours.length!==24)throw Error("invalid weekly RF day");
+          dates.add(first);
+          const tr=tbody.insertRow(), th=el("th",weekdays[index]+" · "+dayLabel.format(first*1000));
+          th.scope="row";tr.append(th);
+          const pngRow={label:th.textContent,cells:[]};pngCells.push(pngRow);
+          day.hours.forEach((cell,h)=>{
+            if(cell?.at!==first+h*3600)throw Error("invalid weekly RF hour");
+            const td=tr.insertCell();
+            const value=cell.congested_percent, hasValue=cell.state==="observed"&&Number.isFinite(value)&&value>=0&&value<=100;
+            const status=hasValue ? value+"%" : ({unknown:"미측정",withheld:"보류",excluded:"제외"}[cell.state]||"미확인");
+            td.textContent=status;
+            td.dataset.rfHeat=hasValue?(value>=50?"high":value>0?"some":"zero"):"neutral";
+            const measured=hasValue&&int(cell.observed_radio_seconds,1,2**31-1)&&int(cell.congested_radio_seconds,0,cell.observed_radio_seconds)
+              ? " · 혼잡 "+cell.congested_radio_seconds+" / 관측 "+cell.observed_radio_seconds+" Radio·초":"";
+            pngRow.cells.push({status,tone:td.dataset.rfHeat});
+            td.title=kst(cell.at)+" KST · "+status+measured;
+            td.setAttribute("aria-label",td.title);
+          });
+        });
+        scroll.append(grid);
+        const help=el("p","각 칸은 실제 관측된 여러 Radio의 시간을 합친 비중입니다. 0%는 관측했으나 기준을 넘지 않았다는 뜻이고, 미측정·보류·제외는 0%가 아닙니다. 실제 장애 시간은 아닙니다.","rf-note");
+        const api=window.AwqmUnified;
+        const png=api.operatorPngButton("히트맵 PNG 저장",{
+          kind:"heatmap",width:1232,height:500,active:()=>scroll.isConnected&&active(),
+          paint:ctx=>{
+            const first=api.operatorAbsoluteKst(start),last=api.operatorAbsoluteKst(end);
+            if(!first||!last)return false;
+            ctx.fillStyle="#111827";ctx.font="bold 24px sans-serif";
+            ctx.fillText("AWQM · 최근 7일 무선 혼잡 히트맵",24,34,1180);
+            ctx.font="16px sans-serif";
+            ctx.fillText("구역 "+api.operatorPngLabel(label)+" · "+api.operatorPngLabel(band)+" · "+first+" ~ "+last+" (종료 제외)",24,65,1180);
+            ctx.fillText("혼잡 기준 "+threshold+"% · 관측 "+coverage.observed_hours+"/"+coverage.eligible_hours+
+              "시간"+(business?" · 평일 09:00~18:00 KST":""),24,91,1180);
+            ctx.font="12px sans-serif";ctx.textAlign="center";
+            const dx=44,dy=42,x=135,y=139;
+            for(let h=0;h<24;h++)ctx.fillText(hourText(h),x+h*dx+dx/2,126,dx-2);
+            const colors={high:"#fecaca",some:"#fef3c7",zero:"#dcfce7",neutral:"#e5e7eb"};
+            pngCells.forEach((row,day)=>{
+              const top=y+day*dy;
+              ctx.fillStyle="#111827";ctx.fillText(row.label,73,top+25,112);
+              row.cells.forEach(({status,tone},h)=>{
+                const left=x+h*dx;
+                ctx.fillStyle=colors[tone];ctx.fillRect(left,top,dx-2,dy-2);
+                ctx.fillStyle="#111827";ctx.fillText(status,left+(dx-2)/2,top+25,dx-5);
+              });
+            });
+            ctx.textAlign="left";ctx.font="14px sans-serif";ctx.fillStyle="#374151";
+            ctx.fillText("0%: 관측 후 기준 이내 · 미측정·보류·제외: 값 없음 · 혼잡 비중은 장애 시간이 아닙니다.",24,467,1180);
+            return true;
+          }
+        });
+        return {scroll,help,png,range:kst(start)+" ~ "+kst(end)+" KST (종료 시각 제외)",coverage};
+      }
+      function renderWeekComparison(data,business,active){
+        const {current,previous,coverage,threshold,status}=data||{};
+        const maxStamp=253402268400,maxDuration=168*(2**31-1);
+        const period=p=>int(p?.start,0,maxStamp)&&int(p?.end,p.start,maxStamp)&&p.end-p.start<=7*86400&&
+          ((p?.observed_radio_seconds===null&&p?.congested_radio_seconds===null)||
+           (int(p?.observed_radio_seconds,1,maxDuration)&&int(p?.congested_radio_seconds,0,p.observed_radio_seconds)));
+        const descriptions={
+          no_elapsed_hours:"이번 주의 완료된 시간대가 아직 없습니다.",
+          no_eligible_hours:"현재 범위에 완료된 업무시간이 없습니다.",
+          partial_coverage:"두 주 모두 관측된 시간만 아래에 합산했습니다. 전체 증감률은 표시하지 않습니다.",
+          unequal_coverage:"두 주의 시간대별 관측량이 달라 전체 증감률은 표시하지 않습니다.",
+          zero_baseline:"지난주 기준이 0이라 증감률을 계산할 수 없습니다.",
+          compared:"같은 시간대와 같은 관측량으로 비교했습니다."
+        };
+        if(data?.tz!=="KST"||data.basis!=="observed_radio_seconds"||data.business_hours!==business||
+          !int(threshold,0,100)||!period(current)||!period(previous)||current.start-previous.start!==7*86400||
+          current.end-previous.end!==7*86400||!int(coverage?.eligible_hours,0,168)||
+          !int(coverage?.matched_hours,0,coverage.eligible_hours)||!int(coverage?.unequal_hours,0,coverage.matched_hours)||
+          !int(coverage?.unknown_hours,0,168)||!int(coverage?.withheld_hours,0,168)||
+          coverage.matched_hours+coverage.unknown_hours+coverage.withheld_hours!==coverage.eligible_hours||
+          !Object.hasOwn(descriptions,status)||(status==="compared"&&!Number.isFinite(data.change_percent))){
+          throw Error("invalid weekly RF comparison");
+        }
+        const content=el("div");
+        content.id="rf-week-comparison";
+        const signed=value=>(value>0?"+":"")+String(value);
+        const duration=value=>value===null?"미확인":value.toLocaleString("ko-KR")+" Radio·초";
+        const row=(label,p)=>[label,kst(p.start)+" ~ "+kst(p.end)+" KST",
+          duration(p.observed_radio_seconds),duration(p.congested_radio_seconds)];
+        content.append(el("p",descriptions[status],"rf-note"),
+          el("p","같은 시간대 "+coverage.matched_hours+"/"+coverage.eligible_hours+
+            "시간 · 미측정 "+coverage.unknown_hours+" · 보류 "+coverage.withheld_hours+
+            " · 관측량이 다른 시간 "+coverage.unequal_hours,"rf-note"));
+        if(coverage.matched_hours>0){
+          content.append(table(["기간","시간 범위 (종료 시각 제외)","관측 시간","혼잡 시간"],
+            [row("이번 주",current),row("지난주",previous)],false));
+        }
+        if(status==="compared")content.append(el("p","혼잡 시간 증감 "+signed(data.change_percent)+"%"));
+        if((status==="compared"||status==="zero_baseline")&&Number.isSafeInteger(data.delta_radio_seconds))
+          content.append(el("p","혼잡 시간 차이 "+signed(data.delta_radio_seconds)+" Radio·초"));
+        content.append(el("p","사용률 "+threshold+"% 이상인 관측 시간의 합입니다. 여러 Radio의 시간을 합산하며, 서비스 장애 시간은 아닙니다.","rf-note"));
+        const absolute=window.AwqmUnified?.operatorAbsoluteKst;
+        const dates=[current.start,current.end,previous.start,previous.end].map(t=>absolute?.(t));
+        if(copyTextButton&&dates.every(Boolean)){
+          const scope=state.band==="2.4GHz"?"2.4 GHz":"5 GHz";
+          const copyLines=[
+            "[AWQM] 주간 RF 혼잡 · 선택 그룹 · "+scope+" · "+(business?"평일 09:00~18:00 KST":"전체 시간 KST")+
+              " · 사용률 "+threshold+"% 이상 (종료 시각 제외)",
+            "이번 주 "+dates[0]+" ~ "+dates[1]+" · 혼잡 "+duration(current.congested_radio_seconds)+
+              " / 관측 "+duration(current.observed_radio_seconds),
+            "지난주 "+dates[2]+" ~ "+dates[3]+" · 혼잡 "+duration(previous.congested_radio_seconds)+
+              " / 관측 "+duration(previous.observed_radio_seconds),
+            "같은 시간대 "+coverage.matched_hours+"/"+coverage.eligible_hours+"시간 · 미측정 "+coverage.unknown_hours+
+              " · 보류 "+coverage.withheld_hours+" · 관측량 불일치 "+coverage.unequal_hours,
+            (status==="compared"?"증감 "+signed(data.change_percent)+"%":
+              "증감률 보류: "+descriptions[status])+" · 서비스 장애 시간 아님",
+          ].join("\n");
+          content.append(copyTextButton("주간 핵심 5줄 복사",()=>copyLines,{
+            hint:"현재 비교 범위의 수치만 복사합니다. 장비명·주소·원문은 제외합니다.",
+            active:()=>content.isConnected&&active(),
+          }));
+        }
+        return content;
+      }
+      function renderRecurrentAps(data,business){
+        const {start,end,threshold,coverage,status,rows,candidate_count:count}=data||{};
+        if(data?.tz!=="KST"||data.basis!=="affected_hours_and_radio_seconds"||data.business_hours!==business||
+           !int(start,0,253402268400)||!int(end,1,253402268400)||end-start!==7*86400||
+           !int(threshold,0,100)||!["capacity","partial_coverage","observed_coverage"].includes(status)||
+           !int(coverage?.eligible_hours,0,168)||!int(coverage?.observed_hours,0,168)||
+           !int(coverage?.unknown_hours,0,168)||!int(coverage?.withheld_hours,0,168)||
+           coverage.observed_hours+coverage.unknown_hours+coverage.withheld_hours!==coverage.eligible_hours||
+           !Array.isArray(rows)||rows.length>5||
+           (status==="capacity"?(count!==null||rows.length!==0):(!int(count,rows.length,8192)||rows.length!==Math.min(count,5)))){
+          throw Error("invalid recurrent RF ranking");
+        }
+        const result=el("div");
+        result.id="rf-recurrent-aps";
+        result.append(el("p",kst(start)+" ~ "+kst(end)+" KST (종료 시각 제외) · 사용률 "+threshold+"% 이상","rf-note"),
+          el("p",coverage.observed_hours+"/"+coverage.eligible_hours+"시간 관측 · 미측정 "+
+            coverage.unknown_hours+" · 보류 "+coverage.withheld_hours,"rf-note"));
+        if(status==="capacity"){
+          result.append(el("p","분석 한도를 넘겨 순위를 표시하지 않습니다.","rf-note"));
+        }else{
+          if(status==="partial_coverage")
+            result.append(el("p","일부 시간대만 확인됐습니다. 미측정·보류 시간은 정상으로 보지 않습니다.","rf-note"));
+          if(!rows.length)result.append(el("p","확인된 자료에서 두 시간대 이상 혼잡이 반복된 AP가 없습니다.","rf-note"));
+          else {
+            const shown=rows.map((row,index)=>{
+              const limit=168*16384*3600;
+              if(typeof row?.ap_name!=="string"||!row.ap_name.trim()||row.ap_name.length>128||
+                !int(row.observed_hours,2,coverage.observed_hours)||!int(row.congested_hours,2,row.observed_hours)||
+                !int(row.observed_radio_seconds,1,limit)||!int(row.congested_radio_seconds,1,row.observed_radio_seconds)||
+                !int(row.latest_congested_hour,start,end-1))throw Error("invalid recurrent RF row");
+              return [index+1,row.ap_name,row.congested_hours+"시간대 / "+row.observed_hours+"시간대 관측",
+                row.congested_radio_seconds.toLocaleString("ko-KR")+" Radio·초",kst(row.latest_congested_hour)+" KST"];
+            });
+            result.append(table(["순위","AP","혼잡 시간대","혼잡 시간 합계","마지막 혼잡 시간대"],shown,false));
+          }
+        }
+        result.append(el("p","AP 하나의 여러 Radio가 같은 시간대에 혼잡해도 시간대는 한 번만 셉니다. 혼잡 시간 합계는 여러 Radio의 관측 시간을 더한 값이며 서비스 장애 시간이 아닙니다.","rf-note"));
+        return result;
+      }
+      async function readWeekly(mode){
+        if(isExpired()||!root.isConnected||!weeklyGroup||weeklyButtons.some(button=>button.disabled))return;
+        const business=weeklyBiz.checked, kind=weeklyKey, serial=++weeklySerial;
+        const query=new URLSearchParams({group:weeklyGroup.group,band:state.band});
+        if(business)query.set("biz_hours","1");
+        const active=()=>!isExpired()&&root.isConnected&&weeklySerial===serial&&scopeKey(weeklyGroup)===kind;
+        weeklyButtons.forEach(button=>{button.disabled=true;});
+        weeklyOutput.replaceChildren();
+        const endpoints={
+          comparison:["/api/rf/weekly-comparison?","이번 주·지난주 RF 혼잡 비교"],
+          recurrent:["/api/rf/recurrent-aps?","반복 혼잡 AP Top 5"],
+          heatmap:["/api/rf/weekly-heatmap?","시간별 RF 요약"]
+        };
+        const [path,label]=endpoints[mode];
+        weeklyStatus.textContent=label+" 조회 중입니다.";
+        try{
+          const result=await request(path+query);
+          if(!active())return;
+          if(mode!=="heatmap"){
+            weeklyOutput.append(mode==="comparison"?renderWeekComparison(result,business,active):renderRecurrentAps(result,business));
+            weeklyStatus.textContent=label+(business?" · 평일 09:00~18:00":"");
+          }else{
+            const parts=renderWeekly(result,business,{
+              label:weeklyGroup.label||weeklyGroup.confirmed_label,band:state.band,active,
+            });
+            weeklyOutput.append(parts.scroll,parts.help,parts.png);
+            weeklyStatus.textContent=parts.range+" · "+parts.coverage.observed_hours+"/"+parts.coverage.eligible_hours+
+              "시간 관측"+(business?" · 평일 09:00~18:00":"");
+          }
+        }catch{
+          if(active())weeklyStatus.textContent="이 그룹·대역에서 주간 요약을 조회할 수 없습니다.";
+        }finally{
+          if(active())weeklyButtons.forEach(button=>{button.disabled=false;});
+        }
+      }
+      weeklyButton.onclick=()=>readWeekly("heatmap");
+      weeklyCompare.onclick=()=>readWeekly("comparison");
+      recurrentButton.onclick=()=>readWeekly("recurrent");
 
       const reasonMap = window.AwqmUnified?.radioReasonLabel || (c => c || "미확인");
       const presetLabels = {
@@ -1305,6 +1587,7 @@ window.AwqmDiagnosticPanels = (() => {
           q.set("start", String(state.customStart));
           q.set("end", String(state.customEnd));
         }
+        if (weeklyBiz.checked) q.set("biz_hours","1");
         if (state.controller) q.set("controller", state.controller);
         if (state.channel) q.set("channel", String(state.channel));
         for (const [k, v] of Object.entries(extra)) {
@@ -1313,7 +1596,7 @@ window.AwqmDiagnosticPanels = (() => {
         return q;
       }
 
-      function renderRankingTable(rows, metricKey, title, peerLabel) {
+      function renderRankingTable(rows, metricKey, title, peerLabel, threshold) {
         const sec = el("div", null, "rf-table-section");
         sec.append(el("h4", title + " (" + rows.length + "개)"));
         if (!rows.length) {
@@ -1328,27 +1611,56 @@ window.AwqmDiagnosticPanels = (() => {
         const wrap = el("div", null, "table-wrap");
         const tbl = el("table");
         tbl.dataset.rfTable = metricKey;
-        const thead = tbl.createTHead().insertRow();
-        for (const h of headers) {
-          const th = el("th", h);
-          th.scope = "col";
-          thead.append(th);
+        tbl.id = "rf-ranking-" + metricKey;
+        // Keep exports in their original schema order. Display the exact
+        // operator preset first; the remaining fields retain their old order.
+        const basic = [0, 1, 3, 5, 10, 6, 7, 8, 11];
+        const order = [...basic, ...headers.map((_,i)=>i).filter(i=>!basic.includes(i))];
+        const details = [];
+        const expandedMetrics = state.expandedRankingMetrics ??= new Set();
+        const toggle = el("button", null, "rf-ranking-toggle");
+        toggle.type = "button";
+        toggle.dataset.rfDetailToggle = metricKey;
+        toggle.setAttribute("aria-controls", tbl.id);
+        function setDetailVisibility(expanded) {
+          for (const cell of details) cell.hidden = !expanded;
+          toggle.textContent = expanded ? "상세 7열 접기" : "상세 7열 보기";
+          toggle.setAttribute("aria-label", title + " · " + toggle.textContent);
+          toggle.setAttribute("aria-expanded", String(expanded));
         }
+        toggle.addEventListener("click", () => {
+          if (expandedMetrics.has(metricKey)) expandedMetrics.delete(metricKey);
+          else expandedMetrics.add(metricKey);
+          setDetailVisibility(expandedMetrics.has(metricKey));
+        });
+        const showThreshold = metricKey === "utilization" && Number.isFinite(threshold) &&
+          threshold >= 0 && threshold <= 100;
+        const controls = el("div", null, "rf-ranking-tools");
+        controls.append(toggle);
+        if (showThreshold) controls.append(el("small", "최대 사용률 막대 · 기준 " +
+          fmtRfNum(threshold) + "% 이상은 혼잡 참고"));
+        const thead = tbl.createTHead().insertRow();
+        order.forEach((i, position) => {
+          const th = el("th", headers[i]);
+          th.scope = "col";
+          th.dataset.rfFieldIndex = String(i);
+          if (position >= basic.length) details.push(th);
+          thead.append(th);
+        });
         const tbody = tbl.createTBody();
         for (const row of rows) {
           const tr = tbody.insertRow();
           const m = row[metricKey] || {};
           const pk = m.peak || null;
           const peer = pk?.peer || null;
-          tr.insertCell().textContent = String(row.rank);
           const radioBtn = el("button", row.display_name || "Radio");
           radioBtn.type = "button";
           radioBtn.dataset.focusKey = (metricKey === "utilization" ? "rf-util-" : metricKey === "clients" ? "rf-client-" : "rf-interference-") + row.radio_token;
           radioBtn.addEventListener("click", () => callbacks.openRfRadio(state.groupId, row.radio_token, {
             band: state.band, preset: state.preset, start: state.customStart, end: state.customEnd, threshold: state.threshold,
           }));
-          tr.insertCell().append(radioBtn);
           const vals = [
+            String(row.rank), null,
             fmtRfNum(m.count),
             fmtRfNum(m.current),
             fmtRfNum(m.mean),
@@ -1364,15 +1676,36 @@ window.AwqmDiagnosticPanels = (() => {
             fmtRfNum(row.congested_seconds),
             fmtRfNum(row.observed_seconds),
           ];
-          for (const v of vals) tr.insertCell().textContent = v;
+          order.forEach((index, position) => {
+            const cell = tr.insertCell();
+            const value = vals[index];
+            if(index===1)cell.append(radioBtn);
+            else cell.textContent = value;
+            if (position >= basic.length) details.push(cell);
+            if (index !== 5 || !showThreshold || !Number.isFinite(m.max) || m.max < 0 || m.max > 100) return;
+            const reached = m.max >= threshold;
+            cell.dataset.rfThresholdState = reached ? "reached" : "below";
+            const explanation = "최대 사용률 " + value + "% · 기준 " + fmtRfNum(threshold) +
+              "% " + (reached ? "이상" : "미만") + " (관측 참고)";
+            cell.title = explanation;
+            cell.setAttribute("aria-label", explanation);
+            const track = el("span", null, "rf-threshold-track");
+            track.setAttribute("aria-hidden", "true");
+            track.style.setProperty("--rf-value", m.max + "%");
+            track.style.setProperty("--rf-threshold", threshold + "%");
+            cell.append(track);
+          });
         }
+        setDetailVisibility(expandedMetrics.has(metricKey));
         wrap.append(tbl);
-        sec.append(wrap);
+        sec.append(controls, wrap);
         return sec;
       }
 
       async function loadRankings(background = false) {
         if (isExpired() || !root.isConnected || !state.groupId) return;
+        const group = (state.groupsData?.groups || []).find(g=>g.group===state.groupId);
+        syncWeekly(group);
         const reqSeq = ++state.seq;
         const wantedGroup = state.groupId;
         root.dataset.rfLoading = "true";
@@ -1388,6 +1721,7 @@ window.AwqmDiagnosticPanels = (() => {
           if (isExpired() || !root.isConnected || reqSeq !== state.seq || data.group !== state.groupId || wantedGroup !== state.groupId) {
             return;
           }
+          if(data.business_hours!==weeklyBiz.checked) throw Error("RF business hours scope mismatch");
           if (background && root.contains(document.activeElement)) return false;
           state.lastRanking = data;
           headStatus.textContent = data.label + " · " + data.band + " · " + (presetLabels[data.preset] || data.preset) + " · 해상도 " + (data.resolution || "raw");
@@ -1414,6 +1748,7 @@ window.AwqmDiagnosticPanels = (() => {
       }
 
       function renderGroupPicker(groupsData) {
+        syncWeekly(null);
         const groups = groupsData.groups || [];
         headStatus.textContent = "확인된 클러스터 " + groups.length + "개 · 분석할 그룹을 선택하세요";
         const out = [
@@ -1457,7 +1792,18 @@ window.AwqmDiagnosticPanels = (() => {
       function renderControlsAndResults(groupsData, ranking) {
         const groups = groupsData?.groups || [];
         const activeGroup = groups.find(g => g.group === state.groupId) || null;
+        syncWeekly(activeGroup);
         const bar = el("div", null, "rf-filter-bar");
+        const workHours=el("input"),workHoursLabel=el("label","업무시간만 (평일 09:00~18:00 KST)");
+        workHours.type="checkbox";workHours.id="rf-filter-business-hours";workHours.checked=weeklyBiz.checked;
+        workHours.onchange=()=>changeBusinessHours(workHours.checked);
+        workHoursLabel.append(workHours);bar.append(workHoursLabel);
+        if(weeklyBiz.checked){
+          const recheck=el("button","업무시간 순위 새로 조회");recheck.type="button";
+          recheck.onclick=()=>{if(root.dataset.rfLoading!=="true")void loadRankings();};
+          bar.append(recheck);
+        }
+
 
         // 1. 그룹
         const gLabel = el("label", "그룹");
@@ -1652,6 +1998,8 @@ window.AwqmDiagnosticPanels = (() => {
           addItem("그룹 동시 접속 피크 (M05)", gcpText);
           addItem("분석 Radio / 최근 확인", fmtRfNum(ranking.analyzed_radios) + "개 · " + (cov.last_confirmed_kst || "미확인") + " KST");
           resultsHost.append(strip);
+          if(ranking.business_hours)resultsHost.append(el("p",
+            "평일 09:00~18:00 KST 관측만 순위와 파일에 반영합니다 (최대 30일, 18:00 제외). 순위는 요청할 때 갱신됩니다.","rf-note"));
 
           if (cov.withhold_reasons?.length) {
             resultsHost.append(el("p", "결측·보류·주의 안내: " + cov.withhold_reasons.map(reasonMap).join(" · "), "rf-note"));
@@ -1661,18 +2009,34 @@ window.AwqmDiagnosticPanels = (() => {
           }
 
           const expBar = el("div", null, "rf-export-bar");
-          const expQuery = buildParams();
-          const xlsxLink = el("a", "Excel(.xlsx) 다운로드");
-          xlsxLink.id = "rf-export-xlsx";
-          xlsxLink.href = "/api/rf/export.xlsx?" + expQuery;
-          xlsxLink.download = "awqm-cluster-rf-report.xlsx";
-          queueReportDownload(xlsxLink);
-          const htmlLink = el("a", "HTML 보고서 다운로드");
-          htmlLink.id = "rf-export-html";
-          htmlLink.href = "/api/rf/export.html?" + expQuery;
-          htmlLink.download = "awqm-cluster-rf-report.html";
-          queueReportDownload(htmlLink);
-          expBar.append(xlsxLink, htmlLink, el("small", "표시 중인 동일 순위 스냅샷에서 내보냅니다 (추가 SSH 없음)."));
+          const expScope = el("select"), scopeLabel = el("label", "내보내기 범위 ");
+          expScope.id="rf-export-scope";
+          expScope.append(new Option("현재 필터 결과만","filtered"),
+            new Option("전체 데이터 (선택 그룹·대역·기간)","all"));
+          scopeLabel.append(expScope);
+          const description=el("small",null,"rf-note");
+          function updateDownloadScope(){
+            const all=expScope.value==="all";
+            const query=buildParams({scope:all?"all":"filtered",
+              preset:"custom",start:ranking.start,end:ranking.end});
+            if(all){query.delete("controller");query.delete("channel");}
+            const files=[
+              ["xlsx","Excel(.xlsx) 다운로드"],["csv","CSV 다운로드"],["html","HTML 보고서 다운로드"],
+            ].map(([extension, label])=>{
+              const link=el("a",label);
+              link.id="rf-export-"+extension;
+              link.href="/api/rf/export."+extension+"?"+query;
+              link.download="awqm-cluster-rf-report."+extension;
+              queueReportDownload(link);
+              return link;
+            });
+            description.textContent=all?
+              "선택 그룹·대역·기간은 유지하고 WLC·채널 및 Top 제한을 해제해 최대값 순으로 정렬합니다. 지표당 1,000행을 넘거나 조회 경계가 불완전하면 내보내지 않습니다.":
+              "현재 WLC·채널·순위 조건과 화면에 표시된 절대 조회 시각을 유지합니다. 추가 장비 접속은 없습니다.";
+            expBar.replaceChildren(scopeLabel,...files,description);
+          }
+          expScope.addEventListener("change",updateDownloadScope);
+          updateDownloadScope();
           resultsHost.append(expBar);
           const placement=el("section",null,"rf-table-section");
           placement.append(el("h4","그룹 현재 채널 분포"),el("p","선택한 그룹·대역의 최근 유효 서비스 Radio (기간 및 채널 필터와 별도).","rf-note"));
@@ -1690,7 +2054,7 @@ window.AwqmDiagnosticPanels = (() => {
             (ranking.order==="p95"?" 간섭률은 최대 기준 순위이며 P95는 미제공입니다.":""),"rf-note"));
 
           resultsHost.append(
-            renderRankingTable(ranking.utilization || [], "utilization", "채널 사용률(%) Top " + ranking.top, "상대 지표(단말 수)"),
+            renderRankingTable(ranking.utilization || [], "utilization", "채널 사용률(%) Top " + ranking.top, "상대 지표(단말 수)", ranking.threshold),
             renderRankingTable(ranking.clients || [], "clients",
               (ranking.order==="mean"?"평균 동시 단말 수(대)":"최대 동시 단말 수(대)") + " Top " + ranking.top,"상대 지표(사용률 %)"),
             renderRankingTable(ranking.interference || [],"interference","채널 간섭률(%) Top "+ranking.top,"상대 지표(미제공)")
@@ -1705,6 +2069,7 @@ window.AwqmDiagnosticPanels = (() => {
         state.groupsData = groupsData;
         const groups = groupsData.groups || [];
         if (!groups.length) {
+          syncWeekly(null);
           headStatus.textContent = "확인된 클러스터 없음";
           const items = [el("p", "확인된 클러스터별 RF 그룹이 아직 없습니다. 2대 이상 WLC가 상호 CONNECTED 멤버십을 보고하면 자동으로 분리 생성됩니다.", "rf-note")];
           if (groupsData.unconfirmed_controllers?.length) {
@@ -1733,7 +2098,8 @@ window.AwqmDiagnosticPanels = (() => {
           renderGroupPicker(groupsData);
           root.dataset.rfLoading = "false";
         } else {
-          const cached = state.lastRanking?.group === state.groupId ? state.lastRanking : null;
+          const cached = state.lastRanking?.group===state.groupId&&
+            state.lastRanking.business_hours===weeklyBiz.checked ? state.lastRanking : null;
           renderControlsAndResults(groupsData, cached);
           if (allowCachedRanking && cached) {
             root.dataset.rfLoading = "false";
@@ -1751,7 +2117,7 @@ window.AwqmDiagnosticPanels = (() => {
       let lastChecked = -Infinity, refreshing = false;
       async function refreshData(initial = false) {
         if (isExpired() || !root.isConnected || refreshing ||
-            (!initial && (root.dataset.rfLoading === "true" ||
+            (!initial && (weeklyBiz.checked || root.dataset.rfLoading === "true" ||
               root.contains(document.activeElement) || Date.now() - lastChecked < 15000))) return;
         lastChecked = Date.now();
         refreshing = true;

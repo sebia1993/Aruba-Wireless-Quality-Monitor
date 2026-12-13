@@ -24,6 +24,7 @@ def verify(browser):
             assert not devices.monitor.requests
             page.locator("#username").fill("fixture")
             page.locator("#password").fill(password)
+            page.once("dialog",lambda dialog: dialog.accept())
             page.locator("#wizard-test").click()
             expected = "passed" if approved else "failed"
             expect(page.locator("#wlc-connection-stages li").nth(1)).to_have_attribute("data-state", expected)
@@ -31,6 +32,12 @@ def verify(browser):
             assert not any(state["running"] for state in devices.monitor.states.values())
             expect(page.locator("#password")).to_have_value("")
             if approved:
+                checklist=page.locator("#wlc-connection-stages li")
+                expect(checklist).to_have_count(7)
+                expect(checklist.nth(3)).to_contain_text("권한 거부")
+                expect(checklist.nth(4)).to_contain_text("조회 성공")
+                expect(checklist.nth(5)).to_contain_text("조회 성공")
+                expect(checklist.nth(6)).to_contain_text("조회 권한 부족")
                 expect(wizard).to_have_attribute("data-step", "3")
                 page.locator("#wizard-start").click()
                 expect(page.locator("#heading")).to_have_text("종합 현황")

@@ -57,6 +57,7 @@ class Incidents:
             CREATE UNIQUE INDEX IF NOT EXISTS rf_incident_open_context
               ON rf_incidents(radio_id,context) WHERE ended_at IS NULL;
             CREATE INDEX IF NOT EXISTS rf_incident_recent ON rf_incidents(last_at DESC,incident_id);
+            CREATE INDEX IF NOT EXISTS rf_incident_first ON rf_incidents(first_at);
             CREATE INDEX IF NOT EXISTS rf_incident_prior_resolved
               ON rf_incidents(radio_id,context,controller,band,ended_at DESC,incident_id)
               WHERE state='RESOLVED' AND persistent_at IS NOT NULL;
@@ -556,7 +557,7 @@ class Incidents:
         row=c.execute("""SELECT incident_id FROM rf_incidents WHERE radio_id=? AND context=? AND ended_at IS NULL""",
             (radio_id,context)).fetchone()
         return row[0] if row else None
-    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band=""):
+    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band="",new_only=False):
         validate_filters(controller,band)
         if type(page) is not int or not 1<=page<=10000 or not 1<=size<=100 or status not in ("all","open","closed"):
             raise ValueError("invalid incident filter")
@@ -566,7 +567,9 @@ class Incidents:
             raise ValueError("invalid incident time range")
         if not isinstance(query, str) or len(query) > 128:
             raise ValueError("invalid incident search")
-        clause="last_at>=? AND first_at<?"
+        if type(new_only) is not bool or (new_only and end-start>86400):
+            raise ValueError("invalid new incident window")
+        clause="first_at>=? AND first_at<?" if new_only else "last_at>=? AND first_at<?"
         params = [start, end]
         if controller:
             clause += " AND controller=?"
@@ -770,6 +773,40 @@ class Incidents:
             or repeat["service_impact"]!="unverified"):
             raise ValueError("invalid recorded repeat observation")
         return True,repeat
+
+    def timeline_congestion_time(self, ident, radio_id, controller, band, *, start, end):
+        """One exact, confirmed RF-policy threshold observation, never a service cause."""
+        if (not isinstance(ident, str) or not IDENT.fullmatch(ident)
+                or not all(isinstance(value, str) and value for value in (radio_id, controller))
+                or band not in ("2.4GHz", "5GHz")
+                or type(start) is not int or type(end) is not int or not 0 <= start < end):
+            return None
+        try:
+            with self.transaction() as c:
+                row = c.execute("""
+                    SELECT i.persistent_at,e.evidence
+                    FROM rf_incidents i JOIN rf_incident_events e ON e.incident_id=i.incident_id
+                    WHERE i.incident_id=? AND i.radio_id=? AND i.controller=? AND i.band=?
+                      AND i.persistent_at>=? AND i.persistent_at<?
+                      AND e.at=i.persistent_at AND e.state='PERSISTENT'
+                      AND length(e.evidence)<=65536
+                    ORDER BY e.revision LIMIT 1
+                """,(ident,radio_id,controller,band,start,end)).fetchone()
+        except (RuntimeError, sqlite3.OperationalError):
+            return None
+        if row is None:
+            return None
+        stamp, encoded = row
+        try:
+            data = json.loads(encoded)
+        except (TypeError, ValueError, RecursionError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        value = data.get("utilization")
+        return stamp if (type(stamp) is int and data.get("observed_at")==stamp
+            and data.get("risk_status")=="PERSISTENT" and data.get("band")==band
+            and data.get("complete") is True and type(value) in (int,float) and 75<=value<=100) else None
 
     def capture_scope(self, ident, revision):
         """Return a private correlation key only for the evidence revision requested."""

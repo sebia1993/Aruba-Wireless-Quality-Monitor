@@ -18,22 +18,32 @@ from .web_config import tls_context
 from .diagnostic_exports import ExportDenied, prepare_export
 from .report_jobs import ReportJobs, ReportNotReady, ReportQueueFull
 from .audit import AuditLog
-from .display_settings import service_groups
+from .display_settings import service_groups, service_wlc_sites
 from .incidents import ReviewConflict
-from .operations_queries import READ_PATHS, query_fields, read_query
+from .operations_queries import (
+    AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, note_identity_payload, previous_rf_query, query_fields, read_query, target_id,
+    ap_capacity_response, ap_stability_response, floor_client_response, ap_asof_response, ap_weekday_response, operator_timeline_response, weekly_rf_response, wlc_daily_collection_scope, wlc_pin_identity_payload,
+)
 from .operations_capacity import Capacity
 from .operations_overview import summarize
 from .operations_shell import APP_ICON, operations_shell
 from .manual_jobs import ManualReservations,ReservationRejected,preset_snapshot
 from .operations import OperationConflict,OperationRejected
+from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
 from .http_bounds import BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
 from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
+from .ap_alias_backup import decode_alias_backup, encode_alias_backup
+from . import ap_pin_backup
+from . import hang_web
+from .service_config import load_hang_policy, set_hang_pilot
 
 STATIC = Path(__file__).with_name("static")
 COOKIE="__Host-awqm_session"
+_AP_ALIAS_BACKUP="/api/settings/ap-alias-backup"
+_AP_ALIAS_RESTORE_ROWS=10  # Fits the existing 8 KiB bounded form, even UTF-8.
 
 def certificate_status(expires_at, now):
     seconds_left=expires_at-now
@@ -129,7 +139,7 @@ class RestrictedTLS(ThreadingHTTPServer):
             try:self.shutdown_request(conn if conn is not None else request)
             finally:self.capacity.release()
 
-def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False):
+def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,wlc_site_names=None,wlc_site_error=False,wlc_note_proofs=None,command_timeline=None,ap_flap_timeline=None,service_config=None):
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     class Handler(BaseHTTPRequestHandler):
@@ -257,9 +267,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
             try:
                 expected = self._view_id()
                 s=auth.session(self._token(),view_id=expected,
-                               touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html","/api/rf/groups","/api/rf/rankings","/api/rf/radio","/api/rf/export.xlsx","/api/rf/export.html"))
+                               touch=path.path in ("/","/api/history","/api/history.csv","/api/history.html","/api/admin/status","/api/incidents","/api/incidents/as-of","/api/incident","/api/incident/summary","/api/incident/report.csv","/api/incident/report.html","/api/neighbors","/api/ap-radios","/api/observations/ap","/api/observations/clients","/api/observations/diagnostics","/api/association-history","/api/admin/collection","/api/admin/selected-history","/api/admin/cl02-history","/api/admin/cl02-history.csv","/api/admin/cl02-history.html","/api/rf/groups","/api/rf/rankings","/api/rf/radio","/api/rf/export.xlsx","/api/rf/export.html","/api/rf/export.csv"))
             except AuthDenied:
-                if self.path=="/":self._login()
+                if self.path.partition("?")[0]=="/":self._login()
                 else:self._json(401,{"error":"authentication_required"})
                 return
             if self.path == "/api/ui-session":
@@ -267,7 +277,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 self._send(204 if expected else 400)
                 return
             try:
-                if self.path=="/":
+                if self.path.partition("?")[0]=="/":
                     page = operations_shell(desktop=False, role=s.role, csrf=s.csrf, session_view=s.view_id,
                                             preference_scope=hashlib.sha256(("awqm-ui3:" + s.username).encode()).hexdigest())
                     self._send(200,page,"text/html; charset=utf-8")
@@ -278,11 +288,179 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
-                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js"):
+                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/portable-backup.js", "/hang-panel.js"):
                     self._send(200,(STATIC/self.path[1:]).read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
+                elif path.path=="/api/settings/note-identities":
+                    if not expected or s.role not in ("operator","admin"):
+                        self._json(401,{"error":"authentication_required"});return
+                    if interests is None:
+                        self._json(503,{"error":"memo_scope_unavailable"});return
+                    q=query_fields(path,{"kind"})
+                    if q["kind"]=="ap":
+                        refs=(interests.ap_note_id(s.username,physical)
+                              for physical in view.current_physical_alias_targets())
+                    elif q["kind"] in ("wlc","wlc-pins"):
+                        identities={target.id:interests.wlc_note_id(s.username,target.id,target.ip,
+                                    (wlc_note_proofs or {}).get(target.id,"")) for target in service_targets or ()}
+                        if q["kind"]=="wlc-pins":
+                            self._json(200,wlc_pin_identity_payload(identities));return
+                        refs=identities.values()
+                    else:
+                        raise ValueError("invalid memo scope")
+                    self._json(200,note_identity_payload(q["kind"],refs))
+                elif path.path==ap_pin_backup.ROUTE:
+                    if not expected or s.role not in ("operator","admin"):
+                        self._json(401,{"error":"authentication_required"});return
+                    if interests is None:
+                        self._json(503,{"error":"interests_unavailable"});return
+                    query_fields(path,())
+                    raw=interests.export_ap_pin_backup(s.username,view)
+                    self._attachment(("application/json; charset=utf-8",ap_pin_backup.FILENAME,raw))
+                elif path.path==_AP_ALIAS_BACKUP:
+                    if not expected or s.role not in ("operator","admin"):
+                        self._json(401,{"error":"authentication_required"});return
+                    if interests is None:
+                        self._json(503,{"error":"ap_alias_unavailable"});return
+                    query_fields(path,())
+                    raw=interests.export_ap_aliases(s.username,view)
+                    self._attachment(("application/json; charset=utf-8","AWQM-ap-location-aliases.json",raw))
+                elif path.path=="/api/observations/ap-alias":
+                    if not expected or s.role not in ("operator","admin"):
+                        self._json(401,{"error":"authentication_required"});return
+                    if interests is None:
+                        self._json(503,{"error":"ap_alias_unavailable"});return
+                    q=query_fields(path,{"anchor"})
+                    physical=view.current_physical_alias_target(target_id(q["anchor"]))
+                    if physical is None:
+                        self._json(404,{"error":"target_not_found"});return
+                    self._json(200,{"label":interests.ap_alias_lookup(s.username)(physical)})
+                elif (path.path == PREVIOUS_RF or path.path in WEEKLY_RF_PATHS):
+                    origin = "https://" + cfg.authority
+                    if (not expected or s.role not in ("operator","admin")
+                            or self.headers.get_all("Origin", []) not in ([], [origin])
+                            or self.headers.get_all("Sec-Fetch-Site", []) not in ([], ["same-origin"])):
+                        self._json(403,{"error":"access_denied"});return
+                    slots = tuple(t.id for t in service_targets or ())
+                    # A per-view authenticated grant, not a client-chosen query parameter.
+                    grant = f"service:{s.role}:{s.view_id}"
+                    if path.path in WEEKLY_RF_PATHS:
+                        status,result = weekly_rf_response(path, view, slots=slots, grant=grant)
+                    else:
+                        token, weekday, maintenance = previous_rf_query(path)
+                        status = 200
+                        result = view.previous_rf(token, controller_scope=slots, grant=grant,
+                                                  maintenance=maintenance, previous_weekday=weekday)
+                    try:
+                        current = auth.session(self._token(), view_id=expected, touch=False)
+                    except AuthDenied:
+                        self._json(401,{"error":"authentication_required"});return
+                    if (current.role, current.username, current.view_id) != (s.role, s.username, s.view_id):
+                        self._json(403,{"error":"access_denied"});return
+                    self._json(status,result)
+                elif path.path == OPERATOR_EVENT_TIMELINE:
+                    origin = "https://" + cfg.authority
+                    if (not expected or s.role not in ("operator","admin")
+                            or self.headers.get_all("Origin", []) not in ([], [origin])
+                            or self.headers.get_all("Sec-Fetch-Site", []) not in ([], ["same-origin"])):
+                        self._json(403,{"error":"access_denied"});return
+                    status, result = operator_timeline_response(
+                        path,view,slots=tuple(t.id for t in service_targets or ()),commands=command_timeline,
+                        flap_events=ap_flap_timeline or ap_intermittent_events,down_events=ap_loss_events,
+                    )
+                    try:
+                        current = auth.session(self._token(), view_id=expected, touch=False)
+                    except AuthDenied:
+                        self._json(401,{"error":"authentication_required"});return
+                    if (current.role, current.username, current.view_id) != (s.role, s.username, s.view_id):
+                        self._json(403,{"error":"access_denied"});return
+                    self._json(status,result)
+                elif path.path == AP_AS_OF:
+                    origin = "https://" + cfg.authority
+                    if (not expected or s.role not in ("operator","admin")
+                            or self.headers.get_all("Origin",[]) not in ([],[origin])
+                            or self.headers.get_all("Sec-Fetch-Site",[]) not in ([],["same-origin"])):
+                        self._json(403,{"error":"access_denied"});return
+                    status,result=ap_asof_response(path,view,tuple(t.id for t in service_targets or ()))
+                    try:
+                        current=auth.session(self._token(),view_id=expected,touch=False)
+                    except AuthDenied:
+                        self._json(401,{"error":"authentication_required"});return
+                    if (current.role,current.username,current.view_id)!=(s.role,s.username,s.view_id):
+                        self._json(403,{"error":"access_denied"});return
+                    self._json(status,result)
+                elif path.path in CLIENT_ANALYSIS_PATHS:
+                    origin = "https://" + cfg.authority
+                    if (not expected or s.role not in ("operator","admin")
+                            or self.headers.get_all("Origin",[]) not in ([],[origin])
+                            or self.headers.get_all("Sec-Fetch-Site",[]) not in ([],["same-origin"])):
+                        self._json(403,{"error":"access_denied"});return
+                    slots=frozenset(t.id for t in service_targets or ())
+                    active_analysis = {
+                        AP_CAPACITY: ("ap_capacity_candidates",ap_capacity_response),
+                        AP_STABILITY: ("ap_weekly_stability_sources",ap_stability_response),
+                        FLOOR_CLIENT_WEEK: ("ap_floor_client_week",floor_client_response),
+                    }
+                    method,respond=active_analysis.get(path.path,("ap_floor_clients",floor_client_response))
+                    def floor_lookup(slot,*scope):
+                        reader=getattr((workers or {}).get(slot),method,None)
+                        return reader(*scope) if slot in slots and callable(reader) else None
+                    status,result=respond(path,view,slots=slots,lookup=floor_lookup)
+                    try:
+                        current=auth.session(self._token(),view_id=expected,touch=False)
+                    except AuthDenied:
+                        self._json(401,{"error":"authentication_required"});return
+                    if (current.role,current.username,current.view_id)!=(s.role,s.username,s.view_id):
+                        self._json(403,{"error":"access_denied"});return
+                    self._json(status,result)
+                elif path.path == AP_WEEKDAY_CLIENTS:
+                    origin = "https://" + cfg.authority
+                    if (not expected or s.role not in ("operator","admin")
+                            or self.headers.get_all("Origin",[]) not in ([],[origin])
+                            or self.headers.get_all("Sec-Fetch-Site",[]) not in ([],["same-origin"])):
+                        self._json(403,{"error":"access_denied"});return
+                    slots=frozenset(t.id for t in service_targets or ())
+                    def weekday_lookup(slot,mac):
+                        if slot not in slots:
+                            return None
+                        reader=getattr((workers or {}).get(slot),"ap_weekday_clients",None)
+                        return reader(mac) if callable(reader) else None
+                    status,result=ap_weekday_response(path,view,weekday_lookup)
+                    self._json(status,result)
+                elif path.path == WLC_DAILY_COLLECTION:
+                    origin = "https://" + cfg.authority
+                    if (not expected or s.role not in ("operator","admin")
+                            or self.headers.get_all("Origin", []) not in ([], [origin])
+                            or self.headers.get_all("Sec-Fetch-Site", []) not in ([], ["same-origin"])):
+                        self._json(403,{"error":"access_denied"});return
+                    slot, days = wlc_daily_collection_scope(path)
+                    if not any(target.id == slot for target in (service_targets or ())):
+                        self._json(404,{"error":"unknown_controller"});return
+                    snapshot = getattr((workers or {}).get(slot), "daily_collection_snapshot", None)
+                    window = {"days":7} if days==7 else {}
+                    self._json(200,{"collection":snapshot(**window) if callable(snapshot) else None})
+                elif path.path in hang_web.READS:
+                    if s.role not in ("admin", "operator"):
+                        self._json(403, {"error": "access_denied"});return
+                    owners = {t.ip: t.id for t in service_config.targets} if service_config and path.path == "/api/hang/detail" else None
+                    code, data = hang_web.read(path, view, lambda event: audit.record(s.username, event), owners=owners)
+                    self._json(code, data)
+                elif path.path == "/api/hang/policy" and not path.query:
+                    if s.role not in ("admin", "operator"):
+                        self._json(403, {"error": "access_denied"});return
+                    if service_config is None:
+                        self._json(503, {"error": "service_owner_required"});return
+                    policy = load_hang_policy(service_config.root, service_config.hang_detection)
+                    roles = []
+                    for target in service_config.targets:
+                        gate = getattr((workers or {}).get(target.id), "role_gate", None)
+                        if gate:
+                            roles.append(hang_web.node_status(service_config.root, target.id, target.ip, gate, policy))
+                    self._json(200, {"enabled": policy.enabled, "mode": "shadow", "path": "PATH_C_PASSIVE_ONLY", "roles": roles})
                 elif path.path in READ_PATHS:
+                    def ap_note_ref(physical):
+                        return interests.ap_note_id(s.username, physical) if interests else None
                     def overview(active_view, filters):
                         svc_status = []
                         reg_ids = None
@@ -293,9 +471,22 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                 w = worker_map.get(target.id)
                                 pipe = getattr(w, "radio_pipeline_snapshot", None) if w is not None else None
                                 pipe = pipe if isinstance(pipe, dict) else {}
+                                rate = getattr(w, "collection_success", None)
+                                timeline = getattr(w, "collection_timeline", None)
+                                failures = getattr(w, "collection_failures", None)
+                                planned = getattr(w, "planned_maintenance_remaining", None)
+                                cpu_display = getattr(w, "cpu_display_snapshot", None)
+                                peak, routine_cpu = cpu_display() if callable(cpu_display) else (None, None)
                                 svc_status.append({
                                     "id": target.id,
+                                    "collection_success": rate() if callable(rate) else None,
+                                    "collection_timeline": timeline() if callable(timeline) else None,
+                                    "collection_failures": failures() if callable(failures) else None,
+                                    "daily_cpu_peak": peak, "routine_cpu": routine_cpu,
+                                    "planned_maintenance_seconds": reported_remaining_seconds(planned()) if callable(planned) else None,
                                     "display_group": (display_groups or {}).get(target.id),
+                                    "group_name": (wlc_site_names or {}).get(target.id),
+                                    "group_name_error": wlc_site_error,
                                     "display_group_error": display_group_error,
                                     "management_ip": target.ip if s.role == "admin" else None,
                                     "connected": bool(pipe.get("connected")),
@@ -304,9 +495,13 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                     "retry_after_seconds": pipe.get("retry_after_seconds"),
                                     "connection_error": pipe.get("connection_error"),
                                 })
-                        return summarize(active_view, filters, source="service", storage={"scope":"service"},
+                        result = summarize(active_view, filters, source="service", storage={"scope":"service"},
                                          controller_status=svc_status, registered_controllers=reg_ids,
-                                         capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin")
+                                         capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
+                                         ap_note_ref=ap_note_ref)
+                        if service_config is not None and s.role in ("operator", "admin"):
+                            result.update(hang_web.overview(active_view, service_config.root, service_config.hang_detection))
+                        return result
                     def command_periods():
                         outputs = []
                         for target in service_targets or ():
@@ -318,12 +513,55 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
                     }
+                    surge_targets = frozenset(t.id for t in service_targets or ())
+                    def ap_client_surge(controller, mac):
+                        if controller not in surge_targets:
+                            return None
+                        lookup = getattr((workers or {}).get(controller), "ap_client_surge_reference", None)
+                        return lookup(mac) if callable(lookup) else None
+                    def loss_lookup(lookup):
+                        if not callable(lookup):
+                            return None
+                        return lambda controller, key: lookup(controller, key) if controller in surge_targets else None
+                    def wlc_note_ids(rows):
+                        if not interests or not wlc_note_proofs:
+                            return {}
+                        visible = {slot for slot, _ in rows}
+                        return {target.id:interests.wlc_note_id(s.username,
+                                target.id, target.ip, wlc_note_proofs.get(target.id, ""))
+                                for target in service_targets or () if target.id in visible}
+                    def private_ap_alias_search():
+                        try:
+                            return interests.ap_alias_lookup(s.username)
+                        except (sqlite3.Error, OSError):
+                            return None  # Keep ordinary AP name search available.
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview,
-                                              source="service", role=s.role, desktop_cache=None,
+                                              source="service", role=s.role, desktop_cache=None, wlc_note_ids=wlc_note_ids, ap_note_ref=ap_note_ref,
+                                              service_ap_alias_search=private_ap_alias_search if
+                                              path.path=="/api/observations/aps" and expected and interests is not None
+                                              and s.role in ("operator","admin") else None,
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
                                               rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
-                                              command_periods=command_periods)
+                                              command_periods=command_periods,
+                                              ap_client_surge=ap_client_surge if path.path in (
+                                                  "/api/observations/aps", "/api/observations/ap",
+                                              ) else None,
+                                              ap_loss=loss_lookup(ap_loss) if path.path in (
+                                                  "/api/observations/aps", "/api/observations/ap",
+                                              ) else None,
+                                              ap_group_loss=loss_lookup(ap_group_loss) if path.path ==
+                                              "/api/observations/aps" else None,
+                                              ap_loss_events=(lambda slot: ap_loss_events(slot) if slot in surge_targets else ())
+                                              if path.path == "/api/observations/aps" and callable(ap_loss_events) else None,
+                                              ap_loss_service_slots=tuple(sorted(surge_targets)),
+                                              ap_intermittent=loss_lookup(ap_intermittent) if path.path in (
+                                                  "/api/observations/aps", "/api/observations/ap",
+                                              ) else None,
+                                              ap_intermittent_events=(lambda slot: ap_intermittent_events(slot) if slot in surge_targets else ())
+                                              if path.path == "/api/observations/aps" and callable(ap_intermittent_events) else None)
+                    if status == 200 and service_config and s.role in ("admin", "operator") and path.path in hang_web.ROW_ROUTES:
+                        hang_web.mark_rows(view, path.path, data, service_config.root, service_config.hang_detection)
                     self._json(status, data)
                 elif path.path in ("/api/report-jobs/status","/api/report-jobs/download"):
                     job_id=self._query(path,{"id"})["id"]
@@ -341,7 +579,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif path.path in ("/api/history.csv","/api/history.html","/api/incident/report.csv",
                                     "/api/incident/report.html","/api/incidents/manual-investigation.csv",
                                     "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html",
-                                    "/api/rf/export.xlsx","/api/rf/export.html"):
+                                    "/api/rf/export.xlsx","/api/rf/export.html","/api/rf/export.csv"):
                     rf_ctx = {
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
@@ -395,6 +633,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     audit.record(s.username,"selected_history")
                     self._json(200,view.selected_history_page(q["controller"],q["command"],
                                int(q["start"]),int(q["end"]),int(q.get("limit",20)),after))
+                elif self.path=="/api/admin/settings-audit":
+                    if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                    self._json(200,{"events":audit.recent_settings()})
                 elif self.path=="/api/admin/status":
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     audit.record(s.username,"admin_status")
@@ -440,6 +681,34 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)
                     self._json(202,{"id":job_id})
+                elif self.path == "/api/admin/controller-planned-maintenance":
+                    s = auth.session(self._token(), view_id=self._view_id())
+                    if s.role != "admin":
+                        self._json(403, {"error":"access_denied"});return
+                    d = self._form({"csrf", "id"},optional=("mode","undo","offer_undo"))
+                    if not d["csrf"].isascii() or not hmac.compare_digest(d["csrf"], s.csrf):
+                        raise AuthDenied("invalid csrf")
+                    permitted = next((t for t in service_targets or () if t.id == d["id"]), None)
+                    worker = (workers or {}).get(permitted.id) if permitted is not None else None
+                    change = getattr(worker, "set_planned_maintenance", None)
+                    if not callable(change):
+                        self._json(404, {"error": "unknown_controller"});return
+                    if set(d)=={"csrf","id","undo"}:
+                        restore=getattr(worker,"undo_planned_maintenance",None)
+                        remaining=restore(d["undo"],s.view_id,
+                            lambda:audit.record(s.username,UNDO_AUDIT_EVENT,permitted.id)) if callable(restore) else None
+                        if remaining is None:self._json(409,{"error":"maintenance_undo_unavailable"})
+                        else:self._json(200,{"remaining_seconds":remaining})
+                    elif (set(d) in ({"csrf","id","mode"},{"csrf","id","mode","offer_undo"}) and
+                            d["mode"] in AUDIT_EVENTS and d.get("offer_undo","1")=="1"):
+                        audit.record(s.username,AUDIT_EVENTS[d["mode"]],permitted.id)
+                        if "offer_undo" in d:
+                            remaining,receipt=change(d["mode"],undo_owner=s.view_id)
+                            payload={"remaining_seconds":remaining}
+                            if receipt:payload["undo_receipt"]=receipt
+                        else:payload={"remaining_seconds":change(d["mode"])}
+                        self._json(200,payload)
+                    else:raise ValueError("invalid WLC planned maintenance mode")
                 elif self.path in ("/api/admin/collection","/api/admin/collection/reauth"):
                     token=self._token()
                     s=auth.session(token,view_id=self._view_id())
@@ -472,6 +741,61 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if manual is None:raise ReservationRejected("manual_detail_disabled")
                     if reserve:self._json(200,manual.reserve(s.username,d["epoch"],d["request_id"],d["id"]))
                     else:self._json(200,manual.cancel(s.username,d["epoch"],d["receipt_id"]))
+                elif self.path == "/api/hang/paths":
+                    s = auth.session(self._token(), view_id=self._view_id())
+                    if s.role != "admin":
+                        self._json(403, {"error": "access_denied"});return
+                    form = self._form({"csrf", "id", "bulk", "targeted"})
+                    csrf = form.pop("csrf")
+                    if not csrf.isascii() or not hmac.compare_digest(csrf, s.csrf):
+                        self._json(403, {"error": "invalid_request"});return
+                    if service_config is None or stop is not None and stop.is_set():
+                        self._json(503, {"error": "service_owner_required"});return
+                    target = next((t for t in service_config.targets if t.id == form["id"]), None)
+                    gate = getattr((workers or {}).get(form["id"]), "role_gate", None)
+                    self._json(*hang_web.set_paths(service_config.root, getattr(target, "ip", None), gate,
+                                                   load_hang_policy(service_config.root, service_config.hang_detection),
+                                                   form, lambda event: audit.record(s.username, event)))
+                elif self.path in ("/api/hang/action", "/api/hang/policy", "/api/hang/role", "/api/hang/trust"):
+                    s = auth.session(self._token(), view_id=self._view_id())
+                    if s.role not in ("admin", "operator") or self.path != "/api/hang/action" and s.role != "admin":
+                        self._json(403, {"error": "access_denied"});return
+                    optional = hang_web.ACTION_FIELDS if self.path.endswith("/action") else ()
+                    required = {"csrf"} if optional else {"csrf", "id" if self.path.endswith(("/role","/trust")) else "enabled"}
+                    if self.path.endswith("/trust"):
+                        required.update(("public_key", "fingerprint"))
+                    form = self._form(required, optional=optional)
+                    csrf = form.pop("csrf")
+                    if not csrf.isascii() or not hmac.compare_digest(csrf, s.csrf):
+                        self._json(403, {"error": "invalid_request"});return
+                    if service_config is None or stop is not None and stop.is_set():
+                        self._json(503, {"error": "service_owner_required"});return
+                    if self.path.endswith("/policy"):
+                        if form["enabled"] not in ("true","false"):
+                            raise ValueError("invalid policy")
+                        enabled = form["enabled"] == "true"
+                        audit.record(s.username, "hang_policy")
+                        set_hang_pilot(service_config.root, enabled)
+                        self._json(200, {"enabled": enabled, "restart_required": True})
+                    elif self.path.endswith("/trust"):
+                        worker = (workers or {}).get(form["id"])
+                        if not getattr(worker, "role_gate", None):
+                            self._json(409, {"error": "hang_role_unavailable"});return
+                        audit.record(s.username, "hang_host_trust")
+                        self._json(200, worker.approve_role_key(form["public_key"], form["fingerprint"]))
+                    elif self.path.endswith("/role"):
+                        worker = (workers or {}).get(form["id"])
+                        if not getattr(worker, "role_gate", None):
+                            self._json(409, {"error": "hang_role_unavailable"});return
+                        audit.record(s.username, "hang_role_recheck")
+                        worker.recheck_role()
+                        self._json(202, {"queued": True})
+                    else:
+                        if form.get("action_type") == "REPORT" and not load_hang_policy(service_config.root, service_config.hang_detection).enabled:
+                            self._json(409, {"error": "hang_detection_disabled"});return
+                        status, result = hang_web.record_action(view.store, view, form, s.username,
+                                                                lambda event: audit.record(s.username,event))
+                        self._json(status, result)
                 elif self.path=="/api/incident/review":
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
@@ -481,13 +805,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     # decision and timestamp in one core transaction.
                     self._json(200,view.incident_review(d["id"],int(d["revision"]),d["request_id"],
                         s.username,d["verdict"],d["reason"],d["candidate"]))
+                elif self.path=="/api/dashboard-release-notice":
+                    s=auth.session(self._token(),view_id=self._view_id())
+                    d=self._form({"csrf"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    self._json(200,interests.dashboard_release_notice(s.username) if interests else {"changes":[]})
                 elif self.path=="/api/association-history/search":
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role!="admin":self._json(403,{"error":"access_denied"});return
                     d=self._form({"csrf","id","page","q","ssid","controller","band","start","end"})
                     if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
                     audit.record(s.username,"association_history")
-                    self._json(200,view.association_page(d["id"],int(d["page"]),query=d["q"],
+                    self._json(200,view.association_page(d["id"],int(d["page"]),query=d["q"],allow_mac=True,
                         ssid=d["ssid"],controller=d["controller"],band=d["band"],
                         start=int(d["start"]) if d["start"] else None,end=int(d["end"]) if d["end"] else None))
                 elif self.path=="/api/admin/radio-inventory/search":
@@ -500,6 +829,49 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,view.page(d["q"],int(d["page"]),int(d["size"]),controller=d["controller"],
                         band=d["band"],freshness=d["freshness"],risk_status=d["risk_status"],
                         inventory_ip=d["ip"],ap_group=d["group"]))
+                elif self.path==ap_pin_backup.ROUTE:
+                    expected=self._view_id()
+                    if not expected:raise AuthDenied("session view required")
+                    s=auth.session(self._token(),view_id=expected)
+                    if s.role not in ("operator","admin"):raise AuthDenied("role denied")
+                    d=self._form({"csrf","selection"},optional=("revision",))
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    if interests is None:raise InterestRejected("interests_unavailable",503)
+                    raw=d["selection"].encode("utf-8")
+                    if "revision" in d:
+                        result=interests.restore_ap_pin_backup(s.username,view,raw,d["revision"])
+                    else:
+                        result=interests.preview_ap_pin_backup(s.username,view,raw)
+                    self._json(200,result)
+                elif self.path==_AP_ALIAS_BACKUP:
+                    expected=self._view_id()
+                    if not expected:raise AuthDenied("session view required")
+                    s=auth.session(self._token(),view_id=expected)
+                    if s.role not in ("operator","admin"):raise AuthDenied("role denied")
+                    d=self._form({"csrf","mode","selection"},optional=("revision",))
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    if interests is None:raise InterestRejected("ap_alias_unavailable",503)
+                    options=decode_alias_backup(d["selection"].encode("utf-8"))
+                    if not 1<=len(options)<=_AP_ALIAS_RESTORE_ROWS or d["mode"] not in ("merge","replace"):
+                        raise ValueError("invalid alias selection")
+                    selection=encode_alias_backup(options)
+                    if "revision" in d:
+                        result=interests.restore_ap_aliases(s.username,view,selection,d["mode"],d["revision"])
+                    else:
+                        plan=interests.preview_ap_aliases(s.username,view,selection,d["mode"])
+                        result={"changes":len(plan["changes"]),"unavailable":plan["unavailable"],
+                                "revision":plan["revision"]}
+                    self._json(200,result)
+                elif self.path=="/api/observations/ap-alias":
+                    expected=self._view_id()
+                    if not expected:raise AuthDenied("session view required")
+                    s=auth.session(self._token(),view_id=expected)
+                    if s.role not in ("operator","admin"):raise AuthDenied("role denied")
+                    d=self._form({"csrf","anchor","label"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    if interests is None:raise InterestRejected("ap_alias_unavailable",503)
+                    changed=interests.set_ap_alias(s.username,target_id(d["anchor"]),d["label"],view)
+                    self._json(200,{"changed":changed})
                 elif self.path in ("/api/interests/add","/api/interests/add-ap","/api/interests/remove"):
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
@@ -701,7 +1073,27 @@ def diagnostic_wsgi_app(view, auth, audit, cfg, *, report_jobs, **options):
     return _diagnostic_wsgi(handler_for(view, auth, audit, cfg, **options), cfg, report_jobs)
 
 
-def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,operations=None,maintenance_status=None):
+def _configured_note_proofs(service_cfg):
+    """Read only the approved local trust file at listener startup."""
+    try:
+        from paramiko import HostKeys
+        path = service_cfg.known_hosts
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
+            return {}
+        keys = HostKeys(str(path))
+        proven = {}
+        for target in service_cfg.targets:
+            approved = keys.lookup(target.ip)
+            if approved:
+                fingerprints = sorted(hashlib.sha256(key.asbytes()).hexdigest() for key in approved.values())
+                if fingerprints:
+                    proven[target.id] = hashlib.sha256(":".join(fingerprints).encode("ascii")).hexdigest()
+        return proven
+    except Exception:
+        return {}  # Optional notes never change the real transport or block startup.
+
+
+def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,operations=None,maintenance_status=None,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,command_timeline=None,ap_flap_timeline=None):
     worker=workers[cfg.controller]
     target=next(t for t in service_cfg.targets if t.id==cfg.controller)
     verifier=CoordinatedVerifier(worker,gate,ArubaVerifier(target.ip,service_cfg.known_hosts),stop,operations=operations)
@@ -711,6 +1103,9 @@ def create_listener(cfg,service_cfg,workers,gate,view,stop,manual_enabled=False,
     manual=ManualReservations(view,workers,audit,stop,operations=operations) if manual_enabled else None
     interests=UserInterests(view.store.root/"interests.db")
     groups, group_error = service_groups(service_cfg)
+    sites, site_error = service_wlc_sites(service_cfg)
     return RestrictedTLS(cfg,handler_for(view,auth,audit,cfg,manual,operations,stop,
         maintenance_status=maintenance_status,interests=interests,service_targets=service_cfg.targets,
-        workers=workers,display_groups=groups,display_group_error=group_error),tls_context(cfg.cert,cfg.key))
+        workers=workers,display_groups=groups,display_group_error=group_error,wlc_site_names=sites,wlc_site_error=site_error,
+        wlc_note_proofs=_configured_note_proofs(service_cfg),
+        ap_loss=ap_loss,ap_group_loss=ap_group_loss,ap_loss_events=ap_loss_events,ap_intermittent=ap_intermittent,ap_intermittent_events=ap_intermittent_events,command_timeline=command_timeline,ap_flap_timeline=ap_flap_timeline,service_config=service_cfg),tls_context(cfg.cert,cfg.key))

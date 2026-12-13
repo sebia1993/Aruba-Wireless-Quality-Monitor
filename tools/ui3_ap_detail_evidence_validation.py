@@ -18,7 +18,7 @@ from awqm.ap_detail_cycle import DetailCycle,PollPolicy
 from awqm.ap_detail_evidence import AP,Channel,RFFrame
 from awqm.ap_detail_host import LocalAPDetailHost,Target
 from awqm.ap_detail_receipts import ReadScope,Received,from_receipts
-from tools.ui2_local_scale import ROWS,collected,local_server
+from tools.ui2_local_scale import local_server,wait_for_desktop_collection
 
 # Load only authored replay fixtures. They never ship in the installed app.
 import sys
@@ -250,11 +250,7 @@ def main():
         (config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf-8")
         devices.dispatch({"action":"start_all"})
         began=time.monotonic()
-        while not all(all(sources.get(k)==["parsed",v] for k,v in ROWS.items())
-                      for _,sources in collected(devices).values()):
-            if time.monotonic()-began>=55:
-                raise RuntimeError("synthetic collection did not reach readiness")
-            time.sleep(.1)
+        wait_for_desktop_collection(devices,began,first_limit=55)
         with sync_playwright() as pw:
             path=os.environ.get("AWQM_VALIDATION_CHROMIUM")
             browser=pw.chromium.launch(**({"executable_path":path} if path else {}))

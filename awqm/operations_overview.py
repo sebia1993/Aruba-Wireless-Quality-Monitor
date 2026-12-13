@@ -4,13 +4,15 @@ from heapq import nsmallest
 
 from .cluster import MEMBERSHIP_DISPLAY_GRACE, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT, PEER_DISPLAY_ALIGNMENT, cpu_display_max_age
 from .cluster_load import build_overview_load
+from .daily_cpu_peak import project_daily_cpu
 from .diagnostic_view import _quality_visible
 from .radio_attention import evaluate_current_candidate, evaluate_radio_observation_attention, summarize_radio_attention
 from .radio_observation_status import OBSERVATION_STATUSES, classify_radio_row
-from .search_filters import maintenance_id, maintenance_ids, matches
+from .search_filters import ap_name_matcher, maintenance_id, maintenance_ids, matches
 
 
 ATTENTION_LIMIT = 12
+AP_PREVIEW_LIMIT = 12
 CHANNEL_LIMIT = 80
 CONTROLLER_LIMIT = 100
 PRIORITY = {"PERSISTENT": 0, "DETECTED": 1, "WATCH": 2, "RECOVERING": 3}
@@ -187,9 +189,11 @@ def _topology_links_summary(cluster, now, visible_slots, last_cluster_links, *, 
     return confirmed, last_confirmed, withheld
 
 
-def operator_notification_snapshot(view, records, slots, states, *, now, available, publication_status):
+def operator_notification_snapshot(view, records, slots, states, *, now, available, publication_status, muted=()):
     """Complete, current AP reference snapshot; never infer recovery from absent rows."""
-    slots = tuple(sorted(set(slots)))
+    population = set(slots)
+    muted = population.intersection(muted)
+    slots = tuple(sorted(population - muted))
     if not available or publication_status != "ok" or not 1 <= len(slots) <= 64:
         return None
     samples = {}
@@ -207,6 +211,8 @@ def operator_notification_snapshot(view, records, slots, states, *, now, availab
     covered, danger = set(), set()
     for row, _, evidence in records:
         slot = row["controller"]
+        if slot in muted:
+            continue
         if (slot not in samples or row.get("freshness") != "observed"
                 or row["observed_at"] != samples[slot]
                 or evidence.get("status") not in ("normal_reference", "watch", "danger")
@@ -267,9 +273,50 @@ def operator_noc_candidates(records, *, available, now):
             "items": [card for _, card in nsmallest(48, best.values(), key=lambda value: value[0])]}
 
 
+def _wlc_site_summaries(roster, registered, scope, *, inventory, now, eligible,
+                        muted, clients, controller, states, risk_rows):
+    """Bounded snapshot reuse for exact configured site memberships."""
+    out = []
+    for name, slots in sorted(roster.items()):
+        summary = {"name": name, "slots": sorted(slots), "wlc": len(slots),
+                   "ap": None, "clients": None, "warnings": None}
+        out.append(summary)
+        if not eligible or not slots.issubset(scope) or slots & muted:
+            continue
+        seen = inventory.read(slots, now)
+        if seen is not None:
+            summary["ap"] = seen["total"]
+        full, single = clients.get("full") or {}, clients.get("scope") or {}
+        if (slots == registered == scope and clients.get("mode") == "full"
+                and full.get("coverage") == full.get("expected_controllers") == len(slots)):
+            summary["clients"] = full.get("active_clients")
+        elif (slots == {controller} and single.get("controller") == controller
+              and single.get("reason") == "single_controller_observed"):
+            summary["clients"] = single.get("active_clients")
+        warnings = 0
+        for slot in slots:
+            state = states.get(slot) or {}
+            total, checked, flagged = risk_rows.get(slot, (0, 0, 0))
+            if (not state.get("strict_fresh") or not state.get("connected")
+                    or state.get("observation_status") != "observed" or state.get("unidentified_radios") != 0
+                    or not (0 < total == checked == state.get("identified_radios"))):
+                break
+            warnings += flagged
+        else:
+            summary["warnings"] = warnings
+    return out
+
+
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
-              registered_controllers=None, capture_lookup=None):
+              registered_controllers=None, capture_lookup=None, ap_note_ref=None):
     query = filters.get("q", "").casefold()
+    ap_matches = ap_name_matcher(query)
+
+    def matches_query(row):
+        return (not query or any(query in str(row[k]).casefold()
+                                 for k in ("ap_name", "controller", "band", "channel", "id"))
+                or ap_matches(row["ap_name"]))
+
     controller, band = filters.get("controller", ""), filters.get("band", "")
     freshness, risk = filters.get("freshness", ""), filters.get("risk_status", "")
     group_id = filters.get("cluster_group", "")
@@ -306,6 +353,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     # resources. Hold one revision while aggregating the same private publication.
     with view.lock:
         meta = view.page(query, 1, 1, controller=controller, band=band, freshness=freshness, risk_status=risk)
+        source_revision = view.publication_revision
         now = int(view.clock())
         available = bool(meta.get("available"))
         pub_state, ctrl_map, _, _, _ = view._radio_observation_context(
@@ -313,6 +361,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         )
         view_registered, last_cluster_links, last_cluster_timing = view.cluster_continuity()
         last_cluster_load, active_ap_fallback = view.cluster_load_context(now)
+        registered_site_slots = set(registered_controllers if registered_controllers is not None
+                                    else (view_registered or ()))
+        site_names = {}
+        if 0 < len(registered_site_slots) <= 100:
+            site_names = {item["id"]: item["group_name"] for item in controller_status
+                          if item.get("group_name") and not item.get("group_name_error")
+                          and item.get("id") in registered_site_slots}
+        risk_by_site_slot = {}
         current_count = assessed_count = 0
         aps, controllers_with_rows = set(), set()
         service_rf_rows = []
@@ -322,15 +378,24 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         scoped_records = []
         candidate_records = []
         noc_records = []
+        preview_ready = available and pub_state.get("status") == "ok" and not meta.get("paused") and candidate_page is None
+        current_ap_owners = {}
+        ap_preview_rows = {}
         for row in view.rows:
+            physical = view.ap_index.get(row["id"])
+            if preview_ready and physical and row["freshness"] == "observed":
+                # Check before filters: WLC/group/band/name cannot mask a
+                # competing current owner of the same physical AP.
+                slot = row["controller"]
+                if current_ap_owners.setdefault(physical, slot) != slot:
+                    current_ap_owners[physical] = None
             if group_id and row["controller"] not in group_members:
                 continue
             if (matches(row, controller) and row["band"] in ("5GHz", "2.4GHz")
                     and row["id"] in view.ap_index
                     and (candidate_mode is None or (
                         matches(row, controller, band) and
-                        (not query or any(query in str(row[k]).casefold()
-                                          for k in ("ap_name", "controller", "band", "channel", "id")))
+                        matches_query(row)
                     ))):
                 cstate = ctrl_map.get(row["controller"])
                 cand = evaluate_current_candidate(row, now=now, publication=pub_state, controller=cstate)
@@ -349,15 +414,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                         cand_class, cand
                     ))
                     if (candidate_page is None and matches(row, controller, band)
-                            and (not query or any(query in str(row[k]).casefold()
-                                                 for k in ("ap_name", "controller", "band", "channel", "id")))
+                            and matches_query(row)
                             and (not freshness or freshness == (
                                 "observed" if available and row["freshness"] == "observed" else "stale_or_unconfirmed"))
                             and (not risk or cand_attested and row["risk_status"] == risk)):
                         noc_records.append((view.ap_index.get(row["id"]), row, cand))
             if not matches(row, controller, band):
                 continue
-            if query and not any(query in str(row[k]).casefold() for k in ("ap_name", "controller", "band", "channel", "id")):
+            if not matches_query(row):
                 continue
             current = available and row["freshness"] == "observed"
             attested = _quality_visible(row, not available, now)
@@ -397,9 +461,21 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             if not current:
                 continue
             current_count += 1
+            if slot in site_names:
+                evidence = risk_by_site_slot.setdefault(slot, [0, 0, 0])
+                evidence[0] += 1
+                if state != "UNKNOWN" and row_cls.get("strict_fresh") and row_cls.get("display_fresh"):
+                    evidence[1] += 1
+                    evidence[2] += int(state in ("PERSISTENT", "DETECTED", "WATCH"))
             service_rf_rows.append({key: row[key] for key in (
                 "id", "ap_name", "controller", "band", "channel", "observed_at", "utilization", "interference"
             )})
+            if (preview_ready and physical and row_cls["strict_fresh"] and row_cls["display_fresh"]
+                    and row["band"] in ("5GHz", "2.4GHz")):
+                recent, count = ap_preview_rows.get(physical, (row, 0))
+                if (at, row["id"]) > (recent["observed_at"], recent["id"]):
+                    recent = row
+                ap_preview_rows[physical] = (recent, count + 1)
             if state != "UNKNOWN":
                 assessed_count += 1
             physical = view.ap_index.get(row["id"])
@@ -413,6 +489,21 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             if state in PRIORITY:
                 attention.append({k: row.get(k) for k in ("id", "ap_name", "band", "controller", "observed_at",
                                                           "risk_status", "incident_id", "quality_score", "quality")})
+
+        ap_preview = {"observed_total": None, "rows": []}
+        if preview_ready:
+            valid = ((physical, row, count) for physical, (row, count) in ap_preview_rows.items()
+                     if current_ap_owners.get(physical) == row["controller"])
+            visible = nsmallest(AP_PREVIEW_LIMIT, valid, key=lambda item: (
+                -item[1]["observed_at"], item[1]["ap_name"].casefold(), item[1]["controller"], item[0]
+            ))
+            ap_preview = {
+                "observed_total": sum(current_ap_owners.get(p) == r["controller"]
+                                      for p, (r, _) in ap_preview_rows.items()),
+                "rows": [{"id": view.token("obs-ap\0" + p), "ap_name": r["ap_name"],
+                          "controller": r["controller"], "observed_at": r["observed_at"],
+                          "observed_radios": count} for p, r, count in visible],
+            }
 
         # Use the exact registered population and one locked snapshot. Global
         # text/metric filters and candidate review are not threshold baselines.
@@ -436,6 +527,23 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             if all(slot in active_frames and active_frames[slot][0][0] == ctrl_map[slot].get("last_db_commit_at")
                    for slot in slot_population):
                 operator_quiet = view.operator_rf_continuity.read(now, slot_population)
+        inventory_summary = None
+        if (available and pub_state.get("status") == "ok" and candidate_page is None
+                and not (query or band or freshness or risk or meta.get("paused"))
+                and not any(item.get("id") in slot_population and item.get("planned_maintenance_seconds")
+                            for item in controller_status)):
+            inventory_summary = view.overview_inventory.read(slot_population, now)
+        site_roster = {}
+        for slot, site in site_names.items():
+            site_roster.setdefault(site, set()).add(slot)
+        site_summaries = _wlc_site_summaries(
+            site_roster, registered_site_slots, slot_population, inventory=view.overview_inventory,
+            now=now, eligible=(available and pub_state.get("status") == "ok" and not (
+                query or band or freshness or risk or maintenance or candidate_page is not None or meta.get("paused"))),
+            muted={item["id"] for item in controller_status if item.get("planned_maintenance_seconds")},
+            clients=meta.get("client_count") or {}, controller=controller,
+            states=ctrl_map, risk_rows=risk_by_site_slot,
+        )
         rf_episodes = None
         if available and pub_state.get("status") == "ok" and not (
                 query or band or freshness or risk or candidate_page is not None or meta.get("paused")):
@@ -456,7 +564,10 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 query or band or freshness or risk or candidate_page is not None or meta.get("paused")):
             notification_snapshot = operator_notification_snapshot(
                 view, candidate_records, slot_population, ctrl_map, now=now,
-                available=available, publication_status=pub_state.get("status"))
+                available=available, publication_status=pub_state.get("status"),
+                muted={item["id"] for item in controller_status
+                       if type(item.get("planned_maintenance_seconds")) is int
+                       and 0 < item["planned_maintenance_seconds"] <= 14400})
 
     cluster = meta.get("cluster") or {}
     inventory = {n["controller"]: n for n in cluster.get("nodes", ())}
@@ -508,6 +619,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         cpu_at = cpu_source.get("cpu_observed_at")
         cpu_stale = (not available or paused_view or cpu_source.get("stale")
                      or ("cpu_observed_at" in cpu_source and not _fresh(cpu_at, now, cpu_display_max_age(raw_timing.get("cpu_interval_seconds")))))
+        daily_cpu = project_daily_cpu(
+            raw_timing.get("daily_cpu_peak"),
+            raw_timing.get("routine_cpu") if not paused_view else None,
+            now, max_age=90 if source == "service" else cpu_display_max_age(raw_timing.get("cpu_interval_seconds")),
+        )
         local_memory=raw_timing.get("desktop_memory") if source=="desktop" else None
         if local_memory is not None:
             mem = local_memory
@@ -524,6 +640,16 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             else:
                 memory_status = "not_collected" if source == "desktop" else "unavailable"
         ssh_state = _ssh_connection_state(raw_timing, source_node, rc, paused=paused_view)
+        compact_timing = {}
+        if available and not paused_view and not raw_timing.get("paused") and ssh_state["status"] == "connected":
+            elapsed, reply_at = timing.get("cpu_reply_ms"), timing.get("cpu_reply_at")
+            max_age = cpu_display_max_age(raw_timing.get("cpu_interval_seconds"))
+            if (cpu_val is not None and not cpu_stale and type(elapsed) is int and 0 <= elapsed <= 90_000
+                    and type(reply_at) in (int, float) and _fresh(reply_at, now, max_age)):
+                compact_timing.update(cpu_reply_ms=elapsed, cpu_reply_valid_until=reply_at + max_age)
+            due = (raw_timing if source == "desktop" else timing).get("next_due_at")
+            if type(due) in (int, float) and -20 <= due-now <= 7200:
+                compact_timing["next_due_at"] = due
         membership_at = source_node.get("observed_at")
         expired = membership_at is not None and not _fresh(membership_at, now, MEMBERSHIP_MAX_AGE)
         mem_state = "stale" if expired else source_node.get("state") or "unknown"
@@ -539,6 +665,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "id": slot,
             "controller": slot,
             "registered": True,
+            **({"group_name": raw_timing["group_name"]} if raw_timing.get("group_name") else {}),
+            **({"group_name_error": True} if raw_timing.get("group_name_error") else {}),
             "display_group": raw_timing.get("display_group"),
             "display_group_error": bool(raw_timing.get("display_group_error")),
             "matches_filter": slot in matching_ids,
@@ -549,6 +677,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "cpu": cpu_val,
             "memory": mem_val,
             "last_success_at": latest,
+            "collection_success": raw_timing.get("collection_success"),
+            "collection_timeline": raw_timing.get("collection_timeline") if available and not paused_view and not raw_timing.get("paused") else None,
+            "collection_failures": raw_timing.get("collection_failures"),
+            "planned_maintenance_seconds": raw_timing.get("planned_maintenance_seconds"),
+            "card_timing": compact_timing,
             "next_due_at": timing.get("next_due_at"),
             "recent_error": timing.get("recent_error"),
             "observed_at": source_node.get("observed_at"),
@@ -558,6 +691,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 "memory": mem_val,
                 "cpu_observed_at": cpu_at,
                 "cpu_status": "unavailable" if cpu_val is None else ("stale" if cpu_stale else "observed"),
+                **({"daily_cpu": daily_cpu} if daily_cpu is not None else {}),
                 "memory_status": memory_status,
                 "memory_observed_at": mem.get("observed_at"),
             },
@@ -663,6 +797,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         kpi_clients = full_clients
     else:
         kpi_clients = None
+    scoped_clients = (client_count.get("scope") or {})
+    verified_clients = (scoped_clients.get("active_clients")
+                        if (controller and not population_filter
+                            and scoped_clients.get("controller") == controller
+                            and scoped_clients.get("reason") == "single_controller_observed")
+                        else kpi_clients)
+    if not available or pub_state.get("status") != "ok" or paused_view:
+        verified_clients = None
     total = meta["total"]
     storage = dict(storage or {})
     if capacity:
@@ -683,47 +825,58 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         display_limit=50 if candidate_page is not None else 5,
         page=candidate_page or 1, review_mode=candidate_mode,
     )["observation_candidates"]
+    if available and not paused_view and pub_state.get("status") == "ok" and rf_candidates["items"]:
+        with view.lock:
+            if source_revision == view.publication_revision:
+                for item in rf_candidates["items"]:
+                    if item["observation_status"] == "observed" and (key := view.operator_ack_key(item)):
+                        item["ack_key"] = key
     if maintenance:
         rf_candidates["maintenance_excluded"] = len(excluded)
-    note_ids = {}
+    note_ids, stable_note_ids = {}, {}
     if candidate_page is None:
         visible_ids = {item["id"] for item in rf_candidates["items"]}
-        note_ids = {row["id"]: maintenance_id(view, physical) for physical, row, _ in noc_records
-                    if physical and row["id"] in visible_ids}
+        for physical, row, _ in noc_records:
+            if physical and row["id"] in visible_ids:
+                note_ids[row["id"]] = maintenance_id(view, physical)
+                if callable(ap_note_ref) and (token := ap_note_ref(physical)):
+                    stable_note_ids[row["id"]] = token
     noc = operator_noc_candidates(noc_records, available=available and not meta.get("paused"), now=now)
     if not noc_coverage:
         noc["clear_observed_at"] = None
-    try:
-        from .rf_service import list_rf_groups
-        dgroups = {n["id"]: n["display_group"] for n in nodes if n.get("display_group")}
-        dgroup_err = any(n.get("display_group_error") for n in nodes)
-        rf_clusters = list_rf_groups(
-            view,
-            display_groups=dgroups,
-            display_group_error=dgroup_err,
-            controller_status=nodes,
-            registered_controllers=ids,
-            band=rf_band,
-            current_enabled=available and not paused_view,
-        )
-        if group_id or controller:
-            rf_clusters["groups"] = [
-                g for g in rf_clusters["groups"] if
-                (not group_id or frozenset(g["member_slots"]) == group_members)
-                and (not controller or controller in g["member_slots"])
-            ]
-            rf_clusters["group_count"] = len(rf_clusters["groups"])
-            rf_clusters["unconfirmed_controllers"] = [
-                r for r in rf_clusters["unconfirmed_controllers"] if
-                (not group_id or r["slot"] in group_members) and (not controller or r["slot"] == controller)
-            ]
-    except Exception:
-        rf_clusters = {
-            "groups": [], "group_count": 0, "registered_controllers": len(ids),
-            "unconfirmed_controllers": [], "display_group_error": False,
-            "published_at": meta.get("published_at"), "timezone": "Asia/Seoul",
-            "location_filter_available": False, "field_validated": False,
-        }
+    rf_clusters = None
+    if filters.get("rf_summary") != "omit":
+        try:
+            from .rf_service import list_rf_groups
+            dgroups = {n["id"]: n["display_group"] for n in nodes if n.get("display_group")}
+            dgroup_err = any(n.get("display_group_error") for n in nodes)
+            rf_clusters = list_rf_groups(
+                view,
+                display_groups=dgroups,
+                display_group_error=dgroup_err,
+                controller_status=nodes,
+                registered_controllers=ids,
+                band=rf_band,
+                current_enabled=available and not paused_view,
+            )
+            if group_id or controller:
+                rf_clusters["groups"] = [
+                    g for g in rf_clusters["groups"] if
+                    (not group_id or frozenset(g["member_slots"]) == group_members)
+                    and (not controller or controller in g["member_slots"])
+                ]
+                rf_clusters["group_count"] = len(rf_clusters["groups"])
+                rf_clusters["unconfirmed_controllers"] = [
+                    r for r in rf_clusters["unconfirmed_controllers"] if
+                    (not group_id or r["slot"] in group_members) and (not controller or r["slot"] == controller)
+                ]
+        except Exception:
+            rf_clusters = {
+                "groups": [], "group_count": 0, "registered_controllers": len(ids),
+                "unconfirmed_controllers": [], "display_group_error": False,
+                "published_at": meta.get("published_at"), "timezone": "Asia/Seoul",
+                "location_filter_available": False, "field_validated": False,
+            }
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
             "storage": storage or {}, "field_validated": False, "total": total, "paused": paused_view,
             "kpis": {"wlcs": len(matching_ids) if limited else (len(ids) if (registered_controllers is not None or expected is None and ids) else expected),
@@ -731,7 +884,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                      "clients": kpi_clients,
                      "attention": len(attention) if assessed_count else None,
                      "observation_candidates": radio_attention["observation_candidates"]["candidate_total"]},
+            "operator_integrated_summary": {
+                "wlc": len(slot_population) if slot_population else None,
+                "ap": inventory_summary,
+                "clients": verified_clients,
+            },
+            **({"wlc_site_summaries": site_summaries} if site_summaries else {}),
             "scope": "confirmed_physical_aps_and_current_radio_observations",
+            "ap_preview": ap_preview,
             "service_ap_monitoring": {
                 "cluster_groups": list(groups.values()),
                 "selected_group": group_id or None,
@@ -782,6 +942,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "radio_attention": radio_attention,
             "rf_candidates": rf_candidates,
             "operator_ap_note_ids": note_ids,
+            **({"operator_stable_ap_note_ids": stable_note_ids} if stable_note_ids else {}),
             "operator_noc": noc,
             "operator_notification": notification_snapshot,
             "operator_rf_episodes": rf_episodes,

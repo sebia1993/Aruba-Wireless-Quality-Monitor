@@ -15,11 +15,19 @@ def add_from_list(page):
     page.set_default_timeout(6000)
     page.locator("#nav [data-view=observations]").click()
     page.locator("#obs-tab-ap").click()
-    row = page.locator('table[data-column-schema="obs-ap"] tbody tr').filter(has_text="DEMO-RF-1")
+    rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
+    row = rows.filter(has_text="DEMO-RF-1")
     pin = row.locator(".operator-ap-pin")
     expect(pin).to_have_attribute("aria-pressed", "false")
+    expect(rows.first).not_to_contain_text("DEMO-RF-1")
     pin.click()
     expect(pin).to_have_attribute("aria-pressed", "true")
+    expect(rows.first).to_contain_text("DEMO-RF-1")
+    page.locator('#obs-hub [data-radio-quick="attention"]').click()
+    expect(rows.first).to_be_visible()
+    expect(row).to_have_count(0)
+    page.locator('#obs-hub [data-radio-quick=""]').click()
+    expect(rows.first).to_contain_text("DEMO-RF-1")
     page.locator("#nav [data-view=overview]").click()
     panel = page.locator("#operator-ap-pins")
     expect(panel).to_contain_text("DEMO-RF-1")
@@ -36,6 +44,16 @@ def reopen_then_remove(page):
     expect(pin).to_have_attribute("aria-pressed","true")
     pin.click()
     expect(panel).to_have_count(0)
+    undo=page.get_by_role("button",name="AP 고정 해제 실행 취소")
+    expect(undo).to_be_visible()
+    undo.click()
+    expect(panel).to_contain_text("DEMO-RF-1")
+    expect(pin).to_have_attribute("aria-pressed","true")
+    expect(page.locator("#notice")).to_contain_text("고정을 되돌렸습니다")
+    pin.click()
+    expect(panel).to_have_count(0)
+    expect(undo).to_be_visible()
+    expect(undo).to_have_count(0,timeout=6000)
 
 
 def verify(playwright, root):
@@ -62,6 +80,9 @@ def verify(playwright, root):
             assert not interests.list("fixture-admin",view)["rows"]
             assert len(interests.list("fixture-operator",view)["rows"]) == 1
             expect(admin.locator("#operator-ap-pins")).to_have_count(0)
+            reopen_then_remove(operator)
+            operator.keyboard.press("Escape")
+            add_from_list(operator)
             # Persisted but currently unresolved APs still have an explicit unpin path.
             with view.lock:
                 view.rows=[]
@@ -73,6 +94,7 @@ def verify(playwright, root):
             saved.get_by_role("button",name="현황 고정 해제").click()
             expect(saved).to_have_count(0)
             assert not interests.list("fixture-operator",view)["rows"]
+            expect(operator.get_by_role("button",name="AP 고정 해제 실행 취소")).to_have_count(0)
 
 
 if __name__ == "__main__":

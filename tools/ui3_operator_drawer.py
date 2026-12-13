@@ -109,12 +109,12 @@ def exercise(pw, output):
                     if width>820:
                         edit=out.locator(".operator-ap-note-editor input")
                         edit.focus()
-                        background=page.locator(".workspace-heading")
-                        blank=background.evaluate("""(node)=>{
-                          const box=node.getBoundingClientRect();
-                          for(let y=box.top+3;y<box.bottom;y+=4)
-                            for(let x=box.left+3;x<box.left+box.width/2;x+=4)
-                              if(document.elementFromPoint(x,y)===node)return [x,y];
+                        blank=page.evaluate("""() => {
+                          const allowed="#workspace,.workspace-body,.workspace-heading,#content,.obs-hub,.obs-hub-body";
+                          const workspace=document.querySelector("#workspace").getBoundingClientRect();
+                          for(let y=Math.max(0,workspace.top)+4;y<Math.min(innerHeight,workspace.bottom);y+=6)
+                            for(let x=Math.max(0,workspace.left)+4;x<Math.min(innerWidth,workspace.right);x+=6)
+                              if(document.elementFromPoint(x,y)?.matches(allowed))return [x,y];
                           return null;
                         }""")
                         assert blank, "visible blank workspace area"
@@ -137,6 +137,71 @@ def exercise(pw, output):
                     page.close()
 
 
+def exercise_scope_and_scroll(pw):
+    """A long, filtered list stays on the same screen and at the same offset."""
+    with TemporaryDirectory() as d:
+        root=Path(d)
+        store=Store(root/"records", mode="diagnostic")
+        now=int(time.time())
+        rows=[]
+        for i in range(1, 49):
+            ap=f"fixture:02:00:00:00:00:{i:02x}"
+            rows.append(Radio(ap+":0", ap, f"LAB-KEEP-{i:02d}", "WLC-1", "5GHz", 44, now,
+                              35, 2, -96, 3, source="aos8-cli-unvalidated"))
+        outside="fixture:02:00:00:00:00:ee"
+        rows.append(Radio(outside+":0", outside, "LAB-DROP-01", "WLC-1", "5GHz", 44, now,
+                          35, 2, -96, 3, source="aos8-cli-unvalidated"))
+        store.save_batch(rows)
+        view=DiagnosticView(store, lambda: now)
+        view.publish({}, [(r.radio_id, now) for r in rows])
+        with service_fixture(root/"service", view) as (url, cert):
+            with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
+                page=browser.new_page(viewport={"width":1440,"height":820})
+                page.set_default_timeout(6500)
+                login(page,url,"operator")
+                page.locator("#nav [data-view=observations]").click()
+                page.locator("#obs-tab-ap").click()
+                query=page.locator("#obs-hub-query")
+                query.fill("LAB-KEEP")
+                table=page.locator('table[data-column-schema="obs-ap"]')
+                expect(table.locator("tbody tr")).to_have_count(48)
+                target=table.get_by_role("button",name="LAB-KEEP-24",exact=True)
+                target.scroll_into_view_if_needed()
+                wrap=table.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]")
+                initial=wrap.evaluate("(node)=>node.scrollTop")
+                assert initial>0, "fixture must actually scroll"
+                same_page=page.url
+                target.press("Enter")
+                drawer=page.locator("#detail")
+                expect(drawer).to_be_visible()
+                expect(page.locator("#detailBody h3").first).to_contain_text("LAB-KEEP-24")
+                assert page.url==same_page
+                page.keyboard.press("Escape")
+                expect(drawer).to_be_hidden()
+                expect(query).to_have_value("LAB-KEEP")
+                expect(target).to_be_focused()
+                expect(table.locator("tbody tr")).to_have_count(48)
+                assert wrap.evaluate("(node)=>node.scrollTop")==initial
+                assert page.url==same_page
+                row=target.locator("xpath=ancestor::tr")
+                expect(row).to_have_class(re.compile(r"\bawqm-row-last-viewed\b"))
+                expect(row.get_by_text("방금 본 AP", exact=True)).to_be_visible()
+                expect(target).to_have_attribute("aria-expanded","false")
+                expect(table.locator(".awqm-row-selected")).to_have_count(0)
+                previous=row.element_handle()
+                with page.expect_response(lambda r:"/api/observations/aps?" in r.url):
+                    page.locator("#refresh").evaluate("(button)=>button.click()")
+                page.wait_for_function("(row)=>!row.isConnected",arg=previous)
+                expect(row).to_have_class(re.compile(r"\bawqm-row-last-viewed\b"))
+                expect(table.locator(".awqm-row-last-viewed")).to_have_count(1)
+                query.fill("LAB-DROP")
+                expect(table.locator("tbody tr")).to_have_count(1)
+                expect(table.locator(".awqm-row-last-viewed")).to_have_count(0)
+                query.fill("LAB-KEEP")
+                expect(table.locator("tbody tr")).to_have_count(48)
+                expect(table.locator(".awqm-row-last-viewed")).to_have_count(0)
+
+
 if __name__=="__main__":
     import argparse
     parser=argparse.ArgumentParser()
@@ -145,4 +210,5 @@ if __name__=="__main__":
     args.output.mkdir(parents=True,exist_ok=True)
     with sync_playwright() as pw:
         exercise(pw,args.output)
+        exercise_scope_and_scroll(pw)
     print("Operator AP drawer: PASS (synthetic HTTPS Chromium, desktop/mobile)")

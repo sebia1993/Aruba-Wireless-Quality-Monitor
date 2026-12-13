@@ -41,12 +41,43 @@ def run():
                 # the unchanged account should not send a configure request.
                 page.locator("#password").fill("fixture-only-password")
                 expect(page.locator("#save")).to_be_enabled()
+                previews, writes = [], []
+                def record_configure(request):
+                    if (request.method == "POST" and request.url.endswith("/api/desktop/devices")
+                            and request.post_data_json.get("action") == "configure"):
+                        writes.append(True)
+                page.on("request",record_configure)
+                def decide(dialog, apply=False):
+                    previews.append(dialog.message)
+                    if apply:
+                        dialog.accept()
+                    else:
+                        dialog.dismiss()
+                page.once("dialog",decide)
+                page.locator("#save").click()
+                assert previews and "WLC 4대 → 4대" in previews[-1] and "비밀번호: 교체" in previews[-1]
+                assert "fixture" not in previews[-1] and "192.0.2." not in previews[-1]
+                assert writes == []
+                expect(page.locator("#save")).to_be_enabled()
+                page.once("dialog",lambda dialog:decide(dialog,True))
                 with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices")
                                           and r.request.post_data_json.get("action") == "configure") as response:
                     page.locator("#save").click()
+                assert len(writes)==1
                 if response.value.status != 200:
                     raise AssertionError("Fixture account save failed")
                 expect(page.locator("#configuration-draft")).to_be_hidden()
+                expect(page.locator("#save")).to_be_disabled()
+                show("devices")
+                hosts = page.locator("#hosts")
+                original_hosts = hosts.input_value()
+                hosts.fill("192.0.2.1\n192.0.2.2\n192.0.2.99")
+                page.once("dialog",decide)
+                page.locator("#save").click()
+                assert "WLC 4대 → 3대" in previews[-1] and "추가 1대" in previews[-1]
+                assert "등록 삭제 2대" in previews[-1] and "192.0.2." not in previews[-1]
+                assert len(writes)==1 and not devices.monitor.requests
+                hosts.fill(original_hosts)
                 expect(page.locator("#save")).to_be_disabled()
                 show("groups")
                 expect(page.locator("#group-name")).to_be_editable()

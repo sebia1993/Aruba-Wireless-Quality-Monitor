@@ -52,6 +52,28 @@ class MaintenanceTests(unittest.TestCase):
             self.assertEqual(len(s.history("r",t,t+1)),1)
             self.assertFalse(list((p/"data").glob("radio_5m_*.db")))
 
+    def test_verified_backup_audits_only_success_without_paths(self):
+        from unittest.mock import patch
+        from awqm.audit import AuditLog
+        with tempfile.TemporaryDirectory() as root:
+            p=Path(root)
+            store=Store(p/"data")
+            store.save(sample(1000))
+            audit=AuditLog(p/"audit.db")
+            good=verified_backup(store,p/"private-destination",audit_path=audit.path)
+            self.assertIn("web-audit.db",verify(good)["files"])
+            records=audit.recent_settings()
+            self.assertEqual(len(records),1)
+            self.assertEqual(set(records[0]),{"at","event"})
+            self.assertEqual(records[0]["event"],"verified_backup_completed")
+            with self.assertRaises(ValueError):
+                verified_backup(store,good,audit_path=audit.path)
+            self.assertEqual(audit.recent_settings(),records)
+            with patch.object(AuditLog,"record",side_effect=OSError("private-path")):
+                second=verified_backup(store,p/"second",audit_path=audit.path)
+            self.assertIn("web-audit.db",verify(second)["files"])
+            self.assertEqual(audit.recent_settings(),records)
+
     def test_corrupt_backup_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             p=Path(root);s=Store(p/"data");s.save(sample(1000))

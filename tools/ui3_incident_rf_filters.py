@@ -47,7 +47,9 @@ def sample_view(root):
 
 
 @contextmanager
-def service_fixture(root, view, *, interests=None):
+def service_fixture(root, view, *, interests=None, service_targets=None, workers=None,
+                    wlc_site_names=None, wlc_site_error=False, wlc_note_proofs=None,
+                    command_timeline=None, ap_intermittent_events=None):
     root.mkdir()
     audit = AuditLog(root / "audit.db")
     auth = Auth(ROLES, lambda username, password: password == PASSWORD, audit_sink=audit.auth_event)
@@ -55,7 +57,11 @@ def service_fixture(root, view, *, interests=None):
     cfg = SimpleNamespace(**vars(WebConfig("127.0.0.1", "127.0.0.1:0", 0,
         (IPv4Network("127.0.0.1/32"),), "fixture", cert, key, ROLES, cert_expiry(cert, "127.0.0.1"))))
     stop = Event()
-    http = RestrictedTLS(cfg, handler_for(view, auth, audit, cfg, stop=stop, interests=interests), tls_context(cert, key))
+    http = RestrictedTLS(cfg, handler_for(view, auth, audit, cfg, stop=stop, interests=interests,
+                                            service_targets=service_targets, workers=workers,
+                                            wlc_site_names=wlc_site_names, wlc_site_error=wlc_site_error,
+                                            wlc_note_proofs=wlc_note_proofs, command_timeline=command_timeline,
+                                            ap_intermittent_events=ap_intermittent_events), tls_context(cert, key))
     cfg.authority = "127.0.0.1:" + str(http.server_port)
     thread = Thread(target=http.serve_forever, daemon=True)
     thread.start()

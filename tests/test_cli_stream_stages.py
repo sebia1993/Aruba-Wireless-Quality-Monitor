@@ -76,6 +76,22 @@ class TerminalStreamTests(unittest.TestCase):
         self.assertEqual(result.evidence.sanitize_metrics[6:], (len(reply_bytes), 1, 1, 1))
         self.assertEqual(channel.sent, ["show ap radio-summary\n"])
 
+    def test_complete_reply_remains_identical_across_2k_and_64k_packet_boundaries(self):
+        command = "show ap radio-summary"
+        prefix = b"show ap radio-summary\r\n"
+        chunk = b"row-fixture only\r\n"
+        data = prefix + chunk * 4200 + b"note " + "무선".encode() + b"\r\n(lab)>"
+        for boundary in (2048, 65536):
+            with self.subTest(boundary=boundary):
+                packets = [data[start:start+boundary] for start in range(0, len(data), boundary)]
+                channel = InteractiveChannel([b"(lab)>"], {command + "\n": packets})
+                session = self.open(channel)
+                reply = session.run_response(command)
+                self.assertEqual(reply.evidence.received_bytes, len(data))
+                self.assertEqual(reply.text.splitlines()[-1], "note 무선")
+                self.assertEqual(reply.text.count("row-fixture only"), 4200)
+                self.assertEqual(channel.sent, [command + "\n"])
+
     def test_incomplete_or_flooding_residue_cannot_start_a_new_command(self):
         for chunks in ([b"unfinished"], [b"x" * 65536, b"\n(lab)>"]):
             with self.subTest():

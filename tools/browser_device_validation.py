@@ -61,7 +61,7 @@ class Monitor:
         meta = self.captures.publish_recent(run)[command]
         return run.run_id, meta, diag
 
-    def start(self, profile, password, *, probe=False):
+    def start(self, profile, password, *, probe=False, preflight=False):
         self.requests.append((profile.id, probe))
         authenticated = profile.username == "fixture" and password == "fixture-only-password"
         fingerprint = "SHA256:" + "A" * 43
@@ -105,6 +105,9 @@ class Monitor:
             tables={"Radio": (("AP 이름", "대역", "채널", "모드", "이용률(%)", "간섭(%)", "노이즈(dBm)", "연결 수", "Radio ID", "Radio 시각", "연결 수 시각"),
                               [(f"AP-{profile.id}-1", "5GHz", "36", "AP", "10", "1", "-94", "1", "r1", "2026-12-03 00:00:00", "2026-12-03 00:00:00"),
                                (f"AP-{profile.id}-2", "2.4GHz", "6", "AP", "12", "2", "-95", "2", "r2", "2026-12-03 00:00:00", "2026-12-03 00:00:00")])} if collecting else {})
+        if preflight and probe and success:
+            self.states[profile.id]["preflight"]=dict(paging="denied",cpu="parsed",radio="parsed",
+                                                       active="permission_denied")
         future = Future()
         future.set_result("success" if success else "failed" if authenticated else "auth_failed")
         return future
@@ -182,6 +185,7 @@ def verify_capture(browser):
     def save_password(page, password):
         page.locator('[data-settings-tab="account"]').click()
         page.locator("#password").fill(password)
+        page.once("dialog",lambda dialog: dialog.accept())
         with page.expect_response(lambda response: action_response(response, "/api/desktop/devices", "configure")) as pending:
             page.locator("#save").click()
         response = pending.value
@@ -732,6 +736,7 @@ def verify(output):
             page.locator("#hosts").fill(addresses)
             page.locator("#username").fill("fixture")
             page.locator("#password").fill("fixture-only-password")
+            page.once("dialog",lambda dialog: dialog.accept())
             with page.expect_response(lambda rsp: rsp.request.method == "POST"
                                       and rsp.url.endswith("/api/desktop/devices")
                                       and rsp.request.post_data_json.get("action") == "configure_start") as pending:
@@ -909,7 +914,7 @@ def verify(output):
             page.locator("[data-settings-tab=collection]").click()
             connections_before = len(devices.monitor.requests)
             page.locator("#local-command-periods summary").click()
-            expect(page.locator("#local-period-rows tr").filter(has_text="show memory")).to_have_count(0)
+            expect(page.locator("#local-period-rows tr").filter(has_text="show memory")).to_contain_text("180초")
             expect(page.locator("#local-period-rows tr").filter(has_text="show cpuload")).to_have_count(1)
             page.locator("#interval").fill("601")
             expect(page.locator("#save-interval")).to_be_disabled()

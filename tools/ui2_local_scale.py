@@ -93,6 +93,31 @@ def collected(devices):
     return status
 
 
+def wait_for_desktop_collection(devices, started, *, first_limit):
+    """Assert each source by its own phase-relative fixture deadline."""
+    offsets = {"show ap association": 1, "show ap bss-table": 2}
+    observed = set()
+    complete = {}
+    while len(complete) < 4:
+        elapsed = time.monotonic() - started
+        states = collected(devices)
+        for slot, (_, sources) in states.items():
+            for command, count in ROWS.items():
+                key = slot, command
+                if key in observed:
+                    continue
+                limit = first_limit + offsets.get(command,0) * devices.interval
+                if elapsed >= limit:
+                    raise RuntimeError(f"{slot} fixture {command} did not report {count} rows within {limit}s")
+                if sources.get(command) == ["parsed", count]:
+                    observed.add(key)
+            if all((slot, cmd) in observed for cmd in ROWS):
+                complete.setdefault(slot, elapsed)
+        if len(complete) < 4:
+            time.sleep(.1)
+    return complete
+
+
 def wire_counts(wires):
     return {"sessions": len(wires), "commands": sum(len(w.sent) for w in wires)}
 
@@ -155,17 +180,11 @@ def local_trial(distribution, disk_footprint):
         root = Path(temp) / "profiles"
         with local_server(root) as (devices, wires, base, token):
             unified = hasattr(devices, "operations")
-            started = time.perf_counter()
+            started = time.monotonic()
             devices.dispatch({"action":"start_all"})
-            while True:
-                status = collected(devices)
-                if all(all(sources.get(cmd)==["parsed",n] for cmd,n in ROWS.items())
-                       for state,sources in status.values()):
-                    break
-                if time.perf_counter()-started > 70:
-                    raise RuntimeError(f"full local fixture was not collected: {status}")
-                time.sleep(.15)
-            collection_seconds = time.perf_counter()-started
+            wait_for_desktop_collection(devices,started,first_limit=70)
+            status = collected(devices)
+            collection_seconds = time.monotonic()-started
             diagnostics = getattr(getattr(devices,"operations",None),"diagnostics",None)
             if diagnostics:
                 count = diagnostics.view().page()["total"]

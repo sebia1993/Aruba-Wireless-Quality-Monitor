@@ -26,9 +26,16 @@ const hash=s(payload);
 assert.equal(hash,"share=1&view=observations&tab=ap&band=5GHz&quick=attention&area=1&sort=name");
 assert.equal(JSON.stringify(r(hash)),JSON.stringify({view:"observations",tab:"ap",band:"5GHz",quick:"attention",area:true,sort:"name"}));
 assert.equal(s({view:"settings",tab:"admin"}),null);
+assert.equal(s({view:"overview",settings:"PRIVATE",band:"5GHz"}),"share=1&view=overview");
+assert.equal(r("share=1&view=overview").view,"overview");
+assert.equal(r("share=1&view=overview&tab=ap"),null);
 assert.equal(r(hash+"&settings=secret"),null);
 assert.equal(r(hash+"&quick=high_utilization"),null);
 assert.equal(r("share=1&view=observations&tab=client&quick=attention"),null);
+const factory="share=1&view=observations&tab=ap&quick=factory_name";
+assert.equal(s({view:"observations",tab:"ap",quick:"factory_name"}),factory);
+assert.equal(r(factory).quick,"factory_name");
+assert.equal(r(factory.replace("tab=ap","tab=radios")),null);
 assert.equal(r("share=1&view=incidents&tab=hourly"),null);
 assert.equal(s({view:"incidents",tab:"current",band:"2.4GHz",quick:"clients"}),"share=1&view=incidents&tab=current&band=2.4GHz&quick=clients");
 assert.equal(JSON.stringify(start("observations/wlc",{view:"settings"},false)), '{"view":"observations","tab":"wlc"}');
@@ -41,10 +48,20 @@ assert.equal(JSON.stringify(start("observations/wlc",{view:"settings"},false)), 
         source=Path(__file__).resolve().parents[1]/"awqm/static/login-detail.js"
         assertions=r"""
 const vm=require("node:vm"),fs=require("node:fs"),assert=require("node:assert/strict");
-const form={},ctx={document:{querySelector:()=>form},window:{addEventListener(){}},location:{hash:""}};
+const form={},ctx={document:{querySelector:()=>form},window:{addEventListener(){}},location:{hash:""},URLSearchParams};
 vm.createContext(ctx); vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
 const ok="#share=1&view=observations&tab=ap&band=5GHz&quick=attention&area=1&sort=name";
-for(const [hash,want] of [[ok,ok],["#radio/"+"a".repeat(32),"#radio/"+"a".repeat(32)],
+const privateOk="#"+new URLSearchParams({bookmark:"1",screen:ok.slice(1),wlc:"b".repeat(32),area:"c".repeat(32)});
+const badNested="#"+new URLSearchParams({bookmark:"1",screen:"share=1&view=overview&redirect=https://example.invalid",wlc:"b".repeat(32)});
+const badArea="#"+new URLSearchParams({bookmark:"1",screen:"share=1&view=overview",area:"c".repeat(32)});
+for(const [hash,want] of [[privateOk,privateOk],[privateOk+"&wlc="+"d".repeat(32),""],
+                          [privateOk+"&settings=not-a-grant",""],[badNested,""],[badArea,""]]){
+  ctx.location.hash=hash;ctx.syncDetailDestination();
+  assert.equal(form.action,"/auth/login"+want);
+}
+for(const [hash,want] of [[ok,ok],["#share=1&view=overview","#share=1&view=overview"],
+  ["#share=1&view=observations&tab=radios&sort=interference_asc","#share=1&view=observations&tab=radios&sort=interference_asc"],
+  ["#share=1&view=overview&settings=secret",""],["#radio/"+"a".repeat(32),"#radio/"+"a".repeat(32)],
   [ok+"&settings=secret",""],[ok+"&q=private",""],["#share=1&view=https://elsewhere.invalid&tab=ap",""],
   [ok+"&quick=clients",""]]){
   ctx.location.hash=hash;ctx.syncDetailDestination();

@@ -4,22 +4,91 @@ A bucket never certifies a missing source interval. Persisted summaries keep
 exact numeric value frequencies, boundary samples, and per-cycle cohort counts
 so multi-day queries match raw rankings without averaging percentiles.
 """
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import astuple
 from math import ceil
 from statistics import fmean
+from time import monotonic
 import json
 import zlib
 
 from .cluster import PEER_ALIGNMENT
 from .model import number
-from .rf_metrics import INTERVAL_PAD, Sample, _valid, rankings
+from .operator_hourly_rf import kst_business_windows
+from .rf_metrics import INTERVAL_PAD, RF_EXPORT_ROW_CAP, Sample, _valid, rankings
 
 STEPS = (300, 3600)
 SUMMARY_STEPS = (300, 3600, 86400)
 MAX_BUCKET_SAMPLES = 520_000
 MAX_UNPACKED_BYTES = 192 * 1024 * 1024
 EDGE_PAIR_PAD = 60
+_WEEKLY_BUCKET_BYTES = 4 * 1024 * 1024
+_WEEKLY_TOTAL_BYTES = 48 * 1024 * 1024
+_WEEKLY_SECONDS = 1.5
+
+
+class ClosedHourReadBudget:
+    """One bounded decode budget across all windows of an explicit request."""
+
+    def __init__(self, clock=monotonic):
+        self.clock = clock
+        self.deadline = clock()+_WEEKLY_SECONDS
+        self.remaining = _WEEKLY_TOTAL_BYTES
+
+    def active(self):
+        return self.clock() < self.deadline
+
+
+def _closed_hour_radio_seconds(summary, at, owners, threshold):
+    if (not isinstance(summary, dict) or summary.get("v") != 1
+            or summary.get("start") != at or summary.get("end") != at+3600
+            or not isinstance(summary.get("radios"), dict)):
+        raise ValueError("invalid hourly RF summary")
+    for radio_id, radio in summary["radios"].items():
+        if not isinstance(radio, dict) or not isinstance(radio.get("s"), list):
+            raise ValueError("invalid hourly RF Radio slices")
+        radio_seconds = congested = 0
+        scopes = set()
+        for entry in radio["s"]:
+            if (not isinstance(entry,list) or len(entry) != 6
+                    or not isinstance(entry[0],str)):
+                raise ValueError("invalid hourly RF controller slice")
+            generation, channel, _, _, covered, pairs = entry
+            if generation not in owners:
+                continue
+            if ((channel is not None and (type(channel) is not int or not 1 <= channel <= 233))
+                    or type(covered) is not int or not 0 <= covered <= 3600
+                    or not isinstance(pairs,list) or (generation,channel) in scopes):
+                raise ValueError("invalid hourly RF coverage")
+            scopes.add((generation,channel))
+            counted = hit = 0
+            values = set()
+            for pair in pairs:
+                if not isinstance(pair,list) or len(pair) != 2:
+                    raise ValueError("invalid hourly RF duration pair")
+                value, seconds = pair
+                if (number(value,0,100) is None or value in values
+                        or type(seconds) is not int or not 0 < seconds <= 3600):
+                    raise ValueError("invalid hourly RF duration")
+                values.add(value)
+                counted += seconds
+                if value >= threshold:
+                    hit += seconds
+            radio_seconds += covered
+            if counted != covered or radio_seconds > 3600:
+                raise ValueError("inconsistent hourly RF coverage")
+            congested += hit
+        if radio_seconds:
+            yield radio_id, radio_seconds, congested
+
+
+def _sum_closed_hour(at, owners, radio_rows):
+    observed = congested = 0
+    for _,covered,hit in radio_rows:
+        observed += covered
+        congested += hit
+    return observed, congested
 
 
 def exact_p95(frequencies):
@@ -592,15 +661,76 @@ class Rollups:
         finally:
             self.db.execute("RELEASE rf_read_buckets")
 
+    def closed_hour_coverage(self, **kwargs):
+        return [(at, *(result if result is not None else (None,None)))
+                for at,result in self.project_closed_hours(projector=_sum_closed_hour,**kwargs)]
+
+    def project_closed_hours(self, *, group, band, start, end, admitted_hours, projector, threshold=75, read_budget=None):
+        """Bounded read of verified 1h summaries; never substitute raw or larger buckets.
+
+        The caller supplies exact controller generations with continuous membership
+        and authority for each selected hour. Duration is Radio-time within each
+        closed hour, never a stitched gap or a claim about network uptime.
+        """
+        if (not isinstance(group,str) or not 1 <= len(group) <= 128 or band not in ("5GHz","2.4GHz")
+                or type(start) is not int or type(end) is not int or not 0 <= start < end
+                or start % 3600 or end % 3600 or end-start > 168*3600
+                or number(threshold,0,100) is None or not isinstance(admitted_hours,dict)
+                or len(admitted_hours)>168):
+            raise ValueError("invalid hourly RF range")
+        for at, owners in admitted_hours.items():
+            if (type(at) is not int or at%3600 or not start <= at < end
+                    or type(owners) not in (tuple,set,frozenset) or len(owners)>128
+                    or any(not isinstance(owner,str) or not 1 <= len(owner) <= 192 for owner in owners)):
+                raise ValueError("invalid hourly RF authority")
+        if not admitted_hours or not self._has_summary_table():
+            return
+        sql = """SELECT bucket_at, length(summary)
+                 FROM rf_rollup_summary_v1
+                 WHERE group_id=? AND band=? AND bucket_at>=? AND bucket_at<? AND step=3600
+                 ORDER BY bucket_at LIMIT 168"""
+        work = read_budget if read_budget is not None else ClosedHourReadBudget()
+        for at, size in self.db.execute(sql, (group,band,start,end)):
+            owners = admitted_hours.get(at)
+            if not owners:
+                continue
+            projected = None
+            if type(size) is int and 0 < size <= _WEEKLY_BUCKET_BYTES and size < work.remaining and work.active():
+                try:
+                    row = self.db.execute(
+                        "SELECT summary FROM rf_rollup_summary_v1 WHERE group_id=? AND band=? "
+                        "AND bucket_at=? AND step=3600 AND length(summary)=?",
+                        (group,band,at,size),
+                    ).fetchone()
+                    if row is None:
+                        raise ValueError("hourly RF summary changed")
+                    work.remaining -= size
+                    budget = min(work.remaining, _WEEKLY_BUCKET_BYTES)
+                    decoder = zlib.decompressobj()
+                    raw = decoder.decompress(row[0], budget+1)
+                    work.remaining = max(0, work.remaining-len(raw))
+                    if len(raw) > budget or not decoder.eof or decoder.unused_data:
+                        raise ValueError("hourly RF decode budget or shape")
+                    summary = json.loads(raw)
+                    owners = frozenset(owners)
+                    value = projector(at, owners, _closed_hour_radio_seconds(summary, at, owners, threshold))
+                    if work.active():
+                        projected = value
+                except (ValueError,zlib.error,RecursionError):
+                    pass  # Unverifiable hour remains withheld, not zero.
+            yield at, projected
+
     def rank(self, *, group, band="5GHz", start, end, top=10, order="max",
              controller=None, channel=None, threshold=75, pairing_seconds=30,
-             freshness_seconds=120, max_step=86400, expected_members=None, include_meta=False, members_at=None):
+             freshness_seconds=120, max_step=86400, expected_members=None, include_meta=False, members_at=None,
+             business_hours=False):
         """Fast exact ranking using compact summaries for covered interior buckets + raw edges."""
         if (not group or band not in {"5GHz", "2.4GHz"} or type(start) is not int or type(end) is not int
-                or start >= end or top not in (10, 20, 50, 100)
+                or start >= end or top not in (10, 20, 50, 100, RF_EXPORT_ROW_CAP+1)
                 or order not in {"current", "max", "mean", "p95"}
                 or number(threshold, 0, 100) is None or pairing_seconds < 0 or freshness_seconds < 0
-                or max_step not in (0, *SUMMARY_STEPS)):
+                or max_step not in (0, *SUMMARY_STEPS) or type(business_hours) is not bool
+                or (business_hours and end-start>30*86400)):
             raise ValueError("invalid RF range")
         if controller is None:
             ctrl_set = None
@@ -609,7 +739,8 @@ class Rollups:
         else:
             ctrl_set = frozenset(controller)
 
-        if max_step == 0 or pairing_seconds != 30 or not self._has_summary_table():
+        use_summary = max_step != 0 and pairing_seconds == 30 and self._has_summary_table()
+        if not business_hours and not use_summary:
             if ctrl_set is not None and len(ctrl_set) > 1:
                 raw_rows = [r for r in self.read(group=group, band=band, start=start - INTERVAL_PAD,
                                                  end=end + INTERVAL_PAD, max_step=min(max_step, 3600))
@@ -658,23 +789,18 @@ class Rollups:
         self.db.execute("SAVEPOINT rf_rank_summary")
         try:
             retired = self.raw.retired_before(group, band)
-            index = self.db.execute("""
+            step_limit = min(max_step,3600) if business_hours else max_step
+            index = (self.db.execute("""
                 SELECT bucket_at, step FROM rf_rollup_summary_v1
                 WHERE group_id=? AND band=? AND bucket_at>=? AND bucket_at+step<=? AND step<=?
                 ORDER BY bucket_at, step DESC
-            """, (group, band, start, end, max_step)).fetchall()
-            chosen = []
-            cursor = start
-            for at, step in index:
-                if at < cursor:
-                    continue
-                chosen.append((at, step))
-                cursor = at + step
-
-            # Build chronological segments covering [start - INTERVAL_PAD, end + INTERVAL_PAD)
-            segments = []  # ("raw", seg_start, seg_end) or ("summary", bucket_at, step)
-            pad_start = start - INTERVAL_PAD
-            pad_end = end + INTERVAL_PAD
+            """, (group, band, start, end, step_limit)).fetchall() if use_summary else [])
+            keys = [at for at, _ in index]
+            if business_hours:
+                windows = kst_business_windows(start,end)
+            else:
+                windows = ((start-INTERVAL_PAD,end+INTERVAL_PAD),)
+            segments = []  # (raw,start,end) or (summary,bucket_at,step)
             boundary_reason = None
             available_range = None
 
@@ -702,14 +828,20 @@ class Rollups:
                                 available_range = {"start": row_rng[0], "end": row_rng[1]}
                 segments.append(("raw", g_start, g_end))
 
-            cur = pad_start
-            for at, step in chosen:
-                if cur < at:
-                    add_gap(cur, at)
-                segments.append(("summary", at, step))
-                cur = at + step
-            if cur < pad_end:
-                add_gap(cur, pad_end)
+            for win_start, win_end in windows:
+                cur = win_start
+                i = bisect_left(keys, win_start)
+                while i < len(index) and index[i][0] < win_end:
+                    at, step = index[i]
+                    i += 1
+                    if at < cur or at+step > win_end:
+                        continue
+                    if cur < at:
+                        add_gap(cur,at)
+                    segments.append(("summary",at,step))
+                    cur = at+step
+                if cur < win_end:
+                    add_gap(cur,win_end)
 
             # Accumulate per-radio statistics across segments in exact chronological order
             # acc[radio] = {

@@ -45,7 +45,7 @@ class DesktopFirstRunTests(unittest.TestCase):
             finally:
                 devices.close()
 
-    def test_default_desktop_reports_only_primary_command_periods(self):
+    def test_default_desktop_reports_primary_command_periods_including_memory(self):
         with TemporaryDirectory() as tmp:
             devices=DeviceWeb(Profiles(Path(tmp)/"desktop"))
             self.addCleanup(devices.close)
@@ -53,7 +53,7 @@ class DesktopFirstRunTests(unittest.TestCase):
             self.assertTrue(payload["core_only"])
             self.assertEqual(payload["supplemental_periods"],[])
             self.assertEqual(payload["command_periods"][0]["command"],"show cpuload")
-            self.assertNotIn("show memory",{p["command"] for p in payload["command_periods"]})
+            self.assertEqual({p["command"]:p["seconds"] for p in payload["command_periods"]}["show memory"],180)
             self.assertIsNone(devices.ap_detail)
 
     def test_existing_backup_copies_operator_audit_and_interests(self):

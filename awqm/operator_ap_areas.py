@@ -10,6 +10,7 @@ _AREA_RE = re.compile(
     r"|[0-9]{1,3}F|B[0-9]{1,3})-([0-9]{1,5})", re.ASCII)
 AREA_ID = re.compile(r"[a-f0-9]{32}", re.ASCII)
 AREA_LIMIT = 120
+_RF_COUNTS_BUCKET = {"normal_reference": "normal", "watch": "watch", "danger": "congestion"}
 
 
 def area_prefix(name):
@@ -48,12 +49,28 @@ def area_groups(view, matched, records, selected, *, hidden, channel, channel_at
         ident, label, slot = ap_area(view, record)
         if channel is not None and (ident != selected or item["maintenance_id"] in hidden):
             continue
-        group=areas.setdefault(ident,{"id":ident,"label":label,"controller":slot,
-                                      "total":0,"attention":0,"measured":0})
+        group = areas.get(ident)
+        if group is None:
+            group = areas[ident] = {"id":ident,"label":label,"controller":slot,
+                                    "total":0,"attention":0,"measured":0,"top_client_reference":None,
+                                    "rf_counts":dict(normal=0, watch=0, congestion=0, unknown=0, maintenance=0)}
         group["total"] += 1
-        if item["maintenance_id"] not in hidden and item["operator_reading"].get("level"):
+        level = item["operator_reading"].get("level")
+        bucket = ("maintenance" if item["maintenance_id"] in hidden else
+                  _RF_COUNTS_BUCKET.get(level, "unknown"))
+        group["rf_counts"][bucket] += 1
+        if bucket in ("normal", "watch", "congestion"):
             group["measured"] += 1
-            group["attention"] += item["operator_reading"]["level"] in ("watch","danger")
+            group["attention"] += bucket in ("watch", "congestion")
+        # The table already supplies a scoped, complete same-owner Radio count.
+        # Do not rank missing, maintained, mixed-area or channel-only observations.
+        candidate = item["operator_reading"].get("client_reference")
+        if slot and channel is None and bucket != "maintenance" and candidate is not None:
+            best = group["top_client_reference"]
+            name = item["ap_name"]
+            rank = (-candidate["clients"], name.casefold(), name)
+            if best is None or rank < (-best["clients"], best["ap_name"].casefold(), best["ap_name"]):
+                group["top_client_reference"] = {"ap_name":name, **candidate}
         by_group.setdefault(ident,[]).append(item)
     for group in areas.values():
         if not group["measured"]:
@@ -69,6 +86,31 @@ def area_groups(view, matched, records, selected, *, hidden, channel, channel_at
     return ({"groups":visible,"selected":active,"scope_groups":len(ordered),
              "matched_total":sum(g["total"] for g in ordered),"channel":channel,"channel_at":channel_at},
             by_group.get(active, []))
+
+
+def area_filter_chips(view, matched, records, selected, *, available):
+    """Bounded AP name filters computed from scoped physical rows, before paging."""
+    groups = {}
+    if available:
+        for row in matched:
+            ident, label, slot = ap_area(view, records[row["id"]])
+            if slot:
+                group = groups.setdefault(ident, {"id": ident, "label": label, "controller": slot, "rows": []})
+                group["rows"].append(row)
+    eligible = sorted((g for g in groups.values() if len(g["rows"]) >= 2),
+                      key=lambda g: (-len(g["rows"]), g["label"], g["controller"], g["id"]))
+    active = next((g for g in eligible if g["id"] == selected), None)
+    displayed = eligible[:12]
+    if active is not None and active not in displayed:
+        displayed[-1] = active
+    payload = {"items": [{**{k: g[k] for k in ("id", "label", "controller")}, "total": len(g["rows"])}
+                         for g in displayed],
+               "eligible_total": len(eligible), "selected": selected,
+               "selection_unavailable": bool(selected and active is None)}
+    if not selected:
+        return payload, matched
+    active_ids = {r["id"] for r in active["rows"]} if active is not None else set()
+    return payload, [row for row in matched if row["id"] in active_ids]
 
 
 def cochannel_reference(view, target, records, *, excluded, maintenance_id):

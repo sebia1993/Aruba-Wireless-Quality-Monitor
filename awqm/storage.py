@@ -7,7 +7,7 @@ import json
 import sqlite3
 import shutil
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -18,6 +18,7 @@ from weakref import WeakValueDictionary
 import re
 from .internal_diagnostics import record_suppressed_exception
 from .model import Radio
+from .previous_rf_reference import MAX_BASELINE_ROWS
 from .analysis import State
 from .service_config import safe_path
 
@@ -199,12 +200,21 @@ class Store:
             if recover:
                 self.recover()
 
-    def _open_conn(self, resolved, *, read_only=False):
+    @property
+    def hang(self):
+        """The single AP-hang repository owned by this running writer."""
+        from .hang_store import HangStore
+        with self.lock:
+            if not hasattr(self, "_hang_store"):
+                self._hang_store = HangStore(self)
+            return self._hang_store
+
+    def _open_conn(self, resolved, *, read_only=False, read_timeout_ms=_READ_TIMEOUT_MS):
         if read_only:
             c = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True,
-                                timeout=_READ_TIMEOUT_MS / 1000.0, check_same_thread=False)
+                                timeout=read_timeout_ms / 1000.0, check_same_thread=False)
             try:
-                c.execute(f"PRAGMA busy_timeout={_READ_TIMEOUT_MS}")
+                c.execute(f"PRAGMA busy_timeout={read_timeout_ms}")
                 c.execute("PRAGMA query_only=ON")
                 require_supported_schema(c)
             except BaseException:
@@ -624,7 +634,29 @@ class Store:
                               (rid,t,p,json.dumps(asdict(state))))
                             advanced+=1
                         c.execute("DELETE FROM pending WHERE radio_id=? AND observed_at=?",(rid,t))
+                    stamp=max(t for _,t,_,_ in items)
+                    c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                        WHERE CAST(excluded.value AS INTEGER)>CAST(metadata.value AS INTEGER)""",(str(stamp),))
         return advanced
+
+    def last_saved_observation(self):
+        """Cold-start watermark; older stores get one bounded compatibility lookup."""
+        with self.lock,self._read_db(self.root/"core.db") as c:
+            meta=c.execute("SELECT value FROM metadata WHERE key='last_saved_radio_at'").fetchone()
+            if meta is not None:
+                value=meta[0]
+                if not isinstance(value,str) or len(value)>12 or not value.isascii() or not value.isdigit():
+                    return None
+                stamp=int(value)
+            else:
+                count,stamp=c.execute("""SELECT COUNT(*),MAX(CASE
+                    WHEN json_valid(payload) AND json_extract(payload,'$.source')='aos8-cli-unvalidated'
+                    THEN observed_at END)
+                    FROM (SELECT observed_at,payload FROM latest LIMIT 20001)""").fetchone()
+                if count>20000:
+                    return None
+            return stamp if type(stamp) is int and 0 <= stamp <= 253402300799 else None
 
     def pending_count(self):
         with self.lock,self._read_db(self.root/"core.db") as c:
@@ -798,6 +830,57 @@ class Store:
         if total != expected:
             raise RuntimeError("aggregate coverage mismatch")
         return total
+
+    def _rf_reference_path(self, name):
+        path = safe_path(self.root, name)
+        for suffix in ("-wal", "-shm", "-journal"):
+            safe_path(self.root, name+suffix)
+        return path
+
+    def rf_reference_pending(self, radio_id, intervals):
+        """Check overlapping staged writes with a dedicated bounded reader."""
+        path = self._rf_reference_path("core.db")
+        with closing(self._open_conn(path, read_only=True, read_timeout_ms=150)) as connection:
+            return any(connection.execute(
+                "SELECT 1 FROM pending WHERE radio_id=? AND observed_at>=? AND observed_at<? LIMIT 1",
+                (radio_id, lo, hi),
+            ).fetchone() is not None for lo, hi in intervals)
+
+    def rf_reference_rows(self, radio_id, controller, start, end):
+        """Internal short RF range read; admission and pending-write checks belong to the caller.
+
+        Count rows before filtering by controller so unrelated or inconsistent
+        owners cannot turn a capped read into an unbounded index scan.
+        """
+        if (not isinstance(radio_id, str) or not 1 <= len(radio_id) <= 192
+                or not isinstance(controller, str) or not 1 <= len(controller) <= 64
+                or type(start) is not int or type(end) is not int
+                or not 0 <= start < end or end-start > 1801):
+            raise ValueError("invalid RF reference range")
+        days = tuple(dict.fromkeys((day_for(start), day_for(end-1))))
+        query = """SELECT observed_at, CASE WHEN length(CAST(payload AS BLOB))<=65536 THEN payload END
+                   FROM radio_raw WHERE radio_id=? AND observed_at>=? AND observed_at<?
+                   ORDER BY observed_at LIMIT ?"""
+        rows, seen = [], 0
+        for day in days:
+            path = self._rf_reference_path(f"radio_{day}.db")
+            if not path.is_file():
+                continue
+            # Dedicated, short-lived read-only connection: never alter busy
+            # policy on a pooled or writer connection used by live polling.
+            with closing(self._open_conn(path, read_only=True, read_timeout_ms=150)) as connection:
+                for stamp, encoded in connection.execute(query, (radio_id, start, end, MAX_BASELINE_ROWS+1-seen)):
+                    seen += 1
+                    if seen > MAX_BASELINE_ROWS:
+                        return [], True
+                    row = None if encoded is None else json.loads(encoded)
+                    if (not isinstance(row, dict) or row.get("source") != "aos8-cli-unvalidated"
+                            or row.get("radio_id") != radio_id or type(row.get("observed_at")) is not int
+                            or row["observed_at"] != stamp):
+                        raise ValueError("invalid RF reference sample")
+                    if row.get("controller") == controller:
+                        rows.append(row)
+        return rows, False
 
     def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller=""):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:

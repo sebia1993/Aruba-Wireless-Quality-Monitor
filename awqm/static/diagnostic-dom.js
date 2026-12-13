@@ -1,5 +1,25 @@
 "use strict";
 
+// The marker identifies one native AWQM session to the Windows tab selector.
+// It grants no access and is unrelated to the local settings capability.
+(() => {
+  if (typeof window === "undefined" || !window.location || !window.document) return;
+  let id = new URLSearchParams(window.location.hash.slice(1)).get("awqm_window");
+  try {
+    if (!id && performance.getEntriesByType("navigation")[0]?.type === "reload")
+      id = sessionStorage.getItem("awqm.native-tab");
+    if (/^[a-f0-9]{12}$/.test(id)) sessionStorage.setItem("awqm.native-tab", id);
+  } catch { /* The current launch still works with storage disabled. */ }
+  const title = document.querySelector("title");
+  if (!title || !/^[a-f0-9]{12}$/.test(id)) return;
+  const suffix = " [AWQM-" + id + "]";
+  const mark = () => {
+    if (!document.title.endsWith(suffix)) document.title += suffix;
+  };
+  mark();
+  new MutationObserver(mark).observe(title, {childList:true, characterData:true, subtree:true});
+})();
+
 // Shared DOM builders, formatters, and authenticated API client for diagnostic views.
 window.AwqmDiagnosticDom = (() => {
   const kst = t => t == null ? "미확인" : new Date(t * 1000).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"});
@@ -26,6 +46,7 @@ window.AwqmDiagnosticDom = (() => {
   };
   const columnId = /^[a-z][a-z0-9-]{0,40}$/;
   const configured = new WeakMap();
+  const columnSources = new WeakMap();
   let preferences = {}, persist = null, editor = null, generation = 0;
   // Only static headings are used for the generic diagnostic tables. Do not
   // use the row contents, raw CLI or a controller/account name as a key.
@@ -46,8 +67,36 @@ window.AwqmDiagnosticDom = (() => {
       item.hidden.every(id => item.order.includes(id))
     ).slice(0, 100).map(([key, item]) => [key, {version: 1, order: [...item.order], hidden: [...item.hidden]}]));
   }
-  function currentColumns(schema, key) {
-    const saved = Object.hasOwn(preferences, key) ? preferences[key] : null;
+  function portableColumnSettings(raw) {
+    if (!raw || Object.prototype.toString.call(raw) !== "[object Object]") return null;
+    const result = {};
+    for (const [key, spec] of Object.entries(raw)) {
+      if (!Object.hasOwn(observationColumns, key) || !spec ||
+          !["version", "order", "hidden"].every(field => Object.hasOwn(spec, field)) ||
+          Object.keys(spec).length !== 3 || spec.version !== 1 ||
+          !validList(spec.order) || !validList(spec.hidden)) return null;
+      const tokens = observationColumns[key].split(" ");
+      const ids = tokens.map(token => token.replace(/^[+-]/, ""));
+      const optional = tokens.filter(token => !token.startsWith("+")).map(token => token.replace(/^-/, ""));
+      if (spec.order.length !== ids.length || !spec.order.every(id => ids.includes(id)) ||
+          !spec.hidden.every(id => optional.includes(id))) return null;
+      result[key] = {version: 1, order: [...spec.order], hidden: [...spec.hidden]};
+    }
+    return result;
+  }
+  function portableColumnsSnapshot(source = preferences) {
+    const result = {};
+    for (const key of Object.keys(observationColumns)) {
+      if (!Object.hasOwn(source, key)) continue;
+      const schema = observationColumns[key].split(" ").map(token => ({
+        id: token.replace(/^[+-]/, ""), required: token.startsWith("+"), off: token.startsWith("-")
+      }));
+      result[key] = currentColumns(schema, key, source);
+    }
+    return result;
+  }
+  function currentColumns(schema, key, source = preferences) {
+    const saved = Object.hasOwn(source, key) ? source[key] : null;
     const defaults = schema.map(c => c.id);
     const known = (saved?.order || []).filter(id => defaults.includes(id));
     const order = [...known, ...defaults.filter(id => !known.includes(id))];
@@ -87,6 +136,7 @@ window.AwqmDiagnosticDom = (() => {
     return savePreferences({});
   }
 
+  let serviceColumnBackup = null;
   const scope = document.body.dataset.preferenceScope;
   if (document.body.dataset.host === "service" && /^[0-9a-f]{64}$/.test(scope)) {
     const key = "awqm-columns-v1-" + scope;
@@ -105,16 +155,78 @@ window.AwqmDiagnosticDom = (() => {
         Object.assign(initial, cleanPreferences({[name.slice(prefix.length)]: readSetting(name)}));
       }
     } catch { /* Unavailable browser storage leaves defaults in place. */ }
-    setColumnStore(initial, async (patch, table) => {
+    const session = async () => {
       const epoch = generation;
-      if (window.awqmCheckSession && !await window.awqmCheckSession()) throw new Error("인증 세션 확인 실패");
-      if (epoch !== generation) throw new Error("인증 세션 변경");
-      if (table) {
-        // The last committed edit wins for a single table.
-        localStorage.setItem(prefix + table, JSON.stringify(patch[table]));
-      } else {
-        localStorage.removeItem(key);
-        for (const name of tableKeys()) localStorage.removeItem(name);
+      if (!window.awqmCheckSession || !await window.awqmCheckSession()) throw Error("인증 세션 확인 실패");
+      if (epoch !== generation) throw Error("인증 세션 변경");
+      return epoch;
+    };
+    const underLock = (epoch, task, required = true) => {
+      const run = () => {
+        if (epoch !== generation) throw Error("인증 세션 변경");
+        return task();
+      };
+      if (navigator.locks?.request) return navigator.locks.request(key, run);
+      if (required) throw Error("이 브라우저는 안전한 관측 표 복원을 지원하지 않습니다.");
+      return run();
+    };
+    setColumnStore(initial, async (patch, table) => {
+      const epoch = await session();
+      return underLock(epoch, () => {
+        if (table) localStorage.setItem(prefix + table, JSON.stringify(patch[table]));
+        else {
+          localStorage.removeItem(key);
+          for (const name of tableKeys()) localStorage.removeItem(name);
+        }
+      }, false);
+    });
+    const tickets = new WeakMap();
+    function readPortableState() {
+      const names = Object.keys(observationColumns);
+      const raw = [key, ...names.map(name => prefix + name)].map(name => localStorage.getItem(name));
+      if (raw.some(value => value !== null && value.length > 65536)) throw Error("invalid column state");
+      const legacy = raw[0] === null ? {} : JSON.parse(raw[0]);
+      if (!legacy || typeof legacy !== "object" || Array.isArray(legacy)) throw Error("invalid column state");
+      const saved = {};
+      names.forEach((name, index) => {
+        if (raw[index + 1] === null && !Object.hasOwn(legacy, name)) return;
+        const record = raw[index + 1] === null ? legacy[name] : JSON.parse(raw[index + 1]);
+        const entry = cleanPreferences({[name]: record})[name];
+        if (!entry) throw Error("invalid column state");
+        saved[name] = entry;
+      });
+      return {raw, columns: portableColumnsSnapshot(saved)};
+    }
+    if (navigator.locks?.request) serviceColumnBackup = Object.freeze({
+      async backupColumns() {
+        const epoch = await session();
+        return underLock(epoch, () => {
+          const {raw, columns} = readPortableState(), revision = Object.freeze({});
+          tickets.set(revision, {raw, epoch});
+          return {columns, revision};
+        });
+      },
+      async restoreColumns(proposed, revision) {
+        const columns = portableColumnSettings(proposed);
+        const epoch = await session(), previous = tickets.get(revision);
+        if (!columns || !previous || previous.epoch !== epoch) throw Error("invalid column restore");
+        return underLock(epoch, () => {
+          const latest = readPortableState();
+          if (latest.raw.some((value, index) => value !== previous.raw[index])) throw Error("stale column restore");
+          const changed = Object.keys(columns).filter(name => {
+            const old = latest.columns[name], proposed = columns[name];
+            return !old || JSON.stringify(old.order) !== JSON.stringify(proposed.order) ||
+              [...old.hidden].sort().join(",") !== [...proposed.hidden].sort().join(",");
+          });
+          if (changed.length > 1) throw Error("one table per restore");
+          tickets.delete(revision);
+          if (changed.length === 0) return {ok: true, changed: false};
+          const name = changed[0];
+          localStorage.setItem(prefix + name, JSON.stringify(columns[name]));
+          preferences[name] = columns[name];
+          applyAll(name);
+          return {ok: true, changed: true};
+        });
       }
     });
   }
@@ -233,7 +345,7 @@ window.AwqmDiagnosticDom = (() => {
     button.onclick = () => editColumns(key, schema, button);
     t.before(button);
     t.dataset.columnSchema = key;
-    const original = rows.map(r => [...r.cells]);
+    for (const row of rows) columnSources.set(row, [...row.cells]);
     const positions = new Map(schema.map((column, i) => [column.id, i]));
     for (const action of t.querySelectorAll("tbody button, tbody a, tbody input, tbody select")) {
       const cell = action.closest("td");
@@ -245,9 +357,11 @@ window.AwqmDiagnosticDom = (() => {
       button.disabled = !persist;
       button.title = persist ? "열 설정" : "사용자 표시 설정을 확인할 수 없습니다.";
       const {order, hidden} = currentColumns(schema, key);
+      t.toggleAttribute("data-wide-columns",key==="obs-ap"&&schema.length-hidden.length>=10);
       const indices = order.map(id => positions.get(id));
-      for (const [i, row] of rows.entries()) {
-        const source = original[i];
+      for (const row of t.rows) {
+        const source = columnSources.get(row);
+        if (!source) continue;
         for (const [j, pos] of indices.entries()) {
           const cell = source[pos];
           const hide = hidden.includes(schema[pos].id);
@@ -257,9 +371,8 @@ window.AwqmDiagnosticDom = (() => {
       }
     }
     function restore() {
-      for (const [i, row] of rows.entries()) {
-        if (!t.contains(row)) continue;
-        for (const [j, cell] of original[i].entries()) {
+      for (const row of t.rows) {
+        for (const [j, cell] of (columnSources.get(row) || []).entries()) {
           if (cell.parentNode !== row) continue;
           if (cell.hidden) cell.hidden = false;
           if (row.cells[j] !== cell) row.insertBefore(cell, row.cells[j]);
@@ -271,17 +384,39 @@ window.AwqmDiagnosticDom = (() => {
     if (restoreFocus) button.focus({preventScroll:true});
   }
 
+  const mobileObservationSchemas = new Set(["obs-wlc","obs-ap","obs-radios","obs-ssids","obs-client"]);
   function table(headers, rows, schemaId, requiredIndices) {
     const wrap = el("div", null, "table-wrap"), t = el("table"), head = el("thead"), tr = el("tr");
-    for (const h of headers) tr.append(el("th", h));
+    const narrow = mobileObservationSchemas.has(schemaId);
+    if(narrow){
+      wrap.classList.add("obs-adaptive-table");
+      // Explicit roles preserve the native relationships when CSS lays rows out as cards.
+      for(const [element,role] of [[t,"table"],[head,"rowgroup"],[tr,"row"]])element.setAttribute("role",role);
+    }
+    for (const h of headers) {
+      const cell=el("th",h);
+      if(narrow){cell.scope="col";cell.setAttribute("role","columnheader");}
+      tr.append(cell);
+    }
     head.append(tr);
     t.append(head);
     const b = el("tbody");
+    if(narrow)b.setAttribute("role","rowgroup");
     for (const row of rows) {
       const r = el("tr");
-      for (const value of row) {
+      if(narrow)r.setAttribute("role","row");
+      for (const [i,value] of row.entries()) {
         const c = el("td");
+        if(narrow){
+          c.setAttribute("role","cell");
+          const label=el("span",null,"obs-card-label");
+          label.dataset.label=headers[i];
+          label.setAttribute("aria-hidden","true");
+          c.append(label);
+          if(i===0)c.classList.add("obs-card-primary");
+        }
         if (value instanceof Node) c.append(value);
+        else if(narrow)c.append(String(value ?? "미확인"));
         else c.textContent = value ?? "미확인";
         r.append(c);
       }
@@ -290,7 +425,7 @@ window.AwqmDiagnosticDom = (() => {
     t.append(b);
     wrap.append(t);
     if (schemaId !== false) configureTable(t, schemaId, requiredIndices);
-    for (const named of t.querySelectorAll("button[data-focus-key]")) named.title = named.textContent;
+    for (const named of t.querySelectorAll("button[data-focus-key]:not([data-quick-preview])")) named.title = named.textContent;
     t.addEventListener("click", event => {
       const row = event.target.closest("tbody tr");
       if (!row) return;
@@ -298,6 +433,91 @@ window.AwqmDiagnosticDom = (() => {
       row.classList.add("row-selected");
     });
     return wrap;
+  }
+
+  // Match live rows and controls by identity before updating their presentation.
+  // The source tree is temporary. Scroll containers and keyboard focus stay mounted.
+  function refreshKey(node) {
+    if (node.nodeType !== 1) return null;
+    const key = node.awqmRowKey || node.id || node.dataset.focusKey || node.dataset.schema ||
+      (node.tagName === "TABLE" && node.dataset.columnSchema) ||
+      (node.tagName === "SECTION" && node.querySelector(":scope > h3")?.textContent);
+    // A column editor button and its sibling table deliberately share the schema ID.
+    return key ? node.nodeName + ":" + key : null;
+  }
+
+  // A detached draft must not take a cached chart, input or details node off screen.
+  function retainedSlot(node) {
+    if (!node.isConnected) return node;
+    const slot = document.createElement("template");
+    slot.dataset.awqmRetained = "";
+    slot.awqmRetained = node;
+    return slot;
+  }
+
+  function place(parent, node, before) {
+    if (node.isConnected && parent.isConnected && parent.moveBefore) {
+      parent.moveBefore(node, before);
+      return;
+    }
+    const focused = node.isConnected && node.contains(document.activeElement) ? document.activeElement : null;
+    parent.insertBefore(node, before);
+    if (focused?.isConnected && document.activeElement === document.body) focused.focus({preventScroll: true});
+  }
+
+  function patchChildren(parent, fresh) {
+    const old = [...parent.childNodes];
+    const keyed = new Map(old.filter(refreshKey).map(node => [refreshKey(node), node]));
+    const available = new Set(old);
+    let cursor = parent.firstChild;
+    for (const entry of [...fresh.childNodes]) {
+      const sample = entry.awqmRetained || entry;
+      const key = refreshKey(sample);
+      let live = key ? keyed.get(key) : cursor;
+      if (!live || !available.has(live) || live.nodeName !== sample.nodeName ||
+          refreshKey(live) !== key || (sample.awqmLiveHost && live !== sample)) {
+        live = sample;
+      } else if (live !== sample) {
+        if (live.nodeType === Node.TEXT_NODE) {
+          if (live.data !== sample.data) live.data = sample.data;
+        } else if (live.nodeType === Node.ELEMENT_NODE) {
+          if (live.matches("button[data-focus-key^='focus-']") &&
+              live.getAttribute("aria-pressed") !== sample.getAttribute("aria-pressed")) {
+            // The star's command and focus ID belong to this collection.
+            live = sample;
+          } else {
+            const selected = live.matches("tr.row-selected");
+            const nextValue = sample.tagName === "SELECT" ? sample.value : null;
+            // Reading NamedNodeMap items creates persistent Attr nodes on every live cell.
+            for (const name of live.getAttributeNames()) {
+              if (name !== "open" && !sample.hasAttribute(name)) live.removeAttribute(name);
+            }
+            for (const name of sample.getAttributeNames()) {
+              const value = sample.getAttribute(name);
+              if (name !== "open" && live.getAttribute(name) !== value) live.setAttribute(name, value);
+            }
+            if (selected) live.classList.add("row-selected");
+            if (sample.awqmRefreshAction) live.onclick = sample.onclick;
+            patchChildren(live, sample);
+            if (nextValue !== null && document.activeElement !== live && live.value !== nextValue)
+              live.value = nextValue;
+          }
+        }
+      }
+      available.delete(live);
+      if (live !== cursor) {
+        place(parent, live, cursor);
+        // Resolve slots nested inside an entirely new parent as well.
+        if (live === sample && live.nodeType === 1) {
+          for (const slot of live.querySelectorAll("template[data-awqm-retained]")) {
+            place(slot.parentNode, slot.awqmRetained, slot);
+            slot.remove();
+          }
+        }
+      }
+      cursor = live.nextSibling;
+    }
+    for (const node of available) if (node.parentNode === parent) node.remove();
   }
 
   function metric(n, v) {
@@ -348,9 +568,10 @@ window.AwqmDiagnosticDom = (() => {
   return {
     kst,
     scopeParams,
+    patchChildren, retainedSlot,
     el,
     table,
-    configureTable, setColumnStore, resetColumns, clearColumnSession,
+    configureTable, setColumnStore, resetColumns, clearColumnSession, portableColumnSettings, portableColumnsSnapshot, serviceColumnBackup,
     metric,
     radioBoundaryLabel,
     portBoundaryLabel,

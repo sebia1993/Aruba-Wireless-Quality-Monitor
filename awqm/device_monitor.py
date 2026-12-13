@@ -1,10 +1,13 @@
 """In-memory observations for the local user's native device window."""
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import Future
-from dataclasses import dataclass, field
-from contextlib import nullcontext
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta, timezone
+import math
 import secrets
+import logging
+from collections import deque
 from types import MappingProxyType
 from threading import BoundedSemaphore, Condition, Event, Lock, Thread
 import time
@@ -12,42 +15,74 @@ import time
 import paramiko
 
 from .aos8 import merge_association_tables
+from .ap_area_loss import APAreaLoss, prepare_area_loss_frame
+from .ap_client_surge import APClientSurgeHistory, SurgeSource, compare_surge_sources, current_surge_scopes
+from .ap_loss_impact import APPreLossCounts
+from .daily_cpu_peak import DailyCPUPeak
+from .daily_collection import DailyCollection
+from .ap_owner_transition import OwnerFrame, OWNER_FRAME_BUSY
+from .ap_stability import (
+    APClientDropHistory, APDownDuration, APIdleDuration, APInventoryChanges, APStatusHistory,
+    _verified_inventory_membership, comparable_client_counts,
+)
 from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_diagnostics
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
+from .controller_maintenance import ControllerMaintenance
+from .collection_success import CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker
 from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
 from .local_capture import CaptureStore
+from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
 from .worker import BACKOFF
+from .hang_roles import RoleHeld
 
 
 DEFAULT_MAX_CONCURRENT_LOGINS = 4
 DEFAULT_MAX_CONCURRENT_POLLS = 4
 DEFAULT_MAX_SESSIONS = 64
 MIN_ROUND_COOLDOWN = 15
+MANUAL_REFRESH_COOLDOWN = 60
+FOCUS_SECONDS = 15 * 60
+MIN_FOCUS_ROUND = 30
+_KST = timezone(timedelta(hours=9))
+RECOVERY_DRAIN_RECHECKS = (1, 2, 4)
 
 
 CPU, RADIO, ACTIVE, INVENTORY, ASSOCIATION, BSS = (entry[0] for entry in COMMANDS)
 # Number of base intervals between monitoring polls.
 MEMORY_INTERVAL = 180
 PERIODS = {CPU: 1, RADIO: 1, ACTIVE: 2, INVENTORY: 10, ASSOCIATION: 5, BSS: 5}
+_HEAVY_ORDER = (INVENTORY, ASSOCIATION, BSS)
+_HEAVY_COMMANDS = frozenset(_HEAVY_ORDER)
+MAX_HEAVY_PER_ROUND = 1
+_PAGING_HINTS = {
+    "denied": "페이지 끄기 권한 거부 · 대용량 조회 간격 2배 · 읽기 전용 AAA 권한 확인",
+    "unsupported": "페이지 끄기 미지원 · 대용량 조회 간격 2배 · 읽기 전용 AAA 권한과 장비 지원 확인",
+}
 SOURCE_LABELS = {CPU: "CPU", RADIO: "Radio", ACTIVE: "활성 AP", INVENTORY: "AP 목록",
                  ASSOCIATION: "단말", BSS: "SSID / BSSID"}
+def focus_deadline(regular_due, round_start, last_wire, base, focus_until):
+    if focus_until is None or base <= MIN_FOCUS_ROUND:
+        return regular_due
+    candidate = max(round_start + max(MIN_FOCUS_ROUND, base / 2),
+                    last_wire + MIN_ROUND_COOLDOWN)
+    return min(regular_due, candidate) if candidate < focus_until else regular_due
+
+
 def local_period_seconds(command, base):
     """Target interval shared by the desktop scheduler and settings read model."""
     return MEMORY_INTERVAL if command == MEMORY else PERIODS[command] * base
 
 
-def local_period_plan(base, *, core_only=False):
+def local_period_plan(base):
     if type(base) is not int or not 60 <= base <= 600:
         raise ValueError("수집 주기는 60~600초 사이의 정수로 입력하세요.")
-    order = (CPU, RADIO, ACTIVE, ASSOCIATION, BSS, INVENTORY)
-    if not core_only:
-        order += (MEMORY,)
+    order = (CPU, RADIO, ACTIVE, ASSOCIATION, BSS, INVENTORY, MEMORY)
     return [{"command": command,
              "label": SOURCE_LABELS.get(command, "WLC 메모리"),
              "seconds": local_period_seconds(command, base),
@@ -91,9 +126,9 @@ def _time_string(epoch):
     return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S") if epoch is not None else "—"
 
 
-def _association_counts(rows):
+def _association_counts(rows, *, resolved=None):
     # Retain only counts from this controller's complete association response.
-    active, conflicts = merge_association_tables([rows])
+    active, conflicts = resolved if resolved is not None else merge_association_tables([rows])
     groups = dict(Counter((r["ap_name"], r["bssid"], r["ssid"]) for r in active.values()))
     for claims in conflicts.values():
         for r in claims:
@@ -259,6 +294,54 @@ def _initial(profile=None):
                 isolated=False, isolation_reason=None, error_code=None)
 
 
+_COMMAND_BACKOFF = (300, 900, 1800)
+_WIRE_ISOLATION = frozenset(("byte_limit", "pager_limit", "terminal_uncertain"))
+
+
+@dataclass
+class CommandIsolationTracker:
+    """Per authenticated WLC history; only real attempts affect the streak."""
+    _entries: dict = field(default_factory=dict)
+    _wire_holds: set = field(default_factory=set)
+
+    def reset_parser_only(self):
+        self._entries = {key:value for key,value in self._entries.items() if key in self._wire_holds}
+
+    def until(self, command):
+        return self._entries.get(command, (0, 0, 0))[2]
+
+    def record(self, command, outcome, now):
+        """Return true only when this failure needs a clean replacement wire."""
+        status = outcome["status"]
+        if status == "parsed":
+            self._entries.pop(command, None)
+            self._wire_holds.discard(command)
+            return False
+        failures, stage, until = self._entries.get(command, (0, 0, 0))
+        if status in ("budget_deferred", "cpu_protection", "not_run"):
+            return False
+        evidence = (outcome.get("diagnostics") or {}).get("structure") or {}
+        wire_failed = status == "transport_error" and evidence.get("collection_status") in _WIRE_ISOLATION
+        if wire_failed:
+            self._wire_holds.add(command)
+        if status == "parse_error":
+            failures += 1
+        else:
+            failures = 0
+        if wire_failed or (status == "parse_error" and (failures >= 2 or stage > 0)):
+            until = now + _COMMAND_BACKOFF[min(stage, len(_COMMAND_BACKOFF) - 1)]
+            stage = min(stage + 1, len(_COMMAND_BACKOFF))
+            failures = 0
+        self._entries[command] = (failures, stage, until)
+        return wire_failed
+
+
+_FIRMWARE_WARNING = "PARSER_AFTER_FIRMWARE_CHANGE"
+
+
+_DELAY_WARNING = "CLI_DELAY_EARLY_WARNING"
+
+
 @dataclass
 class _ObservationHistory:
     values: dict = field(default_factory=dict)
@@ -267,9 +350,58 @@ class _ObservationHistory:
     attempts: dict = field(default_factory=dict)
     outcomes: dict = field(default_factory=dict)
     diagnostics: dict = field(default_factory=dict)
+    isolation: CommandIsolationTracker = field(default_factory=CommandIsolationTracker)
+    delays: CommandDelayTracker = field(default_factory=CommandDelayTracker)
+    firmware: FirmwareChangeTracker = field(default_factory=FirmwareChangeTracker)
+    command_timeline: WLCCommandHistory = field(default_factory=WLCCommandHistory)
+    collection_success: CollectionSuccessWindow = field(default_factory=CollectionSuccessWindow)
+    collection_failures: CollectionFailureWindow = field(default_factory=CollectionFailureWindow)
+    daily_cpu_peak: DailyCPUPeak = field(default_factory=DailyCPUPeak)
+    daily_collection: DailyCollection = field(default_factory=lambda: DailyCollection((*PERIODS, MEMORY)))
+    ap_status: APStatusHistory = field(default_factory=APStatusHistory)
+    ap_inventory_changes: APInventoryChanges = field(default_factory=APInventoryChanges)
+    ap_down_duration: APDownDuration = field(default_factory=APDownDuration)
+    ap_idle_duration: APIdleDuration = field(default_factory=APIdleDuration)
+    ap_idle_inventory_verified: bool = False
+    ap_client_drop: APClientDropHistory = field(default_factory=APClientDropHistory)
+    ap_client_surge: APClientSurgeHistory = field(default_factory=APClientSurgeHistory)
+    ap_pre_loss: APPreLossCounts = field(default_factory=APPreLossCounts)
+    # Each Desktop history is already bound to host/user/verified fingerprint.
+    ap_loss_scope: object = field(default_factory=object)
+    ap_surge_sources: dict = field(default_factory=dict)
+    ap_surge_marker: tuple | None = None
+    ap_surge_cutoff: float = float("-inf")
+    ap_source_stamps: dict = field(default_factory=dict)
+    ap_area_loss: APAreaLoss = field(default_factory=APAreaLoss)
+    ap_area_sources: dict = field(default_factory=dict)
+    ap_area_cutoff: float = float("-inf")
+    last_regular_start: dict = field(default_factory=dict)
+    last_heavy_attempt: dict = field(default_factory=dict)
+    heavy_due: dict = field(default_factory=dict)
+    last_heavy_round: float | None = None
     partial: set = field(default_factory=set)
     inventory_at_active: set = field(default_factory=set)
     bsses_at_association: set = field(default_factory=set)
+
+
+_PREFLIGHT_PAGING = frozenset(("completed_no_error", "denied", "unsupported", "not_attempted", "unknown"))
+_PREFLIGHT_STATUS = frozenset(("parsed","partial","parse_error","permission_denied","unsupported",
+                               "transport_error","cpu_protection","budget_deferred","not_run"))
+
+
+def _preflight_checks(session, stopped):
+    """On-demand CPU-gated core permission evidence, without storage or capture."""
+    paging = getattr(session,"no_paging_status","unknown")
+    values, _, outcomes = collect_readings(session, commands=COMMANDS[:3], budget=25,
+                                           continue_on_denied=True, stopped=stopped)
+    found = {entry["command"]:entry["status"] for entry in outcomes}
+    cpu = values.get(CPU)
+    gated = (cpu is None or cpu >= 70) and "transport_error" not in found.values()
+    checks = {}
+    for label,cmd in (("cpu",CPU),("radio",RADIO),("active",ACTIVE)):
+        status = found.get(cmd, "cpu_protection" if cmd != CPU and gated else "not_run")
+        checks[label] = status if status in _PREFLIGHT_STATUS else "not_run"
+    return {"paging":paging if isinstance(paging,str) and paging in _PREFLIGHT_PAGING else "unknown",**checks}
 
 
 def _observation_status(outcomes, cpu, transport_failed):
@@ -342,16 +474,42 @@ class _Slot:
     stopped: Event = field(default_factory=Event)
     session: object = None
     retry_poll: bool = False
+    poll_inflight: bool = False
     last_retry_poll: float | None = None
+    routine: bool = False
+    focus_until: float | None = None
+    focus_reason: str | None = None
+    poll_progress: float | None = None
+    scheduled_until: float = 0
+    waiting_for_capacity: bool = False
+    recovery_due: float | None = None
+    recovery_attempts: int = 0
+    healthy_since: float | None = None
+    healthy_rounds: int = 0
+
+    def observe_recovery(self, healthy, now, interval):
+        if not healthy or not self.recovery_attempts:
+            self.healthy_since = None
+            self.healthy_rounds = 0
+            return
+        if self.healthy_since is None:
+            self.healthy_since = now
+        self.healthy_rounds += 1
+        if self.healthy_rounds >= 3 and now >= self.healthy_since + 3 * max(60, interval):
+            self.recovery_attempts = 0
+            self.healthy_since = None
+            self.healthy_rounds = 0
 
     def cancel(self):
+        self.poll_progress = self.recovery_due = None
         self.stopped.set()
         if self.session is not None:
             cancel = getattr(self.session, "cancel", None)
             if cancel is not None:
                 cancel()
         if self.pending is not None:
-            self.pending[9].set_result("cancelled")  # pending login Future; isolated-account flag follows
+            if not self.pending[9].done():
+                self.pending[9].set_result("cancelled")
             self.pending = None
 
 
@@ -366,6 +524,8 @@ class DeviceMonitor:
         captures=None,
         diagnostics=None,
         memory_policy=None,
+        wan_policy=None,
+        role_gate=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
         max_sessions=DEFAULT_MAX_SESSIONS,
@@ -380,6 +540,11 @@ class DeviceMonitor:
         self._factory = session_factory
         self.diagnostics = diagnostics
         self._memory_policy = memory_policy
+        self._wan_policy = wan_policy
+        self.role_gate = role_gate
+        self._role_recheck_lock = Lock()
+        self._role_rechecks = {}
+        self._continuous_requests = set()
         # Injected sessions are fixtures; the shipped live factory always uses
         # the shared machine guard unless an explicit test lease is injected.
         self._owner_factory = owner_factory if owner_factory is not None else (
@@ -387,9 +552,11 @@ class DeviceMonitor:
         self._owner = None
         self._owner_failed = False
         self._interval = interval
+        self._quiet_collection = False
         self.captures = captures if captures is not None else CaptureStore()
         self._lock = Lock()
         self._changed = Condition(self._lock)
+        self._close_lock = Lock()
         self._max_concurrent_logins = max_concurrent_logins
         self._max_concurrent_polls = max_concurrent_polls
         self._max_sessions = max_sessions
@@ -405,7 +572,11 @@ class DeviceMonitor:
         self._isolated_slots = {}
         self._states = {}
         self._histories = {}
+        self._planned_maintenance = {}
         self._closed = False
+        self._watching = False
+        self._recovery_events = deque(maxlen=64)
+        self._recovery_sequence = 0
 
     @property
     def owner_failed(self):
@@ -426,7 +597,28 @@ class DeviceMonitor:
         with self._lock:
             self._interval = seconds
 
-    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False):
+    def configure_quiet_collection(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("저빈도 수집 설정을 확인하세요.")
+        with self._lock:
+            self._quiet_collection = enabled
+
+    def _collection_factor(self, enabled=None):
+        if not (self._quiet_collection if enabled is None else enabled):
+            return 1
+        local = datetime.fromtimestamp(time.time(), _KST)
+        return 2 if local.weekday() >= 5 or local.hour < 7 or local.hour >= 22 else 1
+
+    def collection_cadence(self):
+        # Diagnostic startup reads this while holding its store lock. A worker
+        # can be starting under the monitor lock, so read only immutable scalars
+        # and never acquire that lock here.
+        enabled, base = self._quiet_collection, self._interval
+        factor = self._collection_factor(enabled)
+        return {"enabled": enabled, "active": factor == 2,
+                "base_seconds": base, "effective_seconds": base * factor}
+
+    def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False, start_not_before=None, preflight=False):
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
                 or (capture is not None and (not once or probe or getattr(capture, "passive", False)))):
             raise ValueError("정밀 진단은 명시적인 단일 수집에서만 사용할 수 있습니다.")
@@ -436,8 +628,10 @@ class DeviceMonitor:
             if self._closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
             other = [slot for key, slot in self._slots.items() if key != profile.id]
-            if any(slot.active_host == profile.host or
-                    (slot.pending and slot.pending[0].host == profile.host) for slot in other):
+            if (any(slot.active_host == profile.host or
+                    (slot.pending and slot.pending[0].host == profile.host) for slot in other)
+                    or any(dev!=profile.id and state.get("host")==profile.host
+                           for dev,state in self._isolated_slots.items())):
                 raise ValueError("같은 관리 IP의 연결 작업이 진행 중입니다.")
             if self._owner_failed:
                 raise CollectionBusy("previous SSH close was not confirmed", reason="close_unconfirmed")
@@ -454,7 +648,7 @@ class DeviceMonitor:
                 except Exception:
                     self._release_idle_owner()
                     raise
-            isolated_entry = self._isolated_slots.pop(profile.id, None)
+            isolated_entry = self._isolated_slots.get(profile.id)
             if isolated_entry is not None:
                 stale_isolated = isolated_entry.get("session")
             previous = self._states.get(profile.id)
@@ -462,18 +656,23 @@ class DeviceMonitor:
             before=(previous or {}).get("profile")
             same_target=before is not None and all(getattr(before,k)==getattr(profile,k)
                                                   for k in ("id","host","fingerprint","known_hosts"))
+            if previous and same_target:
+                initial["last_ssh_close"]=previous.get("last_ssh_close")
             if previous and same_target and previous.get("observed_at") is not None:
                 initial.update(tables=previous["tables"], row_filter_keys=previous["row_filter_keys"],
                                observed_at=previous["observed_at"], stale=True,
                                observation="이전 관측 · 새 수집 대기")
             self._states[profile.id] = dict(initial, running=True, status="연결 중", connection="연결 중",
                                             isolated=False, isolation_reason=None, error_code=None)
+            if not once and not probe:
+                self._continuous_requests.add((profile.id,profile.host))
             login = Future()
             request_token = secrets.token_hex(16)
-            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account)
+            request = (profile, password, once, probe, self._login_generation, capture, detail, request_token, stale_isolated, login, isolated_account, start_not_before, preflight)
             if slot is not None:
                 superseded_token = slot.active_token
                 slot.cancel()
+                slot.recovery_attempts = 0
                 slot.pending = request
                 self._changed.notify_all()
             else:
@@ -494,6 +693,44 @@ class DeviceMonitor:
         if superseded_token is not None and self.captures is not None:
             self.captures.cancel_owner_runs(profile.id, superseded_token)
         return login
+
+    @contextmanager
+    def configuration_lease(self):
+        # Keep an existing desktop lease alive throughout a settings change.
+        with self._lock:
+            if self._closed or self._owner_failed:
+                raise CollectionBusy(reason="close_unconfirmed")
+            with self._owner_factory() if self._owner is None else nullcontext():
+                yield
+
+    def approve_role_key(self, profiles, profile, public_key, expected):
+        from .hang_trust import approved_key
+        approved_key(public_key, expected)
+        with self._role_recheck_lock, self.configuration_lease():
+            if self.role_gate is None:
+                raise ValueError("로컬 수집 소유권을 확인하세요.")
+            self.role_gate.invalidate(profile.id, profile.host)
+            self._stop_locked(profile.id)
+            if self.captures is not None:
+                self.captures.invalidate_owner(profile.id)
+            profiles.approve_role_key(profile, public_key, expected)
+            return self.role_gate.status(profile.id, profile.host)
+
+    def recheck_role(self, profile, password):
+        if self.role_gate is None:
+            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+        with self._role_recheck_lock:
+            current = self._role_rechecks.get(profile.id)
+            if current and current[0] == profile.host and not current[1].done():
+                return current[1]
+            self.role_gate.invalidate(profile.id, profile.host)
+            if self.captures is not None:
+                self.captures.invalidate_owner(profile.id)
+            with self._lock:
+                was_collecting = (profile.id,profile.host) in self._continuous_requests
+            result = self.start(profile, password, once=not was_collecting, probe=not was_collecting)
+            self._role_rechecks[profile.id] = (profile.host, result)
+            return result
 
     def _release_idle_owner(self):
         # Called under _lock, only after all pending logins and session closes
@@ -560,7 +797,23 @@ class DeviceMonitor:
                     "sources": (),
                 })
                 continue
+            cached = self._histories.get(dev_id)
+            profile = state.get("profile")
+            rate = timeline = failure_summary = cpu_peak = None
+            if cached is not None and profile is not None and "host_key_fingerprint" in state:
+                identity = (profile.host, profile.username, state["host_key_fingerprint"])
+                if cached[0] == identity:
+                    now_mono = time.monotonic()
+                    rate = cached[1].collection_success.snapshot(now_mono)
+                    timeline = cached[1].collection_success.timeline(now_mono)
+                    failure_summary = cached[1].collection_failures.snapshot(now_mono)
+                    if identity[2]:
+                        cpu_peak = cached[1].daily_cpu_peak.snapshot(int(time.time()))
             raw_sources = state.get("sources") or ()
+            cpu_source = next((src for src in raw_sources if isinstance(src, dict) and
+                               src.get("command") == CPU and src.get("status") == "parsed"), {})
+            cpu_reply_ms = (cpu_source.get("diagnostics") or {}).get("elapsed_ms")
+            cpu_reply_at = cpu_source.get("last_success_at")
             sources = tuple(
                 {
                     "command": src.get("command"),
@@ -599,6 +852,14 @@ class DeviceMonitor:
                 "hostname_status": state.get("hostname_status"),
                 "cpu": state.get("cpu"),
                 "memory": memory,
+                "collection_success": rate,
+                "collection_timeline": timeline,
+                "collection_failures": failure_summary,
+                **({"daily_cpu_peak": cpu_peak,
+                    "routine_cpu": state.get("_routine_cpu") if state.get("running") and not state.get("stale") else None}
+                   if cpu_peak is not None else {}),
+                "cpu_reply_ms": cpu_reply_ms,
+                "cpu_reply_at": cpu_reply_at,
                 "sources": sources,
             })
         return tuple(items)
@@ -609,6 +870,45 @@ class DeviceMonitor:
             return None
         try:
             return self._tray_metadata_locked(tuple(ids))
+        finally:
+            self._lock.release()
+
+    def daily_collection_snapshot(self, device_id, *, expected_profile=None, days=1):
+        """Copy only an exact, currently admitted profile/host-key rollup."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            state = self._states.get(device_id) or {}
+            profile = state.get("profile")
+            key = state.get("host_key_fingerprint")
+            cached = self._histories.get(device_id)
+            if not cached or profile is None or not key or cached[0] != (profile.host, profile.username, key):
+                return None
+            if expected_profile is not None and (expected_profile.id, expected_profile.host, expected_profile.username) != (
+                    profile.id, profile.host, profile.username):
+                return None
+            rollup = cached[1].daily_collection
+            return (rollup.weekly_snapshot if days==7 else rollup.snapshot)(int(time.time()))
+        finally:
+            self._lock.release()
+
+    def command_timeline_source(self, device_id, *, expected_profile=None, expected_key=None, now=None):
+        """Read only retained facts belonging to the exact registered device."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            state = self._states.get(device_id) or {}
+            profile, key = state.get("profile"), state.get("host_key_fingerprint")
+            cached = self._histories.get(device_id)
+            if self._closed or not key or not cached or profile is None or cached[0] != (
+                    profile.host, profile.username, key):
+                return None
+            if expected_profile is not None and (expected_profile.id, expected_profile.host, expected_profile.username) != (
+                    profile.id, profile.host, profile.username):
+                return None
+            if expected_key is not None and key != expected_key:
+                return None
+            return cached[1].command_timeline.source(device_id, now=int(time.time()) if now is None else now)
         finally:
             self._lock.release()
 
@@ -626,44 +926,524 @@ class DeviceMonitor:
         finally:
             self._lock.release()
 
-    def state(self, id):
+    def state(self, id, *, _observation_cache=False):
         with self._lock:
             state = self._states.get(id, _initial()).copy()
+            slot = self._slots.get(id)
+            unconfirmed = id in self._isolated_slots
+            state["ssh_session"]={"active":int(unconfirmed or slot is not None and slot.session is not None),
+                                  "limit":1,"last_close":"unconfirmed" if unconfirmed else state.get("last_ssh_close")}
+            state["manual_refresh"]=self._manual_refresh_state_locked(slot,state)
+            state["collection_focus"]=self._focus_state_locked(id,slot,state)
+            interval = self._interval * self._collection_factor()
         at = state["observed_at"]
-        if at is not None and time.time() - at > 2 * self._interval + 30:
+        if at is not None and time.time() - at > 2 * interval + 30:
             state["stale"] = True
+        state.pop("_ap_down_publication", None)
+        state.pop("_ap_idle_publication", None)
+        state.pop("_ap_area_loss_publication", None)
+        state.pop("_routine_cpu", None)
+        state.pop("_ap_client_surge_publication", None)
+        state.pop("_wlc_backup_proof", None)
+        models = state.pop("_ap_model_identity", None)
+        if (_observation_cache and models and state.get("running") and not state.get("stale")
+                and state.get("host_key_fingerprint") == models[1] and time.monotonic() <= models[0]):
+            state["_ap_model_identity"] = models[2]
+        inventory = state.pop("_ap_inventory_publication", None)
+        state["ap_inventory_delta"] = (
+            inventory[0] if inventory and state.get("running") and not state.get("stale")
+            and time.monotonic() <= inventory[1] else None
+        )
         return state
+
+    def observation_state(self, id):
+        """Private desktop projection input; never returned by the device-state API."""
+        return self.state(id, _observation_cache=True)
+
+    def verified_wlc_backup_targets(self):
+        """Internal Desktop backup capability; never issue commands or return it to a browser."""
+        return frozenset(pair for pair, _ in self._wlc_backup_context())
+
+    def _wlc_backup_context(self):
+        # Snapshot session generations without holding the monitor lock during profile I/O.
+        with self._lock:
+            if self._closed or self._owner_failed:
+                return ()
+            now = time.monotonic()
+            verified = []
+            for device_id, slot in self._slots.items():
+                if (not slot.routine or slot.pending is not None or slot.stopped.is_set()
+                        or slot.session is None or device_id in self._isolated_slots):
+                    continue
+                state = self._states.get(device_id, {})
+                profile, proof = state.get("profile"), state.get("_wlc_backup_proof")
+                key = state.get("host_key_fingerprint")
+                if (not profile or not key or not proof or not state.get("running") or state.get("stale")
+                        or proof[:2] != (slot.active_token, key) or now > proof[2]
+                        or profile.host != slot.active_host
+                        or self._planned_maintenance_remaining_locked(profile, now)):
+                    continue
+                verified.append(((profile.host, key), proof[3]))
+            return tuple(sorted(verified))
+
+    def _refresh_maintenance_projection_locked(self, profile, now):
+        cached = self._histories.get(profile.id)
+        if cached and cached[0][0] == profile.host:
+            cached[1].ap_area_cutoff = now
+            cached[1].ap_area_loss.clear()
+            cached[1].ap_surge_cutoff = now
+            cached[1].ap_client_surge.reset()
+            cached[1].ap_pre_loss.reset()
+        state = self._states.get(profile.id)
+        if state is not None:
+            state.pop("_ap_area_loss_publication", None)
+            state.pop("_ap_client_surge_publication", None)
+
+    def set_planned_maintenance(self, profile, choice, *, undo_owner=None):
+        """Set an already authorized profile's notification/rate mute only."""
+        identity = profile.host
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Local monitor closed")
+            current = self._planned_maintenance.get(profile.id)
+            plan = current[1] if current and current[0] == identity else ControllerMaintenance()
+            now = time.monotonic()
+            receipt = plan.set_with_undo(choice,now,undo_owner) if undo_owner else None
+            if not undo_owner:
+                plan.set(choice, now)
+            self._refresh_maintenance_projection_locked(profile,now)
+            if choice == "off" and not receipt:
+                if current and current[0] == identity:
+                    self._planned_maintenance.pop(profile.id, None)
+            else:
+                self._planned_maintenance[profile.id] = identity, plan
+            remaining = plan.remaining_at(now)
+            return (remaining,receipt) if undo_owner else remaining
+
+    def undo_planned_maintenance(self, profile, receipt, undo_owner, before_restore):
+        with self._lock:
+            current = self._planned_maintenance.get(profile.id)
+            if self._closed or not current or current[0]!=profile.host:
+                return None
+            plan=current[1]
+            now=time.monotonic()
+            if not plan.undo(receipt,now,undo_owner,before_restore=before_restore):
+                return None
+            self._refresh_maintenance_projection_locked(profile,now)
+            remaining=plan.remaining_at(now)
+            if not remaining:self._planned_maintenance.pop(profile.id,None)
+            return remaining
+
+    def _planned_maintenance_remaining_locked(self, profile, now):
+        current = self._planned_maintenance.get(profile.id)
+        if not current or current[0] != profile.host:
+            return 0
+        return current[1].remaining_at(now)
+
+    def planned_maintenance_remaining(self, profile):
+        with self._lock:
+            return 0 if self._closed else self._planned_maintenance_remaining_locked(profile, time.monotonic())
+
+    def ap_down_reports(self, id):
+        """Read the safe name/elapsed projection, bound to this live collector."""
+        with self._lock:
+            state = self._states.get(id)
+            if not state or not state.get("running") or state.get("stale"):
+                return ()
+            publication = state.get("_ap_down_publication")
+            observed = state.get("observed_at")
+            if (not publication or observed is None or
+                    not 0 <= time.time() - observed <= 2 * self._interval * self._collection_factor() + 30 or
+                    time.monotonic() > publication[1]):
+                return ()
+            return publication[0]
+
+    def ap_idle_reports(self, id):
+        """Read only the committed, current live AP reference projection."""
+        with self._lock:
+            state = self._states.get(id)
+            if not state or not state.get("running") or state.get("stale"):
+                return ()
+            publication = state.get("_ap_idle_publication")
+            at = state.get("observed_at")
+            if (not publication or at is None or time.monotonic() > publication[1] or
+                    not 0 <= time.time() - at <= 2 * self._interval * self._collection_factor() + 30):
+                return ()
+            return publication[0]
+
+    def ap_area_loss_reports(self, id):
+        """Bounded read-only reports, not raw Inventory or station rows."""
+        with self._lock:
+            state = self._states.get(id)
+            cached = self._histories.get(id)
+            if not state or not cached or not state.get("running") or state.get("stale"):
+                return ()
+            plan = self._planned_maintenance.get(id)
+            now = time.monotonic()
+            if plan and plan[0] == cached[0][0] and plan[1].remaining_at(now):
+                return ()
+            report = state.get("_ap_area_loss_publication")
+            at = state.get("observed_at")
+            if (not report or report[2] != cached[1].ap_area_cutoff or now > report[1] or at is None
+                    or not 0 <= time.time() - at <= 2 * self._interval * self._collection_factor() + 30):
+                return ()
+            return tuple(row for row in report[0] if 0 <= time.time() - row[2] <= APAreaLoss.MAX_DISPLAY)
+
+    def _ap_loss_reference(self, id, key, *, group=False, intermittent=False, warning_history=False):
+        empty = () if key is None else None
+        with self._lock:
+            state, cached = self._states.get(id), self._histories.get(id)
+            if not state or not cached or not state.get("running") or state.get("stale"):
+                return empty
+            profile = state.get("profile")
+            if profile is None or cached[0] != (profile.host, profile.username, state.get("host_key_fingerprint")):
+                return empty
+            history, now = cached[1], time.monotonic()
+            report, at = state.get("_ap_area_loss_publication"), state.get("observed_at")
+            if (not report or len(report) != 4 or report[2] != history.ap_area_cutoff or now > report[1]
+                    or at is None or not 0 <= time.time() - at <= 2 * self._interval * self._collection_factor() + 30
+                    or self._planned_maintenance_remaining_locked(profile, now)):
+                return empty
+            if key is None and (intermittent or warning_history):
+                lookup = history.ap_area_loss.recent_warning_events if warning_history else history.ap_area_loss.recent_intermittent
+                return tuple((mac, name, (count, int(stamp + report[3])))
+                             for mac, name, (count, stamp) in lookup(int(now)))
+            if key is None:
+                return tuple((mac, name, (*ref[:3], int(ref[3] + report[3]), ref[4]))
+                             for mac, name, ref in history.ap_area_loss.recent_individual_impacts(int(now)))
+            if intermittent:
+                transition = history.ap_area_loss.intermittent_reference(key, int(now))
+                return (transition[0], int(transition[1] + report[3])) if transition else None
+            ref = (history.ap_area_loss.group_impact(key, int(now)) if group
+                   else history.ap_area_loss.ap_impact(key, int(now)))
+            return (*ref[:3], int(ref[3] + report[3]), ref[4]) if ref else None
+
+    def ap_loss_reference(self, id, mac):
+        return self._ap_loss_reference(id, mac, group=False)
+
+    def ap_intermittent_reference(self, id, mac):
+        return self._ap_loss_reference(id, mac, intermittent=True)
+
+    def ap_intermittent_events(self, id):
+        return self._ap_loss_reference(id, None, intermittent=True)
+
+    def ap_flap_timeline_events(self, id):
+        return self._ap_loss_reference(id, None, warning_history=True)
+
+    def ap_loss_events(self, id):
+        return self._ap_loss_reference(id, None, group=False)
+
+    def ap_group_loss_reference(self, id, label):
+        return self._ap_loss_reference(id, label, group=True)
+
+    def _update_ap_area_loss(self, profile, history, stopped, auth_context, readings, outcomes,
+                             started, now, wall, *, invalid=False, focused=False):
+        with self._lock:
+            cutoff = history.ap_area_cutoff
+            muted = self._planned_maintenance_remaining_locked(profile, now)
+        if invalid or stopped.is_set() or muted or not auth_context:
+            history.ap_area_sources.clear()
+            history.ap_area_loss.clear()
+            return None
+        updated = False
+        for cmd in (INVENTORY, ACTIVE):
+            if cmd not in started:
+                continue
+            outcome = outcomes.get(cmd, {})
+            if focused or outcome.get("status") not in ("parsed", "budget_deferred"):
+                history.ap_area_sources.pop(cmd, None)
+                history.ap_area_loss.clear()
+                continue
+            if outcome.get("status") == "parsed" and started[cmd] > cutoff:
+                pin = (history.ap_pre_loss.freeze(started[cmd], history.ap_loss_scope)
+                       if cmd == INVENTORY else None)
+                history.ap_area_sources[cmd] = (started[cmd], readings[cmd], outcome.get("diagnostics"), pin)
+                updated = True
+        inv, active = (history.ap_area_sources.get(cmd) for cmd in (INVENTORY, ACTIVE))
+        if (not inv or not active or min(inv[0], active[0]) <= cutoff
+                or not 0 <= now - inv[0] <= 660 or not 0 <= now - active[0] <= 150):
+            history.ap_area_loss.clear()
+            return None
+        if active[0] < inv[0]:
+            return None  # Pending the next scheduled Active, not an outage.
+        if updated:
+            frame = OwnerFrame(auth_context, int(inv[0]), int(active[0]), inv[1], active[1], inv[2], active[2])
+            prepared = prepare_area_loss_frame(frame, int(now))
+            if prepared is None:
+                history.ap_area_loss.clear()
+                return None
+            if prepared is OWNER_FRAME_BUSY:
+                return None
+            rows, service, stamp = prepared
+            history.ap_area_loss.observe(rows, inv[2], stamp,
+                                         (profile.id, profile.host, auth_context), profile.host, service,
+                                         pre_loss=inv[3])
+        reports = history.ap_area_loss.reports(int(now))
+        if (not reports and not history.ap_area_loss.has_individual_impacts()
+                and not history.ap_area_loss.has_recent_intermittent(int(now))):
+            return None
+        offset = wall - int(now)
+        return (tuple((area, count, int(offset + stamp)) for area, count, stamp in reports),
+                min(inv[0] + 660, active[0] + 150), cutoff, offset)
+
+    def ap_client_surge_reference(self, id, wired_mac):
+        """Return counts and immutable observation times, only for the live owner."""
+        with self._lock:
+            state, cached = self._states.get(id), self._histories.get(id)
+            if not state or not cached or not state.get("running") or state.get("stale"):
+                return None
+            profile, key = state.get("profile"), state.get("host_key_fingerprint")
+            if not profile or not key or cached[0] != (profile.host, profile.username, key):
+                return None
+            now, wall = time.monotonic(), time.time()
+            at, marker = state.get("observed_at"), state.get("_ap_client_surge_publication")
+            if (not marker or marker[2] != cached[1].ap_surge_cutoff or now > marker[0] or at is None
+                    or not 0 <= wall - at <= 2 * self._interval * self._collection_factor() + 30
+                    or self._planned_maintenance_remaining_locked(profile, now)):
+                return None
+            alert = cached[1].ap_client_surge.alert(wired_mac, now)
+            if alert is None or alert[3] != marker[3]:
+                return None
+            before, current, first, last = alert
+            return before, current, int(first + marker[1]), int(last + marker[1])
+
+    def ap_weekday_clients(self,id,wired_mac,*,expected_profile):
+        return self._ap_client_history_read(id,wired_mac,expected_profile=expected_profile)
+
+    def ap_floor_clients(self,id,label,members,*,expected_profile,expected_key):
+        if not expected_key:
+            return None
+        return self._ap_client_history_read(id,label,expected_profile=expected_profile,
+                                            expected_key=expected_key,members=members)
+
+    def ap_floor_client_week(self,id,cohorts,*,expected_profile,expected_key):
+        if not expected_key:
+            return None
+        return self._ap_client_history_read(id,cohorts,expected_profile=expected_profile,
+                                            expected_key=expected_key,weekly=True)
+
+    def ap_capacity_candidates(self,id,allowed,threshold,*,expected_profile,expected_key):
+        if not expected_key:
+            return None
+        return self._ap_client_history_read(id,allowed,expected_profile=expected_profile,
+                                            expected_key=expected_key,threshold=threshold)
+
+    def ap_weekly_stability_sources(self,id,allowed,*,expected_profile,expected_key):
+        if not expected_key:
+            return None
+        return self._ap_client_history_read(id,allowed,expected_profile=expected_profile,
+                                            expected_key=expected_key,stability=True)
+
+    def _ap_client_history_read(self,id,target,*,expected_profile,expected_key=None,members=None,
+                                weekly=False,threshold=None,stability=False):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            state,cached=self._states.get(id),self._histories.get(id)
+            if not state or not cached or not state.get("running") or state.get("stale"):
+                return None
+            profile=state.get("profile")
+            key=state.get("host_key_fingerprint")
+            if (not key or expected_key is not None and key!=expected_key
+                    or profile is None or (profile.id,profile.host,profile.username)!=(
+                    expected_profile.id,expected_profile.host,expected_profile.username) or (
+                    profile.host,profile.username,key)!=cached[0]):
+                return None
+            now,wall=time.monotonic(),time.time()
+            marker=state.get("_ap_client_surge_publication")
+            at=state.get("observed_at")
+            if (not marker or marker[2]!=cached[1].ap_surge_cutoff or now>marker[0] or at is None
+                    or not 0<=wall-at<=2*self._interval*self._collection_factor()+30
+                    or self._planned_maintenance_remaining_locked(profile,now)):
+                return None
+            if stability:
+                return cached[1].ap_client_surge.weekly_stability_sources(target,int(wall))
+            if threshold is not None:
+                return cached[1].ap_client_surge.capacity_candidates(target,int(wall),threshold)
+            if weekly:
+                return cached[1].ap_client_surge.floor_client_week(target,int(wall))
+            if members is not None:
+                return cached[1].ap_client_surge.floor_clients(target,int(wall),expected_members=members)
+            return cached[1].ap_client_surge.weekday_clients(target,int(wall))
+        finally:
+            self._lock.release()
+
+    def _update_ap_client_surge(self, profile, history, stopped, authenticated, readings, outcomes,
+                                started, association, resolved, now, wall, *, invalid=False, focused=False):
+        with self._lock:
+            cutoff = history.ap_surge_cutoff
+            muted = self._planned_maintenance_remaining_locked(profile, now)
+
+        def withdraw():
+            history.ap_client_surge.reset()
+            history.ap_pre_loss.reset()
+            history.ap_surge_sources.clear()
+            history.ap_surge_marker = None
+
+        if invalid or focused or stopped.is_set() or muted or not authenticated:
+            withdraw()
+            return None
+        dirty = False
+        for cmd in (INVENTORY, ACTIVE, ASSOCIATION):
+            if cmd not in started:
+                continue
+            result = outcomes.get(cmd, {})
+            if result.get("status") == "budget_deferred":
+                continue
+            if result.get("status") != "parsed" or started[cmd] <= cutoff:
+                withdraw()
+                return None
+            if cmd != ASSOCIATION:
+                history.ap_surge_sources[cmd] = SurgeSource(started[cmd], readings[cmd], result.get("diagnostics"))
+                dirty = True
+        inv, active = (history.ap_surge_sources.get(cmd) for cmd in (INVENTORY, ACTIVE))
+        if not inv or not active or min(inv.at, active.at) <= cutoff or not 0 <= now-inv.at <= 660 or not 0 <= now-active.at <= 150:
+            withdraw()
+            return None
+        if dirty:
+            history.ap_client_surge.observe_weekly_status(inv,active,profile.host,now,wall)
+        if association is not None and ASSOCIATION in started:
+            assoc = SurgeSource(started[ASSOCIATION], association, outcomes[ASSOCIATION].get("diagnostics"))
+            samples = compare_surge_sources(inv, active, assoc, profile.host, now, resolved=resolved)
+            if samples is None:
+                withdraw()
+                return None
+            history.ap_client_surge.record(samples, assoc.at, observed_at=int(wall-(now-assoc.at)),
+                                           inventory=inv.rows, owner=profile.host)
+            # Do not call the count pre-loss until the entire batch was accepted.
+            with self._lock:
+                if history.ap_surge_cutoff == cutoff and (
+                    history.ap_surge_marker is None or history.ap_surge_marker[0] < assoc.at
+                ):
+                    history.ap_pre_loss.record({mac: sample[1] for mac, sample in samples.items()},
+                                               now, history.ap_loss_scope)
+            history.ap_surge_marker = (assoc.at, wall - now, cutoff)
+        elif dirty and history.ap_surge_marker is not None:
+            scopes = current_surge_scopes(inv, active, profile.host, now)
+            if scopes is None:
+                withdraw()
+                return None
+            history.ap_client_surge.retain_confirmable(scopes, inventory=inv.rows, owner=profile.host)
+        marker = history.ap_surge_marker
+        if marker and marker[2] == cutoff and marker[0] + 600 >= now:
+            return min(inv.at + 660, active.at + 150, marker[0] + 600), marker[1], cutoff, marker[0]
+        return None
+
+    def ap_stability_evidence(self, id, wired_mac):
+        """Return only threshold evidence, never inventory identifiers or rows."""
+        with self._lock:
+            state = self._states.get(id)
+            cached = self._histories.get(id)
+            if not state or not cached or not state.get("running") or state.get("stale"):
+                return None
+            profile = state.get("profile")
+            if profile is None or cached[0] != (profile.host, profile.username, state.get("host_key_fingerprint")):
+                return None
+            now = time.monotonic()
+            return (cached[1].ap_status.alert(wired_mac, now), cached[1].ap_client_drop.alert(wired_mac, now))
 
     def _stop_locked(self, id):
         token = None
-        if slot := self._slots.get(id):
+        slot = self._slots.get(id)
+        recovering = slot is not None and slot.recovery_due is not None
+        if slot is not None:
             token = slot.active_token
+            slot.focus_until = None
+            slot.focus_reason = "stopped"
             slot.cancel()
             self._changed.notify_all()
         state = self._states.get(id)
-        if state and state["running"]:
+        if state and (state["running"] or recovering):
             self._states[id] = dict(state, status="중지됨", running=False,
                 connection="연결 중단", retry_at=None, next_poll_at=None, current_command=None,
                 stale=state["observed_at"] is not None)
         return token
 
+    def _manual_refresh_state_locked(self, slot, state):
+        if slot is None or slot.stopped.is_set() or not state.get("running"):
+            return {"state":"unavailable","cooldown_seconds":0}
+        after=slot.last_retry_poll
+        left=max(0,math.ceil(after+MANUAL_REFRESH_COOLDOWN-time.monotonic())) if after is not None else 0
+        if state.get("retry_at") is not None:
+            mode="reconnecting"
+        elif slot.retry_poll:
+            mode="queued"
+        elif slot.session is None or slot.poll_inflight or state.get("current_command") is not None:
+            mode="collecting"
+        else:
+            mode="quiet_schedule" if self._collection_factor() == 2 else ("cooldown" if left else "ready")
+        return {"state":mode,"cooldown_seconds":left}
+
     def request_poll(self, id):
-        """Coalesce explicit retry for one already connected local WLC."""
+        """Coalesce explicit retry for one local WLC without opening another wire."""
         with self._changed:
             slot = self._slots.get(id)
             state = self._states.get(id, {})
-            if (slot is None or slot.session is None or slot.stopped.is_set() or
-                    state.get("retry_at") is not None or not state.get("running")):
+            mode=self._manual_refresh_state_locked(slot,state)["state"]
+            if mode=="unavailable":
                 return None
-            if state.get("current_command") is not None or slot.retry_poll:
-                return "collecting"  # observe the existing command/queued retry
-            now = time.monotonic()
-            if slot.last_retry_poll is not None and now-slot.last_retry_poll < 60:
-                return "scheduled"  # do not accelerate repeatedly
+            if mode in ("queued","collecting"):
+                return "collecting"
+            if mode in ("cooldown","reconnecting","quiet_schedule"):
+                return "scheduled"
             slot.retry_poll = True
-            slot.last_retry_poll = now
+            slot.last_retry_poll = time.monotonic()
             self._changed.notify_all()
             return "requested"
+
+    def _focus_until_locked(self, slot):
+        if slot is None or slot.stopped.is_set() or not slot.routine or slot.focus_until is None:
+            return None
+        if slot.focus_until <= time.monotonic() or self._collection_factor() != 1:
+            slot.focus_reason = "quiet_schedule" if self._collection_factor() != 1 else "expired"
+            slot.focus_until = None
+        return slot.focus_until
+
+    def _focus_state_locked(self, id, slot, state):
+        until = self._focus_until_locked(slot)
+        remaining = max(0, math.ceil(until - time.monotonic())) if until is not None else 0
+        cpu = state.get("cpu")
+        observed = next((src.get("last_success_at") for src in state.get("sources", ())
+                         if src.get("command") == CPU and src.get("status") == "parsed"), None)
+        fresh = type(observed) in (int,float) and 0 <= time.time()-observed <= self._interval + 30
+        safe_cpu = type(cpu) in (int,float) and math.isfinite(cpu) and 0 <= cpu < 70
+        admissible = bool(slot is not None and slot.routine and not slot.stopped.is_set() and
+                          slot.session is not None and not slot.poll_inflight and state.get("running") and
+                          not state.get("stale") and state.get("retry_at") is None and
+                          id not in self._isolated_slots and self._interval > MIN_FOCUS_ROUND and
+                          self._collection_factor() == 1 and safe_cpu and fresh)
+        competing = admissible and any(self._focus_until_locked(peer) is not None
+                                       for other,peer in self._slots.items() if other != id)
+        return {"active":remaining > 0,"eligible":remaining > 0 or (admissible and not competing),
+                "remaining_seconds":remaining,"reason":None if remaining > 0 or slot is None else slot.focus_reason}
+
+    def set_collection_focus(self, id, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("집중 관찰 요청을 확인하세요.")
+        with self._changed:
+            slot = self._slots.get(id)
+            state = self._states.get(id,{})
+            available = self._focus_state_locked(id,slot,state)
+            if enabled:
+                if not available["eligible"]:
+                    raise ValueError("집중 관찰은 정상 수집 중이며 최근 CPU가 70% 미만인 WLC 한 대에서만 사용할 수 있습니다.")
+                if not available["active"]:
+                    slot.focus_reason = None
+                    slot.focus_until = time.monotonic() + FOCUS_SECONDS
+            elif slot is not None:
+                slot.focus_until = None
+                slot.focus_reason = None
+            self._changed.notify_all()
+            return self._focus_state_locked(id,slot,state)
+
+    def _finish_focus_if_unsafe(self, id, stopped, cpu, *, terminal=False):
+        if not terminal and type(cpu) in (int,float) and math.isfinite(cpu) and 0 <= cpu < 70:
+            return
+        with self._lock:
+            slot = self._slots.get(id)
+            if slot is not None and slot.stopped is stopped and slot.focus_until is not None:
+                slot.focus_until = None
+                slot.focus_reason = "collection_stopped" if terminal else "cpu_protection"
 
     def _poll_retry_pending(self, id, stopped):
         slot = self._slots.get(id)
@@ -671,6 +1451,7 @@ class DeviceMonitor:
 
     def stop(self, id):
         with self._lock:
+            self._continuous_requests = {v for v in self._continuous_requests if v[0] != id}
             token = self._stop_locked(id)
         if self.captures is not None:
             self.captures.cancel_owner_runs(id, token)
@@ -683,6 +1464,7 @@ class DeviceMonitor:
         """
         cancelled = []
         with self._lock:
+            self._continuous_requests.clear()
             for id in tuple(self._slots):
                 cancelled.append((id, self._stop_locked(id)))
         if self.captures is not None:
@@ -693,11 +1475,12 @@ class DeviceMonitor:
         stale_isolated = None
         with self._lock:
             self._stop_locked(id)
-            isolated_entry = self._isolated_slots.pop(id, None)
+            isolated_entry = self._isolated_slots.get(id)
             if isolated_entry is not None:
                 stale_isolated = isolated_entry.get("session")
             self._states.pop(id, None)
             self._histories.pop(id, None)
+            self._planned_maintenance.pop(id, None)
             if stale_isolated is None:
                 self._release_idle_owner()
         if stale_isolated is not None:
@@ -705,47 +1488,176 @@ class DeviceMonitor:
                 stale_isolated.close()
             except Exception as exc:
                 record_suppressed_exception("device_monitor.forget_isolated_close", exc)
+            else:
+                with self._lock:
+                    if self._isolated_slots.get(id) is isolated_entry:
+                        self._isolated_slots.pop(id,None)
             with self._lock:
                 self._release_idle_owner()
         if self.captures is not None:
             self.captures.invalidate_owner(id)
 
     def close(self):
-        isolated_sessions = []
-        with self._lock:
-            self._closed = True
-            self._histories.clear()
-            for id in tuple(self._slots):
-                self._stop_locked(id)
-            for entry in self._isolated_slots.values():
-                sess = entry.get("session")
-                if sess is not None:
-                    isolated_sessions.append(sess)
-                    entry["session"] = None
-            self._changed.notify_all()
-        for sess in isolated_sessions:
-            try:
-                sess.close()
-            except Exception as exc:
-                record_suppressed_exception("device_monitor.close_isolated_on_exit", exc)
-        if self.captures is not None:
-            self.captures.close()
-        if self.diagnostics is not None:
+        """Drain this owner. Preserve uncertain sessions until close is confirmed."""
+        with self._close_lock:
             with self._changed:
+                self._closed = True
+                self._histories.clear()
+                for id in tuple(self._slots):
+                    self._stop_locked(id)
+                self._changed.notify_all()
                 self._changed.wait_for(lambda: not self._slots)
-                if self._isolated_slots and not self._owner_failed:
-                    try:
-                        self.diagnostics.close_writer()
-                    except Exception as exc:
-                        record_suppressed_exception("device_monitor.close_writer_on_exit", exc)
-                        self._owner_failed = True
-                if self._owner_failed:
+                isolated = tuple(self._isolated_slots.items())
+            for id, entry in isolated:
+                sess = entry.get("session")
+                if sess is None:
+                    continue
+                try:
+                    sess.close()
+                except Exception as exc:
+                    record_suppressed_exception("device_monitor.close_isolated_on_exit", exc)
+                else:
+                    with self._lock:
+                        if self._isolated_slots.get(id) is entry:
+                            self._isolated_slots.pop(id)
+            if self.captures is not None:
+                self.captures.close()
+            with self._lock:
+                self._release_idle_owner()
+                if self._owner_failed and self.diagnostics is not None:
                     raise RuntimeError("수집 또는 저장소 종료 확인 실패")
+                return not self._owner_failed and not self._isolated_slots and self._owner is None
 
     def _publish(self, id, stopped, **fields):
         with self._lock:
             if not stopped.is_set():
                 self._states[id] = dict(self._states[id], **fields)
+                slot = self._slots.get(id)
+                if slot and slot.stopped is stopped and slot.poll_progress is not None:
+                    slot.poll_progress = time.monotonic()
+
+    def _watch_collection(self):
+        """Cancel only an authenticated routine poll with no progress in three periods."""
+        try:
+            last_scan = time.monotonic()
+            while True:
+                with self._changed:
+                    if self._closed or not self._slots:
+                        return
+                    self._changed.wait(timeout=5)
+                    if self._closed:
+                        return
+                    now = time.monotonic()
+                    if now - last_scan > 30:
+                        # Time asleep is not evidence of a stalled collector.
+                        for slot in self._slots.values():
+                            if slot.poll_progress is not None:
+                                slot.poll_progress = now
+                    last_scan = now
+                    cancellations = self._find_stalled_locked(now)
+                for session in cancellations:
+                    try:
+                        cancel = getattr(session, "cancel", None)
+                        if cancel is not None:
+                            cancel()
+                    except Exception as exc:
+                        record_suppressed_exception("collection_watchdog.cancel", exc)
+        finally:
+            with self._lock:
+                self._watching = False
+                if not self._closed and any(s.poll_progress is not None for s in self._slots.values()):
+                    self._ensure_watchdog_locked()
+
+    def _ensure_watchdog_locked(self):
+        if not self._watching:
+            self._watching = True
+            Thread(target=self._watch_collection, name="AWQM-collection-watchdog", daemon=True).start()
+
+    def _record_recovery(self, code, slot):
+        self._recovery_sequence += 1
+        self._recovery_events.append(dict(seq=self._recovery_sequence, at=int(time.time()),
+                                          code=code, attempt=slot.recovery_attempts))
+        logging.getLogger(__name__).warning("%s attempt=%d", code, slot.recovery_attempts)
+
+    def recovery_log(self, after=0):
+        if not self._lock.acquire(blocking=False):
+            return []
+        try:
+            return [event.copy() for event in self._recovery_events if event["seq"] > after]
+        finally:
+            self._lock.release()
+
+    def _find_stalled_locked(self, now):
+        cancellations = []
+        for dev_id, slot in self._slots.items():
+            if (slot.poll_progress is None or slot.stopped.is_set() or slot.pending is not None
+                    or slot.waiting_for_capacity or now < slot.scheduled_until
+                    or now < slot.poll_progress + 3 * max(60, self._interval)):
+                continue
+            slot.poll_progress = None
+            slot.stopped.set()
+            delays = (5, 15, 30)
+            if slot.recovery_attempts < len(delays):
+                slot.recovery_due = now + delays[slot.recovery_attempts]
+                slot.recovery_attempts += 1
+                status = "수집 정체 · 기존 작업 종료 대기"
+            else:
+                slot.recovery_due = None
+                status = "수집 복구 한도 도달 · 수동 재개 필요"
+            self._states[dev_id] = dict(self._states[dev_id], status=status,
+                                        running=False, stale=True, next_poll_at=None)
+            if slot.session is not None:
+                cancellations.append(slot.session)
+            self._record_recovery("COLLECTION_STALLED" if slot.recovery_due is not None else
+                                  "COLLECTION_RECOVERY_LIMIT", slot)
+            self._changed.notify_all()
+        return cancellations
+
+    def _resume_stalled_locked(self, dev_id, slot, request):
+        """The previous call, including its synchronous SSH and writer cleanup, has returned."""
+        if slot.recovery_due is None:
+            return
+        self._changed.wait_for(lambda: slot.recovery_due is None or self._closed,
+                               max(0, slot.recovery_due - time.monotonic()))
+        if slot.recovery_due is None or self._closed:
+            return
+        def superseded():
+            return slot.recovery_due is None or self._closed or slot.pending is not None
+
+        try:
+            for delay in (*RECOVERY_DRAIN_RECHECKS, None):
+                if superseded():
+                    return
+                if (self._owner_failed or dev_id in self._isolated_slots or slot.session is not None
+                        or (self._login_disallowed(request[4]) and not request[10])):
+                    raise RuntimeError("collection ownership unconfirmed")
+                release = self.diagnostics.recovery_state(dev_id) if self.diagnostics is not None else "released"
+                if release == "released":
+                    break
+                if release != "pending_writes" or delay is None:
+                    raise RuntimeError("writer ownership unconfirmed")
+                self._changed.wait_for(superseded, timeout=delay)
+            slot.recovery_due = None
+            if len(self._slots) == 1:
+                # Release even the shared DB/file and machine lease when this worker was its last user.
+                if self.diagnostics is not None:
+                    self.diagnostics.close_writer()
+                self._owner.__exit__(None, None, None)
+                self._owner = None
+                lease = self._owner_factory()
+                lease.__enter__()
+                self._owner = lease
+                if self.diagnostics is not None:
+                    self.diagnostics.open_writer(request[0])
+        except Exception as exc:
+            slot.recovery_due = None
+            record_suppressed_exception("collection_watchdog.release_check", exc)
+            self._record_recovery("COLLECTION_RECOVERY_HELD", slot)
+            self._states[dev_id] = dict(self._states[dev_id], status="수집 복구 보류 · 소유권 확인 필요")
+            return
+        slot.pending = (*request[:7], secrets.token_hex(16), None, request[9], request[10])
+        self._states[dev_id] = dict(self._states[dev_id], running=True, status="수집 워커 재시작 중")
+        self._record_recovery("COLLECTION_RECOVERY_STARTED", slot)
 
     def reset_login_block(self):
         """Re-enable new login requests after the operator explicitly retries."""
@@ -768,7 +1680,7 @@ class DeviceMonitor:
     def _login_disallowed(self, generation):
         return self._login_blocked or generation != self._login_generation
 
-    def _connect(self, profile, password, stopped, generation, isolated_account=False):
+    def _connect(self, profile, password, stopped, generation, isolated_account=False, *, role_keys=None):
         stage_serial = False
         with self._changed:
             while True:
@@ -790,7 +1702,10 @@ class DeviceMonitor:
                     break
                 self._changed.wait()
         try:
-            session = self._factory(profile, password, stopped=stopped)
+            if role_keys is not None and self._factory is open_session:
+                session = self._factory(profile, password, stopped=stopped, role_keys=role_keys)
+            else:
+                session = self._factory(profile, password, stopped=stopped)
             with self._changed:
                 if not isolated_account and not stopped.is_set() and generation == self._login_generation and not self._login_blocked:
                     self._login_verified_generation = generation
@@ -833,6 +1748,7 @@ class DeviceMonitor:
             with self._lock:
                 self._isolated_slots[id] = {
                     "reason": "close_failed",
+                    "host": slot.active_host,
                     "error_type": type(exc).__name__,
                     "at": time.time(),
                     "session": session,
@@ -846,6 +1762,7 @@ class DeviceMonitor:
                         isolated=True,
                         isolation_reason="close_failed",
                         error_code="close_failed",
+                        last_ssh_close="unconfirmed",
                         status="SSH 종료 확인 실패",
                         connection="세션 격리 · 재시도 또는 AWQM 종료로 정리",
                         cli="장비 격리됨 · 다른 WLC 수집 유지",
@@ -854,9 +1771,18 @@ class DeviceMonitor:
                         current_command=None,
                         stale=self._states[id]["observed_at"] is not None,
                     )
+        else:
+            with self._lock:
+                state=self._states.get(id)
+                if state is not None and getattr(state.get("profile"),"host",None)==slot.active_host:
+                    self._states[id]=dict(state,last_ssh_close="closed")
         finally:
             with self._lock:
                 slot.session = None
+                slot.poll_inflight = False
+                if slot.focus_until is not None:
+                    slot.focus_until = None
+                    slot.focus_reason = "collection_stopped"
 
     def _serve(self, id, slot):
         while True:
@@ -871,17 +1797,49 @@ class DeviceMonitor:
                 slot.active_token = request[7]
                 stopped = slot.stopped = Event()
                 slot.retry_poll = False
+                slot.poll_inflight = True
                 slot.last_retry_poll = None
-            self._monitor_request(slot, stopped, *request)
+                slot.routine = not (request[2] or request[3])
+                slot.focus_until = None
+                slot.focus_reason = None
+                slot.scheduled_until = 0
+                slot.waiting_for_capacity = False
+                slot.healthy_since = None
+                slot.healthy_rounds = 0
+            try:
+                self._monitor_request(slot, stopped, *request)
+            except Exception as exc:
+                # Unexpected cleanup failure: the host must retain its guard until exit.
+                record_suppressed_exception("device_monitor.worker_cleanup", exc)
+                with self._changed:
+                    self._owner_failed = True
+                    slot.cancel()
+                    if id in self._states:
+                        self._states[id] = dict(self._states[id], running=False, status="수집 자원 종료 확인 실패")
+                    if not request[9].done():
+                        request[9].set_result("close_failed")
+            with self._changed:
+                self._resume_stalled_locked(id, slot, request)
             del request
 
-    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False):
+    def _monitor_request(self, slot, stopped, profile, password, once, probe, generation, capture, detail, request_token, stale_isolated, login, isolated_account=False, start_not_before=None, preflight=False):
         id = profile.id
-        if stale_isolated is not None:
-            try:
-                stale_isolated.close()
-            except Exception as exc:
-                record_suppressed_exception("device_monitor.isolated_retry_close", exc)
+        # Recheck on the owning worker: a previous attempt can enter isolation
+        # after this request was enqueued. Never discard it until close succeeds.
+        with self._lock:
+            entry=self._isolated_slots.get(id)
+            stale_isolated=entry.get("session") if entry is not None else None
+        if entry is not None:
+            if stale_isolated is not None:
+                self._close_session(id,slot,stale_isolated)
+            with self._lock:
+                if stale_isolated is not None and self._isolated_slots.get(id) is entry:
+                    self._isolated_slots.pop(id,None)
+                held=id in self._isolated_slots
+            if held:
+                if not login.done():
+                    login.set_result("close_failed")
+                return
         failures = 0
         history = _ObservationHistory()
         verified_key = None
@@ -893,13 +1851,24 @@ class DeviceMonitor:
                 self.on_connection_result(id, result)
 
         while not stopped.is_set():
-            session, retry = None, False
+            session, retry, ticket = None, False, None
             result, final = "failed", {}
             try:
                 if self.diagnostics is not None and not probe:
                     self.diagnostics.check_ready()
-                session = (self._connect(profile,password,stopped,generation,True) if isolated_account
-                           else self._connect(profile,password,stopped,generation))
+                ticket = self.role_gate.prepare(id, profile.host) if self.role_gate is not None else None
+                target = profile
+                if ticket is not None and len(ticket.keys) == 1:
+                    # Pin the exact saved key before Paramiko can transmit the password.
+                    target = replace(profile, fingerprint=ticket.keys[0])
+                if ticket is not None:
+                    session = self._connect(target,password,stopped,generation,isolated_account,role_keys=ticket.keys)
+                elif isolated_account:
+                    session = self._connect(target,password,stopped,generation,True)
+                else:
+                    session = self._connect(target,password,stopped,generation)
+                if ticket is not None:
+                    session = self.role_gate.admit(session, ticket)
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -915,9 +1884,24 @@ class DeviceMonitor:
                         if cached is not None and cached[0] == identity:
                             # Keep only confirmed readings when a fresh run starts.
                             history = cached[1]
+                            if not once:
+                                history.ap_down_duration.reset()
+                                history.ap_idle_duration.reset()
+                                history.ap_idle_inventory_verified = False
+                                history.ap_area_sources.clear()
+                                history.ap_area_loss.clear()
+                                history.ap_client_surge.reset()
+                                history.ap_pre_loss.reset()
+                                history.ap_surge_sources.clear()
+                                history.ap_surge_marker = None
                             if verified_key is None:
                                 history.outcomes.clear()
                                 history.diagnostics.clear()
+                                if not once:
+                                    history.ap_status.reset()
+                                    history.ap_inventory_changes.reset()
+                                    history.ap_client_drop.reset()
+                                    history.ap_source_stamps.clear()
                         else:
                             if cached is not None:
                                 identity_changed = True
@@ -929,24 +1913,49 @@ class DeviceMonitor:
                 hostname, name_status = lookup_hostname(session)
                 self._publish(id, stopped, hostname=hostname, hostname_status=name_status,
                               hostname_checked_at=time.time() if hostname else None,
-                              host_key_fingerprint=key)
+                              host_key_fingerprint=key, _routine_cpu=None)
                 if name_status == "transport_error":
                     retry = True
                     final = dict(status="호스트네임 조회 중 CLI 연결 종료", connection="SSH 인증 성공 · 연결 종료",
-                                 cli="CLI 열림 · 호스트네임 응답 미수신")
+                                 cli="CLI 열림 · 호스트네임 응답 미수신",last_transport_failure_at=time.time())
                 elif name_status == "stream_error":
                     final = dict(status="호스트네임 응답 처리 실패", connection="SSH 인증 성공 · 연결 종료",
                                  cli="호스트네임 응답을 읽을 수 없어 CLI 종료")
                 elif probe:
                     result = "success"
                     final = dict(status="연결 성공", connection="SSH 인증 성공 · 연결 종료", cli="수집 대기")
+                    if preflight:
+                        checks = _preflight_checks(session, stopped)
+                        final["preflight"] = checks
+                        if "transport_error" in (checks["cpu"],checks["radio"],checks["active"]):
+                            result = "failed"
+                            final.update(status="사전 점검 중 연결 종료", cli="CLI 응답 미수신")
+                        else:
+                            final["cli"] = "사전 점검 결과 확인 · 관제 대기"
                 else:
                     result = "success"
-                    self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중", retry_at=None)
+                    self._publish(id, stopped, status="조회 중", connection="SSH 인증 성공", cli="조회 중",
+                                  retry_at=None,last_transport_failure_at=None)
                     report(result)
+                    # Stagger the first collection, not SSH authentication.
+                    # Existing bounded login overlap remains available.
+                    collection_target, start_not_before = start_not_before, None
+                    if not once and collection_target is not None:
+                        remaining = collection_target - time.monotonic()
+                        if remaining > 0:
+                            self._publish(id, stopped, status="순차 수집 대기", cli="수집 대기",
+                                          next_poll_at=time.time() + remaining)
+                            if stopped.wait(remaining):
+                                break
+                            self._publish(id, stopped, status="조회 중", cli="조회 중", next_poll_at=None)
                     started = time.monotonic()
                     prev_observed = max((at for cmd, at in history.times.items() if cmd != MEMORY), default=None)
                     identity_epoch = self.captures.identity_epoch(id) if self.captures is not None else 0
+                    if not once:
+                        with self._lock:
+                            if not stopped.is_set():
+                                slot.poll_progress = time.monotonic()
+                                self._ensure_watchdog_locked()
                     final = self._poll(profile, session, stopped, once, history, capture=capture, detail=detail,
                                        identity_epoch=identity_epoch, request_token=request_token)
                     retry = final.pop("retryable_disconnect", False)
@@ -957,6 +1966,10 @@ class DeviceMonitor:
                     new_observed = max((at for cmd, at in history.times.items() if cmd != MEMORY), default=None)
                     if time.monotonic() - started >= self._interval or (new_observed is not None and new_observed != prev_observed):
                         failures = 0
+            except RoleHeld as exc:
+                result = "role_held"
+                final = dict(status="장비 역할 확인 필요", connection="수집 보류", cli="미실행",
+                             device_role=exc.role, role_reason=exc.reason)
             except _LoginBlocked:
                 result = "auth_blocked"
                 final = dict(status="공통 계정 확인 대기", connection="인증 보류", cli="미실행")
@@ -978,9 +1991,14 @@ class DeviceMonitor:
                     retry = isinstance(
                         exc, (DeviceShellDisconnected, DevicePromptUnavailable, DeviceShellUnavailable)
                     ) or (result == "unreachable" and _temporary_connection_failure(exc))
+                    final["last_transport_failure_at"] = time.time() if retry and result=="unreachable" else None
                 else:
                     final = dict(status="조회 실패", connection="SSH 인증 성공 · 연결 종료", cli="조회 처리 실패")
             finally:
+                with self._lock:
+                    slot.poll_progress = None
+                    slot.healthy_since = None
+                    slot.healthy_rounds = 0
                 if session is not None:
                     self._close_session(id, slot, session)
                     if self.diagnostics is not None:
@@ -992,15 +2010,21 @@ class DeviceMonitor:
                 if isolated and not login.done():
                     login.set_result("close_failed")
                 break
-            final.update(next_poll_at=None, current_command=None, retry_at=None)
+            final.update(next_poll_at=None, current_command=None, retry_at=None, _ap_down_publication=None, _ap_idle_publication=None,
+                         _ap_area_loss_publication=None, _ap_client_surge_publication=None, _wlc_backup_proof=None)
             if result in ("key_changed", "auth_failed", "auth_blocked"):
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
                              hostname_status="unavailable")
             if result == "key_changed":
+                if self.role_gate is not None:
+                    self.role_gate.reject_key(id, profile.host, ticket.epoch if ticket else None)
                 with self._lock:
                     self._histories.pop(id, None)
                 if self.captures is not None:
                     self.captures.invalidate_owner(id)
+                reset_peaks = getattr(self.diagnostics,"reset_operator_daily_peaks",None)
+                if callable(reset_peaks):
+                    reset_peaks()
                 final = _initial(profile) | final
             elif self.state(id)["observed_at"] is not None and result != "success":
                 final["stale"] = True
@@ -1032,28 +2056,87 @@ class DeviceMonitor:
         values, times, outcomes = history.values, history.times, history.outcomes
         due = {}
         started_mono = {}
+        planned_attempts = set()
         was_memory_enabled = None
+        wlc_backup_sources, wlc_backup_deadline = {}, None
+        wlc_backup_connection = secrets.token_hex(16) if not once else None
+        paging_status = getattr(session, "no_paging_status", None)
+        paging_hint = _PAGING_HINTS.get(paging_status)
+
+        factor = 1
+        interval = self._interval
+        regular_due = 0.0
+        focus_interval = 0.0
+
+        def period(command):
+            return factor * local_period_seconds(command, self._interval)
+
+        def command_due(command):
+            degraded_until = 0
+            if paging_hint and command in history.last_heavy_attempt:
+                degraded_until = history.last_heavy_attempt[command] + 2 * period(command)
+            heavy_until = 0
+            if not once and command in _HEAVY_COMMANDS:
+                heavy_until = history.heavy_due.get(command, 0)
+                if history.last_heavy_round is not None:
+                    heavy_until = max(heavy_until, history.last_heavy_round + interval)
+            quiet_until = 0
+            if factor == 2 and command in history.last_regular_start:
+                quiet_until = history.last_regular_start[command] + period(command)
+            return max(due.get(command, 0), history.isolation.until(command), degraded_until, heavy_until, quiet_until)
 
         def command_started(command):
             history.attempts[command] = time.time()
-            started_mono[command] = time.monotonic()
+            with self._lock:
+                started_mono[command] = time.monotonic()
+                if not once and (command in PERIODS or command == MEMORY):
+                    history.last_regular_start[command] = started_mono[command]
+                    if self._planned_maintenance_remaining_locked(profile, started_mono[command]):
+                        planned_attempts.add(command)
             self._publish(profile.id, stopped, current_command=command, next_poll_at=None)
 
         while not stopped.is_set():
-            if self.diagnostics is not None:
-                self.diagnostics.check_ready()
+            factor = 1 if once else self._collection_factor()
+            interval = factor * self._interval
             with self._changed:
-                if self._poll_retry_pending(profile.id, stopped):
+                slot=self._slots.get(profile.id)
+                owns_slot = slot is not None and slot.stopped is stopped
+                focused = not once and owns_slot and self._focus_until_locked(slot) is not None
+                if owns_slot:
+                    slot.poll_inflight=True
+                retry_pending = self._poll_retry_pending(profile.id, stopped)
+                if retry_pending:
                     self._slots[profile.id].retry_poll = False
+                if retry_pending and factor == 1:
                     # An explicit retry only brings due ordinary commands forward.
                     # Permission-denied/unsupported, existing memory policy and CPU
                     # protection are enforced in the unchanged collection path.
                     for cmd in PERIODS:
                         due.pop(cmd, None)
+            if self.diagnostics is not None:
+                self.diagnostics.check_ready()
             now = time.monotonic()
-            commands = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
-                now >= due.get(entry[0], 0) and
+            focus_interval = max(MIN_FOCUS_ROUND, self._interval / 2)
+            extra_focus = bool(focused and not retry_pending and now < regular_due)
+            if not once and not history.heavy_due:
+                history.heavy_due.update(
+                    (name, now + index*interval) for index,name in enumerate(_HEAVY_ORDER))
+            eligible = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
+                now >= command_due(entry[0]) and
                 outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
+            commands = eligible
+            if extra_focus:
+                radio_ready = (now >= history.isolation.until(RADIO) and
+                               now >= history.last_regular_start.get(RADIO,float("-inf")) + focus_interval and
+                               outcomes.get(RADIO,{}).get("status") not in ("permission_denied","unsupported"))
+                commands = COMMANDS[:2] if radio_ready else COMMANDS[:1]
+            elif not once:
+                # Keep oldest due rather than favoring a short-interval command
+                # over a long-waiting one after a busy or protected round.
+                heavy = sorted((e[0] for e in eligible if e[0] in _HEAVY_COMMANDS),
+                               key=history.heavy_due.__getitem__)
+                selected_heavy = set(heavy[:MAX_HEAVY_PER_ROUND])
+                commands = tuple(e for e in eligible if e[0] not in _HEAVY_COMMANDS or e[0] in selected_heavy)
             memory_policy_error = False
             try:
                 memory_enabled = self._memory_policy is None or self._memory_policy(profile) is True
@@ -1064,12 +2147,18 @@ class DeviceMonitor:
                 due.pop(MEMORY,None)
                 outcomes.pop(MEMORY,None)
             was_memory_enabled = memory_enabled
-            memory_due = memory_enabled and now >= due.get(MEMORY,0) and outcomes.get(MEMORY,{}).get(
+            try:
+                slow_link = self._wan_policy is not None and self._wan_policy(profile) is True
+            except (OSError, RuntimeError, ValueError) as exc:
+                record_suppressed_exception("device_monitor.wan_policy", exc)
+                slow_link = False
+            memory_due = not extra_focus and memory_enabled and now >= command_due(MEMORY) and outcomes.get(MEMORY,{}).get(
                 "status") not in ("permission_denied","unsupported")
             if memory_due:
-                # Reserve legacy AP/Radio capacity first; a deferred memory
-                # command stays due and can use the next eligible round.
-                commands = (*commands,LOCAL_MEMORY_POLL)
+                # Preserve the CPU gate and first Radio check. Put the short
+                # resource query ahead of commands that can use the rest of the round.
+                index = 2 if len(commands) > 1 and commands[1][0] == RADIO else 1
+                commands = (*commands[:index], LOCAL_MEMORY_POLL, *commands[index:])
             recent_run = None
             round_capture = capture
             if round_capture is None and self.captures is not None:
@@ -1083,15 +2172,28 @@ class DeviceMonitor:
                     record_suppressed_exception("device_monitor.begin_recent", exc)
                     recent_run = None
                     round_capture = None
-            if not self._acquire_poll_slot(stopped):
+            with self._changed:
+                active_slot = self._slots.get(profile.id)
+                if active_slot is not None and active_slot.stopped is stopped:
+                    active_slot.waiting_for_capacity = True
+            acquired = self._acquire_poll_slot(stopped)
+            with self._changed:
+                if active_slot is not None and active_slot.stopped is stopped:
+                    active_slot.waiting_for_capacity = False
+                    if active_slot.poll_progress is not None:
+                        active_slot.poll_progress = time.monotonic()
+            if not acquired:
                 if recent_run is not None and self.captures is not None:
                     self.captures.cancel_run(recent_run)
                 break
+            started_mono.clear()
+            planned_attempts.clear()
             try:
                 readings, at, attempted = collect_readings(
                     session, commands=commands, continue_on_denied=True,
                     stopped=stopped, on_command_start=command_started,
                     capture=round_capture, detail=detail,
+                    **({"wan_slow_link": True} if slow_link else {}),
                 )
             except BaseException:
                 if recent_run is not None and self.captures is not None:
@@ -1104,16 +2206,59 @@ class DeviceMonitor:
                     self.captures.cancel_run(recent_run)
                 break
             diagnostic_readings = readings.copy() if self.diagnostics is not None else None
-            if ASSOCIATION in readings:
-                readings[ASSOCIATION] = _association_counts(readings[ASSOCIATION])
+            association_rows = readings.get(ASSOCIATION)
+            association_resolved = None
+            if association_rows is not None:
+                association_resolved = merge_association_tables((association_rows,))
+                readings[ASSOCIATION] = _association_counts(association_rows, resolved=association_resolved)
+            recover_isolated_wire = False
             for result in attempted:
                 name = result["command"]
                 if name == "remaining":
                     continue
-                if name in PERIODS:
-                    due[name] = now + local_period_seconds(name, self._interval)
+                delayed = (name in PERIODS or name == MEMORY) and history.delays.record(name, result, slow_link=slow_link)
+                attempted_on_trusted_wlc = (not once and name in started_mono and name not in planned_attempts
+                                             and bool(getattr(session, "host_key_fingerprint", None)))
+                if delayed and history.delays.entered and attempted_on_trusted_wlc:
+                    diag = result.get("diagnostics") or {}
+                    if (diag.get("source_kind") == "ssh" and diag.get("prompt_status") == "matched"
+                            and diag.get("command_key") == name):
+                        history.command_timeline.record("command_delay", int(history.attempts[name]), name)
+                if not once and name in started_mono and (name in PERIODS or name == MEMORY):
+                    history.collection_success.record(started_mono[name], result["status"],
+                                                      planned_maintenance=name in planned_attempts, delayed=delayed)
+                    history.collection_failures.record(started_mono[name], result["status"], result.get("error"))
+                    if getattr(session, "host_key_fingerprint", None):
+                        diag = result.get("diagnostics") or {}
+                        elapsed = (diag.get("elapsed_ms") if diag.get("source_kind") == "ssh"
+                                   and diag.get("prompt_status") == "matched" and diag.get("command_key") == name
+                                   else None)
+                        history.daily_collection.record(int(history.attempts[name]), name, result["status"], elapsed)
+                # CPU remains prerequisite and keeps its existing fail-closed handling.
+                if not once and name != CPU and (name in PERIODS or name == MEMORY):
+                    attempted_at = time.monotonic()
+                    previous_hold = history.isolation.until(name)
+                    if history.isolation.record(name, result, attempted_at):
+                        recover_isolated_wire = True
+                    if (attempted_on_trusted_wlc and previous_hold <= attempted_at
+                            and history.isolation.until(name) > attempted_at):
+                        history.command_timeline.record("command_isolation", int(history.attempts[name]), name)
+                if (not once and result["status"]=="parse_error" and isinstance(result.get("diagnostics"),dict)
+                        and history.firmware.recent_change(history.attempts.get(name,float("-inf")))):
+                    diag=result["diagnostics"]
+                    diag["warning_codes"]=[*diag.get("warning_codes",()),_FIRMWARE_WARNING]
+                if delayed:
+                    diag = result["diagnostics"]
+                    diag["warning_codes"] = [*diag.get("warning_codes", ()), _DELAY_WARNING]
+                if not extra_focus and name in PERIODS and (once or name not in _HEAVY_COMMANDS):
+                    due[name] = now + period(name)
+                if name in _HEAVY_COMMANDS and result["status"] != "budget_deferred" and name in started_mono:
+                    history.last_heavy_attempt[name] = started_mono[name]
+                    if not once:
+                        history.heavy_due[name] = now + period(name)
+                        history.last_heavy_round = now
                 if name == MEMORY and result["status"] != "budget_deferred" and name in started_mono:
-                    due[name] = started_mono[name] + local_period_seconds(name, self._interval)
+                    due[name] = started_mono[name] + period(name)
                 outcomes[name] = result
                 if name in LOCAL_DETAIL:
                     # Detail observations exist only inside the in-memory local viewer.
@@ -1145,8 +2290,74 @@ class DeviceMonitor:
                         merged["attempt_at"] = int(history.attempts[name])
                     history.diagnostics[name] = sanitize_diagnostics(merged)
             cpu = readings.get(CPU)
+            routine_cpu = None
+            if (not once and not extra_focus and CPU in started_mono
+                    and outcomes[CPU]["status"] == "parsed" and getattr(session, "host_key_fingerprint", None)
+                    and history.daily_cpu_peak.record(cpu, at.get(CPU), int(time.time()))):
+                routine_cpu = (cpu, at[CPU])
             gated = cpu is None or cpu >= 70
+            if focused and gated:
+                self._finish_focus_if_unsafe(profile.id,stopped,cpu)
             failed_transport = any(r["status"] == "transport_error" for r in attempted)
+            inventory_outcome = next((r["status"] for r in attempted if r["command"] == INVENTORY), None)
+            if not once:
+                if gated or failed_transport or inventory_outcome not in (None, "parsed", "budget_deferred"):
+                    history.ap_status.reset()
+                    history.ap_inventory_changes.reset()
+                    history.ap_down_duration.reset()
+                elif inventory_outcome == "parsed" and INVENTORY in started_mono:
+                    history.ap_status.record(readings[INVENTORY], started_mono[INVENTORY])
+                source_results = {r["command"]: r["status"] for r in attempted
+                                  if r["command"] in (INVENTORY, ACTIVE, ASSOCIATION)}
+                idle_invalid = (gated or failed_transport or retry_pending or any(
+                    status not in ("parsed", "budget_deferred") for status in source_results.values()
+                ))
+                if idle_invalid:
+                    history.ap_idle_duration.reset()
+                    if gated or failed_transport or retry_pending or source_results.get(INVENTORY) not in (
+                            None, "parsed", "budget_deferred"):
+                        history.ap_idle_inventory_verified = False
+                elif inventory_outcome == "parsed" and not extra_focus:
+                    history.ap_idle_inventory_verified = _verified_inventory_membership(
+                        readings[INVENTORY], outcomes[INVENTORY].get("diagnostics"),
+                    ) is not None
+                    if not history.ap_idle_inventory_verified:
+                        history.ap_idle_duration.reset()
+                if (not idle_invalid and history.ap_idle_inventory_verified
+                        and history.ap_idle_duration.has_candidates()
+                        and any(source_results.get(command) == "parsed" for command in (INVENTORY, ACTIVE))):
+                    # A later Active may show a client between Association runs.
+                    # Empty Association here is a contradiction filter only;
+                    # it never certifies a fresh zero or advances the duration.
+                    history.ap_idle_duration.retain_confirmable(comparable_client_counts(
+                        values.get(INVENTORY, ()), values.get(ACTIVE, ()), (), profile.host, resolved=({}, {}),
+                    ))
+                if gated or failed_transport:
+                    history.ap_source_stamps.clear()
+                    history.ap_client_drop.reset()
+                else:
+                    for command in (INVENTORY, ACTIVE):
+                        result = source_results.get(command)
+                        if result == "parsed" and command in started_mono:
+                            history.ap_source_stamps[command] = started_mono[command]
+                        elif result not in (None, "budget_deferred"):
+                            history.ap_source_stamps.pop(command, None)
+                            history.ap_client_drop.reset()
+                    result = source_results.get(ASSOCIATION)
+                    if result == "parsed" and ASSOCIATION in started_mono and association_rows is not None:
+                        sample = time.monotonic()  # all corroborating commands in this round have finished
+                        stamps = history.ap_source_stamps
+                        eligible = all(0 <= sample-stamps.get(cmd, float("-inf")) <= age
+                                       for cmd, age in ((INVENTORY, 660), (ACTIVE, 150)))
+                        samples = comparable_client_counts(
+                            values.get(INVENTORY, ()), values.get(ACTIVE, ()), association_rows, profile.host,
+                            resolved=association_resolved,
+                        ) if eligible else {}
+                        history.ap_client_drop.record(samples, sample)
+                        if not (idle_invalid or extra_focus) and history.ap_idle_inventory_verified:
+                            history.ap_idle_duration.record(samples, sample)
+                    elif result not in (None, "budget_deferred"):
+                        history.ap_client_drop.reset()
             terminal = once or failed_transport or outcomes[CPU]["status"] in ("unsupported", "permission_denied")
             if failed_transport:
                 cli = "CLI 통신 실패"
@@ -1242,25 +2453,33 @@ class DeviceMonitor:
             pre_wall = time.time()
             # Internal callers can inject a shorter interval; a cooldown must
             # not override it. Public settings still enforce at least 60 s.
-            interval = self._interval
-            pre_deadline = max(quiet_from + min(MIN_ROUND_COOLDOWN, interval), now + interval)
+            interval = factor * self._interval
+            round_baseline = regular_due if extra_focus else now + interval
+            pre_deadline = max(quiet_from + min(MIN_ROUND_COOLDOWN, interval), round_baseline)
             command_schedule = {}
             for cmd in PERIODS:
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
-                    cmd_due = max(pre_deadline, due.get(cmd, pre_deadline))
+                    cmd_due = max(pre_deadline, command_due(cmd))
                     next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
                 else:
                     next_at = None
-                command_schedule[cmd] = {"interval": local_period_seconds(cmd, self._interval), "next_due_at": next_at}
+                command_schedule[cmd] = {"interval": period(cmd) * (2 if paging_hint and cmd in _HEAVY_COMMANDS else 1),
+                                         "next_due_at": next_at}
             storage_failed = lost = False
             if self.diagnostics is not None:
                 try:
                     lost, last_reply = self.diagnostics.accept(
                         profile.id, session, diagnostic_readings, at, attempted, sources, self.captures,
-                        identity_epoch, started=now, stopped=stopped, supplemental=not (once or failed_transport or gated),
+                        identity_epoch, started=now, stopped=stopped, supplemental=not (once or extra_focus or failed_transport or gated),
                         schedule=command_schedule, attempts=dict(history.attempts), visible_outcomes=visible_outcomes)
                     if last_reply is not None:
                         quiet_from = max(quiet_from, last_reply)
+                    evidence=getattr(self.diagnostics,"desktop_observed_version",None)
+                    if not (once or lost or gated or stopped.is_set()) and callable(evidence):
+                        if history.firmware.observe(evidence(profile.id,session)):
+                            history.isolation.reset_parser_only()
+                            if getattr(session, "host_key_fingerprint", None):
+                                history.command_timeline.record("firmware_change", history.firmware.changed_at)
                 except RuntimeError:
                     if not self.diagnostics.status()["storage_error"]:
                         raise
@@ -1268,31 +2487,131 @@ class DeviceMonitor:
                     # They cannot be published as durable Radio history or current quality.
                     storage_failed = True
                 if storage_failed or lost:
+                    if not once:
+                        history.ap_status.reset()
+                        history.ap_inventory_changes.reset()
+                        history.ap_down_duration.reset()
+                        history.ap_idle_duration.reset()
+                        history.ap_idle_inventory_verified = False
+                        history.ap_client_drop.reset()
+                        history.ap_source_stamps.clear()
                     terminal = True
                     cli = "진단 저장 실패 · 수집 중지" if storage_failed else "기본 조회 완료 · 추가 진단 중 연결 종료"
             next_poll = None
             if not terminal:
                 published_at, wall = time.monotonic(), time.time()
-                interval = self._interval
-                deadline = max(published_at, quiet_from + min(MIN_ROUND_COOLDOWN, interval),
-                               now + interval)
+                interval = factor * self._interval
+                if not extra_focus:
+                    regular_due = now + interval
+                wire_quiet = quiet_from + min(MIN_ROUND_COOLDOWN, interval)
+                deadline = max(published_at, wire_quiet, regular_due)
                 next_poll = wall + (deadline - published_at)
                 for source in sources:
                     command = source["command"]
                     if visible_outcomes.get(command, {}).get("status") not in ("disabled","configuration_unavailable","permission_denied","unsupported"):
-                        source["next_due_at"] = wall + (max(deadline, due.get(command, deadline)) - published_at)
+                        source["next_due_at"] = wall + (max(deadline, command_due(command)) - published_at)
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
                            _observation_status(visible_outcomes, cpu, failed_transport))
-            fields = dict(status=cli, cli=cli, observed_at=observed_at,
+            fields = dict(status=cli, cli=f"{cli} · {paging_hint}" if paging_hint else cli,
+                          paging_status=paging_status if paging_hint else None, observed_at=observed_at,
                           cpu=cpu if (cpu is not None and not failed_transport) else None,
+                          _routine_cpu=routine_cpu if not terminal else None,
                           memory=memory_state,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
                           observation=observation, current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)
+            if not once:
+                key = getattr(session, "host_key_fingerprint", None)
+                if terminal or gated or failed_transport or not key:
+                    fields["_ap_model_identity"] = None
+                elif inventory_outcome not in (None, "budget_deferred"):
+                    inventory_rows = readings.get(INVENTORY)
+                    diagnostics = outcomes[INVENTORY].get("diagnostics")
+                    models = (tuple((row["mac"], row.get("model")) for row in inventory_rows)
+                              if inventory_outcome == "parsed" and INVENTORY in started_mono
+                              and _verified_inventory_membership(inventory_rows, diagnostics) is not None else ())
+                    fields["_ap_model_identity"] = (
+                        (started_mono[INVENTORY] + 660, key, models) if models else None)
+            if not once and not terminal and not gated and not failed_transport and not stopped.is_set():
+                if inventory_outcome == "parsed" and INVENTORY in started_mono:
+                    history.ap_inventory_changes.accept(
+                        readings[INVENTORY], outcomes[INVENTORY].get("diagnostics"), started_mono[INVENTORY],
+                    )
+                    if retry_pending:
+                        # Manual retests never extend a certified scheduled span.
+                        history.ap_down_duration.reset()
+                    elif not extra_focus:
+                        history.ap_down_duration.accept(
+                            readings[INVENTORY], outcomes[INVENTORY].get("diagnostics"), started_mono[INVENTORY],
+                        )
+                fields["_ap_idle_publication"] = history.ap_idle_duration.display_publication(time.monotonic())
+                fields["_ap_down_publication"] = history.ap_down_duration.display_publication(time.monotonic())
+                fields["_ap_inventory_publication"] = history.ap_inventory_changes.publication(time.monotonic())
+            else:
+                fields["_ap_inventory_publication"] = None
+                fields["_ap_down_publication"] = None
+                fields["_ap_idle_publication"] = None
+            fields["_ap_area_loss_publication"] = None
+            fields["_ap_client_surge_publication"] = None
+            if not once:
+                verified_key = getattr(session, "host_key_fingerprint", None)
+                fields["_ap_area_loss_publication"] = self._update_ap_area_loss(
+                    profile, history, stopped,
+                    f"{identity_epoch}:{request_token}" if verified_key else None,
+                    readings, outcomes, started_mono, time.monotonic(), time.time(),
+                    invalid=(terminal or gated or failed_transport or storage_failed or lost or retry_pending),
+                    focused=extra_focus,
+                )
+                fields["_ap_client_surge_publication"] = self._update_ap_client_surge(
+                    profile, history, stopped, bool(verified_key),
+                    readings, outcomes, started_mono, association_rows, association_resolved,
+                    time.monotonic(), time.time(),
+                    invalid=(terminal or gated or failed_transport or storage_failed or lost or retry_pending),
+                    focused=extra_focus,
+                )
+            # Both counted reports must come from this SSH session, and
+            # agree on a locally served AP. A peer's inventory or a slot
+            # label is not sufficient for exporting this endpoint's settings.
+            fields["_wlc_backup_proof"] = None
+            key = getattr(session, "host_key_fingerprint", None)
+            if once or terminal or gated or failed_transport or storage_failed or lost or retry_pending or extra_focus or not key:
+                wlc_backup_sources.clear()
+                wlc_backup_deadline = None
+            else:
+                changed = False
+                for command in (INVENTORY, ACTIVE):
+                    if command not in started_mono:
+                        continue
+                    changed = True
+                    outcome = outcomes[command]
+                    if outcome.get("status") == "parsed":
+                        wlc_backup_sources[command] = (
+                            started_mono[command], readings[command], outcome.get("diagnostics"))
+                    else:
+                        wlc_backup_sources.pop(command, None)
+                if changed:
+                    wlc_backup_deadline = None
+                    inventory, active = (wlc_backup_sources.get(command) for command in (INVENTORY, ACTIVE))
+                    if inventory and active:
+                        frame = OwnerFrame(request_token, int(inventory[0]), int(active[0]),
+                                           inventory[1], active[1], inventory[2], active[2])
+                        evidence = prepare_area_loss_frame(frame, int(time.monotonic()))
+                        if evidence is not None and evidence is not OWNER_FRAME_BUSY:
+                            rows, service_aps, _ = evidence
+                            if any(row.get("switch_ip") == profile.host and row["mac"] in service_aps
+                                   for row in rows):
+                                wlc_backup_deadline = min(inventory[0] + 660, active[0] + 150)
+                if wlc_backup_deadline is not None:
+                    fields["_wlc_backup_proof"] = (request_token, key, wlc_backup_deadline, wlc_backup_connection)
             if terminal:
+                if not once:
+                    history.ap_inventory_changes.reset()
+                    history.ap_down_duration.reset()
+                self._finish_focus_if_unsafe(profile.id,stopped,cpu,terminal=True)
                 fields["connection"] = "SSH 인증 성공 · 연결 종료"
-                fields["retryable_disconnect"] = not storage_failed and (
-                    bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted))
+                transport_lost = bool(lost) or any(r.get("retryable_disconnect", False) for r in attempted)
+                fields["retryable_disconnect"] = not storage_failed and (recover_isolated_wire or transport_lost)
+                fields["last_transport_failure_at"] = time.time() if transport_lost and not storage_failed and not once else None
                 return fields
             self._publish(profile.id, stopped, **fields)
             remaining = max(0, deadline - time.monotonic())
@@ -1300,8 +2619,40 @@ class DeviceMonitor:
                 slot = self._slots.get(profile.id)
                 managed = slot is not None and slot.stopped is stopped
                 if managed:
-                    self._changed.wait_for(lambda: stopped.is_set() or self._poll_retry_pending(profile.id, stopped),
-                                           timeout=remaining)
+                    good_round = (not gated and CPU in at and RADIO in at and
+                                  all(outcomes[command]["status"] == "parsed" for command in (CPU, RADIO)))
+                    slot.observe_recovery(good_round, time.monotonic(), self._interval)
+                    slot.poll_inflight=False
+                    while not stopped.is_set() and not self._poll_retry_pending(profile.id, stopped):
+                        focus_anchor = max(now, *(history.last_regular_start.get(command,now)
+                                                  for command in (CPU,RADIO)))
+                        planned = focus_deadline(deadline, focus_anchor, quiet_from, self._interval,
+                                                 self._focus_until_locked(slot))
+                        mono = time.monotonic()
+                        remaining = planned - mono
+                        if remaining <= 0:
+                            break
+                        current = self._states.get(profile.id)
+                        if current is not None:
+                            wall_deadline = time.time() + remaining
+                            if abs(wall_deadline - (current.get("next_poll_at") or 0)) > .2:
+                                self._states[profile.id] = dict(current, next_poll_at=wall_deadline)
+                        slot.scheduled_until = planned
+                        self._changed.wait(timeout=remaining)
+                    slot.scheduled_until = 0
+                    if slot.poll_progress is not None:
+                        slot.poll_progress = time.monotonic()
             if not managed:
                 stopped.wait(remaining)
+            # A regular deadline can cross into KST quiet hours. Re-evaluate
+            # before collecting so a queued manual refresh cannot undo it.
+            if not once and self._collection_factor() == 2:
+                quiet_deadline = now + 2 * self._interval
+                delay = quiet_deadline - time.monotonic()
+                if delay > 0 and not stopped.is_set():
+                    wall_at = time.time()
+                    self._publish(profile.id, stopped, next_poll_at=wall_at + delay,
+                                  sources=[dict(src, next_due_at=max(src["next_due_at"], wall_at+delay))
+                                           if src.get("next_due_at") is not None else src for src in sources])
+                    stopped.wait(delay)
         return {}

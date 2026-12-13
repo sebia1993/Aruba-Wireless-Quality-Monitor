@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from email.message import Message
 from io import BytesIO
@@ -15,6 +16,11 @@ from awqm.device_profiles import Profiles
 
 
 class DeviceSettingsEntryTests(unittest.TestCase):
+    def setUp(self):
+        # A regression in the injected profile factory must never write to the developer's profile.
+        local = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": local}))
+
     def test_denied_post_writes_403_before_discarding_small_upload(self):
         for length, should_drain in (("2", True), ("32769", False), ("bad", False)):
             with self.subTest(length=length):

@@ -1,7 +1,11 @@
 """Local, bounded reference-state transitions; no device or history reads."""
 from collections import deque
+from heapq import nsmallest
 
 from .operator_hourly_rf import kst_day
+
+_RECOVERY_WINDOW = 1800
+_RECOVERY_LIST_LIMIT = 20
 
 
 class OperatorRFEpisodes:
@@ -37,7 +41,7 @@ class OperatorRFEpisodes:
                 current = rows.get(ap)
                 still_valid = (current is not None and current[0] == cohort and current[1] == 0
                                if kind == "returned" else current is None or current[1] is None)
-                if still_valid and at-when < 600:
+                if still_valid and at-when < (_RECOVERY_WINDOW if kind == "returned" else 600):
                     events[ap] = (kind, when, label, token, cohort)
             for ap, (cohort, before, label, token) in prior.items():
                 current = rows.get(ap)
@@ -56,7 +60,9 @@ class OperatorRFEpisodes:
         self.frames[slot] = (at, rows)
 
     def read(self, now, slots, excluded):
-        result = {"repeat": [], "returned": [], "missing": []}
+        result = {"repeat": [], "returned": [], "missing": [],
+                  "recently_resolved": {"rows": [], "total": 0}}
+        resolved = []
         today = kst_day(now) == self.day
         if not (today and self.counts) and not any(self.events.get(slot) for slot in slots):
             return result
@@ -70,11 +76,20 @@ class OperatorRFEpisodes:
                 if today and count >= 2 and at <= now and occurrences[ap] == 1 and ap not in excluded:
                     result["repeat"].append({"ap_name": label, "ap_id": token, "at": at, "count": count})
             for ap, (kind, at, label, token, _) in self.events.get(slot, {}).items():
-                if ap not in excluded and occurrences[ap] == 1 and 0 <= now-at < 600:
+                if ap in excluded or occurrences[ap] != 1 or at > now:
+                    continue
+                if now-at < 600:
                     result[kind].append({"ap_name": label, "ap_id": token, "at": at})
-        for items in result.values():
+                if kind == "returned" and now-at < _RECOVERY_WINDOW:
+                    resolved.append((-at, label.casefold(), token, label))
+        for items in (result["repeat"], result["returned"], result["missing"]):
             items.sort(key=lambda r: (-r.get("count", 0), -r["at"], r["ap_name"].casefold(), r["ap_id"]))
             del items[5:]
+        result["recently_resolved"] = {
+            "total": len(resolved),
+            "rows": [{"ap_name": label, "ap_id": token, "at": -neg_at}
+                     for neg_at, _folded, token, label in nsmallest(_RECOVERY_LIST_LIMIT, resolved)],
+        }
         return result
 
 
@@ -130,3 +145,69 @@ class OperatorRFContinuity:
             recovered += sum(count for when, count in recoveries if now-3600 < when <= now)
         # Use the oldest latest sample: that is the check all WLCs have passed.
         return {"verified_at":min(verified), "recoveries":recovered}
+
+
+class OperatorRadioDuration:
+    """Bounded lower-bound dwell per measured Radio metric and severity."""
+
+    def __init__(self):
+        self.frames = {}
+
+    def retain(self, slots):
+        self.frames = {key: value for key, value in self.frames.items() if key in slots}
+
+    def advance(self, slot, at, rows, prior_at):
+        if len(rows) > 20000:
+            self.frames.pop(slot, None)
+            return
+        if slot not in self.frames and len(self.frames) >= 64:
+            return
+        old_at, previous = self.frames.get(slot, (None, {}))
+        if old_at is not None and at <= old_at:
+            return
+        previous = previous if old_at == prior_at else {}
+        active = {}
+        for token, (identity, triggers) in rows.items():
+            old_identity, starts, onset, acknowledgment, peak = previous.get(token, (None, {}, None, None, 0))
+            same = old_identity == identity
+            onset = (onset if starts else at) if triggers and same else None
+            severity = 2 if any(level == "danger" for _, level in triggers) else (1 if triggers else 0)
+            if not severity or not same:
+                acknowledgment, peak = None, 0
+            if severity > peak:
+                acknowledgment, peak = at, severity
+            active[token] = (identity, {
+                trigger: starts.get(trigger, at) if same else at for trigger in triggers
+            }, onset, acknowledgment, peak)
+        self.frames[slot] = (at, active)
+
+    def read(self, slot, token, at, level):
+        stamped, rows = self.frames.get(slot, (None, {}))
+        if stamped is None or stamped != at or level not in ("watch", "danger") or token not in rows:
+            return None
+        candidates = [(start, metric) for (metric, severity), start in rows[token][1].items()
+                      if severity == level and start < at]
+        if not candidates:
+            return None
+        start, metric = min(candidates)
+        return {"metric": metric, "level": level, "seconds": at - start}
+
+    def new_issue(self, slot, token, at, level, now):
+        """A measured transition, not the start of a service outage."""
+        stamped, rows = self.frames.get(slot, (None, {}))
+        if stamped != at or level not in ("watch", "danger") or token not in rows:
+            return None
+        _, triggers, onset, _ack, _peak = rows[token]
+        if (not any(severity == level for _, severity in triggers) or onset is None
+                or not onset <= at <= now < onset + 3600):
+            return None
+        return {"first_abnormal_at": onset}
+
+
+    def acknowledgment_revision(self, slot, token, at, level):
+        """An observation reference, not an acknowledgement or a recovery label."""
+        stamped, rows = self.frames.get(slot, (None, {}))
+        if stamped != at or level not in ("watch", "danger") or token not in rows:
+            return None
+        _, triggers, _, revision, _ = rows[token]
+        return revision if any(severity == level for _, severity in triggers) else None

@@ -27,7 +27,7 @@ def apply_in_ap_detail(page, choice="hour"):
 def verify(page):
     page.locator("#nav [data-view=overview]").click()
     overview=page.locator(".operator-summary")
-    expect(overview).to_contain_text("위험 참고 Radio")
+    expect(overview).to_contain_text("혼잡·위험 Radio")
     expect(page).to_have_title(re.compile(r"\(2\) 위험 참고"))
     icon=page.locator("#operator-browser-icon")
     expect(icon).to_have_attribute("href","/tab-bad.svg")
@@ -45,11 +45,31 @@ def verify(page):
     page.reload()
     expect(chip.locator("summary")).to_have_text("점검 중 1대")
     expect(overview).not_to_contain_text("DEMO-RF-4")
+    key=page.evaluate("Object.keys(localStorage).find(k=>k.startsWith('awqm-display-maintenance-v1-'))")
+    original=page.evaluate("k=>JSON.parse(localStorage.getItem(k))",key)
     chip.locator("summary").click()
     chip.get_by_role("button",name="해제").click()
     expect(chip).to_be_hidden()
     expect(overview).to_contain_text("DEMO-RF-4")
     expect(page).to_have_title(re.compile(r"\(2\) 위험 참고"))
+    undo=page.get_by_role("button",name="점검 표시 변경 실행 취소")
+    expect(undo).to_be_visible()
+    undo.click()
+    expect(chip).to_be_visible()
+    assert page.evaluate("k=>JSON.parse(localStorage.getItem(k))",key)==original
+    expect(overview).not_to_contain_text("DEMO-RF-4")
+    if chip.get_attribute("open") is None:
+        chip.locator("summary").click()
+    chip.get_by_role("button",name="해제").click()
+    expect(chip).to_be_hidden()
+    other=[[original[0][0],original[0][1]-60000]]
+    page.evaluate("([k,entries])=>localStorage.setItem(k,JSON.stringify(entries))",[key,other])
+    undo.click()
+    expect(page.locator("#notice")).to_contain_text("되돌리지 않았습니다")
+    assert page.evaluate("k=>JSON.parse(localStorage.getItem(k))",key)==other
+    page.evaluate("k=>localStorage.removeItem(k)",key)
+    expect(overview).to_contain_text("DEMO-RF-4")
+
 
 
 if __name__ == "__main__":
@@ -67,6 +87,8 @@ if __name__ == "__main__":
                 verify(page)
                 apply_in_ap_detail(page)
                 expect(page.locator("#operator-maintenance")).to_be_visible()
+                page.clock.fast_forward(6000)
+                expect(page.get_by_role("button",name="점검 표시 변경 실행 취소")).to_have_count(0)
                 page.clock.fast_forward(3601000)
                 expect(page.locator("#operator-maintenance")).to_be_hidden()
                 expect(page.locator(".operator-summary")).to_contain_text("DEMO-RF-4")

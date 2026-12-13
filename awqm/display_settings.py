@@ -4,6 +4,8 @@ import json
 import re
 
 from .service_config import safe_path
+from .portable_settings_backup import (project_observation_columns, replacement_observation_columns,
+                                       validate_backup_columns)
 from .internal_diagnostics import record_suppressed_exception
 
 
@@ -62,9 +64,10 @@ def service_groups(cfg):
 
 
 def validate_preferences(values):
-    if (type(values) is not dict or set(values) - {"theme", "collapsed", "columns"}
+    if (type(values) is not dict or set(values) - {"theme", "collapsed", "columns", "apPageSize"}
             or values.get("theme", "dark") not in ("dark", "light", "system")
-            or type(values.get("collapsed", False)) is not bool):
+            or type(values.get("collapsed", False)) is not bool
+            or type(values.get("apPageSize", 25)) is not int or values.get("apPageSize", 25) not in (25, 50, 100, 200)):
         raise ValueError("화면 설정을 확인하세요.")
     columns = values.get("columns", {})
     if type(columns) is not dict or len(columns) > 100:
@@ -117,6 +120,13 @@ def replace_groups(db, groups, revision):
     db.execute("BEGIN IMMEDIATE")
     if read_groups(db)["revision"] != revision:
         raise ValueError("다른 창에서 그룹 또는 장비가 변경되었습니다. 새로 불러오세요.")
+    write_groups(db, groups)
+
+
+def write_groups(db, groups):
+    """Write validated display metadata inside the caller's active transaction."""
+    if not db.in_transaction:
+        raise ValueError("표시 그룹 저장에 트랜잭션이 필요합니다.")
     hosts = dict(db.execute("SELECT id, host FROM profiles"))
     indexed = index_groups(groups, hosts)
     db.execute("""CREATE TABLE IF NOT EXISTS display_members (
@@ -126,6 +136,114 @@ def replace_groups(db, groups, revision):
     db.executemany("""INSERT INTO display_members(controller,host,group_id,kind,name,role)
         VALUES (?,?,?,?,?,?)""", [(slot, hosts[slot], item["id"], item["type"], item["name"], item["role"])
                                 for slot, item in indexed.items()])
+
+
+def validate_site_names(names, registered):
+    """Independent display namespace; never creates or reclassifies a controller."""
+    if (type(names) is not dict or len(names) > len(registered)
+            or any(slot not in registered or type(name) is not str
+                   or not _GROUP_NAME.fullmatch(name) or name.strip() != name
+                   for slot, name in names.items())):
+        raise ValueError("등록 장비와 지점·건물 표시명을 확인하세요.")
+    return names
+
+
+def service_wlc_sites(cfg):
+    """Optional protected labels; only matching configured slots and IPs are allowed."""
+    def unique(pairs):
+        out = dict(pairs)
+        if len(out) != len(pairs):
+            raise ValueError("duplicate site display field")
+        return out
+
+    try:
+        path = safe_path(cfg.root, "config/wlc-site-display.json")
+        if not path.exists():
+            return {}, False
+        if not path.is_file() or path.stat().st_size > 128000:
+            raise ValueError("site display file too large")
+        with path.open("rb") as stream:
+            raw = stream.read(128001)
+        if len(raw) > 128000:
+            raise ValueError("site display file too large")
+        cfg_doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        registered = {target.id: target.ip for target in cfg.targets}
+        if (type(cfg_doc) is not dict or set(cfg_doc) != {"version", "sites"}
+                or type(cfg_doc["version"]) is not int or cfg_doc["version"] != 1
+                or type(cfg_doc["sites"]) is not list or len(cfg_doc["sites"]) > len(registered)):
+            raise ValueError("invalid site display schema")
+        labels = {}
+        for site in cfg_doc["sites"]:
+            if type(site) is not dict or set(site) != {"controller", "management_ip", "group_name"}:
+                raise ValueError("invalid site display entry")
+            slot = site["controller"]
+            if (type(slot) is not str or slot in labels or slot not in registered
+                    or type(site["management_ip"]) is not str or site["management_ip"] != registered[slot]):
+                raise ValueError("unmatched controller site display entry")
+            labels[slot] = site["group_name"]
+        return validate_site_names(labels, registered), False
+    except (OSError, ValueError, RecursionError):
+        return {}, True
+
+
+def _site_identities(db):
+    return {slot: hashlib.sha256(json.dumps([host, pin, known], ensure_ascii=False).encode()).hexdigest()
+            for slot, host, pin, known in db.execute("SELECT id, host, fingerprint, known_hosts FROM profiles")}
+
+
+def _sites_exist(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wlc_site_display'").fetchone()
+
+
+def _site_names(db, identities):
+    if not _sites_exist(db):
+        return {}
+    labels = {slot: name for slot, identity, name in db.execute(
+        "SELECT controller, identity, group_name FROM wlc_site_display")
+        if identities.get(slot) == identity}
+    return validate_site_names(labels, identities)
+
+
+def read_wlc_sites(db):
+    identities = _site_identities(db)
+    names = _site_names(db, identities)
+    revision = hashlib.sha256(json.dumps([identities, names], sort_keys=True).encode()).hexdigest()
+    return {"group_names": names, "revision": revision}
+
+
+def replace_wlc_sites(db, names, revision):
+    db.execute("BEGIN IMMEDIATE")
+    if read_wlc_sites(db)["revision"] != revision:
+        raise ValueError("다른 창에서 장비 또는 표시명이 변경되었습니다. 새로 불러오세요.")
+    identities = _site_identities(db)
+    validate_site_names(names, identities)
+    db.execute("""CREATE TABLE IF NOT EXISTS wlc_site_display (
+        controller TEXT PRIMARY KEY, identity TEXT NOT NULL, group_name TEXT NOT NULL)""")
+    db.execute("DELETE FROM wlc_site_display")
+    db.executemany("INSERT INTO wlc_site_display(controller, identity, group_name) VALUES (?,?,?)",
+                   [(slot, identities[slot], name) for slot, name in sorted(names.items())])
+
+
+def write_wlc_site_patch(db, names):
+    """Update only these active slots in the caller's current write transaction."""
+    if not db.in_transaction:
+        raise ValueError("지점·건물 저장에 트랜잭션이 필요합니다.")
+    identities = _site_identities(db)
+    validate_site_names(names, identities)
+    db.execute("""CREATE TABLE IF NOT EXISTS wlc_site_display (
+        controller TEXT PRIMARY KEY, identity TEXT NOT NULL, group_name TEXT NOT NULL)""")
+    db.executemany("""INSERT INTO wlc_site_display(controller, identity, group_name) VALUES (?, ?, ?)
+        ON CONFLICT(controller) DO UPDATE SET identity=excluded.identity, group_name=excluded.group_name""",
+                   [(slot, identities[slot], name) for slot, name in sorted(names.items())])
+
+
+def discard_changed_wlc_sites(db):
+    if not _sites_exist(db):
+        return
+    identities = _site_identities(db)
+    stale = [(slot,) for slot, identity in db.execute("SELECT controller, identity FROM wlc_site_display")
+             if identities.get(slot) != identity]
+    db.executemany("DELETE FROM wlc_site_display WHERE controller=?", stale)
 
 
 def _display_document(raw):
@@ -173,3 +291,34 @@ def write_preferences(db, prefs):
             id INTEGER PRIMARY KEY CHECK(id=1), preferences TEXT NOT NULL)""")
         db.execute(f"""INSERT INTO {table}(id,preferences) VALUES(1,?)
             ON CONFLICT(id) DO UPDATE SET preferences=excluded.preferences""", (encoded,))
+
+
+def _observation_backup_snapshot(current):
+    encoded = json.dumps(current, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    revision = hashlib.sha256(b"awqm-portable-observation-columns-v1:" + encoded).hexdigest()
+    return {"revision": revision, "columns": project_observation_columns(current.get("columns", {}))}
+
+
+def _backup_preferences(db):
+    # Do not apply a backup across a corrupt primary document, even if the
+    # ordinary read operation can show the last known good preferences.
+    row = _pref_row(db) if db is not None else None
+    return _display_document(row[0]) if row is not None else {}
+
+
+def backup_observation_columns(db=None):
+    return _observation_backup_snapshot(_backup_preferences(db))
+
+
+def restore_observation_columns(db, columns, revision):
+    desired = validate_backup_columns(columns)
+    db.execute("BEGIN IMMEDIATE")
+    existing = _backup_preferences(db)
+    snapshot = _observation_backup_snapshot(existing)
+    if snapshot["revision"] != revision:
+        raise ValueError("다른 창에서 표 또는 화면 설정을 변경했습니다. 새로 확인하세요.")
+    if snapshot["columns"] == desired:
+        return False
+    combined = replacement_observation_columns(existing.get("columns", {}), desired)
+    write_preferences(db, {**existing, "columns": combined})
+    return True

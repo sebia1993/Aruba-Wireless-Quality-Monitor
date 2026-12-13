@@ -7,7 +7,7 @@ from awqm.diagnostic import collect_readings
 from threading import Event
 import unittest
 
-from awqm.controller_resources import MEMORY, local_memory
+from awqm.controller_resources import MEMORY, local_memory, memory
 from awqm.device_monitor import _ObservationHistory,DeviceMonitor
 from awqm.device_profiles import DeviceProfile,Profiles
 from tools.fixtures.fixture_session import FixtureSession
@@ -24,6 +24,26 @@ class LocalMemoryTests(unittest.TestCase):
                   "Memory (Kb): total: 10, used: 7, free: 7"):
             with self.assertRaises(ValueError):
                 local_memory(x)
+
+    def test_desktop_multiline_summary_does_not_change_attested_hosted_parser(self):
+        text = f"Memory Statistics\r\n{MEM}\r\n\r\nProcess             PID\r\nfixture-proc        1"
+        self.assertEqual(local_memory(text), local_memory(MEM))
+        self.assertEqual(memory(MEM)["reported_used_percent"], 60)
+        with self.assertRaises(ValueError):
+            memory(text)
+
+    def test_multiline_memory_rejects_ambiguous_or_invalid_summary_and_incomplete_wire(self):
+        for response in (
+            f"{MEM}\n{MEM}",
+            f"{MEM}\nMemory (KiB): total: 20, used: 4, free: 15",
+            "Memory (Kb): total: 1000,\nused: 600, free: 400",
+            f"{MEM}\nPermission denied",
+            f"{MEM}\n-- more --",
+            f"{MEM}\n\x00unconfirmed",
+            f"arbitrary text prefix {MEM} arbitrary suffix",
+        ):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                local_memory(response)
 
     def test_legacy_install_default_and_explicit_off_survives_reconfiguration(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -93,6 +113,56 @@ class LocalMemoryTests(unittest.TestCase):
         self.assertEqual(value["memory"]["status"],"disabled")
         self.assertIsNone(value["memory"]["data"])
 
+    def test_fresh_core_only_desktop_enables_memory_and_honors_per_wlc_off(self):
+        from awqm.device_web import DeviceWeb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profiles = Profiles(root)
+            profiles.configure_shared("fixture", "fixture", False, ["192.0.2.1", "192.0.2.2"])
+            first, second = profiles.list()
+            devices = DeviceWeb(profiles)
+            try:
+                self.assertTrue(devices.core_only)
+                periods = {row["command"]: row for row in devices.dispatch({"action": "read", "id": None, "table": "장비", "page": 0})["command_periods"]}
+                self.assertEqual(periods[MEMORY]["seconds"], 180)
+                self.assertTrue(devices.monitor._memory_policy(first))
+                self.assertEqual(devices.dispatch({"action": "memory_collection", "id": first.id, "enabled": False}),
+                                 {"ok": True})
+                self.assertFalse(devices.monitor._memory_policy(first))
+                self.assertTrue(devices.monitor._memory_policy(second))
+                self.assertFalse(Profiles(root).memory_enabled(first))
+            finally:
+                devices.close()
+
+    def test_due_memory_precedes_heavy_commands_under_the_same_time_budget(self):
+        class Clock:
+            now = 100
+            def monotonic(self): return self.now
+            def time(self): return self.now + 1000
+        clock = Clock()
+        calls = []
+        class Shell(FixtureSession):
+            def run(self, command, **kwargs):
+                calls.append(command)
+                if command == MEMORY:
+                    return MEM
+                if command == "show ap active details":
+                    clock.now += 60
+                if command == "show ap database long":
+                    clock.now += 30
+                return super().run(command, **kwargs)
+        def collect(*args, **kwargs):
+            return collect_readings(*args, clock=clock.monotonic, wall=clock.time, **kwargs)
+
+        monitor = DeviceMonitor(lambda *args: None)
+        monitor._states["WLC-1"] = {}
+        profile = DeviceProfile("WLC-1", "192.0.2.1", "fixture")
+        with patch.object(device_monitor, "time", clock), patch.object(device_monitor, "collect_readings", collect):
+            result = monitor._poll(profile, Shell(1), Event(), True)
+        self.assertEqual(calls[:3], ["show cpuload", "show ap radio-summary", MEMORY])
+        self.assertEqual(result["memory"]["data"]["percent"], 60)
+
     def test_native_rounds_schedule_memory_every_180_seconds_not_every_three_rounds(self):
         class Clock:
             now=100
@@ -158,6 +228,7 @@ class LocalMemoryTests(unittest.TestCase):
                         _,list_result=post({"source":"/api/observations/wlcs"})
                         row,=list_result["rows"]
                         self.assertEqual(row["memory"],60)
+                        self.assertIsNone(row["planned_maintenance_seconds"])
                         self.assertEqual(row["resource_collection"]["memory_observed_at"],memory_state["observed_at"])
                         self.assertNotIn('"unit"',json.dumps(row))
                         post({"source":"/api/controller-memory/configure","fields":{"id":"WLC-1","enabled":"off"}})

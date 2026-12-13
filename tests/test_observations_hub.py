@@ -45,6 +45,26 @@ def _make_radio(radio_id, ap_id, ap_name, controller, band, channel, now, util=3
 
 
 class ObservationsHubUnitTests(unittest.TestCase):
+    def test_ap_note_is_separate_from_ephemeral_maintenance_and_account(self):
+        from awqm.user_interests import UserInterests
+        store = UserInterests(self.root / "interests.db")
+        note = lambda physical: store.ap_note_id("note-operator", physical)
+        old_view = self.view
+        first = summarize_aps(old_view, source="service", controller="WLC-1", ap_note_ref=note)["rows"]
+        self.assertEqual(len(first), 1)
+        row = first[0]
+        self.assertRegex(row["operator_note_id"], "^[a-f0-9]{32}$")
+        detail = ap_detail(old_view, row["id"], source="service", role="operator", ap_note_ref=note)
+        self.assertEqual(row["operator_note_id"], detail["operator_note_id"])
+        self.assertNotEqual(row["maintenance_id"], row["operator_note_id"])
+        replacement = DiagnosticView(self.store, lambda: self.now, key=b"second-view")
+        replacement.publish({}, [(r.radio_id, r.observed_at) for r in (self.r1_2g,self.r1_5g,self.r2_5g)])
+        after = summarize_aps(replacement, source="service", controller="WLC-1", ap_note_ref=note)["rows"][0]
+        self.assertNotEqual(row["maintenance_id"], after["maintenance_id"])
+        self.assertEqual(row["operator_note_id"], after["operator_note_id"])
+        other = store.ap_note_id("other-operator", f"site:{self.mac1}")
+        self.assertNotEqual(row["operator_note_id"], other)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -353,6 +373,36 @@ class ObservationsHubUnitTests(unittest.TestCase):
             "candidate_scope": None,
         }
 
+    def test_preview_location_is_bounded_to_visible_verified_desktop_rows(self):
+        lookup = Mock(side_effect=lambda values: {value:"로컬 위치" for value in values})
+        query = dict(query="AP-WEST", controller="WLC-2", page=1, size=1)
+        data = summarize_aps(self.view, source="desktop", ap_locations=lookup, **query)
+        lookup.assert_called_once_with((f"site:{self.mac2}",))
+        self.assertEqual(data["rows"][0]["location"], "로컬 위치")
+        self.assertNotIn(f"site:{self.mac2}", json.dumps(data))
+        lookup.reset_mock()
+        self.assertNotIn("location", summarize_aps(
+            self.view, source="service", ap_locations=lookup, **query)["rows"][0])
+        self.assertEqual(summarize_aps(self.view, source="desktop", ap_locations=lookup,
+                                      **dict(query, page=2))["rows"], [])
+        lookup.assert_not_called()
+
+    def test_desktop_alias_search_matches_only_verified_scoped_ap(self):
+        alias = "서관회의실"
+        lookup = Mock(return_value=lambda physical: alias if physical == f"site:{self.mac2}" else None)
+        out = summarize_aps(self.view, source="desktop", query=alias, controller="WLC-2",
+                            ap_location_search=lookup)
+        self.assertEqual([(r["ap_name"], r["location"]) for r in out["rows"]], [("AP-WEST", alias)])
+        self.assertNotIn(self.mac2, json.dumps(out))
+        lookup.assert_called_once()
+        self.assertFalse(summarize_aps(self.view, source="desktop", query=alias, controller="WLC-1",
+                                       ap_location_search=lookup)["rows"])
+        lookup.reset_mock()
+        self.assertEqual(summarize_aps(self.view, source="service", query=alias,
+                                       ap_location_search=lookup)["rows"], [])
+        self.assertTrue(summarize_aps(self.view, source="desktop", ap_location_search=lookup)["rows"])
+        lookup.assert_not_called()
+
     def test_wlc_tab_registration_load_and_ip_role_boundary(self):
         status, desk = self.ops.dispatch({"source": "/api/observations/wlcs?page=1&size=10"})
         self.assertEqual(status, 200)
@@ -382,6 +432,369 @@ class ObservationsHubUnitTests(unittest.TestCase):
         admin_wlcs = summarize_wlcs(self.view, self.ops.overview, source="service", role="admin")
         self.assertEqual(admin_wlcs["rows"][0]["management_ip"], "192.0.2.11")
         self.assertEqual(self.ssh_calls, [])
+
+    def test_ap_saved_pin_order_is_bounded_and_scope_preserving_before_pagination(self):
+        class InterestFingerprint:
+            def ap_fingerprint(self, physical):
+                return self.view.token("test-pin:" + physical)
+
+            def __init__(self, view):
+                self.view = view
+
+        interests = InterestFingerprint(self.view)
+        baseline = summarize_aps(self.view, source="service", interests=interests, sort="utilization")
+        by_name = {row["ap_name"]: row for row in baseline["rows"]}
+        self.assertEqual(baseline["rows"][0]["ap_name"], "AP-NEW")
+        pin = by_name["AP-WEST"]["interest_group_id"]
+        result = summarize_aps(self.view, source="service", interests=interests, sort="utilization",
+                               pins=(pin,), size=1)
+        self.assertEqual(result["total"], baseline["total"])
+        self.assertEqual(result["rows"][0]["ap_name"], "AP-WEST")
+        for filters in ({"controller": "WLC-1"}, {"quick": "attention"}, {"query": "AP-NEW"}):
+            scoped = summarize_aps(self.view, source="service", interests=interests, sort="utilization",
+                                   pins=(pin,), size=1, **filters)
+            self.assertEqual(scoped["rows"][0]["ap_name"], "AP-NEW")
+        for invalid in (("",), (pin, pin), ("not-a-token",)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                summarize_aps(self.view, source="service", interests=interests, pins=invalid)
+
+    def test_ap_factory_name_filter_matches_only_its_own_verified_mac(self):
+        first = self.mac1.upper().replace(":", "-")
+        with self.view.lock:
+            for row in self.view.rows:
+                mac = self.view.ap_index.get(row["id"])
+                if mac in {f"site:{self.mac1}", f"site:{self.mac2}"}:
+                    row["ap_name"] = first  # second row looks like a MAC but belongs to another AP
+        status, result = self.ops.dispatch({
+            "source": "/api/observations/aps?quick=factory_name&size=1",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(result["total"], 1)
+        self.assertTrue(result["rows"][0]["factory_name"])
+        self.assertEqual(result["rows"][0]["controller"], "WLC-1")
+        self.assertNotIn(self.mac1, json.dumps(result))
+        for source, total in (("controller=WLC-2", 0), ("controller=WLC-1&band=5GHz", 1)):
+            status, data = self.ops.dispatch({"source": "/api/observations/aps?quick=factory_name&"+source})
+            self.assertEqual((status, data["total"]), (200, total))
+
+    def test_inventory_only_down_uses_existing_ap_route_scope_and_pagination(self):
+        self.monitor.ap_down_reports = lambda slot: {
+            "WLC-1": (("DOWN-ONLY", 86400), ("DOWN-LONG", 3600), ("DOWN-SHORT", 3599)),
+            "WLC-2": (("DOWN-OTHER", 7200),),
+        }.get(slot, ())
+        with self.view.lock:
+            self.view.rows = []
+        status, data = self.ops.dispatch({"source": "/api/observations/aps?controller=WLC-1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["rows"], [])
+        self.assertEqual(data["down_inventory"]["total"], 3)
+        in_scope = data["down_inventory"]["rows"]
+        self.assertEqual(in_scope[0], {"controller": "WLC-1", "ap_name": "DOWN-ONLY", "elapsed_seconds": 86400})
+        self.assertNotIn("DOWN-OTHER", json.dumps(data))
+        for args, total, names in (
+            ("&controller=WLC-1&size=1&page=2", 2, ["DOWN-LONG"]),
+            ("&controller=WLC-1&q=short", 0, []),
+            ("&controller=WLC-2", 1, ["DOWN-OTHER"]),
+            ("&controller=WLC-1&band=5GHz", 0, []),
+        ):
+            status, data = self.ops.dispatch({"source": "/api/observations/aps?quick=long_down"+args})
+            self.assertEqual((status, data["total"]), (200, total))
+            self.assertEqual(data["rows"], [])
+            self.assertEqual([r["ap_name"] for r in data["down_inventory"]["rows"]], names)
+        service = summarize_aps(self.view, source="service", quick="long_down",
+                                desktop_cache=self.ops.desktop_observation_cache(include_ap_down=True))
+        self.assertNotIn("down_inventory", service)
+        self.assertFalse(service["rows"])
+        self.assertEqual(self.ssh_calls, [])
+
+    def test_idle_reference_respects_desktop_wlc_search_and_evidence_threshold(self):
+        self.monitor.ap_idle_reports = lambda slot: {
+            "WLC-1": (("LAB-IDLE", 86400), ("TOO-SHORT", 86399)),
+            "WLC-2": (("OTHER-IDLE", 172800),),
+        }.get(slot, ())
+        with self.view.lock:
+            self.view.rows = []
+        for query, expected in (
+            ("controller=WLC-1&q=idle", ["LAB-IDLE"]),
+            ("controller=WLC-2", ["OTHER-IDLE"]),
+            ("controller=WLC-1&q=other", []),
+            ("controller=WLC-1&band=5GHz", []),
+            ("controller=WLC-1&freshness=observed", []),
+        ):
+            status, result = self.ops.dispatch({"source": "/api/observations/aps?"+query})
+            self.assertEqual(status, 200)
+            self.assertEqual(result["rows"], [])
+            self.assertEqual([r["ap_name"] for r in result["idle_inventory"]["rows"]], expected)
+        self.monitor.ap_idle_reports = lambda slot: tuple((f"IDLE-{i}", 86400+i) for i in range(15))
+        _, bounded = self.ops.dispatch({"source": "/api/observations/aps?controller=WLC-1"})
+        self.assertEqual(bounded["idle_inventory"]["total"], 15)
+        self.assertEqual(len(bounded["idle_inventory"]["rows"]), 10)
+        service = summarize_aps(self.view, source="service", desktop_cache={
+            "slots": {"WLC-1": {}}, "ap_idle_reports": self.monitor.ap_idle_reports,
+        })
+        self.assertNotIn("idle_inventory", service)
+        self.assertEqual(self.ssh_calls, [])
+
+    def test_client_surge_reference_is_paged_scoped_and_conflict_safe(self):
+        lookup = Mock(side_effect=lambda slot, mac: (2, 15, self.now-80, self.now-5)
+                      if (slot, mac) == ("WLC-1", self.mac1) else None)
+        self.monitor.ap_client_surge_reference = lookup
+        req = "/api/observations/aps?controller=WLC-1&size=1"
+        status, data = self.ops.dispatch({"source": req})
+        self.assertEqual(status, 200)
+        expected = {"previous": 2, "current": 15, "previous_at": self.now-80,
+                    "observed_at": self.now-5, "reference_only": True}
+        self.assertEqual(data["rows"][0]["client_surge_reference"], expected)
+        lookup.assert_called_once_with("WLC-1", self.mac1)
+        self.assertNotIn(self.mac1, json.dumps(data))
+        token = data["rows"][0]["id"]
+        status, detail = self.ops.dispatch({"source": "/api/observations/ap?id="+token})
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["client_surge_reference"], expected)
+        _, filtered = self.ops.dispatch({"source": req+"&band=5GHz"})
+        self.assertNotIn("client_surge_reference", filtered["rows"][0])
+        _, muted = self.ops.dispatch({"source": req+"&maintenance="+data["rows"][0]["maintenance_id"]})
+        self.assertNotIn("client_surge_reference", muted["rows"][0])
+        lookup.side_effect = None
+        lookup.return_value = (2, 15, self.now-720, self.now-3)
+        _, expired = self.ops.dispatch({"source": req})
+        self.assertNotIn("client_surge_reference", expired["rows"][0])
+        lookup.return_value = (2, 15, self.now-80, self.now-5)
+        with self.view.lock:
+            orig = next(row for row in self.view.rows if row["ap_name"] == "AP-NEW")
+            alias = {**orig, "id": "other-current-owner", "controller": "WLC-2"}
+            self.view.ap_index[alias["id"]] = self.view.ap_index[orig["id"]]
+            self.view.rows.append(alias)
+        _, conflicted = self.ops.dispatch({"source": req})
+        self.assertNotIn("client_surge_reference", conflicted["rows"][0])
+        self.assertEqual(self.ssh_calls, [])
+
+    def test_ap_loss_reference_safe_zero_area_and_conflict(self):
+        lookup = Mock(side_effect=lambda slot, mac: (0, 1, 1, self.now-5, 20)
+                      if (slot, mac) == ("WLC-1", self.mac1) else None)
+        self.monitor.ap_loss_reference = lookup
+        self.monitor.ap_group_loss_reference = lambda slot, label: (None, 2, 3, self.now-5, 20)
+        self.monitor.ap_area_loss_reports = lambda slot: (("LAB-3F", 3, self.now-5),) if slot == "WLC-1" else ()
+        req = "/api/observations/aps?controller=WLC-1&size=1"
+        status, data = self.ops.dispatch({"source": req})
+        self.assertEqual(status, 200)
+        expected = {"clients": 0, "measured_aps": 1, "affected_aps": 1,
+                    "observed_at": self.now-5, "prior_age_seconds": 20, "reference_only": True}
+        self.assertEqual(data["rows"][0]["loss_reference"], expected)
+        self.assertEqual(data["ap_area_loss"][0]["loss_reference"], {
+            **expected, "clients": None, "measured_aps": 2, "affected_aps": 3})
+        lookup.assert_called_once_with("WLC-1", self.mac1)
+        self.assertNotIn(self.mac1, json.dumps(data))
+        _, detail = self.ops.dispatch({"source": "/api/observations/ap?id="+data["rows"][0]["id"]})
+        self.assertEqual(detail["loss_reference"], expected)
+        for query in ("&band=5GHz", "&maintenance="+data["rows"][0]["maintenance_id"]):
+            _, filtered = self.ops.dispatch({"source": req+query})
+            self.assertNotIn("loss_reference", filtered["rows"][0])
+        lookup.side_effect = None
+        lookup.return_value = (13, 0, 1, self.now-5, None)
+        _, invalid = self.ops.dispatch({"source": req})
+        self.assertNotIn("loss_reference", invalid["rows"][0])
+        lookup.return_value = (0, 1, 1, self.now-5, 20)
+        with self.view.lock:
+            orig = next(row for row in self.view.rows if row["ap_name"] == "AP-NEW")
+            alias = {**orig, "id": "conflicting-loss-owner", "controller": "WLC-2"}
+            self.view.ap_index[alias["id"]] = self.view.ap_index[orig["id"]]
+            self.view.rows.append(alias)
+        _, invalid = self.ops.dispatch({"source": req})
+        self.assertNotIn("loss_reference", invalid["rows"][0])
+        self.assertEqual(self.ssh_calls, [])
+
+    def test_intermittent_ap_reference_is_scoped_and_withdrawn_on_conflict(self):
+        self.monitor.ap_intermittent_reference = lambda slot, mac: (
+            (3, self.now - 40) if (slot, mac) == ("WLC-1", self.mac1) else None
+        )
+        route = "/api/observations/aps?controller=WLC-1"
+        _, aps = self.ops.dispatch({"source": route})
+        row = aps["rows"][0]
+        expected = {"minimum_transitions": 3, "window_hours": 24,
+                    "observed_at": self.now - 40, "reference_only": True}
+        self.assertEqual(row.get("intermittent_reference"), expected)
+        detail = "/api/observations/ap?id="+row["id"]
+        _, ap = self.ops.dispatch({"source": detail})
+        self.assertEqual(ap.get("intermittent_reference"), expected)
+        self.assertNotIn(self.mac1, json.dumps(ap))
+        for suffix in ("&band=5GHz", "&maintenance="+row["maintenance_id"]):
+            _, filtered = self.ops.dispatch({"source": route+suffix})
+            self.assertNotIn("intermittent_reference", filtered["rows"][0])
+        _, muted = self.ops.dispatch({"source": detail+"&maintenance="+row["maintenance_id"]})
+        self.assertNotIn("intermittent_reference", muted)
+        with self.view.lock:
+            orig = next(r for r in self.view.rows if r["ap_name"] == "AP-NEW")
+            alias = {**orig, "id": "other-owner-24h", "controller": "WLC-2"}
+            self.view.ap_index[alias["id"]] = self.view.ap_index[orig["id"]]
+            self.view.rows.append(alias)
+        _, conflicted = self.ops.dispatch({"source": route})
+        self.assertNotIn("intermittent_reference", conflicted["rows"][0])
+
+    def test_ap_inventory_intermittent_is_separate_and_private_without_radio(self):
+        mac = "02:00:00:00:09:78"
+        self.monitor.ap_intermittent_events = lambda slot: (
+            (mac, "SCOPE-AP", (3, self.now-10)),
+            (self.mac1, "ALREADY-MAPPED", (3, self.now-10)),
+        ) if slot == "WLC-1" else ()
+        req = "/api/observations/aps?controller=WLC-1"
+        _, data = self.ops.dispatch({"source": req})
+        rows = data.get("ap_inventory_intermittent", [])
+        self.assertEqual([r["ap_name"] for r in rows], ["SCOPE-AP"])
+        self.assertNotIn(mac, json.dumps(data))
+        self.assertEqual(rows[0]["intermittent_reference"]["minimum_transitions"], 3)
+        with self.view.lock:
+            self.view.rows = []
+            self.view.ap_index = {}
+        _, data = self.ops.dispatch({"source": req+"&q=SCOPE-AP"})
+        self.assertEqual(data["total"], 0)
+        self.assertEqual(data["ap_inventory_intermittent"], rows)
+        original = self.monitor.ap_intermittent_events
+        self.monitor.ap_intermittent_events = lambda slot: (
+            (mac, "OTHER-AP", (3, self.now-10)),
+        ) if slot == "WLC-2" else original(slot)
+        _, data = self.ops.dispatch({"source": req+"&q=SCOPE-AP"})
+        self.assertNotIn("ap_inventory_intermittent", data)
+
+    def test_inventory_only_loss_reference_is_private_and_unambiguous(self):
+        mac = "02:00:00:42:01:01"
+        ref = (0, 1, 1, self.now-5, 20)
+        self.monitor.ap_loss_events = lambda slot: (
+            (mac, "AP-INVENTORY", ref),
+            (self.mac1, "AP-MAPPED", ref),
+            ("02:00:00:42:01:02", "10.2.3.4", ref),
+        ) if slot == "WLC-1" else ()
+        base = "/api/observations/aps?controller=WLC-1"
+        status, data = self.ops.dispatch({"source": base})
+        self.assertEqual(status, 200)
+        rows = data["ap_inventory_loss"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["ap_name"], "AP-INVENTORY")
+        self.assertEqual(rows[0]["loss_reference"]["clients"], 0)
+        self.assertNotIn(mac, json.dumps(data))
+        for suffix in ("&q=AP-MAPPED", "&band=5GHz", "&freshness=observed"):
+            _, scoped = self.ops.dispatch({"source": base+suffix})
+            self.assertNotIn("ap_inventory_loss", scoped)
+        original = self.monitor.ap_loss_events
+        self.monitor.ap_loss_events = lambda slot: (
+            (mac, "AP-ALIAS", ref),
+        ) if slot == "WLC-2" else original(slot)
+        _, conflicted = self.ops.dispatch({"source": base+"&q=AP-INVENTORY"})
+        self.assertNotIn("ap_inventory_loss", conflicted)
+        self.monitor.ap_loss_events = original
+        with self.view.lock:
+            self.view.rows = []
+            self.view.ap_index = {}
+        _, empty_rf = self.ops.dispatch({"source": base+"&q=AP-INVENTORY"})
+        self.assertEqual(empty_rf["total"], 0)
+        self.assertEqual(empty_rf["ap_inventory_loss"], rows)
+        self.monitor.ap_loss_events = lambda _: ()
+        _, withdrawn = self.ops.dispatch({"source": base+"&q=AP-INVENTORY"})
+        self.assertNotIn("ap_inventory_loss", withdrawn)
+
+    def test_desktop_ap_area_loss_is_wlc_scoped_and_not_radio_dependent(self):
+        rows = {"WLC-1": (("LAB-3F", 3, self.now - 25), ("LAB-RF", 2, self.now - 30),
+                          ("10.88.77.66", 6, self.now - 20)),
+                "WLC-2": (("LAB-4F", 5, self.now - 15),)}
+        self.monitor.ap_area_loss_reports = lambda slot: rows.get(slot, ())
+        with self.view.lock:
+            self.view.rows = []
+        for query, labels in (
+            ("controller=WLC-1", ["LAB-3F"]),
+            ("controller=WLC-2", ["LAB-4F"]),
+            ("q=3f", ["LAB-3F"]),
+            ("controller=WLC-1&q=4f", []),
+            ("band=5GHz", []),
+            ("quick=attention", []),
+            ("freshness=observed", []),
+        ):
+            status, data = self.ops.dispatch({"source": "/api/observations/aps?"+query})
+            self.assertEqual(status, 200)
+            self.assertFalse(data["rows"])
+            self.assertEqual([r["area_prefix"] for r in data.get("ap_area_loss", [])], labels)
+            self.assertNotIn("10.88.77.66", json.dumps(data))
+            if query == "controller=WLC-1":
+                self.assertEqual(data["ap_area_loss"], [{
+                    "controller": "WLC-1", "area_prefix": "LAB-3F", "ap_count": 3,
+                    "observed_at": self.now - 25, "reference_only": True,
+                }])
+        rows["WLC-1"] = ()
+        _, data = self.ops.dispatch({"source": "/api/observations/aps?controller=WLC-1"})
+        self.assertNotIn("ap_area_loss", data)
+        self.assertEqual(self.ssh_calls, [])
+
+    def test_service_ap_area_loss_withdrawal_updates_without_radio_change(self):
+        from awqm.service_runtime import DashboardPublication
+
+        engine = SimpleNamespace(_ap_area_loss_references=(
+            ("WLC-1", "LAB-4F", 3, self.now - 30),
+            ("WLC-2", "LAB-4F", 5, self.now - 25),
+            ("WLC-1", "LAB-5F", 3, self.now - 661),
+            ("WLC-1", "LAB-6F", 4, self.now + 60),
+        ))
+        publication = DashboardPublication(self.view)
+        self.assertTrue(publication.publish_if_due(engine, {}, "normal", 0, lambda: self.now))
+        expected = [{"controller": "WLC-1", "area_prefix": "LAB-4F", "ap_count": 3,
+                     "observed_at": self.now - 30, "reference_only": True}]
+        self.assertEqual(summarize_aps(self.view, source="service", controller="WLC-1")["ap_area_loss"], expected)
+        self.assertNotIn("ap_area_loss", summarize_aps(self.view, source="desktop", controller="WLC-1"))
+        self.assertNotIn("LAB-4F", json.dumps(self.view.meta))
+        self.assertTrue(publication.publish_if_due(engine, {"paused": True}, "normal", 1, lambda: self.now))
+        self.assertNotIn("ap_area_loss", summarize_aps(self.view, source="service"))
+        self.assertTrue(publication.publish_if_due(engine, {}, "normal", 2, lambda: self.now))
+        engine._ap_area_loss_references = ()
+        self.assertTrue(publication.publish_if_due(engine, {}, "normal", 3, lambda: self.now))
+        self.assertNotIn("ap_area_loss", summarize_aps(self.view, source="service"))
+
+    def test_factory_name_strict_supported_formats(self):
+        from awqm.observations_view import _is_factory_ap_name
+
+        physical = "site:02:ab:00:01:bb:ee"
+        for name in ("02AB0001BBEE", "02:Ab:00:01:BB:ee", "02-AB-00-01-BB-EE", "02ab.0001.bbee"):
+            self.assertTrue(_is_factory_ap_name(name, physical))
+        for name in (None, "AP-02AB0001BBEE", "02:AB-00:01:bb:ee", " 02AB0001BBEE", "02AB0001BBEF"):
+            self.assertFalse(_is_factory_ap_name(name, physical))
+        self.assertFalse(_is_factory_ap_name("000000000000", "site:00:00:00:00:00:00"))
+
+    def test_ap_owner_move_requires_current_exact_identity_and_owner(self):
+        from awqm.service_runtime import DashboardPublication
+
+        current = tuple((r.radio_id, r.observed_at) for r in (self.r1_5g, self.r2_5g))
+        applicable = (self.mac1, "WLC-2", "WLC-1", self.now - 60)
+        wrong_owner = (self.mac2, "WLC-2", "WLC-1", self.now - 60)
+        engine = SimpleNamespace(site="site", published_radios=current,
+                                 _ap_owner_references=(applicable, wrong_owner))
+        publication = DashboardPublication(self.view)
+        publication.publish_if_due(engine, {"radio_observation": self.radio_obs_payload},
+                                   "normal", 0, lambda: self.now)
+        for source in ("desktop", "service"):
+            result = summarize_aps(self.view, source=source)
+            rows = {r["ap_name"]: r for r in result["rows"]}
+            self.assertEqual(rows["AP-NEW"]["wlc_move_reference"], {
+                "from": "WLC-2", "to": "WLC-1", "observed_at": self.now - 60,
+                "reference_only": True,
+            })
+            self.assertNotIn("wlc_move_reference", rows["AP-WEST"])
+            self.assertNotIn(self.mac1, json.dumps(result))
+            detail = ap_detail(self.view, rows["AP-NEW"]["id"], source=source, role="operator")
+            self.assertEqual(detail["wlc_move_reference"], rows["AP-NEW"]["wlc_move_reference"])
+        with self.view.lock:
+            row = next(r for r in self.view.rows if r["ap_name"] == "AP-NEW")
+            alias = {**row, "id": "conflicting-owner", "controller": "WLC-2"}
+            self.view.ap_index[alias["id"]] = self.view.ap_index[row["id"]]
+            self.view.rows.append(alias)
+        filtered = summarize_aps(self.view, source="service", controller="WLC-1")
+        self.assertTrue(filtered["rows"])
+        self.assertTrue(all("wlc_move_reference" not in row for row in filtered["rows"]))
+        engine.site = "another-site"
+        self.assertTrue(publication.publish_if_due(engine, {}, "normal", 1, lambda: self.now))
+        self.assertTrue(all("wlc_move_reference" not in row
+                            for row in summarize_aps(self.view, source="service")["rows"]))
+        engine.site = "site"
+        engine._ap_owner_references = ((self.mac1, "WLC-2", "WLC-1", self.now - 86400),)
+        publication.publish_if_due(engine, {}, "normal", 2, lambda: self.now)
+        self.assertTrue(all("wlc_move_reference" not in row
+                            for row in summarize_aps(self.view, source="service")["rows"]))
 
     def test_ap_tab_physical_grouping_strict_unidentified_separation_and_zero_mac_leak(self):
         # Add one stored radio row without verified physical AP mapping inside view.ap_index.
@@ -540,6 +953,41 @@ console.log(JSON.stringify([
         st404, body404 = self.ops.dispatch({"source": "/api/observations/ap?id=" + "0" * 32})
         self.assertEqual(st404, 404)
         self.assertEqual(body404["error"], "unknown_ap")
+
+    def test_inventory_delta_is_desktop_only_and_controller_scoped(self):
+        baseline = summarize_wlcs(self.view, self.ops.overview, source="desktop")
+        first, second = (row["id"] for row in baseline["rows"][:2])
+        cache = {"slots": {
+            first: {"running": True, "stale": False, "ap_inventory_delta": (2, 1)},
+            second: {"running": True, "stale": True, "ap_inventory_delta": (7, 4)},
+        }}
+        for source, expected in (("desktop", {"added": 2, "removed": 1}), ("service", None)):
+            data = summarize_wlcs(self.view, self.ops.overview, source=source, desktop_cache=cache)
+            by_id = {row["id"]: row for row in data["rows"]}
+            self.assertEqual(by_id[first]["ap_inventory_delta"], expected)
+            self.assertIsNone(by_id[second]["ap_inventory_delta"])
+
+    def test_ap_flap_evidence_is_scoped_to_verified_physical_identity(self):
+        _, aps = self.ops.dispatch({"source": "/api/observations/aps"})
+        ap = next(r for r in aps["rows"] if r["ap_name"] == "AP-NEW")
+        calls = []
+        def lookup(controller, mac):
+            calls.append((controller, mac))
+            return (2, (12, 0)) if (controller, mac) == (ap["controller"], self.mac1) else None
+        cache = {**self.ops.desktop_observation_cache(), "ap_stability_evidence": lookup}
+        detail = ap_detail(self.view, ap["id"], source="desktop", role="operator", desktop_cache=cache)
+        self.assertIs(detail["inventory"]["flap_threshold_met"], True)
+        self.assertEqual(detail["clients"]["recent_drop"], {"previous": 12, "current": 0})
+        self.assertEqual(calls, [(ap["controller"], self.mac1)])
+        self.assertNotIn(self.mac1, json.dumps(detail))
+        service = ap_detail(self.view, ap["id"], source="service", role="operator", desktop_cache=cache)
+        self.assertNotIn("flap_threshold_met", service["inventory"])
+        self.assertNotIn("recent_drop", service["clients"])
+        self.view.meta["paused"] = True
+        paused = ap_detail(self.view, ap["id"], source="desktop", role="operator", desktop_cache=cache)
+        self.assertNotIn("flap_threshold_met", paused["inventory"])
+        self.assertNotIn("recent_drop", paused["clients"])
+        self.assertEqual(len(calls), 1)
 
     def test_ssid_bssid_auxiliary_view_desktop_preservation_and_service_fail_closed(self):
         status, res = self.ops.dispatch({"source": "/api/observations/ssids?page=1&size=50"})
@@ -841,9 +1289,24 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             proxy = SimpleNamespace(**vars(cfg))
             targets = (SimpleNamespace(id="w1", ip="198.51.100.10"),)
             workers = {"w1": Worker(lambda: now)}
+            workers["w1"].ap_client_surge_reference = lambda mac: (
+                (0, 14, now-80, now-5) if mac == "02:00:00:00:09:01" else None)
+            workers["w1"].cpu_display_snapshot = lambda: (
+                {"peak_percent": 82, "peak_at": now, "first_observed_at": now,
+                 "latest_observed_at": now, "private_fixture": "never-expose"},
+                (82, now),
+            )
             handler = handler_for(
                 view, auth, audit, proxy,
                 service_targets=targets, workers=workers,
+                ap_loss=lambda slot, mac: (0, 1, 1, now-5, 20)
+                if (slot, mac) == ("w1", "02:00:00:00:09:01") else None,
+                ap_intermittent=lambda slot, mac: (3, now-40)
+                if (slot, mac) == ("w1", "02:00:00:00:09:01") else None,
+                ap_intermittent_events=lambda slot: (("02:00:00:00:09:79", "SVC-INTERMITTENT", (3, now-40)),)
+                if slot == "w1" else self.fail("unregistered intermittent lookup"),
+                ap_loss_events=lambda slot: (("02:00:00:00:09:77", "SVC-INV-ONLY", (0, 1, 1, now-5, 20)),)
+                if slot == "w1" else self.fail("unregistered inventory event lookup"),
             )
             server = RestrictedTLS(proxy, handler, tls_context(cert, key))
             proxy.port = server.server_port
@@ -891,12 +1354,35 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
                 op_wlcs = json.loads(raw)
                 self.assertEqual(op_wlcs["rows"][0]["id"], "w1")
                 self.assertIsNone(op_wlcs["rows"][0]["management_ip"])
+                self.assertEqual(op_wlcs["rows"][0]["resource_collection"]["daily_cpu"], {
+                    "peak_percent": 82, "peak_at": now, "first_observed_at": now,
+                    "latest_observed_at": now, "headroom_pp": -12, "current_at": now,
+                })
+                self.assertNotIn("never-expose", raw.decode())
                 self.assertNotIn("198.51.100.10", raw.decode())
 
                 st, raw, _ = req("GET", "/api/observations/aps", cookie=op_cookie)
                 self.assertEqual(st, 200)
                 aps = json.loads(raw)
                 self.assertEqual(aps["total"], 1)
+                self.assertEqual(aps["rows"][0]["client_surge_reference"], {
+                    "previous": 0, "current": 14, "previous_at": now-80,
+                    "observed_at": now-5, "reference_only": True,
+                })
+                loss_expected = {"clients": 0, "measured_aps": 1, "affected_aps": 1,
+                                 "observed_at": now-5, "prior_age_seconds": 20, "reference_only": True}
+                self.assertEqual(aps["rows"][0]["loss_reference"], loss_expected)
+                intermittent_expected = {"minimum_transitions": 3, "window_hours": 24,
+                                         "observed_at": now-40, "reference_only": True}
+                self.assertEqual(aps["rows"][0]["intermittent_reference"], intermittent_expected)
+                self.assertEqual(aps["ap_inventory_intermittent"], [
+                    {"controller": "w1", "ap_name": "SVC-INTERMITTENT", "intermittent_reference": intermittent_expected},
+                ])
+                self.assertNotIn("02:00:00:00:09:79", raw.decode())
+                self.assertEqual(aps["ap_inventory_loss"], [
+                    {"controller": "w1", "ap_name": "SVC-INV-ONLY", "loss_reference": loss_expected},
+                ])
+                self.assertNotIn("02:00:00:00:09:77", raw.decode())
                 ap_token = aps["rows"][0]["id"]
                 self.assertNotIn("02:00:00:00:09:01", raw.decode())
 
@@ -904,6 +1390,8 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
                 self.assertEqual(st, 200)
                 ap_det = json.loads(raw)
                 self.assertFalse(ap_det["ssids"]["available"])
+                self.assertEqual(ap_det["loss_reference"], loss_expected)
+                self.assertEqual(ap_det["intermittent_reference"], intermittent_expected)
                 self.assertEqual(ap_det["ssids"]["reason"], "service_raw_ssid_bssid_not_published")
 
                 st, raw, _ = req("GET", "/api/observations/ssids", cookie=op_cookie)

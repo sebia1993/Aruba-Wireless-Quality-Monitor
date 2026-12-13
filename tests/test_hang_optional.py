@@ -1,0 +1,241 @@
+from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+
+from awqm.hang_optional import (Approval, FailureEvidence, FailureRow, FailureTable,
+                                OptionalSlots, OptionalRuntime, target_timeout_evidence, verified_failure_request)
+from awqm.hang_packets import PacketSample, PacketStalls
+from awqm.scheduler import Protection
+from awqm.service_config import HangPolicy
+from awqm.worker import ControllerWorker
+
+
+OWNER = "192.0.2.1"
+AP = "test:02:00:00:00:00:11"
+OTHER = "test:02:00:00:00:00:22"
+POLICY = HangPolicy(enabled=True, allow_bulk_assoc_failure=True, allow_targeted_detail=True)
+GREEN = Approval(OWNER, "fixture-key", "fixture-build", "site-scope", "review-1", 99999,
+                 True, True, True, True, True, True, "show ap debug association-failure",
+                 "show ap debug association-failure")
+
+
+def row(ap=AP, client="opaque1", reason="AP_TIMEOUT"):
+    return FailureRow(ap, "0", "bss:"+ap[-2:], client, "ssid-test", reason, 3, 1)
+
+
+class FailureTests(unittest.TestCase):
+    def setUp(self):
+        self.latches = set()
+        self.decoder = FailureEvidence(lambda o, rev: (o, rev) in self.latches,
+                                      lambda o, rev, why: self.latches.add((o, rev)))
+
+    def feed(self, at, rows, **opts):
+        table = FailureTable(OWNER, "g1", "site-scope", str(at), 1000+at, 2, 10, len(rows), tuple(rows))
+        table = replace(table, **opts)
+        current = {(r.ap,r.radio,r.bssid):True for r in rows}
+        return self.decoder.ingest(GREEN, POLICY, (OWNER,"fixture-key"), "fixture-build", table, current, {AP})
+
+    def test_baseline_non_noise_novelty_and_recurrence(self):
+        r = row()
+        self.assertEqual(self.feed(0,[r]), [])
+        self.assertEqual(self.feed(60,[replace(r, idle=10)]), [])
+        observed = self.feed(120,[replace(r, idle=0), row(client="other",reason="STEERING")])
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0]["stage"], "WATCH")
+        self.assertEqual(self.feed(120,[r]), [])
+        self.assertEqual(self.feed(180,[]), [])
+        self.assertEqual(self.feed(240,[r]), [])
+        self.assertEqual(self.feed(300,[row(client="new")])[0]["entry_reason"], "WLC_ASSOC_FAILURE")
+        self.assertEqual(self.feed(360,[r], session="after-reconnect"), [])
+
+    def test_common_aaa_and_latched_demotion(self):
+        self.feed(0,[])
+        result = self.feed(60,[row(reason="AAA"),row(OTHER,"other","AAA")])
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["diag_class"], "COMMON_SERVICE")
+        for i, values in enumerate(({"duration":5.1}, {"byte_count":2097153}, {"row_count":10001},
+                                     {"status":"permission_denied"}, {"scope":"other"})):
+            self.latches.clear()
+            self.assertEqual(self.feed(120+i,[], **values), [])
+            self.assertIn((OWNER,"review-1"), self.latches)
+            self.assertEqual(self.feed(240+i,[row(client="new")]), [])
+
+    def test_targeted_cannot_open_new_ap_and_no_cross_target_rows(self):
+        self.assertEqual(self.feed(0,[],target=AP), [])
+        emitted = self.feed(60,[row()],target=AP)
+        self.assertEqual(emitted[0]["evidence"]["detection_path"], "PATH_B_TARGETED")
+        self.assertEqual(self.feed(120,[row(OTHER)],target=OTHER), [])
+        self.assertEqual(self.feed(180,[row(OTHER)],target=AP), [])
+
+
+class BudgetTests(unittest.TestCase):
+    def test_parallel_last_steps_hold_two_slots_until_the_wire_returns(self):
+        owners = [f"192.0.2.{n}" for n in (1, 2, 3)]
+        grants = {owner: replace(GREEN, owner=owner, bulk=False) for owner in owners}
+        times = dict.fromkeys(owners, 1000)
+        adapter = Mock()
+        adapter.approval.side_effect = grants.get
+        adapter.verified_build.return_value = GREEN.build
+        adapter.is_demoted.return_value = False
+        adapter.target_permits.return_value = True
+        adapter.verified_ap_name.return_value = "demo-ap"
+        runtime = OptionalRuntime(adapter, lambda: POLICY)
+        workers = []
+        for owner in owners:
+            worker = ControllerWorker(owner, Mock(), clock=lambda o=owner: times[o],
+                                      wall=lambda o=owner: times[o], mode="standard")
+            worker.session = Mock()
+            worker.session.proof = (owner, GREEN.key)
+            worker.hang_optional = runtime
+            for command in worker.schedule.polls:
+                worker.schedule.due[command] = float("inf")
+            worker.schedule.protection.cpu(15, times[owner])
+            runtime.slots.enqueue("incident", owner, AP, worker.instance_id + ":0",
+                                  grants[owner].binding(), times[owner], "JOIN",
+                                  supported={"targeted_failure"})
+            workers.append(worker)
+
+        entered = [Event(), Event(), Event()]
+        release = Event()
+        def read(worker, step, target, timeout, *, wire_command):
+            index = workers.index(worker)
+            entered[index].set()
+            if index < 2 and not release.wait(10):
+                raise AssertionError("timed out waiting for the synthetic reply")
+            raise PermissionError("fixture")
+        adapter.read_verified.side_effect = read
+        with patch("awqm.hang_roles.confirmed_md", side_effect=lambda session: session.proof):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                running = [pool.submit(w.tick) for w in workers[:2]]
+                try:
+                    self.assertTrue(all(event.wait(5) for event in entered[:2]))
+                    workers[2].tick()
+                    self.assertFalse(entered[2].is_set(), "three concurrent targeted reads")
+                finally:
+                    release.set()
+                for future in running:
+                    future.result()
+            workers[2].tick()
+            self.assertTrue(entered[2].is_set())
+            self.assertEqual(adapter.read_verified.call_count, 3)
+            for worker in workers:
+                worker.session_factory.assert_not_called()
+
+    def test_queue_saturation_under_cpu_protection_and_cancel(self):
+        slots, protection = OptionalSlots(), Protection()
+        owners = ["md-a", "md-b", "md-c"]
+        def reserve(owner, now):
+            return slots.reserve(owner, "session", "approval", now, protection, lambda job, step: True)
+        for owner in owners:
+            for n in range(21):
+                queued = slots.enqueue(f"case-{n}", owner, f"ap-{n}", "session", "approval",
+                                       0, "DATA", recent_activity=True)
+                self.assertEqual(queued, n < 20)
+            self.assertIsNone(reserve(owner, 0))
+        protection.cpu(70, 1)
+        self.assertTrue(all(reserve(owner, 1) is None for owner in owners))
+        protection.cpu(15, 60)
+        self.assertIsNotNone(reserve(owners[0], 60))
+        self.assertIsNotNone(reserve(owners[1], 60))
+        self.assertIsNone(reserve(owners[2], 60))
+        self.assertIsNone(reserve(owners[0], 119))
+        slots.cancel(owners[1])
+        self.assertIsNotNone(reserve(owners[2], 119))
+        self.assertFalse(slots.queue.get(owners[1]))
+        for owner in owners:
+            protection.cpu(15, 900)
+            self.assertIsNone(reserve(owner, 900))
+
+    def test_only_field_approved_target_syntax(self):
+        base = "show ap remote debug association-failure"
+        for target in ('name; command', 'name"second', 'a\nnext', '-f', 'a|next', 'a\\b'):
+            with self.assertRaises(ValueError):
+                verified_failure_request(base, ap_name=target, quoted_names=True)
+        self.assertEqual(verified_failure_request(base, ap_name="floor 1",quoted_names=True),
+                         base+' ap-name "floor 1"')
+        mac = "02:00:00:00:00:11"
+        self.assertEqual(verified_failure_request(base,ap_name="unused",wired_mac=mac,mac_syntax=True),
+                         base+" wired-mac "+mac)
+    def test_ttl_cpu_slots_and_abandoned_revisions(self):
+        slots, protection = OptionalSlots(), Protection()
+        self.assertTrue(slots.enqueue("i",OWNER,AP,"g","r",0,"DATA",recent_activity=True))
+        def reserve(t, cpu=None, revision="r"):
+            if cpu is not None:
+                protection.cpu(cpu,t)
+            return slots.reserve(OWNER,"g",revision,t,protection,lambda job, step: True)
+        self.assertIsNone(reserve(0))
+        self.assertIsNone(reserve(60,70))
+        self.assertEqual(reserve(120,20)[1], "client_table")
+        self.assertTrue(slots.enqueue("crash",OWNER,OTHER,"g","r",125,"CRASH"))
+        self.assertIsNone(reserve(125,10))
+        self.assertEqual(reserve(180,20)[1], "crash_info")
+        self.assertEqual(reserve(240,20)[1], "client_table")
+        self.assertIsNone(reserve(300,20,revision="replaced"))
+        self.assertTrue(slots.enqueue("future",OWNER,AP,"g","r",310,"UPLINK"))
+        self.assertIsNone(reserve(1210,20))
+
+    def test_h05_requires_healthy_wlc_and_distinct_eligible_timeouts(self):
+        records = [(str(i), at,OWNER,AP,"g",status) for i, (at,status) in enumerate(
+            [(0,"TARGET_TIMEOUT"), (20,"TARGET_TIMEOUT"), (70,"CPU_HELD")])]
+        self.assertIsNone(target_timeout_evidence(records, OWNER,AP,"g",True,True,True))
+        records.append(("4",100,OWNER,AP,"g","TARGET_TIMEOUT"))
+        self.assertIsNone(target_timeout_evidence(records, OWNER,AP,"g",True,False,True))
+        self.assertEqual(target_timeout_evidence(records, OWNER,AP,"g",True,True,True), "H05_TARGET_TIMEOUT")
+
+    def test_verified_adapter_runs_only_in_idle_worker_and_commits_normalized_evidence(self):
+        adapter = Mock()
+        adapter.approval.return_value = GREEN
+        adapter.is_demoted.return_value = False
+        adapter.verified_build.return_value = GREEN.build
+        adapter.current_bssids.return_value = {(AP, "0", row().bssid):True}
+        now = [1000]
+        worker = ControllerWorker("fixture", Mock(),clock=lambda:now[0],wall=lambda:now[0],mode="standard")
+        worker.session = Mock()
+        worker.session.open.side_effect = AssertionError("must reuse current session")
+        worker.hang_optional = OptionalRuntime(adapter, lambda: POLICY)
+        for cmd in worker.schedule.polls:
+            worker.schedule.due[cmd] = float("inf")
+        def response(w, step, target, timeout, *, wire_command):
+            self.assertEqual((step,target,timeout),("bulk_failure",None,5))
+            self.assertEqual(wire_command, GREEN.bulk_syntax)
+            rows = () if now[0] == 1000 else (row(),)
+            return FailureTable(OWNER,worker.instance_id+":0","site-scope",str(now[0]),now[0],2,100,len(rows),rows)
+        adapter.read_verified.side_effect = response
+        with patch("awqm.hang_roles.confirmed_md",return_value=(OWNER,GREEN.key)):
+            worker.schedule.protection.cpu(20,now[0])
+            self.assertEqual(worker.tick().data, [])
+            self.assertIsNone(worker.tick())
+            now[0] += 61
+            worker.schedule.protection.cpu(20,now[0])
+            self.assertEqual(worker.tick().data[0]["ap_key"],AP)
+        self.assertEqual(adapter.read_verified.call_count,2)
+        worker.session_factory.assert_not_called()
+
+
+class PacketTests(unittest.TestCase):
+    def test_recent_activity_both_directions_stall_and_same_attachment_recovery(self):
+        tracker = PacketStalls()
+        clients = [("opaque-"+str(n),"assoc-a") for n in range(3)]
+        def run(at, count, **opts):
+            input = PacketSample(OWNER,"g",AP,"1","bss","boot-counter-epoch",str(at),1000+at,at,
+                                 {c:(count,count) for c in clients},True,True)
+            return tracker.observe(replace(input,**opts),3,independent_radio_error=True)
+        for at,n in ((0,0),(60,2),(120,2),(180,2)):
+            self.assertIsNone(run(at,n))
+        event = run(240,2)
+        self.assertEqual((event["stage"],event["evidence"]["distinct_clients"]),("SUSPECTED",3))
+        for at in (300,360,420):
+            self.assertEqual(run(at,at)["stage"],"RECOVERING")
+        self.assertEqual(run(480,480)["close_reason"],"RECOVERED_OBSERVED")
+        for at in (540,600,660,720,780):
+            self.assertIsNone(run(at,0,bssid="elsewhere", counter_epoch="after-restart"))
+
+    def test_idle_without_past_activity_and_one_roamer_are_never_three_stalls(self):
+        tracker=PacketStalls()
+        for i in range(7):
+            pairs={("a","current"):(0,0),("b","current"):(1+min(i,1),1),
+                   ("c",str(i)):(1,1)}
+            sample=PacketSample(OWNER,"g",AP,"0","bss","e",str(i),1000+i*60,i*60,pairs,True,True)
+            self.assertIsNone(tracker.observe(sample,3))

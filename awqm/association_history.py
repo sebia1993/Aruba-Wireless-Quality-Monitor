@@ -223,7 +223,14 @@ class AssociationHistory:
                 changed+=1
         self.signature=sig
         return changed
-    def page(self,now,ident="",page=1,*,query="",ssid="",controller="",band="",start=None,end=None):
+    def page(self,now,ident="",page=1,*,query="",ssid="",controller="",band="",start=None,end=None,allow_mac=False):
+        timeline = False
+        if allow_mac and isinstance(ident, str) and ident and not re.fullmatch(r"[a-f0-9]{32}", ident):
+            if not re.fullmatch(r"(?:[a-fA-F0-9]{2}([:-]))(?:[a-fA-F0-9]{2}\1){4}[a-fA-F0-9]{2}|[a-fA-F0-9]{12}", ident):
+                raise ValueError("invalid client identifier")
+            digits = ident.replace(":", "").replace("-", "").lower()
+            ident = self.token("device", ":".join(digits[i:i+2] for i in range(0, 12, 2)))
+            timeline = True
         if not isinstance(ident,str) or ident and not re.fullmatch(r"[a-f0-9]{32}",ident) or type(page) is not int or not 1<=page<=10000:
             raise ValueError("exact pseudonymous ID or empty filter required")
         validate_filters(controller,band)
@@ -240,7 +247,8 @@ class AssociationHistory:
         if not active:return {"enabled":False,"rows":[],"total":0,"page":page,"size":50}
         # Filter observation ownership before counting or paginating.
         scopes = " OR ".join("(aac=? AND first_at>=?)" for _ in active)
-        where = "last_at BETWEEN ? AND ? AND (" + scopes + ")"
+        time_scope = "last_at>=? AND first_at<=?" if timeline else "last_at BETWEEN ? AND ?"
+        where = time_scope + " AND (" + scopes + ")"
         args = [start, end]
         for approved_controller, approved_at in active.items():
             args.extend((approved_controller, approved_at))
@@ -255,12 +263,28 @@ class AssociationHistory:
         try:
             with self.store._db(self.store.root/"association.db") as c:
                 count=c.execute("SELECT count(*) FROM association_segments WHERE "+where,args).fetchone()[0]
-                rows=c.execute("SELECT id,first_at,last_at,ap_name,band,aac,auac,suac,uac_status,event,context_token FROM association_segments WHERE "+where+" ORDER BY last_at DESC,id,first_at DESC LIMIT 50 OFFSET ?",(*args,(page-1)*50)).fetchall()
+                timeline_fields = (",ap_token,LAG(ap_token) OVER w,LAG(last_at) OVER w,LAG(context_token) OVER w"
+                                   if timeline else "")
+                order = " WINDOW w AS (ORDER BY first_at) ORDER BY first_at" if timeline else " ORDER BY last_at DESC,id,first_at DESC"
+                rows=c.execute("SELECT id,first_at,last_at,ap_name,band,aac,auac,suac,uac_status,event,context_token"
+                               +timeline_fields+" FROM association_segments WHERE "+where+order+" LIMIT 50 OFFSET ?",
+                               (*args,(page-1)*50)).fetchall()
         finally:self.store.lock.release()
         cols=("id","first_at","last_at","ap_name","band","aac","auac","suac","uac_status","event","context_token")
         visible = []
         for record in rows:
             row = dict(zip(cols, record))
+            if timeline:
+                current_ap, prior_ap, prior_time, prior_context = record[len(cols):]
+                state = "observed"
+                if not known_mapping(row["context_token"]):
+                    state = "unverified"
+                elif row["event"] == "after_observation_gap" or (prior_time is not None and row["first_at"] - prior_time > 300):
+                    state = "gap"
+                elif (prior_ap is not None and known_mapping(prior_context) and not any((query, ssid, controller, band))
+                      and row["event"] == "attachment_changed" and prior_ap != current_ap):
+                    state = "ap_changed"
+                row["ap_observation"] = state
             if known_mapping(row.pop("context_token")):
                 row["mapping_status"] = "wired_inventory_matched"
             else:
@@ -274,5 +298,11 @@ class AssociationHistory:
             if row["uac_status"] == "positive_table_observation" and not (row["auac"] or row["suac"]):
                 row["uac_status"] = "unknown"
             row["first_at"] = max(row["first_at"], now - LIMIT)
+            if timeline:
+                row["first_at"] = max(start, row["first_at"])
+                row["last_at"] = min(end, row["last_at"])
             visible.append(row)
-        return {"enabled":True,"rows":visible,"total":count,"page":page,"size":50,"scope":"positive_observations_only"}
+        result = {"enabled":True,"rows":visible,"total":count,"page":page,"size":50,"scope":"positive_observations_only"}
+        if timeline:
+            result["timeline"] = True
+        return result

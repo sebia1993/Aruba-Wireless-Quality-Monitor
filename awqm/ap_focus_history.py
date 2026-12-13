@@ -1,8 +1,12 @@
 """Per-desktop operator AP focus episodes and notes, independent of RF incident policy."""
 
+import hmac
+import json
 import re
 import sqlite3
 from contextlib import closing, contextmanager
+
+from . import ap_alias_backup as alias_backup
 
 BANDS = frozenset(("5GHz", "2.4GHz"))
 IMPACT = frozenset(("unknown", "affected", "resolved"))
@@ -84,6 +88,85 @@ class APFocusHistory:
     def locations(self):
         with self._db() as db:
             return dict(db.execute("SELECT fingerprint,location FROM ap_location"))
+
+    def locations_for(self, fingerprints):
+        """Resolve registered labels for this visible page only."""
+        ids = tuple(dict.fromkeys(fingerprints))
+        if len(ids) > 200 or any(type(key) is not str or not _FINGERPRINT.fullmatch(key) for key in ids):
+            raise ValueError("invalid AP location scope")
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._db() as db:
+            return dict(db.execute("SELECT fingerprint,location FROM ap_location WHERE fingerprint IN ("+
+                                   placeholders+")", ids))
+
+    def export_location_backup(self, bindings):
+        """Map current Desktop physical identity to backup-only references."""
+        current = bindings()
+        projected, unavailable = {}, 0
+        with self._db() as db:
+            stored = dict(db.execute("SELECT fingerprint,location FROM ap_location"))
+        for reference, fingerprint in current.items():
+            if fingerprint not in stored:
+                continue
+            try:
+                value = alias_backup.alias_label(stored[fingerprint])
+            except ValueError:
+                unavailable += 1
+            else:
+                projected[reference] = value
+        return alias_backup.encode_alias_backup(projected), unavailable
+
+    @staticmethod
+    def _location_backup_plan(db, bindings, signer, incoming, mode):
+        current = bindings()
+        before, changes, unavailable = {}, {}, 0
+        for reference, label in incoming.items():
+            fingerprint = current.get(reference)
+            if type(fingerprint) is not str or not _FINGERPRINT.fullmatch(fingerprint):
+                unavailable += 1
+                continue
+            row = db.execute("SELECT location FROM ap_location WHERE fingerprint=?", (fingerprint,)).fetchone()
+            old = row[0] if row else None
+            before[reference] = [fingerprint, old]
+            if old is not None:
+                try:
+                    alias_backup.alias_label(old)
+                except ValueError:
+                    unavailable += 1
+                    continue  # Don't overwrite older free-form location data.
+            if old != label and (old is None or mode == "replace"):
+                changes[reference] = (fingerprint, label, old is None)
+        proof = json.dumps(["desktop-ap-alias-v1",mode,incoming,before], sort_keys=True,
+                           ensure_ascii=True,separators=(",", ":")).encode("ascii")
+        return {"changes":len(changes),"unavailable":unavailable,"revision":signer(proof)}, changes
+
+    def preview_location_backup(self, bindings, signer, raw, mode):
+        if mode not in ("merge", "replace"):
+            raise ValueError("invalid AP alias backup mode")
+        incoming = alias_backup.decode_alias_backup(raw)
+        with self._db() as db:
+            db.execute("BEGIN")
+            plan, _ = self._location_backup_plan(db, bindings, signer, incoming, mode)
+            return plan
+
+    def restore_location_backup(self, bindings, signer, raw, mode, revision):
+        if mode not in ("merge","replace") or type(revision) is not str or not _FINGERPRINT.fullmatch(revision):
+            raise ValueError("invalid AP alias backup confirmation")
+        incoming = alias_backup.decode_alias_backup(raw)
+        with self._db(write=True) as db:
+            plan, changes = self._location_backup_plan(db, bindings, signer, incoming, mode)
+            if not hmac.compare_digest(plan["revision"], revision):
+                raise FocusConflict("stale_ap_alias_backup")
+            added = sum(is_new for _, _, is_new in changes.values())
+            if added and db.execute("SELECT COUNT(*) FROM ap_location").fetchone()[0] + added > 10000:
+                raise FocusConflict("location_capacity")
+            for fingerprint,label,_ in changes.values():
+                db.execute("""INSERT INTO ap_location VALUES(?,?)
+                    ON CONFLICT(fingerprint) DO UPDATE SET location=excluded.location""",(fingerprint,label))
+                db.execute("UPDATE episode SET location=? WHERE fingerprint=? AND ended IS NULL",(label,fingerprint))
+            return {"changed":len(changes),"unavailable":plan["unavailable"]}
 
     def set_location(self,fingerprint,location):
         if type(fingerprint) is not str or not _FINGERPRINT.fullmatch(fingerprint):

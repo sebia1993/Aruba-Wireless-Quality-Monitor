@@ -27,6 +27,14 @@ NOISE_DANGER = -80
 
 OBSERVATION_ATTENTION_LIMIT = 12
 
+# Unknown/partial evidence is ungraded, not a current warning.
+_REFERENCE_SEVERITY_ORDER = {"danger": 0, "watch": 1, "normal_reference": 2}
+
+
+def reference_severity_rank(status):
+    return _REFERENCE_SEVERITY_ORDER.get(status, 3)
+
+
 REFERENCE_THRESHOLDS = {
     "utilization": {"watch": UTILIZATION_WATCH, "danger": UTILIZATION_DANGER, "operator": ">=", "unit": "%"},
     "interference": {"watch": INTERFERENCE_WATCH, "danger": INTERFERENCE_DANGER, "operator": ">=", "unit": "%"},

@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from tools.ui2_local_scale import QUERIES, ROWS, collected, local_server, paint, wire_counts
+from tools.ui2_local_scale import QUERIES, local_server, paint, wait_for_desktop_collection, wire_counts
 from tools.ui3_history_trace import HistoryTrace, observe_synthetic_history
 from tools.ui3_request_probe import RequestProbe
 
@@ -326,13 +326,7 @@ def run(cycles, soak_seconds):
             diagnostics._usage = lambda _: SimpleNamespace(total=500 * 2**30, free=100 * 2**30)
         started = time.monotonic()
         devices.dispatch({"action": "start_all"})
-        done = {}
-        while len(done) < 4:
-            for controller, (_, sources) in collected(devices).items():
-                if all(sources.get(k) == ["parsed", n] for k, n in ROWS.items()):
-                    done.setdefault(controller, time.monotonic() - started)
-            assert time.monotonic() - started < 55, "Incomplete collection on synthetic slots"
-            time.sleep(.1)
+        done = wait_for_desktop_collection(devices,started,first_limit=55)
         assert diagnostics.view().page()["total"] == 4000
         evidence.update(slots_seconds=stats(list(done.values())), before=integrity(diagnostics.root),
                         wire_before_ui=wire_counts(wires))

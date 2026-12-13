@@ -17,6 +17,7 @@ Standalone commands
   --service --smoke-test  Check Windows service imports
   --dpapi-smoke-test  Test DPAPI under the current Windows user
   --desktop-smoke-test  Check Windows controls and a local dashboard
+  --show-log          Open the Windows desktop live log
   --version           Print the AWQM version
   --runtime-info      Print the loaded Python, SQLite and OpenSSL versions as JSON"""
 
@@ -67,9 +68,12 @@ def main():
         from awqm.desktop_app import desktop_smoke
         print(json.dumps(desktop_smoke()))
         return
-    if len(sys.argv) == 1 and sys.platform == "win32":
+    if sys.argv[1:] in ([], ["--start-in-tray"], ["--show-log"]) and sys.platform == "win32":
         from awqm.desktop_app import run_desktop
-        run_desktop(portable=portable)
+        if len(sys.argv) == 1:
+            run_desktop(portable=portable)
+        else:
+            run_desktop(portable=portable, start_in_tray=sys.argv[1]=="--start-in-tray", show_log=sys.argv[1]=="--show-log")
         return
     if len(sys.argv)>1 and sys.argv[1]=="--stage-package":
         sys.argv.pop(1)

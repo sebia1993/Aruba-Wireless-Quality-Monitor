@@ -141,6 +141,9 @@ def rollback(installed,state_root,bundle,ident,guard,program_protect=None,state_
     layout=_layout(installed,new,old,m,program_protect)
     if not tx.exists():
         if layout!="candidate_installed":raise RuntimeError("verified candidate installation required")
+        from .hang_store import backup_before_hang_rollback
+        guard()
+        backup_before_hang_rollback(root/"data", state_protect)
         j=_prepare(tx,root,bundle,m,guard,state_protect,include_association)
     else:
         if layout not in ("candidate_installed","switch_interrupted","previous_installed_candidate_staged"):

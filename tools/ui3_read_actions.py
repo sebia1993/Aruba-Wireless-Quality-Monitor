@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from playwright.sync_api import expect, sync_playwright
 
-from tools.ui2_local_scale import ROWS, collected, local_server, paint, wire_counts
+from tools.ui2_local_scale import local_server, paint, wait_for_desktop_collection, wire_counts
 
 
 def contrast(cell):
@@ -40,10 +40,7 @@ def verify():
             devices.operations.diagnostics._usage = lambda _: SimpleNamespace(total=500*2**30, free=100*2**30)
         started = time.monotonic()
         devices.dispatch({"action": "start_all"})
-        while not all(all(sources.get(k) == ["parsed", n] for k, n in ROWS.items())
-                      for _, sources in collected(devices).values()):
-            assert time.monotonic() - started < 45, "Synthetic collection did not complete"
-            time.sleep(.1)
+        wait_for_desktop_collection(devices,started,first_limit=45)
         before = wire_counts(wires)
         assert before["sessions"] == 4 and before["commands"] > 0
         errors, downloads = [], {}
