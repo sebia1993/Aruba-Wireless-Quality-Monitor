@@ -162,8 +162,21 @@ class LocalDiagnosticsTests(unittest.TestCase):
         # replace it. The competing same-second run is injected explicitly below.
         monitor = DeviceMonitor(lambda *a,**k:shell,interval=60,diagnostics=self.diag)
         self.addCleanup(monitor.close)
-        monitor.start(profile(),"synthetic")
-        until(lambda: bool(self.diag._bindings))
+        first_commit_finished = threading.Event()
+        accept = self.diag.accept
+
+        def observe_first_commit(*args, **kwargs):
+            try:
+                return accept(*args, **kwargs)
+            finally:
+                first_commit_finished.set()
+
+        with patch.object(self.diag, "accept", side_effect=observe_first_commit):
+            monitor.start(controller, "synthetic")
+            self.assertTrue(first_commit_finished.wait(10), "first synthetic diagnostic round did not finish")
+            with self.diag._lock:
+                self.assertIn(controller.id, self.diag._bindings,
+                              "completed diagnostic round must have committed its exact attestation")
         with self.diag._lock:
             binding, rows = self.diag._bindings[controller.id]
             rid = next(iter(rows))
