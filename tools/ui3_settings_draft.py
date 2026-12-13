@@ -49,8 +49,15 @@ def verify(browser):
         page.locator("#username").fill("fixture")
         page.locator("#password").fill("fixture-only-password")
         hosts.fill("192.0.2.41")
+        confirmations = []
+        def confirm_save(dialog):
+            confirmations.append(dialog.message)
+            dialog.accept()
+        page.once("dialog", confirm_save)
         bar.get_by_role("button", name="저장", exact=True).click()
         expect(bar).to_be_hidden()
+        assert len(confirmations) == 1 and "추가 1대" in confirmations[0] and "저장할까요?" in confirmations[0]
+        assert all(value not in confirmations[0] for value in ("192.0.2.41", "fixture", "fixture-only-password"))
         expect(hosts).to_have_value("192.0.2.41")
         assert not devices.monitor.requests, "Saving alone must not start WLC collection"
 

@@ -8411,6 +8411,7 @@ function showSettings(c){
   }
 }
 let privateWlcBookmark=null, privateAreaBookmark=null, privateBookmarkEpoch=0, areaBookmarkEpoch=0, pendingPrivateBookmark=null;
+let handledOperatorHistory=null;
 function desktopBookmarkEnvelope(hash=location.hash.slice(1)){
   if(!desktopHost||!["/","/devices"].includes(location.pathname)||
      !["127.0.0.1","localhost"].includes(location.hostname)||location.protocol!=="http:"||
@@ -9553,7 +9554,13 @@ if(unified){
   window.addEventListener("popstate",e=>{
     if(expired||detailRoute)return;
     const own=readCurrentBookmark();
-    if(!own&&!Object.hasOwn(names,e.state?.awqm))return;
+    const knownRoute=Object.hasOwn(names,e.state?.awqm);
+    if(!own&&!knownRoute)return;
+    if(knownRoute&&privateBookmarkAvailable()){
+      const ticket={url:location.href};
+      handledOperatorHistory=ticket;
+      setTimeout(()=>{if(handledOperatorHistory===ticket)handledOperatorHistory=null;},0);
+    }
     restoring=true;
     if(!Object.hasOwn(names,e.state?.awqm)){
       try{
@@ -9631,7 +9638,25 @@ async function showDetailPage(kind,id,extra){
   }
   if(!expired&&!out.querySelector("a[data-detail-return]"))out.append(detailLink(kind,kind==="rf-radio"?id+"/"+extra:id));
 }
-window.addEventListener("hashchange",()=>location.reload());
+window.addEventListener("hashchange",event=>{
+  const handled=handledOperatorHistory;
+  handledOperatorHistory=null;
+  if(handled?.url===event.newURL&&!detailRoute&&!expired){
+    const from=new URL(event.oldURL), to=new URL(event.newURL);
+    if(from.origin===to.origin&&from.pathname===to.pathname&&from.search===to.search){
+      if(desktopHost){
+        const source=desktopBookmarkEnvelope(from.hash.slice(1)), target=desktopBookmarkEnvelope(to.hash.slice(1));
+        if(source&&target&&source.get("settings")===target.get("settings"))return;
+      }else if(to.protocol==="https:"&&to.pathname==="/"){
+        const known=hash=>!hash||Boolean(unified.operatorReadShare(hash.slice(1))||
+          unified.operatorReadPrivateBookmark(hash.slice(1)));
+        if(known(from.hash)&&known(to.hash))return;
+      }
+    }
+  }
+  // New or changed link/session/details still go through normal navigation.
+  location.reload();
+});
 function closeUpdates(){
   if(publicationTimer!==null){clearTimeout(publicationTimer);publicationTimer=null;}
   publicationPending=false;

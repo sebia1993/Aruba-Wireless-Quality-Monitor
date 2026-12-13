@@ -224,7 +224,12 @@ def check_scopes(browser):
 
         def mount(scope):
             page.goto("https://ui.invalid/")
-            page.evaluate("v => document.body.dataset.preferenceScope = v", scope * 64)
+            page.evaluate("""v => {
+                document.body.dataset.preferenceScope = v;
+                // The transport is deliberately synthetic here; real Service
+                // login and expiry are exercised by the session browser test.
+                window.awqmCheckSession = async () => true;
+            }""", scope * 64)
             page.add_script_tag(path=assets / "diagnostic-dom.js")
             page.add_style_tag(path=assets / "unified.css")
             page.evaluate("""() => {

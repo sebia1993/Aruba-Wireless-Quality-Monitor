@@ -24,12 +24,23 @@ def scope_request(route):
 
 
 def overview_distribution(page, *, measured=True):
-    grid = page.locator("#content .ui-panels")
-    expect(grid.get_by_role("heading")).to_have_text(["대역별 Radio 분포"])
+    board = page.locator("#content")
+    panel = board.locator("#operator-overview-history")
+    disclosure = panel.get_by_text("RF 이력·분포 보기",exact=True)
+    titles = ["RF 품질 추세", "채널 사용률·간섭률 추세", "대역별 Radio 분포", "채널별 Radio 분포"]
+    expect(disclosure).to_be_visible()
+    expect(panel).not_to_have_attribute("open","")
+    for title in titles:
+        expect(board.get_by_role("heading",name=title,exact=True)).to_have_count(0)
+    disclosure.press("Enter")
+    expect(panel).to_have_attribute("open","")
+    grid = panel.locator(".ui-panels")
+    expect(grid.get_by_role("heading")).to_have_text(titles if measured else [titles[0], *titles[2:]])
     if measured:
         expect(grid.locator('meter[aria-label="5GHz 관측 수"]')).to_have_attribute("value","102")
-    for title in ("RF 품질 추세","채널별 Radio 분포"):
-        expect(page.locator("#content").get_by_role("heading",name=title,exact=True)).to_have_count(0)
+    disclosure.press("Enter")
+    expect(panel).not_to_have_attribute("open","")
+    expect(grid).to_have_count(0)
 
 
 def check_layout(browser, url, output, size, scale, theme):
@@ -44,11 +55,11 @@ def check_layout(browser, url, output, size, scale, theme):
         page.goto(url)
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
-        overview_distribution(page)
         page.keyboard.press("Tab")
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
+        overview_distribution(page)
         page.wait_for_function("window.awqmDisplayPreferences !== undefined")
         for _ in range(3):
             if page.evaluate("document.documentElement.dataset.theme") == theme:
@@ -132,7 +143,11 @@ def states_and_exports(browser, url):
         page.locator("#clear-global-wlc").click()
         expect(page.locator("#clear-global-wlc")).to_be_hidden()
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
-        page.get_by_role("button", name="장애 근거", exact=True).first.click()
+        risks = page.locator("#overview-optional-details")
+        expect(risks).not_to_have_attribute("open","")
+        risks.get_by_text("클러스터 RF·위험 관측 상세 보기",exact=True).click()
+        expect(risks).to_have_attribute("open","")
+        risks.get_by_role("button", name="장애 근거", exact=True).first.click(timeout=5000)
         drawer = page.locator("#detail")
         expect(drawer).to_be_visible()
         page.locator("#expand-detail").click()

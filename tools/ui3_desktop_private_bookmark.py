@@ -46,6 +46,17 @@ def main():
                 unauth.goto(url+"#bm="+encoded)
                 expect(unauth.locator(".operator-area-group")).to_have_count(0)
                 assert not seen
+
+                # A new fragment with a changed grant is not an in-app
+                # bookmark traversal. Require normal document reload plus
+                # failure to restore the previously authorized observations.
+                page.evaluate("document.body.dataset.testBookmarkDocument='original'")
+                with page.expect_event("request", predicate=lambda req: req.is_navigation_request()):
+                    page.evaluate("""encoded => {
+                        setTimeout(() => { location.hash = "settings=changed-fixture-grant&bm=" + encoded; }, 0);
+                    }""", encoded)
+                expect(page.locator("body")).not_to_have_attribute("data-test-bookmark-document","original")
+                expect(page.locator(".operator-area-group")).to_have_count(0)
                 assert not devices.monitor.requests
     print("Desktop bookmark keeps its existing launch grant; scoped WLC+area reload and no-grant rejection PASS")
 

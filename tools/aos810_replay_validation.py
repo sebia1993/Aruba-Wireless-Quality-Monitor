@@ -109,14 +109,21 @@ def replay(root, *, ap="LAB #1", radio_notes=SPECTRUM_LEGEND, resized_blocks=Fal
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/devices#settings={token}", events, wire
+            # This is a single-run parser/provenance oracle, not the
+            # continuous scheduler trial. Only the isolated, synthetic
+            # monitor is asked for its real one-shot collection path; the
+            # browser still reads through the real authenticated Desktop API.
+            def start_once():
+                for profile in profiles.list():
+                    monitor.start(profile, "fixture-password", once=True)
+            yield f"http://127.0.0.1:{server.server_port}/devices#settings={token}", events, wire, start_once
         finally:
             server.shutdown()
             thread.join()
             devices.close()
 
 
-def wait_for_routine(page):
+def wait_for_capture(page):
     # The legacy raw viewer covers these six commands. Memory is separately
     # projected as a structured WLC reading, not a seventh raw snapshot.
     page.wait_for_function("""commands => {
@@ -130,13 +137,17 @@ def wait_for_routine(page):
 
 
 def verify(browser):
-    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_blocks=True) as (url, events, wire):
+    with tempfile.TemporaryDirectory() as temp, replay(Path(temp) / "profiles", resized_blocks=True) as (url, events, wire, start_once):
         page = browser.new_page()
         page.set_default_timeout(12000)
         try:
             page.goto(url)
-            page.locator("#start").click()
-            wait_for_routine(page)
+            start_once()
+            wait_for_capture(page)
+            # Mount the legacy command browser explicitly for this replay.
+            # Unified navigation opens the newer observation hub instead.
+            page.evaluate("window.awqmDevicePanel('observations')")
+            expect(page.locator("#observations")).to_be_visible()
             page.wait_for_function("""() => snapshot?.slots[1]?.sources.some(
                 s => s.command === 'show ap radio-summary' && s.status === 'parsed')""")
             with page.expect_response(lambda resp: resp.url.endswith("/api/desktop/devices") and
@@ -298,12 +309,16 @@ def verify_private_preview(browser, *, mismatched_total=False):
              "Example only: AP-UNRELATED at 192.0.2.250")
     with tempfile.TemporaryDirectory() as temp, replay(
             Path(temp), ap="LAB-01", radio_notes=notes, resized_blocks=mismatched_total,
-            radio_total=3 if mismatched_total else 2) as (url, events, wire):
+            radio_total=3 if mismatched_total else 2) as (url, events, wire, start_once):
         page = browser.new_page()
         try:
             page.goto(url)
-            page.locator("#start").click()
-            wait_for_routine(page)
+            start_once()
+            wait_for_capture(page)
+            # Mount the legacy command browser explicitly for this replay.
+            # Unified navigation opens the newer observation hub instead.
+            page.evaluate("window.awqmDevicePanel('observations')")
+            expect(page.locator("#observations")).to_be_visible()
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
             page.locator("#source-diagnostics-panel > summary").click()
             source = page.locator(f'#source-results tr[data-slot="WLC-1"][data-command="{RADIO}"]')

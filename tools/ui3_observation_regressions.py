@@ -30,7 +30,10 @@ def check_service_storage(browser):
         def mount():
             page = context.new_page()
             page.goto("https://ui.invalid/")
-            page.evaluate("document.body.dataset.preferenceScope = 'a'.repeat(64)")
+            page.evaluate("""() => {
+                document.body.dataset.preferenceScope = 'a'.repeat(64);
+                window.awqmCheckSession = async () => true;
+            }""")
             page.add_script_tag(path=assets / "diagnostic-dom.js")
             page.evaluate("""() => {
                 for (const key of ["obs-wlc","obs-radios"]) {
