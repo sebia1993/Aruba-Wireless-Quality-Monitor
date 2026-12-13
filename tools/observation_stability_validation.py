@@ -194,7 +194,21 @@ def exercise(pw, root, desktop):
           fixtureNocScroll.scrollTop=175;
         }""")
         for tick in range(1, 6):
+            if tick == 3:
+                # Model a status message changing height after the synchronous
+                # board patch. Native scroll anchoring must not move the viewport.
+                page.evaluate("""() => {
+                    const stamp=document.getElementById('last-published');
+                    const observer=new MutationObserver(() => {
+                        observer.disconnect();
+                        document.getElementById('notice').style.marginBottom='52px';
+                    });
+                    observer.observe(stamp,{childList:true,subtree:true});
+                }""")
             board_publication(tick)
+            if tick == 3:
+                expect(page.locator("#notice")).to_have_css("margin-bottom", "52px")
+            page.clock.run_for(100)
             detail_state=page.evaluate("""() => [fixtureDetail.isConnected,fixtureDetail.open,
                 document.activeElement===fixtureDetail.querySelector('summary'),fixtureNocScroll.scrollTop]""")
             assert detail_state == [True,True,True,175], (tick,detail_state)

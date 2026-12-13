@@ -405,17 +405,23 @@ class DeviceSSHTests(unittest.TestCase):
                 original = getattr(target, method)
                 def delayed(*args, **kwargs):
                     waiting.set()
-                    release.wait(5)
+                    # Keep the peer paused until the assertion or its cleanup
+                    # releases it. Time to enter this stage is not cancellation time.
+                    release.wait()
                     return original(*args, **kwargs)
                 profile = replace(self.profile, fingerprint=self.trusted.fingerprint)
                 with patch.object(target, method, delayed), server(self.trusted) as (port, peer, state):
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         attempt = pool.submit(devices.open_session, profile, PASSWORD, port=port, stopped=stopped)
                         try:
-                            self.assertTrue(waiting.wait(2))
+                            if not waiting.wait(devices.SSH_CONNECT_TIMEOUT):
+                                if attempt.done():
+                                    attempt.result()  # Preserve the real setup error.
+                                self.fail(f"Loopback fixture never reached {method}")
                             stopped.set()
                             with self.assertRaises(ConnectionAbortedError):
                                 attempt.result(timeout=2)
+                            self.assertFalse(release.is_set())
                         finally:
                             release.set()
                     self.assertEqual(peer.attempts, expected_logins)

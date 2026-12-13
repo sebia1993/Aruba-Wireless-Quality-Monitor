@@ -109,6 +109,10 @@ table thead th { position:sticky; top:0; background:var(--field); z-index:1; }
 body.detail-page #detail:not([hidden]) { position:static; width:100%; height:auto; border:0; box-shadow:none; }
 body.detail-page #refresh,body.detail-page #global-search,body.detail-page #list-filter { display:none; }
 body[data-screen="noc"] .workspace-body:fullscreen { overflow:auto; background:var(--bg); }
+/* The board restores its own scroll offsets on refresh. A late reflow must
+   not also let native scroll anchoring adjust the detailed NOC viewport. */
+:root:has(body[data-screen="noc"][data-noc-detail="true"]),
+body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { overflow-anchor:none; }
 @media (min-width:1650px){.workspace-body{padding:1.7rem 2rem}.ui-kpi{padding:1rem 1.2rem}}
 @media (max-width:1024px){body{grid-template-columns:10.8rem minmax(0,1fr)}.ui-panels{grid-template-columns:1fr}.workspace-body{padding:1rem}.topbar{padding:.45rem 1rem}}
 @media (max-width:740px){
