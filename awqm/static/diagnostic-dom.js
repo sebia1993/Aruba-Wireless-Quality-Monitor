@@ -2,8 +2,9 @@
 
 // The marker identifies one native AWQM session to the Windows tab selector.
 // It grants no access and is unrelated to the local settings capability.
-(() => {
-  if (typeof window === "undefined" || !window.location || !window.document) return;
+const awqmNativeTitle = (() => {
+  const unchanged = text => text;
+  if (typeof window === "undefined" || !window.location || !window.document) return unchanged;
   let id = new URLSearchParams(window.location.hash.slice(1)).get("awqm_window");
   try {
     if (!id && performance.getEntriesByType("navigation")[0]?.type === "reload")
@@ -11,13 +12,16 @@
     if (/^[a-f0-9]{12}$/.test(id)) sessionStorage.setItem("awqm.native-tab", id);
   } catch { /* The current launch still works with storage disabled. */ }
   const title = document.querySelector("title");
-  if (!title || !/^[a-f0-9]{12}$/.test(id)) return;
+  if (!title || !/^[a-f0-9]{12}$/.test(id)) return unchanged;
   const suffix = " [AWQM-" + id + "]";
+  const decorated = text => text.endsWith(suffix) ? text : text + suffix;
   const mark = () => {
-    if (!document.title.endsWith(suffix)) document.title += suffix;
+    const next = decorated(document.title);
+    if (document.title !== next) document.title = next;
   };
   mark();
   new MutationObserver(mark).observe(title, {childList:true, characterData:true, subtree:true});
+  return decorated;
 })();
 
 // Shared DOM builders, formatters, and authenticated API client for diagnostic views.
@@ -565,8 +569,14 @@ window.AwqmDiagnosticDom = (() => {
     };
   }
 
+  function setTabTitle(text) {
+    const next = awqmNativeTitle(text);
+    if (document.title !== next) document.title = next;
+  }
+
   return {
     kst,
+    setTabTitle,
     scopeParams,
     patchChildren, retainedSlot,
     el,

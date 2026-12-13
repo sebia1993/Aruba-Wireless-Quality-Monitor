@@ -49,7 +49,9 @@ def validate(channel):
                 assert wait_for_selected_title(read_title, page.wait_for_timeout, "synthetic secondary")
                 while time.monotonic() - browser.opened_at < 1.6:
                     page.wait_for_timeout(100)
+                assert marker in page.title(), "Inactive AWQM page lost its native tab marker"
                 assert browser.open(dash.browser_url(url))
+                assert launch.call_count == 1 and len(ctx.pages) == 2, "Native selection fell back to a browser relaunch"
                 # UI Automation can acknowledge Select() before Chromium
                 # publishes the selected tab title to the exact same HWND.
                 assert wait_for_selected_title(read_title, page.wait_for_timeout, marker), (

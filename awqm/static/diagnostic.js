@@ -9623,7 +9623,7 @@ async function showDetailPage(kind,id,extra){
   document.body.classList.add("detail-page");
   const title={radio:"Radio 관측 상세","rf-radio":"클러스터 RF Radio 상세",client:"단말 관측 상세",incident:"위험 이력 상세"}[kind];
   $("heading").textContent=title;
-  document.title=title+" · AWQM";
+  dom.setTabTitle(title+" · AWQM");
   $("detail").hidden=false;
   const out=$("detailBody");
   out.replaceChildren(el("p","상세 정보 조회 중"));
@@ -9818,7 +9818,7 @@ function showOperatorTab(collection){
   if(!icon||detailRoute||!unified)return;
   const data = expired ? null : overviewData;
   const state=expired?{title:"로그인 필요 · AWQM",tone:"unknown"}:unified.operatorTabState(data,collection);
-  if(document.title!==state.title)document.title=state.title;
+  dom.setTabTitle(state.title);
   const path={good:"/tab-good.svg",warn:"/tab-warn.svg",bad:"/tab-bad.svg"}[state.tone]||"/app.ico";
   if(icon.getAttribute("href")!==path)icon.setAttribute("href",path);
 }
