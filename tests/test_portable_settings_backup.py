@@ -49,7 +49,7 @@ class PortableSettingsBackupTests(unittest.TestCase):
         from pathlib import Path
         from awqm.portable_settings_backup import decode_backup, encode_backup
 
-        dom_source = (Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js").read_text()
+        dom_source = (Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js").read_text(encoding="utf-8")
         spec = dict(re.findall(r'"(obs-[a-z]+)": "([^"]+)"', dom_source))
         self.assertEqual(len(spec), 5)
         order = {}
