@@ -161,6 +161,7 @@ class Store:
         self.pending_limit=pending_limit
         self._observation_disk_level = "unknown"
         self.last_aggregate_chunk_ms = 0.0
+        self.on_radio_recovered = None
         for suffix in ("", "-wal", "-shm", "-journal"):
             safe_path(self.root, "core.db" + suffix)
         core = self.root / "core.db"
@@ -638,6 +639,12 @@ class Store:
                     c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
                         ON CONFLICT(key) DO UPDATE SET value=excluded.value
                         WHERE CAST(excluded.value AS INTEGER)>CAST(metadata.value AS INTEGER)""",(str(stamp),))
+                hook = self.on_radio_recovered
+                if callable(hook) and samples:
+                    try:
+                        hook(samples)
+                    except Exception as exc:
+                        record_suppressed_exception("storage.on_radio_recovered", exc)
         return advanced
 
     def last_saved_observation(self):

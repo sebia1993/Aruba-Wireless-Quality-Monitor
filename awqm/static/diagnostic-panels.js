@@ -1400,7 +1400,7 @@ window.AwqmDiagnosticPanels = (() => {
             ctx.font="16px sans-serif";
             ctx.fillText("구역 "+api.operatorPngLabel(label)+" · "+api.operatorPngLabel(band)+" · "+first+" ~ "+last+" (종료 제외)",24,65,1180);
             ctx.fillText("혼잡 기준 "+threshold+"% · 관측 "+coverage.observed_hours+"/"+coverage.eligible_hours+
-              "시간"+(business?" · 평일 09:00~18:00 KST":""),24,91,1180);
+              "시간"+(business?" · 평일 08:00~17:00 KST":""),24,91,1180);
             ctx.font="12px sans-serif";ctx.textAlign="center";
             const dx=44,dy=42,x=135,y=139;
             for(let h=0;h<24;h++)ctx.fillText(hourText(h),x+h*dx+dx/2,126,dx-2);
@@ -1467,7 +1467,7 @@ window.AwqmDiagnosticPanels = (() => {
         if(copyTextButton&&dates.every(Boolean)){
           const scope=state.band==="2.4GHz"?"2.4 GHz":"5 GHz";
           const copyLines=[
-            "[AWQM] 주간 RF 혼잡 · 선택 그룹 · "+scope+" · "+(business?"평일 09:00~18:00 KST":"전체 시간 KST")+
+            "[AWQM] 주간 RF 혼잡 · 선택 그룹 · "+scope+" · "+(business?"평일 08:00~17:00 KST":"전체 시간 KST")+
               " · 사용률 "+threshold+"% 이상 (종료 시각 제외)",
             "이번 주 "+dates[0]+" ~ "+dates[1]+" · 혼잡 "+duration(current.congested_radio_seconds)+
               " / 관측 "+duration(current.observed_radio_seconds),
@@ -1544,14 +1544,14 @@ window.AwqmDiagnosticPanels = (() => {
           if(!active())return;
           if(mode!=="heatmap"){
             weeklyOutput.append(mode==="comparison"?renderWeekComparison(result,business,active):renderRecurrentAps(result,business));
-            weeklyStatus.textContent=label+(business?" · 평일 09:00~18:00":"");
+            weeklyStatus.textContent=label+(business?" · 평일 08:00~17:00":"");
           }else{
             const parts=renderWeekly(result,business,{
               label:weeklyGroup.label||weeklyGroup.confirmed_label,band:state.band,active,
             });
             weeklyOutput.append(parts.scroll,parts.help,parts.png);
             weeklyStatus.textContent=parts.range+" · "+parts.coverage.observed_hours+"/"+parts.coverage.eligible_hours+
-              "시간 관측"+(business?" · 평일 09:00~18:00":"");
+              "시간 관측"+(business?" · 평일 08:00~17:00":"");
           }
         }catch{
           if(active())weeklyStatus.textContent="이 그룹·대역에서 주간 요약을 조회할 수 없습니다.";
@@ -1794,7 +1794,7 @@ window.AwqmDiagnosticPanels = (() => {
         const activeGroup = groups.find(g => g.group === state.groupId) || null;
         syncWeekly(activeGroup);
         const bar = el("div", null, "rf-filter-bar");
-        const workHours=el("input"),workHoursLabel=el("label","업무시간만 (평일 09:00~18:00 KST)");
+        const workHours=el("input"),workHoursLabel=el("label","업무시간만 (평일 08:00~17:00 KST)");
         workHours.type="checkbox";workHours.id="rf-filter-business-hours";workHours.checked=weeklyBiz.checked;
         workHours.onchange=()=>changeBusinessHours(workHours.checked);
         workHoursLabel.append(workHours);bar.append(workHoursLabel);
@@ -1999,7 +1999,7 @@ window.AwqmDiagnosticPanels = (() => {
           addItem("분석 Radio / 최근 확인", fmtRfNum(ranking.analyzed_radios) + "개 · " + (cov.last_confirmed_kst || "미확인") + " KST");
           resultsHost.append(strip);
           if(ranking.business_hours)resultsHost.append(el("p",
-            "평일 09:00~18:00 KST 관측만 순위와 파일에 반영합니다 (최대 30일, 18:00 제외). 순위는 요청할 때 갱신됩니다.","rf-note"));
+            "평일 08:00~17:00 KST 관측만 순위와 파일에 반영합니다 (최대 30일, 17:00 제외). 순위는 요청할 때 갱신됩니다.","rf-note"));
 
           if (cov.withhold_reasons?.length) {
             resultsHost.append(el("p", "결측·보류·주의 안내: " + cov.withhold_reasons.map(reasonMap).join(" · "), "rf-note"));

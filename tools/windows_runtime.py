@@ -27,7 +27,7 @@ EXPECTED = {
 WEB_ASSETS = {
     "devices.html", "devices.css", "devices.js", "observation-filters.js", "style.css", "cli-structure.js", "capture-editor.js", "local-capture.js",
     "diagnostic.html", "diagnostic.css", "diagnostic-dom.js", "diagnostic-charts.js", "diagnostic-panels.js", "diagnostic.js", "portable-backup.js",
-    "hang-panel.js", "login-detail.js", "unified.css", "unified.js",
+    "hang-panel.js", "v15-panels.js", "login-detail.js", "unified.css", "unified.js",
     "tab-good.svg", "tab-warn.svg", "tab-bad.svg",
 }
 TRAY_ASSETS = {

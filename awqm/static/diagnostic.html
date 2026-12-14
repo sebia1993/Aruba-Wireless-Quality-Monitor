@@ -47,8 +47,9 @@
 <div id="operator-return-summary" class="operator-return-summary" hidden><span role="status"></span><button type="button" id="operator-return-history">이 구간 위험 이력 보기</button><button type="button" id="operator-return-dismiss">닫기</button></div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
 <nav id="quality-pages" aria-label="품질 및 장애 화면" hidden>
-<button type="button" id="quality-observations">실시간 RF 관측</button>
-<button type="button" id="quality-incidents">장애 관리</button>
+<button type="button" id="quality-ap" data-quality-target="ap">AP 장애 분석</button>
+<button type="button" id="quality-client" data-quality-target="client">단말 장애 분석</button>
+<button type="button" id="quality-incidents" data-quality-target="incidents">장애 관리</button>
 </nav>
 <div id="settings-tabs" role="tablist" aria-label="환경 설정 분류" hidden>
 <button type="button" role="tab" data-settings-tab="devices">장비 관리</button>
@@ -71,4 +72,4 @@
 {{DEVICE_WORKSPACE}}
 <p id="awqm-settings-version" class="app-runtime-version" hidden>현재 AWQM 버전: {{APP_VERSION}}</p>
 <section id="detail" hidden aria-label="상세 관측"><div id="operator-drawer-resize" tabindex="0" role="separator" aria-label="상세 패널 너비" aria-orientation="vertical" aria-controls="detail" aria-valuemin="340" aria-valuemax="680" aria-valuenow="420" title="드래그 또는 방향키로 너비 조절 · 두 번 클릭하면 기본 너비"></div><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="expand-detail" hidden>전체 분석 열기</button><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
-</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script><script src="/portable-backup.js" defer></script><script src="/hang-panel.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>
+</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script><script src="/portable-backup.js" defer></script><script src="/hang-panel.js" defer></script><script src="/v15-panels.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>

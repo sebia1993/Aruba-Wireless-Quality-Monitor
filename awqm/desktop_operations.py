@@ -1101,6 +1101,14 @@ class DesktopOperations:
                     for c in ctrls
                 ],
             }
+        if route == "/api/v15/comparison" and body is None:
+            return 200, self.v15.query_comparison(params)
+        if route == "/api/v15/comparison/export.xlsx" and body is None:
+            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
+            return 200, self.v15.export_comparison(params, fmt="xlsx")
+        if route == "/api/v15/comparison/export.html" and body is None:
+            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
+            return 200, self.v15.export_comparison(params, fmt="html")
         if route == "/api/v15/self-diagnostics" and body is None:
             return 200, self.v15.self_diag.snapshot()
         return 404, {"error": "unknown_v15_route"}

@@ -142,6 +142,16 @@ class RestrictedTLS(ThreadingHTTPServer):
 def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,wlc_site_names=None,wlc_site_error=False,wlc_note_proofs=None,command_timeline=None,ap_flap_timeline=None,service_config=None):
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
+    _v15_lock = threading.RLock()
+    _v15_holder = [None]
+    def _v15():
+        with _v15_lock:
+            if _v15_holder[0] is None:
+                from .v15_api import V15Services
+                data_dir = view.store.root if getattr(view, "store", None) is not None else (Path(service_config.root) / "data")
+                state_root = Path(service_config.root) if service_config is not None else data_dir.parent
+                _v15_holder[0] = V15Services(state_root, data_dir, owner="service", clock=getattr(view, "clock", time.time))
+            return _v15_holder[0]
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.0"
         uses_wsgi_dispatch = True
@@ -288,7 +298,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
-                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/portable-backup.js", "/hang-panel.js"):
+                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/portable-backup.js", "/hang-panel.js", "/v15-panels.js"):
                     self._send(200,(STATIC/self.path[1:]).read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
@@ -652,6 +662,56 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         "pseudonymous_association_history":view.association_history is not None,
                         "selected_history_capacity":view.selected_history_capacity(),
                         "maintenance":maintenance_status() if maintenance_status else {"available":False}})
+                elif path.path.startswith("/api/v15/"):
+                    if s.role not in ("operator", "admin"):
+                        self._json(403, {"error": "access_denied"}); return
+                    svc = _v15()
+                    q = {k: v[-1] for k, v in parse_qs(path.query, keep_blank_values=True).items() if v}
+                    route = path.path
+                    if route == "/api/v15/hourly-rf":
+                        self._json(200, svc.query_hourly_rf(q))
+                    elif route == "/api/v15/area-heatmap":
+                        self._json(200, svc.query_area_heatmap(q))
+                    elif route == "/api/v15/ap-heatmap":
+                        self._json(200, svc.query_ap_heatmap(q))
+                    elif route == "/api/v15/rf-policy":
+                        self._json(200, {"ok": True, "policy": svc.rf_policy().to_dict()})
+                    elif route == "/api/v15/collection-policy":
+                        from .collection_policy import policy_summary
+                        pol = svc.collection_policy()
+                        self._json(200, {"ok": True, "policy": pol.to_dict(), "cadence": policy_summary(int(time.time()), pol)})
+                    elif route == "/api/v15/areas":
+                        self._json(200, {"ok": True, "assignments": svc.area_store.list_assignments()})
+                    elif route == "/api/v15/areas/export.csv":
+                        self._attachment(("text/csv; charset=utf-8", "awqm-ap-areas.csv", svc.area_store.export_csv().encode("utf-8")))
+                    elif route == "/api/v15/comparison":
+                        self._json(200, svc.query_comparison(q))
+                    elif route == "/api/v15/comparison/export.xlsx":
+                        audit.record(s.username, "comparison_export")
+                        self._attachment(svc.export_comparison(q, fmt="xlsx"))
+                    elif route == "/api/v15/comparison/export.html":
+                        audit.record(s.username, "comparison_export")
+                        self._attachment(svc.export_comparison(q, fmt="html"))
+                    elif route == "/api/v15/collection-schedule":
+                        wid = q.get("id")
+                        ctrls = []
+                        for cid, w in sorted((workers or {}).items()):
+                            if wid and cid != wid:
+                                continue
+                            tracker = getattr(w, "schedule_tracker", None)
+                            now_ts = int(time.time())
+                            maint_st = getattr(w, "maintenance_store", None)
+                            ctrls.append({
+                                "id": cid,
+                                "summary": tracker.summary(now_ts) if tracker else None,
+                                "bins": tracker.bins_20(now_ts) if tracker else [],
+                                "maintenance_status": maint_st.status_at(cid, now_utc=now_ts) if maint_st else None,
+                            })
+                        self._json(200, {"ok": True, "controllers": ctrls})
+                    elif route == "/api/v15/self-diagnostics":
+                        self._json(200, svc.self_diag.snapshot())
+                    else:
+                        self._send(404)
                 else:self._send(404)
             except ExportDenied:self._json(403,{"error":"access_denied"})
             except (ValueError,TypeError,OverflowError):self._json(400,{"error":"invalid_request"})
@@ -895,6 +955,59 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         res=interests.remove(s.username,d["id"],view)
                         audit.record(s.username,"interest_remove",d["id"])
                     self._json(200,res)
+                elif self.path.startswith("/api/v15/"):
+                    s=auth.session(self._token(),view_id=self._view_id())
+                    if s.role not in ("operator","admin"):raise AuthDenied("role denied")
+                    d=self._form({"csrf","payload"})
+                    if not hmac.compare_digest(d["csrf"],s.csrf):raise AuthDenied("invalid csrf")
+                    body=json.loads(d["payload"])
+                    if not isinstance(body, dict):raise ValueError("invalid v15 payload")
+                    svc=_v15()
+                    if self.path=="/api/v15/rf-policy":
+                        if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                        res=svc.update_rf_policy(body,actor=s.username)
+                        audit.record(s.username,"rf_policy_changed",res["policy"]["policy_version"])
+                        self._json(200,res)
+                    elif self.path=="/api/v15/collection-policy":
+                        if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                        res=svc.update_collection_policy(body)
+                        audit.record(s.username,"collection_policy_changed")
+                        self._json(200,res)
+                    elif self.path=="/api/v15/areas/assign":
+                        saved=svc.area_store.set_assignment(
+                            physical_ap_id=str(body.get("physical_ap_id") or ""),
+                            site=str(body.get("site") or "default"),
+                            building=str(body.get("building") or ""),
+                            floor=str(body.get("floor") or ""),
+                            zone=str(body.get("zone") or ""),
+                            source="manual",
+                            actor=s.username,
+                            wired_mac=str(body.get("wired_mac") or ""),
+                            ap_name=str(body.get("ap_name") or ""),
+                        )
+                        audit.record(s.username,"area_updated")
+                        self._json(200,{"ok":True,"assignment":saved})
+                    elif self.path=="/api/v15/areas/remove":
+                        removed=svc.area_store.remove_assignment(str(body.get("physical_ap_id") or ""))
+                        audit.record(s.username,"area_updated")
+                        self._json(200,{"ok":True,"removed":removed})
+                    elif self.path in ("/api/v15/areas/import-preview","/api/v15/areas/import-apply"):
+                        if s.role!="admin":self._json(403,{"error":"access_denied"});return
+                        snap=view.store.snapshot() if getattr(view,"store",None) is not None else {}
+                        known={}
+                        for r in snap.get("radios",()):
+                            ap_id=r.get("ap_id")
+                            if ap_id and ap_id not in known:
+                                site=ap_id.split(":",1)[0] if ":" in ap_id else "default"
+                                mac=ap_id.split(":",1)[1] if ":" in ap_id else ""
+                                known[ap_id]={"wired_mac":mac,"ap_name":r.get("ap_name",""),"site":site}
+                        if self.path.endswith("preview"):
+                            self._json(200,{"ok":True,"preview":svc.preview_area_import(body,known_aps=known)})
+                        else:
+                            res=svc.apply_area_import(body,known_aps=known,actor=s.username)
+                            audit.record(s.username,"area_updated")
+                            self._json(200,res)
+                    else:self._send(404)
                 else:self._send(404)
             except ReportQueueFull:self._json(429,{"error":"report_queue_full"})
             except ExportDenied:self._json(403,{"error":"access_denied"})

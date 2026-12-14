@@ -5,13 +5,17 @@ Owns lazy handles to:
 - APAreaStore (<state_root>/config/ap-areas.sqlite3) — UI-007 stable areas & Excel/CSV bulk import
 - SelfDiagnosticsStore (<state_root>/logs/awqm-self-diag.json) — UI-021 AWQM self-health
 - ControlLedger (<state_root>/control/control-ledger.db) — FIX-02 / UI-014 isolated control ledger
+- UI-018 Incident Before/After Comparison + XLSX/HTML export (0 SSH)
 
 Strict guarantees:
 - Read endpoints execute 0 SSH commands.
-- close() cleanly drains SQLite connections for UI-012 online DB restore.
+- close_observation_stores() cleanly drains SQLite connections for UI-012 online DB restore.
 """
 import base64
+from contextlib import closing
+import json
 from pathlib import Path
+import sqlite3
 import threading
 import time
 
@@ -20,15 +24,105 @@ from .ap_area_store import (
     parse_csv_rows,
     parse_xlsx_rows,
 )
-from .collection_policy import CollectionPolicy, load_collection_policy, save_collection_policy
+from .collection_policy import CollectionPolicy, active_base_interval, load_collection_policy, save_collection_policy
 from .control_ledger import ControlLedger
 from .hourly_rf_store import HourlyRFStore
+from .incident_comparison import (
+    DEFAULT_WIDTH,
+    compare_incident_windows,
+    export_comparison_html,
+    export_comparison_xlsx,
+)
 from .rf_quality_policy import (
     RFQualityPolicy,
     load_rf_quality_policy,
     save_rf_quality_policy,
 )
 from .self_diagnostics import SelfDiagnosticsStore
+from .storage import day_for
+
+
+def _opt_int(val) -> int | None:
+    if val is None or val == "":
+        return None
+    return int(val)
+
+
+def read_raw_samples_from_store(
+    data_dir: Path | str,
+    *,
+    start_utc: int,
+    end_utc: int,
+    band: str | None = None,
+    physical_ap_id: str | None = None,
+    radio_id: str | None = None,
+    limit: int = 50000,
+) -> list[dict]:
+    """Read raw Radio samples from radio_YYYYMMDD.db partitions in [start_utc, end_utc) (read-only, 0 SSH)."""
+    root = Path(data_dir)
+    if end_utc <= start_utc or not root.exists():
+        return []
+    days = []
+    cur = int(start_utc)
+    while cur < int(end_utc):
+        d = day_for(cur)
+        if not days or days[-1] != d:
+            days.append(d)
+        cur += 43200
+    last_d = day_for(int(end_utc) - 1)
+    if not days or days[-1] != last_d:
+        days.append(last_d)
+
+    out = []
+    for day in days:
+        path = root / f"radio_{day}.db"
+        if not path.is_file():
+            continue
+        try:
+            uri = f"file:{path.as_posix()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
+                if radio_id:
+                    rows = conn.execute(
+                        "SELECT payload FROM radio_raw WHERE radio_id=? AND observed_at>=? AND observed_at<? ORDER BY observed_at LIMIT ?",
+                        (radio_id, int(start_utc), int(end_utc), limit - len(out)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT payload FROM radio_raw WHERE observed_at>=? AND observed_at<? ORDER BY observed_at LIMIT ?",
+                        (int(start_utc), int(end_utc), limit - len(out)),
+                    ).fetchall()
+        except sqlite3.Error:
+            continue
+        for (raw_payload,) in rows:
+            try:
+                rec = json.loads(raw_payload)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if band and band != "all" and rec.get("band") != band:
+                continue
+            ap_id = str(rec.get("ap_id") or rec.get("physical_ap_id") or "")
+            if physical_ap_id and ap_id != physical_ap_id:
+                continue
+            out.append({
+                "site": ap_id.split(":", 1)[0] if ":" in ap_id else "default",
+                "physical_ap_id": ap_id,
+                "radio_id": str(rec.get("radio_id") or ""),
+                "band": rec.get("band"),
+                "observed_at": rec.get("observed_at"),
+                "ap_name": rec.get("ap_name") or ap_id,
+                "owner_wlc_id": rec.get("controller") or "",
+                "utilization": rec.get("utilization"),
+                "interference": rec.get("interference"),
+                "noise": rec.get("noise"),
+                "clients": rec.get("clients"),
+            })
+            if len(out) >= limit:
+                break
+        if len(out) >= limit:
+            break
+    return out
 
 
 class V15Services:
@@ -100,6 +194,82 @@ class V15Services:
         pol = CollectionPolicy.from_dict(data)
         save_collection_policy(self.root, pol)
         return {"ok": True, "policy": pol.to_dict()}
+
+    def ingest_radios(
+        self,
+        radios,
+        *,
+        maintenance_store=None,
+        now: int | None = None,
+    ) -> dict:
+        """Convert Radio dataclass instances/dicts and feed persistent HourlyRFStore."""
+        if not radios:
+            return {"accepted": 0, "duplicates": 0, "skipped": 0}
+        now_ts = int(self.clock()) if now is None else int(now)
+        cpol = self.collection_policy()
+        rpol = self.rf_policy()
+        astore = self.area_store
+        samples = []
+        for item in radios:
+            if isinstance(item, dict):
+                ap_id = str(item.get("ap_id") or item.get("physical_ap_id") or "")
+                radio_id = str(item.get("radio_id") or "")
+                band = item.get("band")
+                obs_at = item.get("observed_at")
+                ap_name = str(item.get("ap_name") or ap_id)
+                ctrl = str(item.get("controller") or item.get("owner_wlc_id") or "")
+                util = item.get("utilization")
+                interf = item.get("interference")
+                noise = item.get("noise")
+                clients = item.get("clients")
+            else:
+                ap_id = str(getattr(item, "ap_id", "") or "")
+                radio_id = str(getattr(item, "radio_id", "") or "")
+                band = getattr(item, "band", None)
+                obs_at = getattr(item, "observed_at", None)
+                ap_name = str(getattr(item, "ap_name", "") or ap_id)
+                ctrl = str(getattr(item, "controller", "") or "")
+                util = getattr(item, "utilization", None)
+                interf = getattr(item, "interference", None)
+                noise = getattr(item, "noise", None)
+                clients = getattr(item, "clients", None)
+            if not ap_id or not radio_id or type(obs_at) is not int:
+                continue
+            site = ap_id.split(":", 1)[0] if ":" in ap_id else "default"
+            area = astore.resolve(ap_id, ap_name=ap_name, at_utc=obs_at)
+            planned_maint = False
+            if maintenance_store is not None and ctrl:
+                try:
+                    st = maintenance_store.status_at(ctrl, now_utc=obs_at)
+                    planned_maint = bool(st.get("active"))
+                except Exception:
+                    planned_maint = False
+            samples.append({
+                "site": site,
+                "physical_ap_id": ap_id,
+                "radio_id": radio_id,
+                "band": band,
+                "observed_at": obs_at,
+                "ap_name": ap_name,
+                "owner_wlc_id": ctrl,
+                "area_id": area["area_id"],
+                "area_label": area["label"],
+                "utilization": util,
+                "interference": interf,
+                "noise": noise,
+                "clients": clients,
+                "planned_maintenance": planned_maint,
+            })
+        if not samples:
+            return {"accepted": 0, "duplicates": 0, "skipped": 0}
+        cadence = active_base_interval(now_ts, cpol)
+        return self.hourly_rf.ingest_samples(
+            samples,
+            policy=rpol,
+            collection_policy=cpol,
+            expected_interval_seconds=cadence,
+            now=now_ts,
+        )
 
     def query_hourly_rf(self, params: dict) -> dict:
         now = int(self.clock())
@@ -181,6 +351,83 @@ class V15Services:
             page=page,
             size=size,
         )
+
+    def query_comparison(self, params: dict) -> dict:
+        """Compute UI-018 before/after comparison from local raw DB or 5m rollup (0 SSH)."""
+        now = int(self.clock())
+        scope = str(params.get("scope") or "ap")
+        band = str(params.get("band") or "5GHz")
+        width = int(params.get("width") or params.get("width_seconds") or DEFAULT_WIDTH)
+        physical_ap_id = params.get("physical_ap_id") or None
+        radio_id = params.get("radio_id") or None
+        area_id = params.get("area_id") or None
+        target_label = str(params.get("target_label") or "")
+        area_label = str(params.get("area_label") or "")
+        t_utc = _opt_int(params.get("t_utc"))
+        actual_report_at = _opt_int(params.get("actual_report_at"))
+        first_valid_anomaly_at = _opt_int(params.get("first_valid_anomaly_at"))
+        auto_candidate_at = _opt_int(params.get("auto_candidate_at"))
+        manual_kst_at = _opt_int(params.get("manual_kst_at"))
+        preferred_source = params.get("t_source") or params.get("preferred_t_source") or None
+        interval_override = _opt_int(params.get("interval_override"))
+
+        # Determine anchor window so we only read needed raw partition days
+        probe_t = t_utc or actual_report_at or first_valid_anomaly_at or auto_candidate_at or manual_kst_at
+        raw_samples = []
+        if probe_t is not None and probe_t > 0:
+            raw_samples = read_raw_samples_from_store(
+                self.data_dir,
+                start_utc=max(0, probe_t - width),
+                end_utc=probe_t + width,
+                band=band,
+                physical_ap_id=physical_ap_id if scope in ("ap", "radio") else None,
+                radio_id=radio_id if scope == "radio" else None,
+            )
+
+        store = self.area_store
+
+        def resolver(pid, ap_name, at_utc):
+            return store.resolve(pid, ap_name=ap_name, at_utc=at_utc)
+
+        return compare_incident_windows(
+            scope=scope,
+            band=band,
+            width_seconds=width,
+            t_utc=t_utc,
+            actual_report_at=actual_report_at,
+            first_valid_anomaly_at=first_valid_anomaly_at,
+            auto_candidate_at=auto_candidate_at,
+            manual_kst_at=manual_kst_at,
+            preferred_t_source=preferred_source,
+            physical_ap_id=physical_ap_id,
+            radio_id=radio_id,
+            area_id=area_id,
+            area_label=area_label,
+            target_label=target_label,
+            raw_samples=raw_samples,
+            hourly_rf_store=self.hourly_rf,
+            area_resolver=resolver,
+            policy=self.rf_policy(),
+            collection_policy=self.collection_policy(),
+            interval_override=interval_override,
+            now=now,
+        )
+
+    def export_comparison(self, params: dict, *, fmt: str = "xlsx") -> tuple[str, str, bytes]:
+        comp = self.query_comparison(params)
+        if fmt == "xlsx":
+            return (
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "awqm-incident-comparison.xlsx",
+                export_comparison_xlsx(comp),
+            )
+        if fmt == "html":
+            return (
+                "text/html; charset=utf-8",
+                "awqm-incident-comparison.html",
+                export_comparison_html(comp),
+            )
+        raise ValueError("unsupported export format")
 
     def preview_area_import(self, payload: dict, *, known_aps: dict) -> dict:
         mode = str(payload.get("mode") or "merge")

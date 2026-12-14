@@ -1404,6 +1404,9 @@ window.AwqmUnified = (() => {
         mark.dataset.tone = state.tone;
         const first = node("span",null,"wlc-line");
         first.append(node("strong",host),node("span",role,"wlc-role"),mark);
+        if(window.AwqmV15Panels?.maintenanceStatusBadge){
+          first.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
+        }
         if(g.retained?.has(row.id))first.append(node("span",g.retained.get(row.id),"card-scope-badge"));
         const resources = row.resource_collection || {};
         const staleCpu = resources.cpu_status === "stale" && Number.isFinite(row.cpu);
@@ -1438,6 +1441,9 @@ window.AwqmUnified = (() => {
           line.append(prior);
         }
         card.append(first,second,line);
+        if(row.collection_schedule_summary && window.AwqmV15Panels?.scheduleSummaryWidget){
+          card.append(window.AwqmV15Panels.scheduleSummaryWidget(row.collection_schedule_summary, row.collection_schedule_bins, row.id));
+        }
         const timeline=collectionTimeline(row.collection_timeline);
         if(timeline){
           card.append(timeline);
@@ -2780,30 +2786,8 @@ window.AwqmUnified = (() => {
   const overviewHistoryDecks = new WeakMap();
   function boardTrendGrid(data,actions,explicit=false){
     const grid=node("div",null,"ui-panels");
-    const trend=panel("RF 품질 추세"), target=data.trend_radio;
-    if(target?.id){
-      const selector=node("div",null,"panel-tools"), display=node("div");
-      const label=node("p",(target.ap_name||"Radio")+" · "+(target.band||"대역 미확인")+" · "+(target.controller||"WLC 미확인"));
-      const choices=[[1,"1시간"],[6,"6시간"],[24,"24시간"]];
-      function show(period){
-        const chart=node("div");
-        chart.append(node("p","저장 이력 조회 중"));
-        display.replaceChildren(chart);
-        for(const b of selector.children)b.setAttribute("aria-pressed",String(Number(b.dataset.trendHours)===period));
-        actions.trend(target,period,chart);
-      }
-      for(const [period,caption] of choices){
-        const b=button(caption,()=>{
-          if(Number(b.dataset.trendHours)===actions.hours())return;
-          actions.setHours(period,!explicit);
-          if(explicit)show(period);
-        },"period-"+period);
-        b.dataset.trendHours=period;selector.append(b);
-      }
-      trend.append(label,selector,display);
-      show(actions.hours());
-    }else trend.append(node("p","선택 범위에 시계열을 연결할 수 있는 최근 Radio가 없습니다."));
-    grid.append(trend,distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band||"대역 미확인"));
+    // UI-005: RF 품질 추세 removed from Overview; keep band & channel Radio distributions.
+    grid.append(distribution("대역별 Radio 분포",data.rf?.bands,r=>r.band||"대역 미확인"));
     const channels=distribution("채널별 Radio 분포",data.rf?.channels,r=>(r.band||"대역 미확인")+" · "+(r.channel??"채널 미확인"));
     if(data.rf?.channels_truncated)channels.append(node("small","관측 수가 많은 채널부터 조회 상한까지 표시합니다."));
     grid.append(channels);
@@ -2831,45 +2815,36 @@ window.AwqmUnified = (() => {
     state.populate=()=>{
       const line=node("p","열었을 때의 이력입니다. 새로 조회하려면 접었다 다시 여세요.","obs-note");
       state.body.replaceChildren(line);
+      if(window.AwqmV15Panels?.hourlyRfPanel){
+        state.body.append(window.AwqmV15Panels.hourlyRfPanel({
+          controller: actions.controllerFilter || "",
+          band: actions.overviewBand || "5GHz",
+          onOpenComparison: actions.openComparison,
+        }));
+      }
+      if(window.AwqmV15Panels?.areaHeatmapPanel){
+        state.body.append(window.AwqmV15Panels.areaHeatmapPanel({
+          controller: actions.controllerFilter || "",
+          band: actions.overviewBand || "5GHz",
+          onOpenComparison: actions.openComparison,
+        }));
+      }
       if(actions.hourly)state.body.append(actions.hourly());
       state.body.append(boardTrendGrid(data,actions,true));
+      if(actions.rfClusterPanel){
+        const clusterSec=node("section",null,"panel v15-cluster-rf-section");
+        clusterSec.id="overview-rf-cluster-section";
+        clusterSec.append(node("h4","클러스터 RF 분석 (7일 · 주간 비교 · 반복 혼잡 Top 5)"));
+        const host=node("div");
+        clusterSec.append(host);
+        state.body.append(clusterSec);
+        actions.rfClusterPanel(host);
+      }
     };
     return state.panel;
   }
-  function overviewApPreview(preview,actions){
-    const box=panel("AP 최근 RF 관측");
-    const rows=Array.isArray(preview?.rows)?preview.rows:[];
-    box.append(node("p","최근 RF 관측이며 장비 Up/Down을 뜻하지 않습니다.","obs-note"));
-    if(rows.length){
-      const table=node("table",null,"overview-ap-table"), head=node("thead"), tbody=node("tbody");
-      table.setAttribute("aria-label","최근 관측된 물리 AP");
-      const headers=node("tr");
-      for(const label of ["물리 AP","WLC","Radio","관측 시각"]){
-        const th=node("th",label);th.scope="col";headers.append(th);
-      }
-      head.append(headers);table.append(head,tbody);
-      for(const row of rows){
-        const tr=node("tr"), name=node("th");name.scope="row";
-        const open=button(row.ap_name,()=>actions.openPreviewAp(row,open),"overview-ap-"+row.id);
-        name.append(open);
-        const observed=node("td");observed.append(observationTime(row.observed_at,true));
-        tr.append(name,node("td",row.controller),node("td",measure(row.observed_radios)),observed);
-        tbody.append(tr);
-      }
-      const wrap=node("div",null,"table-wrap");wrap.append(table);
-      box.append(node("p",measure(preview.observed_total,"대")+" 관측 중 "+measure(rows.length,"대")+" 표시","obs-note"),wrap);
-    }else box.append(node("p","이 범위에서 최근 RF 관측이 확인된 물리 AP가 없습니다.","obs-note"));
-    box.append(button("전체 AP 목록 보기",()=>actions.kpi("ap"),"overview-ap-all"));
-    return box;
-  }
   function renderView(parent,v,data,actions) {
-    const layout=operatorOverviewLayout(actions.overviewLayout)||{order:overviewLayoutKeys,hidden:[]};
-    const hidden=new Set(layout.hidden), optionalSections=new Map();
     const stateRoot=actions.stateRoot||parent;
-    const previousProofs=new Map([...stateRoot.querySelectorAll("details[data-overview-proof]")].map(
-      panel=>[panel.dataset.overviewProof,panel.open&&panel.dataset.scope===actions.overviewDetailScope]));
-    const previous=stateRoot.querySelector("#overview-optional-details");
-    const optionalOpen=v==="overview"&&previous?.dataset.scope===actions.overviewDetailScope&&previous.open;
     parent.replaceChildren();
     if(v==="noc" && !actions.nocDetailed()){parent.append(operatorNocPanel(data,actions));return;}
     const overview=v==="overview";
@@ -2881,24 +2856,10 @@ window.AwqmUnified = (() => {
     };
     const summary=overview?region("summary","운영 요약"):parent;
     const wlcs=overview?region("wlc","WLC 상태"):parent;
-    const aps=overview?region("ap","AP 및 관측 상세"):parent;
-    const optional=overview?node("details",null,"ui-collapsible-panel"):parent;
+    const historyRegion=overview?region("history","RF 이력 및 분포"):parent;
     if(overview){
-      optional.id="overview-optional-details";
-      optional.dataset.scope=actions.overviewDetailScope;
-      optional.open=Boolean(optionalOpen&&!hidden.has("rf"));
-      const optionalSummary=node("summary","클러스터 RF·위험 관측 상세 보기");
-      optionalSummary.dataset.focusKey="overview-optional-details";
-      optional.append(optionalSummary);
-      optionalSummary.addEventListener("click",event=>{
-        event.preventDefault();
-        optional.open=!optional.open;
-        if(optional.open)actions.readRfDetails(optional);
-        else actions.invalidateRfDetails();
-      });
-      parent.append(summary,wlcs,aps);
-      aps.append(overviewApPreview(data.ap_preview,actions));
-      optionalSections.set("rf",optional);
+      // UI-003~005 & UI-011: Fixed 3-region layout (관측 요약 / WLC 구성 현황 / RF 이력·분포 보기).
+      parent.append(summary,wlcs,historyRegion);
     }
     const k=data.kpis || {};
     const header = node("div",null,"panel-heading"), right=node("div",null,"panel-tools");
@@ -2934,73 +2895,15 @@ window.AwqmUnified = (() => {
       summary.append(node("p",statusText,"notice"));
     }
     wlcs.append(controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor}));
-    const rfBox=rfClusterSummaryPanel(overview?actions.rfDetails?.result:data.rf_clusters,v,actions);
-    if(rfBox){
-      optional.append(rfBox);
-      if(overview)optional.append(node("p","상세를 조회한 시점의 값입니다. 최신 값은 다시 조회하세요.","obs-note"));
-    }
     if(overview){
-      const state=actions.rfDetails;
-      if(!rfBox)optional.append(node("p",state?.error?"클러스터 RF 상세를 조회하지 못했습니다.":
-        state?.result?"이 범위에서 확인된 RF 클러스터가 없습니다.":"열어서 클러스터 RF 상세를 조회합니다.","obs-note"));
-      optional.append(button("클러스터 RF 다시 조회",()=>actions.readRfDetails(optional,true),"overview-rf-reload"));
-    }
-    optional.append(riskTable(data.attention,actions,data.radio_attention,data.rf_candidates));
-    if(v==="overview"&&data.operator_rf_episodes&&actions.rfEpisode){
-      const episodes=data.operator_rf_episodes;
-      if(episodes.repeat?.length){
-        const card=panel("오늘의 반복 문제 AP Top 5");
-        card.append(node("p","오늘 앱에서 확인한 관측 기준 초과 전환만 집계합니다. 장애 횟수는 아닙니다."));
-        const list=node("ul",null,"operator-episodes");
-        for(const item of episodes.repeat){
-          const li=node("li"), button=node("button",item.ap_name+" · 오늘 "+item.count+"회 · 최근 "+time(item.at));
-          button.type="button";button.onclick=()=>actions.rfEpisode(item.ap_id);
-          li.append(button);list.append(li);
-        }
-        card.append(list);optional.append(card);
-      }
-      const recovered=recentRfRecovery(data,episodes.recently_resolved,actions);
-      if(episodes.returned?.length||episodes.missing?.length||recovered){
-        const card=panel("최근 RF 관측 변화");
-        for(const item of episodes.returned||[])
-          card.append(node("p","✓ 관측 기준 이내 복귀 (참고) · "+item.ap_name+" · "+time(item.at),"operator-reference-return"));
-        for(const item of episodes.missing||[])
-          card.append(node("p","관측 누락 확인 필요 · "+item.ap_name+" · "+time(item.at),"notice"));
-        if(episodes.returned?.length||episodes.missing?.length)
-          card.append(node("small","최근 10분 · 실제 무선 서비스 복구 또는 장비 다운을 뜻하지 않습니다."));
-        if(recovered)card.append(recovered);
-        optional.append(card);
-      }
-    }
-    const radioObsBox = radioObservationPanel(data.radio_observation);
-    const clientBox = clientCountPanel(data.client_count);
-    if(overview){
-      if(hidden.has("history")){
-        const history=overviewHistoryDecks.get(stateRoot);
-        if(history){history.panel.open=false;history.body.replaceChildren();}
-      }else optionalSections.set("history",overviewHistoryDeck(stateRoot,data,actions));
-    }else parent.append(boardTrendGrid(data,actions));
-    for(const [key,caption,box] of [
-      ["radio","Radio 관측 및 검증 상태 상세 보기",radioObsBox],
-      ["client","단말 집계 상태 상세 보기",clientBox],
-    ]){
-      if(!box)continue;
-      const d=node("details",null,"ui-collapsible-panel"), title=node("summary",caption);
-      d.append(title,box);
-      if(overview){
-        d.dataset.overviewProof=key;
-        d.dataset.scope=actions.overviewDetailScope;
-        d.open=Boolean(previousProofs.get(key)&&!hidden.has(key));
-        title.dataset.focusKey="overview-proof-"+key;
-        optionalSections.set(key,d);
-      }else aps.append(d);
-    }
-    if(overview)for(const key of layout.order){
-      if(!hidden.has(key)&&optionalSections.has(key)){
-        const section=optionalSections.get(key);
-        section.dataset.overviewSection=key;
-        aps.append(key==="history"&&actions.retainSection?actions.retainSection(section):section);
-      }
+      const deck=overviewHistoryDeck(stateRoot,data,actions);
+      deck.dataset.overviewSection="history";
+      historyRegion.append(actions.retainSection?actions.retainSection(deck):deck);
+    }else{
+      const rfBox=rfClusterSummaryPanel(data.rf_clusters,v,actions);
+      if(rfBox)parent.append(rfBox);
+      parent.append(riskTable(data.attention,actions,data.radio_attention,data.rf_candidates));
+      parent.append(boardTrendGrid(data,actions));
     }
     storage(data.storage);
   }

@@ -471,8 +471,12 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     offsets = stagger_offsets(len(cfg.targets), 60)
     from .collection_policy import load_collection_policy
     from .controller_maintenance import PersistentMaintenanceStore
+    from .v15_api import V15Services
     collection_policy = load_collection_policy(cfg.root)
     maintenance_store = PersistentMaintenanceStore(cfg.root)
+    v15_services = V15Services(cfg.root, safe_path(cfg.root, "data"), owner="desktop" if cfg.site == "desktop" else "service")
+    resources.callback(v15_services.close)
+    store.on_radio_recovered = lambda samples: v15_services.ingest_radios(samples, maintenance_store=maintenance_store)
     effective_mode = profile if (safe_path(cfg.root, "config/collection.json").exists()) else collection_policy.cadence_profile
     workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=effective_mode,offset=offset,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only,cluster_in_core=True,collection_policy=collection_policy,maintenance_store=maintenance_store,ap_surge_host=t.ip) for t,offset in zip(cfg.targets,offsets)]
     if role_gate is not None:
