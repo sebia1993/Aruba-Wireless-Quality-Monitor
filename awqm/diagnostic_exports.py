@@ -22,12 +22,15 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
         raise ValueError("Unknown export format")
     target = None
     if route == "/api/rf/export":
-        if fmt not in ("xlsx", "html"):
-            raise ValueError("Unknown export format")
         q = parse_query(
             path, {"group"},
-            ("band", "preset", "start", "end", "top", "order", "controller", "channel", "location", "threshold"),
+            ("band", "preset", "start", "end", "top", "order", "controller", "channel", "location", "threshold", "scope", "biz_hours"),
         )
+        if q.get("biz_hours","1") != "1":
+            raise ValueError("invalid business hours filter")
+        scope = q.get("scope")
+        if "scope" in q and scope not in ("filtered", "all"):
+            raise ValueError("invalid RF export scope")
         ctx = rf_context() if callable(rf_context) else (rf_context or {})
         ranked = query_rf_rankings(
             view,
@@ -48,10 +51,12 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
             registered_controllers=ctx.get("registered_controllers"),
             role=role,
             source=host_source,
+            export_scope=scope,
+            business_hours="biz_hours" in q,
         )
         event, filename = "rf_export_" + fmt, "awqm-cluster-rf-report." + fmt
         mime = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                if fmt == "xlsx" else "text/html; charset=utf-8")
+                if fmt == "xlsx" else f"text/{fmt}; charset=utf-8")
         return event, None, lambda: (mime, filename, render_rf_report(ranked, fmt))
     if route == "/api/history":
         query = parse_query(path, {"id", "start", "end"}, ("resolution",))

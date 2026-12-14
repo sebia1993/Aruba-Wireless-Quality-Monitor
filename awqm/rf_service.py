@@ -10,7 +10,8 @@ import sqlite3
 
 from .cluster import MEMBERSHIP_MAX_AGE
 from .model import number
-from .rf_reports import SOURCE_LABELS, html_report, xlsx_report
+from .rf_metrics import RF_EXPORT_ROW_CAP
+from .rf_reports import SOURCE_LABELS, csv_report, html_report, xlsx_report
 from .rf_store import RFStore
 
 KST = timezone(timedelta(hours=9))
@@ -381,7 +382,7 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
                       top=10, order="max", controller="", channel="", location="",
                       threshold=75, display_groups=None, display_group_error=False,
                       controller_status=(), registered_controllers=None,
-                      role="operator", source="service"):
+                      role="operator", source="service", export_scope=None, business_hours=False):
     """Authoritative single-group RF ranking query shared by UI and exports."""
     gid = _validate_group_id(group)
     if band not in ALLOWED_BANDS:
@@ -392,9 +393,17 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         raise ValueError("invalid RF top limit") from None
     if top_int not in ALLOWED_TOP:
         raise ValueError("invalid RF top limit")
+    if export_scope not in (None, "filtered", "all"):
+        raise ValueError("invalid RF export scope")
+    if export_scope == "all":
+        top_int = RF_EXPORT_ROW_CAP+1
+        controller = channel = location = ""
     order_str = order or "max"
     if order_str not in ALLOWED_ORDER:
         raise ValueError("invalid RF sort order")
+    if export_scope == "all":
+        # An expired current value must not exclude a measured historical Radio.
+        order_str = "max"
     try:
         thresh_val = float(threshold)
         if thresh_val.is_integer():
@@ -416,6 +425,8 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
             raise ValueError("invalid RF channel")
 
     s_int, e_int, resolved_preset = _resolve_window(view, preset=preset, start=start, end=end)
+    if type(business_hours) is not bool or business_hours and e_int-s_int>30*86400:
+        raise ValueError("invalid RF business hours range")
     rf = RFStore(view.store)
     details = rf.group_details()
     ginfo = next((g for g in details if g["group"] == gid), None)
@@ -445,7 +456,7 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         group=gid, allowed_groups={gid}, band=band, start=s_int, end=e_int,
         top=top_int, order=order_str, controller=ctrl_gens, channel=ch_val,
         threshold=thresh_val, max_step=max_step, expected_members=expected_members,
-        include_meta=True, historical_members=(not ctrl_gens and ch_val is None),
+        include_meta=True, historical_members=(not ctrl_gens and ch_val is None), business_hours=business_hours,
     )
 
     slot_map = rf.controller_slots()
@@ -457,9 +468,14 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
     intr_order = "max" if order_str=="p95" else order_str
     try:
         intr_rows=rf.interference_rank(group=gid,band=band,start=s_int,end=e_int,now=now,
-                                       top=top_int,order=intr_order,controllers=ctrl_gens,channel=ch_val)
+                                       top=top_int,order=intr_order,controllers=ctrl_gens,channel=ch_val,business_hours=business_hours)
     except (sqlite3.OperationalError,OSError):
+        if export_scope == "all":
+            raise ValueError("RF export incomplete") from None
         intr_rows=[]
+    if export_scope == "all" and (raw_ranked.get("boundary_reason") or
+            any(len(rows)>RF_EXPORT_ROW_CAP for rows in (raw_ranked["utilization"], raw_ranked["clients"],intr_rows))):
+        raise ValueError("RF export exceeds complete scope or retention coverage")
     all_rids = list(dict.fromkeys(
         [r["radio"] for r in raw_ranked["utilization"]] + [r["radio"] for r in raw_ranked["clients"]]
         + [r["radio"] for r in intr_rows]
@@ -540,6 +556,8 @@ def query_rf_rankings(view, *, group, band="5GHz", preset="24h", start=None, end
         "end_kst": _kst_str(e_int),
         "timezone": "Asia/Seoul",
         "top": top_int,
+        "export_scope": export_scope,
+        "business_hours": business_hours,
         "order": order_str,
         "threshold": thresh_val,
         "controller": ctrl_filter_slot,
@@ -667,8 +685,8 @@ def query_rf_radio_detail(view, *, group, radio_token, band="5GHz", preset="24h"
 
 
 def render_rf_report(ranked, fmt):
-    """Render .xlsx or .html report bytes from an already-computed query_rf_rankings dict."""
-    if fmt not in ("xlsx", "html"):
+    """Render report bytes from an already-computed query_rf_rankings dict."""
+    if fmt not in ("xlsx", "html", "csv"):
         raise ValueError("unsupported RF export format")
     show_radios = {}
     for section in ("utilization", "clients", "interference"):
@@ -682,8 +700,10 @@ def render_rf_report(ranked, fmt):
         gcp_text = f"부분 관측 최대 {gcp['partial_max']}대 ({gcp.get('partial_at_kst') or '미확인'} · {gcp.get('observed_members')}/{gcp.get('expected_members')} WLC · 전체 피크 미확정)"
     else:
         gcp_text = "미측정"
+    export_scope = ranked.get("export_scope")
     extra_meta = [
-        ("Top 기준", f"Top {ranked['top']} (정렬: {ranked['order']})"),
+        ("Top 기준", "행 상한 이내 전체 (정렬: "+ranked["order"]+")" if export_scope=="all" else
+                     f"Top {ranked['top']} (정렬: {ranked['order']})"),
         ("멤버 WLC 필터", ranked["controller"] or "전체 멤버"),
         ("채널 필터", ranked["channel"] if ranked["channel"] is not None else "전체 채널"),
         ("집계 해상도", ranked.get("resolution") or "raw"),
@@ -695,7 +715,15 @@ def render_rf_report(ranked, fmt):
     ]
     if "interference" in ranked:
         extra_meta.append(("간섭률 순위", "보존된 원본 표본만 · 정렬: "+ranked.get("interference_order","max")))
-    renderer = xlsx_report if fmt == "xlsx" else html_report
+    if ranked.get("business_hours"):
+        extra_meta.append(("시간 필터","평일 09:00~18:00 KST"))
+    if export_scope is not None:
+        extra_meta.extend([
+            ("내보내기 범위", "선택 그룹·대역·기간 전체" if export_scope=="all" else "현재 필터 결과만"),
+            ("내보낸 행 수 (사용률 / 단말 / 간섭률)",
+             " / ".join(str(len(ranked.get(metric,()))) for metric in ("utilization","clients","interference"))),
+        ])
+    renderer = {"xlsx":xlsx_report, "html":html_report, "csv":csv_report}[fmt]
     return renderer(
         ranked,
         label=ranked["label"],

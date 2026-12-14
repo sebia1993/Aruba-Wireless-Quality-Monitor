@@ -4,6 +4,7 @@ No live connection is created by the current launcher. Session factories are
 provided by tests; a future approved service will inject the pinned SSH session.
 Only commands with a parser are enabled in this increment.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from math import isfinite
 from threading import Lock
@@ -14,10 +15,19 @@ from .aos8 import (radio_summary,inventory,active_details,associations,cpu_load,
                    ControllerSnapshot,ParseError,merge_radios,merge_associations)
 from .scheduler import Scheduler,DEFAULT_POLLS,Poll
 from .collector import DENIED, UNSUPPORTED
+from .controller_maintenance import ControllerMaintenance
+from .ap_owner_transition import OWNER_FRAME_BUSY, OwnerFrame
+from .ap_client_surge import APClientSurgeHistory, SurgeSource, compare_surge_sources, current_surge_scopes
+from .ap_loss_impact import APPreLossCounts
+from .collection_success import CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker
+from .daily_cpu_peak import DailyCPUPeak
+from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
+from .daily_collection import DailyCollection
 from .jobs import Jobs
 from .durable_jobs import JobJournalError
 from .client import client_table,station_stats,bss_table
 from .field_validation import version_identity,fingerprint,pin_frame
+from .hang_roles import RoleHeld
 from .station_validation import collect as collect_station,StationUnavailable,station_target_binding
 from .cluster import (
     MEMBERSHIP,AP_LOAD,CLIENT_LOAD,LOAD_COMMANDS,CLUSTER_COMMANDS,
@@ -58,6 +68,9 @@ from .radio_observation_status import RADIO_COMMAND, RADIO_PIPELINE_COMMANDS
 from .client_count_aggregation import ASSOCIATION_COMMAND
 
 TRACKED_PIPELINE_COMMANDS = RADIO_PIPELINE_COMMANDS + (ASSOCIATION_COMMAND,) + CLUSTER_COMMANDS
+_AP_SURGE_INVENTORY = "show ap database long"
+_AP_SURGE_ACTIVE = "show ap active details"
+_AP_SURGE_TRACKED = frozenset(("show cpuload", _AP_SURGE_INVENTORY, _AP_SURGE_ACTIVE, ASSOCIATION_COMMAND))
 
 DIAGNOSTIC_COMMANDS = frozenset((
     "show cpuload",
@@ -111,6 +124,9 @@ class Reading:
     target: str|None=None
     selected_receipt: Receipt|None=None
     diagnostics: dict|None=None
+    run_id: str|None=None
+    received_mono: float|None=None
+    hang_scope: tuple|None=None
 
 
 class _IdentityFrame(NamedTuple):
@@ -124,8 +140,9 @@ CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + C
 
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,ap_surge_host=None):
         self.core_only=bool(core_only)
+        self.hang_optional = None
         if self.core_only:
             enable_cluster=live_detail=manual_detail=False
             client_approval=station_approval=neighbor_approval=resource_approval=anchor_approval=None
@@ -134,7 +151,27 @@ class ControllerWorker:
             if field_approval is None:
                 history_approval=None
         self.controller=controller;self.session_factory=session_factory
+        self.role_gate = self.role_ip = self.role_connect = None
+        self.role_key_writer = None
+        self._role_recheck_lock = Lock()
+        self._role_recheck_pending = False
         self.clock=clock;self.wall=wall
+        self._collection_success=CollectionSuccessWindow()
+        self._collection_delays=CommandDelayTracker()
+        self._command_timeline=WLCCommandHistory()
+        self._observed_firmware=FirmwareChangeTracker()
+        self._planned_maintenance=ControllerMaintenance()
+        self._collection_failures=CollectionFailureWindow()
+        self._daily_cpu_peak=DailyCPUPeak()
+        self._daily_cpu_key=None
+        self._daily_cpu_current=None
+        self._ap_surge_host=ap_surge_host
+        self._ap_surge_history=APClientSurgeHistory() if ap_surge_host else None
+        self._ap_pre_loss=APPreLossCounts() if ap_surge_host else None
+        self._ap_loss_inventory=None
+        self._ap_surge_sources={}
+        self._ap_surge_marker=None
+        self._ap_surge_cutoff=float("-inf")
         self.field_approval=field_approval;self.enable_cluster=enable_cluster;self.neighbor_approval=neighbor_approval;self.history_approval=history_approval;self.manual_detail=bool(manual_detail);self.resource_approval=resource_approval;self.anchor_approval=anchor_approval
         self.live_detail=live_detail;self.client_approval=client_approval;self.station_approval=station_approval
         self.ap_ports=ApPorts(port_approval) if live_detail and port_approval is not None else None
@@ -157,6 +194,8 @@ class ControllerWorker:
         if enable_cluster:polls=polls+CLUSTER_LOAD_POLLS
         if field_approval is not None:polls=polls+(Poll("show version",600,30,0),)
         self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode)
+        self._daily_collection_commands=tuple(dict.fromkeys(p.name for p in polls))
+        self._daily_collection=DailyCollection(self._daily_collection_commands)
         self.session=None;self.next_connect=clock()+offset;self.failures=0
         self.blocked=None;self.disabled=set();self.latest={};self.outcomes={}
         self.cluster_capture_runs = {}
@@ -168,6 +207,7 @@ class ControllerWorker:
         self.detail_disabled=set()
         self.detail_outcomes={}
         self.last_heartbeat=self.clock()
+        self.service_collection_watch = None
         self.maintenance_requested=False
         # Private, immutable last-success identity frames. Readers never
         # acquire another worker's lock while a CLI is running.
@@ -181,6 +221,7 @@ class ControllerWorker:
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
         self.association_snapshot=self._build_association_snapshot_locked()
     def _close(self):
+        self._reset_ap_client_surge()
         self._selected_pair = None
         self.identity_frame=(None,None)
         if self.ap_ports:self.ap_ports.clear()
@@ -210,6 +251,62 @@ class ControllerWorker:
             self.blocked=None;self.failures=0;self.next_connect=self.clock()
             self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             self.association_snapshot=self._build_association_snapshot_locked()
+
+    def _cancel_role_jobs(self):
+        now = self.wall()
+        for job in self.jobs.pending(now):
+            self.jobs.cancel(job.job_id, now)
+
+    def recheck_role(self):
+        if self.role_gate is None:
+            raise ValueError("AP 행 탐지 파일럿이 꺼져 있습니다.")
+        # Revoke before waiting for a current command to finish. Its late
+        # result cannot grant the new role or authorize the next command.
+        with self._role_recheck_lock:
+            if self._role_recheck_pending:
+                return self.role_gate.status(self.controller,self.role_ip)
+            self.role_gate.invalidate(self.controller, self.role_ip)
+            self._role_recheck_pending = True
+        with self.lock:
+            self._close()
+            self._cancel_role_jobs()
+            self.blocked = None
+            self.failures = 0
+            self.next_connect = self.clock()
+        return self.role_gate.status(self.controller, self.role_ip)
+
+    def request_connection_probe(self):
+        if self.role_gate is None:
+            return {"connection": "role_gate_unavailable"}
+        role = self.role_gate.status(self.controller,self.role_ip)
+        if not self.lock.acquire(blocking=False):
+            return {**role, "connection": "busy"}
+        try:
+            from .hang_roles import confirmed_md
+            if confirmed_md(self.session):
+                return {**role, "connection": "authenticated"}
+            if self.blocked or self.maintenance_requested or self.schedule.paused or role["role"] not in ("MD_CONFIRMED","ROLE_PENDING"):
+                return {**role, "connection": "held"}
+            self.next_connect = self.clock()
+            return {**role, "connection": "queued"}
+        finally:
+            self.lock.release()
+
+    def approve_role_key(self, public_key, expected):
+        from .hang_trust import approved_key
+        if self.role_gate is None or self.role_key_writer is None:
+            raise ValueError("역할 확인 대상을 확인하세요.")
+        approved_key(public_key,expected)
+        self.role_gate.invalidate(self.controller,self.role_ip)
+        with self.lock:
+            self._close()
+            self._cancel_role_jobs()
+            self.blocked = "HOSTKEY_UNTRUSTED"
+            self.role_key_writer(self.role_ip,public_key,expected)
+            self.role_gate.invalidate(self.controller,self.role_ip)
+            self.blocked = None
+            self.next_connect = self.clock()
+        return self.role_gate.status(self.controller,self.role_ip)
     def _build_radio_pipeline_locked(self):
         """Build an immutable snapshot of Radio pipeline tracking for lock-free engine reads."""
         now_mono=self.clock()
@@ -389,10 +486,15 @@ class ControllerWorker:
                         self.protection_skips.pop(cmd,None)
             self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             self.association_snapshot=self._build_association_snapshot_locked()
-    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None):
+    def _record(self,name,status,data=None,reason="",diagnostics=None,*,observed_at=None,sample_interval=None,run_id=None):
         wall_now=int(self.wall()) if observed_at is None else observed_at
+        if self.service_collection_watch is not None and name in ("connection", "show cpuload", RADIO_COMMAND):
+            poll = self.schedule.polls.get(name)
+            period = self.schedule.interval(poll, self.clock()) if poll is not None else 0
+            self.service_collection_watch.cycle(name, status, period)
         r=Reading(name,status,wall_now,data,reason,self.generation,
-                  diagnostics=sanitize_diagnostics(diagnostics))
+                  diagnostics=sanitize_diagnostics(diagnostics), run_id=run_id,
+                  received_mono=self.clock() if run_id else None)
         if name == RADIO_COMMAND:
             prior = self.outcomes.get(name)
             skipped = self.protection_skips.get(name)
@@ -481,6 +583,212 @@ class ControllerWorker:
                 if next_due_at is not None:
                     self.desktop_schedule[cmd]={"interval":120,"next_due_at":int(next_due_at)}
 
+    def _refresh_maintenance_projection(self, now):
+        self._ap_surge_cutoff = now
+        if self._ap_pre_loss is not None:
+            self._ap_pre_loss.reset()
+
+    def set_planned_maintenance(self, choice, *, undo_owner=None):
+        """Change only this worker's process-local notification/rate mute."""
+        now = self.clock()
+        plan = self._planned_maintenance
+        receipt = plan.set_with_undo(choice,now,undo_owner) if undo_owner else None
+        if not undo_owner:
+            plan.set(choice, now)
+        self._refresh_maintenance_projection(now)
+        remaining=plan.remaining_at(now)
+        return (remaining,receipt) if undo_owner else remaining
+
+    def undo_planned_maintenance(self, receipt, undo_owner, before_restore):
+        now=self.clock()
+        if not self._planned_maintenance.undo(receipt,now,undo_owner,before_restore=before_restore):
+            return None
+        self._refresh_maintenance_projection(now)
+        return self._planned_maintenance.remaining_at(now)
+
+    def planned_maintenance_remaining(self):
+        return self._planned_maintenance.remaining_at(self.clock())
+
+    def collection_timeline(self):
+        return self._collection_success.timeline(self.clock())
+
+    def collection_success(self):
+        return self._collection_success.snapshot(self.clock())
+
+    def collection_failures(self):
+        return self._collection_failures.snapshot(self.clock())
+
+    def daily_collection_snapshot(self, *, days=1):
+        """Read one established owner without waiting on any CLI work."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            if not self._daily_cpu_key or self.blocked:
+                return None
+            rollup = self._daily_collection
+            return (rollup.weekly_snapshot if days==7 else rollup.snapshot)(int(self.wall()))
+        finally:
+            self.lock.release()
+
+    def _reset_ap_client_surge(self):
+        if self._ap_surge_history is not None:
+            self._ap_surge_history.reset()
+            self._ap_pre_loss.reset()
+            self._ap_loss_inventory = None
+            self._ap_surge_sources.clear()
+            self._ap_surge_marker = None
+
+    def _ap_surge_ready(self, now):
+        cpu = self.outcomes.get("show cpuload")
+        guard = self.schedule.protection
+        return (self._ap_surge_history is not None and self._daily_cpu_key and self.session is not None
+                and not self.blocked and not self.maintenance_requested and not self.schedule.paused
+                and not self._planned_maintenance.active_at(now) and guard.effective(now) == "normal"
+                and cpu is not None and cpu.status == "success" and cpu.generation == self.generation
+                and type(cpu.data) in (int, float) and 0 <= cpu.data < 70)
+
+    def _update_ap_client_surge(self, reading, started, planned):
+        if self._ap_surge_history is None or reading.command not in _AP_SURGE_TRACKED:
+            return
+        now = self.clock()
+        cutoff = self._ap_surge_cutoff
+        if (self._ap_surge_marker is not None and self._ap_surge_marker[2] != cutoff
+                or any(src.at <= cutoff for src in self._ap_surge_sources.values())):
+            self._reset_ap_client_surge()
+        if (planned or started <= cutoff or reading.status != "success" or not self._ap_surge_ready(now)):
+            self._reset_ap_client_surge()
+            return
+        command = reading.command
+        if command == "show cpuload":
+            return
+        source = SurgeSource(started, reading.data, reading.diagnostics)
+        if command == _AP_SURGE_INVENTORY:
+            scope = (self._daily_cpu_key, self.generation, cutoff)
+            self._ap_loss_inventory = (reading, scope, self._ap_pre_loss.freeze(started, scope))
+        if command in (_AP_SURGE_INVENTORY, _AP_SURGE_ACTIVE):
+            self._ap_surge_sources[command] = source
+        inv = self._ap_surge_sources.get(_AP_SURGE_INVENTORY)
+        active = self._ap_surge_sources.get(_AP_SURGE_ACTIVE)
+        if not inv or not active:
+            return  # Initial sources may arrive in either order.
+        if min(inv.at, active.at) <= cutoff:
+            self._reset_ap_client_surge()
+            return
+        if command == _AP_SURGE_ACTIVE:
+            self._ap_surge_history.observe_weekly_status(inv,active,self._ap_surge_host,now,self.wall())
+        if command == ASSOCIATION_COMMAND:
+            samples = compare_surge_sources(inv, active, source, self._ap_surge_host, now)
+            if samples is None:
+                self._reset_ap_client_surge()
+                return
+            self._ap_surge_history.record(samples, started, observed_at=int(self.wall()-(now-started)),
+                                          inventory=inv.rows, owner=self._ap_surge_host)
+            if self._ap_surge_cutoff == cutoff and (
+                self._ap_surge_marker is None or self._ap_surge_marker[0] < started
+            ):
+                self._ap_pre_loss.record({mac: sample[1] for mac, sample in samples.items()},
+                                         now, (self._daily_cpu_key, self.generation, cutoff))
+            self._ap_surge_marker = (started, self.wall() - now, cutoff)
+        elif self._ap_surge_marker is not None:
+            scopes = current_surge_scopes(inv, active, self._ap_surge_host, now)
+            if scopes is None:
+                # Keep the new source for the next aligned pair, but never
+                # compare a future observation across the proven coverage gap.
+                self._ap_surge_history.reset()
+                self._ap_pre_loss.reset()
+                self._ap_loss_inventory = None
+                self._ap_surge_marker = None
+                return
+            self._ap_surge_history.retain_confirmable(scopes, inventory=inv.rows, owner=self._ap_surge_host)
+
+    def ap_client_surge_reference(self, wired_mac):
+        """Nonblocking, fixed-field read for a known physical AP; never starts SSH."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            now = self.clock()
+            marker = self._ap_surge_marker
+            if not marker or not self._ap_surge_ready(now) or marker[2] != self._ap_surge_cutoff:
+                return None
+            inv = self._ap_surge_sources.get(_AP_SURGE_INVENTORY)
+            active = self._ap_surge_sources.get(_AP_SURGE_ACTIVE)
+            if not inv or not active or not 0 <= now-inv.at <= 660 or not 0 <= now-active.at <= 150:
+                return None
+            alert = self._ap_surge_history.alert(wired_mac, now)
+            if not alert or alert[3] != marker[0]:
+                return None
+            before, count, old_at, new_at = alert
+            return before, count, int(old_at + marker[1]), int(new_at + marker[1])
+        finally:
+            self.lock.release()
+
+    def ap_weekday_clients(self,wired_mac):
+        return self._ap_client_history_read(wired_mac)
+
+    def ap_floor_clients(self,label,members):
+        return self._ap_client_history_read(label,members=members)
+
+    def ap_floor_client_week(self,cohorts):
+        return self._ap_client_history_read(cohorts,weekly=True)
+
+    def ap_capacity_candidates(self,allowed,threshold):
+        return self._ap_client_history_read(allowed,threshold=threshold)
+
+    def ap_weekly_stability_sources(self,allowed):
+        return self._ap_client_history_read(allowed,stability=True)
+
+    def _ap_client_history_read(self,target,*,members=None,weekly=False,threshold=None,stability=False):
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            now=self.clock()
+            marker=self._ap_surge_marker
+            if not marker or not self._ap_surge_ready(now) or marker[2]!=self._ap_surge_cutoff:
+                return None
+            inv,active=(self._ap_surge_sources.get(cmd) for cmd in (_AP_SURGE_INVENTORY,_AP_SURGE_ACTIVE))
+            if not inv or not active or not 0<=now-inv.at<=660 or not 0<=now-active.at<=150:
+                return None
+            if stability:
+                return self._ap_surge_history.weekly_stability_sources(target,int(self.wall()))
+            if threshold is not None:
+                return self._ap_surge_history.capacity_candidates(target,int(self.wall()),threshold)
+            if weekly:
+                return self._ap_surge_history.floor_client_week(target,int(self.wall()))
+            if members is not None:
+                return self._ap_surge_history.floor_clients(target,int(self.wall()),expected_members=members)
+            return self._ap_surge_history.weekday_clients(target,int(self.wall()))
+        finally:
+            self.lock.release()
+
+    def cpu_display_snapshot(self):
+        """Read a confirmed peak plus current routine sample without waiting for CLI."""
+        if not self.lock.acquire(blocking=False):
+            return None, None
+        try:
+            if not self._daily_cpu_key or self.blocked:
+                return None, None
+            peak = self._daily_cpu_peak.snapshot(int(self.wall()))
+            last = self._daily_cpu_current
+            current = ((last.data, last.observed_at)
+                       if peak and last and self.session is not None and not self.schedule.paused
+                       and not self.maintenance_requested and last.generation == self.generation
+                       and self.outcomes.get("show cpuload") is last else None)
+            return peak, current
+        finally:
+            self.lock.release()
+
+    def command_timeline_source(self, *, now=None):
+        """Read verified routine facts without waiting on the collector."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            if (not self._daily_cpu_key or self.blocked or self.schedule.paused
+                    or self.maintenance_requested):
+                return None
+            return self._command_timeline.source(self.controller, now=int(self.wall()) if now is None else now)
+        finally:
+            self.lock.release()
+
     def tick(self,cluster_load=False,*,prefer_manual=False,capture_cluster=None,detail_only=False):
         """At most one command. No backlog replay or concurrent CLI."""
         if not self.lock.acquire(blocking=False):return None
@@ -492,13 +800,48 @@ class ControllerWorker:
                 if detail_only:
                     return None
                 try:
-                    self.session=self.session_factory()
-                    self.session.open()
+                    ticket = None
+                    watch = self.service_collection_watch
+                    with watch.stage("connect", None) if watch is not None else nullcontext():
+                        ticket = (self.role_gate.prepare(self.controller,self.role_ip)
+                                  if self.role_gate is not None else None)
+                        self.session = self.role_connect(ticket.keys) if ticket is not None else self.session_factory()
+                    with watch.stage("shell_open", self.session) if watch is not None else nullcontext():
+                        self.session.open()
+                        if ticket is not None:
+                            self.session = self.role_gate.admit(self.session,ticket)
+                except RoleHeld as exc:
+                    self._failed(exc.role)
+                    self.blocked = exc.role
+                    self._cancel_role_jobs()
+                    return self._record("connection","failed",reason=exc.role)
                 except Exception as exc:
                     label=type(exc).__name__
                     self._failed(label)
+                    if self.role_gate is not None and label in ("BadHostKeyException","HostKeyMismatch"):
+                        self.role_gate.reject_key(self.controller,self.role_ip,ticket.epoch if ticket else None)
+                        self._cancel_role_jobs()
+                        self.blocked="HOSTKEY_UNTRUSTED"
                     if label in AUTH_ERRORS:self.blocked=label
                     return self._record("connection","failed",reason=label)
+                finally:
+                    with self._role_recheck_lock:
+                        self._role_recheck_pending = False
+                key=fingerprint(self.session)
+                self._daily_cpu_current=None
+                self._reset_ap_client_surge()
+                if key != self._daily_cpu_key:
+                    if self._ap_surge_history is not None:
+                        self._ap_surge_history.clear_weekday_clients()
+                        self._ap_surge_history.clear_floor_clients()
+                        self._ap_surge_history.clear_status_week()
+                    self._daily_cpu_peak=DailyCPUPeak()
+                    self._daily_collection=DailyCollection(self._daily_collection_commands)
+                    self._collection_success=CollectionSuccessWindow()
+                    self._collection_delays=CommandDelayTracker()
+                    self._observed_firmware=FirmwareChangeTracker()
+                    self._command_timeline=WLCCommandHistory()
+                    self._daily_cpu_key=key
                 self.generation+=1
                 self.schedule.reconnect(self.clock())
                 for k in self.disabled:self.schedule.due[k]=float("inf")
@@ -555,6 +898,12 @@ class ControllerWorker:
                 # Existing detail reservations take priority over selected investigations.
                 if reading is None and (self.ap_ports or self.rf_summary or self.arm_history or self.radio_stats or self.monitor_ap_list or self.cluster_peer_obs or self.client_trail_obs) and not self.jobs.pending(self.wall()):
                     reading=self._selected_detail_tick()
+                if reading is None and self.hang_optional is not None:
+                    try:
+                        reading = self.hang_optional.idle_turn(self)
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        from .internal_diagnostics import record_suppressed_exception
+                        record_suppressed_exception("hang.optional_evidence_unavailable", exc)
                 if reading is not None and (reading.command in DETAIL_PARSERS or reading.command in (AP_PORT,RF_SUMMARY,ARM_HISTORY,RADIO_STATS,MONITOR_AP_LIST,CLUSTER_HISTORY,CLUSTER_HEARTBEAT,CLUSTER_VLAN_PROBE,CLIENT_TRAIL)):
                     # Do not retain AP/client targets, payloads or exception text.
                     outcome = (reading.status, reading.observed_at, reading.generation)
@@ -582,13 +931,27 @@ class ControllerWorker:
             if prev_success is not None and prev_success.status != "success":
                 prev_success_at = (prev_success.diagnostics or {}).get("last_success_at")
             was_ssh=isinstance(self.session, ShellSession)
+            started_mono=self.clock()
+            planned=self._planned_maintenance.active_at(started_mono)
             try:
-                reply=receive_reply(self.session,p.name,timeout=p.timeout)
+                if self.service_collection_watch is None:
+                    reply=receive_reply(self.session,p.name,timeout=p.timeout)
+                else:
+                    period = self.schedule.interval(p, self.clock())
+                    with self.service_collection_watch.command(self.session, p.timeout, period):
+                        reply=receive_reply(self.session,p.name,timeout=p.timeout)
             except Exception as exc:
                 self.schedule.finish(self.clock())
                 self._failed(type(exc).__name__)
                 reason_code, diag_dict = _transport_failure(p.name, exc, attempt_at, prev_success_at, was_ssh)
-                return self._record(p.name,"transport_error",reason=reason_code or type(exc).__name__,diagnostics=diag_dict)
+                result=self._record(p.name,"transport_error",reason=reason_code or type(exc).__name__,diagnostics=diag_dict)
+                if not planned:
+                    self._collection_delays.record(p.name, {"status": result.status})
+                self._collection_success.record(started_mono,result.status,planned_maintenance=planned)
+                self._collection_failures.record(started_mono,result.status,type(exc).__name__)
+                if self._daily_cpu_key:
+                    self._daily_collection.record(attempt_at,p.name,result.status)
+                return result
             raw=reply.text
             try:
                 if DENIED.search(raw) or UNSUPPORTED.search(raw):
@@ -613,7 +976,12 @@ class ControllerWorker:
                         status="partial" if ctx.diagnostics.dropped_row_count or ctx.diagnostics.batch_complete is False else "success"
                         if status == "success":
                             ctx.diagnostics.last_success_at = int(self.wall())
-                        r=self._record(p.name,status,result,diagnostics=ctx.diagnostics.to_dict())
+                        sequence = reply.evidence.sequence
+                        run_id = f"{self.instance_id}:{self.generation}:{sequence}" if sequence is not None else None
+                        r=self._record(p.name,status,result,diagnostics=ctx.diagnostics.to_dict(),run_id=run_id)
+                        if p.name=="show cpuload" and status=="success" and self._daily_cpu_key:
+                            if self._daily_cpu_peak.record(result, r.observed_at, int(self.wall())):
+                                self._daily_cpu_current=r
                         # Only successful CLI execution resets the retry streak.
                         self.failures=0
                     except (ParseError,ValueError,TypeError) as exc:
@@ -658,6 +1026,24 @@ class ControllerWorker:
                     self.schedule.due[p.name]=float("inf")
                 self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
                 self.association_snapshot=self._build_association_snapshot_locked()
+            delayed = not planned and self._collection_delays.record(
+                p.name, {"status": r.status, "diagnostics": r.diagnostics})
+            self._collection_success.record(started_mono,r.status,planned_maintenance=planned,delayed=delayed)
+            self._collection_failures.record(started_mono,r.status)
+            if self._daily_cpu_key:
+                evidence = reply.evidence
+                elapsed = (evidence.elapsed_ms if evidence.source == "ssh" and evidence.prompt_status == "matched"
+                           and evidence.command_key == p.name else None)
+                self._daily_collection.record(attempt_at,p.name,r.status,elapsed)
+                verified = (not planned and evidence.source == "ssh" and evidence.prompt_status == "matched"
+                            and evidence.command_key == p.name and r.status == "success"
+                            and r.generation == self.generation)
+                if verified and p.name in DIAGNOSTIC_COMMANDS and delayed and self._collection_delays.entered:
+                    self._command_timeline.record("command_delay", r.observed_at, p.name)
+                if (verified and p.name == "show version" and isinstance(r.data, tuple) and len(r.data) == 2
+                        and self._observed_firmware.observe((r.data[1], r.observed_at))):
+                    self._command_timeline.record("firmware_change", r.observed_at)
+            self._update_ap_client_surge(r, started_mono, planned)
             if self.arm_history and p.name in ("show version","show ap radio-summary","show ap active details","show ap database long"):
                 self.arm_history.observe(self,fingerprint(self.session),int(self.wall()))
             return r
@@ -779,6 +1165,10 @@ class ControllerWorker:
             now_wall = int(self.wall())
             timing = {"last_success_at":max(successes, default=None), "recent_error":failed.status if failed else None,
                       "next_due_at":int(now_wall + max(0, due - now_mono)) if due is not None and isfinite(due) else None}
+            cpu_reading = readings.get("show cpuload")
+            if cpu_reading and cpu_reading.status == "success":
+                timing.update(cpu_reply_ms=(cpu_reading.diagnostics or {}).get("elapsed_ms"),
+                              cpu_reply_at=cpu_reading.observed_at)
             command_status = {}
             for cmd in CLUSTER_COMMANDS:
                 out = self.outcomes.get(cmd)
@@ -995,7 +1385,10 @@ class ControllerWorker:
                                 and getattr(getattr(path, "approval", None), "targets", ()) is None):
                             self._selected_pair = (path, target)
             # Generic engine ingestion must never treat these as client data.
-            return Reading(cmd,status,int(self.wall()),generation=self.generation,selected_receipt=receipt)
+            return Reading(cmd,status,at if status=="success" else int(self.wall()),
+                           generation=self.generation,selected_receipt=receipt,
+                           run_id=uuid4().hex if status=="success" else None,
+                           received_mono=self.clock() if status=="success" else None)
         except Exception as exc:
             self._failed(type(exc).__name__)
             return Reading(cmd,"transport_error",int(self.wall()),generation=self.generation)
@@ -1181,6 +1574,38 @@ class ControllerWorker:
             self._close()
             self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
             self.association_snapshot=self._build_association_snapshot_locked()
+
+    def ap_owner_frame(self, now):
+        """Lightweight private read; never wait for a running collector command."""
+        if not self.lock.acquire(blocking=False):
+            return OWNER_FRAME_BUSY
+        try:
+            if (self.session is None or self.blocked or self.maintenance_requested
+                    or self.schedule.paused):
+                return None
+            commands = (("show cpuload", 90), ("show ap database long", 660), ("show ap active details", 150))
+            readings = []
+            for cmd, max_age in commands:
+                reading = self.outcomes.get(cmd)
+                if (cmd in self.disabled or reading is None or reading.status != "success"
+                        or reading.generation != self.generation or type(reading.observed_at) is not int
+                        or not 0 <= now - reading.observed_at <= max_age):
+                    return None
+                readings.append(reading)
+            cpu, inventory, active = readings
+            if type(cpu.data) not in (int, float) or not 0 <= cpu.data < 70:
+                return None
+            # Published Reading.data is replaced atomically rather than
+            # mutated by the worker; these references stay within the engine.
+            captured = self._ap_loss_inventory
+            loss_scope = (self._daily_cpu_key, self.generation, self._ap_surge_cutoff)
+            pre_loss = (captured[2] if captured and captured[0] is inventory
+                        and captured[1] == loss_scope and self._ap_surge_ready(self.clock()) else None)
+            return OwnerFrame(f"{self.instance_id}:{self.generation}", inventory.observed_at,
+                              active.observed_at, inventory.data, active.data,
+                              inventory.diagnostics, active.diagnostics, pre_loss)
+        finally:
+            self.lock.release()
 
     def identity_only_snapshot(self, now):
         """Read atomically published claims without waiting on an in-flight poll."""

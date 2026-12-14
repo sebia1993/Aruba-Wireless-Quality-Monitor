@@ -3,6 +3,11 @@ on:
   push:
     branches: [develop/awqm-foundation, develop/awqm-portable]
   workflow_dispatch:
+    inputs:
+      linux_full:
+        description: Run the complete Linux synthetic regression suite
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -39,3 +44,51 @@ jobs:
         run: python -m tools.quick_validation
       - name: Source launcher help
         run: python launcher.py --help
+  linux-full:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.linux_full }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install AWQM runtime dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+      - name: Run complete Linux regression and record every skip reason
+        shell: bash
+        run: |
+          set -o pipefail
+          evidence="$RUNNER_TEMP/linux-unittest.log"
+          git rev-parse HEAD | tee "$evidence"
+          python --version | tee -a "$evidence"
+          python -m unittest discover -s tests -v 2>&1 | tee -a "$evidence"
+      - name: Show test totals and skip reasons
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          log = Path(os.environ["RUNNER_TEMP"]) / "linux-unittest.log"
+          lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.is_file() else []
+          totals = [s for s in lines if s.startswith(("Ran ", "OK", "FAILED ("))]
+          skips = [s for s in lines if " ... skipped " in s]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("### Linux full regression", os.environ["GITHUB_SHA"], sep="\n\n", file=summary)
+              print("\n```text", *(totals or ["No completed test summary"]), *skips, "```", sep="\n", file=summary)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AWQM-linux-full-${{ github.sha }}
+          path: ${{ runner.temp }}/linux-unittest.log
+          retention-days: 7

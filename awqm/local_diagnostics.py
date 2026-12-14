@@ -22,7 +22,8 @@ from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
 from .field_validation import fingerprint
 from .fs_safe import cleanup_stale_temp_files
-from .health_metrics import HealthSampler
+from .health_metrics import CollectionGapHistory, HealthSampler, awake_monotonic
+from .internal_diagnostics import record_suppressed_exception
 from .observed_defaults import ObservedRadio
 from .incidents import Incidents
 from .local_capture import RECENT_MAX_SNAPSHOTS
@@ -152,6 +153,17 @@ def _no_connection(target):
     raise RuntimeError("a desktop diagnostic worker requires its existing device slot")
 
 
+def restart_collection_gap(last_at, now, interval):
+    if type(last_at) is not int or type(now) is not int or not 0 <= last_at <= now <= 253402300799:
+        return None
+    if type(interval) is not int or not 60 <= interval <= 600:
+        interval=60
+    elapsed=now-last_at
+    if elapsed < interval*2:
+        return None
+    return {"last_at":last_at,"resumed_at":now,"seconds":elapsed}
+
+
 class LocalDiagnostics:
     def __init__(self, root, *, profiles, usage=shutil.disk_usage, core_only=None):
         self.root = _safe_user_root(root)
@@ -165,11 +177,15 @@ class LocalDiagnostics:
         self._manual = self._config = None
         self._reader = _ReadStore(self.root)
         self._view = DiagnosticView(self._reader, time.time, key=self._key)
+        self._view.hang_storage_problem = lambda: bool(getattr(getattr(self._runtime, "engine", None), "hang_errors", ()))
         self._publication = DashboardPublication(self._view)
         self._error = None
         self._level = "unknown"
         self._last_status = {}
         self._health = HealthSampler("desktop")
+        self._collection_gaps = CollectionGapHistory(self.root)
+        self._restart_gap = None
+        self._poll_interval = lambda:60
         self._bindings = {}
         self._captures = None
         self.focus_host = None
@@ -221,6 +237,27 @@ class LocalDiagnostics:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,
                     "storage_error":self._error, "writer_active":self._runtime is not None}
 
+    def history_storage(self):
+        """Public, path-free storage state for read-only operator surfaces."""
+        error = self._error
+        return {"suspended": error is not None,
+                "reason": ("disk_low" if error == "disk_protection" else
+                           "write_unavailable" if error is not None else None)}
+
+    def collector_health(self):
+        """Small cached DTO for the local status bar, without paths/DB reads."""
+        def count(value):
+            return value if type(value) is int and 0 <= value < 2**53 else None
+        with self._lock:
+            stats=self._last_status
+            health=stats.get("health") or {}
+            return {"database_bytes":count(stats.get("database_bytes")),
+                    "rss_bytes":count(health.get("rss_bytes")),
+                    "rss_warning":health.get("rss_warning") is True,
+                    "gap_history":self._collection_gaps.snapshot(),
+                    "history_storage":self.history_storage(),
+                    **({"restart_gap":dict(self._restart_gap)} if self._restart_gap else {})}
+
     def tray_disk_protection(self):
         # Atomic reference read; do not block the Windows UI on storage locks.
         return self._error == "disk_protection"
@@ -258,6 +295,9 @@ class LocalDiagnostics:
             if self._runtime and self._targets == wanted:
                 self.check_ready()
                 return
+            if self._targets != wanted:
+                self._view.reset_operator_daily_peaks()
+            starting = self._runtime is None
             try:
                 self._check_disk()
                 # Rebuild grants for an actual registration change. Old identity frames are never reused.
@@ -308,6 +348,13 @@ class LocalDiagnostics:
                     self._publication = DashboardPublication(self._view)
                     self._runtime = runtime
                     self._config = cfg
+                    if starting:
+                        self._restart_gap = None
+                        try:
+                            self._restart_gap = restart_collection_gap(
+                                runtime.engine.store.last_saved_observation(),int(time.time()),self._poll_interval())
+                        except (OSError,RuntimeError,ValueError,sqlite3.Error) as exc:
+                            record_suppressed_exception("local_diagnostics.restart_gap",exc)
                     from .desktop_ap_policy import load_policy
                     policy = None if self.core_only else load_policy(cfg)
                     if policy is not None:
@@ -357,6 +404,7 @@ class LocalDiagnostics:
         maintenance.tick()
         self._last_status = maintenance.web_status(self._runtime.retention_enabled,self._runtime.archive_days)
         self._last_status["health"] = self._health.sample(self.root)
+        self._collection_gaps.observe(time.time(),awake_monotonic(),persist=self._level=="normal")
         return engine.store.new_sample_keys
 
     def accept(self, slot_id, session, readings, at, attempted, sources, captures, identity_epoch,
@@ -385,6 +433,7 @@ class LocalDiagnostics:
                         if cmd not in CLUSTER_COMMANDS:
                             worker.schedule.due[cmd] = float("inf")
             last = None
+            source_runs = {source["command"]: source.get("run_id") for source in sources}
             for item in attempted:
                 cmd = item["command"]
                 if cmd not in DIAGNOSTIC_COMMANDS:
@@ -393,6 +442,7 @@ class LocalDiagnostics:
                 last = worker._record(cmd, "success" if status == "parsed" else status,
                                       readings.get(cmd), reason=item.get("reason_code") or "",
                                       diagnostics=item.get("diagnostics"),
+                                      run_id=source_runs.get(cmd),
                                       observed_at=at.get(cmd),
                                       sample_interval=((schedule or {}).get(cmd) or {}).get("interval"))
                 if cmd == CPU:
@@ -501,6 +551,20 @@ class LocalDiagnostics:
             lost = focus.collect(worker, shell)
         return lost, shell.last_reply_at
 
+    def desktop_observed_version(self, slot, session):
+        """Re-use only an explicitly enabled, verified existing version reading."""
+        with self._lock:
+            runtime=self._runtime
+            worker=runtime.engine.workers.get(slot) if runtime is not None else None
+            shell=worker.session if worker is not None else None
+            if shell is None or shell.source is not session or shell.confirmed_version is not True:
+                return None
+            reading=worker.outcomes.get("show version")
+            if (reading is None or reading.status!="success" or reading.generation!=worker.generation
+                    or not isinstance(reading.data,tuple) or len(reading.data)!=2):
+                return None
+            return reading.data[1],reading.observed_at
+
     def _bind(self, engine, slot, source, captures, epoch, at, committed):
         # A different run can share the same Radio ID, second and connection.
         # Bind only raw keys actually staged and committed by this cycle.
@@ -571,6 +635,25 @@ class LocalDiagnostics:
                 return self._manual.cancel("desktop-user",fields["epoch"],fields["receipt_id"])
             raise ValueError("invalid reservation action")
 
+    def record_hang_action(self, fields, audit):
+        from .collection_owner import local_collection_lease
+        from .hang_web import record_action
+        from .service_config import load_hang_policy
+        with self._lock:
+            self._check_disk()
+            if not load_hang_policy(self.root.parent).enabled and fields.get("action_type") == "REPORT":
+                return 409, {"error": "hang_detection_disabled"}
+            if self._runtime:
+                return record_action(self._runtime.engine.store, self._view, fields, "desktop-user", audit)
+            # The service can start between the GUI's status check and submission.
+            # Keep the writer lease even while editing a historical incident offline.
+            with local_collection_lease():
+                store = _LocalStore(self.root, mode="diagnostic")
+                try:
+                    return record_action(store, self._view, fields, "desktop-user", audit)
+                finally:
+                    store.close()
+
     def review(self, ident, revision, request_id, actor, verdict, reason, candidate):
         with self._lock:
             self.check_ready()
@@ -590,6 +673,10 @@ class LocalDiagnostics:
             except (sqlite3.Error, OSError, ValueError):
                 return None
 
+    def reset_operator_daily_peaks(self):
+        with self._lock:
+            self._view.reset_operator_daily_peaks()
+
     def disconnect(self, slot_id, session):
         with self._lock:
             if not self._runtime:
@@ -607,6 +694,18 @@ class LocalDiagnostics:
                     # The slot already closed the real transport. Preserve any journal error
                     # while allowing its writer/lease cleanup to complete.
                     self._fail(self._error or type(exc).__name__)
+
+    def recovery_state(self, slot_id):
+        """Only shared pending receipts can be retried after the target shell has detached."""
+        with self._lock:
+            if self._error:
+                return "unconfirmed"
+            if self._runtime is None:
+                return "released"
+            worker = self._runtime.engine.workers.get(slot_id)
+            if worker is not None and worker.session is not None:
+                return "unconfirmed"
+            return "pending_writes" if self._runtime.engine.store.pending_count() else "released"
 
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""
@@ -641,5 +740,6 @@ class LocalDiagnostics:
                 if self._runtime is not None:
                     self._runtime.engine.store.close()
                 self._runtime = self._resources = self._stop = self._heartbeat = None
+                self._collection_gaps.reset_anchor()
                 self._config = self._manual = None
                 self._view.publish({"paused":True, "storage_error":self._error}, available=False)

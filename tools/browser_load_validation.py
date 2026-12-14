@@ -353,7 +353,17 @@ async def active_collection(pages, signals, url, view, report):
           const [wlc,time,status]=columns, rows=[...(table?.tBodies[0]?.rows||[])];
           return rows.length > 0 && rows.every(row => {
             const at = stamps[row.cells[wlc]?.textContent];
-            return at && row.cells[time]?.textContent === new Date(at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})
+            const cell = row.cells[time], mark = cell?.querySelector('time[data-operator-observed-at]');
+            if (!at || !mark || !mark.getClientRects().length) return false;
+            const date = new Date(at*1000);
+            const exactKst = date.toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}) + ' KST';
+            // The operator sees relative age; absolute KST is retained in the
+            // accessible timestamp. Reject stale ages and mismatched samples.
+            return mark.dateTime === date.toISOString()
+              && mark.dataset.operatorObservedAt === String(at)
+              && mark.dataset.operatorObservedCurrent === 'true'
+              && mark.getAttribute('aria-label')?.endsWith(exactKst)
+              && mark.textContent.trim() !== ''
               && row.cells[status]?.textContent.includes('최근 관측');
           });
         }""", arg=stamps, timeout=8000)

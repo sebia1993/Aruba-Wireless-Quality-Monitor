@@ -70,13 +70,35 @@ def check_page(page, views, width, height, dpi, zoom, theme):
     page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
     target = page.locator("#obs-hub").get_by_role("button", name="DEMO-BROWSER-0001", exact=True)
     expect(target).to_be_visible()
-    header_mode = page.wait_for_function("""() => {
-      const header=document.querySelector('#obs-hub table[data-column-schema="obs-radios"] thead th:not([hidden])');
-      return header?.isConnected && getComputedStyle(header).position;
+    header_geometry = page.wait_for_function("""() => {
+      const table=document.querySelector('#obs-hub table[data-column-schema="obs-radios"]');
+      const headers=[...(table?.querySelectorAll('thead th:not([hidden])')||[])];
+      const row=table?.querySelector('tbody tr');
+      if (!headers.length || !row?.isConnected) return false;
+      const position=el=>getComputedStyle(el).position;
+      return {
+        rowDisplay:getComputedStyle(row).display,
+        labelCount:[...row.querySelectorAll('td:not([hidden]) .obs-card-label')]
+          .filter(label=>getComputedStyle(label).display!=='none' && label.getBoundingClientRect().height>0).length,
+        sort:headers.filter(th=>th.querySelector('.observation-header-sort')).map(position),
+        noSort:headers.filter(th=>!th.querySelector('.observation-header-sort'))
+          .map(th=>({position:position(th),width:th.getBoundingClientRect().width}))
+      };
     }""").json_value()
-    expected_mode = "static" if observed[1] <= 420 else "sticky"
-    if header_mode != expected_mode:
-        raise AssertionError(f"Radio header position {header_mode}, expected {expected_mode} at {observed[:2]}")
+    if observed[0] <= 820:
+        # Responsive observations use the same rows as cards. Non-sortable
+        # column headings remain accessible but are clipped out of the flow.
+        if (header_geometry["rowDisplay"] != "grid" or header_geometry["labelCount"] < 1
+                or not header_geometry["sort"] or any(mode != "relative" for mode in header_geometry["sort"])
+                or not header_geometry["noSort"]
+                or any(h["position"] != "absolute" or h["width"] > 2 for h in header_geometry["noSort"])):
+            raise AssertionError(f"Radio card headers or labels at {observed[:2]}: {header_geometry}")
+    else:
+        expected_mode = "static" if observed[1] <= 420 else "sticky"
+        modes = header_geometry["sort"] + [h["position"] for h in header_geometry["noSort"]]
+        if (header_geometry["rowDisplay"] != "table-row" or header_geometry["labelCount"]
+                or not modes or any(mode != expected_mode for mode in modes)):
+            raise AssertionError(f"Radio table headers expected {expected_mode} at {observed[:2]}: {header_geometry}")
     try:
         target.click()
     except Exception as exc:

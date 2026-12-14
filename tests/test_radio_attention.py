@@ -252,6 +252,20 @@ class RadioAttentionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             view.page(quick="bad mode")
 
+    def test_ap_missing_metric_requires_evidence_for_the_full_selected_scope(self):
+        from awqm.observations_view import _ap_operator_reading
+        fresh = dict(band="5GHz", display_fresh=True, observation_status="observed",
+                     observed_at=100, utilization=None, interference=0, clients=None)
+        old = dict(fresh, display_fresh=False, observation_status="delayed", observed_at=90)
+        def missing(*rows):
+            return _ap_operator_reading({"_radios":rows}, "5GHz")["metric_availability"]
+        self.assertEqual(missing(fresh), {"utilization":"device_omission", "clients":"device_omission"})
+        self.assertEqual(missing(fresh, old), {"utilization":"refresh_delayed", "clients":"refresh_delayed"})
+        self.assertEqual(missing(old), {"utilization":"refresh_delayed", "interference":"refresh_delayed",
+                                        "clients":"refresh_delayed"})
+        self.assertEqual(missing(dict(fresh, utilization=101, clients=-1)), {})
+        self.assertEqual(missing(dict(fresh, band="2.4GHz")), {})
+
     def test_ap_operator_reading_does_not_sum_clients_or_use_stale_metrics(self):
         from awqm.observations_view import _ap_operator_reading
         def row(band, current, clients, util, level):

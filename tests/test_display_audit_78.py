@@ -31,8 +31,10 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    assert.equal(ui.radioReasonLabel("secret text 192.0.2.1"),"세부 사유 미확인");
  }else if(process.argv[1]==="discard"){
    const calls=[];
-   Object.assign(c,{unifiedShell:true,busy:true,edited:true,intervalEdited:true,alertsEdited:true,snapshot:{},
+   Object.assign(c,{unifiedShell:true,busy:true,edited:true,intervalEdited:true,alertsEdited:true,quietEdited:false,snapshot:{},
      groupEditor:{dirty:true,isDirty(){return this.dirty;},reset(){this.dirty=false;calls.push("group");}},
+     siteEditor:{dirty:false,saving:false,isDirty(){return this.dirty;},isSaving(){return this.saving;},
+       reset(){this.dirty=false;calls.push("site");}},
      fill:()=>calls.push("fill"),render:()=>calls.push("render")});
    let choice=false, asks=0;
    c.confirm=()=>{asks++;return choice;};
@@ -45,7 +47,14 @@ const part=(s,a,b)=>{let i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i);retur
    choice=true;
    assert(leave());c.busy=true;assert(leave());assert.equal(asks,2);
    assert(!c.edited&&!c.intervalEdited&&!c.alertsEdited);
-   assert.deepEqual(calls,["group","fill","render"]);
+   assert.deepEqual(calls,["group","site","fill","render"]);
+   calls.length=0;c.busy=false;c.siteEditor.saving=true;
+   assert(!leave());assert.equal(asks,2);
+   c.siteEditor.saving=false;c.siteEditor.dirty=true;choice=false;
+   assert(!leave());assert(c.siteEditor.dirty);assert.deepEqual(calls,[]);
+   choice=true;
+   assert(leave());assert(!c.siteEditor.dirty);assert.equal(asks,4);
+   assert.deepEqual(calls,["group","site","fill","render"]);
  }else{
    const queue=new Map(), delays=[], nodes=[];
    let seq=0, fail=false, reads=0;

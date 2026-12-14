@@ -3,6 +3,8 @@ import html
 import re
 from pathlib import Path
 
+from . import __version__
+
 
 STATIC = Path(__file__).with_name("static")
 APP_ICON = Path(__file__).with_name("assets") / "app.ico"
@@ -22,7 +24,11 @@ def operations_shell(*, desktop, role, csrf="", preference_scope="", session_vie
         workspace = device_page.split(start, 1)[1].split(end, 1)[0]
         styles = '<link rel="stylesheet" href="/devices.css">'
         scripts = "".join(f'<script src="/{name}" defer></script>' for name in DESKTOP_SCRIPTS)
-    substitutions = {"SESSION_VIEW": session_view if re.fullmatch("[0-9a-f]{64}", session_view) else "",
+    version = __version__
+    valid_version = (isinstance(version, str) and len(version) <= 40 and re.fullmatch(
+        r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", version))
+    caption = "v" + version if valid_version else "미확인"
+    substitutions = {"APP_VERSION": caption, "SESSION_VIEW": session_view if re.fullmatch("[0-9a-f]{64}", session_view) else "",
                      "PREFERENCE_SCOPE": preference_scope if re.fullmatch("[0-9a-f]{64}", preference_scope) else "",
                      "ROLE": html.escape(role), "CSRF": html.escape(csrf, quote=True),
                      "HOST_KIND": "desktop" if desktop else "service", "DEVICE_STYLES": styles,

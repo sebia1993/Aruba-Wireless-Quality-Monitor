@@ -18,8 +18,12 @@ CONTRACT="aos8-wlc-resources-v1"
 CPU_TYPES=frozenset(("SP","SPGW","FP","FPGW","DPI","CRYP","SPSPARE"))
 
 def _memory_counts(text, units):
+    return _parse_memory_summary(cleaned(text), units)
+
+
+def _parse_memory_summary(text, units):
     m=re.fullmatch(r"\s*Memory\s*\(("+units+r")\)\s*:\s*total\s*:\s*(\d{1,15})\s*,\s*used\s*:\s*(\d{1,15})\s*,\s*free\s*:\s*(\d{1,15})\s*",
-                   cleaned(text),re.I | re.ASCII)
+                   text,re.I | re.ASCII)
     if not m:
         raise ParseError("unsupported memory summary")
     total,used,free=map(int,m.groups()[1:])
@@ -35,8 +39,20 @@ def memory(text):
 
 
 def local_memory(text, *, context=None):
-    # Preserve the device's unit literally, with no bytes/bits conversion.
-    unit,total,used,free=_memory_counts(text,"B|[KMG]B|[KMG]iB")
+    # Keep the device's unit literally. The desktop may receive surrounding
+    # headers or process rows, but one complete and unique summary is required.
+    transcript = cleaned(text)
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", transcript):
+        raise ParseError("unconfirmed memory response")
+    summary = None
+    candidates = re.finditer(r"^[ \t]*Memory[ \t]*\([^\n]*", transcript, re.I | re.ASCII | re.M)
+    for match in candidates:
+        if summary is not None:
+            raise ParseError("ambiguous memory summary")
+        summary = _parse_memory_summary(match.group(), "B|[KMG]B|[KMG]iB")
+    if summary is None:
+        raise ParseError("unsupported memory summary")
+    unit,total,used,free=summary
     return {"unit":unit,"total":total,"used":used,"free":free,
             "percent":(200*used+total)//(2*total)}
 

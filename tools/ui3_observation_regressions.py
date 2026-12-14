@@ -30,7 +30,10 @@ def check_service_storage(browser):
         def mount():
             page = context.new_page()
             page.goto("https://ui.invalid/")
-            page.evaluate("document.body.dataset.preferenceScope = 'a'.repeat(64)")
+            page.evaluate("""() => {
+                document.body.dataset.preferenceScope = 'a'.repeat(64);
+                window.awqmCheckSession = async () => true;
+            }""")
             page.add_script_tag(path=assets / "diagnostic-dom.js")
             page.evaluate("""() => {
                 for (const key of ["obs-wlc","obs-radios"]) {
@@ -104,6 +107,8 @@ def check_desktop(browser, root, view):
 
         page.locator('#nav [data-view="observations"]').click()
         tab("ap")
+        # Start can open the default AP view before this synthetic cache update.
+        refresh()
         panel = page.locator(".obs-unidentified-box .table-wrap").filter(has_text="활성 목록")
         panel.locator(".column-settings").click()
         expect(page.locator(".column-editor").get_by_role(

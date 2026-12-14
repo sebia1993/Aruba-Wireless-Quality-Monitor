@@ -181,7 +181,7 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
                 web.close()
 
     def test_shutdown_coordinator_joins_cleanup_and_handles_endsession_safely(self):
-        self.assertEqual(SHUTDOWN_JOIN_TIMEOUT, 5.0)
+        self.assertEqual(SHUTDOWN_JOIN_TIMEOUT, 3.0)
         closed_events = []
         notified = threading.Event()
         release = threading.Event()
@@ -204,7 +204,7 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
         self.assertTrue(notified.is_set())
         self.assertEqual(closed_events, ["closed"])
 
-        # WM_QUERYENDSESSION -> WM_ENDSESSION path flushes DB & SSH once cleanly before exit.
+        # A confirmed Windows session end starts one drain and joins it.
         end_closed = []
         end_release = threading.Event()
 
@@ -214,7 +214,6 @@ class Phase2RuntimeStabilityTests(unittest.TestCase):
                 end_closed.append("flushed")
 
         end_coord = _ShutdownCoordinator(EndSessionDashboard(), join_timeout=2.0)
-        end_coord.prepare_end_session()
         end_release.set()
         self.assertTrue(end_coord.complete_end_session(timeout=2.0))
         self.assertEqual(end_closed, ["flushed"])

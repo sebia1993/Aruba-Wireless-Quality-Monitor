@@ -20,6 +20,10 @@ from .diagnostic_exports import ExportDenied
 from .incidents import ReviewConflict
 from .manual_jobs import ReservationRejected
 from .user_interests import InterestRejected
+from .portable_settings_backup import MAX_BACKUP_BYTES
+
+_WLC_METADATA_BACKUP_PATH = "/api/desktop/wlc-metadata-backup"
+_WLC_METADATA_BODY_BYTES = 2 * MAX_BACKUP_BYTES + 1024
 
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -36,6 +40,8 @@ _ROUTES = {
     "/diagnostic-dom.js": ("diagnostic-dom.js", "text/javascript"),
     "/diagnostic-charts.js": ("diagnostic-charts.js", "text/javascript"),
     "/diagnostic-panels.js": ("diagnostic-panels.js", "text/javascript"),
+    "/portable-backup.js": ("portable-backup.js", "text/javascript"),
+    "/hang-panel.js": ("hang-panel.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
@@ -75,10 +81,11 @@ class DesktopHandler(BaseHTTPRequestHandler):
         # Closing with unread upload bytes can reset the connection on Windows and erase the 403.
         lengths = self.headers.get_all("Content-Length", [])
         if (len(lengths) != 1 or self.headers.get_all("Transfer-Encoding")
-                or len(lengths[0]) > 5 or not lengths[0].isascii() or not lengths[0].isdigit()):
+                or len(lengths[0]) > 6 or not lengths[0].isascii() or not lengths[0].isdigit()):
             return
         remaining = int(lengths[0])
-        if not 0 < remaining <= 32768:
+        limit = _WLC_METADATA_BODY_BYTES if self.path == _WLC_METADATA_BACKUP_PATH else 32768
+        if not 0 < remaining <= limit:
             return
         deadline = monotonic() + 0.25
         try:
@@ -99,7 +106,9 @@ class DesktopHandler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "로컬 주소를 확인하세요."})
         if self.path == "/app.ico":
             return self._send(200, "image/x-icon", APP_ICON.read_bytes())
-        route = _ROUTES.get(self.path)
+        # Presentation query parameters apply only to the already-allowed root
+        # shell. They are neither rendered nor used for authorization.
+        route = _ROUTES.get("/" if self.path.partition("?")[0] == "/" else self.path)
         if route is None:
             return self._json(404, {"error": "페이지가 없습니다."})
         name, content_type = route
@@ -133,7 +142,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         capture_route = self.path == "/api/desktop/local-capture"
         analysis_route = self.path == "/api/desktop/analysis"
-        if not analysis_route and not capture_route and self.path != "/api/desktop/devices":
+        backup_route = self.path == _WLC_METADATA_BACKUP_PATH
+        if not analysis_route and not capture_route and not backup_route and self.path != "/api/desktop/devices":
             return self._json(404, {"error": "요청 경로가 없습니다."})
         supplied = self.headers.get("X-AWQM-Settings", "")
         if (not self._local_host() or self.headers.get_all("Origin") != ["http://" + self.headers["Host"]]
@@ -150,7 +160,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             media = self.headers.get_content_type()
             if self.path == "/api/desktop/devices" and media == "application/x-ndjson" and length > 0:
                 request = self._read_inventory(length)
-            elif media == "application/json" and 1 <= length <= 32768:
+            elif media == "application/json" and 1 <= length <= (_WLC_METADATA_BODY_BYTES if backup_route else 32768):
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError
@@ -166,6 +176,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                     mime, filename, content = data
                     return self._send(status, mime, content, filename=filename)
                 return self._json(status, data)
+            if backup_route:
+                return self._json(200, self.server.devices.wlc_metadata_backup(request))
             value = (self.server.devices.capture_request(request) if capture_route
                      else self.server.devices.dispatch(request))
         except CollectionBusy as exc:
@@ -210,6 +222,7 @@ def desktop_server(
     *,
     settings_token,
     devices,
+    fixed=False,
     max_connections=DEFAULT_LOCAL_MAX_CONNECTIONS,
     socket_timeout=DEFAULT_LOCAL_SOCKET_TIMEOUT,
 ):
@@ -227,7 +240,7 @@ def desktop_server(
         # port already held exclusively or reserved. Do not reuse that port,
         # widen the bind address, or retry an OS-selected bind.
         unavailable = exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) in (10013, 10048)
-        if port == 0 or not unavailable:
+        if fixed or port == 0 or not unavailable:
             raise
         server = bind(0)
     with server:

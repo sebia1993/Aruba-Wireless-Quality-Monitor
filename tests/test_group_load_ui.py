@@ -42,3 +42,36 @@ class GroupLoadUITest(unittest.TestCase):
         assert.equal(model({load:{ap:{fallback}}},a).ap.fallback,true);
         assert.equal(model({load:{ap:{fallback}}},b).ap,null);
         """, str(script)], check=True)
+
+    def test_active_share_uses_complete_independent_denominators_and_exact_threshold(self):
+        script = Path(__file__).resolve().parents[1] / "awqm/static/unified.js"
+        subprocess.run(["node", "-e", r"""
+        const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
+        const box={window:{},document:{body:{dataset:{host:'service'}}},
+                   location:{hash:''},URLSearchParams};
+        vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),box);
+        const model=box.window.AwqmUnified.loadSummaryModel, ids=['x','y'];
+        const load=(values,total,extra={})=>({data_source:'cluster_load', registration_scope:'complete',
+          observed_at:123,active_total:total,...extra,
+          rows:values.map((active,i)=>({controller:ids[i],active,active_share_percent:99}))});
+        let m=model({load:{ap:load([7,3],10),client:load([6996,3004],10000)}},ids);
+        assert.equal(m.apShares[0].percent,70);
+        assert.equal(m.apShares[0].concentrated,true);
+        assert.equal(m.clientShares[0].concentrated,false);
+        assert.equal(m.clientShares[0].percent,69.96);
+        m=model({load:{ap:load([0,0],0),client:load([0,9],9)}},ids);
+        assert.equal(m.apShares,null);
+        assert.equal(m.clientShares[0].percent,0);
+        assert.equal(m.clientShares[1].concentrated,true);
+        for (const bad of [load([7],10),load([7,2],10),load([-1,11],10),
+          load([7,3],10,{is_filtered_slice:true}),load([7,3],10,{filter_scope:'single_controller'}),
+          load([7,3],10,{registration_scope:'partial'})]) {
+          assert.equal(model({load:{ap:bad}},ids).apShares,null);
+        }
+        const fallback={available:true,verified_active_total:10,coverage:2,expected_controllers:2,
+          rows:load([8,2],10).rows.map(row=>({...row,observed_at:100}))};
+        m=model({load:{ap:{fallback},client:{fallback}}},ids);
+        assert.equal(m.ap.fallback,true);
+        assert.equal(m.apShares[0].percent,80);
+        assert.equal(m.clientShares,null);
+        """, str(script)], check=True)

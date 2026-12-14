@@ -45,6 +45,10 @@ def check_observations(browser, url):
         expect(radio.locator("tbody .radio-reference-badge")).to_have_count(50)
         scroll_box = radio.locator("xpath=ancestor::div[contains(@class,'table-wrap')][1]")
         top = page.get_by_role("button", name="맨 위로")
+        # At short heights keyboard navigation can scroll the document past
+        # its own threshold before we exercise the independent table scroller.
+        page.evaluate("document.scrollingElement.scrollTop = 0")
+        page.wait_for_function("document.scrollingElement.scrollTop === 0")
         expect(top).to_be_hidden()
         scroll_box.evaluate("node => {node.scrollTop = 470;}")
         expect(top).to_be_visible()
@@ -220,7 +224,12 @@ def check_scopes(browser):
 
         def mount(scope):
             page.goto("https://ui.invalid/")
-            page.evaluate("v => document.body.dataset.preferenceScope = v", scope * 64)
+            page.evaluate("""v => {
+                document.body.dataset.preferenceScope = v;
+                // The transport is deliberately synthetic here; real Service
+                // login and expiry are exercised by the session browser test.
+                window.awqmCheckSession = async () => true;
+            }""", scope * 64)
             page.add_script_tag(path=assets / "diagnostic-dom.js")
             page.add_style_tag(path=assets / "unified.css")
             page.evaluate("""() => {

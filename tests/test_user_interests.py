@@ -39,6 +39,158 @@ def make_radio(idx, at=1000):
 
 
 class UserInterestsUnitTests(unittest.TestCase):
+    def test_service_ap_alias_uses_only_current_physical_identity_and_is_account_local(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            store = Store(path/"data", mode="diagnostic")
+            a,b = make_radio(1),make_radio(2)
+            store.save_batch([a,b])
+            view = DiagnosticView(store, lambda:1000, key=b"x"*32)
+            view.publish({}, [(r.radio_id,1000) for r in (a,b)])
+            interests = UserInterests(path/"interests.db")
+            anchor = view.token(a.radio_id)
+            physical = view.physical_interest_target(anchor)
+            other = view.physical_interest_target(view.token(b.radio_id))
+            self.assertTrue(interests.set_ap_alias("alice",anchor,"  회의실 3층  ",view))
+            self.assertFalse(interests.set_ap_alias("alice",anchor,"회의실 3층",view))
+            self.assertEqual(interests.ap_alias_lookup("alice")(physical),"회의실 3층")
+            self.assertIsNone(interests.ap_alias_lookup("bob")(physical))
+            self.assertIsNone(interests.ap_alias_lookup("alice")(other))
+            self.assertNotIn(a.ap_id.encode(), ((path/"interests.db-wal").read_bytes()
+                          if (path/"interests.db-wal").exists() else (path/"interests.db").read_bytes()))
+            for invalid in ("private/path","password 123456","192.0.2.1","a"*61,"line\n2","abc\x00z"):
+                with self.subTest(invalid=invalid), self.assertRaises(InterestRejected):
+                    interests.set_ap_alias("alice",anchor,invalid,view)
+            reboot = UserInterests(path/"interests.db")
+            self.assertEqual(reboot.ap_alias_lookup("alice")(physical),"회의실 3층")
+            view.publish({}, available=False)
+            with self.assertRaisesRegex(InterestRejected,"target_not_found"):
+                reboot.set_ap_alias("alice",anchor,"새 별칭",view)
+            view.publish({}, [(a.radio_id,1000)])
+            self.assertTrue(reboot.set_ap_alias("alice",anchor,"",view))
+            self.assertIsNone(reboot.ap_alias_lookup("alice")(physical))
+
+    def test_service_alias_backup_is_private_bounded_and_exactly_rebinds(self):
+        from awqm.ap_alias_backup import decode_alias_backup
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)
+            store=Store(path/"data",mode="diagnostic")
+            a,b=make_radio(1),make_radio(2)
+            store.save_batch([a,b])
+            view=DiagnosticView(store,lambda:1000,key=b"x"*32)
+            view.publish({},[(r.radio_id,1000) for r in (a,b)])
+            interests=UserInterests(path/"interests.db")
+            anchor=view.token(a.radio_id)
+            interests.set_ap_alias("alice",anchor,"회의실 3층",view)
+            raw=interests.export_ap_aliases("alice",view)
+            aliases=decode_alias_backup(raw)
+            self.assertEqual(list(aliases.values()),["회의실 3층"])
+            self.assertNotIn(a.ap_id.encode(),raw)
+            self.assertNotIn(b"alice",raw)
+            self.assertNotIn(anchor.encode(),raw)
+            self.assertEqual(decode_alias_backup(interests.export_ap_aliases("bob",view)),{})
+            foreign=interests.preview_ap_aliases("bob",view,raw,"replace")
+            self.assertEqual((foreign["changes"],foreign["unavailable"]),({},1))
+            self.assertEqual(interests.preview_ap_aliases("alice",view,raw,"replace")["changes"],{})
+            interests.set_ap_alias("alice",anchor,"그룹 1",view)
+            changed=interests.preview_ap_aliases("alice",view,raw,"replace")
+            self.assertEqual(changed["changes"],aliases)
+            self.assertEqual(interests.preview_ap_aliases("alice",view,raw,"merge")["changes"],{})
+            view.publish({},available=False)
+            self.assertEqual(decode_alias_backup(interests.export_ap_aliases("alice",view)),{})
+            unknown=interests.preview_ap_aliases("alice",view,raw,"replace")
+            self.assertEqual((unknown["changes"],unknown["unavailable"]),({},1))
+            self.assertNotEqual(unknown["revision"],changed["revision"])
+            for invalid in (
+                raw.replace(b'"version":1',b'"version":1,"version":1'),
+                json.dumps({"version":1,"aliases":{"a"*64:"private/path"}}).encode(),
+                json.dumps({"version":1,"aliases":{"a"*64:""}}).encode(),
+                b" "*65537,
+            ):
+                with self.assertRaises(ValueError):
+                    decode_alias_backup(invalid)
+
+    def test_service_alias_restore_rechecks_and_preserves_unlisted_labels(self):
+        from unittest.mock import patch
+        from awqm.ap_alias_backup import encode_alias_backup
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)
+            store=Store(path/"data",mode="diagnostic")
+            a,b,c=(make_radio(i) for i in (1,2,3))
+            store.save_batch([a,b,c])
+            view=DiagnosticView(store,lambda:1000,key=b"x"*32)
+            view.publish({},[(r.radio_id,1000) for r in (a,b,c)])
+            interests=UserInterests(path/"interests.db")
+            a_anchor,b_anchor,c_anchor=(view.token(r.radio_id) for r in (a,b,c))
+            physical_a,physical_b,physical_c=(view.physical_interest_target(anchor) for anchor in (a_anchor,b_anchor,c_anchor))
+            a_ref,b_ref,c_ref=(interests._alias_fingerprint("alice",item) for item in (physical_a,physical_b,physical_c))
+            interests.set_ap_alias("alice",a_anchor,"이전 별칭",view)
+            interests.set_ap_alias("alice",b_anchor,"그대로",view)
+            proposed=encode_alias_backup({a_ref:"새 별칭",c_ref:"새 AP"})
+            initial=interests.preview_ap_aliases("alice",view,proposed,"replace")
+            with self.assertRaisesRegex(InterestRejected,"stale_ap_alias_backup"):
+                interests.restore_ap_aliases("bob",view,proposed,"replace",initial["revision"])
+            interests.set_ap_alias("alice",a_anchor,"동시 편집",view)
+            with self.assertRaisesRegex(InterestRejected,"stale_ap_alias_backup"):
+                interests.restore_ap_aliases("alice",view,proposed,"replace",initial["revision"])
+            self.assertIsNone(interests.ap_alias_lookup("alice")(physical_c))
+            valid=interests.preview_ap_aliases("alice",view,proposed,"replace")
+            with patch("awqm.user_interests.MAX_AP_ALIASES_PER_USER",2):
+                with self.assertRaisesRegex(InterestRejected,"ap_alias_limit_reached"):
+                    interests.restore_ap_aliases("alice",view,proposed,"replace",valid["revision"])
+            self.assertEqual(interests.ap_alias_lookup("alice")(physical_a),"동시 편집")
+            view.publish({},[(r.radio_id,1000) for r in (a,b)])
+            with self.assertRaisesRegex(InterestRejected,"stale_ap_alias_backup"):
+                interests.restore_ap_aliases("alice",view,proposed,"replace",valid["revision"])
+            partial=interests.preview_ap_aliases("alice",view,proposed,"replace")
+            result=interests.restore_ap_aliases("alice",view,proposed,"replace",partial["revision"])
+            self.assertEqual(result,{"changed":1,"unavailable":1})
+            self.assertEqual(interests.ap_alias_lookup("alice")(physical_a),"새 별칭")
+            self.assertEqual(interests.ap_alias_lookup("alice")(physical_b),"그대로")
+            self.assertIsNone(interests.ap_alias_lookup("alice")(physical_c))
+
+    def test_physical_ap_pin_backup_excludes_live_grants_and_legacy_radio_interests(self):
+        from awqm.ap_pin_backup import decode_pin_backup
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)
+            store=Store(path/"data",mode="diagnostic")
+            a,b=make_radio(1),make_radio(2)
+            store.save_batch([a,b])
+            view=DiagnosticView(store,lambda:1000,key=b"x"*32)
+            view.publish({},[(r.radio_id,1000) for r in (a,b)])
+            interests=UserInterests(path/"interests.db")
+            anchor=view.token(a.radio_id)
+            group=view.ap_radios(anchor,ap_fingerprint=interests.ap_fingerprint)["group_id"]
+            interests.add_ap("alice",group,anchor,view)
+            interests.add("alice",view.token(b.radio_id),view)
+            raw=interests.export_ap_pin_backup("alice",view)
+            ref,=decode_pin_backup(raw)
+            for value in (a.ap_id,b.ap_id,"alice",anchor,group,interests.ap_fingerprint(a.ap_id)):
+                self.assertNotIn(value.encode(),raw)
+            self.assertEqual(decode_pin_backup(interests.export_ap_pin_backup("bob",view)),())
+            self.assertEqual(interests.preview_ap_pin_backup("bob",view,raw)["unavailable"],1)
+            self.assertEqual(interests.preview_ap_pin_backup("alice",view,raw)["additions"],0)
+            self.assertTrue(interests.remove("alice",group,view)["removed"])
+            changed=interests.preview_ap_pin_backup("alice",view,raw)
+            self.assertEqual((changed["additions"],changed["unavailable"]),(1,0))
+            self.assertEqual(interests.list("alice",view)["total"],1)
+            with self.assertRaisesRegex(InterestRejected,"stale_ap_pin_backup"):
+                interests.restore_ap_pin_backup("bob",view,raw,changed["revision"])
+            self.assertEqual(interests.restore_ap_pin_backup("alice",view,raw,changed["revision"]),
+                             {"changed":1,"unavailable":0})
+            self.assertEqual({r["kind"] for r in interests.list("alice",view)["rows"]},{"aps","radios"})
+            self.assertTrue(interests.remove("alice",group,view)["removed"])
+            view.publish({},available=False)
+            missing=interests.preview_ap_pin_backup("alice",view,raw)
+            self.assertEqual((missing["additions"],missing["unavailable"]),(0,1))
+            self.assertNotEqual(changed["revision"],missing["revision"])
+            for invalid in (b'{"version":1,"apPins":["nope"]}',
+                            json.dumps({"version":1,"apPins":[ref,ref]}).encode(),
+                            raw.replace(b'"version":1',b'"version":1,"version":1'),
+                            b'{"version":1,"apPins":[],"password":"private"}'):
+                with self.assertRaises(ValueError):
+                    decode_pin_backup(invalid)
+
     def test_ap_sibling_rebinding_rotation_and_unpublished_removal(self):
         from dataclasses import replace
         with tempfile.TemporaryDirectory() as root:
@@ -69,12 +221,17 @@ class UserInterestsUnitTests(unittest.TestCase):
             restarted = publication("second", [sibling], b"b"*32)
             row, = interests.list("alice", restarted)["rows"]
             self.assertEqual(row["kind"], "aps")
+            self.assertEqual(row["controller"], sibling.controller)
+            conflict = publication("conflict", [radio, replace(sibling, controller="other-wlc")], b"c"*32)
+            both, = interests.list("alice", conflict)["rows"]
+            self.assertIsNone(both["controller"])
             self.assertNotEqual(row["id"], group)
             self.assertEqual(row["anchor"], restarted.token(sibling.radio_id))
             self.assertEqual(row["id"], restarted.ap_radios(row["anchor"], ap_fingerprint=interests.ap_fingerprint)["group_id"])
             restarted.publish({}, available=False)
             stale, = interests.list("alice", restarted)["rows"]
             self.assertFalse(stale["currently_published"])
+            self.assertIsNone(stale["controller"])
             self.assertEqual(stale["anchor"], row["anchor"])
             self.assertFalse(interests.remove("bob", row["id"], restarted)["removed"])
             empty = publication("empty", [], b"b"*32)
@@ -240,6 +397,83 @@ class UserInterestsHTTPTests(unittest.TestCase):
                 alice_h, alice_csrf = login("alice")
                 bob_h, bob_csrf = login("bob")
 
+                alias_path="/api/observations/ap-alias"
+                def alias_headers(headers):
+                    _, _, page=req("GET","/",headers=headers)
+                    view_id=page.decode().split('data-session-view="',1)[1].split('"',1)[0]
+                    return {**headers,"X-AWQM-View":view_id}
+                alice_alias_h, bob_alias_h=alias_headers(alice_h), alias_headers(bob_h)
+                alias_data=urlencode({"csrf":alice_csrf,"anchor":tok,"label":"회의실 3층"})
+                self.assertEqual(req("POST",alias_path,alias_data,{**form,**alice_h})[0],401)
+                self.assertEqual(req("POST",alias_path,alias_data,{**form,**bob_alias_h})[0],401)
+                self.assertEqual(req("POST",alias_path,alias_data,{**form,**alice_alias_h,"Origin":"https://different.invalid"})[0],403)
+                st, hdrs, body=req("POST",alias_path,alias_data,{**form,**alice_alias_h})
+                self.assertEqual(st,200)
+                self.assertEqual(hdrs["Cache-Control"],"no-store")
+                self.assertEqual(json.loads(body),{"changed":True})
+                read_path=alias_path+"?"+urlencode({"anchor":tok})
+                self.assertEqual(req("GET",read_path,headers=alice_h)[0],401)
+                self.assertEqual(json.loads(req("GET",read_path,headers=alice_alias_h)[2]),{"label":"회의실 3층"})
+                self.assertEqual(json.loads(req("GET",read_path,headers=bob_alias_h)[2]),{"label":None})
+                self.assertEqual(req("POST",alias_path,urlencode({"csrf":alice_csrf,"anchor":"0"*32,"label":"새 별칭"}),
+                                     {**form,**alice_alias_h})[0],404)
+                backup_path="/api/settings/ap-alias-backup"
+                self.assertEqual(req("GET",backup_path,headers=alice_h)[0],401)
+                code,hdr,backup=req("GET",backup_path,headers=alice_alias_h)
+                self.assertEqual(code,200)
+                self.assertEqual(hdr["Cache-Control"],"no-store")
+                self.assertEqual(list(json.loads(backup)["aliases"].values()),["회의실 3층"])
+                self.assertNotIn(r1.ap_id.encode(),backup)
+                selection=urlencode({"csrf":alice_csrf,"mode":"replace","selection":backup.decode()})
+                self.assertEqual(req("POST",backup_path,selection,{**form,**bob_alias_h})[0],401)
+                self.assertEqual(req("POST",backup_path,selection,{**form,**alice_alias_h,"Origin":"https://different.invalid"})[0],403)
+                self.assertEqual(req("POST",backup_path,urlencode({"csrf":alice_csrf,"mode":"replace",
+                    "selection":'{"version":1,"aliases":{},"password":"not-an-alias"}'}),{**form,**alice_alias_h})[0],400)
+                oversized=json.dumps({"version":1,"aliases":{f"{i:064x}":"A" for i in range(11)}})
+                self.assertEqual(req("POST",backup_path,urlencode({"csrf":alice_csrf,"mode":"replace",
+                    "selection":oversized}),{**form,**alice_alias_h})[0],400)
+                foreign=urlencode({"csrf":bob_csrf,"mode":"replace","selection":backup.decode()})
+                out=json.loads(req("POST",backup_path,foreign,{**form,**bob_alias_h})[2])
+                self.assertEqual((out["changes"],out["unavailable"]),(0,1))
+                self.assertNotIn("회의실",json.dumps(out,ensure_ascii=False))
+                stale=json.loads(req("POST",backup_path,selection,{**form,**alice_alias_h})[2])
+                self.assertEqual(stale["changes"],0)
+                different=urlencode({"csrf":alice_csrf,"anchor":tok,"label":"수정 후"})
+                self.assertEqual(req("POST",alias_path,different,{**form,**alice_alias_h})[0],200)
+                def apply_backup(revision):
+                    return req("POST",backup_path,selection+"&"+urlencode({"revision":revision}),{**form,**alice_alias_h})
+                self.assertEqual(apply_backup(stale["revision"])[0],409)
+                preview=json.loads(req("POST",backup_path,selection,{**form,**alice_alias_h})[2])
+                self.assertEqual(preview["changes"],1)
+                self.assertEqual(json.loads(req("GET",read_path,headers=alice_alias_h)[2])["label"],"수정 후")
+                self.assertEqual(json.loads(apply_backup(preview["revision"])[2]),{"changed":1,"unavailable":0})
+                self.assertEqual(json.loads(req("GET",read_path,headers=alice_alias_h)[2])["label"],"회의실 3층")
+                clear=urlencode({"csrf":alice_csrf,"anchor":tok,"label":""})
+                self.assertEqual(req("POST",alias_path,clear,{**form,**alice_alias_h})[0],200)
+                self.assertEqual(json.loads(req("GET",read_path,headers=alice_alias_h)[2]),{"label":None})
+
+                pin_path="/api/settings/ap-pin-backup"
+                group=view.ap_radios(tok,ap_fingerprint=interests.ap_fingerprint)["group_id"]
+                interests.add_ap("alice",group,tok,view)
+                st,headers,raw=req("GET",pin_path,headers=alice_alias_h)
+                self.assertEqual(st,200)
+                self.assertEqual(headers["Cache-Control"],"no-store")
+                self.assertEqual(len(json.loads(raw)["apPins"]),1)
+                self.assertNotIn(group.encode(),raw)
+                self.assertEqual(req("GET",pin_path,headers=alice_h)[0],401)
+                self.assertEqual(json.loads(req("GET",pin_path,headers=bob_alias_h)[2]),{"version":1,"apPins":[]})
+                interests.remove("alice",group,view)
+                pin_data=urlencode({"csrf":alice_csrf,"selection":raw.decode()})
+                self.assertEqual(req("POST",pin_path,pin_data,{**form,**bob_alias_h})[0],401)
+                self.assertEqual(req("POST",pin_path,pin_data,{**form,**alice_alias_h,"Origin":"https://different.invalid"})[0],403)
+                plan=json.loads(req("POST",pin_path,pin_data,{**form,**alice_alias_h})[2])
+                self.assertEqual((plan["additions"],plan["unavailable"]),(1,0))
+                self.assertEqual(interests.list("alice",view)["total"],0)
+                confirmed=pin_data+"&"+urlencode({"revision":plan["revision"]})
+                self.assertEqual(json.loads(req("POST",pin_path,confirmed,{**form,**alice_alias_h})[2]),
+                                 {"changed":1,"unavailable":0})
+                self.assertEqual(req("POST",pin_path,confirmed,{**form,**alice_alias_h})[0],409)
+                interests.remove("alice",group,view)
                 # Invalid CSRF rejected.
                 self.assertEqual(req("POST", "/api/interests/add",
                                      urlencode({"csrf": "bad", "id": tok}), {**form, **alice_h})[0], 401)

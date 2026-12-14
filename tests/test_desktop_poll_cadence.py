@@ -39,6 +39,7 @@ class DesktopCadenceTests(unittest.TestCase):
         class Shell(FixtureSession):
             def run(self, name, **kwargs):
                 reading = timeline[-1]
+                reading.setdefault("commands", []).append(name)
                 clock.now += 1 if name in device_monitor.PERIODS or name==MEMORY else reading["optional_duration"]
                 reading["last_reply"] = clock.now
                 return self.responses.get(name,"fixture")
@@ -85,7 +86,9 @@ class DesktopCadenceTests(unittest.TestCase):
     def test_store_time_consumes_idle_gap_and_next_due_matches_actual_dispatch(self):
         rounds,waits,published = self.trial([{"after":6},{"after":6}])
         self.assertEqual(rounds[1]["start"]-rounds[0]["start"],60)
-        self.assertEqual(waits[0],46.5)
+        self.assertEqual(waits[0],48.5)
+        self.assertEqual([[c for c in r["commands"] if c in device_monitor._HEAVY_COMMANDS] for r in rounds],
+                         [[device_monitor.INVENTORY],[device_monitor.ASSOCIATION]])
         self.assertEqual(published[0]["next"],1000+rounds[1]["start"])
         cpu = next(s for s in published[0]["sources"] if s["command"]==CPU)
         self.assertEqual(cpu["next_due_at"],published[0]["next"])
@@ -93,7 +96,7 @@ class DesktopCadenceTests(unittest.TestCase):
     def test_normal_supplemental_replies_keep_round_start_cadence(self):
         rounds,waits,published = self.trial([{"before":3,"optional":2,"duration":7,"after":10},{}])
         self.assertEqual(rounds[1]["start"]-rounds[0]["start"],60)
-        self.assertEqual(waits[0],25.5)
+        self.assertEqual(waits[0],27.5)
         self.assertEqual(published[0]["next"],1000+rounds[1]["start"])
 
     def test_late_final_wire_reply_keeps_fifteen_seconds_of_quiet(self):
@@ -106,17 +109,17 @@ class DesktopCadenceTests(unittest.TestCase):
 
     def test_persistence_overrun_dispatches_once_and_then_schedules_from_new_read(self):
         rounds,waits,published = self.trial([{"after":130},{},{}])
-        self.assertEqual(waits[:2],[0,56.5])
+        self.assertEqual(waits[:2],[0,55.5])
         self.assertEqual(published[0]["next"],published[0]["at"])
         self.assertEqual(rounds[2]["start"]-rounds[1]["start"],60)
 
     def test_interval_change_during_persistence_and_cancel_during_wait(self):
         rounds,waits,published = self.trial([{"after":20,"set_interval":120},{},{}],update_on_publish=True)
-        self.assertEqual(waits[:2],[92.5,56.5])
+        self.assertEqual(waits[:2],[94.5,55.5])
         self.assertEqual(rounds[1]["start"],published[0]["next"]-1000)
         rounds,waits,_ = self.trial([{"after":2},{}],cancelled=True)
         self.assertEqual(len(rounds),1)
-        self.assertEqual(waits,[50.5])
+        self.assertEqual(waits,[52.5])
 
     def test_short_injected_interval_does_not_inherit_production_cooldown(self):
         rounds, waits, published = self.trial([{}, {}], interval=.25)

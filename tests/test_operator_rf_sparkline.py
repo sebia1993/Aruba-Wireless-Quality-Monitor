@@ -38,3 +38,36 @@ assert.equal(quickRfHistory({id:"a".repeat(32),observed_at:86400},2,90000),null)
         result = subprocess.run(["node", "-e", script], cwd=Path(__file__).resolve().parents[1],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_range_stats_use_true_maximum_and_exact_weighted_buckets(self):
+        script=r"""
+const assert=require("node:assert/strict");
+global.window={};
+require("./awqm/static/diagnostic-charts.js");
+const {historyRangeStats}=window.AwqmDiagnosticCharts;
+const raw={resolution:"raw",start:100,end:200,rows:[
+  {observed_at:109,utilization:99,interference:99},
+  {observed_at:110,utilization:0,interference:0},
+  {observed_at:120,utilization:50,interference:100},
+  {observed_at:125,utilization:null,interference:1000},
+  {observed_at:130,utilization:100,interference:100},
+]};
+const rr=historyRangeStats(raw,110,130);
+assert.deepEqual(rr.utilization,{samples:2,average:25,maximum:50});
+assert.deepEqual(rr.interference,{samples:2,average:50,maximum:100});
+assert.equal(historyRangeStats(raw,131,140).utilization.average,null);
+assert.equal(historyRangeStats(raw,131,131),null);
+const up=(bucket,valid,utilization_avg,utilization_max,interference_avg)=>
+  ({bucket,valid,observed:valid,utilization_avg,utilization_max,interference_avg});
+const buckets={resolution:"5m",start:0,end:1500,rows:[
+  up(0,3,100,100,100),up(300,1,10,12,5),up(600,3,30,58,25),
+  up(900,4,100,100,100),
+]};
+const avg=historyRangeStats(buckets,250,1000);
+assert.deepEqual(avg.utilization,{samples:4,average:25,maximum:58});
+assert.deepEqual(avg.interference,{samples:4,average:20,maximum:null});
+assert.equal(avg.excludedBoundaryRows,2);
+"""
+        result=subprocess.run(["node","-e",script],cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)

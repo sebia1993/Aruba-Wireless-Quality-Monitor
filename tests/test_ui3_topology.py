@@ -266,3 +266,21 @@ class PublicationBoundaryTests(unittest.TestCase):
                              controller_status=[{"id": "w1", "cpu": 0, "cpu_observed_at": stamp,
                                                  "last_success_at": 1000, "cpu_interval_seconds": 120}])
             self.assertEqual(data["controllers"][0]["resource_collection"]["cpu_status"], status)
+
+
+    def test_wlc_card_only_publishes_current_scalar_timing(self):
+        self.view.publish({"expected_controllers": 1, "coherent_controllers": 1, "mapped_radios": 0}, ())
+        status = {"id":"w1", "connection":"SSH 인증 성공", "cpu":0, "cpu_observed_at":990,
+                  "cpu_reply_ms":125, "cpu_reply_at":990, "next_due_at":1030}
+        def read(**changes):
+            return summarize(self.view, {}, source="desktop", registered_controllers=["w1"],
+                             controller_status=[{**status, **changes}])["controllers"][0]["card_timing"]
+        self.assertEqual(read(), {"cpu_reply_ms":125, "cpu_reply_valid_until":1170, "next_due_at":1030})
+        self.assertEqual(read(connection="인증 실패"), {})
+        self.assertEqual(read(paused=True), {})
+        for invalid in (True, -1, 90001, "100"):
+            self.assertNotIn("cpu_reply_ms", read(cpu_reply_ms=invalid))
+        self.assertNotIn("cpu_reply_ms", read(cpu_reply_at=1001))
+        self.assertNotIn("cpu_reply_ms", read(cpu_reply_at=800))
+        self.assertNotIn("cpu_reply_ms", read(cpu_observed_at=800))
+        self.assertNotIn("next_due_at", read(next_due_at=float("inf")))

@@ -49,6 +49,149 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertTrue(session.closed)
         return monitor.state("WLC-1")
 
+    def test_routine_ap_client_drop_uses_complete_same_wlc_sources(self):
+        session = Session()
+        session.host_key_fingerprint = "SHA256:APDROP_TEST"
+        inv = "show ap database long"
+        active = "show ap active details"
+        assoc = "show ap association"
+        name, wired = session.ap, "02:00:00:00:00:01"
+        session.responses[inv] = table("AP Database",
+            ["Name", "AP Type", "IP Address", "Status", "Switch IP", "Wired MAC Address"],
+            [[name, "535", "192.0.2.11", "Up 1d", "192.0.2.1", wired]], "Total APs:1")
+
+        def reports(count):
+            return {
+                active: table("Active AP Table", ["Name", "IP Address", "Cluster Role",
+                    "Radio 0 Band Ch/EIRP/MaxEIRP/Clients"], [
+                    [name, "192.0.2.11", "A", f"AP:5GHz-HE:44+/18/24/{count}"]], "Num APs:1"),
+                assoc: table("Association Table", ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"], [
+                    [name, "02:ff:00:01:00:01", f"02:00:00:01:00:{i:02x}", "y", "y", "DEMO", "WAB"]
+                    for i in range(1, count+1)], f"Num Clients:{count}"),
+            }
+
+        session.responses.update(reports(12))
+        monitor = self.monitor(lambda device, password, *, stopped: session, interval=.10)
+        published = threading.Event()
+        from awqm.ap_stability import APClientDropHistory
+        original = APClientDropHistory.record
+
+        def recording(history, samples, stamp):
+            original(history, samples, stamp)
+            if samples.get(wired, (None, None))[1] == 12 and not published.is_set():
+                session.responses = {**session.responses, **reports(5)}
+                published.set()
+
+        with patch.object(APClientDropHistory, "record", recording):
+            self.assertEqual(monitor.start(profile(), "fixture").result(3), "success")
+            self.assertTrue(published.wait(3), [(x["command"],x["status"],x.get("reason_code")) for x in monitor.state("WLC-1")["sources"]])
+            until(lambda: (monitor.ap_stability_evidence("WLC-1", wired) or (None, None))[1] == (12,5))
+            session.responses[assoc] += "\n(LAB) #show ap database long\n" + session.responses[inv]
+            until(lambda: any(s["command"] == assoc and s["status"] == "parse_error"
+                              for s in monitor.state("WLC-1")["sources"]))
+            self.assertIsNone((monitor.ap_stability_evidence("WLC-1", wired) or (None, None))[1])
+            self.assertNotIn(wired, str(monitor.tray_metadata(("WLC-1",))))
+            self.assertTrue(all(cmd in session.responses for cmd in session.calls))
+
+    def test_idle_reports_require_corroborated_routine_samples_and_reset_on_cpu_guard(self):
+        from awqm.ap_stability import APIdleDuration
+
+        session = Session()
+        session.host_key_fingerprint = "SHA256:IDLE_FIXTURE"
+        wired = "02:00:00:00:00:01"
+        session.responses["show ap database long"] = table("AP Database",
+            ["Name", "AP Type", "IP Address", "Status", "Switch IP", "Wired MAC Address"],
+            [[session.ap, "535", "192.0.2.11", "Up 1d", "192.0.2.1", wired]], "Total APs:1")
+        session.responses["show ap active details"] = table("Active AP Table",
+            ["Name", "IP Address", "Cluster Role", "Radio 0 Band Ch/EIRP/MaxEIRP/Clients"],
+            [[session.ap, "192.0.2.11", "A", "AP:5GHz-HE:44+/18/24/0"]], "Num APs:1")
+        session.responses["show ap association"] = table("Association Table",
+            ["Name", "bssid", "mac", "auth", "assoc", "essid", "Flags"], [], "Num Clients:0")
+
+        monitor = self.monitor(lambda *args, **kwargs: session, interval=.05)
+        with patch.object(APIdleDuration, "_MIN_SPAN", 0):
+            self.assertEqual(monitor.start(profile(), "fixture").result(3), "success")
+            until(lambda: bool(monitor.ap_idle_reports("WLC-1")))
+            self.assertEqual(monitor.ap_idle_reports("WLC-1"), ((session.ap, 0),))
+            self.assertEqual(monitor.ap_idle_reports("WLC-2"), ())
+            self.assertNotIn("_ap_idle_publication", monitor.state("WLC-1"))
+            self.assertNotIn(wired, str(monitor.ap_idle_reports("WLC-1")))
+            session.responses["show cpuload"] = "user 60%, system 10%, idle 30%"
+            until(lambda: monitor.state("WLC-1").get("cpu") == 70)
+            self.assertEqual(monitor.ap_idle_reports("WLC-1"), ())
+            monitor.stop("WLC-1")
+            self.assertEqual(monitor.ap_idle_reports("WLC-1"), ())
+
+    def test_routine_inventory_delta_is_published_then_cleared_by_cpu_protection(self):
+        session = Session()
+        session.host_key_fingerprint = "SHA256:INVENTORY_TEST"
+        command = "show ap database long"
+        source = session.responses[command]
+        self.assertIn("Total APs:1", source)
+        monitor = self.monitor(lambda *args, **kwargs: session, interval=.04)
+        with patch("awqm.device_monitor.local_period_seconds", return_value=.04):
+            monitor.start(profile(), "fixture").result(3)
+            until(lambda: bool(monitor.state("WLC-1")["next_poll_at"]))
+            self.assertIsNone(monitor.state("WLC-1")["ap_inventory_delta"])
+            until(lambda: monitor.state("WLC-1")["ap_inventory_delta"] == (0, 0))
+            session.responses[command] = table(
+                "AP Database", ["Name", "IP Address", "Status", "Wired MAC Address"], [], "Total APs:0",
+            )
+            until(lambda: monitor.state("WLC-1")["ap_inventory_delta"] == (0, 1))
+            self.assertNotIn("_ap_inventory_publication", monitor.state("WLC-1"))
+            session.responses["show cpuload"] = "user 60%, system 10%, idle 30%"
+            until(lambda: monitor.state("WLC-1").get("cpu") == 70)
+            self.assertIsNone(monitor.state("WLC-1")["ap_inventory_delta"])
+            monitor.stop("WLC-1")
+            self.assertIsNone(monitor.state("WLC-1")["ap_inventory_delta"])
+
+    def test_ap_down_reports_use_complete_inventory_without_radio_or_raw_keys(self):
+        session = Session()
+        session.host_key_fingerprint = "SHA256:AP_DOWN_TEST"
+        command = "show ap database long"
+        wire = "02:17:00:00:00:05"
+        cols = ["Name", "AP Type", "IP Address", "Status", "Switch IP", "Wired MAC Address"]
+        session.responses[command] = table("AP Database", cols, [
+            ["LAB-DOWN", "535", "192.0.2.51", "Down 8d", "192.0.2.1", wire],
+            ["LAB-WIPS", "AP-505", "192.0.2.52", "Down", "192.0.2.1", "02:17:00:00:00:06"],
+            ["02:17:00:00:00:07", "535", "192.0.2.53", "Down", "192.0.2.1", "02:17:00:00:00:07"],
+        ], "Total APs:3")
+        monitor = self.monitor(lambda *args, **kwargs: session, interval=.04)
+        with patch("awqm.device_monitor.local_period_seconds", return_value=.04):
+            monitor.start(profile(), "fixture").result(3)
+            until(lambda: bool(monitor.ap_down_reports("WLC-1")))
+            state = monitor.ap_down_reports("WLC-1")
+            self.assertEqual(state, (("LAB-DOWN", 0),))
+            self.assertEqual(monitor.ap_down_reports("WLC-2"), ())
+            self.assertNotIn(wire, str(state))
+            self.assertNotIn("_ap_down_publication", monitor.state("WLC-1"))
+            session.responses[command] = session.responses[command].replace("Total APs:3", "Total APs:4")
+            until(lambda: any(s["command"] == command and s["status"] != "parsed"
+                              for s in monitor.state("WLC-1")["sources"]))
+            self.assertEqual(monitor.ap_down_reports("WLC-1"), ())
+            monitor.stop("WLC-1")
+            self.assertEqual(monitor.ap_down_reports("WLC-1"), ())
+
+    def test_planned_mute_rates_are_per_exact_profile_and_collection_continues(self):
+        session = Session()
+        session.host_key_fingerprint = "SHA256:MAINTENANCE_TEST"
+        monitor = self.monitor(lambda *args, **kwargs: session, interval=.05)
+        first = profile()
+        moved = DeviceProfile(first.id, "192.0.2.100", first.username)
+        self.assertEqual(monitor.set_planned_maintenance(first, "1h"), 3600)
+        self.assertEqual(monitor.planned_maintenance_remaining(profile(2)), 0)
+        self.assertEqual(monitor.planned_maintenance_remaining(moved), 0)
+        monitor.start(first, "fixture").result(3)
+        until(lambda: bool(monitor.state(first.id)["next_poll_at"]))
+        self.assertGreater(len(session.calls), 1)
+        self.assertIsNone(monitor.tray_metadata((first.id,))[0]["collection_success"])
+        self.assertEqual(monitor.set_planned_maintenance(first, "off"), 0)
+        until(lambda: bool(monitor.tray_metadata((first.id,))[0]["collection_success"]))
+        monitor.set_planned_maintenance(first, "4h")
+        # Registered-profile replacement deletes the old clock.
+        monitor.forget(first.id)
+        self.assertEqual(monitor.planned_maintenance_remaining(first), 0)
+
     def test_manual_retry_wakes_only_the_existing_selected_session(self):
         sessions = {i: Session(i) for i in (1, 2)}
         starts = []
@@ -240,7 +383,9 @@ class DeviceMonitorTests(unittest.TestCase):
         self.assertEqual(dict(zip(cols, rows[0]))["활성 연결 수"], "미측정")
 
     def test_unknown_or_high_cpu_performs_only_the_cpu_command(self):
-        for raw, value in (("user 60%, system 10%, idle 30%", "70"), ("unexpected", "미측정"),
+        for raw, value in (("user 60%, system 10%, idle 30%", "70"),
+                           ("user 74%, system 10%, idle 16%", "84"),
+                           ("user 75%, system 10%, idle 15%", "85"), ("unexpected", "미측정"),
                            ("% Permission denied", "미측정"), ("% Invalid command", "미측정")):
             with self.subTest(raw=raw):
                 s = Session()
@@ -249,6 +394,62 @@ class DeviceMonitorTests(unittest.TestCase):
                 self.assertEqual(s.calls, ["show hostname", "show cpuload"])
                 self.assertIn(("CPU 이용률(%)", value), state["tables"]["장비"][1])
                 self.assertIn("보호", state["cli"])
+
+    def test_daily_cpu_peak_tray_uses_auth_scope_and_excludes_adhoc_samples(self):
+        session = Session()
+        session.host_key_fingerprint = "fixture-cpu-key"
+        cpu = "show cpuload"
+        session.responses[cpu] = "user 60%, system 10%, idle 30%"
+        monitor = self.monitor(lambda *args, **kwargs: session)
+        monitor.start(profile(), "fixture")
+        until(lambda: monitor.state("WLC-1")["next_poll_at"] is not None)
+        self.assertEqual(session.calls, ["show hostname", cpu])
+        metadata = monitor.tray_metadata(("WLC-1",))[0]
+        self.assertEqual(metadata["daily_cpu_peak"]["peak_percent"], 70)
+        self.assertEqual(metadata["daily_cpu_peak"]["peak_at"], metadata["cpu_reply_at"])
+        self.assertEqual(metadata["routine_cpu"], (70, metadata["cpu_reply_at"]))
+        self.assertNotIn("_routine_cpu", monitor.state("WLC-1"))
+        self.assertNotIn("fixture-cpu-key", str(metadata["daily_cpu_peak"]))
+        self.assertNotIn("daily_cpu_peak", monitor.state("WLC-1"))
+        with monitor._lock:
+            monitor._states["WLC-1"]["host_key_fingerprint"] = "different-key"
+        self.assertIsNone(monitor.tray_metadata(("WLC-1",))[0].get("daily_cpu_peak"))
+        history = _ObservationHistory()
+        with patch.object(monitor, "_publish"):
+            monitor._poll(profile(), session, threading.Event(), once=True, history=history)
+        self.assertIsNone(history.daily_cpu_peak.snapshot(int(time.time())))
+
+    def test_collection_success_window_counts_real_cpu_and_excludes_gated_commands(self):
+        session = Session()
+        session.responses["show cpuload"] = "user 74%, system 10%, idle 16%"
+        monitor = self.monitor(lambda *args, **kwargs: session)
+        monitor.start(profile(), "fixture")
+        until(lambda: monitor.state("WLC-1")["next_poll_at"] is not None)
+        self.assertEqual(session.calls, ["show hostname", "show cpuload"])
+        rate = monitor.tray_metadata(("WLC-1",))[0]["collection_success"]
+        self.assertEqual(rate, {"successes": 1, "attempts": 1, "window_seconds": 3600})
+
+    def test_routine_collection_failure_window_classifies_timeout(self):
+        from awqm.ssh_shell import ShellPromptTimeout
+
+        class TimedOut(Session):
+            def run(self, name, **kwargs):
+                if name == "show ap radio-summary":
+                    raise ShellPromptTimeout("synthetic private reason")
+                return super().run(name, **kwargs)
+
+        session = TimedOut()
+        session.host_key_fingerprint = "SHA256:FAILURE_FIXTURE"
+        monitor = self.monitor(lambda *args, **kwargs: session, interval=.25)
+        monitor.start(profile(), "fixture").result(3)
+        until(lambda: any(
+            item.get("collection_failures") and item["collection_failures"]["total"]
+            for item in monitor.tray_metadata(("WLC-1",))
+        ))
+        data = monitor.tray_metadata(("WLC-1", "WLC-2"))
+        self.assertEqual(data[0]["collection_failures"]["top"], [{"category": "timeout", "count": 1}])
+        self.assertIsNone(data[1].get("collection_failures"))
+        self.assertNotIn("synthetic private reason", str(data))
 
     def test_periodic_uses_one_login_and_refreshes_until_stopped(self):
         opened = []
@@ -270,7 +471,7 @@ class DeviceMonitorTests(unittest.TestCase):
     def test_lost_transport_retains_last_observations_with_a_stale_label(self):
         class Dropped(Session):
             def run(self, name, **kwargs):
-                if name == "show cpuload" and name in self.calls:
+                if name == "show cpuload" and self.calls.count(name) >= 3:
                     raise OSError("fixture disconnected")
                 return super().run(name, **kwargs)
 
@@ -279,6 +480,7 @@ class DeviceMonitorTests(unittest.TestCase):
         until(lambda: monitor.state("WLC-1").get("retry_at") is not None)
         state = monitor.state("WLC-1")
         self.assertTrue(state["stale"])
+        self.assertGreater(state["last_transport_failure_at"],0)
         self.assertIn("통신 실패", state["cli"])
         self.assertIn("DEMO-AP-001", str(state["tables"]["AP"]))
         self.assertIn("DEMO-STAFF", str(state["tables"]["SSID / BSSID"]))

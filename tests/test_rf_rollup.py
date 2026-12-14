@@ -10,6 +10,42 @@ from test_rf_cluster_analysis import row
 
 
 class RollupTests(unittest.TestCase):
+    def test_business_rank_keeps_only_weekday_09_inclusive_18_exclusive(self):
+        from datetime import datetime
+
+        def ts(date_time):
+            return int(datetime.fromisoformat(f"2026-12-{date_time}+09:00").timestamp())
+
+        def sample(date_time, value):
+            return row("utilization",value,ts(date_time))
+
+        points = [sample("11T08:59:59",99), sample("11T09:00:00",10),
+                  sample("11T09:01:00",20), sample("11T17:59:59",80),
+                  sample("11T18:00:00",100), sample("12T10:00:00",94),
+                  sample("13T10:00:00",95), sample("14T09:00:00",50)]
+        start, end = ts("11T08:00:00"), ts("14T10:00:00")
+        with closing(sqlite3.connect(":memory:")) as db, db:
+            raw = RawHistory(db)
+            roll = Rollups(raw)
+            raw.save(points,membership_at=lambda *_:"A")
+            def rank(**kw):
+                return roll.rank(group="A",band="5GHz",start=start,end=end,
+                                 business_hours=True,include_meta=True,**kw)
+            observed = rank(max_step=0)
+            metric = observed["utilization"][0]
+            self.assertEqual(metric["utilization"]["count"],4)
+            self.assertEqual(metric["utilization"]["mean"],40)
+            self.assertEqual(metric["utilization"]["p95"],80)
+            self.assertEqual(metric["utilization"]["peak"]["at"],ts("11T17:59:59"))
+            self.assertEqual(metric["observed_seconds"],60)
+            for t in ("11T08:00:00","11T09:00:00","11T17:00:00","11T18:00:00",
+                      "12T10:00:00","13T10:00:00","14T09:00:00"):
+                roll.build(group="A",band="5GHz",bucket=ts(t),step=3600,watermark=end)
+            self.assertEqual(rank(max_step=86400)["utilization"],observed["utilization"])
+            weekend=roll.rank(group="A",band="5GHz",start=ts("12T00:00:00"),
+                              end=ts("14T00:00:00"),business_hours=True)
+            self.assertEqual(weekend["utilization"],[])
+
     def test_group_peak_uses_exact_same_historical_members_at_each_event(self):
         def members(at):
             return {"a","b"} if at<110 else {"a","c"}

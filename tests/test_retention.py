@@ -271,5 +271,9 @@ class RetentionTests(unittest.TestCase):
             self.assertTrue((restored/"web-audit.db").exists())
             r=Retention(s,backup,audit_path).run(T+366*86400,dst.name)
             self.assertEqual(r["audit_deleted"],1)
-            self.assertEqual(a.summary()["events"],1)
+            # Only the retired login was deleted. The published archive
+            # predates its completion event, which belongs to the live journal.
+            self.assertEqual(a.summary()["events"],2)
+            self.assertEqual([row["event"] for row in a.recent_settings()],
+                             ["verified_backup_completed"])
             self.assertTrue(dst.exists())

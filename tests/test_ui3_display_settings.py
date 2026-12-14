@@ -137,6 +137,26 @@ class DisplaySettings(unittest.TestCase):
             self.assertEqual(service_groups(cfg), ({}, True))
         self.assertEqual(self.groups()["groups"], [PAIR])
 
+    def test_site_labels_are_projected_without_establishing_topology(self):
+        self.save([PAIR])
+        state = self.web.dispatch({"action": "wlc_sites"})
+        self.web.dispatch({"action": "set_wlc_sites", "group_names": {"WLC-1":"본관", "WLC-3":"본관"},
+                           "revision": state["revision"]})
+        view = DiagnosticView(Store(self.root/"site-test", mode="diagnostic"), lambda: 1000, key=b"test")
+        view.publish({"expected_controllers": 4, "coherent_controllers": 0, "mapped_radios": 0}, ())
+        data = self.web.operations.overview(view, {})
+        rows = {row["id"]: row for row in data["controllers"]}
+        self.assertEqual(rows["WLC-1"]["group_name"], "본관")
+        self.assertEqual(rows["WLC-3"]["group_name"], "본관")
+        self.assertNotIn("group_name", rows["WLC-2"])
+        self.assertEqual(rows["WLC-1"]["display_group"]["name"], "본관 HA")
+        self.assertFalse(data["topology"]["links"])
+        self.assertFalse(self.logins)
+        self.web.dispatch({"action": "prepare_handoff"})
+        with self.assertRaises(RuntimeError):
+            self.web.dispatch({"action":"set_wlc_sites", "group_names":{},
+                               "revision": self.profiles.wlc_sites()["revision"]})
+
     def test_preferences_merge_in_user_profile_and_validate(self):
         store = self.profiles
         self.assertEqual(self.web.dispatch({"action": "display_preferences"}), {})
@@ -178,6 +198,27 @@ class DisplaySettings(unittest.TestCase):
         second.set_display_preferences({"columns": {}})
         self.assertEqual(first.display_preferences(), {"theme": "light", "columns": {}})
 
+    def test_local_session_and_origin_required_for_site_writes(self):
+        token = "synthetic-only"
+        with desktop_server(0, settings_token=token, devices=self.web) as http:
+            worker = threading.Thread(target=http.serve_forever, daemon=True)
+            worker.start()
+            try:
+                origin = f"http://127.0.0.1:{http.server_port}"
+                payload = {"action":"set_wlc_sites", "group_names":{"WLC-1":"본관"},
+                           "revision":self.profiles.wlc_sites()["revision"]}
+                for claimed_origin, secret, expected in (("https://invalid.example", token, 403),
+                                                           (origin, "wrong", 403), (origin, token, 200)):
+                    with closing(HTTPConnection("127.0.0.1", http.server_port, timeout=5)) as conn:
+                        conn.request("POST", "/api/desktop/devices", body=json.dumps(payload), headers={
+                            "Origin":claimed_origin, "X-AWQM-Settings":secret, "Content-Type":"application/json"})
+                        self.assertEqual(conn.getresponse().status, expected)
+                    self.assertEqual(self.profiles.wlc_sites()["group_names"],
+                                     payload["group_names"] if expected == 200 else {})
+            finally:
+                http.shutdown()
+                worker.join()
+
     def test_local_session_and_origin_required_for_group_writes(self):
         token = "synthetic-only"
         with desktop_server(0, settings_token=token, devices=self.web) as http:
@@ -197,6 +238,57 @@ class DisplaySettings(unittest.TestCase):
                     finally:
                         conn.close()
                     self.assertEqual(self.groups()["groups"], [PAIR] if expected == 200 else [])
+            finally:
+                http.shutdown()
+                worker.join()
+
+    def test_named_columns_restore_is_revision_guarded_and_preserves_unrelated_tables(self):
+        generic = {"version": 1, "order": ["id", "model"], "hidden": ["model"]}
+        old_ap = {"version": 1, "order": ["clients", "ap"], "hidden": []}
+        self.profiles.set_display_preferences({"theme": "light", "collapsed": True,
+                                               "columns": {"diagnostic-captures": generic, "obs-ap": old_ap}})
+        def read():
+            return self.web.dispatch({"action": "backup_observation_columns"})
+        def restore(columns, revision):
+            return self.web.dispatch({"action": "restore_observation_columns", "columns": columns, "revision": revision})
+        original = read()
+        self.assertEqual(set(original), {"columns", "revision"})
+        portable = original["columns"]
+        self.assertEqual(set(portable), {"obs-ap"})
+        self.assertEqual(portable["obs-ap"]["order"][:2], ["clients", "ap"])
+        self.assertIn("model", portable["obs-ap"]["hidden"])
+        self.assertNotIn("ap", portable["obs-ap"]["hidden"])
+        self.assertEqual(restore(portable, original["revision"]), {"ok": True, "changed": False})
+        self.assertEqual(self.profiles.display_preferences()["columns"]["obs-ap"], old_ap)
+        Profiles(self.root).set_display_preferences({"collapsed": False})
+        with self.assertRaisesRegex(ValueError, "새로"):
+            restore({}, original["revision"])
+        with self.assertRaises(ValueError):
+            restore({"diagnostic-captures": generic}, read()["revision"])
+        with self.assertRaises(ValueError):
+            restore({"obs-ap": {**portable["obs-ap"], "hidden": ["ap"]}}, read()["revision"])
+        self.assertEqual(read()["columns"], portable)
+        self.assertEqual(restore({}, read()["revision"]), {"ok": True, "changed": True})
+        self.assertEqual(self.profiles.display_preferences(),
+                         {"theme":"light","collapsed":False,"columns":{"diagnostic-captures":generic}})
+        self.assertEqual(self.logins, [])
+
+    def test_observation_column_restore_requires_admitted_origin_and_token(self):
+        token = "synthetic-only"
+        snap = getattr(self.profiles, "backup_observation_columns", lambda: {"revision": "0"*64})()
+        with desktop_server(0, settings_token=token, devices=self.web) as http:
+            worker = threading.Thread(target=http.serve_forever, daemon=True)
+            worker.start()
+            try:
+                origin = f"http://127.0.0.1:{http.server_port}"
+                payload = {"action":"restore_observation_columns", "columns":{}, "revision":snap["revision"]}
+                for claimed, secret, expected in (
+                        ("https://invalid.example", token, 403), (origin, "wrong", 403),
+                        (origin, token, 200)):
+                    with closing(HTTPConnection("127.0.0.1", http.server_port, timeout=5)) as conn:
+                        conn.request("POST", "/api/desktop/devices", body=json.dumps(payload), headers={
+                            "Origin":claimed,"X-AWQM-Settings":secret,"Content-Type":"application/json"})
+                        self.assertEqual(conn.getresponse().status, expected)
             finally:
                 http.shutdown()
                 worker.join()

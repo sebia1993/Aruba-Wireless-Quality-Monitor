@@ -205,6 +205,40 @@ class ClusterMonitor:
             return False
         return True
 
+    def verified_ap_owner_groups(self, frames, now):
+        """Return only mutually consistent registered connected cohorts.
+
+        The representative/display fallbacks are deliberately not evidence
+        for an AP transition. An unavailable cohort cannot turn into all WLCs.
+        """
+        claims, stamps = {}, {}
+        for source, own in self.targets.items():
+            if not (frames.get(source) or {}).get("connected"):
+                continue
+            reading = self._fresh(frames, source, MEMBERSHIP, now, MEMBERSHIP_MAX_AGE)
+            if not reading or not isinstance(reading.data, (list, tuple)):
+                continue
+            members = set()
+            for row in reading.data:
+                address = row.get("address")
+                slot = self.reverse.get(address)
+                if (slot is None or slot in members or row.get("state") != "CONNECTED"
+                        or row.get("type") != ("self" if address == own else "peer")):
+                    break
+                members.add(slot)
+            else:
+                if source in members and len(members) >= 2:
+                    claims[source] = frozenset(members)
+                    stamps[source] = reading.observed_at
+        groups = []
+        for members in set(claims.values()):
+            if (all(claims.get(slot) == members for slot in members)
+                    and all(not peers & members or peers == members for peers in claims.values())
+                    and max(stamps[slot] for slot in members) - min(stamps[slot] for slot in members)
+                        <= PEER_DISPLAY_ALIGNMENT):
+                groups.append(tuple(sorted(members)))
+        return tuple(sorted(groups))
+
     def _observed_groups(self,frames,now):
         """Discover disjoint cluster groups from fresh CONNECTED memberships without exposing IPs."""
         obs_ips={}

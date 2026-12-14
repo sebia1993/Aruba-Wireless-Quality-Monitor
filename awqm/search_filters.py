@@ -1,6 +1,7 @@
 """Public diagnostic filters and transient approved AP inventory search metadata."""
 from collections import Counter, defaultdict
 import re
+import unicodedata
 
 _CONTROLLER = re.compile(r"[A-Za-z0-9_.-]{1,64}", re.ASCII)
 _CHANNEL_QUERY = re.compile(r"ch\s*([1-9][0-9]{0,2})", re.ASCII)
@@ -28,6 +29,39 @@ def query_channel(query):
     parsed = _CHANNEL_QUERY.fullmatch(query.strip())
     channel = int(parsed[1]) if parsed else 0
     return channel if 1 <= channel <= 233 else None
+
+
+_AP_DASHES = str.maketrans("", "", "-‐‑‒–—−")
+_CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_CHO_JAMO = str.maketrans({chr(0x1100+i): ch for i, ch in enumerate(_CHO)})
+_AP_WORD = re.compile(r"[a-z0-9가-힣]{2,128}", re.ASCII)
+
+
+def ap_name_matcher(query):
+    """Literal first; smart lookup applies only to an already-visible AP name."""
+    term = unicodedata.normalize("NFC", query).strip().casefold()
+    plain = term.translate(_AP_DASHES)
+    initials = "".join(plain.split()).translate(_CHO_JAMO)
+    choseong = len(initials) >= 2 and all(ch in _CHO for ch in initials)
+    compact = bool(_AP_WORD.fullmatch(plain)) and query_channel(term) is None
+
+    def match(name):
+        if not term or not isinstance(name, str):
+            return False
+        value = unicodedata.normalize("NFC", name).casefold()
+        if term in value:
+            return True
+        if not (compact or choseong):
+            return False
+        value = value.translate(_AP_DASHES)
+        if compact and plain in value:
+            return True
+        if choseong:
+            projected = "".join(_CHO[(ord(ch)-0xAC00)//588] if "가" <= ch <= "힣" else ch
+                                for ch in value if not ch.isspace()).translate(_CHO_JAMO)
+            return initials in projected
+        return False
+    return match
 
 
 def matches(row, controller="", band=""):

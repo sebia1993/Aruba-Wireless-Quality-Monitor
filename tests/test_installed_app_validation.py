@@ -28,24 +28,29 @@ class InstalledLoopbackTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "^Unexpected device command$"):
                 fixture.supplemental_reply(name, {})
 
-    def test_packaged_core_reads_do_not_wait_for_or_accept_memory(self):
+    def test_packaged_core_requires_memory_after_cpu_and_radio_and_one_heavy_read(self):
         from tools import device_settings_validation as fixture
         from tools.ssh_validation import USER
 
-        commands = ["show hostname", *fixture.READ_ONLY_COMMANDS]
+        first_round = [
+            "show cpuload", "show ap radio-summary", "show memory",
+            "show ap active details", "show ap database long",
+        ]
+        commands = ["show hostname", *first_round]
         session = SimpleNamespace(expected_probe=["show hostname"], commands=commands,
                                   attempts=[USER], shell_requests=1)
-        with patch.object(fixture, "wait_for", side_effect=lambda _description, probe: (
+        with patch.object(fixture, "wait_for", side_effect=lambda _description, probe, **_kwargs: (
             result if (result := probe()) else self.fail("Unexpected wire command requirement")
         )):
             self.assertIs(fixture.collected([session], 0, "missing collection"), session)
-            commands.append(fixture.LOCAL_MEMORY_POLL[0])
-            with self.assertRaisesRegex(RuntimeError, "memory"):
-                fixture.collected([session], 0, "missing collection")
+        leaked = SimpleNamespace(expected_probe=session.expected_probe,
+                                 commands=commands + ["show ap bss-table"])
+        with self.assertRaisesRegex(RuntimeError, "staggered"):
+            fixture.check_initial_core_wire(leaked)
         rows = [(name, "조회 성공") for name in fixture.READ_ONLY_COMMANDS]
-        rows.append((fixture.LOCAL_MEMORY_POLL[0], "사용자 설정으로 미수집"))
+        rows.append(("show memory", "조회 성공"))
         fixture.check_core_command_rows(rows)
-        rows[-1] = (fixture.LOCAL_MEMORY_POLL[0], "조회 성공")
+        rows[-1] = ("show memory", "사용자 설정으로 미수집")
         with self.assertRaisesRegex(RuntimeError, "memory"):
             fixture.check_core_command_rows(rows)
 
@@ -54,7 +59,7 @@ class InstalledLoopbackTests(unittest.TestCase):
         from awqm.collector import PinnedSSH, UNSUPPORTED
         from awqm.field_validation import version_identity
         from awqm.ssh_shell import ShellSession
-        from tools.device_settings_validation import DESKTOP_MONITOR_COMMANDS, controller, collected
+        from tools.device_settings_validation import controller, collected
         from tools.ssh_validation import PASSWORD, USER, known_file
         key = paramiko.RSAKey.generate(2048)
         with tempfile.TemporaryDirectory() as tmp, controller(
@@ -66,7 +71,8 @@ class InstalledLoopbackTests(unittest.TestCase):
                 shell = ShellSession(ssh)
                 shell.open()
                 self.assertEqual(shell.run("show hostname"), "hostname is fixture-1")
-                for name in DESKTOP_MONITOR_COMMANDS:
+                for name in ("show cpuload", "show ap radio-summary", "show memory",
+                             "show ap active details", "show ap database long"):
                     self.assertTrue(shell.run(name))
                 self.assertEqual(version_identity(shell.run("show version")), ("CI-Loopback", "8.10.0.1"))
                 for name in ("show lc-cluster group-membership", "show user-table", "show datapath utilization",

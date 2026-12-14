@@ -64,6 +64,46 @@ class OperatorHourlyRFTests(unittest.TestCase):
         self.assertEqual(result["hours"][0]["state"], "unknown")
         self.assertEqual(result["hours"][23]["state"], "future")
 
+    def test_business_hours_do_not_count_off_hours_or_weekends(self):
+        for hour in (8, 9, 17, 18):
+            now = self.sample(hour, [self.row(name=f"At {hour}")], 59*60 if hour < 18 else 0)
+        hours = self.read(now, business_hours=True)["hours"]
+        self.assertEqual([hours[i]["state"] for i in (8, 9, 17, 18)],
+                         ["excluded", "observed", "observed", "excluded"])
+        outside = self.read(now, start=self.day+18*3600, business_hours=True)
+        self.assertEqual((outside["state"], outside["measured"], outside["rows"]), ("excluded", None, []))
+        self.assertEqual(self.read(now)["hours"][18]["state"], "observed")
+        saturday = self.day+2*86400+9*3600
+        self.state.ingest(saturday, [self.row()])
+        self.assertTrue(all(row["state"]=="excluded" for row in self.read(saturday, business_hours=True)["hours"]))
+        self.assertEqual(self.read(saturday)["hours"][9]["state"], "observed")
+
+    def test_daily_utilization_peak_is_independent_of_worst_rf_reference(self):
+        self.sample(8, [self.row(name="Before shift", util=100)])
+        self.sample(9, [self.row(name="Prior label", util=96)], 2)
+        self.sample(9, [self.row(name="Later noise", util=80, noise=-65)], 3)
+        now = self.sample(10, [self.row(ap="token-b", ctrl="WLC-2", name="Another WLC", util=90),
+                              self.row(ap="token-c", band="2.4GHz", name="Another band", util=99)])
+        def scoped(**kw):
+            return self.state.read(now, controllers={"WLC-1"}, business_hours=True, **kw)
+        self.assertEqual(scoped(band="5GHz")["peak_utilization"], {
+            "utilization":96, "at":self.day+9*3600+2, "ap_name":"Prior label", "band":"5GHz",
+        })
+        self.assertEqual(scoped()["peak_utilization"]["ap_name"], "Another band")
+        self.assertIsNone(scoped(band="5GHz", excluded={"token-a"})["peak_utilization"])
+        self.assertEqual(scoped(start=self.day+9*3600)["rows"][0]["ap_name"],"Later noise")
+        self.assertNotIn("peak_utilization",scoped(start=self.day+9*3600))
+        self.assertNotIn("token-c",str(scoped()["peak_utilization"]))
+        self.assertEqual(self.read(now)["peak_utilization"]["ap_name"],"Before shift")
+
+    def test_daily_utilization_peak_withholds_on_in_scope_saturation(self):
+        self.state = OperatorHourlyRF(hour_limit=1)
+        self.sample(8, [self.row(), self.row(ap="other")])
+        now = self.sample(10, [self.row(util=0, noise=-110)])
+        self.assertIsNone(self.read(now)["peak_utilization"])
+        self.assertEqual(self.read(now,business_hours=True)["peak_utilization"]["utilization"],0)
+        self.assertIsNone(self.read(self.day+86400)["peak_utilization"])
+
     def test_pagination_stays_within_exact_hour(self):
         now = self.sample(14, [self.row(ap="token-z", name="AP-Z"),
                                self.row(ap="token-b", name="AP-B", util=50),
@@ -95,6 +135,10 @@ class OperatorHourlyRFTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual((detail["measured"], detail["total"]), (1, 1))
         self.assertNotIn("Outside", str(detail))
+        self.assertEqual(read(path+"&biz_hours=1")[1]["measured"], 1)
+        for extra in ("&biz_hours=0", "&biz_hours=1&biz_hours=1"):
+            with self.assertRaises(ValueError):
+                read(path+extra)
         with self.assertRaises(ValueError):
             read(path + "&controller=WLC-3")
         with self.assertRaises(ValueError):

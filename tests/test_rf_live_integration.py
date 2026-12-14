@@ -483,6 +483,46 @@ class RFLiveIntegrationTests(unittest.TestCase):
                 self.assertEqual(rpost["utilization"], post["utilization"])
                 self.assertEqual(rpost["clients"], post["clients"])
 
+    def test_business_rankings_and_exports_share_exact_kst_boundaries(self):
+        from urllib.parse import urlsplit
+        from datetime import timezone
+
+        morning = int(datetime(2026,12,11,0,0,tzinfo=timezone.utc).timestamp())  # Fri 09:00 KST
+        with tempfile.TemporaryDirectory() as td, Store(Path(td)/"data",mode="diagnostic") as store:
+            rf=RFStore(store)
+            targets={slot:TARGETS_6[slot] for slot in GROUP_B}
+            instances,_ = rf.sync_registrations({slot:(ip,"fp-"+slot) for slot,ip in targets.items()},
+                                                 active_slots=set(targets),now=morning-120)
+            for delta,label,level in ((-60,"OFF-HOURS",99),(0,"ON-HOURS",55)):
+                at=morning+delta
+                snaps=[_make_snapshot(slot,label+str(n),f"192.0.2.{91+n}",
+                       f"02:00:00:00:07:{81+n:02x}",at,util_5=level) for n,slot in enumerate(GROUP_B)]
+                frames={slot:_cluster_frame(slot,GROUP_B,at,targets=targets) for slot in GROUP_B}
+                rf.ingest(targets=targets,instances=instances,frames=frames,snapshots=snaps,now=at,site="campus")
+            group=rf.group_details()[0]["group"]
+            view=DiagnosticView(store,lambda:morning+120)
+            base=f"group={group}&band=5GHz&preset=custom&start={morning-120}&end={morning+60}"
+            def query(flag=""):
+                return read_query(urlsplit("/api/rf/rankings?"+base+flag),view,lambda *_:None)[1]
+            self.assertEqual(query()["utilization"][0]["utilization"]["max"],99)
+            result=query("&biz_hours=1")
+            self.assertIs(result["business_hours"],True)
+            for key in ("utilization","clients","interference"):
+                self.assertTrue(result[key],key)
+                self.assertNotIn("OFF-HOURS",str(result[key]))
+            for fmt in ("csv","xlsx"):
+                _,_,render=prepare_export("/api/rf/export."+fmt+"?"+base+"&scope=all&biz_hours=1",
+                                          "operator",view,query_fields)
+                payload=render()[2]
+                text=payload.decode("utf-8-sig") if fmt=="csv" else str(
+                    _read_xlsx_sheet_cells(payload,1)+_read_xlsx_sheet_cells(payload,2))
+                self.assertIn("평일 09:00~18:00 KST",text)
+                self.assertIn("ON-HOURS",text)
+                self.assertNotIn("OFF-HOURS",text)
+            for invalid in ("&biz_hours=0","&biz_hours=1&biz_hours=1"):
+                with self.assertRaises(ValueError):
+                    query(invalid)
+
     def test_exact_cell_by_cell_parity_ui_xlsx_html_and_masking(self):
         now = 1700400000
         with tempfile.TemporaryDirectory() as td:
@@ -510,6 +550,44 @@ class RFLiveIntegrationTests(unittest.TestCase):
                     f"/api/rf/export.html?group={gid}&band=5GHz&preset=24h&top=10",
                     "viewer", view, query_fields,
                 )
+                import csv
+                from io import StringIO
+
+                def scoped(fmt, scope):
+                    return prepare_export(f"/api/rf/export.{fmt}?group={gid}&band=5GHz"
+                        f"&preset=custom&start={now-60}&end={now+1}&top=10"
+                        f"&controller=WLC-5&scope={scope}", "viewer", view, query_fields)[2]()
+
+                mime, filename, filtered = scoped("csv", "filtered")
+                self.assertEqual(mime, "text/csv; charset=utf-8")
+                self.assertTrue(filename.endswith(".csv"))
+                filtered_text = filtered.decode("utf-8-sig")
+                full_text = scoped("csv", "all")[2].decode("utf-8-sig")
+                self.assertNotIn("AP-NORMAL", filtered_text)
+                self.assertIn("AP-NORMAL", full_text)
+                self.assertIn("'=AP-FORMULA", full_text)
+                self.assertRegex(full_text, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST")
+                rows = list(csv.reader(StringIO(full_text)))
+                self.assertIn(["내보내기 범위", "선택 그룹·대역·기간 전체"], rows)
+                for val in ("192.0.2.", "02:00:00:00:07:02", inst["WLC-6"]):
+                    self.assertNotIn(val, full_text)
+                self.assertNotIn("AP-NORMAL", str(_read_xlsx_sheet_cells(scoped("xlsx", "filtered")[2], 2)))
+                self.assertIn("AP-NORMAL", str(_read_xlsx_sheet_cells(scoped("xlsx", "all")[2], 2)))
+                with self.assertRaises(ValueError):
+                    scoped("csv", "invalid")
+                from unittest.mock import patch
+                from awqm.rf_metrics import RF_EXPORT_ROW_CAP
+
+                real_rank = RFStore.rank
+                def over_capacity(instance, **kwargs):
+                    accepted = real_rank(instance, **kwargs)
+                    self.assertEqual(kwargs["top"],RF_EXPORT_ROW_CAP+1)
+                    accepted["utilization"] *= RF_EXPORT_ROW_CAP+1
+                    return accepted
+
+                with patch.object(RFStore, "rank", over_capacity):
+                    with self.assertRaisesRegex(ValueError, "exceeds complete scope"):
+                        scoped("csv", "all")
                 mime_x, fname_x, xlsx_bytes = render_xlsx()
                 mime_h, fname_h, html_bytes = render_html()
                 self.assertEqual(mime_x, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

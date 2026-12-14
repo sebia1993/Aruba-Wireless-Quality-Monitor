@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from fnmatch import fnmatchcase
+from hashlib import sha256
 from itertools import count
 from pathlib import Path
 from threading import RLock
@@ -18,7 +19,7 @@ import sqlite3
 import sys
 import time
 
-from . import dpapi, display_settings
+from . import dpapi, display_settings, portable_wlc_backup, portable_wlc_groups
 from .collector import (
     HostKeyUnapproved,
     PinnedSSH,
@@ -79,6 +80,8 @@ def _validate_password(password, *, required):
 
 
 _COLUMNS = "id, host, username, fingerprint, known_hosts"
+_WLC_BACKUP_KEY_PREFIX = b"AWQM-WLC-BACKUP-v1\0"
+_WLC_BACKUP_UNAVAILABLE = "현재 사용자의 WLC 백업을 읽거나 준비할 수 없습니다."
 
 
 def _profile_order(profile):
@@ -101,6 +104,7 @@ class Profiles:
                 local = Path.home() / ("AppData/Local" if sys.platform == "win32" else ".local/share")
             root = Path(local) / "AWQM" / "desktop"
         self.root = Path(root)
+        self._legacy_install = (self.root / "devices.sqlite3").is_file()
         self._transient = {}
         self._exception_session = {}
         self._shared_session = None
@@ -112,6 +116,13 @@ class Profiles:
         try:
             with closing(sqlite3.connect(self.root / "devices.sqlite3")) as db, db:
                 db.execute("PRAGMA secure_delete=ON")
+                # Persist the initial version at the first database access on fresh
+                # installs, even when the operator opens settings before the dashboard.
+                if self._legacy_install is not None:
+                    from .release_notice import prepare
+                    prepare(db, self._legacy_install)
+                    db.commit()
+                    self._legacy_install = None
                 db.execute("""CREATE TABLE IF NOT EXISTS profiles (
                     id TEXT PRIMARY KEY, host TEXT NOT NULL UNIQUE, username TEXT NOT NULL,
                     fingerprint TEXT NOT NULL, known_hosts TEXT NOT NULL, revision BLOB NOT NULL,
@@ -134,6 +145,8 @@ class Profiles:
                 db.execute("""CREATE TABLE IF NOT EXISTS memory_collection_off (
                     host TEXT PRIMARY KEY
                 )""")
+                db.execute("CREATE TABLE IF NOT EXISTS wan_slow_links (host TEXT PRIMARY KEY)")
+                db.execute("CREATE TABLE IF NOT EXISTS paused_collection (host TEXT PRIMARY KEY)")
                 db.execute("""CREATE TABLE IF NOT EXISTS wlc_account_exceptions (
                     id TEXT PRIMARY KEY, host TEXT NOT NULL, fingerprint TEXT NOT NULL, known_hosts TEXT NOT NULL,
                     username TEXT NOT NULL, revision BLOB NOT NULL, credential BLOB)""")
@@ -176,6 +189,267 @@ class Profiles:
             else:
                 db.execute("INSERT OR IGNORE INTO memory_collection_off(host) VALUES(?)",(profile.host,))
 
+    def wan_slow_hosts(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return frozenset()
+        with self._database() as db:
+            return frozenset(r[0] for r in db.execute("SELECT host FROM wan_slow_links"))
+
+    def wan_slow_link(self, profile):
+        if not (self.root / "devices.sqlite3").exists():
+            return False
+        with self._database() as db:
+            return db.execute("""SELECT 1 FROM wan_slow_links w JOIN profiles p USING(host)
+                                 WHERE p.id=? AND p.host=?""", (profile.id, profile.host)).fetchone() is not None
+
+    def set_wan_slow_link(self, profile, enabled):
+        if not isinstance(profile, DeviceProfile) or type(enabled) is not bool:
+            raise ValueError("저속망 설정을 확인하세요.")
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM profiles WHERE id=? AND host=?",
+                          (profile.id, profile.host)).fetchone() is None:
+                raise ValueError("현재 등록된 WLC를 확인하세요.")
+            if enabled:
+                db.execute("INSERT OR IGNORE INTO wan_slow_links(host) VALUES(?)", (profile.host,))
+            else:
+                db.execute("DELETE FROM wan_slow_links WHERE host=?", (profile.host,))
+
+    def backup_wlc_links(self, verified_wlc, *, create_key=False):
+        """Snapshot local low-speed flags for server-verified WLC identities.
+
+        Only call with live role evidence from the trusted host, never browser
+        claims. This performs no network work. A missing key is created only
+        on an explicit export; a damaged key is not silently regenerated.
+        """
+        if type(verified_wlc) is not frozenset or type(create_key) is not bool:
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        if not verified_wlc or not (self.root / "devices.sqlite3").is_file():
+            return None
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE" if create_key else "BEGIN")
+            snapshot = self._wlc_backup_snapshot(db, verified_wlc, create_key=create_key)
+            return snapshot[0] if snapshot else None
+
+    @staticmethod
+    def _wlc_backup_snapshot(db, verified_wlc, *, create_key=False):
+        rows = [row for row in db.execute("""
+            SELECT p.host, k.fingerprint, p.revision, w.host IS NOT NULL, p.id
+            FROM profiles p
+            JOIN ssh_host_keys k ON k.host=p.host AND k.port=22
+            LEFT JOIN wan_slow_links w ON w.host=p.host
+            WHERE p.fingerprint='' OR p.fingerprint=k.fingerprint
+            ORDER BY p.host
+        """) if (row[0], row[1]) in verified_wlc]
+        if not rows:
+            return None
+        if len(rows) > 200:
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        exists = db.execute("""SELECT 1 FROM sqlite_master
+                               WHERE type='table' AND name='wlc_backup_identity'""").fetchone()
+        if not exists and create_key:
+            db.execute("""CREATE TABLE wlc_backup_identity(
+                          id INTEGER PRIMARY KEY CHECK(id=1), sealed BLOB NOT NULL)""")
+        old = db.execute("SELECT sealed FROM wlc_backup_identity WHERE id=1").fetchone() if exists else None
+        if not old and not create_key:
+            return None
+        try:
+            if old:
+                payload = dpapi.unprotect(old[0])
+                if not (payload.startswith(_WLC_BACKUP_KEY_PREFIX)
+                        and len(payload) == len(_WLC_BACKUP_KEY_PREFIX) + 32):
+                    raise ValueError
+                key = payload[len(_WLC_BACKUP_KEY_PREFIX):]
+            else:
+                key = secrets.token_bytes(32)
+                sealed = dpapi.protect(_WLC_BACKUP_KEY_PREFIX + key)
+                db.execute("INSERT INTO wlc_backup_identity VALUES (1,?)", (sealed,))
+            current, hosts, slots, revision_rows = {}, {}, {}, []
+            for host, fingerprint, revision, enabled, slot in rows:
+                ref = portable_wlc_backup.wlc_reference(key, "desktop", host, fingerprint)
+                current[ref] = {"wanSlowLink": bool(enabled)}
+                hosts[ref] = host
+                slots[ref] = slot
+                revision_rows.append([ref, revision.hex(), bool(enabled), slot])
+            revision = hmac.new(key, json.dumps(["link-snapshot", revision_rows],
+                                 separators=(",", ":")).encode("ascii"), sha256).hexdigest()
+        except (dpapi.DPAPIError, TypeError, ValueError, AttributeError):
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE) from None
+        return {"current": current, "revision": revision}, hosts, slots, key
+
+    def export_wlc_links(self, verified_wlc):
+        snapshot = self.backup_wlc_links(verified_wlc, create_key=True)
+        if not snapshot:
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        return portable_wlc_backup.encode_wlc_backup(snapshot["current"])
+
+    def _plan_wlc_links(self, db, verified_wlc, raw, mode):
+        latest = self._wlc_backup_snapshot(db, verified_wlc)
+        if latest is None:
+            raise ValueError("장비 또는 저속망 설정이 변경되었습니다. 다시 확인하세요.")
+        snapshot, hosts, slots, key = latest
+        plan = portable_wlc_backup.preview_wlc_backup(snapshot["current"], raw, mode)
+        proof = json.dumps(["wlc-link-preview-v1", snapshot["revision"], mode,
+                            sha256(raw).hexdigest()], separators=(",", ":")).encode("ascii")
+        revision = hmac.new(key, proof, sha256).hexdigest()
+        return plan, hosts, slots, revision
+
+    def preview_wlc_links(self, verified_wlc, raw, mode):
+        if type(verified_wlc) is not frozenset or not verified_wlc or not (self.root / "devices.sqlite3").is_file():
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN")
+            plan, _, slots, revision = self._plan_wlc_links(db, verified_wlc, raw, mode)
+            details = []
+            for index, (ref, row) in enumerate(plan["changes"].items(), 1):
+                slot = slots[ref]
+                label = slot if re.fullmatch(r"WLC-[1-9][0-9]{0,5}",slot) else f"변경 항목 {index}"
+                details.append({"label": label, "enabled": row["wanSlowLink"]})
+            count = sum(row["enabled"] for row in details)
+            return {"enabled": count, "disabled": len(details) - count, "details": details,
+                    "unavailable": plan["unavailable"], "revision": revision}
+
+    def restore_wlc_links(self, verified_wlc, raw, mode, expected_revision):
+        """Recompute the exact file's confirmed change set under the write transaction."""
+        stale = "장비 또는 저속망 설정이 변경되었습니다. 다시 확인하세요."
+        if (type(verified_wlc) is not frozenset or not verified_wlc
+                or type(expected_revision) is not str
+                or re.fullmatch(r"[a-f0-9]{64}", expected_revision) is None
+                or not (self.root / "devices.sqlite3").is_file()):
+            raise ValueError(stale)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            plan, hosts, _, revision = self._plan_wlc_links(db, verified_wlc, raw, mode)
+            if not hmac.compare_digest(revision, expected_revision):
+                raise ValueError(stale)
+            for ref, settings in plan["changes"].items():
+                if settings["wanSlowLink"]:
+                    db.execute("INSERT INTO wan_slow_links (host) VALUES (?)", (hosts[ref],))
+                else:
+                    db.execute("DELETE FROM wan_slow_links WHERE host=?", (hosts[ref],))
+            return len(plan["changes"])
+
+    def export_wlc_groups(self, verified_wlc):
+        if type(verified_wlc) is not frozenset or not verified_wlc or not (self.root/"devices.sqlite3").is_file():
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            scoped=self._wlc_backup_snapshot(db,verified_wlc,create_key=True)
+            if scoped is None:
+                raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+            _,_,slots,_=scoped
+            raw,omitted=portable_wlc_groups.export_groups(display_settings.read_groups(db)["groups"],
+                                                           {slot:ref for ref,slot in slots.items()})
+            return {"raw":raw,"omitted":omitted}
+
+    def _plan_wlc_groups(self,db,verified_wlc,raw,mode):
+        scoped=self._wlc_backup_snapshot(db,verified_wlc)
+        if scoped is None:
+            raise ValueError("장비 또는 그룹이 변경되었습니다. 다시 확인하세요.")
+        flags,_,slots,key=scoped
+        saved=display_settings.read_groups(db)
+        plan=portable_wlc_groups.preview_groups(saved["groups"],slots,raw,mode)
+        canonical=portable_wlc_groups.encode_groups(portable_wlc_groups.decode_groups(raw))
+        proof=json.dumps(["wlc-group-preview-v1",flags["revision"],saved["revision"],mode,
+                          sha256(canonical).hexdigest()],separators=(",",":")).encode("ascii")
+        revision=hmac.new(key,proof,sha256).hexdigest()
+        return plan,revision,saved["groups"]
+
+    def preview_wlc_groups(self,verified_wlc,raw,mode):
+        if type(verified_wlc) is not frozenset or not verified_wlc or not (self.root/"devices.sqlite3").is_file():
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        with self._lock,self._database() as db:
+            db.execute("BEGIN")
+            plan,revision,current=self._plan_wlc_groups(db,verified_wlc,raw,mode)
+            initial = {group["id"]: group for group in current}
+            details = []
+            for target in plan["groups"]:
+                before = initial.get(target["id"])
+                if before == target:
+                    continue
+                same_members = before and sorted(before["members"],key=lambda m:m["controller"]) == target["members"]
+                if before and same_members and (before["name"],before["type"]) == (target["name"],target["type"]):
+                    continue
+                details.append({"before": before["name"] if before else None,"after":target["name"],
+                                "kind":target["type"],"roles_changed":bool(before and not same_members)})
+            return {"changed":plan["changed"],"unavailable":plan["unavailable"],"details":details,"revision":revision}
+
+    def restore_wlc_groups(self,verified_wlc,raw,mode,expected_revision):
+        if (type(verified_wlc) is not frozenset or not verified_wlc or not (self.root/"devices.sqlite3").is_file()
+            or type(expected_revision) is not str or re.fullmatch(r"[a-f0-9]{64}",expected_revision) is None):
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            plan,revision,_=self._plan_wlc_groups(db,verified_wlc,raw,mode)
+            if not hmac.compare_digest(revision,expected_revision):
+                raise ValueError("장비 또는 그룹이 변경되었습니다. 다시 확인하세요.")
+            if plan["changed"]:
+                display_settings.write_groups(db,plan["groups"])
+            return plan["changed"]
+
+    def export_wlc_sites(self, verified_wlc):
+        if type(verified_wlc) is not frozenset or not verified_wlc or not (self.root / "devices.sqlite3").is_file():
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshot = self._wlc_backup_snapshot(db, verified_wlc, create_key=True)
+            if not snapshot:
+                raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+            _, _, slots, _ = snapshot
+            raw, omitted = portable_wlc_groups.export_sites(display_settings.read_wlc_sites(db)["group_names"], slots)
+            return {"raw": raw, "omitted": omitted}
+
+    def _plan_wlc_sites(self, db, verified_wlc, raw, mode):
+        snapshot = self._wlc_backup_snapshot(db, verified_wlc)
+        if not snapshot:
+            raise ValueError("장비 또는 지점·건물 표시명이 변경되었습니다. 다시 확인하세요.")
+        flags, _, slots, key = snapshot
+        saved = display_settings.read_wlc_sites(db)
+        patch, changes, unavailable = portable_wlc_groups.preview_sites(saved["group_names"], slots, raw, mode)
+        bound = json.dumps(["wlc-site-preview-v1", flags["revision"], saved["revision"], mode,
+                            sha256(raw).hexdigest()], separators=(",", ":")).encode("ascii")
+        return patch, {"changes": changes, "unavailable": unavailable,
+                       "revision": hmac.new(key, bound, sha256).hexdigest()}
+
+    def preview_wlc_sites(self, verified_wlc, raw, mode):
+        if type(verified_wlc) is not frozenset or not verified_wlc or not (self.root / "devices.sqlite3").is_file():
+            raise ValueError(_WLC_BACKUP_UNAVAILABLE)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN")
+            return self._plan_wlc_sites(db, verified_wlc, raw, mode)[1]
+
+    def restore_wlc_sites(self, verified_wlc, raw, mode, expected_revision):
+        stale = "장비 또는 지점·건물 표시명이 변경되었습니다. 다시 확인하세요."
+        if (type(verified_wlc) is not frozenset or not verified_wlc or not (self.root / "devices.sqlite3").is_file()
+                or type(expected_revision) is not str or not re.fullmatch(r"[a-f0-9]{64}", expected_revision)):
+            raise ValueError(stale)
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            patch, preview = self._plan_wlc_sites(db, verified_wlc, raw, mode)
+            if not hmac.compare_digest(preview["revision"], expected_revision):
+                raise ValueError(stale)
+            if patch:
+                display_settings.write_wlc_site_patch(db, patch)
+            return len(patch)
+
+    def paused_hosts(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return frozenset()
+        with self._database() as db:
+            return frozenset(row[0] for row in db.execute("SELECT host FROM paused_collection"))
+
+    def set_collection_paused(self, profile, paused):
+        if not isinstance(profile,DeviceProfile) or type(paused) is not bool:
+            raise ValueError("수집 일시정지 설정을 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM profiles WHERE id=? AND host=?",(profile.id,profile.host)).fetchone() is None:
+                raise ValueError("현재 등록된 WLC를 확인하세요.")
+            if paused:
+                db.execute("INSERT OR IGNORE INTO paused_collection(host) VALUES(?)",(profile.host,))
+            else:
+                db.execute("DELETE FROM paused_collection WHERE host=?",(profile.host,))
+
     def hostnames(self):
         if not (self.root / "devices.sqlite3").exists():
             return {}
@@ -199,6 +473,61 @@ class Profiles:
             for host, fp in db.execute("SELECT host, fingerprint FROM profiles WHERE fingerprint<>''"):
                 pins.setdefault(host, fp)
             return pins
+
+    def trusted_role_keys(self, slot, ip):
+        """Return previously approved keys for this registered endpoint, never enroll a key."""
+        profile = next((p for p in self.list() if p.id == slot and p.host == ip), None)
+        if profile is None:
+            return ()
+        saved = self.host_key_fingerprints().get(ip, "")
+        if saved and profile.fingerprint and saved != profile.fingerprint:
+            return ()
+        required = saved or profile.fingerprint
+        try:
+            keys, revoked = _configured_keys(ip, 22, required, profile.known_hosts)
+        except HostKeyUnapproved:
+            return ()
+        if required:
+            return (required,) if required not in revoked else ()
+        return tuple(key.fingerprint for key in keys if key.fingerprint not in revoked)
+
+    def approve_role_key(self, profile, public_key, expected):
+        from .hang_trust import approved_key
+        key = approved_key(public_key,expected)
+        configured,revoked = _configured_keys(profile.host,22,"",profile.known_hosts)
+        if expected in revoked or configured and not any(k.fingerprint == expected for k in configured):
+            raise ValueError("기존 known_hosts 신뢰 정책을 현장 관리자와 확인하세요.")
+        with self._lock,self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current=db.execute(f"SELECT {_COLUMNS}, credential FROM profiles WHERE id=?", (profile.id,)).fetchone()
+            if current is None or DeviceProfile(*current[:5])!=profile:
+                raise ValueError("변경된 WLC 등록을 다시 확인하세요.")
+            db.execute("""INSERT OR REPLACE INTO ssh_host_keys(host,port,fingerprint) VALUES (?,22,?)""",
+                       (profile.host,key.fingerprint))
+            if profile.fingerprint and profile.fingerprint != expected:
+                updated = replace(profile, fingerprint=expected)
+                def rebind(blob, old, new, revision=None):
+                    if blob is None:
+                        return None
+                    data = json.loads(dpapi.unprotect(blob))
+                    if not isinstance(data, dict) or data.get("profile") != asdict(old):
+                        raise ValueError("저장된 계정의 장비 범위를 확인하세요.")
+                    if revision is not None and (data.get("revision") != revision.hex() or data.get("scope") != "single-wlc-account"):
+                        raise ValueError("개별 계정의 적용 범위를 확인하세요.")
+                    _validate_password(data.get("password"), required=True)
+                    data["profile"] = asdict(new)
+                    return dpapi.protect(json.dumps(data,ensure_ascii=False).encode("utf-8"))
+                db.execute("UPDATE profiles SET fingerprint=?, credential=? WHERE id=?",
+                           (expected,rebind(current[5], profile, updated),profile.id))
+                override = db.execute("""SELECT username,revision,credential FROM wlc_account_exceptions
+                                       WHERE id=? AND host=? AND known_hosts=? AND fingerprint=?""",
+                                      (profile.id, profile.host, profile.known_hosts, profile.fingerprint)).fetchone()
+                if override:
+                    blob = rebind(override[2], replace(profile, username=override[0]),
+                                  replace(updated, username=override[0]), override[1])
+                    db.execute("UPDATE wlc_account_exceptions SET fingerprint=?, credential=? WHERE id=?",
+                               (expected, blob, profile.id))
+            db.execute("DELETE FROM controller_names WHERE host=? AND fingerprint<>?",(profile.host,expected))
 
     def record_hostname(self, profile, fingerprint, hostname, checked_at):
         """Only the still-configured endpoint with this authenticated SSH key may update its name."""
@@ -229,6 +558,14 @@ class Profiles:
         with self._lock, self._database() as db:
             display_settings.replace_groups(db, groups, revision)
 
+    def wlc_sites(self):
+        with self._lock, self._database() as db:
+            return display_settings.read_wlc_sites(db)
+
+    def set_wlc_sites(self, names, revision):
+        with self._lock, self._database() as db:
+            display_settings.replace_wlc_sites(db, names, revision)
+
     def display_preferences(self):
         if not (self.root / "devices.sqlite3").exists():
             return {}
@@ -247,6 +584,22 @@ class Profiles:
                 patch = {**patch, "columns": {**current.get("columns", {}), **patch["columns"]}}
             display_settings.write_preferences(db, {**current, **patch})
 
+    def backup_observation_columns(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return display_settings.backup_observation_columns()
+        with self._lock, self._database() as db:
+            return display_settings.backup_observation_columns(db)
+
+    def restore_observation_columns(self, columns, revision):
+        with self._lock, self._database() as db:
+            return display_settings.restore_observation_columns(db, columns, revision)
+
+    def dashboard_release_notice(self):
+        from .release_notice import claim
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return claim(db, "desktop")
+
     def poll_interval(self):
         if not (self.root / "devices.sqlite3").exists():
             return 60
@@ -264,6 +617,42 @@ class Profiles:
         with self._lock, self._database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS desktop_settings (id INTEGER PRIMARY KEY CHECK(id=1), interval INTEGER NOT NULL)")
             db.execute("INSERT INTO desktop_settings(id, interval) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET interval=excluded.interval", (seconds,))
+
+    def quiet_collection(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return False
+        with self._lock, self._database() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS desktop_quiet_collection (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))")
+            row = db.execute("SELECT enabled FROM desktop_quiet_collection WHERE id=1").fetchone()
+            return bool(row[0]) if row else False
+
+    def set_quiet_collection(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("저빈도 수집 설정을 확인하세요.")
+        with self._lock, self._database() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS desktop_quiet_collection (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))")
+            db.execute("INSERT INTO desktop_quiet_collection(id, enabled) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled", (int(enabled),))
+
+    def dashboard_port(self):
+        path = self.root / "devices.sqlite3"
+        if not path.exists():
+            return 0
+        try:
+            with self._lock, closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_port'").fetchone():
+                    return 0
+                row = db.execute("SELECT port FROM desktop_port WHERE id=1").fetchone()
+                return row[0] if row else 0
+        except sqlite3.Error:
+            raise RuntimeError("저장한 로컬 포트를 읽을 수 없습니다.") from None
+
+    def set_dashboard_port(self, port):
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("포트 범위를 확인하세요.")
+        with self._lock, self._database() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS desktop_port (
+                id INTEGER PRIMARY KEY CHECK(id=1), port INTEGER NOT NULL CHECK(port BETWEEN 0 AND 65535))""")
+            db.execute("INSERT OR REPLACE INTO desktop_port(id,port) VALUES(1,?)", (port,))
 
     def alerts_enabled(self):
         if not (self.root / "devices.sqlite3").exists():
@@ -358,8 +747,11 @@ class Profiles:
                                   AND p.fingerprint=e.fingerprint AND p.known_hosts=e.known_hosts)""",(username,))
                 db.execute("DELETE FROM controller_names WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM memory_collection_off WHERE host NOT IN (SELECT host FROM profiles)")
+                db.execute("DELETE FROM wan_slow_links WHERE host NOT IN (SELECT host FROM profiles)")
+                db.execute("DELETE FROM paused_collection WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, username, replace=True)
                 display_settings.discard_changed_groups(db)
+                display_settings.discard_changed_wlc_sites(db)
                 encrypted = None
                 if remember:
                     payload = {"scope":"shared-controller-account", "username":username,
@@ -489,6 +881,7 @@ class Profiles:
                      revision, encrypted))
                 _store_default_account(db, profile.username)
                 display_settings.discard_changed_groups(db)
+                display_settings.discard_changed_wlc_sites(db)
             self._transient.pop(profile.id, None)
             if password and not remember:
                 self._transient[profile.id] = (revision, password)
@@ -528,8 +921,11 @@ class Profiles:
                 db.execute("DELETE FROM controller_names WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM memory_collection_off WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
                 db.execute("DELETE FROM wlc_account_exceptions WHERE id=?", (id,))
+                db.execute("DELETE FROM wan_slow_links WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
+                db.execute("DELETE FROM paused_collection WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
                 display_settings.discard_changed_groups(db)
+                display_settings.discard_changed_wlc_sites(db)
             self._transient.pop(id, None)
             self._exception_session.pop(id,None)
 
@@ -733,9 +1129,10 @@ class _DeviceSocket(socket.socket):
 
 
 class _DeviceSSH(PinnedSSH):
-    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT):
+    def __init__(self, profile, port, stopped, *, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
         super().__init__(profile.host, profile.known_hosts, port=port, connect_timeout=connect_timeout)
         self.profile = profile
+        self.role_keys = role_keys
         self.stopped = stopped
         self._device_socket = None
 
@@ -764,6 +1161,8 @@ class _DeviceSSH(PinnedSSH):
         def verified_password():
             # Called after key exchange and known_hosts verification on this transport.
             key = client.get_transport().get_remote_server_key()
+            if self.role_keys is not None and key.fingerprint not in self.role_keys:
+                raise HostKeyMismatch("승인된 역할 조회 대상의 SSH 키와 일치하지 않습니다.")
             _remember_host_key(self.profile, self.port, key.fingerprint, self.stopped)
             self.host_key_fingerprint = key.fingerprint
             if self.stopped is not None and self.stopped.is_set():
@@ -797,12 +1196,12 @@ class _DeviceSSH(PinnedSSH):
             client.set_missing_host_key_policy(_FingerprintPolicy(fingerprint, revoked))
 
 
-def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT):
+def open_session(profile, password, *, port=22, stopped=None, connect_timeout=SSH_CONNECT_TIMEOUT, role_keys=None):
     import paramiko
     if not isinstance(profile, DeviceProfile):
         raise ValueError("장비 설정을 확인하세요.")
     _validate_password(password, required=True)
-    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout)
+    transport = _DeviceSSH(profile, port, stopped, connect_timeout=connect_timeout, role_keys=role_keys)
     try:
         transport.connect(profile.username, password)
     except paramiko.BadHostKeyException:

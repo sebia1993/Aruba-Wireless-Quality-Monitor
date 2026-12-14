@@ -101,6 +101,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertEqual(monitor.ownership_state(), "idle")
         self.assertEqual(self.diag.status()["disk_level"], "critical")
+        self.assertEqual(self.diag.history_storage(), {"suspended": True, "reason": "disk_low"})
 
     def test_disk_guard_stays_paused_near_limit_and_recovers_without_new_writer(self):
         available = [50_000_000_000]
@@ -150,6 +151,9 @@ class LocalDiagnosticsTests(unittest.TestCase):
                 is_authenticated=lambda:True,get_remote_server_key=lambda:SimpleNamespace(asbytes=lambda:key))))
             def run_response(self, command, *, target=None, timeout=30, idle_timeout=10, capture=None):
                 self.calls.append(command)
+                if command == "show version":
+                    # Force fresh version evidence to postdate the first Radio.
+                    time.sleep(1.1)
                 raw = self.responses.get(command, "Unsupported command")
                 if capture:
                     capture.receive(command,raw=raw.encode(),normalized=raw,status="complete",
@@ -157,12 +161,38 @@ class LocalDiagnosticsTests(unittest.TestCase):
                 return CliReply(raw,ReceiveEvidence(command,source="ssh",prompt_status="matched",echo_status="matched"))
         shell = Shell()
         shell.responses["show version"] = "ArubaOS (MODEL: Fixture), Version 8.10.0.0"
-        # Inspect the committed first capture before a real scheduler cycle can
-        # replace it. The competing same-second run is injected explicitly below.
-        monitor = DeviceMonitor(lambda *a,**k:shell,interval=60,diagnostics=self.diag)
+        # Short cadence applies only to this synthetic fixture. Inspect exactly
+        # two Radio rounds, then pause the worker so the evidence cannot change.
+        monitor = DeviceMonitor(lambda *a,**k:shell,interval=2,diagnostics=self.diag)
         self.addCleanup(monitor.close)
-        monitor.start(profile(),"synthetic")
-        until(lambda: bool(self.diag._bindings))
+        second_radio_finished, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        rounds = []
+        accept = self.diag.accept
+
+        def observe_radio_commits(*args, **kwargs):
+            result = accept(*args, **kwargs)
+            radio_at = args[3].get("show ap radio-summary")
+            if radio_at is not None:
+                with self.diag._lock:
+                    version = self.diag._runtime.engine.workers[controller.id].latest.get("show version")
+                    rounds.append((radio_at, version.observed_at if version else None,
+                                   self.diag._bindings.get(controller.id)))
+                if len(rounds) == 2:
+                    second_radio_finished.set()
+                    release.wait()
+            return result
+
+        with patch.object(self.diag, "accept", side_effect=observe_radio_commits):
+            monitor.start(controller, "synthetic")
+            self.assertTrue(second_radio_finished.wait(12), "two synthetic Radio rounds did not finish")
+            first, second = rounds
+            self.assertIsNotNone(first[1], "first round must obtain verified version evidence")
+            self.assertLess(first[0], first[1], "version must postdate the first Radio sample")
+            self.assertIsNone(first[2], "newer version evidence cannot retroactively attest older Radio")
+            self.assertLessEqual(second[1], second[0], "second Radio must follow version evidence")
+            self.assertIsNotNone(second[2], "second Radio must have its exact attestation")
+            self.assertEqual(second[2][0]["observed_at"], second[0])
         with self.diag._lock:
             binding, rows = self.diag._bindings[controller.id]
             rid = next(iter(rows))
@@ -196,6 +226,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
             monitor.captures.invalidate_owner(controller.id)
             self.assertIsNone(self.diag.capture_evidence(rid,binding["observed_at"]))
         monitor.stop(controller.id)
+        release.set()
         until(lambda: monitor.ownership_state() == "idle")
         self.assertTrue(shell.closed)
         with self.assertRaises(RuntimeError):
@@ -216,6 +247,8 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.diag.view().page()["total"],0)
         self.assertEqual(self.diag.status()["storage_error"],"OperationalError")
         self.assertFalse(self.diag.status()["writer_active"])
+        self.assertEqual(self.diag.history_storage(), {"suspended": True, "reason": "write_unavailable"})
+        self.assertEqual(self.diag.collector_health()["history_storage"], self.diag.history_storage())
 
     def test_disconnect_job_journal_error_is_reported_and_drain_continues(self):
         shell = Session()

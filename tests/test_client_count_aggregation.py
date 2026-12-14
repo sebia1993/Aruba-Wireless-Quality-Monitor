@@ -3,6 +3,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+import time
+from unittest.mock import patch
+
+from awqm import device_monitor
 
 from awqm.aos8 import associations
 from awqm.client_count_aggregation import (
@@ -363,9 +368,18 @@ class ClientCountAggregationTests(unittest.TestCase):
         shell = _DesktopSession()
         mon = DeviceMonitor(lambda *a, **kw: shell, interval=600, diagnostics=diag)
         self.addCleanup(mon.close)
-        mon.start(p, "fixture")
-        until(lambda: mon.state(p.id)["observed_at"] is not None)
-        until(lambda: diag.view().page()["client_count"]["mode"] == "full")
+        # Let the first publication reflect the intentionally uncollected
+        # Association data, then drive the next 600s slot using simulated time.
+        offset = 0
+        clock = SimpleNamespace(monotonic=lambda:time.monotonic()+offset,time=time.time)
+        with patch.object(device_monitor,"time",clock):
+            mon.start(p, "fixture")
+            until(lambda: mon.state(p.id)["observed_at"] is not None)
+            self.assertEqual(diag.view().page()["client_count"]["mode"],"unavailable")
+            self.assertNotIn("show ap association",shell.calls)
+            offset = 601
+            self.assertEqual(mon.request_poll(p.id),"requested")
+            until(lambda: diag.view().page()["client_count"]["mode"] == "full")
         page = diag.view().page()
         cc = page["client_count"]
         expected_active = len({r["client_mac"] for r in associations(shell.responses["show ap association"]) if r["active"]})

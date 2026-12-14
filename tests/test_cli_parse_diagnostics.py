@@ -158,6 +158,8 @@ class CliParseDiagnosticsTests(unittest.TestCase):
         session = _DummySession({
             "show hostname": _reply("show hostname", "Hostname is SECRET-AP-MARKER-99\n"),
             "show cpuload": _reply("show cpuload", cpu_txt),
+            "show memory": _reply("show memory", "Memory (Kb): total: 1000, used: 600, free: 400\n"
+                                  "Fixture process RAW-PAYLOAD-LEAK-TOKEN\n"),
             "show ap radio-summary": _reply("show ap radio-summary", secret_radio),
             "show ap active details": _reply("show ap active details", active_txt),
             "show ap database long": _reply("show ap database long", inv_txt),
@@ -225,7 +227,9 @@ class CliParseDiagnosticsTests(unittest.TestCase):
             while monitor.state(profile.id).get("running") and time.monotonic() < deadline:
                 time.sleep(0.01)
             state = monitor.state(profile.id)
-            self.assertGreaterEqual(len(state["sources"]), 6)
+            self.assertEqual(len(state["sources"]), 7)
+            self.assertEqual(next(src["status"] for src in state["sources"]
+                                  if src["command"] == "show memory"), "parsed")
             for src in state["sources"]:
                 _assert_clean_diagnostics(self, src["diagnostics"])
             web = DeviceWeb(profiles, monitor)

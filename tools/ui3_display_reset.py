@@ -1,0 +1,95 @@
+"""Read-only synthetic evidence that a confirmed display reset preserves operator data."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from tools.browser_device_validation import server
+from tools.browser_validation import fixture_spki, login
+from tools.ui3_incident_rf_filters import service_fixture
+from tools.ui3_wlc_scope_tabs import synthetic_view
+
+
+def exercise(page):
+    page.set_default_timeout(6500)
+    nav=page.locator("#nav")
+    root=page.locator("html")
+    nav.locator("[data-view=observations]").click()
+    page.locator("#obs-tab-ap").click()
+    query=page.locator("#obs-hub-query")
+    query.fill("TEST-FIRST-AP")
+    rows=page.locator('table[data-column-schema="obs-ap"] tbody tr')
+    expect(rows).to_have_count(1)
+    columns=page.locator('.column-settings[data-schema="obs-ap"]')
+    columns.click()
+    picker=page.locator("dialog.column-editor")
+    picker.get_by_role("checkbox",name="간섭률 최대 (%)",exact=True).uncheck()
+    picker.get_by_role("button",name="적용",exact=True).click()
+    hidden=page.locator('table[data-column-schema="obs-ap"] th',has_text="간섭률 최대 (%)")
+    expect(hidden).to_be_hidden()
+    nav.locator("[data-view=settings]").click()
+    page.locator("[data-settings-tab=display]").click()
+    page.get_by_label("표 행 간격").select_option("compact")
+    page.get_by_label("고대비 및 상태 기호").check()
+    state=page.evaluate("""() => {
+      const pref=Object.keys(localStorage).find(k=>k.startsWith("awqm_ui_prefs_v1-"));
+      const note=pref.replace("awqm_ui_prefs_v1-","awqm_ap_notes_v1-");
+      const value=JSON.stringify({["f".repeat(32)]:"FIXTURE NOTE"});
+      localStorage.setItem(note,value);
+      return [pref,note,value];
+    }""")
+    reset=page.get_by_role("button",name="화면 표시 설정만 초기화",exact=True)
+    reset.click()
+    modal=page.get_by_role("dialog",name="화면 표시 설정만 초기화")
+    expect(modal).to_be_visible()
+    modal.get_by_role("button",name="취소",exact=True).click()
+    expect(modal).to_have_count(0)
+    expect(reset).to_be_focused()
+    expect(root).to_have_attribute("data-row-density","compact")
+    reset.click()
+    modal.get_by_role("button",name="초기화",exact=True).click()
+    expect(modal).to_have_count(0)
+    expect(reset).to_be_focused()
+    expect(root).to_have_attribute("data-row-density","roomy")
+    expect(root).to_have_attribute("data-contrast","high")
+    assert page.evaluate("([_,key,value])=>localStorage.getItem(key)===value",state)
+    nav.locator("[data-view=observations]").click()
+    page.locator("#obs-tab-ap").click()
+    expect(query).to_have_value("")
+    expect(rows).to_have_count(2)
+    expect(hidden).to_be_visible()
+    page.reload()
+    nav.locator("[data-view=observations]").click()
+    page.locator("#obs-tab-ap").click()
+    expect(hidden).to_be_visible()
+    expect(root).to_have_attribute("data-row-density","roomy")
+    expect(root).to_have_attribute("data-contrast","high")
+    assert page.evaluate("([_,key,value])=>localStorage.getItem(key)===value",state)
+
+
+def main():
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        root=Path(tmp)
+        view=synthetic_view(root/"records")
+        with server(root/"desktop") as (url,token,devices), pw.chromium.launch() as br:
+            devices.profiles.configure_shared("fixture","fixture-only",False,["192.0.2.1"])
+            initial=devices.profiles.list()
+            with patch.object(devices.operations.diagnostics,"view",return_value=view):
+                page=br.new_page(viewport={"width":390,"height":850})
+                page.goto(url+"#settings="+token)
+                exercise(page)
+            assert initial==devices.profiles.list()
+            assert not devices.monitor.requests
+            print("Desktop display-only reset PASS",br.version,flush=True)
+        with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(args=[
+            "--ignore-certificate-errors-spki-list="+fixture_spki(cert)
+        ]) as br:
+            page=br.new_page(viewport={"width":1200,"height":850})
+            login(page,url,"operator")
+            exercise(page)
+            print("Authenticated Service display-only reset PASS",br.version,flush=True)
+
+
+if __name__=="__main__":
+    main()

@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 import paramiko
 
+from awqm.cli_response import ParseDiagnostics
 from awqm.device_monitor import DeviceMonitor
+from awqm.ssh_shell import ShellError
 from awqm.device_profiles import HostKeyMismatch
 from test_device_monitor import Session, profile, until
 
@@ -62,6 +64,33 @@ class DeviceReconnectTests(unittest.TestCase):
         until(lambda: new.calls.count("show ap radio-summary") >= 2)
         self.assertEqual(sessions, [old, new])
         self.assertIn(("success", "renamed"), observations)
+
+    def test_wire_limit_reconnects_only_after_close_without_retrying_isolated_command(self):
+        class Limited(Session):
+            def run(self, command, **kwargs):
+                if command == "show ap radio-summary":
+                    self.calls.append(command)
+                    diag = ParseDiagnostics(command_key=command, reason_code="CAPTURE_INCOMPLETE",
+                                            prompt_status="lost", source_kind="ssh")
+                    diag.structure = {"collection_status": "byte_limit"}
+                    raise ShellError("synthetic output limit", diagnostics=diag)
+                return super().run(command, **kwargs)
+        old, replacement = Limited(), Session()
+        sessions = []
+        def factory(device, password, *, stopped):
+            if sessions:
+                self.assertTrue(old.closed)
+            session = replacement if sessions else old
+            sessions.append(session)
+            return session
+        monitor = self.monitor(factory)
+        monitor.start(profile(), "synthetic").result(1)
+        until(lambda: "show ap active details" in replacement.calls)
+        self.assertTrue(monitor.request_poll("WLC-1"))
+        until(lambda: replacement.calls.count("show cpuload") >= 2)
+        self.assertEqual(sessions, [old, replacement])
+        self.assertEqual(old.calls.count("show ap radio-summary"), 1)
+        self.assertNotIn("show ap radio-summary", replacement.calls)
 
     def test_close_and_stop_cancel_backoff_without_another_authentication(self):
         attempts = []

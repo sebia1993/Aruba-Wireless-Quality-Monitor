@@ -291,6 +291,26 @@ def check_anchor_and_rf_evidence(page, view):
         row=region.get_by_role("row").filter(has_text=f"UAC-AP-{i}")
         expect(row.get_by_role("cell",name=label,exact=True)).to_be_visible()
 
+    client_mac = "02:00:00:10:20:30"
+    with view.store.lock, view.store._db(view.store.root/"association.db") as db:
+        for i, ap in enumerate(("Fixture-A", "Fixture-B", "Fixture-C")):
+            at = now - 180 + i * 60
+            db.execute("INSERT INTO association_segments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (history.token("device", client_mac),at,at,ap,ap,"radio","5GHz","bss",
+                        history.token("network","fixture-network"),"WLC-1",MAPPING_PREFIX+"0"*32,
+                        None,None,"unknown","first_observation" if i == 0 else "attachment_changed"))
+    mac_field = region.get_by_label("단말 MAC 또는 보호된 단말 ID")
+    region.get_by_label("정확한 SSID").fill("")
+    mac_field.fill(client_mac)
+    with page.expect_response(lambda response: response.url.endswith("/api/association-history/search")) as result:
+        region.get_by_role("button",name="접속 이력 조회").click()
+    require(result.value.ok and client_mac not in result.value.text(),"private timeline read failed")
+    records = result.value.json()["rows"]
+    require([row["first_at"] for row in records] == [now-180,now-120,now-60],"timeline clock order")
+    expect(region.locator("tbody tr td:nth-child(3)")).to_have_text(["Fixture-A","Fixture-B","Fixture-C"])
+    expect(region.get_by_role("cell", name="접속 AP 변경",exact=True)).to_have_count(2)
+    mac_field.fill("")
+
     # The same worker projection is exercised with live target, freshness and
     # approval gates in test_live_rf_summary. Here a synthetic AP receipt drives the GUI.
     header="channel band retry phy-err mac-err noise util(Qual) cov-idx(Total) intf_idx(Total)"
@@ -565,6 +585,7 @@ def browser_test(output, display_channels=()):
                             table=page.locator("#obs-hub .obs-hub-body .table-wrap tbody tr")
                             expect(table).to_have_count(50)
                             page.locator("#obs-hub").get_by_role("button",name="다음",exact=True).click()
+                            expect(page.locator("#obs-hub .pager span")).to_have_text("2 / 3 · 102건")
                             expect(table).to_have_count(50)
                             page.locator("#obs-hub").get_by_role("button",name="다음",exact=True).click()
                             expect(table).to_have_count(2)
@@ -653,7 +674,14 @@ def browser_test(output, display_channels=()):
                             page.locator('#obs-hub button[data-obs-tab="client"]').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
-                            expect(page.get_by_text("AP 정밀 조회의 임시 단말 관측",exact=False)).to_be_visible()
+                            disclosure=page.locator('#obs-hub [data-diagnostic-note="client-observation"]')
+                            expect(disclosure.get_by_text("임시 관측 · 현장 미검증 · 원인 미확정",exact=True)).to_be_visible()
+                            explanation=disclosure.get_by_text("AP 정밀 조회의 임시 단말 관측",exact=False)
+                            expect(explanation).to_have_count(1)
+                            expect(explanation).to_be_hidden()
+                            disclosure.get_by_text("계산 기준과 미저장 항목",exact=True).click()
+                            expect(explanation).to_be_visible()
+                            expect(explanation).to_contain_text("DB에 저장하지 않으며 MAC·SSID 원문도 표시하지 않습니다")
                             expect(page.locator("#obs-hub")).not_to_contain_text("별도 승인")
                             expect(page.locator("#obs-hub")).not_to_contain_text("별도 현장 검증")
                             expect(page.locator("#obs-hub")).to_contain_text("현장 미검증")
@@ -668,7 +696,8 @@ def browser_test(output, display_channels=()):
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
-                            expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(3)
+                            expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
+                                "RF 확인 후보 전체", "정식 장애 이력", "AP 행 사건", "수동 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.
@@ -815,7 +844,16 @@ def browser_test(output, display_channels=()):
                         require(filtered.value.status==200,"admin association history filter failed")
                         expect(association).to_contain_text("접속 이력 수집이 비활성 상태입니다.")
                         check_anchor_and_rf_evidence(page,view)
+                        result["scenarios"]["authenticated_local_mac_roaming_timeline"]="pass"
                         result["scenarios"]["uac_status_and_trigger_channel"]="pass"
+                        expand_advanced_settings(page)
+                        page.locator('[data-settings-tab="data"]').click()
+                        with page.expect_response(lambda response: response.url.endswith("/api/admin/status")) as retention_status:
+                            page.get_by_role("button", name="백업 상태 및 보존 정책 조회",exact=True).click()
+                        require(retention_status.value.ok, "authenticated retention status read")
+                        expect(page.get_by_role("heading",name="DB 백업 및 데이터 보존",exact=True)).to_be_visible()
+                        expect(page.locator("#raw-history-days, #save-raw-history-days")).to_have_count(0)
+                        result["scenarios"]["service_admin_retention_read_only"]="pass"
                         open_advanced(page)
                         page.get_by_role("button",name="관리자 상태 조회",exact=True).click()
                         capacity=page.locator("#selected-history-capacity")

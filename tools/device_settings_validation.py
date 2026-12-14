@@ -37,6 +37,10 @@ RADIO_COMMAND = "show ap radio-summary"
 READ_ONLY_COMMANDS = [name for name, _, _ in COMMANDS]
 DESKTOP_MONITOR_COMMANDS = list(READ_ONLY_COMMANDS)
 MEMORY_COMMAND = LOCAL_MEMORY_POLL[0]
+# Planned default #185 and staggered heavy reads #9 are independently
+# checked here, not inferred from how production orders its commands.
+INITIAL_CORE_WIRE = ("show cpuload", "show ap radio-summary", "show memory", "show ap active details")
+HEAVY_CORE_WIRE = ("show ap database long", "show ap association", "show ap bss-table")
 # Standalone fixture with no cluster, user history, anchor or datapath tables.
 # Keep the wire allowlist independent of the production scheduler. New commands
 # must be reviewed explicitly and must never silently expand connection probes.
@@ -213,27 +217,40 @@ def running(entry, env):
             raise RuntimeError(f"Application exit code {proc.returncode}")
 
 
-def collected(sessions, index, description):
+def check_initial_core_wire(session, *, initial_inventory=True):
+    wire = session.commands[len(session.expected_probe):]
+    next_cpu = wire.index(INITIAL_CORE_WIRE[0], 1) if INITIAL_CORE_WIRE[0] in wire[1:] else len(wire)
+    heavy = tuple(command for command in wire[:next_cpu] if command in HEAVY_CORE_WIRE)
+    if (initial_inventory and heavy != HEAVY_CORE_WIRE[:1]) or len(heavy) > 1:
+        raise RuntimeError("Expected staggered heavy reads in the first core collection round")
+
+
+def collected(sessions, index, description, *, initial_inventory=True):
     session = wait_for(description, lambda: sessions[index] if len(sessions) > index else None)
-    expected = [*session.expected_probe, *DESKTOP_MONITOR_COMMANDS]
-    wait_for(description, lambda: session.commands[:len(expected)] == expected)
+    expected = [*session.expected_probe, *INITIAL_CORE_WIRE]
+    if initial_inventory:
+        expected.append(HEAVY_CORE_WIRE[0])
+    try:
+        wait_for(description, lambda: session.commands[:len(expected)] == expected, timeout=80)
+    except TimeoutError:
+        # The fixture accepts only fixed commands. Report recognized command
+        # labels, never terminal responses, host addresses or credentials.
+        known = frozenset((*INITIAL_CORE_WIRE, *HEAVY_CORE_WIRE, HOSTNAME_COMMAND, "no paging",
+                          "show version", *UNSUPPORTED_SUPPLEMENTAL))
+        observed = [value if value in known else "unexpected" for value in session.commands[:20]]
+        raise TimeoutError(f"{description}; observed validated command labels: {observed}") from None
     if session.attempts != [USER] or session.shell_requests != 1:
         raise RuntimeError("Unexpected SSH authentication or shell count")
-    check_core_wire(session)
+    check_initial_core_wire(session, initial_inventory=initial_inventory)
     return session
-
-
-def check_core_wire(session):
-    if MEMORY_COMMAND in session.commands:
-        raise RuntimeError("Fresh core-only installation issued an optional memory command")
 
 
 def check_core_command_rows(results):
     actual = [(row[0], row[1]) for row in results]
     if actual[:-1] != [(name, "조회 성공") for name in DESKTOP_MONITOR_COMMANDS]:
-        raise RuntimeError("Expected every core command after the pager to succeed on the same session")
-    if actual[-1:] != [(MEMORY_COMMAND, "사용자 설정으로 미수집")]:
-        raise RuntimeError("Optional memory must be shown as disabled in a fresh core-only installation")
+        raise RuntimeError("Expected every staggered core command to succeed on the same session")
+    if actual[-1:] != [(MEMORY_COMMAND, "조회 성공")]:
+        raise RuntimeError("Default core-only memory must display a successful read")
 
 
 def probed(sessions, index):
@@ -321,7 +338,7 @@ def check_packaged_radio_blocks(call, capture, device_id, controller, *, scenari
         (title, underline, header, rule, first, *notes, repeat_header, repeat_rule, second, total))
     try:
         call({"action": "start_all"})
-        session = collected(sessions, index, "Routine radio collection did not run")
+        session = collected(sessions, index, "Routine radio collection did not run", initial_inventory=False)
         expected_status = "parsed" if counted else "parse_error"
 
         def completed_state():
@@ -420,36 +437,44 @@ def verify(entry, report, wait_for_refresh=False):
             monitor = monitors[0]
             for id, mode, session in zip(ids, modes, monitors, strict=True):
                 wait_for("A registered WLC did not provide observations", lambda: read(call, id)["table"]["total"] == 1)
-                results = read(call, id, "명령 결과")["table"]["rows"]
-                check_core_command_rows(results)
                 radios = read(call, id, "Radio")["table"]["rows"]
                 if {r[6] for r in radios} != {"-94", "-96"} or len(radios) != 2:
                     raise RuntimeError("Radio measurements from both pages did not reach the dashboard")
                 if session.paging_disabled != (mode == "allowed") or bool(session.page_advances) != (mode != "allowed"):
                     raise RuntimeError("Unexpected paging setup or continuation on the SSH session")
+            if wait_for_refresh:
+                # No browser requests while proving the normal second poll.
+                wait_for("Periodic radio observations did not refresh without browser polling",
+                         lambda: monitor.commands.count(RADIO_COMMAND) >= 2, timeout=80)
+                if monitor.commands.count(HEAVY_CORE_WIRE[0]) != 1:
+                    raise RuntimeError("Full AP inventory repeated during the first minute")
+            expected_core = {*(DESKTOP_MONITOR_COMMANDS), MEMORY_COMMAND}
+            wait_for("Staggered core reads did not finish on all registered WLCs",
+                     lambda: all(expected_core <= set(session.commands) for session in monitors), timeout=180)
+            for id in ids:
+                def committed_commands():
+                    rows = read(call, id, "명령 결과")["table"]["rows"]
+                    return rows if {row[0] for row in rows if row[1] == "조회 성공"} >= expected_core else None
+                check_core_command_rows(wait_for("Staggered observations did not publish", committed_commands))
             counts = {}
             for table, expected in (("AP", 1), ("Radio", 2), ("SSID / BSSID", 4)):
                 wait_for("Wrong row count: " + table,
                          lambda: read(call, "WLC-1", table)["table"]["total"] == expected)
                 counts[table] = expected
             if wait_for_refresh:
-                # Only the third controller drops its persistent session during the next CPU poll.
+                # Drop only the third controller after all first-cycle
+                # evidence has committed and test independent reconnection.
                 devices[2][2].update(name="reconnected-third", drop_next_cpu=True)
-                # No browser requests during this wait; closing a tab cannot stop collection.
-                wait_for("Periodic radio observations did not refresh without browser polling",
-                         lambda: monitor.commands.count("show ap radio-summary") >= 2, timeout=80)
-                if monitor.commands.count("show ap database long") != 1:
-                    raise RuntimeError("Full AP inventory repeated during the first minute")
                 try:
                     wait_for("Third controller did not reconnect independently",
-                             lambda: len(devices[2][0]) >= 2, timeout=45)
+                             lambda: len(devices[2][0]) >= 2, timeout=90)
                 except TimeoutError:
                     failed = slot(call, ids[2])
                     raise RuntimeError("Reconnect verification failed: " + str((
                         failed["status"], failed["test_status"], failed["cli"], failed["observation"],
                         failed["current_command"], bool(failed["retry_at"]), len(devices[2][0]),
                         devices[2][2].get("drop_next_cpu", False)))) from None
-                monitors[2] = collected(devices[2][0], 1, "Recovery did not resume all readings")
+                monitors[2] = collected(devices[2][0], 1, "Recovery did not resume core readings", initial_inventory=False)
                 wait_for("Recovered identity did not reach the dashboard",
                          lambda: slot(call, ids[2])["hostname"] == "reconnected-third")
                 if [len(device[0]) for device in devices] != [2,1,2,1,1,1]:
@@ -460,7 +485,8 @@ def verify(entry, report, wait_for_refresh=False):
                 raise RuntimeError("Stopping monitoring did not close SSH")
             for attempts, _, _ in devices:
                 for session in attempts:
-                    check_core_wire(session)
+                    if session.shell_requests > 1 or len(session.attempts) > 1:
+                        raise RuntimeError("Unexpected repeated login or shell on a loopback session")
             # Report only the fixed categorical ownership state if teardown
             # fails. Never write profile data, host keys or credentials.
             def drained():
@@ -560,7 +586,7 @@ def verify(entry, report, wait_for_refresh=False):
                   "counted_radio_blocks_verified":True, "radio_total_mismatch_verified":True,
                   "stop_closed_connection":True, "local_owner_drain_verified":True,
                   "periodic_refresh_without_browser_polling":wait_for_refresh,
-                  "fresh_core_only_memory_disabled":True, "stored_common_password_blobs":common_count}
+                  "fresh_core_only_memory_collected":True, "staggered_heavy_reads_verified":True, "stored_common_password_blobs":common_count}
         if entry.suffix.lower() == ".exe":
             with entry.open("rb") as application:
                 result["application_sha256"] = hashlib.file_digest(application, "sha256").hexdigest()

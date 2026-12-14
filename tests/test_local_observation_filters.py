@@ -185,6 +185,13 @@ class ObservationFilterTests(unittest.TestCase):
         monitor._states[profile.id] = dict(initial, profile=profile, tables=tables, row_filter_keys=keys, observed_at=1)
         with patch("awqm.device_monitor.Thread.start"):
             monitor.start(profile, "fixture")
+        # This projection-only fixture did not start the owner worker. Drain
+        # its cancelled slot explicitly so close verifies a real drain.
+        slot = monitor._slots[profile.id]
+        def drain_fixture_slot():
+            monitor.stop(profile.id)
+            monitor._serve(profile.id, slot)
+        self.addCleanup(drain_fixture_slot)
         self.assertEqual(monitor.state(profile.id)["row_filter_keys"], keys)
         monitor.stop(profile.id)
         self.assertEqual(monitor.state(profile.id)["row_filter_keys"], keys)

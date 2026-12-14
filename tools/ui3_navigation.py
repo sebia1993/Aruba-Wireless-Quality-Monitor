@@ -28,7 +28,7 @@ def verify_kpi_scope(p):
                           and r.post_data_json["source"].startswith("/api/radios?")) as request:
         radio.click()
     params = parse_qs(urlsplit(request.value.post_data_json["source"]).query)
-    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"], "sort": ["utilization"]}, params
+    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"], "sort": ["severity"]}, params
     for key in ("band", "freshness", "risk"):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
     open_secondary(p, "incidents")
@@ -41,7 +41,10 @@ def verify_kpi_scope(p):
     p.locator("#global-wlc").select_option("")
     expect(p.locator('.controller-card[data-filter-match="true"]')).to_have_count(2)
     p.locator('[data-focus-key="kpi-wlc"]').click()
-    expect(p.locator('[data-focus-key^="obs-wlc-"]')).to_have_count(2)
+    rows = p.locator('#obs-hub table[data-column-schema="obs-wlc"] tbody tr')
+    expect(rows).to_have_count(2)
+    expect(rows.locator('button[data-focus-key="obs-wlc-WLC-1"]')).to_be_visible()
+    expect(rows.locator('button[data-focus-key="obs-wlc-WLC-2"]')).to_be_visible()
     overview.click()
 
 
@@ -93,7 +96,8 @@ def verify():
             expect(cards).to_have_count(2)
             expect(p.locator("html")).to_have_attribute("data-theme", "dark")
             p.locator("#nav [data-view=observations]").click()
-            expect(p.locator("#obs-tab-radios")).to_have_attribute("aria-selected", "true")
+            expect(p.locator("#obs-tab-ap")).to_have_attribute("aria-selected", "true")
+            expect(p.locator("#obs-ap-page-size")).to_have_value("25")
             p.locator("#nav [data-view=overview]").click()
             verify_operator_collection(p, devices)
             verify_kpi_scope(p)

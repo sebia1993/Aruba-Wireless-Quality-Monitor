@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from awqm.worker import ControllerWorker, ClusterWorkers
 from test_aos8 import sample
 
@@ -28,6 +29,182 @@ def setup():
     return clock,session,w
 
 class WorkerTests(unittest.TestCase):
+    def test_command_timeline_service_retains_one_delay_and_resets_for_new_host(self):
+        from awqm.cli_response import CliReply, ReceiveEvidence
+        clock, session, worker = setup()
+        clock.t = 1796914810
+        cpu = "show cpuload"
+        latency = 100
+
+        def reply(name, **kwargs):
+            return CliReply(session.run(name), ReceiveEvidence(
+                name, source="ssh", prompt_status="matched", elapsed_ms=latency))
+
+        def run_cpu():
+            worker.schedule.due.update({cmd: float("inf") for cmd in worker.schedule.due})
+            worker.schedule.due[cpu] = clock.t
+            self.assertEqual(worker.tick().status, "success")
+            clock.t += 61
+
+        session.run_response = reply
+        with patch("awqm.worker.fingerprint", return_value="fixture-one"):
+            for _ in range(10):
+                run_cpu()
+            latency = 6000
+            for _ in range(3):
+                run_cpu()
+        entries = worker.command_timeline_source().readings
+        self.assertEqual([(event.kind,event.command) for event in entries], [("command_delay",cpu)])
+        self.assertEqual(session.calls, [cpu]*13)
+        with worker.lock:
+            self.assertIsNone(worker.command_timeline_source())
+        worker.session = None
+        with patch("awqm.worker.fingerprint", return_value="fixture-two"):
+            run_cpu()
+        self.assertEqual(worker.command_timeline_source().readings, ())
+
+    def test_service_firmware_changes_only_use_matching_verified_optional_reply(self):
+        from awqm.cli_response import CliReply, ReceiveEvidence
+        clock, session, unused = setup()
+        worker = ControllerWorker("W1",lambda:session,clock.now,clock.now,mode="standard",field_approval=object())
+        clock.t = 1796914810
+        version_command = "show version"
+        version, source = "8.10.0.10", "ssh"
+
+        def reply(name, **kwargs):
+            if name == version_command:
+                body = "ArubaOS (MODEL: Aruba7240XM), Version " + version
+            else:
+                body = session.run(name)
+            return CliReply(body, ReceiveEvidence(name,source=source,prompt_status="matched",elapsed_ms=100))
+
+        def run_version():
+            clock.t += 1
+            worker.schedule.due.update({cmd: float("inf") for cmd in worker.schedule.due})
+            worker.schedule.due[version_command] = clock.t
+            self.assertEqual(worker.tick().status,"success")
+
+        session.run_response = reply
+        with patch("awqm.worker.fingerprint", return_value="fixture-one"):
+            self.assertEqual(worker.tick().status,"success")
+            run_version()
+            source,version="legacy","8.10.0.24"
+            run_version()
+            self.assertEqual(worker.command_timeline_source().readings,())
+            source="ssh"
+            run_version()
+            verified_at = clock.t
+            run_version()
+        entries=worker.command_timeline_source().readings
+        self.assertEqual([(e.kind,e.at,e.command) for e in entries],
+                         [("firmware_change",verified_at,"")])
+        self.assertNotIn("8.10",str(entries))
+
+    def test_daily_collection_only_observes_actual_routine_attempts_and_current_identity(self):
+        from awqm.cli_response import CliReply, ReceiveEvidence
+        clock, session, worker = setup()
+        clock.t = 1796914810
+        cpu = "show cpuload"
+
+        def reply(name, **kwargs):
+            body = session.run(name)
+            return CliReply(body, ReceiveEvidence(name, source="ssh", prompt_status="matched", elapsed_ms=120))
+
+        session.run_response = reply
+        with patch("awqm.worker.fingerprint", return_value="fixture-one"):
+            self.assertEqual(worker.tick().status, "success")
+            self.assertIsNone(worker.tick(detail_only=True))
+            clock.t += 1
+            worker.schedule.due.update({cmd: float("inf") for cmd in worker.schedule.due})
+            worker.schedule.due[cpu] = clock.t
+            session.responses[cpu] = RuntimeError("fixture wire failure")
+            self.assertEqual(worker.tick().status, "transport_error")
+        result = worker.daily_collection_snapshot()
+        self.assertEqual((result["attempts"], result["timed"], result["average_ms"]), (2, 1, 120.0))
+        self.assertEqual(session.calls, [cpu, cpu])
+        with worker.lock:
+            self.assertIsNone(worker.daily_collection_snapshot())
+        worker.session = None
+        clock.t += 200
+        session.responses[cpu] = "user 10%, system 10%, idle 80%"
+        with patch("awqm.worker.fingerprint", return_value="fixture-two"):
+            self.assertEqual(worker.tick().status, "success")
+        self.assertEqual(worker.daily_collection_snapshot()["attempts"], 1)
+        worker.session = None
+        clock.t += 200
+        with patch("awqm.worker.fingerprint", return_value=None):
+            worker.tick()
+        self.assertIsNone(worker.daily_collection_snapshot())
+
+    def test_daily_cpu_peak_only_records_authenticated_routine_samples(self):
+        clock, session, worker = setup()
+        clock.t = 1796914810
+        cpu = "show cpuload"
+        session.responses[cpu] = "user 60%, system 10%, idle 30%"
+        with patch("awqm.worker.fingerprint", return_value="fixture-key-1"):
+            reading = worker.tick()
+        self.assertEqual((reading.command, reading.status, reading.data), (cpu, "success", 70))
+        self.assertEqual(session.calls, [cpu])
+        peak, current = worker.cpu_display_snapshot()
+        self.assertEqual(peak["peak_percent"], 70)
+        self.assertEqual(peak["peak_at"], clock.t)
+        self.assertEqual(current, (70, clock.t))
+        worker._record(cpu, "success", 99, observed_at=clock.t+1)
+        self.assertEqual(worker.cpu_display_snapshot()[0]["peak_percent"], 70)
+        self.assertIsNone(worker.cpu_display_snapshot()[1])
+        clock.t += 100
+        session.responses[cpu] = "bad CPU result"
+        worker.schedule.due.update({cmd: float("inf") for cmd in worker.schedule.due})
+        worker.schedule.due[cpu] = clock.t
+        self.assertEqual(worker.tick().status, "parse_error")
+        self.assertEqual(worker.cpu_display_snapshot()[0]["peak_percent"], 70)
+        self.assertIsNone(worker.cpu_display_snapshot()[1])
+        worker.session = None
+        clock.t += 100
+        session.responses[cpu] = "user 0%, system 0%, idle 100%"
+        with patch("awqm.worker.fingerprint", return_value="fixture-key-1"):
+            self.assertEqual(worker.tick().data, 0)
+        self.assertEqual(worker.cpu_display_snapshot()[0]["peak_percent"], 70)
+        self.assertEqual(worker.cpu_display_snapshot()[1], (0, clock.t))
+        with worker.lock:
+            self.assertEqual(worker.cpu_display_snapshot(), (None, None))
+        worker.session = None
+        clock.t += 100
+        with patch("awqm.worker.fingerprint", return_value="fixture-key-2"):
+            reading = worker.tick()
+        self.assertEqual(reading.data, 0)
+        self.assertEqual(worker.cpu_display_snapshot()[0]["peak_percent"], 0)
+        other_clock, _, other = setup()
+        other_clock.t = clock.t
+        self.assertEqual(other.tick().status, "success")
+        self.assertEqual(other.cpu_display_snapshot(), (None, None))
+
+    def test_ap_owner_source_checks_current_cpu_and_outcomes_without_running_cli(self):
+        from awqm.ap_owner_transition import OWNER_FRAME_BUSY
+
+        clock, session, worker = setup()
+        clock.t = 100
+        self.assertIsNone(worker.ap_owner_frame(100))
+        worker.session = session
+        for command, data in (("show cpuload", 20), ("show ap database long", []), ("show ap active details", [])):
+            worker._record(command, "success", data, diagnostics={}, observed_at=100)
+        published = worker.ap_owner_frame(100)
+        self.assertIsNotNone(published)
+        self.assertEqual((published.inventory_at, published.active_at), (100, 100))
+        with worker.lock:
+            self.assertIs(worker.ap_owner_frame(100), OWNER_FRAME_BUSY)
+        worker._record("show ap active details", "partial", [], observed_at=101)
+        self.assertIsNone(worker.ap_owner_frame(101))
+        worker._record("show ap active details", "success", [], observed_at=102)
+        worker._record("show cpuload", "success", 70, observed_at=102)
+        self.assertIsNone(worker.ap_owner_frame(102))
+        worker._record("show cpuload", "success", 20, observed_at=103)
+        self.assertIsNotNone(worker.ap_owner_frame(103))
+        self.assertIsNone(worker.ap_owner_frame(201))
+        worker.generation += 1
+        self.assertIsNone(worker.ap_owner_frame(103))
+        self.assertEqual(session.calls, [])
+
     def test_core_only_filters_optional_polls_and_queues(self):
         clock, session, _=setup()
         opts={name:object() for name in ("neighbor_approval","station_approval","resource_approval",
@@ -73,6 +250,43 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(snap.inventory_at,0)
         clock.t=212
         self.assertIsNone(w.snapshot())
+    def test_recent_rate_excludes_maintenance_and_counts_failed_collection(self):
+        clock, session, worker = setup()
+        self.assertIsNone(worker.collection_success())
+        worker.tick()
+        session.responses["show ap radio-summary"] = "invalid fixture"
+        self.assertEqual(worker.tick().status, "parse_error")
+        self.assertEqual(worker.collection_success(), {"successes":1, "attempts":2, "window_seconds":3600})
+        self.assertEqual(worker.collection_timeline(), ["unknown"] * 19 + ["failed"])
+        self.assertEqual(worker.collection_failures()["top"], [{"category": "parse", "count": 1}])
+        worker.maintenance_requested = True
+        clock.t = 100
+        self.assertIsNone(worker.tick())
+        self.assertEqual(worker.collection_success()["attempts"], 2)
+        clock.t = 3600
+        self.assertIsNone(worker.collection_success())
+        self.assertIsNone(worker.collection_timeline())
+
+    def test_planned_mute_latches_at_start_and_keeps_routine_failures(self):
+        clock, session, worker = setup()
+        worker.set_planned_maintenance("1h")
+        self.assertEqual(worker.planned_maintenance_remaining(), 3600)
+        run = session.run
+        def release_during_cpu(name, timeout=30):
+            worker.set_planned_maintenance("off")
+            return run(name, timeout)
+        session.run = release_during_cpu
+        self.assertEqual(worker.tick().status, "success")
+        self.assertIsNone(worker.collection_success())
+        self.assertEqual(worker.planned_maintenance_remaining(), 0)
+        session.run = run
+        session.responses["show ap radio-summary"] = "invalid fixture"
+        worker.set_planned_maintenance("4h")
+        self.assertEqual(worker.tick().status, "parse_error")
+        self.assertIsNone(worker.collection_success())
+        self.assertEqual(worker.collection_failures()["total"], 1)
+        self.assertEqual(len(session.calls), 2)
+
     def test_partial_failure_is_not_empty(self):
         clock,session,w=setup()
         for _ in range(5):w.tick()

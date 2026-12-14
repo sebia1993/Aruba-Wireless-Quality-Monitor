@@ -9,8 +9,9 @@ from time import monotonic, sleep
 from copy import deepcopy
 from collections import defaultdict
 from threading import RLock
+from .observation_list import ap_search_terms, matches_ap, observed_page
 from .reporting import csv_report,html_report,WINDOWS,timestamp
-from .search_filters import maintenance_id, maintenance_ids, band_matches, validate_filters, matches, query_channel
+from .search_filters import ap_name_matcher, maintenance_id, maintenance_ids, band_matches, validate_filters, matches, query_channel
 from .cluster_transition_archive import history_page as cl02_history_page
 from .selected_history import (COMMAND_IDS, MAX_DISCLOSURE_DAYS, MAX_TIMESTAMP,
                                receipt_summary, validate_disclosure_days)
@@ -22,10 +23,17 @@ from .radio_observation_status import (
     evaluate_publication_status,
 )
 from .client_count_aggregation import evaluate_client_count_view
-from .radio_attention import evaluate_radio_observation_attention, UTILIZATION_DANGER
+from .radio_attention import evaluate_radio_observation_attention, reference_severity_rank, UTILIZATION_DANGER, UTILIZATION_WATCH
 from .model import number
+from .overview_inventory import OverviewInventory
 from .operator_hourly_rf import OperatorHourlyRF, _level
-from .operator_rf_episodes import OperatorRFContinuity, OperatorRFEpisodes
+from .operator_daily_clients import OperatorDailyClients
+from .operator_ap_weekly_stability import RFStabilityWeek
+from .long_history_cache import HistoryAnalysisBusy, LongHistoryCache, comparison_window
+from .previous_rf_reference import compare_previous_rf
+from .weekly_rf_heatmap import weekly_heatmap_window
+from .weekly_rf_comparison import weekly_comparison_windows
+from .operator_rf_episodes import OperatorRadioDuration, OperatorRFContinuity, OperatorRFEpisodes
 
 # The live merger assigns site:wired-MAC and appends the physical Radio ID.
 # Never group legacy or malformed identities by display name or IP.
@@ -33,6 +41,8 @@ _AP_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}:(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.A
 # Retain the established dashboard band order for dual-band APs. This is
 # presentation order only, not Radio identity, capability or quality ranking.
 _BAND_ORDER = {"5GHz": 0, "2.4GHz": 1, "6GHz": 2}
+OBSERVATION_METRIC_SORTS = tuple(key + suffix for key in ("utilization", "interference", "clients")
+                                 for suffix in ("", "_asc"))
 _HISTORY_READ_LOCK_WAIT_SECONDS = 0.35
 _HISTORY_PENDING_WAIT_SECONDS = 2.0
 _POLICY_STATES = frozenset(("NORMAL", "WATCH", "DETECTED", "PERSISTENT",
@@ -54,6 +64,36 @@ def operator_rf_delta(current, previous):
     return delta or None
 
 
+def operator_rf_prior_normal(current, previous, previous_at, older=None, older_at=None):
+    """For a new zero or material adjacent move, disclose only an in-range observed reference."""
+    delta = operator_rf_delta(current, previous) or {}
+    out = {}
+    for i, (metric, cutoff) in enumerate((("utilization", UTILIZATION_WATCH), ("clients", 40))):
+        new, old = current[i], previous[i]
+        if new is None or old is None or (metric not in delta and not (new == 0 and old > 0)):
+            continue
+        for sample, at in ((previous, previous_at), (older, older_at)):
+            if sample is not None and at is not None and sample[i] is not None and 0 <= sample[i] < cutoff:
+                out[metric] = {"value": sample[i], "observed_at": at}
+                break
+    return out or None
+
+
+def operator_rf_trend(oldest, previous, current):
+    """Use only three comparable measurements; a reversal is not flat."""
+    out = {}
+    for metric, a, b, c in zip(("utilization", "clients"), oldest, previous, current):
+        if any(x is None for x in (a, b, c)):
+            continue
+        if a == b == c:
+            out[metric] = "flat"
+        elif a <= b <= c:
+            out[metric] = "up"
+        elif a >= b >= c:
+            out[metric] = "down"
+    return out or None
+
+
 def _physical_ap(row):
     ap, radio = row.get("ap_id"), row.get("radio_id")
     if (isinstance(ap,str) and _AP_ID.fullmatch(ap) and isinstance(radio,str)
@@ -69,10 +109,21 @@ class DiagnosticView:
         self.store=store;self.clock=clock;self.key=key or secrets.token_bytes(32)
         self.lock=RLock();self.rows=[];self.index={};self.meta={};self.incidents=incidents;self.association_history=association_history;self.client_rows=[];self.client_enabled=False;self.station_controllers=None;self.neighbor_views={};self.neighbor_enabled=False
         self._operator_rf_frames={};self._operator_rf_comparisons={}
+        self._operator_rf_older={};self._operator_rf_trends={}
         self.operator_hourly_rf=OperatorHourlyRF();self._hourly_rf_watermarks={}
+        self.operator_daily_clients=OperatorDailyClients()
+        self.operator_stability_rf=RFStabilityWeek()
+        self.operator_daily_peak_epoch=0
+        self._previous_rf_cache=LongHistoryCache()
+        self._weekly_rf_cache=LongHistoryCache()
+        self._previous_rf_publication_floor=-1
         self.hourly_rf_service_exclusions=frozenset()
         self.operator_rf_episodes=OperatorRFEpisodes();self.operator_rf_continuity=OperatorRFContinuity()
+        self.operator_radio_duration=OperatorRadioDuration()
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
+        self._ap_owner_refs={}
+        self.overview_inventory = OverviewInventory()
+        self._ap_area_loss_refs=()
         self.radio_observation=None;self.client_count_state=None;self.pending_writes_blocked=False
         self.registered_controllers=tuple(dict.fromkeys(selected_controllers))
         self.last_cluster_links={}
@@ -96,7 +147,8 @@ class DiagnosticView:
     def radio_present(self,radio_id):
         with self.lock:
             return self.token(radio_id) in self.index
-    def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None,station_controllers=None):
+    def publish(self,result,current=(),available=True,quality=None,client_views=(),client_enabled=False,neighbor_views=None,neighbor_enabled=False,anchor_views=None,inventory_claims=None,station_controllers=None,*,ap_owner_site="",ap_owner_references=(),
+                ap_area_loss_references=(), overview_inventory_workers=None):
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
@@ -163,8 +215,20 @@ class DiagnosticView:
             if not available:
                 self._operator_rf_frames={}
                 self._operator_rf_comparisons={}
+                self._operator_rf_older={};self._operator_rf_trends={}
                 self.operator_rf_episodes.retain(set())
                 self.operator_rf_continuity.retain(())
+                self.operator_radio_duration.retain(())
+            self._ap_owner_refs = {
+                f"{ap_owner_site}:{mac}": (before, after, stamp)
+                for mac, before, after, stamp in ap_owner_references
+                if 0 <= now - stamp < 86400
+            } if available and not result.get("paused") and ap_owner_site else {}
+            self._ap_area_loss_refs = (tuple(ap_area_loss_references)
+                                       if available and not result.get("paused") else ())
+            self.overview_inventory.refresh(
+                (overview_inventory_workers or {}) if available and not result.get("paused") else {}, now,
+            )
             self.neighbor_enabled=bool(neighbor_enabled)
             self.neighbor_views=dict(neighbor_views or {}) if available else {}
             self.client_enabled=bool(client_enabled)
@@ -265,7 +329,21 @@ class DiagnosticView:
                 "storage_error":result.get("storage_error"),"cluster":result.get("cluster") if available else None,
                 "paused":bool(result.get("paused")),"operations":result.get("operations"),
                 "available":bool(available),"quality_scope":"current_radio_quality"}
+            self.operator_daily_clients.ingest(now,self.registered_controllers,
+                result.get("client_count"),self.meta,pending_writes=self.pending_writes_blocked)
             self.publication_revision+=1
+    def reset_operator_daily_peaks(self):
+        """Forget memory-only summaries when the owning device scope changes."""
+        with self.lock:
+            self.operator_daily_peak_epoch+=1
+            self._previous_rf_publication_floor=self.publication_revision
+            self._previous_rf_cache.clear()
+            self._weekly_rf_cache.clear()
+            self.operator_daily_clients.reset()
+            self.operator_hourly_rf.reset()
+            self.operator_stability_rf.clear()
+            self._hourly_rf_watermarks.clear()
+
     def _capture_operator_hourly(self, result, now, rows, ap_index):
         """Account for a committed collection frame once, not once per UI read."""
         if result.get("paused") or result.get("storage_error"):
@@ -304,10 +382,11 @@ class DiagnosticView:
             ))
 
     def _advance_operator_rf(self, result, now, rows, ap_index, index, snapshots):
-        """Keep two in-memory committed frames per controller. Never read history on row paint."""
+        """Keep at most three in-memory committed frames per controller. Never read history on row paint."""
         if result.get("paused") or result.get("storage_error"):
             self._operator_rf_frames={}
             self._operator_rf_comparisons={}
+            self._operator_rf_older={};self._operator_rf_trends={}
             return
         raw = (result.get("radio_observation") or {}).get("controllers") or {}
         epochs = {r["radio_id"]: r.get("epoch") for r in snapshots}
@@ -320,12 +399,13 @@ class DiagnosticView:
             channel = row["channel"]
             context = (row["band"], channel, epochs.get(index.get(row["id"])))
             by_controller[row["controller"]][row["id"]] = (
-                ap, context, number(row["utilization"], 0, 100), row["clients"])
-        frames, comparisons = {}, {}
+                ap, context, number(row["utilization"], 0, 100), row["clients"], _level(row))
+        frames, comparisons, older_frames, trends = {}, {}, {}, {}
         for slot, info in raw.items():
             pipeline = info.get("pipeline") or {}
             command = (pipeline.get("commands") or {}).get(RADIO_COMMAND) or {}
             old, previous = self._operator_rf_frames.get(slot, (None, None))
+            older = self._operator_rf_older.get(slot)
             at = command.get("last_success_at")
             generation = pipeline.get("generation")
             instance = pipeline.get("radio_worker_instance")
@@ -352,27 +432,44 @@ class DiagnosticView:
                 pass  # A repeated publication is not a new observation.
             elif (old and at > old[0] and command.get("previous_success_at") == old[0]
                     and frame[1:3] == old[1:3] and interval/2 <= at-old[0] <= interval*1.5):
-                previous = old
+                older, previous = previous, old
             else:
-                previous = None
+                older = previous = None
             frames[slot] = (frame, previous)
             if previous is None:
                 continue
+            older_groups = defaultdict(set)
             current_groups, previous_groups = defaultdict(set), defaultdict(set)
             for token, (ap, context, *_values) in measurements.items():
                 current_groups[(ap, context[0])].add(token)
+                current_groups[(ap, None)].add(token)
             for token, (ap, context, *_values) in previous[3].items():
                 previous_groups[(ap, context[0])].add(token)
-            for token, (ap, context, utilization, clients) in measurements.items():
+                previous_groups[(ap, None)].add(token)
+            if older is not None:
+                older_frames[slot] = older
+                for token, (ap, context, *_values) in older[3].items():
+                    older_groups[(ap, context[0])].add(token)
+                    older_groups[(ap, None)].add(token)
+            for token, (ap, context, utilization, clients, level) in measurements.items():
                 before = previous[3].get(token)
                 band, channel, epoch = context
                 if (before is None or before[:2] != (ap, context) or band not in _BAND_ORDER
                         or type(channel) is not int or channel < 1 or epoch is None):
                     continue
                 cohort = (current_groups[(ap, band)] == previous_groups[(ap, band)])
-                comparisons[token] = (before[2:], cohort)
+                comparisons[token] = (before[2:4], cohort, previous[0],
+                                      current_groups[(ap, None)] == previous_groups[(ap, None)],
+                                      (before[4], level))
+                first = older[3].get(token) if older is not None else None
+                if first is not None and first[:2] == (ap, context):
+                    band_stable = cohort and current_groups[(ap, band)] == older_groups[(ap, band)]
+                    ap_stable = current_groups[(ap, None)] == previous_groups[(ap, None)] == older_groups[(ap, None)]
+                    trends[token] = (first[2:4], before[2:4], band_stable, ap_stable, older[0])
         self._operator_rf_frames=frames
         self._operator_rf_comparisons=comparisons
+        self._operator_rf_older=older_frames
+        self._operator_rf_trends=trends
 
     def _capture_operator_episodes(self, result, rows):
         """Use the same consecutive committed frames as the reference deltas."""
@@ -380,6 +477,9 @@ class DiagnosticView:
         frames = self._operator_rf_frames
         episodes.retain(frames.keys())
         self.operator_rf_continuity.retain(frames.keys())
+        self.operator_radio_duration.retain(frames.keys())
+        if self.selected_controllers:
+            self.operator_stability_rf.retain(self.selected_controllers)
         raw = (result.get("radio_observation") or {}).get("controllers") or {}
         fresh = {slot for slot, (frame, _) in frames.items()
                  if (raw.get(slot) or {}).get("strict_fresh")
@@ -387,6 +487,8 @@ class DiagnosticView:
         if not fresh:
             return
         grouped = defaultdict(lambda: defaultdict(list))
+        duration_rows = defaultdict(dict)
+        stability_rows = defaultdict(lambda: defaultdict(list))
         for row in rows:
             slot = row["controller"]
             if slot not in fresh or row["freshness"] != "observed":
@@ -394,12 +496,24 @@ class DiagnosticView:
             frame = frames[slot][0]
             if row["observed_at"] != frame[0] or row["id"] not in frame[3]:
                 continue
-            ap, context, *_ = frame[3][row["id"]]
+            ap, context, utilization, *_ = frame[3][row["id"]]
+            if ap is not None and maintenance_id(self, ap) not in self.hourly_rf_service_exclusions:
+                stability_rows[slot][ap].append((row["id"],row["band"],row["ap_name"],utilization))
             if (ap is not None and row["band"] in ("5GHz", "2.4GHz")
                     and maintenance_id(self, ap) not in self.hourly_rf_service_exclusions):
-                grouped[slot][ap].append((row["id"], context, _level(row), row["ap_name"]))
+                level = _level(row)
+                grouped[slot][ap].append((row["id"], context, level, row["ap_name"]))
+                band, channel, epoch = context
+                if level is not None and type(channel) is int and channel > 0 and epoch is not None:
+                    reference = evaluate_radio_observation_attention(row, eligible=True)
+                    triggers = {(t["metric"], t["level"]) for t in reference["triggers"]}
+                    duration_rows[slot][row["id"]] = ((ap, band, channel, epoch), triggers)
         for slot in fresh:
             frame, previous = frames[slot]
+            stability = {ap:(items[0][2],tuple(sorted((r[0],r[1]) for r in items)),
+                             tuple(r[3] for r in items) if len({r[2] for r in items})==1 else ())
+                         for ap,items in stability_rows[slot].items()}
+            self.operator_stability_rf.observe(slot,frame[0],frame[1],stability)
             measured = {}
             for ap, items in grouped[slot].items():
                 complete = (len({item[3] for item in items}) == 1 and
@@ -410,6 +524,9 @@ class DiagnosticView:
                                 items[0][3], self.token("obs-ap\0" + ap))
             continuous = previous is not None and previous[0] == episodes.frames.get(slot, (0, {}))[0]
             episodes.advance(slot, frame[0], measured, continuous=continuous)
+            self.operator_radio_duration.advance(
+                slot, frame[0], duration_rows.get(slot, {}), previous[0] if continuous else None,
+            )
             self.operator_rf_continuity.advance(
                 slot, frame[0], frame[2], measured, continuous=continuous,
                 complete=sum(len(item[0]) for item in measured.values()) == len(frame[3]),
@@ -417,6 +534,17 @@ class DiagnosticView:
 
     def _operator_rf_baseline(self, row, eligible):
         return self._operator_rf_comparisons.get(row["id"]) if eligible else None
+
+    def _operator_rf_trend_basis(self, row, eligible):
+        return self._operator_rf_trends.get(row["id"]) if eligible else None
+
+    def operator_ack_key(self, item):
+        slot, token, at = item["controller"], item["id"], item["observed_at"]
+        revision = self.operator_radio_duration.acknowledgment_revision(slot, token, at, item["status"])
+        frame = self._operator_rf_frames.get(slot, (None, None))[0]
+        if revision is None or not frame or frame[0] != at or token not in frame[3]:
+            return None
+        return self.token(f"rf-ack\0{slot}\0{token}\0{frame[1]}\0{frame[3][token][1]}\0{revision}")
 
     def notification(self):
         with self.lock:
@@ -499,7 +627,8 @@ class DiagnosticView:
                 ref_rows=[r for r in ref_rows if band_matches(r.get("band"), band)]
             if query:
                 channel_query=query_channel(query)
-                ref_rows=[r for r in ref_rows if (channel_query is not None and r.get("channel")==channel_query) or any(
+                terms, _ = ap_search_terms(query)
+                ref_rows=[r for r in ref_rows if terms.matches(r.get("ap_name")) or (channel_query is not None and r.get("channel")==channel_query) or not terms.bulk and any(
                     query in str(r.get(k) if r.get(k) is not None else "").casefold()
                     for k in ("ap_name","controller","band","channel","identification_reason")
                 )]
@@ -513,9 +642,9 @@ class DiagnosticView:
             }
         return pub_state, ctrl_map, ctrl_items, ctrl_basis, unidentified
 
-    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None,location_lookup=None,quick="",operator_summary=False,maintenance=""):
+    def page(self,query="",page=1,size=100,*,token=None,ap_radio_token=None,controller="",band="",freshness="",risk_status="",inventory_ip="",ap_group="",sort="",controller_scope=None,location_lookup=None,quick="",operator_summary=False,maintenance="",observed_order=""):
         validate_filters(controller,band)
-        if sort not in ("","name","utilization","interference","clients"):
+        if sort not in ("", "name", "severity", *OBSERVATION_METRIC_SORTS):
             raise ValueError("invalid Radio ordering")
         if quick not in ("", "attention", "high_utilization"):
             raise ValueError("invalid Radio quick filter")
@@ -524,9 +653,11 @@ class DiagnosticView:
             raise ValueError("invalid Radio freshness filter")
         if not isinstance(risk_status,str) or (risk_status and risk_status not in _POLICY_STATES):
             raise ValueError("invalid Radio policy status filter")
-        if not isinstance(query,str) or len(query)>128 or not 1<=page<=10000 or not 1<=size<=100:
+        terms, macs = ap_search_terms(query)
+        if not 1<=page<=10000 or not 1<=size<=100:
             raise ValueError("invalid query")
         query=query.casefold()
+        ap_matches=ap_name_matcher(query)
         channel_query=query_channel(query)
         ip_token=self.token("inventory-ip\0"+str(ipaddress.ip_address(inventory_ip))) if inventory_ip else None
         if not isinstance(ap_group,str) or len(ap_group)>128 or any(ord(c)<32 for c in ap_group):
@@ -542,9 +673,13 @@ class DiagnosticView:
                 rows=[r for r in self.rows if physical is not None and self.ap_index.get(r["id"])==physical]
             elif token is None:
                 def text_matches(r):
+                    if matches_ap(terms, macs, [r["ap_name"]], self.ap_index.get(r["id"])):
+                        return True
+                    if terms.bulk:
+                        return False
                     if channel_query is not None and r["channel"]==channel_query:
                         return True
-                    if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id")):
+                    if any(query in str(r[k]).casefold() for k in ("ap_name","controller","band","channel","id")) or ap_matches(r["ap_name"]):
                         return True
                     if location_lookup is None:
                         return False
@@ -621,8 +756,19 @@ class DiagnosticView:
             if sort not in ("","name"):
                 def rank(pair):
                     row, state = pair
-                    value = row.get(sort) if not stale and state["display_fresh"] else None
-                    return (value is None, 0 if value is None else -value,
+                    if sort == "severity":
+                        ref = reference_by_id.get(row["id"])
+                        if ref is None:
+                            ref = evaluate_radio_observation_attention(
+                                row, eligible=not stale and bool(state["display_fresh"]),
+                                unavailable_reason=state.get("observation_reason"))
+                            reference_by_id[row["id"]] = ref
+                        return (reference_severity_rank(ref["status"]),
+                                row["ap_name"].casefold(), row["controller"], row["id"])
+                    metric = sort.removesuffix("_asc")
+                    value = row.get(metric) if not stale and state["display_fresh"] else None
+                    direction = 1 if sort.endswith("_asc") else -1
+                    return (value is None, 0 if value is None else direction * value,
                             row["ap_name"].casefold(),row["controller"],row["id"])
                 ordered=sorted(zip(rows,all_classifications),key=rank)
                 rows,all_classifications=zip(*ordered) if ordered else ([],[])
@@ -630,8 +776,9 @@ class DiagnosticView:
                 order = sorted(zip(rows, all_classifications), key=lambda item: item[0]["id"] in hidden_ids)
                 rows, all_classifications = zip(*order) if order else ([], [])
             data=[]
-            start=(page-1)*size
-            for r,row_cls in zip(rows[start:start+size],all_classifications[start:start+size]):
+            indices, changed = observed_page(rows, (row["id"] for row in rows), page, size, observed_order)
+            for i in indices:
+                r, row_cls = rows[i], all_classifications[i]
                 x=dict(r)
                 if stale:x["freshness"]="stale_or_unconfirmed"
                 anchor=x.pop("ap_anchor",None)
@@ -654,6 +801,19 @@ class DiagnosticView:
                     delta = operator_rf_delta((number(x["utilization"], 0, 100), x["clients"]), baseline[0])
                     if delta:
                         x["operator_delta"] = delta
+                trend_basis = self._operator_rf_trend_basis(
+                    r, x["display_fresh"] and x["maintenance_id"] not in paused_aps)
+                if trend_basis is not None:
+                    trend = operator_rf_trend(*trend_basis[:2], (number(x["utilization"], 0, 100), x["clients"]))
+                    if trend:
+                        x["operator_trend"] = trend
+                if baseline is not None:
+                    prior_normal = operator_rf_prior_normal(
+                        (number(x["utilization"], 0, 100), x["clients"]), baseline[0], baseline[2],
+                        trend_basis[0] if trend_basis else None, trend_basis[4] if trend_basis else None,
+                    )
+                    if prior_normal:
+                        x["operator_prior_normal"] = prior_normal
                 if not x["display_fresh"]:
                     x["clients"] = None
                 x["observation_attention"]=reference_by_id.get(r["id"]) or evaluate_radio_observation_attention(
@@ -661,6 +821,17 @@ class DiagnosticView:
                     eligible=not stale and bool(row_cls.get("display_fresh")),
                     unavailable_reason=row_cls.get("observation_reason"),
                 )
+                if x["display_fresh"] and x["maintenance_id"] not in paused_aps:
+                    duration = self.operator_radio_duration.read(
+                        r["controller"], r["id"], r["observed_at"], x["observation_attention"]["status"],
+                    )
+                    if duration is not None:
+                        x["operator_threshold_duration"] = duration
+                    issue = self.operator_radio_duration.new_issue(
+                        r["controller"], r["id"], r["observed_at"], x["observation_attention"]["status"], now,
+                    )
+                    if issue:
+                        x["operator_new_issue"] = issue
                 if token is not None and r["controller"] in ctrl_map:
                     x["controller_radio_status"]=dict(ctrl_map[r["controller"]])
                 data.append(x)
@@ -722,6 +893,7 @@ class DiagnosticView:
                             resource.update(status="stale",data=None)
             return {**meta,"rows":data,"total":len(rows),"page":page,"size":size,"inventory_radios":len(self.rows),
                     "radio_observation":radio_summary,"client_count":client_count,
+                    "order_changed":changed,
                     **({"operator_summary":summary} if summary is not None else {}),
                     "registered_controllers":list(self.registered_controllers)}
     def physical_interest_target(self, anchor):
@@ -729,9 +901,35 @@ class DiagnosticView:
         with self.lock:
             return self.ap_index.get(anchor)
 
+    def current_physical_alias_target(self, anchor):
+        """An alias edit may only target a fresh, currently published physical AP."""
+        if not isinstance(anchor, str):
+            return None
+        with self.lock:
+            at = self.meta.get("published_at")
+            if (not self.meta.get("available") or self.meta.get("paused") or at is None
+                    or not 0 <= int(self.clock()) - at <= 20):
+                return None
+            physical = self.ap_index.get(anchor)
+            if physical and any(row["id"] == anchor and row["freshness"] == "observed" for row in self.rows):
+                return physical
+            return None
+
+    def current_physical_alias_targets(self):
+        """Return an internal identity snapshot only for a fresh publication."""
+        with self.lock:
+            at = self.meta.get("published_at")
+            if (not self.meta.get("available") or self.meta.get("paused") or at is None
+                    or not 0 <= int(self.clock()) - at <= 20):
+                return frozenset()
+            return frozenset(
+                physical for row in self.rows if row["freshness"] == "observed"
+                if (physical := self.ap_index.get(row["id"])) is not None
+            )
+
     def physical_interest_anchors(self, fingerprints, ap_fingerprint):
         """Resolve saved APs against one cached publication, including sibling Radio changes."""
-        anchors = {}
+        anchors, owners = {}, {}
         with self.lock:
             current = bool(self.meta.get("available") and 0 <= int(self.clock())-self.meta["published_at"] <= 20)
             seen = {}
@@ -744,9 +942,13 @@ class DiagnosticView:
                 fingerprint = seen[physical]
                 if fingerprint in fingerprints:
                     observed = current and row["freshness"] == "observed"
+                    if observed and not self.meta.get("paused"):
+                        slot=row["controller"]
+                        if owners.setdefault(fingerprint, slot) != slot:
+                            owners[fingerprint] = None
                     if fingerprint not in anchors or (observed and not anchors[fingerprint][2]):
                         anchors[fingerprint] = (row["id"], row["ap_name"], observed)
-        return anchors
+        return {key: (*item, owners.get(key)) for key, item in anchors.items()}
 
     def ap_radios(self,token,page=1,size=20,*,ap_fingerprint=None,controller=""):
         """Resolve an opaque Radio token to stored physical AP identity.
@@ -847,6 +1049,135 @@ class DiagnosticView:
     def association_page(self,ident,page,**filters):
         if self.association_history is None:return {"enabled":False,"rows":[],"total":0,"page":page,"size":50}
         return self.association_history.page(int(self.clock()),ident,page,**filters)
+    def weekly_rf(self, *, group, band, registered_slots, grant, business_hours=False, endpoint_proofs=None,
+                  comparison=False, recurrent=False):
+        """Weekly RF is computed only for an explicitly authorized read."""
+        from .radio_attention import UTILIZATION_DANGER
+        from .rf_store import RFStore
+
+        if (not isinstance(grant,str) or not 1 <= len(grant) <= 256
+                or type(business_hours) is not bool or type(comparison) is not bool
+                or type(recurrent) is not bool or (comparison and recurrent)):
+            raise ValueError("invalid weekly RF grant")
+        rf = RFStore(self.store)
+        slots = rf._weekly_rf_inputs(group, registered_slots)
+        if band not in ("5GHz","2.4GHz"):
+            raise ValueError("invalid weekly RF band")
+        now = int(self.clock())
+        def window(at):
+            return weekly_comparison_windows(at)[0] if comparison else weekly_heatmap_window(at)
+
+        start, end = window(now)
+        with self.lock:
+            config_epoch = self.operator_daily_peak_epoch
+        try:
+            scope = rf.weekly_rf_scope(group, slots, endpoint_proofs=endpoint_proofs)
+        except ValueError:
+            raise LookupError("weekly RF group unavailable") from None
+        scope_key = self.token("weekly-rf-scope:"+repr((grant,slots,scope)))
+        key = (scope_key,group,band,start,end,config_epoch,int(business_hours),UTILIZATION_DANGER,int(comparison),int(recurrent))
+
+        def load():
+            fetch = (rf.weekly_rf_comparison if comparison else
+                     rf.weekly_rf_recurrent_aps if recurrent else rf.weekly_rf_heatmap)
+            try:
+                result = fetch(group=group, band=band, now=now, registered_slots=slots,
+                               issued_scope=scope, threshold=UTILIZATION_DANGER,
+                               business_hours=business_hours, endpoint_proofs=endpoint_proofs)
+            except ValueError:
+                raise HistoryAnalysisBusy("weekly RF scope or data changed") from None
+            return {**result,"threshold":UTILIZATION_DANGER}
+
+        result = self._weekly_rf_cache.read(key, load)
+        try:
+            current_scope = rf.weekly_rf_scope(group, slots, endpoint_proofs=endpoint_proofs)
+        except ValueError:
+            raise HistoryAnalysisBusy("weekly RF scope changed") from None
+        with self.lock:
+            if (current_scope != scope or config_epoch != self.operator_daily_peak_epoch
+                    or window(int(self.clock())) != (start,end)):
+                raise HistoryAnalysisBusy("weekly RF scope changed")
+        return result
+
+    def _previous_rf_current(self, token, scope, paused_aps):
+        with self.lock:
+            now = int(self.clock())
+            if (self.publication_revision <= self._previous_rf_publication_floor
+                    or not self.meta.get("available") or self.meta.get("paused")
+                    or self.meta.get("storage_error") or self.pending_writes_blocked
+                    or not 0 <= now-self.meta.get("published_at", 0) <= 20):
+                return None
+            rid, ap = self.index.get(token), self.ap_index.get(token)
+            if rid is None or ap is None:
+                return None
+            marker = maintenance_id(self, ap)
+            if marker in paused_aps or marker in self.hourly_rf_service_exclusions:
+                return None
+            row = next((entry for entry in self.rows if entry["id"] == token), None)
+            if not row or row["freshness"] != "observed" or row["controller"] not in scope:
+                return None
+            slot = row["controller"]
+            frame = self._operator_rf_frames.get(slot, (None, None))[0]
+            if not frame or frame[0] != row["observed_at"] or token not in frame[3]:
+                return None
+            stamp, worker_context, interval = frame[:3]
+            info = ((self.radio_observation or {}).get("controllers") or {}).get(slot, {})
+            if (not info.get("strict_fresh") or info.get("db_status") != "committed"
+                    or not 0 <= now-stamp <= interval+30):
+                return None
+            band, channel, epoch = frame[3][token][1]
+            return rid, slot, stamp, band, channel, epoch, worker_context, self.operator_daily_peak_epoch
+
+    def previous_rf(self, token, *, controller_scope, grant, maintenance="", previous_weekday=False):
+        """Internal view entry point; transport supplies the authenticated scope and cache grant."""
+        if (not isinstance(token,str) or not re.fullmatch(r"[0-9a-f]{32}",token)
+                or not isinstance(grant,str) or not 1 <= len(grant) <= 256
+                or type(previous_weekday) is not bool):
+            raise ValueError("invalid RF comparison")
+        scope = frozenset(controller_scope)
+        if len(scope) > 128:
+            raise ValueError("invalid RF scope")
+        paused_aps = maintenance_ids(maintenance)
+        admitted = self._previous_rf_current(token, scope, paused_aps)
+        if admitted is None:
+            return {"status":"current_unavailable"}
+        rid, slot, stamp, band, channel, epoch, worker_context, owner_epoch = admitted
+        lo, target, hi = comparison_window(stamp, previous_weekday=previous_weekday)
+        scope_key = self.token("previous-rf-scope:"+repr((grant, sorted(scope))))
+        context_key = self.token("previous-rf-context:"+repr((band, channel, epoch, worker_context)))
+        key = (scope_key, token, stamp, context_key, owner_epoch, int(previous_weekday))
+        intervals = ((stamp, stamp+1), (lo, hi))
+
+        def load():
+            if not self.store.lock.acquire(timeout=_HISTORY_READ_LOCK_WAIT_SECONDS):
+                raise HistoryAnalysisBusy()
+            try:
+                if self.store.rf_reference_pending(rid, intervals):
+                    raise HistoryAnalysisBusy()
+                current, _ = self.store.rf_reference_rows(rid, slot, stamp, stamp+1)
+                samples, overflow = self.store.rf_reference_rows(rid, slot, lo, hi) if current else ([], False)
+                if self.store.rf_reference_pending(rid, intervals):
+                    raise HistoryAnalysisBusy()
+            finally:
+                self.store.lock.release()
+            if self._previous_rf_current(token, scope, paused_aps) != admitted:
+                raise HistoryAnalysisBusy()
+            row = current[0] if current else None
+            if (row is None or (row.get("band"), row.get("channel"), row.get("epoch")) != (band, channel, epoch)):
+                return {"status":"current_unavailable"}
+            return ({"status":"bounded","target_at":target} if overflow
+                    else compare_previous_rf(row, samples, previous_weekday=previous_weekday))
+
+        try:
+            result = self._previous_rf_cache.read(key, load)
+        except (HistoryAnalysisBusy, sqlite3.Error, OSError):
+            return {"status":"storage_busy"}
+        except ValueError:
+            return {"status":"history_unavailable"}
+        if self._previous_rf_current(token, scope, paused_aps) != admitted:
+            return {"status":"current_unavailable"}
+        return result
+
     def history(self,token,start,end,resolution="raw",*,controller=""):
         validate_filters(controller,"")
         if (not isinstance(token,str) or len(token)!=32 or resolution not in WINDOWS
@@ -919,14 +1250,16 @@ class DiagnosticView:
             return {r["incident_id"] for r in self.rows if r.get("incident_id") and r["freshness"]=="observed"
                     and (r.get("approval_until") or 0)>now and r.get("risk_status")!="UNKNOWN"}
 
-    def incident_list(self,page,status,start,end,query="",size=50,*,controller="",band=""):
+    def incident_list(self,page,status,start,end,query="",size=50,*,controller="",band="",new_only=False):
         validate_filters(controller,band)
         if not isinstance(query,str) or len(query)>128 or not 1<=size<=100:
             raise ValueError("invalid incident search")
+        if new_only and not 0 <= start < end <= start+86400:
+            raise ValueError("invalid new incident window")
         if self.incidents is None:
             return {"rows":[],"total":0,"page":page,"size":size,"scope":"no_current_attestation","service_impact":"unverified"}
         return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query,
-                                   controller=controller,band=band)
+                                   controller=controller,band=band,new_only=new_only)
 
     def incidents_as_of(self,at,page,status,size=50,*,controller=""):
         validate_filters(controller,"")
@@ -959,11 +1292,12 @@ class DiagnosticView:
             fresh=bool(self.meta.get("available") and 0<=now-self.meta.get("published_at",0)<=20)
             fields=("id","ap_name","controller","band","observed_at","health","snr","last_phy_rate","quality_score","quality_status","airtime","retry","candidate","scope","station_retry","station_start","station_end","station_tx_activity","confidence","peer_comparable","peer_degraded","candidate_scope")
             needle = query.casefold()
+            ap_matches = ap_name_matcher(query)
             matched = [r for r in self.client_rows if self.client_enabled and fresh
                        and 0 <= now-r["observed_at"] <= 180 and now < r.get("valid_until", 0)
                        and (token is None or r["id"] == token)
                        and matches(r,controller,band)
-                       and (not needle or any(needle in str(r[k]).casefold() for k in ("ap_name","id","controller","band")))]
+                       and (not needle or ap_matches(r["ap_name"]) or any(needle in str(r[k]).casefold() for k in ("ap_name","id","controller","band")))]
             if token is not None and len(matched) != 1:
                 matched = []
             # Apply the separate station attestation expiry at read time as

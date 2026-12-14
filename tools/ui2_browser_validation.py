@@ -3,6 +3,7 @@ from tools.ui3_routes import open_secondary
 import argparse
 import base64
 import math
+import os
 import struct
 import json
 import tempfile
@@ -22,6 +23,26 @@ def scope_request(route):
             and route.request.post_data_json["source"].startswith("/api/operations/overview"))
 
 
+def overview_distribution(page, *, measured=True):
+    board = page.locator("#content")
+    panel = board.locator("#operator-overview-history")
+    disclosure = panel.get_by_text("RF 이력·분포 보기",exact=True)
+    titles = ["RF 품질 추세", "채널 사용률·간섭률 추세", "대역별 Radio 분포", "채널별 Radio 분포"]
+    expect(disclosure).to_be_visible()
+    expect(panel).not_to_have_attribute("open","")
+    for title in titles:
+        expect(board.get_by_role("heading",name=title,exact=True)).to_have_count(0)
+    disclosure.press("Enter")
+    expect(panel).to_have_attribute("open","")
+    grid = panel.locator(".ui-panels")
+    expect(grid.get_by_role("heading")).to_have_text(titles if measured else [titles[0], *titles[2:]])
+    if measured:
+        expect(grid.locator('meter[aria-label="5GHz 관측 수"]')).to_have_attribute("value","102")
+    disclosure.press("Enter")
+    expect(panel).not_to_have_attribute("open","")
+    expect(grid).to_have_count(0)
+
+
 def check_layout(browser, url, output, size, scale, theme):
     width, height = size
     context = browser.new_context(viewport={"width": math.ceil(width / scale), "height": math.ceil(height / scale)},
@@ -34,11 +55,11 @@ def check_layout(browser, url, output, size, scale, theme):
         page.goto(url)
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
-        expect(page.locator(".history-chart svg")).to_be_visible()
         page.keyboard.press("Tab")
         expect(page.get_by_text("본문으로 이동", exact=True)).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
+        overview_distribution(page)
         page.wait_for_function("window.awqmDisplayPreferences !== undefined")
         for _ in range(3):
             if page.evaluate("document.documentElement.dataset.theme") == theme:
@@ -61,7 +82,8 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "diagnostics":
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
-                expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_count(7)
+                expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_text([
+                    "장비 관리", "그룹 관리", "계정 관리", "수집 설정", "화면 설정", "AP 행 관찰", "데이터 관리", "고급 설정"])
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
             if view == "overview":
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
@@ -75,10 +97,13 @@ def check_layout(browser, url, output, size, scale, theme):
                 page.locator("#noc-detail-mode").click()
                 expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "true")
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
+                expect(page.locator("#content .history-chart svg")).to_be_visible()
+                expect(page.get_by_role("heading",name="채널별 Radio 분포",exact=True)).to_be_visible()
             if view == "observations":
                 expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
             if view == "incidents":
-                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_count(5)
+                expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
+                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 행 사건", "수동 조사"])
                 expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
                 expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
@@ -118,7 +143,11 @@ def states_and_exports(browser, url):
         page.locator("#clear-global-wlc").click()
         expect(page.locator("#clear-global-wlc")).to_be_hidden()
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
-        page.get_by_role("button", name="장애 근거", exact=True).first.click()
+        risks = page.locator("#overview-optional-details")
+        expect(risks).not_to_have_attribute("open","")
+        risks.get_by_text("클러스터 RF·위험 관측 상세 보기",exact=True).click()
+        expect(risks).to_have_attribute("open","")
+        risks.get_by_role("button", name="장애 근거", exact=True).first.click(timeout=5000)
         drawer = page.locator("#detail")
         expect(drawer).to_be_visible()
         page.locator("#expand-detail").click()
@@ -139,23 +168,22 @@ def states_and_exports(browser, url):
             page.locator("#theme-toggle").click()
         page.reload()
         expect(page.locator("#theme-toggle")).to_have_text(expected)
-        saved = []
-        def hold(route):
-            if scope_request(route):
-                saved.append(route)
-            else:
+        failures = iter(("forbidden", "offline"))
+        def fail_overview(route):
+            if not scope_request(route):
                 route.continue_()
-        page.route("**/api/desktop/analysis", hold)
+                return
+            expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
+            if next(failures) == "forbidden":
+                route.fulfill(status=403, content_type="application/json", body="{}")
+            else:
+                route.abort("internetdisconnected")
+        page.route("**/api/desktop/analysis", fail_overview)
         page.locator("#refresh").click()
-        expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
-        assert saved
-        saved.pop().fulfill(status=403, content_type="application/json", body="{}")
         expect(page.locator("#content")).to_contain_text("권한 부족")
         page.locator("#refresh").click()
-        expect(page.locator("#content")).to_have_attribute("aria-busy", "true")
-        saved.pop().abort("internetdisconnected")
         expect(page.locator("#content")).to_contain_text("관측 조회 실패")
-        page.unroute("**/api/desktop/analysis", hold)
+        page.unroute("**/api/desktop/analysis", fail_overview)
         page.locator("#refresh").click()
         expect(page.locator("#content .ui-kpi")).to_have_count(5)
     finally:
@@ -169,20 +197,24 @@ def context_and_scope(browser, url, devices):
     try:
         page=context.new_page()
         page.goto(url)
-        expect(page.locator("#content .history-chart")).to_be_visible()
+        overview_distribution(page)
         card=page.get_by_role("button",name="WLC-1 관측 조회",exact=True)
         card.focus()
         with page.expect_response(lambda response: scope_request(response)):
             page.locator("#refresh").evaluate("button => button.click()")
         expect(page.locator("#content")).to_have_attribute("aria-busy","false")
         expect(card).to_be_focused()
-        page.get_by_role("button", name="6시간", exact=True).click()
-        expect(page.locator("#content .history-chart")).to_be_visible()
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
         assert original>300
         page.locator('#noc-mode').click()
         expect(page.locator("#content .operator-noc-signal")).to_be_visible()
+        page.locator("#noc-detail-mode").click()
+        page.get_by_role("button", name="6시간", exact=True).click()
+        expect(page.locator("#content .history-chart svg")).to_be_visible()
+        page.locator('#noc-mode').click()
+        page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
+        page.locator('#noc-mode').click()
         page.locator("#noc-detail-mode").click()
         expect(page.get_by_role("button",name="6시간",exact=True)).to_have_attribute("aria-pressed","true")
         page.locator('#noc-mode').click()
@@ -214,7 +246,7 @@ def verify(output):
         view = fixture(source)
         url, token, devices = resources.enter_context(server(root / "desktop"))
         playwright = resources.enter_context(sync_playwright())
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.getenv("AWQM_VALIDATION_CHROMIUM"))
         resources.callback(browser.close)
         url += "#settings=" + token
         context = browser.new_context()
@@ -240,6 +272,10 @@ def verify(output):
             page = context.new_page()
             page.goto(url)
             expect(page.locator("#notice")).to_contain_text("최근 관측 확인 불가")
+            overview_distribution(page, measured=False)
+            page.locator("#noc-mode").click()
+            page.locator("#noc-detail-mode").click()
+            expect(page.get_by_role("heading",name="RF 품질 추세",exact=True)).to_be_visible()
             expect(page.locator("#content")).to_contain_text("시계열을 연결할 수 있는 최근 Radio가 없습니다.")
             context.close()
         assert not devices.monitor.requests, "viewing triggered device access"

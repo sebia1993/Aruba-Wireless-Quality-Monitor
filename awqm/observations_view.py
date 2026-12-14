@@ -4,15 +4,22 @@ Shared across Desktop and authenticated Service hosts without triggering SSH,
 weakening attestation/privacy boundaries, or merging unidentified source rows
 into verified physical AP records.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
+import sqlite3
 
-from .diagnostic_view import _BAND_ORDER, _quality_visible, operator_rf_delta
+from .aos8 import MAC
+from .ap_area_loss import APAreaLoss, safe_ap_loss_name
+from .ap_client_surge import APClientSurgeHistory, AP_MODEL
+from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
+from .observation_list import ap_search_terms, matches_ap, observed_page
 from .model import number
-from .operator_ap_areas import AREA_ID, ap_area, area_groups, cochannel_reference, current_channel_rows
-from .radio_attention import evaluate_radio_observation_attention, UTILIZATION_DANGER
+from .operator_ap_areas import AREA_ID, AREA_LIMIT, ap_area, area_filter_chips, area_groups, area_prefix, cochannel_reference, current_channel_rows
+from .operator_ap_weekly_stability import AP_STABILITY_AP_LIMIT, rank_weekly_stability
+from .operator_event_timeline import TimelineEvent, TimelineSource, operator_event_timeline
+from .radio_attention import evaluate_radio_observation_attention, reference_severity_rank, UTILIZATION_DANGER
 from .radio_observation_status import classify_radio_row
-from .search_filters import maintenance_id, maintenance_ids, band_matches, matches, validate_filters, query_channel
+from .search_filters import ap_name_matcher, maintenance_id, maintenance_ids, band_matches, matches, validate_filters, query_channel
 
 
 _RISK_RANK = {
@@ -47,10 +54,10 @@ _POLICY_STATES = frozenset(_RISK_RANK)
 _FRESHNESS_STATES = frozenset(("", "observed", "stale_or_unconfirmed"))
 
 
-def _parse_page_args(page, size, *, default_size=50):
+def _parse_page_args(page, size, *, default_size=50, limit=100):
     if type(page) is not int or not 1 <= page <= 10000:
         raise ValueError("invalid page")
-    if type(size) is not int or not 1 <= size <= 100:
+    if type(size) is not int or not (1 <= size <= 100 or size == limit):
         raise ValueError("invalid page size")
     return page, size
 
@@ -136,11 +143,37 @@ def _wlc_load_for(load_section, controller):
     }
 
 
-def summarize_wlcs(view, overview_fn, *, source="service", role="operator", query="", controller="", page=1, size=50, desktop_cache=None):
+def _wlc_attention_reasons(node, radio, *, paused):
+    planned = node.get("planned_maintenance_seconds")
+    if paused or type(planned) is int and 0 < planned <= 14400:
+        return []
+    reasons = []
+    ssh = (node.get("ssh_connection") or {}).get("status")
+    if ssh in ("auth_blocked", "disconnected", "reconnecting"):
+        reasons.append(ssh)
+    observation = (radio or {}).get("observation_status")
+    if observation in ("failed", "permission_denied", "storage_failed", "publication_delayed"):
+        reasons.append(observation)
+    if ((node.get("resource_collection") or {}).get("cpu_status") == "observed"
+            and number(node.get("cpu"), 70, 100) is not None):
+        reasons.append("cpu_protection")
+    return reasons
+
+
+def summarize_wlcs(view, overview_fn, *, source="service", role="operator", query="", controller="", page=1, size=50,
+                   desktop_cache=None, exceptions=False, pins=()):
     """WLC tab read model: registration, SSH/collection, membership, and load per controller."""
     validate_filters(controller, "")
     q = _validate_query(query)
     page, size = _parse_page_args(page, size)
+    if (not isinstance(pins, (tuple, list)) or len(pins) > 20
+            or any(not isinstance(pin, str) or not pin for pin in pins)):
+        raise ValueError("invalid WLC pins")
+    for pin in pins:
+        validate_filters(pin, "")
+    if len(set(pins)) != len(pins):
+        raise ValueError("duplicate WLC pins")
+    pin_rank = {pin: index for index, pin in enumerate(pins)}
     overview = overview_fn(view, {})
     effective_cache = desktop_cache if source == "desktop" else None
     allow_mgmt_ip = source == "desktop" or role == "admin"
@@ -187,8 +220,18 @@ def summarize_wlcs(view, overview_fn, *, source="service", role="operator", quer
             if not any(folded in str(v).casefold() for v in haystack):
                 continue
         rc = radio_by_ctrl.get(cid)
+        reasons = _wlc_attention_reasons(node, rc, paused=overview.get("paused"))
+        if exceptions and not reasons:
+            continue
         cc = client_by_ctrl.get(cid)
         slot_cache = cache_slots.get(cid) or {}
+        delta = slot_cache.get("ap_inventory_delta")
+        ap_inventory_delta = (
+            dict(added=delta[0], removed=delta[1])
+            if slot_cache.get("running") is True and slot_cache.get("stale") is False
+            and isinstance(delta, (list, tuple)) and len(delta) == 2
+            and all(type(value) is int and 0 <= value <= 4096 for value in delta) else None
+        )
         rows.append({
             "id": cid,
             "controller": cid,
@@ -206,9 +249,13 @@ def summarize_wlcs(view, overview_fn, *, source="service", role="operator", quer
             "cross_check": node.get("cross_check"),
             "timing": node.get("timing"),
             "last_success_at": node.get("last_success_at"),
+            "collection_success": node.get("collection_success"),
+            "planned_maintenance_seconds": node.get("planned_maintenance_seconds"),
+            "collection_failures": node.get("collection_failures"),
             "next_due_at": node.get("next_due_at"),
             "recent_error": node.get("recent_error"),
             "ap_load": _wlc_load_for(load_ap, cid),
+            "ap_inventory_delta": ap_inventory_delta,
             "client_load": _wlc_load_for(load_client, cid),
             "radio_observation": rc,
             "client_count": cc,
@@ -217,9 +264,12 @@ def summarize_wlcs(view, overview_fn, *, source="service", role="operator", quer
                 "client": cl_diag_by_ctrl.get(cid),
             },
             "desktop_sources_count": len(slot_cache.get("sources") or ()),
+            "attention_reasons": reasons,
             "outage_inferred": False,
         })
 
+    if pin_rank:
+        rows.sort(key=lambda row: pin_rank.get(row["id"], len(pin_rank)))
     total = len(rows)
     start = (page - 1) * size
     return {
@@ -270,7 +320,25 @@ def _index_desktop_aps_and_bsses(desktop_cache):
     return ap_by_ctrl_name, source_ap_list, bsses_by_ctrl_ap, all_bsses
 
 
-def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None, controller_filter=""):
+_FACTORY_AP_NAME = re.compile(
+    r"[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}",
+    re.ASCII | re.IGNORECASE,
+)
+_FACTORY_SEPARATORS = str.maketrans("", "", ":-.")
+
+
+def _is_factory_ap_name(display_name, physical):
+    """Match the displayed label to its own attested device identity."""
+    if not isinstance(display_name, str) or not _FACTORY_AP_NAME.fullmatch(display_name):
+        return False
+    wired = physical.partition(":")[2]
+    if wired in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+        return False
+    return display_name.lower().translate(_FACTORY_SEPARATORS) == wired.replace(":", "")
+
+
+def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None, controller_filter="",
+                              include_client_surge=False, include_loss=False):
     """Group stored view.rows strictly by verified physical AP identity (site:wired_mac).
 
     Never groups rows lacking a verified physical AP ID; those are returned
@@ -279,8 +347,17 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
     ap_meta_map, source_ap_list, bsses_by_ctrl_ap, _ = _index_desktop_aps_and_bsses(desktop_cache)
     groups = defaultdict(list)
     unidentified_stored = []
+    owner_refs = getattr(view, "_ap_owner_refs", {}) if available else {}
+    reference_owners = defaultdict(set)
+    loss_owners = defaultdict(set)
 
     for row in view.rows:
+        # A user filter must not conceal a conflicting current owner.
+        physical = view.ap_index.get(row["id"])
+        if physical and (physical in owner_refs or include_client_surge) and row["freshness"] == "observed":
+            reference_owners[physical].add(row["controller"])
+        if physical and include_loss:
+            loss_owners[physical].add(row["controller"])
         # Bound identity, alias selection and RF extrema to the same controller before grouping.
         if controller_filter and row["controller"] != controller_filter:
             continue
@@ -309,9 +386,12 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             "incident_id": row.get("incident_id") if attested else None,
             **row_cls,
             "observation_attention": obs_att,
+            "_operator_new_issue": view.operator_radio_duration.new_issue(
+                row["controller"], row["id"], row["observed_at"], obs_att["status"], now,
+            ) if row_cls.get("display_fresh") else None,
             "_operator_baseline": view._operator_rf_baseline(row, bool(row_cls.get("display_fresh"))),
+            "_operator_trend_basis": view._operator_rf_trend_basis(row, bool(row_cls.get("display_fresh"))),
         }
-        physical = view.ap_index.get(row["id"])
         if physical is None:
             unidentified_stored.append({
                 "id": row["id"],
@@ -380,11 +460,23 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         assoc_vals = [b["assoc_clients"] for b in ap_bsses if isinstance(b.get("assoc_clients"), int)]
         bss_vals = [b["bss_clients"] for b in ap_bsses if isinstance(b.get("bss_clients"), int)]
 
+        move = owner_refs.get(physical)
+        current_owners = reference_owners.get(physical)
+        move_ref = (
+            {"from": move[0], "to": move[1], "observed_at": move[2], "reference_only": True}
+            if move and current_owners == {move[1]} and controller == move[1]
+            and 0 <= now - move[2] < 86400 else None
+        )
         physical_records.append({
+            "_wlc_move_reference": move_ref,
+            "_loss_owner": controller if loss_owners.get(physical) == {controller} else None,
+            "_client_surge_owner": controller if (include_client_surge and current_owners == {controller}
+                                                    and freshest["freshness"] == "observed") else None,
             "physical_id": physical,
             "id": ap_token,
             "anchor_radio_id": freshest["id"],
             "ap_name": ap_name,
+            "factory_name": _is_factory_ap_name(ap_name, physical),
             "observed_names": observed_names,
             "controller": controller,
             "controllers": controllers,
@@ -443,6 +535,24 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
     return physical_records, unidentified_stored, unidentified_desktop_aps
 
 
+def _ap_rf_grade(level, attention, fresh_count, scope_count):
+    """Explain existing scoped Radio reference thresholds, not AP health."""
+    strongest = {}
+    for item in attention:
+        for trigger in item.get("triggers", ()):
+            metric = trigger["metric"]
+            priority = (trigger["level"] == "danger", trigger["value"])
+            if metric not in strongest or priority > strongest[metric][0]:
+                strongest[metric] = (priority, trigger["summary"])
+    return {
+        "status": level or "unknown",
+        "reasons": [strongest[metric][1] for metric in ("utilization", "interference", "noise")
+                    if metric in strongest],
+        "complete": bool(scope_count and fresh_count == scope_count
+                         and all(item.get("complete_metrics") for item in attention)),
+    }
+
+
 def _ap_operator_reading(ap, band):
     """Current Radio maxima for the selected band, not unique AP client counts."""
     rows = [r for r in ap["_radios"] if band_matches(r.get("band"), band)]
@@ -458,46 +568,506 @@ def _ap_operator_reading(ap, band):
         (r.get("band") or "대역 미확인") + (f" / {r['channel']}" if r.get("channel") is not None else "")
         for r in channel_rows
     ))
-    statuses = [(r.get("observation_attention") or {}).get("status") for r in fresh]
-    delta = None
+    attention = [r.get("observation_attention") or {} for r in fresh]
+    statuses = [item.get("status") for item in attention]
+    delta = trend = prior_normal = new_issue = recent_change_at = None
     if (rows and len(fresh) == len(rows) and len({r["controller"] for r in fresh if "controller" in r}) == 1
             and len({r.get("observed_at") for r in fresh}) == 1):
         comparisons = [r.get("_operator_baseline") for r in fresh]
+        basis = [r.get("_operator_trend_basis") for r in fresh]
+
+        def maxima(pairs):
+            return tuple(max(v) if all(x is not None for x in v) else None for v in zip(*pairs))
+
+        current = maxima((number(r.get("utilization"), 0, 100), r.get("clients")) for r in fresh)
+        scope_index = 2 if band else 3
+        comparable_older = all(item and item[scope_index] for item in basis)
+        older = maxima(item[0] for item in basis) if comparable_older else None
         if all(c and c[1] for c in comparisons):
-            def pair(metric, column):
-                current_values = [number(r.get(metric), 0, 100) if metric == "utilization"
-                                  else r.get(metric) for r in fresh]
-                previous_values = [c[0][column] for c in comparisons]
-                both = [max(values) if all(v is not None for v in values) else None
-                        for values in (current_values, previous_values)]
-                return both
-            util, old_util = pair("utilization", 0)
-            clients, old_clients = pair("clients", 1)
-            delta = operator_rf_delta((util, clients), (old_util, old_clients))
+            previous = maxima(c[0] for c in comparisons)
+            delta = operator_rf_delta(current, previous)
+            if band or all(c[3] for c in comparisons):
+                # Rank reference-level or Radio client changes, not physical Up/Down.
+                # A partial, stale or changed cohort cannot establish a transition.
+                if all(r.get("observation_status") == "observed"
+                       and all(type(v) is int and 0 <= v <= (1 << 53) - 1
+                               for v in (r.get("clients"), c[0][1]))
+                       and len(c) > 4 and all(level is not None for level in c[4])
+                       for r, c in zip(fresh, comparisons)):
+                    before, after = zip(*(c[4] for c in comparisons))
+                    if max(before) != max(after) or any(
+                        r["clients"] != c[0][1] for r, c in zip(fresh, comparisons)
+                    ):
+                        recent_change_at = fresh[0]["observed_at"]
+                abnormal = [r for r, status in zip(fresh, statuses) if status in ("watch", "danger")]
+                if (abnormal and all(status in ("normal_reference", "watch", "danger") for status in statuses)
+                        and all((r.get("observation_attention") or {}).get("complete_metrics") for r in fresh)
+                        and all(r.get("_operator_new_issue") for r in abnormal)):
+                    new_issue = {"first_abnormal_at": min(r["_operator_new_issue"]["first_abnormal_at"] for r in abnormal)}
+                prior_normal = operator_rf_prior_normal(
+                    current, previous, comparisons[0][2], older, basis[0][4] if comparable_older else None,
+                )
+        if comparable_older:
+            trend = operator_rf_trend(older, maxima(item[1] for item in basis), current)
     reading = {"band_channels":labels, "utilization":largest("utilization",100),
             "interference":largest("interference",100), "concurrent_clients":largest("clients"),
             "level":"danger" if "danger" in statuses else "watch" if "watch" in statuses else
                     "normal_reference" if statuses and all(v == "normal_reference" for v in statuses)
                     and len(fresh)==len(rows) else None,
             "fresh_rows":len(fresh), "scope_rows":len(rows)}
+    if recent_change_at is not None:
+        reading["recent_change_at"] = recent_change_at
+    reading["rf_grade"] = _ap_rf_grade(reading["level"], attention, len(fresh), len(rows))
+    # A partial cohort could be missing its busiest Radio. Do not report
+    # headroom unless the selected cohort is complete and comparable.
+    if (fresh and len(fresh) == len(rows)
+            and all(r.get("observation_status") == "observed"
+                    and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1
+                    and type(r.get("observed_at")) is int and r["observed_at"] > 0
+                    and r.get("controller") for r in fresh)
+            and len({(r["controller"], r["observed_at"]) for r in fresh}) == 1):
+        reading["client_reference"] = {"clients": reading["concurrent_clients"],
+                                       "observed_at": fresh[0]["observed_at"]}
+    # The age label must describe this exact filtered band and its full span,
+    # not another band's newer sample or the publication envelope.
+    stamps = [number(r.get("observed_at"), 1, float("inf")) for r in rows]
+    reading["oldest_observed_at"] = min(stamps) if stamps and all(at is not None for at in stamps) else None
+    availability = {}
+    for key, displayed in (("utilization", "utilization"), ("interference", "interference"),
+                           ("clients", "concurrent_clients")):
+        if reading[displayed] is not None or not rows:
+            continue
+        if len(fresh) == len(rows) and all(
+            r.get("observation_status") == "observed" and key in r and r[key] is None for r in rows
+        ):
+            availability[key] = "device_omission"
+        elif any(
+            not r.get("display_fresh") and r.get("observation_status") in (
+                "delayed", "publication_delayed", "failed", "storage_failed",
+                "protection_withheld", "permission_denied",
+            ) and number(r.get("observed_at"), 1, float("inf")) is not None for r in rows
+        ):
+            availability[key] = "refresh_delayed"
+    reading["metric_availability"] = availability
     if delta:
         reading["delta"] = delta
+    if trend:
+        reading["trend"] = trend
+    if prior_normal:
+        reading["prior_normal"] = prior_normal
+    if new_issue:
+        reading["new_issue"] = new_issue
     return reading
+
+
+_AP_STATS_METRICS = ("utilization", "interference", "clients")
+
+
+def _ap_statistics_sample(radios, band):
+    """One measured maximum per AP and metric, never a unique-client count."""
+    rows = [row for row in radios if band_matches(row.get("band"), band)]
+    if (not rows or any(not row.get("display_fresh") or row.get("observation_status") != "observed"
+                        or not row.get("controller") or type(row.get("observed_at")) is not int
+                        or row["observed_at"] <= 0 for row in rows)
+            or len({(row["controller"], row["observed_at"]) for row in rows}) != 1):
+        return {}
+    sample = {}
+    for field in _AP_STATS_METRICS:
+        values = [row.get(field) for row in rows]
+        if field == "clients":
+            valid = all(type(value) is int and 0 <= value <= (1 << 53) - 1 for value in values)
+        else:
+            valid = all(number(value, 0, 100) is not None for value in values)
+        if valid:
+            sample[field] = max(values)
+    return sample
+
+
+def _filtered_ap_statistics(rows):
+    counts = dict.fromkeys(_AP_STATS_METRICS, 0)
+    totals = counts.copy()
+    maximums = dict.fromkeys(_AP_STATS_METRICS)
+    for row in rows:
+        for field, value in row.get("statistics_sample", {}).items():
+            counts[field] += 1
+            totals[field] += value
+            if maximums[field] is None or value > maximums[field]:
+                maximums[field] = value
+    return {"matched": len(rows), "metrics": {
+        field: {"count":counts[field], "sum":totals[field] if counts[field] and totals[field] <= (1 << 53) - 1 else None,
+                "average":totals[field]/counts[field] if counts[field] else None, "max":maximums[field]}
+        for field in _AP_STATS_METRICS
+    }}
+
+
+def _inventory_ap_panel(cache, *, lookup_key, controller, query, size, page, threshold, compatible):
+    lookup = (cache or {}).get(lookup_key)
+    if not callable(lookup):
+        return None
+    slots = (cache or {}).get("slots") or {}
+    candidates = []
+    if compatible:
+        for slot in slots:
+            if controller and slot != controller:
+                continue
+            candidates.extend((elapsed, name, slot) for name, elapsed in lookup(slot)
+                              if elapsed >= threshold and (not query or
+                                 query in name.casefold() or query in slot.casefold()))
+    candidates.sort(key=lambda item: (-item[0], item[1].casefold(), item[1], item[2]))
+    offset = (page - 1) * size
+    return {"total": len(candidates), "rows": [
+        {"controller": slot, "ap_name": name, "elapsed_seconds": elapsed}
+        for elapsed, name, slot in candidates[offset:offset + size]
+    ]}
+
+
+def _ap_area_loss_panel(source, cache, service_refs, *, now, controller, query, impact_lookup=None):
+    """Bounded AP-only reference from current registered, authenticated observations."""
+    refs = service_refs
+    if source == "desktop":
+        lookup = (cache or {}).get("ap_area_loss_reports")
+        refs = ((slot, label, count, stamp)
+                for slot in (cache or {}).get("slots", ())
+                if not controller or slot == controller
+                for label, count, stamp in lookup(slot)) if callable(lookup) else ()
+    rows = [
+        {"controller": slot, "area_prefix": label, "ap_count": count,
+         "observed_at": stamp, "reference_only": True}
+        for slot, label, count, stamp in refs
+        if (not controller or controller == slot)
+        and isinstance(label, str) and area_prefix(label + "-1") == label
+        and type(count) is int and count >= 3
+        and type(stamp) is int and 0 <= now - stamp <= APAreaLoss.MAX_DISPLAY
+        and (not query or query in label.casefold() or query in slot.casefold())
+    ]
+    rows.sort(key=lambda row: (-row["observed_at"], -row["ap_count"], row["controller"], row["area_prefix"]))
+    rows = rows[:10]
+    if callable(impact_lookup):
+        for row in rows:
+            value = _loss_reference(impact_lookup(row["controller"], row["area_prefix"]), now)
+            if (value and value["observed_at"] == row["observed_at"]
+                    and value["affected_aps"] >= row["ap_count"]):
+                row["loss_reference"] = value
+    return rows
+
+
+def _loss_reference(value, now):
+    if not isinstance(value, tuple) or len(value) != 5:
+        return None
+    clients, measured, affected, stamp, age = value
+    if (type(measured) is not int or type(affected) is not int or not 0 <= measured <= affected <= 4096
+            or affected == 0 or type(stamp) is not int or not 0 < stamp <= now
+            or now - stamp > APAreaLoss.MAX_DISPLAY):
+        return None
+    if measured == affected:
+        if type(clients) is not int or not 0 <= clients <= 50_000:
+            return None
+    elif clients is not None:
+        return None
+    if measured:
+        if type(age) not in (int, float) or not 0 < age <= 600:
+            return None
+    elif age is not None:
+        return None
+    return {"clients": clients, "measured_aps": measured, "affected_aps": affected,
+            "observed_at": stamp, "prior_age_seconds": age, "reference_only": True}
+
+
+def _ap_loss_reference(ap, lookup, now):
+    # Owner-bound collector lookup only returns a confirmed Up-to-Down event.
+    # Historical RF rows identify the AP; they do not prove this transition.
+    owner = ap.get("_loss_owner")
+    if owner is None:
+        return None
+    result = _loss_reference(lookup(owner, ap["physical_id"].partition(":")[2]), now)
+    return result if result and result["affected_aps"] == 1 else None
+
+
+def _intermittent_projection(value, now):
+    if (not isinstance(value, tuple) or len(value) != 2
+            or type(value[0]) is not int or value[0] != APAreaLoss.INTERMITTENT_THRESHOLD
+            or type(value[1]) is not int or not 0 < value[1] <= now
+            or now - value[1] > APAreaLoss.INTERMITTENT_WINDOW):
+        return None
+    return {"minimum_transitions": value[0], "window_hours": 24,
+            "observed_at": value[1], "reference_only": True}
+
+
+def _ap_intermittent_reference(ap, lookup, now):
+    owner = ap.get("_loss_owner")
+    return (_intermittent_projection(lookup(owner, ap["physical_id"].partition(":")[2]), now)
+            if owner else None)
+
+
+def _ap_client_surge_reference(ap, lookup, now):
+    owner = ap["_client_surge_owner"]
+    if not owner:
+        return None
+    wired = ap["physical_id"].partition(":")[2]
+    sample = lookup(owner, wired)
+    if not isinstance(sample, tuple) or len(sample) != 4 or not all(type(v) is int for v in sample):
+        return None
+    before, current, previous_at, observed_at = sample
+    if (not 0 <= before <= current <= 50_000 or not APClientSurgeHistory._matches(before, current)
+            or not 0 < previous_at < observed_at <= now
+            or observed_at - previous_at > APClientSurgeHistory.WINDOW_SECONDS
+            or now - observed_at > APClientSurgeHistory.WINDOW_SECONDS):
+        return None
+    return {"previous": before, "current": current, "previous_at": previous_at,
+            "observed_at": observed_at, "reference_only": True}
+
+
+_WIRED_EVENT_MAC = re.compile(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}")
+
+
+def _inventory_ap_event_rows(lookup, slots, mapped_macs, *, now, selected, query, intermittent=False):
+    """Return recent inventory events without inventing a physical AP or RF mapping."""
+    field = "intermittent_reference" if intermittent else "loss_reference"
+    observations = []
+    for slot in slots:
+        sample = lookup(slot)
+        if not isinstance(sample, tuple):
+            continue
+        for item in sample[:16]:
+            if not isinstance(item, tuple) or len(item) != 3:
+                continue
+            mac, name, value = item
+            if not isinstance(mac, str) or not _WIRED_EVENT_MAC.fullmatch(mac):
+                continue
+            observations.append((slot, mac, name.casefold() if safe_ap_loss_name(name) else None, name, value))
+    by_mac = Counter(row[1] for row in observations)
+    by_name = Counter(row[2] for row in observations if row[2] is not None)
+    visible = []
+    for slot, mac, label, name, value in observations:
+        if (mac in mapped_macs or by_mac[mac] != 1 or label is None or by_name[label] != 1
+                or (selected and selected != slot)
+                or (query and query not in label and query not in slot.casefold())):
+            continue
+        ref = _intermittent_projection(value, now) if intermittent else _loss_reference(value, now)
+        if ref is not None and (intermittent or ref["affected_aps"] == 1):
+            visible.append({"controller": slot, "ap_name": name, field: ref})
+    return sorted(visible, key=lambda row: (-row[field]["observed_at"],
+                                           row["controller"], row["ap_name"]))[:10]
+
+
+def operator_ap_event_evidence(records, slots, *, now, flap_events=None, down_events=None):
+    """Project retained in-memory facts, not a complete 24-hour inventory history.
+
+    Records are the host's unfiltered physical AP groups, and lookups only
+    address registered, authorized WLC slots. Never map by display name alone.
+    """
+    slots = frozenset(slots)
+    identities = defaultdict(list)
+    labels = {}
+    moves = []
+    for ap in records:
+        if ap.get("identity_verified") is not True:
+            continue
+        physical = ap["physical_id"]
+        label = ap["ap_name"]
+        slot = ap["controller"]
+        mac = physical.partition(":")[2]
+        if slot not in slots or not _WIRED_EVENT_MAC.fullmatch(mac):
+            continue
+        # Count even a disallowed label toward ambiguity for this wired MAC.
+        if ap.get("_loss_owner") == slot:
+            identities[(slot, mac)].append(physical)
+        if not safe_ap_loss_name(label):
+            continue
+        labels[physical] = label
+        move = ap.get("_wlc_move_reference")
+        if not isinstance(move, dict) or move.get("reference_only") is not True:
+            continue
+        at, before = move.get("observed_at"), move.get("from")
+        if (isinstance(before, str) and before in slots and before != slot and move.get("to") == slot
+                and type(at) is int and 0 <= now - at < 86400):
+            moves.append(TimelineEvent("ap_owner_change", at, slot, physical, from_controller=before))
+
+    inventory = []
+    inventory_available = False
+    for lookup, kind, projection in (
+        (flap_events, "ap_flap", _intermittent_projection),
+        (down_events, "ap_down_observed", _loss_reference),
+    ):
+        if not callable(lookup):
+            continue
+        for slot in sorted(slots):
+            sample = lookup(slot)
+            if not isinstance(sample, tuple):
+                continue
+            inventory_available = True
+            for item in sample[:16]:
+                if not isinstance(item, tuple) or len(item) != 3:
+                    continue
+                mac, name, value = item
+                if not isinstance(mac, str) or not safe_ap_loss_name(name):
+                    continue
+                matches = identities.get((slot, mac), ())
+                if len(matches) != 1 or labels.get(matches[0]) != name:
+                    continue
+                ref = projection(value, now)
+                if ref is not None and (kind == "ap_flap" or ref["affected_aps"] == 1):
+                    inventory.append(TimelineEvent(kind, ref["observed_at"], slot, matches[0]))
+
+    def feed(available, events):
+        ordered = sorted(events, key=lambda e: (-e.at, e.controller, e.physical_ap, e.kind))
+        return TimelineSource("partial" if available else "unavailable", None, tuple(ordered))
+
+    return {
+        "inventory": feed(inventory_available, inventory),
+        "owner": feed(bool(moves), moves),
+    }, labels
+
+
+def scoped_operator_timeline(view, *, slots, target_controller="", ap_token="", radio_anchor="",
+                             commands=None, flap_events=None, down_events=None):
+    """Read an exact registered target; repeat proof before disclosing the result."""
+    slots = frozenset(slots)
+    if target_controller and target_controller not in slots:
+        raise LookupError("unknown timeline target")
+    with view.lock:
+        now = int(view.clock())
+        current_rows = view.rows
+        ap_index = view.ap_index
+        owner_refs = view._ap_owner_refs
+        published_at = view.meta.get("published_at")
+        paused = bool(view.meta.get("paused"))
+        fresh = (bool(view.meta.get("available")) and not paused
+                 and type(published_at) is int and 0 <= now - published_at <= 20)
+        grouped = defaultdict(list)
+        if fresh:
+            for row in view.rows:
+                physical = ap_index.get(row["id"])
+                if physical:
+                    grouped[physical].append(row)
+        records = []
+        target = None
+        incident_scope = None
+        inventory_slot = target_controller
+        for physical, rows in grouped.items():
+            # A conflicting current owner is disqualifying even when not in
+            # the caller's allowed controller set. Never merge by display name.
+            observed = [row for row in rows if row["freshness"] == "observed"]
+            if not observed or len({row["controller"] for row in observed}) != 1:
+                continue
+            slot = observed[0]["controller"]
+            names = {row["ap_name"] for row in observed}
+            if slot not in slots or len(names) != 1 or not safe_ap_loss_name(observed[0]["ap_name"]):
+                continue
+            move = owner_refs.get(physical)
+            row = dict(physical_id=physical, identity_verified=True, controller=slot,
+                       ap_name=observed[0]["ap_name"],_loss_owner=slot)
+            if (isinstance(move, tuple) and len(move) == 3 and move[1] == slot):
+                row["_wlc_move_reference"] = dict(
+                    observed_at=move[2], reference_only=True,
+                    **{"from":move[0],"to":move[1]},
+                )
+            records.append(row)
+            matched_ap = ap_token and view.token("obs-ap\0" + physical) == ap_token
+            matching_radios = [row for row in observed if row["id"] == radio_anchor] if (
+                radio_anchor and ap_index.get(radio_anchor) == physical) else ()
+            if matched_ap or len(matching_radios) == 1:
+                if target is not None:
+                    raise LookupError("ambiguous timeline target")
+                target, inventory_slot = physical, slot
+                if matching_radios:
+                    radio = matching_radios[0]
+                    private_id = getattr(view, "index", {}).get(radio_anchor)
+                    if private_id and radio.get("incident_id"):
+                        incident_scope = (radio["incident_id"], private_id, slot, radio.get("band"))
+        if (ap_token or radio_anchor) and target is None:
+            raise LookupError("unknown timeline target")
+
+    def narrow(lookup):
+        return (lambda slot: lookup(slot) if slot == inventory_slot else None) if callable(lookup) else None
+
+    sources, labels = operator_ap_event_evidence(records, slots, now=now,
+        flap_events=narrow(flap_events) if fresh else None,
+        down_events=narrow(down_events) if fresh else None,
+    )
+    if target_controller and not paused and callable(commands):
+        source = commands(target_controller, now=now)
+        if isinstance(source, TimelineSource):
+            sources["command"] = source
+    payload = operator_event_timeline(now=now,sources=sources,controllers=slots,labels=labels,
+                                      target_ap=target or "",target_controller=target_controller)
+    if radio_anchor:
+        context = []
+        if callable(commands):
+            source = commands(inventory_slot, now=now)
+            if isinstance(source, TimelineSource):
+                wlc = operator_event_timeline(now=now, sources={"command":source},
+                                               controllers={inventory_slot},labels={},limit=64)
+                context.extend(dict(kind=row["kind"],at=row["at"],controller=row["controller"],
+                                    command=row["command"],scope="wlc")
+                               for row in wlc["events"] if row["kind"] == "command_delay")
+        read = getattr(getattr(view, "incidents", None), "timeline_congestion_time", None)
+        if incident_scope and callable(read):
+            stamp = read(*incident_scope, start=payload["start"], end=payload["end"])
+            if type(stamp) is int and payload["start"] <= stamp < payload["end"]:
+                context.append(dict(kind="rf_congestion",at=stamp,controller=inventory_slot,scope="radio"))
+        payload["chart_context"] = sorted(context,key=lambda row:(-row["at"],row["kind"],row.get("command","")))
+    with view.lock:
+        if (view.rows is not current_rows or view.ap_index is not ap_index
+                or view._ap_owner_refs is not owner_refs
+                or view.meta.get("published_at") != published_at or bool(view.meta.get("paused")) != paused
+                or (fresh and not view.meta.get("available"))):
+            return None
+    return payload
+
+
+def _ap_model_chips(view, matched, records, cache, selected):
+    """Count existing verified AP rows, never infer a model from the display name."""
+    models_by_wlc = (cache or {}).get("ap_model_identity") or {}
+    identities = {row["id"]: (row["controller"], row["physical_id"].partition(":")[2])
+                  for row in records}
+    labels = {}
+    counts = Counter()
+    tokens = {}
+    for row in matched:
+        wlc, mac = identities[row["id"]]
+        label = models_by_wlc.get(wlc, {}).get(mac)
+        if isinstance(label, str) and len(label) <= 9 and AP_MODEL.fullmatch(label.strip()):
+            normalized = label.strip().upper().removeprefix("AP").lstrip("- ")
+            name = f"AP-{normalized}"
+            if name not in tokens:
+                tokens[name] = view.token("obs-ap-model\0" + name)
+            token = tokens[name]
+            labels[row["id"]] = token
+            counts[(name, token)] += 1
+    ordered = sorted(counts, key=lambda key: (-counts[key], key[0]))
+    visible = ordered[:12]
+    if selected and (chosen := next((key for key in ordered if key[1] == selected), None)) and chosen not in visible:
+        visible[-1] = chosen
+    return {
+        "items": [{"id": token, "label": label, "total": counts[(label, token)]} for label, token in visible],
+        "unknown": len(matched) - len(labels), "distinct": len(ordered), "selected": selected,
+        "selection_unavailable": bool(selected and selected not in labels.values()),
+    }, ([row for row in matched if labels.get(row["id"]) == selected] if selected else matched)
 
 
 def summarize_aps(view, *, source, query="", controller="", band="", freshness="", risk_status="",
                   page=1, size=50, desktop_cache=None, interests=None, quick="", sort="", operator_summary=False, maintenance="",
-                  areas=False, area="", channel=None, channel_at=None):
+                  areas=False, area="", channel=None, channel_at=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, pins=(),
+                  area_chips=False, chip="", model_chips=False, model="", ap_locations=None, ap_location_search=None,
+                  service_ap_alias_search=None,
+                  ap_note_ref=None, observed_order=""):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
     validate_filters(controller, band)
-    q = _validate_query(query)
+    terms, macs = ap_search_terms(query)
+    q = query.strip()
     if freshness not in _FRESHNESS_STATES:
         raise ValueError("invalid freshness filter")
     if risk_status and risk_status not in _POLICY_STATES:
         raise ValueError("invalid risk_status filter")
-    if quick not in ("", "attention", "high_utilization") or sort not in ("", "name", "utilization", "interference", "clients"):
+    if quick not in ("", "attention", "high_utilization", "factory_name", "long_down") or sort not in ("", "name", "severity", "recent_change", *OBSERVATION_METRIC_SORTS):
         raise ValueError("invalid AP quick filter or ordering")
-    page, size = _parse_page_args(page, size)
+    if (not isinstance(pins, (tuple, list)) or len(pins) > 20 or
+            any(not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{32}", pin) for pin in pins)
+            or len(set(pins)) != len(pins)):
+        raise ValueError("invalid AP pins")
+    pin_rank = {pin: index for index, pin in enumerate(pins)}
+    page, size = _parse_page_args(page, size, limit=200)
     paused_aps = maintenance_ids(maintenance)
     if (area and (not areas or not AREA_ID.fullmatch(area))) or (
             channel is not None and (not areas or not area or not controller
@@ -505,19 +1075,53 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     ) or (channel_at is not None and (channel is None or type(channel_at) is not int or channel_at<0)):
         raise ValueError("invalid operator area scope")
 
+    if (area_chips and (areas or quick == "long_down")) or (chip and (not area_chips or not AREA_ID.fullmatch(chip))):
+        raise ValueError("invalid area chip scope")
+    if (model_chips and quick == "long_down") or (model and (not model_chips or not AREA_ID.fullmatch(model))):
+        raise ValueError("invalid AP model scope")
     effective_cache = desktop_cache if source == "desktop" else None
+    long_down = quick == "long_down"
+    down_panel = _inventory_ap_panel(
+        effective_cache, lookup_key="ap_down_reports", controller=controller, query=q.casefold(),
+        size=size if long_down else 10, page=page if long_down else 1,
+        threshold=3600 if long_down else 0,
+        compatible=(not band or band == "unknown") and not (risk_status or freshness or area or channel),
+    ) if (not quick or long_down) and not (chip or model) else None
+    if long_down:
+        # This scope is deliberately independent of physical AP and Radio.
+        return {
+            "source": source, "scope": "explicit_inventory_down_only",
+            "registered_controllers": list((effective_cache or {}).get("slots", {})),
+            "rows": [], "total": down_panel["total"] if down_panel is not None else 0,
+            "page": page, "size": size, "field_validated": False,
+            **({"down_inventory": down_panel} if down_panel is not None else {}),
+        }
+    idle_panel = _inventory_ap_panel(
+        effective_cache, lookup_key="ap_idle_reports", controller=controller, query=q.casefold(),
+        size=10, page=1, threshold=86400,
+        compatible=not (band or risk_status or freshness or area or channel),
+    ) if not (quick or chip or model) else None
     with view.lock:
         now = int(view.clock())
         meta = dict(view.meta)
         available = bool(meta.get("available") and 0 <= now - meta.get("published_at", 0) <= 20)
+        service_area_refs = getattr(view, "_ap_area_loss_refs", ()) if available else ()
+        surge_enabled = (available and not meta.get("paused") and callable(ap_client_surge)
+                         and not (band or channel is not None or query_channel(q.casefold()) is not None
+                                  or freshness == "stale_or_unconfirmed"))
+        transition_scope = (available and not meta.get("paused")
+                            and not (band or channel is not None or query_channel(q.casefold()) is not None or freshness))
+        loss_enabled = transition_scope and callable(ap_loss)
+        intermittent_enabled = transition_scope and callable(ap_intermittent)
         pub_state, ctrl_map, _, _, raw_unidentified = view._radio_observation_context(
             now, controller=controller, band=band, query=q.casefold(),
         )
         reg_ids, _, _ = view.cluster_continuity()
         ap_controllers = dict.fromkeys(r["controller"] for r in view.rows if view.ap_index.get(r["id"]) is not None)
+        mapped_macs = {entry.partition(":")[2].lower() for entry in view.ap_index.values() if isinstance(entry, str)} if callable(ap_loss_events) or callable(ap_intermittent_events) else set()
         records, unid_stored, unid_desktop = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
-            controller_filter=controller,
+            controller_filter=controller, include_client_surge=surge_enabled, include_loss=loss_enabled or intermittent_enabled,
         )
 
     registered_controllers = list(dict.fromkeys([
@@ -527,11 +1131,39 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     ]))
 
     folded = q.casefold()
+    ap_matches = ap_name_matcher(q)
     channel_query = query_channel(folded)
+    # Only an explicit AP text search reads the optional, bounded alias metadata.
+    # The ordinary publication/list poll keeps the existing visible-page lookup.
+    # The Service caller provides a private per-account lookup only for a
+    # page-bound session. Never resolve its aliases for a cached publication.
+    search_scope = (ap_location_search if source == "desktop" else service_ap_alias_search
+                    if source == "service" and available and not meta.get("paused") else None)
+    aliases = search_scope() if folded and channel_query is None and callable(search_scope) else None
+    area_loss_panel = _ap_area_loss_panel(
+        source, effective_cache, service_area_refs, now=now, controller=controller, query=folded,
+        impact_lookup=ap_group_loss if not meta.get("paused") else None,
+    ) if not (band or risk_status or freshness or area or chip or model or channel_query or quick or paused_aps) else []
+    inventory_loss, inventory_intermittent = [], []
+    if (available and not meta.get("paused") and page == 1
+            and not (band or risk_status or freshness or area or chip or model or channel is not None
+                     or channel_query is not None or quick or paused_aps)):
+        proven_slots = (ap_loss_service_slots if source == "service"
+                        else tuple((effective_cache or {}).get("slots") or {}))
+        if callable(ap_loss_events):
+            inventory_loss = _inventory_ap_event_rows(
+                ap_loss_events, proven_slots, mapped_macs, now=now, selected=controller, query=folded)
+        if callable(ap_intermittent_events):
+            inventory_intermittent = _inventory_ap_event_rows(
+                ap_intermittent_events, proven_slots, mapped_macs, now=now, selected=controller,
+                query=folded, intermittent=True)
     matched = []
     with_reference = 0
     hidden_ids = set()
     for ap in records:
+        location = None
+        if quick == "factory_name" and not ap["factory_name"]:
+            continue
         if band:
             if band == "unknown":
                 if ap["bands"] and not any(band_matches(b, "unknown") for b in ap["bands"]):
@@ -551,8 +1183,14 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             matching_channel = channel_query is not None and any(
                 r["channel"] == channel_query and band_matches(r.get("band"), band) for r in ap["_radios"]
             )
-            if not matching_channel and not any(folded in str(v).casefold() for v in fields):
+            match_exact = matches_ap(terms,macs,(ap["ap_name"], *ap["observed_names"]),ap["physical_id"],ap["bssids"])
+            if not match_exact and (terms.bulk or macs):
                 continue
+            if not match_exact and not matching_channel and not any(folded in str(v).casefold() for v in fields):
+                if callable(aliases) and (source == "desktop" or ap["display_fresh_radio_count"] > 0):
+                    location = aliases(ap["physical_id"])
+                if not isinstance(location,str) or (folded not in location.casefold() and not ap_matches(location)):
+                    continue
         scoped = current_channel_rows(ap,band,channel,channel_at) if channel is not None else None
         if scoped == []:
             continue
@@ -561,32 +1199,72 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         ap_display_id = maintenance_id(view, ap["physical_id"])
         if scoped is not None:
             reading.pop("delta", None)  # Comparing maxima across channel membership changes is not valid.
+            reading.pop("trend", None)
+            reading.pop("prior_normal", None)
+            reading.pop("new_issue", None)
+            reading.pop("client_reference", None)  # A channel slice may omit other Radios.
+        if scoped is not None or not available or meta.get("paused") or ap_display_id in paused_aps:
+            reading.pop("recent_change_at", None)
+        if not available or meta.get("paused"):
+            reading.pop("client_reference", None)
+            reading.pop("prior_normal", None)
+            reading.pop("new_issue", None)
         if ap_display_id in paused_aps:
+            reading.pop("client_reference", None)
             reading.pop("delta", None)
+            reading.pop("trend", None)
+            reading.pop("prior_normal", None)
+            reading.pop("new_issue", None)
             hidden_ids.add(ap_display_id)
-            if quick:
+            if quick in ("attention", "high_utilization"):
                 continue
         if quick == "attention" and reading["level"] not in ("danger","watch"):
             continue
         if quick == "high_utilization" and (reading["utilization"] is None or reading["utilization"] < UTILIZATION_DANGER):
             continue
         item = {k: v for k, v in ap.items() if not k.startswith("_") and k != "physical_id"}
+        if ap["_wlc_move_reference"] and ap_display_id not in paused_aps:
+            item["wlc_move_reference"] = ap["_wlc_move_reference"]
         item["operator_reading"] = reading
+        if location:item["location" if source=="desktop" else "operator_location_alias"] = location
         item["maintenance_id"] = ap_display_id
+        if (operator_summary and available and not meta.get("paused") and ap_display_id not in paused_aps
+                and channel_at is None):
+            item["statistics_sample"] = _ap_statistics_sample(ap["_radios"] if scoped is None else scoped, band)
         if scoped is not None:
             notes = [r["noise"] for r in scoped if number(r.get("noise"),-130,0) is not None]
             item.update(max_utilization=reading["utilization"],max_interference=reading["interference"],
                         worst_noise=max(notes, default=None),radio_count=len(scoped),fresh_radio_count=len(scoped))
         matched.append(item)
 
-    metric = {"utilization":"utilization", "interference":"interference", "clients":"concurrent_clients"}.get(sort)
+    metric = {"utilization":"utilization", "interference":"interference", "clients":"concurrent_clients"}.get(
+        sort.removesuffix("_asc"))
     if metric:
+        direction = 1 if sort.endswith("_asc") else -1
         def rank(ap):
             value = ap["operator_reading"][metric]
-            return (value is None, 0 if value is None else -value, ap["ap_name"].casefold(), ap["id"])
+            return (value is None, 0 if value is None else direction * value, ap["ap_name"].casefold(), ap["id"])
         matched.sort(key=rank)
+    elif sort in ("severity", "recent_change"):
+        matched.sort(key=lambda ap: (
+            -(ap["operator_reading"].get("recent_change_at") or 0) if sort == "recent_change" else 0,
+            reference_severity_rank(ap["operator_reading"]["level"]),
+            ap["ap_name"].casefold(), ap["controller"], ap["id"],
+        ))
     if hidden_ids:
         matched.sort(key=lambda item: item["maintenance_id"] in hidden_ids)
+    chip_data = None
+    if area_chips:
+        chip_data, matched = area_filter_chips(view, matched, {ap["id"]: ap for ap in records}, chip,
+                                               available=available and not meta.get("paused"))
+        if chip:
+            with_reference = sum(row["operator_reading"]["level"] is not None for row in matched)
+    model_data = None
+    if model_chips:
+        model_data, matched = _ap_model_chips(
+            view, matched, records, effective_cache if available and not meta.get("paused") else None, model)
+        if model:
+            with_reference = sum(row["operator_reading"]["level"] is not None for row in matched)
     summary = None
     if operator_summary or quick:
         summary = {"inventory": len(records), "matched": len(matched),
@@ -602,30 +1280,72 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         r for r in unid_stored
         if (not controller or r["controller"] == controller)
         and band_matches(r.get("band"), band)
-        and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
+        and (not folded or terms.matches(r["ap_name"]) or
+             not terms.bulk and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "band", "channel")))
     ]
     filtered_desktop_unid = [
         r for r in unid_desktop
         if (not controller or r["controller"] == controller)
         and (not band or band == "unknown")
-        and (not folded or any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
+        and (not folded or terms.matches(r["ap_name"]) or
+             not terms.bulk and any(folded in str(r.get(k) or "").casefold() for k in ("ap_name", "controller", "ap_group", "model")))
     ]
 
     area_data = None
     if areas:
         area_data, matched = area_groups(view, matched, {ap["id"]:ap for ap in records}, area,
                                          hidden=hidden_ids, channel=channel, channel_at=channel_at)
+    # Client-supplied tokens are presentation hints, not authorization. They
+    # can only reprioritize already matched, verified rows, never admit one.
+    fingerprint = getattr(interests, "ap_fingerprint", None)
+    can_pin = available and callable(fingerprint)
+    label_scope = source == "desktop" and callable(ap_locations)
+    physical_by_token = {r["id"]: r["physical_id"] for r in records} if can_pin or label_scope or callable(ap_note_ref) else {}
+    pin_tokens = {}
+
+    def interest_token(row):
+        if row["display_fresh_radio_count"] > 0:
+            if row["id"] not in pin_tokens:
+                pin_tokens[row["id"]] = view.token("physical-ap\0" + fingerprint(physical_by_token[row["id"]]))
+            return pin_tokens[row["id"]]
+        return None
+
+    if can_pin and pin_rank:
+        matched.sort(key=lambda row: (row["maintenance_id"] in hidden_ids,
+                                      pin_rank.get(interest_token(row), len(pin_rank))))
     total = len(matched)
-    start = (page - 1) * size
-    displayed = matched[start:start + size]
-    if callable(getattr(interests, "ap_fingerprint", None)) and available:
-        physical_by_token = {r["id"]: r["physical_id"] for r in records}
-        # Expose only the existing opaque interests token, for this page of
-        # admitted APs. The write path still verifies the exact anchor.
+    statistics = _filtered_ap_statistics(matched) if operator_summary else None
+    indices, changed = observed_page(matched, (row["id"] for row in matched), page, size, observed_order)
+    displayed = [matched[i] for i in indices]
+    if label_scope and displayed:
+        labels = ap_locations(tuple(physical_by_token[row["id"]] for row in displayed))
         for row in displayed:
-            if row["display_fresh_radio_count"] > 0:
-                fingerprint = interests.ap_fingerprint(physical_by_token[row["id"]])
-                row["interest_group_id"] = view.token("physical-ap\0" + fingerprint)
+            if name := labels.get(physical_by_token[row["id"]]):
+                row["location"] = name
+    if (surge_enabled or loss_enabled or intermittent_enabled) and displayed:
+        by_id = {r["id"]: r for r in records if r["_client_surge_owner"] or r["_loss_owner"]}
+        for row in displayed:
+            ap = by_id.get(row["id"])
+            if ap is not None and row["maintenance_id"] not in paused_aps:
+                if surge_enabled:
+                    reference = _ap_client_surge_reference(ap, ap_client_surge, now)
+                    if reference is not None:
+                        row["client_surge_reference"] = reference
+                if loss_enabled:
+                    reference = _ap_loss_reference(ap, ap_loss, now)
+                    if reference is not None:
+                        row["loss_reference"] = reference
+                if intermittent_enabled and (reference := _ap_intermittent_reference(ap, ap_intermittent, now)):
+                    row["intermittent_reference"] = reference
+    if callable(ap_note_ref):
+        for row in displayed:
+            if token := ap_note_ref(physical_by_token[row["id"]]):
+                row["operator_note_id"] = token
+    if can_pin:
+        # No additional row or raw identity is serialized.
+        for row in displayed:
+            if (token := interest_token(row)) is not None:
+                row["interest_group_id"] = token
     return {
         "source": source,
         "available": available,
@@ -637,9 +1357,18 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         "page": page,
         "size": size,
         "rows": displayed,
+        **({"filtered_statistics": statistics} if statistics is not None else {}),
+        "order_changed": changed,
         **({"operator_summary":summary} if summary is not None else {}),
+        **({"down_inventory": down_panel} if down_panel is not None else {}),
+        **({"idle_inventory": idle_panel} if idle_panel is not None else {}),
+        **({"ap_area_loss": area_loss_panel} if area_loss_panel else {}),
+        **({"ap_inventory_loss": inventory_loss} if inventory_loss else {}),
+        **({"ap_inventory_intermittent": inventory_intermittent} if inventory_intermittent else {}),
         **({"areas":area_data} if area_data is not None else {}),
-        "unidentified": {
+        **({"area_chips":chip_data} if chip_data is not None else {}),
+        **({"model_chips":model_data} if model_data is not None else {}),
+        **({} if chip or model else {"unidentified": {
             "raw_radio_reference": raw_unidentified,
             "stored_without_physical_id": {
                 "count": len(filtered_stored_unid),
@@ -652,7 +1381,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                 "rows": filtered_desktop_unid[:50],
             },
             "note": "물리 AP(Wired MAC·AAC) 식별이 확정되지 않은 출처별 원본 관측은 위 물리 AP 목록에 합치지 않고 별도 표시합니다.",
-        },
+        }}),
         "field_validated": False,
     }
 
@@ -692,8 +1421,201 @@ def _area_neighbors(view, target, records, excluded):
     return sorted(candidates, key=lambda x:(priority.get(x["level"],2),x["ap_name"].casefold(),x["id"]))[:3]
 
 
+def ap_as_of(view, ap_token, at, *, slots, controller=""):
+    """Read bounded stored RF observations for an exact currently known physical AP."""
+    validate_filters(controller,"")
+    slots=set(slots)
+    cap=8
+    span=900
+    response={"id":ap_token,"at":at,"basis":"stored_radio_observation","expected_radios":0,"rows":[],
+              "ap_operational_state":None,"window_seconds":span,"status":"unmeasured","spread_seconds":None}
+    with view.lock:
+        now=int(view.clock())
+        if type(at) is not int or at>now or at<1:
+            raise ValueError("invalid historical AP time")
+        if controller and controller not in slots:
+            return None
+        scoped={token:physical for token,physical in view.ap_index.items() if isinstance(physical,str)}
+        physical=next((physical for physical in set(scoped.values())
+                       if view.token("obs-ap\0"+physical)==ap_token),None)
+        if physical is None:
+            return None
+        anchors=defaultdict(set)
+        for row in view.rows:
+            token,slot=row["id"],row["controller"]
+            if scoped.get(token)==physical and slot in slots:
+                anchors[token].add(slot)
+        if controller:
+            anchors={token:owners for token,owners in anchors.items() if controller in owners}
+        if not anchors:
+            return None
+        response["expected_radios"]=len(anchors)
+        if len(anchors)>cap or at<now-7*86400 or view.pending_writes_blocked:
+            return response | {"status":"outside_retention" if at<now-7*86400 else "withheld"}
+        revision=view.publication_revision
+    oldest=max(0,at-span)
+    rows=[]
+    for ident, owners in sorted(anchors.items()):
+        if len(owners)!=1:
+            continue
+        slot=next(iter(owners))
+        try:
+            history=view.history(ident,oldest,at+1,"raw",controller=slot)
+        except (ValueError,RuntimeError,OSError,sqlite3.Error):
+            return response | {"status":"withheld"}
+        if history.get("radio_id")!=ident or history.get("truncated") or not isinstance(history.get("rows"),list):
+            return response | {"status":"withheld"}
+        candidates=[sample for sample in history["rows"] if sample.get("controller")==slot
+                    and type(sample.get("observed_at")) is int and oldest<=sample["observed_at"]<=at
+                    and sample.get("band") in ("2.4GHz","5GHz","6GHz")]
+        if not candidates:
+            continue
+        sample=max(candidates,key=lambda row:row["observed_at"])
+        observed=sample["observed_at"]
+        channel=sample.get("channel")
+        rows.append({"observed_at":observed,"age_seconds":at-observed,"controller":slot,
+                     "band":sample["band"],"channel":channel if type(channel) is int and 1<=channel<=233 else None,
+                     "utilization":number(sample.get("utilization"),0,100),
+                     "interference":number(sample.get("interference"),0,100),"noise":number(sample.get("noise"),-130,0)})
+    with view.lock:
+        if (revision!=view.publication_revision or view.pending_writes_blocked
+                or any(view.ap_index.get(token)!=physical for token in anchors)):
+            return response | {"status":"withheld"}
+    if rows:
+        rows.sort(key=lambda row:(row["controller"],row["band"],row["channel"] or 0,-row["observed_at"]))
+        times=[r["observed_at"] for r in rows]
+        response.update(rows=rows,spread_seconds=max(times)-min(times),
+                        status="observed" if len(rows)==len(anchors) else "partial")
+    return response
+
+
+def ap_capacity_candidates(view, owner, threshold, *, lookup, maintenance="", stability=False):
+    """Resolve exact current, identifiable same-WLC APs and reveal no wired IDs."""
+    field = "stability" if stability else "capacity"
+    safe = {"wlc":owner,field:None}
+    with view.lock:
+        now = int(view.clock())
+        meta = view.meta
+        if (not meta.get("available") or not 0<=now-meta.get("published_at",0)<=20
+                or meta.get("paused") or meta.get("storage_error") or view.pending_writes_blocked):
+            return safe
+        state,controllers,_,_,_=view._radio_observation_context(now,controller=owner)
+        rows,_,_=_build_physical_ap_groups(
+            view,now,available=True,pub_state=state,ctrl_map=controllers,
+            controller_filter=owner,include_client_surge=True)
+        excluded=maintenance_ids(maintenance)|view.hourly_rf_service_exclusions
+        names=Counter(row["ap_name"].casefold() for row in rows)
+        allowed, rf = {}, {}
+        frame=(view._operator_rf_frames.get(owner) or (None,))[0] if stability else None
+        for row in rows:
+            physical=row["physical_id"]
+            mac=physical.partition(":")[2]
+            name=row["ap_name"]
+            if (row["_client_surge_owner"]==owner and len(row["observed_names"])==1
+                    and MAC.fullmatch(mac) and safe_ap_loss_name(name) and names[name.casefold()]==1
+                    and maintenance_id(view,physical) not in excluded):
+                if mac in allowed:
+                    return safe
+                allowed[mac]=name
+                if len(allowed)>AP_STABILITY_AP_LIMIT:
+                    return safe
+                if frame and 0<=now-frame[0]<=150:
+                    rf[mac]=view.operator_stability_rf.days(owner,physical,name,now)
+        revision=view.publication_revision
+    if stability:
+        history=lookup(owner,allowed) or {}
+        result=rank_weekly_stability(now,((name,*history.get(mac,({},{})),rf.get(mac,{}))
+                                         for mac,name in allowed.items()))
+    else:
+        result=lookup(owner,allowed,threshold)
+    with view.lock:
+        if revision!=view.publication_revision or view.pending_writes_blocked:
+            return safe
+    return safe|{field:result}
+
+
+def area_client_trend(view, area_id, *, slots, lookup, maintenance="", weekly=False):
+    """Redeem a current area token without accepting caller-supplied AP IDs."""
+    with view.lock:
+        now = int(view.clock())
+        meta = view.meta
+        available = bool(meta.get("available") and 0 <= now-meta.get("published_at", 0) <= 20
+                         and not meta.get("paused") and not meta.get("storage_error")
+                         and not view.pending_writes_blocked)
+        state, controllers, _, _, _ = view._radio_observation_context(now)
+        rows, _, _ = _build_physical_ap_groups(
+            view, now, available=available, pub_state=state, ctrl_map=controllers,
+            include_client_surge=True)
+        classified = [(ap_area(view,row),row) for row in rows]
+        cohort = [(group,row) for group,row in classified if group[0]==area_id]
+        if not cohort:
+            return None
+        _, label, owner = cohort[0][0]
+        if not owner or owner not in slots:
+            return None
+        field = "week" if weekly else "trend"
+        safe = {"id":area_id, "label":label, field:None}
+        excluded = maintenance_ids(maintenance) | view.hourly_rf_service_exclusions
+        if not available:
+            return safe
+        selected = cohort
+        if weekly:
+            selected = [(group,row) for group,row in classified if group[2]==owner]
+            for group,row in classified:
+                if not group[2] and owner in row["controllers"] and any(
+                    area_prefix(name) for name in row["observed_names"]
+                ):
+                    return safe  # A named area cannot be silently omitted on owner conflict.
+        owned = {}
+        for (token, name, _),row in selected:
+            if row["_client_surge_owner"]!=owner or maintenance_id(view,row["physical_id"]) in excluded:
+                return safe
+            mac = row["physical_id"].partition(":")[2]
+            if not MAC.fullmatch(mac):
+                return safe
+            members = owned.setdefault(name,(token,set()))
+            if members[0]!=token or mac in members[1]:
+                return safe
+            members[1].add(mac)
+        cohorts = {name:frozenset(members) for name,(_,members) in owned.items()}
+        if len(cohorts)>AREA_LIMIT:
+            return safe
+        revision = view.publication_revision
+    result = lookup(owner,cohorts) if weekly else lookup(owner,label,cohorts[label])
+    with view.lock:
+        if view.publication_revision != revision or view.pending_writes_blocked:
+            return safe
+    return safe | {field:result}
+
+
+def ap_weekday_clients(view, ap_token, *, controller="", maintenance="", lookup=None):
+    """Exact fresh physical-owner proof, then a narrow read of local scalars only."""
+    validate_filters(controller,"")
+    excluded=maintenance_ids(maintenance) | view.hourly_rf_service_exclusions
+    with view.lock:
+        now=int(view.clock())
+        meta=view.meta
+        available=bool(meta.get("available") and 0<=now-meta.get("published_at",0)<=20
+                       and not meta.get("paused") and not meta.get("storage_error") and not view.pending_writes_blocked)
+        state,controllers,_,_,_=view._radio_observation_context(now,controller=controller)
+        rows,_,_=_build_physical_ap_groups(view,now,available=available,pub_state=state,ctrl_map=controllers,
+                                             controller_filter=controller,include_client_surge=True)
+        ap=next((r for r in rows if r["id"]==ap_token),None)
+        if not ap:
+            return None
+        owner=ap["_client_surge_owner"] if available else None
+        physical=ap["physical_id"]
+        revision=view.publication_revision
+        if not owner or maintenance_id(view,physical) in excluded or not callable(lookup):
+            return {"id":ap_token,"pattern":None}
+    raw=lookup(owner,physical.partition(":")[2])
+    with view.lock:
+        valid=revision==view.publication_revision
+    return {"id":ap_token,"pattern":raw if valid else None}
+
+
 def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=None, controller="",
-              area_reference=False, maintenance=""):
+              area_reference=False, maintenance="", ap_client_surge=None, ap_loss=None, ap_intermittent=None, ap_note_ref=None):
     """Detailed read model for one verified physical AP (inventory, radios/RF, SSID/BSSID, clients, history)."""
     validate_filters(controller, "")
     effective_cache = desktop_cache if source == "desktop" else None
@@ -702,9 +1624,12 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         meta = dict(view.meta)
         available = bool(meta.get("available") and 0 <= now - meta.get("published_at", 0) <= 20)
         pub_state, ctrl_map, _, _, _ = view._radio_observation_context(now, controller=controller)
+        surge_enabled = available and not meta.get("paused") and callable(ap_client_surge)
+        loss_enabled = available and not meta.get("paused") and callable(ap_loss)
+        intermittent_enabled = available and not meta.get("paused") and callable(ap_intermittent)
         records, _, _ = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
-            controller_filter=controller,
+            controller_filter=controller, include_client_surge=surge_enabled, include_loss=loss_enabled or intermittent_enabled,
         )
         target = next((r for r in records if r["id"] == ap_token), None)
         if target is None:
@@ -749,7 +1674,24 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
                         seen_anchor.add(key)
                         anchors.append({k: v for k, v in obs.items() if k != "valid_until"})
 
-    radios = [{k: v for k, v in row.items() if k != "_operator_baseline"}
+    surge_reference = (_ap_client_surge_reference(target, ap_client_surge, now)
+                       if surge_enabled and maintenance_id(view, physical) not in maintenance_ids(maintenance)
+                       else None)
+    loss_reference = (_ap_loss_reference(target, ap_loss, now)
+                      if loss_enabled and maintenance_id(view, physical) not in maintenance_ids(maintenance)
+                      else None)
+    intermittent_reference = (_ap_intermittent_reference(target, ap_intermittent, now)
+                              if intermittent_enabled and maintenance_id(view, physical) not in maintenance_ids(maintenance)
+                              else None)
+    inventory_flap, client_drop = None, None
+    if source == "desktop" and available and not meta.get("paused") and isinstance(effective_cache, dict):
+        lookup = effective_cache.get("ap_stability_evidence")
+        if callable(lookup):
+            # This identity was verified by the diagnostic view. Never join
+            # an event to an AP by a display name or a potentially reused IP.
+            inventory_flap, client_drop = lookup(target["controller"], physical.split(":", 1)[1]) or (None, None)
+
+    radios = [{k: v for k, v in row.items() if k not in ("_operator_baseline", "_operator_trend_basis", "_operator_new_issue")}
               for row in target["_radios"]]
     bsses = target["_bsses"]
     if source == "desktop":
@@ -767,13 +1709,21 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             "rows": [],
         }
 
+    note_identity = ap_note_ref(physical) if callable(ap_note_ref) else None
     return {
         "source": source,
         "available": available,
         "paused": bool(meta.get("paused")),
         "published_at": meta.get("published_at"),
         "id": target["id"],
+        **({"operator_note_id": note_identity} if note_identity else {}),
         "maintenance_id": maintenance_id(view, physical),
+        **({"wlc_move_reference": target["_wlc_move_reference"]}
+           if target["_wlc_move_reference"] and maintenance_id(view, physical) not in maintenance_ids(maintenance)
+           else {}),
+        **({"client_surge_reference": surge_reference} if surge_reference is not None else {}),
+        **({"loss_reference": loss_reference} if loss_reference is not None else {}),
+        **({"intermittent_reference": intermittent_reference} if intermittent_reference is not None else {}),
         **({"cochannel_reference":channel_reference} if channel_reference is not None else {}),
         **({"area_neighbors":area_neighbors} if area_neighbors else {}),
         "ap_name": target["ap_name"],
@@ -791,6 +1741,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
             "model": target["model"],
             "ap_group": target["ap_group"],
             "inventory_status": target["inventory_status"],
+            **({"flap_threshold_met": True} if inventory_flap == 2 else {}),
             "active_listed": target["active_listed"],
             "inventory_at": target["inventory_at"],
             "active_at": target["active_at"],
@@ -800,6 +1751,7 @@ def ap_detail(view, ap_token, *, source, role, desktop_cache=None, interests=Non
         "radios": radios,
         "ssids": ssid_section,
         "clients": {
+            **({"recent_drop": {"previous": client_drop[0], "current": client_drop[1]}} if client_drop else {}),
             "general_association": {
                 "available": target["assoc_clients_sum"] is not None or target["bss_clients_sum"] is not None,
                 "assoc_clients_sum": target["assoc_clients_sum"],
@@ -895,6 +1847,7 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_k
 
     _, _, _, all_bsses = _index_desktop_aps_and_bsses(desktop_cache)
     folded = q.casefold()
+    ap_matches = ap_name_matcher(q)
     scoped = []
     for row in all_bsses:
         if controller and row.get("controller") != controller:
@@ -910,7 +1863,7 @@ def summarize_ssids(*, source, query="", controller="", band="", ssid="", ssid_k
                 row.get("band") or "",
                 str(row.get("channel") or ""),
             )
-            if not any(folded in str(v).casefold() for v in hay):
+            if not any(folded in str(v).casefold() for v in hay) and not ap_matches(row.get("ap_name")):
                 continue
         scoped.append(row)
 
@@ -1102,7 +2055,9 @@ def summarize_clients(view, overview_fn, *, source, role, query="", controller="
                 "admin_only": True,
                 "permitted": source == "service" and role == "admin",
                 "enabled": admin_history_enabled,
-                "note": "보호된 단말 접속 이력(최근 30일)은 서비스 관리자만 별도 조회합니다." if source == "service" else "로컬 데스크톱 화면에서는 서비스 관리자 접속 이력을 제공하지 않습니다.",
+                "note": ("최근 30일간 승인된 관측에서 단말 MAC으로 AP 이동을 조회합니다."
+                         if admin_history_enabled else
+                         "단말 로밍 이력 미측정. 관리자 인증을 거친 서비스의 운영 관리에서 승인된 저장 이력을 조회할 수 있습니다."),
             },
         },
         "field_validated": False,
@@ -1169,6 +2124,7 @@ def summarize_diagnostics(view, overview_fn, *, controller="", desktop_cache=Non
                 "ap": ap_diag_by_ctrl.get(cid),
                 "client": cl_diag_by_ctrl.get(cid),
             },
+            "collection_failures": node.get("collection_failures"),
             "desktop_sources": list(slot_cache.get("sources") or ()),
             "cluster_sources": list(slot_cache.get("cluster_sources") or ()),
             "desktop_slot_state": {

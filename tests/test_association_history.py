@@ -35,6 +35,32 @@ def frame(t,bssid=BSS,conflict=False,anchor="w1"):
     return [r],snaps,frames,{MAC:row}
 
 class AssociationTests(unittest.TestCase):
+    def test_mac_search_is_private_chronological_and_never_infers_roam_across_gap(self):
+        with tempfile.TemporaryDirectory() as root:
+            history = AssociationHistory(Store(root, mode="diagnostic"), "lab", KEY, approvals())
+            history.ingest(*frame(1000), 1000)
+            with history.store._db(history.store.root / "association.db") as db:
+                first = list(db.execute("SELECT * FROM association_segments").fetchone())
+                for t, name, ap, event in [(1060,"AP2","physical-b","attachment_changed"),
+                                           (1120,"AP2","physical-b","attachment_changed"),
+                                           (1600,"AP3","physical-c","after_observation_gap")]:
+                    row = list(first)
+                    row[1:5] = [t, t, ap, name]
+                    row[-1] = event
+                    db.execute("INSERT INTO association_segments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+            for formatted in (MAC, MAC.upper().replace(":", "-"), MAC.replace(":", "")):
+                result = history.page(1700, formatted, allow_mac=True)
+                self.assertTrue(result["timeline"])
+                self.assertEqual([r["ap_observation"] for r in result["rows"]],
+                                 ["observed", "ap_changed", "observed", "gap"])
+                self.assertEqual([r["ap_name"] for r in result["rows"]], ["AP1","AP2","AP2","AP3"])
+                self.assertNotIn(formatted, json.dumps(result))
+            self.assertEqual(history.page(1700,"020000000099",allow_mac=True)["rows"], [])
+            with self.assertRaises(ValueError):
+                history.page(1700, MAC)
+            with self.assertRaises(ValueError):
+                history.page(1700, "bad-client", allow_mac=True)
+
     def test_search_uses_positive_time_network_and_current_grants_before_counts(self):
         with tempfile.TemporaryDirectory() as root:
             history = AssociationHistory(Store(root, mode="diagnostic"), "lab", KEY, approvals())

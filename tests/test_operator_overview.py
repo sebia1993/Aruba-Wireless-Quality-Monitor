@@ -63,6 +63,42 @@ assert.equal(tone(30,"interference",true), "bad");
 assert.equal(tone(0,"interference",false), "");
 assert.equal(tone(null,"interference",true), "");
 assert.equal(tone(101,"interference",true), "");
+const age=ctx.window.AwqmUnified.observationTimeState;
+assert.equal(age(100,true,100).text,"방금");
+assert.equal(age(100,true,140).text,"40초 전");
+assert.equal(age(100,true,160).tone,"warn");
+assert.equal(age(100,true,280).tone,"prior");
+assert.equal(age(100,true,3700).text,"1시간 전");
+assert.equal(age(100,true,86500).text,"1일 전");
+assert.equal(age(100,false,105).tone,"prior");
+for(const notKnown of [false,"100",null,0,NaN,101])assert.equal(age(notKnown,true,100).tone,"unknown");
+const crowd=ctx.window.AwqmUnified.radioClientCrowding;
+const currentBoard={available:true,paused:false,published_at:100};
+const currentRadio={display_fresh:true,observation_status:"observed",observed_at:95};
+for(const [clients,tone] of [[0,null],[39,null],[40,"warn"],[59,"warn"],[60,"bad"],[100,"bad"],
+                            [null,null],[NaN,null],[-1,null],[60.1,null],["60",null]]){
+  assert.equal(crowd({...currentRadio,clients},currentBoard,false,101)?.tone??null,tone);
+}
+assert.equal(crowd({...currentRadio,clients:60},currentBoard,true,101),null);
+for(const radio of [
+  {...currentRadio,display_fresh:false},{...currentRadio,observation_status:"delayed"},
+  {...currentRadio,observed_at:null},{...currentRadio,observed_at:101},{...currentRadio,retained_radio:{}}
+])assert.equal(crowd({...radio,clients:60},currentBoard,false,101),null);
+for(const board of [{...currentBoard,paused:true},{...currentBoard,available:false},{...currentBoard,published_at:105}])
+  assert.equal(crowd({...currentRadio,clients:60},board,false,101),null);
+assert.equal(crowd({...currentRadio,clients:60},currentBoard,false,121),null);
+assert.match(crowd({...currentRadio,clients:60},currentBoard,false,101).text,/과밀/);
+const headroom=ctx.window.AwqmUnified.apClientHeadroom;
+assert.match(headroom({clients:24,observed_at:95},currentBoard,false,101).text,/24\/40대 · 주의까지 16대/);
+assert.match(headroom({clients:0,observed_at:95},currentBoard,false,101).text,/0\/40대/);
+assert.match(headroom({clients:40,observed_at:95},currentBoard,false,101).text,/40\/60대 · 과밀까지 20대/);
+assert.match(headroom({clients:60,observed_at:95},currentBoard,false,101).text,/60\/60대 · 과밀 기준 도달/);
+assert.match(headroom({clients:65,observed_at:95},currentBoard,false,101).text,/65\/60대 · 과밀 기준 5대 초과/);
+for(const v of [null,-1,40.3,"40",NaN])assert.equal(headroom({clients:v,observed_at:95},currentBoard,false,101),null);
+assert.equal(headroom({clients:24,observed_at:95},currentBoard,false,121),null);
+assert.equal(headroom({clients:24,observed_at:95},currentBoard,true,101),null);
+assert.equal(headroom({clients:24,observed_at:105},currentBoard,false,101),null);
+assert.equal(headroom({clients:24,observed_at:95},{...currentBoard,paused:true},false,101),null);
 const collection = ctx.window.AwqmUnified.operatorCollectionStatus;
 const device={id:"WLC-1",running:true,connection:"연결 성공",next_poll_at:132,observed_at:91};
 const local={slots:[device],seenAt:98};
@@ -79,6 +115,16 @@ assert.equal(collection(null,auth,true,100).issues.length,0);
 const incomplete={...local,slots:[{...lost,running:false,can_start:false}]};
 assert.equal(collection(null,incomplete,true,100).issues[0].canRetry,false);
 assert.equal(collection(null,{...local,handoff:true,slots:[lost]},true,100).issues.length,0);
+const pair=[{...lost,last_transport_failure_at:90},{...lost,id:"WLC-2",last_transport_failure_at:96}];
+const group=collection(null,{...local,slots:pair},true,100);
+assert.match(group.caption,/모니터링 PC 네트워크 확인 필요/);
+assert.equal(group.sharedTransport,true);
+assert.equal(group.issues.length,0);
+for(const slots of [
+  [pair[0]], [pair[0],{...pair[1],last_transport_failure_at:59}],
+  [pair[0],{...pair[1],running:false}], [pair[0],{...pair[1],connection:"인증 실패"}],
+  [pair[0],{...pair[1],current_command:"CPU"}], [pair[0],{...pair[1],last_transport_failure_at:null}]
+]) assert.notEqual(collection(null,{...local,slots},true,100).sharedTransport,true);
 const service={available:true,published_at:90,controllers:[{id:"WLC-1",next_due_at:105,ssh_connection:{status:"disconnected"}}],
  radio_observation:{publication:{status:"ok",ttl_seconds:30,published_at:90}}};
 assert.equal(collection(service,null,false,100).issues[0].canRetry,false);
@@ -88,3 +134,70 @@ class OperatorOverviewTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_summary_never_equates_partial_or_paused_with_normal(self):
         subprocess.run(["node", "-e", HARNESS, str(SOURCE)], check=True, timeout=15)
+
+
+class WLCCardSummaryTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_timing_and_cause_fail_closed_without_fetch_or_rerender(self):
+        script = r"""
+const fs = require("fs"), vm = require("vm"), assert = require("node:assert/strict");
+const ctx = {window:{}, document:{body:{dataset:{}}}, location:{hash:""}, URLSearchParams};
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const {wlcCardSummary,wlcCountdownText,tickWlcCards}=ctx.window.AwqmUnified;
+const live={available:true,paused:false};
+const row={status:"조회 완료",ssh_connection:{status:"connected"},resource_collection:{cpu_status:"observed"},
+  card_timing:{cpu_reply_ms:120,cpu_reply_valid_until:119,next_due_at:115}};
+let summary=wlcCardSummary(row,live,100);
+assert.equal(summary.reply,"CPU CLI 120 ms");
+assert.equal(summary.hint,"");
+assert.equal(wlcCountdownText(summary.due,100),"다음 수집 15초");
+assert.equal(wlcCountdownText(summary.due,116),"다음 수집 시각 확인 중");
+assert.equal(wlcCountdownText(null,100),"다음 수집 미확인");
+assert.equal(wlcCardSummary(row,{...live,paused:true},100).due,null);
+assert.equal(wlcCardSummary(row,{...live,available:false},100).reply,"CPU CLI 미확인");
+assert.equal(wlcCardSummary(row,live,120).reply,"CPU CLI 미확인");
+const protectedRow={...row,status:"CPU 보호 · 이용률 70% 이상",radio_observation_status:"protection_withheld"};
+assert.match(wlcCardSummary(protectedRow,live,100).hint,/CPU 확인/);
+const blocked={...row,ssh_connection:{status:"auth_blocked"},recent_error:"INTERNAL_SENTINEL"};
+summary=wlcCardSummary(blocked,live,100);
+assert.equal(summary.reply,"CPU CLI 미확인");
+assert.equal(summary.due,null);
+assert.match(summary.hint,/읽기 전용 계정/);
+assert.doesNotMatch(summary.hint,/INTERNAL_SENTINEL/);
+const controller={controller:"WLC-1",observation_status:"failed",reason:"transport_error",last_radio_success_at:81,
+  last_radio_attempt_at:95,commands:{"show ap radio-summary":{status:"transport_error"}}};
+const failed={...row,id:"WLC-1",radio_observation_status:"failed",ssh_connection:{status:"reconnecting"}};
+const board={...live,published_at:96,radio_observation:{publication:{status:"ok"},controllers:{items:[controller]}}};
+summary=wlcCardSummary(failed,board,100);
+assert.equal(summary.priorRadioAt,81,"show the verified Radio measurement, not CPU time or publication");
+assert.equal(summary.priorRadioUntil,216);
+assert.match(summary.hint,/수집 PC 경로/,"retain the latest failure hint");
+assert.equal(summary.reply,"CPU CLI 미확인");
+for(const variant of [
+  {...failed,matches_filter:false},{...failed,id:"different"}, {...failed,ssh_connection:{status:"auth_blocked"}},
+  {...failed,ssh_connection:{status:"paused"}},{...failed,radio_observation_status:"protection_withheld"},
+  {...failed,status:"CPU 보호 · 이용률 70% 이상"},
+]) assert.equal(wlcCardSummary(variant,board,100).priorRadioAt,null);
+for(const variant of [
+  {...board,paused:true},{...board,available:false},{...board,published_at:101},
+  {...board,radio_observation:{...board.radio_observation,publication:{status:"storage_failed"}}},
+  ...[{...controller,last_radio_attempt_at:81},{...controller,last_radio_attempt_at:97},
+     {...controller,last_radio_success_at:null},{...controller,reason:"auth_blocked"},
+     {...controller,commands:{"show ap radio-summary":{status:"partial"}}}].map(item=>({
+       ...board,radio_observation:{...board.radio_observation,controllers:{items:[item]}}
+     })),
+  {...board,radio_observation:{...board.radio_observation,controllers:{items:[controller,controller]}}},
+]) assert.equal(wlcCardSummary(failed,variant,100).priorRadioAt,null);
+assert.equal(wlcCardSummary(failed,board,217).priorRadioAt,null);
+const visiblePrior={dataset:{wlcPriorUntil:"216"},remove(){this.removed=true;}};
+tickWlcCards({querySelectorAll:selector=>selector==="[data-wlc-prior-until]"?[visiblePrior]:[]},216);
+assert.equal(visiblePrior.removed,undefined);
+tickWlcCards({querySelectorAll:selector=>selector==="[data-wlc-prior-until]"?[visiblePrior]:[]},217);
+assert.equal(visiblePrior.removed,true);
+const fake={dataset:{wlcDue:"115"},textContent:""};
+const invalid={dataset:{wlcDue:"Infinity"},textContent:""};
+tickWlcCards({querySelectorAll:()=>[fake,invalid]},107);
+assert.equal(fake.textContent,"다음 수집 8초");
+assert.equal(invalid.textContent,"다음 수집 미확인");
+"""
+        subprocess.run(["node", "-e", script, str(SOURCE)], check=True, timeout=15)

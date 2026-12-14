@@ -1,22 +1,33 @@
 """Current-user adapter for the operations UI. All entry points require the loopback session."""
 from collections.abc import Mapping
 from functools import lru_cache
+from hashlib import sha256
+from json import dumps
 from secrets import token_hex
+from sqlite3 import Error as SqliteError
 from time import time
 from weakref import ref
 from threading import RLock
 
 from .audit import AuditLog
 from .ap_focus_history import APFocusHistory, BANDS, FocusConflict
+from .ap_alias_backup import decode_alias_backup, encode_alias_backup
+from . import ap_pin_backup
 from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIGNATE, CANCEL as AP_DETAIL_CANCEL
 from .display_settings import index_groups
+from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .cli_response import sanitize_diagnostics
 from .diagnostic_exports import ExportDenied, prepare_export
 from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
 from .operations_capacity import Capacity
 from .operations_overview import summarize
-from .operations_queries import READ_PATHS, local_path, query_fields, read_query, target_id
+from .operations_queries import (
+    AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, local_path, note_identity_payload, previous_rf_query, query_fields, read_query,
+    target_id, ap_capacity_response, ap_stability_response, floor_client_response, ap_asof_response, ap_weekday_response, operator_timeline_response, weekly_rf_response, wlc_daily_collection_scope, wlc_pin_identity_payload,
+)
+from . import hang_web
+from .service_config import load_hang_policy, set_hang_pilot
 from .user_interests import UserInterests
 
 
@@ -50,6 +61,23 @@ class DesktopOperations:
                 self._interests = UserInterests(path)
             return self._interests
 
+    def ap_note_ref(self, physical):
+        try:
+            return self.interests.ap_note_id("desktop-user", physical)
+        except (OSError, RuntimeError, ValueError, SqliteError):
+            return None
+
+    def wlc_note_ids(self, rows):
+        try:
+            with self.devices.lock:
+                profiles = {p.id:p for p in self.devices.profiles.list()}
+                fingerprints = self.devices.profiles.host_key_fingerprints()
+            return {slot:self.interests.wlc_note_id("desktop-user", slot, host, fingerprints.get(host, ""))
+                    for slot, host in rows if slot in profiles and profiles[slot].host == host
+                    and (not profiles[slot].fingerprint or profiles[slot].fingerprint==fingerprints.get(host))}
+        except (AttributeError, OSError, RuntimeError, ValueError, SqliteError):
+            return {}  # Optional display identity does not block observation.
+
     @property
     def focus(self):
         with self._lock:
@@ -82,6 +110,70 @@ class DesktopOperations:
         def resolve(physical):
             return lookup.get(fingerprint(physical)) if physical else None
         return resolve
+
+    def _search_ap_locations(self):
+        try:
+            return self._radio_location()
+        except SqliteError:
+            return None  # A local alias read must not break name-based lookup.
+
+    def _preview_ap_locations(self, physical_ids):
+        identities = {value:self.interests.ap_fingerprint(value) for value in physical_ids}
+        try:
+            locations = self.focus.locations_for(identities.values())
+        except SqliteError:
+            return {}  # Optional labels must not hide the observation table.
+        return {physical:locations[key] for physical,key in identities.items() if key in locations}
+
+    def _ap_pin_backup(self, path, request):
+        query_fields(path,())
+        if self.devices.handoff_pending:
+            return 409,{"error":"collection_handoff_pending"}
+        view,user=self.diagnostics.view(),"desktop-user"
+        if "fields" not in request:
+            raw=self.interests.export_ap_pin_backup(user,view)
+            return 200,("application/json; charset=utf-8",ap_pin_backup.FILENAME,raw)
+        fields=request["fields"]
+        if (type(fields) is not dict or set(fields) not in ({"selection"},{"selection","revision"})
+                or not all(type(value) is str for value in fields.values())):
+            raise ValueError("invalid AP pin backup request")
+        raw=fields["selection"].encode("utf-8")
+        if "revision" in fields:
+            return 200,self.interests.restore_ap_pin_backup(user,view,raw,fields["revision"])
+        return 200,self.interests.preview_ap_pin_backup(user,view,raw)
+
+    def _ap_alias_backup(self, path, request):
+        query_fields(path,())
+        if self.devices.handoff_pending:
+            return 409,{"error":"collection_handoff_pending"}
+        interests=self.interests
+
+        def bindings():
+            if self.devices.handoff_pending or self.devices.closed:
+                return {}
+            view=self.diagnostics.view()
+            return {target:interests.ap_fingerprint(physical)
+                    for physical in view.current_physical_alias_targets()
+                    if (target:=interests.desktop_location_backup_ref(physical)) is not None}
+
+        if "fields" not in request:
+            raw,_=self.focus.export_location_backup(bindings)
+            return 200,("application/json; charset=utf-8","AWQM-ap-location-aliases.json",raw)
+        fields=request["fields"]
+        if (type(fields) is not dict or not {"mode","selection"}<=fields.keys()<={"mode","selection","revision"}
+                or not all(type(value) is str for value in fields.values())):
+            raise ValueError("invalid AP alias backup request")
+        incoming=decode_alias_backup(fields["selection"].encode("utf-8"))
+        if not 1<=len(incoming)<=10:
+            raise ValueError("invalid AP alias selection")
+        raw=encode_alias_backup(incoming)
+        mode,signer=fields["mode"],interests.sign_desktop_location_backup
+        if "revision" not in fields:
+            return 200,self.focus.preview_location_backup(bindings,signer,raw,mode)
+        try:
+            return 200,self.focus.restore_location_backup(bindings,signer,raw,mode,fields["revision"])
+        except FocusConflict as error:
+            return 409,{"error":str(error)}
 
     def _focus_response(self, path, request):
         route=path.path
@@ -200,6 +292,12 @@ class DesktopOperations:
             groups = {}
             if profiles_list and hasattr(self.devices.profiles, "display_groups"):
                 groups = index_groups(self.devices.profiles.display_groups()["groups"], {p.id for p in profiles_list})
+            sites, site_error = {}, False
+            if profiles_list and hasattr(self.devices.profiles, "wlc_sites"):
+                try:
+                    sites = self.devices.profiles.wlc_sites()["group_names"]
+                except (RuntimeError, ValueError):
+                    site_error = True  # Optional metadata cannot block the operational overview.
             scope_rev = int(getattr(self.devices, "observation_scope_revision", 0) or 0)
         if profiles_list:
             ordered_ids = tuple(p.id for p in profiles_list)
@@ -222,8 +320,14 @@ class DesktopOperations:
                     if hasattr(self.devices.profiles,"memory_disabled_hosts") else ())
         # tray_metadata copies fixed fields only, never polls a controller or loads table bodies.
         monitor = self.devices.monitor
+        planned = getattr(monitor, "planned_maintenance_remaining", None)
         metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
         indexed = {r["id"]: r for r in metadata or ()}
+        cadence = getattr(self.devices, "interval", None)
+        read_cadence = getattr(self.devices, "collection_cadence", None)
+        configured = read_cadence() if callable(read_cadence) else None
+        if isinstance(configured, dict) and type(configured.get("effective_seconds")) is int:
+            cadence = configured["effective_seconds"]
         for slot in ordered_ids:
             item = indexed.get(slot, {})
             prof = profiles_by_id.get(slot)
@@ -240,9 +344,20 @@ class DesktopOperations:
                 "hostname": item.get("hostname"),
                 "hostname_status": item.get("hostname_status"),
                 "display_group": groups.get(slot),
+                "group_name": sites.get(slot),
+                "group_name_error": site_error,
                 "management_ip": prof.host if prof is not None else None,
                 "cpu": item.get("cpu"),
-                "cpu_interval_seconds": getattr(self.devices, "interval", None),
+                "daily_cpu_peak": item.get("daily_cpu_peak"),
+                "routine_cpu": item.get("routine_cpu"),
+                "cpu_interval_seconds": cadence,
+                "collection_success": item.get("collection_success"),
+                "collection_timeline": item.get("collection_timeline"),
+                "collection_failures": item.get("collection_failures"),
+                "planned_maintenance_seconds": reported_remaining_seconds(planned(prof))
+                if prof is not None and callable(planned) else None,
+                "cpu_reply_ms": item.get("cpu_reply_ms") if item.get("running") and not item.get("stale") else None,
+                "cpu_reply_at": item.get("cpu_reply_at"),
                 "desktop_memory": ({"status":"disabled"} if prof and prof.host in disabled else
                                    item.get("memory")),
                 "cpu_observed_at": next((s.get("last_success_at") for s in sources
@@ -257,12 +372,26 @@ class DesktopOperations:
         if captures is not None and hasattr(captures, "source_sidecar"):
             def capture_lookup(owner, command, status, run_id):
                 return captures.source_sidecar(owner, command, source_status=status, source_run_id=run_id)
-        return summarize(
+        result = summarize(
             view, filters, source="desktop", storage=storage,
             controller_status=status, capacity=self.capacity,
             registered_controllers=registered,
-            capture_lookup=capture_lookup,
+            capture_lookup=capture_lookup, ap_note_ref=self.ap_note_ref,
         )
+        health=getattr(self.diagnostics,"collector_health",None)
+        if callable(health):
+            result["collector_health"] = health()
+        state = self._service_state()
+        if state == "running":
+            from .hang_local_client import LocalServiceUnavailable, service_request
+            try:
+                code, current = service_request("GET", "/api/hang/overview", {})
+                result.update(current if code == 200 else {"hang_summary_unavailable": True})
+            except LocalServiceUnavailable:
+                result["hang_summary_unavailable"] = True
+        elif state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
+            result.update(hang_web.overview(view, self.root))
+        return result
 
     def cluster_sources(self, slot):
         """Only local, redacted capture metadata. No raw bytes or account identifiers."""
@@ -279,7 +408,8 @@ class DesktopOperations:
                              "run_id": meta.run_id, "capture": meta.to_sidecar()})
         return rows
 
-    def desktop_observation_cache(self, *, include_tables=True):
+    def desktop_observation_cache(self, *, include_tables=True, include_ap_down=False, include_ap_idle=False,
+                                  include_ap_area_loss=False, include_ap_models=False):
         """Read-only snapshot of cached desktop DeviceMonitor AP/BSS/source tables (zero SSH)."""
         monitor = getattr(self.devices, "monitor", None)
         if monitor is None or not hasattr(monitor, "state"):
@@ -293,6 +423,7 @@ class DesktopOperations:
         slots = {}
         ap_rows = []
         bss_rows = []
+        ap_model_identity = {}
 
         def _int_or_none(value):
             if isinstance(value, int) and not isinstance(value, bool):
@@ -303,8 +434,9 @@ class DesktopOperations:
                     return int(s)
             return None
 
+        read_state = getattr(monitor, "observation_state", monitor.state) if include_ap_models else monitor.state
         for slot in ordered:
-            state = monitor.state(slot) or {}
+            state = read_state(slot) or {}
             if not isinstance(state, dict):
                 continue
             tables = state.get("tables") or {}
@@ -342,9 +474,12 @@ class DesktopOperations:
                 "observed_at": state.get("observed_at"),
                 "sources": safe_sources,
                 "cluster_sources": self.cluster_sources(slot),
+                "ap_inventory_delta": state.get("ap_inventory_delta"),
             }
             if not include_tables:
                 continue
+            if include_ap_models and (models := state.get("_ap_model_identity")):
+                ap_model_identity[slot] = dict(models)
             ap_cols, ap_data = tables.get("AP", ((), ()))
             if ap_cols and ap_data:
                 for row in ap_data:
@@ -384,7 +519,19 @@ class DesktopOperations:
                         "bss_at": None if (len(row) < 8 or row[7] in ("", "—")) else str(row[7]),
                         "assoc_at": None if (len(row) < 9 or row[8] in ("", "—")) else str(row[8]),
                     })
-        return {"slots": slots, "ap_rows": ap_rows, "bss_rows": bss_rows}
+        result = {"slots": slots, "ap_rows": ap_rows, "bss_rows": bss_rows}
+        if include_ap_models:
+            result["ap_model_identity"] = ap_model_identity
+        lookup = getattr(monitor, "ap_stability_evidence", None)
+        if include_tables and callable(lookup):
+            result["ap_stability_evidence"] = lookup
+        if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
+            result["ap_down_reports"] = lookup_down
+        if include_ap_idle and callable(lookup_idle := getattr(monitor, "ap_idle_reports", None)):
+            result["ap_idle_reports"] = lookup_idle
+        if include_ap_area_loss and callable(lookup_area := getattr(monitor, "ap_area_loss_reports", None)):
+            result["ap_area_loss_reports"] = lookup_area
+        return result
 
     def evidence(self, view, detail):
         scope = view.incidents.capture_scope(detail["incident_id"], detail["revision"])
@@ -435,14 +582,112 @@ class DesktopOperations:
             "registered_controllers": registered,
         }
 
+    def _service_state(self):
+        status = getattr(self.devices, "service_status", None)
+        return status() if status else "missing"
+
+    def _hang(self, path, request):
+        route = path.path
+        fields = request.get("fields")
+        service_state = self._service_state()
+        if service_state == "running":
+            from .hang_local_client import LocalServiceUnavailable, delegated_hang_request
+            try:
+                return delegated_hang_request(self.devices, self.diagnostics.view(), path, request)
+            except LocalServiceUnavailable:
+                return 503, {"error": "service_owner_required"}
+        if self.devices.handoff_pending:
+            return 503, {"error": "service_owner_required"}
+        if service_state not in ("missing", "stopped"):
+            return 503, {"error": "service_owner_required"}
+        if "fields" not in request and route in hang_web.READS:
+            owners = {p.host: p.id for p in self.devices.profiles.list()} if route == "/api/hang/detail" else None
+            return hang_web.read(path, self.diagnostics.view(), self.record, owners=owners)
+        if path.query or not isinstance(fields, dict) and "fields" in request:
+            raise ValueError("invalid hang request")
+        with self.devices.lock:
+            if self.devices.handoff_pending or self.devices.closed:
+                return 503, {"error": "service_owner_required"}
+            if route == "/api/hang/action" and isinstance(fields, dict):
+                return self.diagnostics.record_hang_action(fields, self.record)
+            if route == "/api/hang/policy" and "fields" not in request:
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                policy = load_hang_policy(self.root)
+                roles = [hang_web.node_status(self.root, p.id, p.host, gate, policy)
+                         for p in self.devices.profiles.list()] if gate else []
+                return 200, {"enabled": policy.enabled, "mode": "shadow",
+                             "path": "PATH_C_PASSIVE_ONLY", "roles": roles}
+            if route == "/api/hang/paths" and fields is not None:
+                profile = self.devices._saved().get(fields.get("id"))
+                with self.devices.monitor.configuration_lease():
+                    return hang_web.set_paths(self.root, getattr(profile, "host", None),
+                                              getattr(self.devices.monitor, "role_gate", None),
+                                              load_hang_policy(self.root), fields, self.record)
+            if route == "/api/hang/policy" and fields is not None and set(fields) == {"enabled"}:
+                from .collection_owner import local_collection_lease
+                if fields["enabled"] not in ("true", "false"):
+                    raise ValueError("invalid pilot toggle")
+                if self.devices._ownership() != "idle" or self.devices.batch:
+                    return 409, {"error": "stop_collection_before_policy_change"}
+                enabled = fields["enabled"] == "true"
+                with local_collection_lease():
+                    gate = self.devices.make_role_gate() if enabled else None
+                    self.record("hang_policy")
+                    set_hang_pilot(self.root, enabled)
+                    self.devices.monitor.role_gate = gate
+                return 200, {"enabled": enabled}
+            if route == "/api/hang/trust" and isinstance(fields, dict) and set(fields) == {"id", "public_key", "fingerprint"}:
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                profile = self.devices._saved().get(fields["id"])
+                if not gate or not profile:
+                    return 409, {"error": "hang_role_unavailable"}
+                self.record("hang_host_trust")
+                return 200, self.devices.monitor.approve_role_key(
+                    self.devices.profiles, profile, fields["public_key"], fields["fingerprint"])
+            if route == "/api/hang/role" and fields is not None and set(fields) == {"id"}:
+                gate = getattr(self.devices.monitor, "role_gate", None)
+                profile = self.devices._saved().get(fields["id"])
+                if not gate or not profile:
+                    return 409, {"error": "hang_role_unavailable"}
+                username, password, _ = self.devices.profiles.shared_credentials()
+                if not password or username != profile.username:
+                    return 409, {"error": "credentials_required"}
+                self.record("hang_role_recheck")
+                self.devices.monitor.recheck_role(profile, password)
+                return 202, {"queued": True}
+        raise ValueError("unknown hang route")
+
     def dispatch(self, request):
         if not isinstance(request, dict) or set(request) not in ({"source"}, {"source", "fields"}):
             raise ValueError("Invalid desktop operation")
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path.startswith("/api/hang/"):
+            return self._hang(path, request)
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):
             raise ExportDenied("Service administrator controls require an authorized service session")
+        if path.path=="/api/settings/note-identities":
+            if "fields" in request:
+                raise ValueError("invalid memo proof request")
+            q=query_fields(path,{"kind"})
+            if q["kind"]=="ap":
+                if self.devices.handoff_pending:
+                    return 409,{"error":"collection_handoff_pending"}
+                view=self.diagnostics.view()
+                refs=(self.ap_note_ref(physical) for physical in view.current_physical_alias_targets())
+            elif q["kind"] in ("wlc","wlc-pins"):
+                identities=self.wlc_note_ids((p.id,p.host) for p in self.devices.profiles.list())
+                if q["kind"]=="wlc-pins":
+                    return 200,wlc_pin_identity_payload(identities)
+                refs=identities.values()
+            else:
+                raise ValueError("invalid memo scope")
+            return 200,note_identity_payload(q["kind"],refs)
+        if path.path==ap_pin_backup.ROUTE:
+            return self._ap_pin_backup(path,request)
+        if path.path=="/api/settings/ap-alias-backup":
+            return self._ap_alias_backup(path,request)
         if path.path=="/api/ap-focus" or path.path.startswith("/api/ap-focus/"):
             return self._focus_response(path,request)
         if path.path in {AP_DETAIL_READ,AP_DETAIL_DESIGNATE,AP_DETAIL_CANCEL}:
@@ -458,6 +703,146 @@ class DesktopOperations:
             if path.query:
                 raise ValueError("Invalid form")
             return self._change(path.path, request["fields"])
+        if path.path == "/api/operations/settings-audit":
+            if path.query:
+                raise ValueError("Settings audit is a fixed projection")
+            return 200, {"events": self.audit_log().recent_settings()}
+        if path.path == "/api/controller-planned-maintenance":
+            q = query_fields(path, {"id"})
+            return self._planned_maintenance(q["id"])
+        if (path.path == PREVIOUS_RF or path.path in WEEKLY_RF_PATHS):
+            def endpoint_proofs(profiles):
+                cached = self.devices.profiles.host_key_fingerprints()
+                return {slot:(p.host, cached.get(p.host) or p.fingerprint) for slot,p in profiles.items()}
+
+            with self.devices.lock:
+                if self.devices.handoff_pending:
+                    return 409, {"error":"collection_handoff_pending"}
+                profiles = self.devices._saved()
+                revision = self.devices.observation_scope_revision
+                proofs = endpoint_proofs(profiles) if path.path in WEEKLY_RF_PATHS else None
+            view = self.diagnostics.view()
+            if path.path in WEEKLY_RF_PATHS:
+                status,result = weekly_rf_response(path, view, slots=profiles, grant="desktop-local-operator",
+                                                   endpoint_proofs=proofs)
+            else:
+                token, weekday, maintenance = previous_rf_query(path)
+                status = 200
+                result = view.previous_rf(token, controller_scope=profiles, grant="desktop-local-operator",
+                                          maintenance=maintenance, previous_weekday=weekday)
+            with self.devices.lock:
+                if (self.devices.handoff_pending or profiles != self.devices._saved()
+                        or revision != self.devices.observation_scope_revision
+                        or (proofs is not None and proofs != endpoint_proofs(profiles))):
+                    return 409, {"error":"collection_scope_changed"}
+            return status, result
+        if path.path == OPERATOR_EVENT_TIMELINE:
+            def host_proofs(profiles):
+                cached = self.devices.profiles.host_key_fingerprints()
+                return {slot: cached.get(profile.host) or profile.fingerprint for slot, profile in profiles.items()}
+
+            with self.devices.lock:
+                if self.devices.handoff_pending:
+                    return 409, {"error":"collection_handoff_pending"}
+                profiles = self.devices._saved()
+                revision = self.devices.observation_scope_revision
+                keys = host_proofs(profiles)
+            monitor = self.devices.monitor
+            verified = {}
+
+            def command_source(slot, *, now=None):
+                key = (slot, now)
+                if key not in verified:
+                    read = getattr(monitor, "command_timeline_source", None)
+                    verified[key] = read(slot, now=now, expected_profile=profiles[slot], expected_key=keys[slot]) if (
+                        keys.get(slot) and callable(read)) else None
+                return verified[key]
+
+            def inventory(name):
+                lookup = getattr(monitor, name, None)
+                return (lambda slot: lookup(slot) if command_source(slot) is not None else None) if callable(lookup) else None
+
+            status, result = operator_timeline_response(
+                path,self.diagnostics.view(),slots=profiles,commands=command_source,
+                flap_events=inventory("ap_flap_timeline_events") or inventory("ap_intermittent_events"),
+                down_events=inventory("ap_loss_events"),
+            )
+            with self.devices.lock:
+                if (self.devices.closed or self.devices.handoff_pending or revision != self.devices.observation_scope_revision
+                        or profiles != self.devices._saved() or keys != host_proofs(profiles)):
+                    return 409, {"error":"collection_scope_changed"}
+            return status, result
+        if path.path == AP_AS_OF:
+            with self.devices.lock:
+                if self.devices.handoff_pending:
+                    return 409, {"error":"collection_handoff_pending"}
+                profiles=self.devices._saved()
+                epoch=self.devices.observation_scope_revision
+                keys=self.devices.profiles.host_key_fingerprints()
+                slots={slot for slot,profile in profiles.items() if keys.get(profile.host) or profile.fingerprint}
+            status,result=ap_asof_response(path,self.diagnostics.view(),slots)
+            with self.devices.lock:
+                current_keys=self.devices.profiles.host_key_fingerprints()
+                if (self.devices.closed or self.devices.handoff_pending or epoch!=self.devices.observation_scope_revision
+                        or profiles!=self.devices._saved() or any(
+                           keys.get(profiles[slot].host)!=current_keys.get(profiles[slot].host) for slot in slots)):
+                    return 409, {"error":"collection_scope_changed"}
+            return status,result
+        if path.path in CLIENT_ANALYSIS_PATHS:
+            def host_proofs(profiles):
+                known = self.devices.profiles.host_key_fingerprints()
+                return {slot:known.get(profile.host) or profile.fingerprint for slot,profile in profiles.items()}
+            with self.devices.lock:
+                if self.devices.handoff_pending:
+                    return 409, {"error":"collection_handoff_pending"}
+                profiles, epoch = self.devices._saved(), self.devices.observation_scope_revision
+                keys = host_proofs(profiles)
+            active_analysis = {
+                AP_CAPACITY: ("ap_capacity_candidates",ap_capacity_response),
+                AP_STABILITY: ("ap_weekly_stability_sources",ap_stability_response),
+                FLOOR_CLIENT_WEEK: ("ap_floor_client_week",floor_client_response),
+            }
+            method,respond=active_analysis.get(path.path,("ap_floor_clients",floor_client_response))
+            read = getattr(self.devices.monitor,method,None)
+            def floor_lookup(slot,*scope):
+                return read(slot,*scope,expected_profile=profiles[slot],expected_key=keys[slot]) if (
+                    keys.get(slot) and callable(read)) else None
+            status,result = respond(path,self.diagnostics.view(),slots=profiles,lookup=floor_lookup)
+            with self.devices.lock:
+                current = self.devices._saved()
+                if (self.devices.closed or self.devices.handoff_pending or epoch!=self.devices.observation_scope_revision
+                        or profiles!=current or keys!=host_proofs(current)):
+                    return 409, {"error":"collection_scope_changed"}
+            return status,result
+        if path.path == AP_WEEKDAY_CLIENTS:
+            def weekday_lookup(slot, mac):
+                with self.devices.lock:
+                    if self.devices.handoff_pending:
+                        return None
+                    profile=self.devices._saved().get(slot)
+                    reader=getattr(self.devices.monitor,"ap_weekday_clients",None)
+                    return reader(slot,mac,expected_profile=profile) if profile and callable(reader) else None
+            return ap_weekday_response(path,self.diagnostics.view(),weekday_lookup)
+        if path.path == WLC_DAILY_COLLECTION:
+            slot, days = wlc_daily_collection_scope(path)
+            with self.devices.lock:
+                if self.devices.handoff_pending:
+                    return 409, {"error":"collection_handoff_pending"}
+                profile = self.devices._saved().get(slot)
+                if profile is None:
+                    return 404, {"error":"unknown_controller"}
+                snapshot = getattr(self.devices.monitor, "daily_collection_snapshot", None)
+                window = {"days":7} if days==7 else {}
+                return 200, {"collection":snapshot(slot, expected_profile=profile, **window) if callable(snapshot) else None}
+        if path.path == "/api/controller-link":
+            if self.devices.handoff_pending:
+                raise ExportDenied("Local collection is handing off")
+            q = query_fields(path, {"id"})
+            with self.devices.lock:
+                profile = self.devices._saved().get(q["id"])
+                if profile is None:
+                    return 404, {"error": "unknown_controller"}
+                return 200, {"wan_slow_link": self.devices.profiles.wan_slow_link(profile)}
         if path.path == "/api/controller-memory":
             if self.devices.handoff_pending:
                 raise ExportDenied("Local collection is handing off")
@@ -481,15 +866,41 @@ class DesktopOperations:
         if path.path in READ_PATHS:
             from .preflight import evaluate_preflight
             manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None
+            cache = None
+            if path.path == "/api/observations/diagnostics":
+                cache = lambda: self.desktop_observation_cache(include_tables=False)
+            elif path.path == "/api/observations/aps":
+                cache = lambda: self.desktop_observation_cache(
+                    include_ap_down=True, include_ap_idle=True, include_ap_area_loss=True,
+                    include_ap_models="model_chips=1" in path.query.split("&"),
+                )
+            elif path.path.startswith("/api/observations/"):
+                cache = self.desktop_observation_cache
+            surge_lookup = (getattr(self.devices.monitor, "ap_client_surge_reference", None)
+                            if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
-                desktop_cache=(lambda: self.desktop_observation_cache(include_tables=False)) if path.path == "/api/observations/diagnostics" else (self.desktop_observation_cache if path.path.startswith("/api/observations/") else None),
+                desktop_cache=cache,
+                wlc_note_ids=self.wlc_note_ids, ap_note_ref=self.ap_note_ref,
+                ap_client_surge=surge_lookup,
+                ap_loss=(getattr(self.devices.monitor, "ap_loss_reference", None)
+                         if path.path in ("/api/observations/aps", "/api/observations/ap") else None),
+                ap_group_loss=(getattr(self.devices.monitor, "ap_group_loss_reference", None)
+                               if path.path == "/api/observations/aps" else None),
+                ap_loss_events=(getattr(self.devices.monitor, "ap_loss_events", None)
+                                if path.path == "/api/observations/aps" else None),
+                ap_intermittent=(getattr(self.devices.monitor, "ap_intermittent_reference", None)
+                                 if path.path in ("/api/observations/aps", "/api/observations/ap") else None),
+                ap_intermittent_events=(getattr(self.devices.monitor, "ap_intermittent_events", None)
+                                        if path.path == "/api/observations/aps" else None),
                 manual_available=manual_enabled,
                 rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
+                ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
+                ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()
@@ -498,11 +909,15 @@ class DesktopOperations:
                         physical=view.physical_interest_target(row["id"])
                         if physical:
                             row["focus_id"]=active.get(self.interests.ap_fingerprint(physical))
+            if status == 200 and path.path in hang_web.ROW_ROUTES and not getattr(self.devices, "handoff_pending", False):
+                state = self._service_state()
+                if state in ("stopped", "missing"):
+                    hang_web.mark_rows(view, path.path, data, self.root)
             return status,data
         if path.path in {
             "/api/history.csv", "/api/history.html", "/api/incident/report.csv", "/api/incident/report.html",
             "/api/incidents/manual-investigation.csv", "/api/incidents/manual-investigation.html",
-            "/api/rf/export.xlsx", "/api/rf/export.html",
+            "/api/rf/export.xlsx", "/api/rf/export.html", "/api/rf/export.csv",
         }:
             manual_enabled = self._manual_available() if path.path.startswith("/api/incidents/manual-investigation.") else None
             event, target, render = prepare_export(
@@ -514,9 +929,49 @@ class DesktopOperations:
             return 200, render()
         return 404, {"error": "unknown_query"}
 
+    def _planned_maintenance(self, id, choice=None, *, offer_undo=False, undo=None):
+        monitor = self.devices.monitor
+        with self.devices.lock:
+            if self.devices.closed or self.devices.handoff_pending:
+                raise ExportDenied("Local collection is handing off")
+            profile = self.devices._saved().get(id)
+            if profile is None:
+                return 404, {"error": "unknown_controller"}
+            owner = None
+            if offer_undo or undo is not None:
+                proof=self.devices.profiles.host_key_fingerprints().get(profile.host)
+                if proof and (not profile.fingerprint or profile.fingerprint==proof):
+                    owner=sha256(dumps([profile.id,profile.host,proof]).encode("utf-8")).hexdigest()
+            if undo is not None:
+                restore=getattr(monitor,"undo_planned_maintenance",None)
+                remaining=restore(profile,undo,owner,lambda:self.record(UNDO_AUDIT_EVENT,profile.id)) if owner and callable(restore) else None
+                if remaining is None:return 409,{"error":"maintenance_undo_unavailable"}
+            elif choice is None:
+                remaining = monitor.planned_maintenance_remaining(profile)
+            else:
+                self.record(AUDIT_EVENTS[choice], profile.id)
+                if owner:
+                    remaining,receipt=monitor.set_planned_maintenance(profile,choice,undo_owner=owner)
+                    if receipt:return 200,{"remaining_seconds":remaining,"undo_receipt":receipt}
+                else:
+                    remaining=monitor.set_planned_maintenance(profile,choice)
+        return 200, {"remaining_seconds": remaining}
+
     def _change(self, route, fields):
         if not isinstance(fields, dict) or not all(isinstance(v, str) for v in fields.values()):
             raise ValueError("Invalid form")
+        if route == "/api/controller-planned-maintenance":
+            if set(fields)=={"id","undo"}:
+                return self._planned_maintenance(fields["id"],undo=fields["undo"])
+            if (set(fields) not in ({"id","mode"},{"id","mode","offer_undo"}) or
+                    fields["mode"] not in AUDIT_EVENTS or fields.get("offer_undo","1")!="1"):
+                raise ValueError("invalid WLC planned maintenance mode")
+            return self._planned_maintenance(fields["id"], fields["mode"],offer_undo="offer_undo" in fields)
+        if route == "/api/controller-link/configure":
+            if set(fields) != {"id","enabled"} or fields["enabled"] not in {"on","off"}:
+                raise ValueError("invalid slow link preference")
+            return 200, self.devices.dispatch(dict(action="wan_slow_link", id=fields["id"],
+                                                   enabled=fields["enabled"] == "on"))
         if route == "/api/controller-memory/configure":
             if set(fields)!={"id","enabled"} or fields["enabled"] not in {"on","off"}:
                 raise ValueError("invalid memory collection preference")

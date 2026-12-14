@@ -34,10 +34,14 @@ from .client_count_aggregation import (
     evaluate_association_freshness,
 )
 from .cluster_load import verified_active_ap_fallback
+from .ap_owner_transition import APOwnerRegistry
+from .ap_area_loss import APAreaLossRegistry
+from .service_collection_watch import ServiceCollectionWatch
+from .worker import ControllerWorker
 import json
 
 class Engine:
-    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None,rf_collector=None):
+    def __init__(self,workers,store,site="local-trial",clock=time.monotonic,wall=time.time,*,durable_jobs=False,quality_ledger=None,live_clients=None,cluster_monitor=None,live_neighbors=None,association_history=None,selected_history=False,auto_common_incidents=False,normalized_cause_inputs=None,rf_collector=None,hang_detector=None):
         self.workers={w.controller:w for w in workers}
         if not workers or len(self.workers)!=len(workers):
             raise ValueError("unique workers required")
@@ -77,7 +81,13 @@ class Engine:
         self.live_clients=live_clients
         self.live_details={};self.live_client_views=[]
         self.cluster_monitor=cluster_monitor;self.cluster_frames={};self.cluster_view=None;self.anchor_views={}
+        self._ap_owner_registry=APOwnerRegistry()
+        self._ap_owner_references=()
+        self._ap_area_loss_registry=APAreaLossRegistry()
+        self._ap_area_loss_references=()
         self.rf_collector=rf_collector;self.rf_last_ingest=None
+        self.hang_detector=hang_detector
+        self.hang_errors=set()
         self.controller_load_history={name:ControllerLoadHistory() for name in self.workers}
         # One attempted frame per controller. No per-incident unbounded map.
         self.common_recovery_attempts={}
@@ -384,6 +394,14 @@ class Engine:
         if self.live_clients and reading and reading.target and reading.command!=NEIGHBOR and (reading.status=="success" or reading.command in ("show ap debug client-stats","show ap debug client-table")):
             self.live_details[name]=(reading,snapshot,bss,assoc)
         if reading:self.outcomes[name]={"command":reading.command,"status":reading.status,"observed_at":reading.observed_at}
+        if self.hang_detector and not self.error:
+            try:
+                self.hang_detector.accept(self, name, reading)
+                self.hang_errors.discard(name)
+            except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                # The passive pilot must not stop the primary collection engine.
+                self.hang_errors.add(name)
+                record_suppressed_exception("engine.passive_hang_evaluation", exc)
 
     def pulse(self, *, external_frames=None):
         """Nonblocking relative to SSH workers; SQLite commit is serialized here.
@@ -672,6 +690,7 @@ class Engine:
                 )
             else:
                 active_ap_fallback=None
+            self._update_ap_owner_references(wall,maintenance_blocked,service=external_frames is None)
             self.last_result={"mode":"diagnostic","field_validated":False,
                 "coherent_controllers":len(active),"expected_controllers":len(self.workers),
                 "mapped_radios":len(radios),"active_clients":len(inventory_clients),
@@ -687,6 +706,19 @@ class Engine:
                 "controllers":{k:self.outcomes.get(k,{"status":"waiting"}) for k in self.workers}}
             if external_frames is None and not self.error and not self.paused:
                 for name,w in self.workers.items():
+                    if isinstance(w, ControllerWorker):
+                        if w.service_collection_watch is None:
+                            w.service_collection_watch = ServiceCollectionWatch(w.clock, w.wall)
+                        watch = w.service_collection_watch
+                        hold = watch.hold(w, inflight=name in self.inflight,
+                                          committed=name not in self.selected_pending,
+                                          eligible=name not in maintenance_blocked and not w.blocked
+                                          and not w.maintenance_requested and not w.schedule.paused)
+                        status = watch.status()
+                        if status is not None:
+                            self.last_result.setdefault("collection_recovery", {})[name] = status
+                        if hold:
+                            continue
                     if name not in maintenance_blocked and name not in self.inflight and now>=self.next_tick.get(name,0):
                         cluster_load=bool(self.cluster_monitor and self.cluster_monitor.is_representative(name))
                         if self.selected_history:
@@ -698,6 +730,81 @@ class Engine:
                         self.next_tick[name]=now+.25
             return dict(self.last_result)
         finally:self.lock.release()
+    def _update_ap_owner_references(self, now, maintenance_blocked, *, service):
+        monitor = self.cluster_monitor
+        targets = monitor.targets if monitor is not None else {}
+        groups = (monitor.verified_ap_owner_groups(self.cluster_frames, now)
+                  if monitor is not None and not self.paused and not self.error else ())
+
+        sampled = {}
+
+        def read(slot):
+            if slot not in sampled:
+                worker = self.workers.get(slot)
+                getter = getattr(worker, "ap_owner_frame", None)
+                sampled[slot] = getter(now) if getter is not None and slot not in maintenance_blocked else None
+            return sampled[slot]
+
+        self._ap_owner_references = self._ap_owner_registry.update(targets, groups, read, now)
+        muted = set(maintenance_blocked)
+        if service:
+            for group in groups:
+                for slot in group:
+                    remaining = getattr(self.workers.get(slot), "planned_maintenance_remaining", None)
+                    if remaining is None or remaining():
+                        muted.add(slot)
+        # Desktop's planned mute belongs to DeviceMonitor, not these workers.
+        self._ap_area_loss_references = self._ap_area_loss_registry.update(
+            targets, groups if service else (), read, now, muted,
+        )
+
+    def command_timeline_source(self, slot, *, now=None):
+        """Resolve only the currently registered worker while holding the registry."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            if self.closed or self.paused or self.error:
+                return None
+            worker = self.workers.get(slot)
+            read = getattr(worker, "command_timeline_source", None)
+            return read(now=int(self.wall()) if now is None else now) if callable(read) else None
+        finally:
+            self.lock.release()
+
+    def _ap_loss_reference(self, slot, key, *, group=False, intermittent=False, warning_history=False):
+        empty = () if key is None else None
+        if not self.lock.acquire(blocking=False):
+            return empty
+        try:
+            if self.closed or self.paused or self.error:
+                return empty
+            def suppressed(member):
+                worker = self.workers.get(member)
+                return (worker is None or getattr(worker, "maintenance_requested", False)
+                        or bool(worker.planned_maintenance_remaining()))
+            return self._ap_area_loss_registry.impact(slot, key, int(self.wall()),
+                                                     group=group, intermittent=intermittent, warning_history=warning_history, suppressed=suppressed)
+        finally:
+            self.lock.release()
+
+    def ap_loss_reference(self, slot, mac):
+        return self._ap_loss_reference(slot, mac, group=False)
+
+    def ap_intermittent_reference(self, slot, mac):
+        return self._ap_loss_reference(slot, mac, intermittent=True)
+
+    def ap_intermittent_events(self, slot):
+        return self._ap_loss_reference(slot, None, intermittent=True)
+
+    def ap_flap_timeline_events(self, slot):
+        return self._ap_loss_reference(slot, None, warning_history=True)
+
+    def ap_loss_events(self, slot):
+        return self._ap_loss_reference(slot, None, group=False)
+
+    def ap_group_loss_reference(self, slot, area):
+        return self._ap_loss_reference(slot, area, group=True)
+
     def _build_radio_observation_state(self,wall,coherent,radios,unresolved,maintenance_blocked,*,wips_names=None):
         """Build separated Radio collection/identification/DB state without affecting strict paths."""
         identified_by_ctrl={}
@@ -952,6 +1059,8 @@ class Engine:
             for w in self.workers.values():
                 w.identity_peers=()
                 w.retain_selected_history=False
+            if self.hang_detector:
+                self.hang_detector.suspend()
     def wait_for_work(self,stop,interval):
         """Wait until worker completion/receipt handoff, stop signal, or interval expiry."""
         if self._wake.is_set() or stop.is_set():

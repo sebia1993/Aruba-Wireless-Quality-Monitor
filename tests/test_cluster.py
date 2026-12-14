@@ -33,6 +33,28 @@ def frame(source,at=1000,peer_state="CONNECTED",counts=(15,25),disabled=(),omit_
     }}
 
 class ClusterParserTests(unittest.TestCase):
+    def test_owner_groups_require_mutual_fresh_connected_registered_membership(self):
+        targets = {f"w{i}": f"192.0.2.{i}" for i in range(1,7)}
+        four, two = ("w1", "w2", "w3", "w4"), ("w5", "w6")
+        monitor = ClusterMonitor(targets)
+        def reports(group, source, at):
+            return {"connected": True, "readings": {MEMBERSHIP: Reading(MEMBERSHIP, "success", at, [
+                {"address": targets[other], "type": "self" if other == source else "peer",
+                 "state": "CONNECTED"} for other in group
+            ])}}
+        frames = {source: reports(group, source, 1000)
+                  for group in (four,two) for source in group}
+        self.assertEqual(monitor.verified_ap_owner_groups(frames, 1000), (four,two))
+        self.assertEqual(monitor.verified_ap_owner_groups({}, 1000), ())
+        for variant in (
+            reports(two, "w5", 800), reports(("w5","w1"), "w5", 1000),
+            reports(("w5","w5"), "w5", 1000),
+        ):
+            current = {**frames, "w5": variant}
+            self.assertNotIn(two, monitor.verified_ap_owner_groups(current, 1000))
+        one_stale = {**frames, "w5": reports(two, "w5", 800)}
+        self.assertEqual(monitor.verified_ap_owner_groups(one_stale, 1000), (four,))
+
     def test_parser_and_no_preamble_secrets(self):
         rows=group_membership(membership())
         self.assertEqual(len(rows),2)

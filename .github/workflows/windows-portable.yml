@@ -50,7 +50,7 @@ jobs:
       - name: Representative actual SQLite lifecycle validation
         run: python -m tools.scale_validation lifecycle --output lifecycle-validation
       - name: Build Windows single EXE
-        run: python -m PyInstaller --noconfirm --clean --onefile --name AWQM --hidden-import win32timezone --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" --add-data "awqm/assets/app.ico;awqm/assets" --icon "awqm/assets/app.ico" launcher.py
+        run: python -m PyInstaller --noconfirm --clean --hide-console hide-early --onefile --name AWQM --hidden-import win32timezone --add-data "awqm/static;awqm/static" --add-data "awqm/assets/tray;awqm/assets/tray" --add-data "awqm/assets/app.ico;awqm/assets" --icon "awqm/assets/app.ico" launcher.py
       - name: Verify frozen runtime and embedded SQLite DLL
         run: python tools/windows_runtime.py verify dist/AWQM.exe native-runtime.json --onefile
       - name: Test isolated standalone EXE (no SCM or SSH)

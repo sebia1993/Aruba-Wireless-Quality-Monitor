@@ -57,8 +57,17 @@ def validate(page, sizes):
           items.every(el => [...el.children].every(line => line.scrollWidth <= line.clientWidth + 1 &&
             line.getBoundingClientRect().right <= el.getBoundingClientRect().right &&
             line.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom) &&
-            el.children.length === 2 && el.querySelector('.wlc-line strong').clientWidth > 8 &&
-            el.querySelector('.wlc-values').textContent.includes('MEM —')),
+            el.children.length === 3 && el.querySelector('.wlc-line strong').clientWidth > 8 &&
+            el.querySelector('.wlc-values').textContent.includes('MEM 미수집') &&
+            el.querySelectorAll(':scope > .wlc-card-summary').length === 1),
+        documentFits:document.documentElement.scrollWidth <= innerWidth+1,
+        geometry:items.map(el=>({scope:el.dataset.controller, width:el.getBoundingClientRect().width,
+            hostnameWidth:el.querySelector('.wlc-line strong').clientWidth,
+            values:el.querySelector('.wlc-values').textContent,
+            children:[...el.children].map(line=>({name:line.className,
+                overflow:line.scrollWidth-line.clientWidth,
+                right:line.getBoundingClientRect().right-el.getBoundingClientRect().right,
+                bottom:line.getBoundingClientRect().bottom-el.getBoundingClientRect().bottom}))})),
         disjoint:rects.every((a,i) => rects.slice(i+1).every(b => !overlap(a,b))),
         layout:groups.map((el,i) => {
           const nodes=[...el.querySelectorAll('.controller-card')];
@@ -144,7 +153,7 @@ def verify(output):
                     target = page.locator('[data-controller="WLC-01"]')
                     expect(target).to_have_attribute("data-filter-match", "false")
                     expect(target).to_contain_text("자원 지연")
-                    expect(target).to_contain_text(re.compile(r"CPU [0-9.,]+% \(지연\)"))
+                    expect(target).to_contain_text(re.compile(r"CPU [0-9.,]+% \(갱신 지연\)"))
                     expect(target).to_contain_text("<img src=x")
                     verify_peer_evidence(page)
                     page.close()

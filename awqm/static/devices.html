@@ -37,13 +37,14 @@
   <div id="wizard-actions" class="actions" hidden>
       <button type="button" id="wizard-next" class="primary">계정 입력으로</button>
       <button type="button" id="wizard-back">관리 IP로 돌아가기</button>
-      <button type="button" id="wizard-test" class="primary">저장하고 연결 테스트</button>
+      <button type="button" id="wizard-test" class="primary">저장하고 사전 점검</button>
       <button type="button" id="wizard-start" class="primary">관제 시작</button>
       <button type="button" id="wizard-manual">일반 장비 설정으로</button>
     </div>
   <div class="actions" id="manual-device-actions">
     <button type="button" class="primary" id="start" disabled>저장하고 점검 시작</button>
     <button type="button" id="save">설정만 저장</button>
+    <button type="button" id="preflight" disabled>저장하고 사전 점검</button>
   </div>
   <div id="device-health">
   <h3>장비별 점검 상태</h3>
@@ -60,6 +61,11 @@
     <label>관리할 장비<select id="slot"></select></label>
     <button type="button" id="retry">선택 장비 연결 진단</button>
     <button type="button" id="stop">점검 중지</button>
+    <button type="button" id="pause-wlc" disabled>선택 WLC 수집 일시정지</button>
+    <button type="button" id="manual-wlc-refresh" aria-describedby="manual-wlc-refresh-status" disabled>선택 WLC 지금 수집</button>
+    <span id="manual-wlc-refresh-status" role="status" aria-live="polite"></span>
+    <button type="button" id="collection-focus" aria-describedby="collection-focus-status" disabled>선택 WLC 15분 집중 관찰</button>
+    <span id="collection-focus-status" role="status" aria-live="polite"></span>
     <button type="button" id="remove">등록 삭제</button>
   </div>
   </div>
@@ -109,6 +115,23 @@
       </div>
     </fieldset>
     <p id="group-status" role="status"></p>
+    <details id="wlc-site-editor">
+      <summary>WLC 지점·건물 표시명</summary>
+      <p>등록 장비의 화면 표시명만 바꿉니다. HA·클러스터 구성과 수집은 그대로 유지됩니다.</p>
+      <fieldset id="wlc-site-fields" class="config-group" disabled>
+        <legend>지점·건물</legend>
+        <div class="device-grid">
+          <label>등록 WLC<select id="wlc-site-controller"></select></label>
+          <label>지점·건물 이름<input id="wlc-site-name" maxlength="48" autocomplete="off"></label>
+        </div>
+        <div class="actions">
+          <button id="wlc-site-save" class="primary" type="button" disabled>표시명 저장</button>
+          <button id="wlc-site-clear" type="button" disabled>표시명 해제</button>
+        </div>
+      </fieldset>
+      <button id="wlc-site-reload" type="button">표시명 새로 불러오기</button>
+      <p id="wlc-site-status" role="status"></p>
+    </details>
   </div>
 </section>
 <section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
@@ -134,7 +157,7 @@
     </div>
   </div>
 </fieldset>
-<p id="observed" role="status"></p><details id="source-diagnostics-panel" class="source-diagnostics-panel" hidden><summary>수집 출처 · 구조 진단 · 최근 원문 (세부 진단)</summary><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div></details><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
+<p id="observation-storage-warning" class="operator-collection-alert" role="status" hidden></p><p id="observed" role="status"></p><details id="source-diagnostics-panel" class="source-diagnostics-panel" hidden><summary>수집 출처 · 구조 진단 · 최근 원문 (세부 진단)</summary><div class="table-wrap" id="source-summary" hidden><table><thead><tr><th id="search-source-header" hidden>출처 WLC</th><th>관측 항목</th><th>상태</th><th>마지막 성공</th><th>최근 캡처</th><th>다음 예정</th><th>구조 진단</th></tr></thead><tbody id="source-results"></tbody></table></div></details><div class="table-wrap"><table id="readings"></table></div><p>실제 단말별 Airtime과 장애 원인 확정은 지원하지 않습니다.</p></section>
 <section id="operations" hidden>
 <div id="collection-settings">
 <h3>수집 설정</h3>
@@ -145,6 +168,13 @@
   <button type="button" id="collection-stop" disabled>선택 장비 점검 중지</button>
 </div>
 <p>장비나 계정을 편집했다면 먼저 장비 관리에서 변경 사항을 저장하세요.</p><label>기본 수집 주기 (초, 60~600)<input id="interval" type="number" min="60" max="600" step="1" value="60"></label><button type="button" id="save-interval">수집 주기 적용</button><button type="button" id="cancel-interval">변경 취소</button>
+<div role="group" aria-label="수집 주기 선택">
+  <button type="button" data-poll-seconds="300">가볍게 (300초)</button>
+  <button type="button" data-poll-seconds="120">기본 (120초)</button>
+  <button type="button" data-poll-seconds="60">촘촘하게 (60초)</button>
+</div>
+<div class="actions"><label class="check"><input type="checkbox" id="quiet-collection"> 야간·주말 저빈도 수집 사용</label><button type="button" id="save-quiet-collection">저빈도 설정 적용</button></div>
+<p id="quiet-collection-status" role="status"></p>
 <details id="local-command-periods"><summary>명령어별 수집 주기 보기</summary>
 <p>아래 값은 로컬 수집기의 목표 간격입니다. 명령 응답 제한 시간과 실제 실행 시각은 별개입니다.</p>
 <p id="local-period-preview" role="status"></p>
@@ -166,8 +196,12 @@
 <div id="data-settings">
 <h3>데이터 및 백업</h3><p>최근 원문은 이 앱의 메모리에 보관합니다. 기록된 진단 이력과 집계는 사용자 데이터 디렉터리에 저장합니다.</p><dl id="desktop-storage" class="storage-values"></dl>
 <div id="storage-policy"></div>
+<div><label for="raw-history-days">로컬 Radio 원시 이력 보관 기간</label>
+<select id="raw-history-days"><option value="">기존 정책 유지</option><option value="7">7일</option><option value="14">14일</option><option value="30">30일</option></select>
+<button type="button" id="save-raw-history-days" disabled>보관 기간 저장</button></div>
+<p>기간을 저장하면 백그라운드에서 만료된 원시 이력을 하루치씩 정리합니다. 집계와 백업을 검증하고 진행 중인 장애의 근거는 보존합니다. 보관 기간을 늘려도 이미 정리한 원시 이력은 복원되지 않습니다.</p>
 <p>로컬 진단 저장소가 작동할 때 핵심 DB는 매일, 집계 DB는 매주 백업 대상입니다. 디스크 보호 등으로 보류될 수 있으니 마지막 성공 시각을 확인하세요. 자동 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.</p>
-<p>복구는 수집을 중지한 뒤 관리자가 무결성을 확인한 백업을 새 디렉터리에 복원하고 검증하는 절차입니다. 이 화면에서는 보존 정책을 바꾸거나 기존 DB를 덮어쓸 수 없습니다.</p></div></section>
+<p>복구하려면 수집을 중지한 뒤 관리자가 무결성을 확인한 백업을 새 디렉터리에 복원합니다.</p></div></section>
 <section id="settings-draft-actions" class="settings-draft-actions" aria-label="저장하지 않은 설정" hidden>
   <span role="status">저장되지 않은 변경 사항이 있습니다.</span>
   <button id="settings-draft-save" type="button" class="primary">저장</button>

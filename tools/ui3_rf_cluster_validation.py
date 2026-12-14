@@ -230,14 +230,59 @@ def _parse_xlsx_rows(path, sheet_idx):
         return out
 
 
+def _verify_work_hours_download(page):
+    import re
+    toggle=page.locator("#rf-filter-business-hours")
+    expect(toggle).not_to_be_checked()
+    toggle.check()
+    expect(page.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading","false")
+    expect(page).to_have_url(re.compile(r"[?&]biz_hours=1"))
+    expect(page.locator(".rf-results-host")).to_contain_text("평일 09:00~18:00 KST")
+    with page.expect_download() as download:
+        page.locator("#rf-export-csv").click()
+    payload=Path(download.value.path()).read_text(encoding="utf-8-sig")
+    assert "평일 09:00~18:00 KST" in payload
+    toggle.uncheck()
+    expect(page.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading","false")
+
+
+def _verify_scope_download(page):
+    scope = page.locator("#rf-export-scope")
+    expect(scope).to_have_value("filtered")
+    page.locator("#rf-filter-controller").select_option("WLC-1")
+    expect(page.locator('table[data-rf-table="utilization"] tbody tr')).to_have_count(1)
+    expect(page.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
+    link = page.locator("#rf-export-csv")
+    with page.expect_download() as download:
+        link.click()
+    filtered = Path(download.value.path()).read_text(encoding="utf-8-sig")
+    expect(scope).to_have_value("filtered")
+    scope.select_option("all")
+    with page.expect_download() as download:
+        link.click()
+    entire = Path(download.value.path()).read_text(encoding="utf-8-sig")
+    assert "현재 필터 결과만" in filtered and "선택 그룹·대역·기간 전체" in entire
+    assert "KST" in entire and "WLC-1" in filtered and len(entire) > len(filtered)
+    for secret in ("192.0.2.", "02:00:00:00:aa:01", "AP-B-02"):
+        assert secret not in filtered and secret not in entire
+    scope.select_option("filtered")
+    page.locator("#rf-filter-controller").select_option("")
+    expect(page.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
+
+
 def _dom_table_rows(page, metric_key):
     return page.evaluate(
         """(metricKey) => {
             const tbl = document.querySelector(`table[data-rf-table="${metricKey}"]`);
             if (!tbl) return [];
-            return Array.from(tbl.querySelectorAll("tbody tr")).map(tr =>
-                Array.from(tr.cells).slice(1).map(td => td.textContent.trim())
-            );
+            const fields = Array.from(tbl.tHead.rows[0].cells, th=>Number(th.dataset.rfFieldIndex));
+            if (new Set(fields).size!==16 || fields.some(i=>!Number.isInteger(i)||i<0||i>=16))
+                throw new Error("missing canonical RF export field index");
+            return Array.from(tbl.querySelectorAll("tbody tr")).map(tr => {
+                const ordered=[];
+                Array.from(tr.cells).forEach((td, i)=>{ordered[fields[i]]=td.textContent.trim();});
+                return ordered.slice(1);
+            });
         }""",
         metric_key,
     )
@@ -276,9 +321,11 @@ def _verify_desktop(pw):
             expect(p.locator("#content .ui-kpi")).to_have_count(5)
             expect(p.locator(".operator-summary")).to_be_visible()
             expect(p.locator(".operator-summary-signals")).to_contain_text("동시 관측 WLC")
-            assert p.locator("#content > .operator-summary + .ui-kpis").count() == 1
+            assert p.locator("#content > [data-overview-region=summary] > .operator-summary + .ui-kpis").count() == 1
+            p.locator("#operator-overview-history > summary").click()
             expect(p.locator(".operator-hourly-strip button")).to_have_count(24)
             assert p.locator(".operator-hourly-strip [data-tone=unknown]").count() == 24
+            p.locator("#overview-optional-details > summary").click()
             expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-7")
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-8")
@@ -329,6 +376,36 @@ def _verify_desktop(pw):
             expect(p.locator('table[data-rf-table="clients"]')).to_contain_text("44")
             expect(p.locator("#rf-filter-location")).to_have_count(0)
             expect(p.locator("#rf-filter-controller option")).to_have_count(5)  # 전체 멤버 + 4 members only
+
+            # The optional columns are only a local display choice. Exports retain every column.
+            util_tbl = p.locator('table[data-rf-table="utilization"]')
+            cli_tbl = p.locator('table[data-rf-table="clients"]')
+            rf_requests = []
+            p.on("request", lambda req: rf_requests.append(req.url) if "/api/rf/rankings?" in req.url else None)
+            expect(util_tbl.locator("thead th:visible")).to_have_count(9)
+            expect(cli_tbl.locator("thead th:visible")).to_have_count(9)
+            default_headers = ["순위", "Radio", "종료 시점 최근값", "최대", "P95",
+                               "피크 시각(KST)", "당시 채널", "상대 지표(단말 수)", "피크 관측 WLC"]
+            expect(util_tbl.locator("thead th:visible")).to_have_text(default_headers)
+            expect(cli_tbl.locator("thead th:visible")).to_have_text(
+                [h.replace("단말 수", "사용률 %") if i == 7 else h
+                 for i, h in enumerate(default_headers)])
+            ap_util = util_tbl.locator("tbody tr").filter(has_text="AP-1F-01").first
+            expect(ap_util.locator("td:visible").nth(4)).to_have_text(re.compile(r"^\d+(?:\.\d+)?$"))
+            expect(ap_util.locator("td:visible").nth(8)).to_have_text("WLC-1")
+            expect(util_tbl.locator("thead th")).to_have_count(16)
+            toggle = p.locator('[data-rf-detail-toggle="utilization"]')
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            toggle.press("Enter")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            expect(util_tbl.locator("thead th:visible")).to_have_count(16)
+            expect(cli_tbl.locator("thead th:visible")).to_have_count(9)
+            toggle.press("Space")
+            expect(util_tbl.locator("thead th:visible")).to_have_count(9)
+            assert rf_requests == [], "column toggles must not query rankings"
+            expect(util_tbl.locator('[data-rf-threshold-state="reached"]').first).to_have_text("89")
+            expect(util_tbl.locator('[data-rf-threshold-state="reached"]').first).to_have_attribute("title", re.compile(r"75%"))
+            expect(cli_tbl.locator(".rf-threshold-track")).to_have_count(0)
 
             # Same publication leaves both panel and table intact. A new
             # publication refreshes data without discarding the selected controls.
@@ -423,6 +500,9 @@ def _verify_desktop(pw):
             for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
                 assert secret_s not in html_raw, f"Leaked {secret_s} in HTML export"
 
+            _verify_scope_download(p)
+            _verify_work_hours_download(p)
+
             # Radio Detail drawer -> 2-track SVG chart -> Full Analysis -> Back -> Escape
             p.locator('table[data-rf-table="utilization"] button[data-focus-key^="rf-util-"]').first.click()
             expect(p.locator("#detail")).to_be_visible()
@@ -510,7 +590,8 @@ def _verify_service_https(pw):
                 p.on("response", record_rf_response)
                 login(p, url, "operator")
 
-                # Overview shows confirmed cluster cards with display group name '본관' for Group A
+                # Revealing optional cluster RF preserves the configured display-group name.
+                p.locator("#overview-optional-details > summary").click()
                 expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
                 expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_contain_text("본관")
                 # Refreshing the active RF tab must preserve its in-flight workspace.
@@ -571,6 +652,9 @@ def _verify_service_https(pw):
                 assert hp.tables[3][1:] == dom_int and _parse_xlsx_rows(xlsx_path,4)[1:] == dom_int, "Service interference exports differ"
                 for secret_s in ("02:00:00:00:aa:01", "192.0.2.", inst["WLC-1"]):
                     assert secret_s not in html_raw, f"Operator leaked {secret_s}"
+
+                _verify_scope_download(p)
+                _verify_work_hours_download(p)
 
                 # Direct foreign-group HTTPS URL rejected cleanly
                 foreign = ctx.new_page()

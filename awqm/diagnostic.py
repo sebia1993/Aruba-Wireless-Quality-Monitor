@@ -71,10 +71,12 @@ class Result:
     identity_tables:dict=field(default_factory=dict)
 
 def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
-                     commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None, capture=None, detail=None):
+                     commands=COMMANDS,continue_on_denied=False,stopped=None,on_command_start=None,
+                     capture=None,detail=None,wan_slow_link=False):
     """One CPU-gated, bounded round. Each successful command is independent evidence."""
     if not commands or commands[0] != COMMANDS[0] or any(cmd not in (*COMMANDS,LOCAL_MEMORY_POLL) for cmd in commands):
         raise ValueError("CPU must precede supported read-only commands")
+    timeout_scale=1.5 if wan_slow_link is True else 1
     start=clock()
     results={};at={};out=[]
     run_id = capture.run_id if capture is not None else new_run_id()
@@ -144,8 +146,13 @@ def collect_readings(session,clock=time.monotonic,wall=time.time,budget=90,*,
                         local_table.discard()
 
         try:
-            reply=receive_reply(session,name,target=target,timeout=min(maximum,remaining),
-                                idle_timeout=min(15,remaining),capture=capture)
+            # Preparation time also counts toward the round's absolute budget.
+            remaining=budget-(clock()-start)
+            if remaining<1:
+                record({"command":name,"status":"budget_deferred"})
+                continue
+            reply=receive_reply(session,name,target=target,timeout=min(maximum*timeout_scale,remaining),
+                                idle_timeout=min(15*timeout_scale,remaining),capture=capture)
         except Exception as exc:
             # session.run performs I/O only on the already-open channel. Size,
             # decoder, pager and local validation errors should not prompt a new login.

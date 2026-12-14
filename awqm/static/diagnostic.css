@@ -47,3 +47,32 @@
 :root{--awqm-font-size:14px;--awqm-row-height:34px}
 :root[data-font-scale="sm"]{--awqm-font-size:12.5px;--awqm-row-height:31px}
 :root[data-font-scale="lg"]{--awqm-font-size:16px;--awqm-row-height:39px}
+
+.operator-history-event-point { fill: var(--warn); stroke: var(--fg); stroke-width: 1.5; cursor: pointer; }
+.operator-history-event-point:focus-visible, .operator-history-event-point[aria-pressed="true"] {
+  stroke: var(--accent); stroke-width: 3;
+}
+.operator-history-event-inspect select { max-inline-size: 100%; }
+
+/* Warning counts use native meters and keep visible text on narrow screens. */
+.operator-warning-rank { margin-block: .75rem; min-width: 0; }
+.operator-warning-rank h5 { margin-block: .5rem; }
+.operator-warning-rank ol { margin-block: .4rem; padding-inline-start: 1.5rem; max-width: 30rem; }
+.operator-warning-rank li { margin-block: .3rem; font-variant-numeric: tabular-nums; }
+.operator-warning-rank li meter { inline-size: clamp(3rem, 35%, 12rem); margin-inline: .5rem; }
+
+/* Optional RF history: single accessible scroll area on small screens. */
+.rf-weekly-section { margin-block: .75rem; min-width: 0; }
+.rf-weekly-scroll { max-width: 100%; }
+.rf-weekly-scroll table { min-width: 72rem; font-variant-numeric: tabular-nums; }
+.rf-weekly-scroll caption { text-align: start; padding: .6rem; color: var(--muted); }
+.rf-weekly-scroll :is(th,td) { padding: .35rem .45rem; text-align: center; }
+.rf-weekly-scroll tbody th { position: sticky; inset-inline-start: 0; z-index: 1; text-align: start; }
+.rf-weekly-scroll td[data-rf-heat="high"] { background: color-mix(in srgb,var(--bad) 30%,var(--panel)); }
+.rf-weekly-scroll td[data-rf-heat="some"] { background: color-mix(in srgb,var(--warn) 24%,var(--panel)); }
+.rf-weekly-scroll td[data-rf-heat="zero"] { background: color-mix(in srgb,var(--good) 14%,var(--panel)); }
+.rf-weekly-scroll td[data-rf-heat="neutral"] { color: var(--muted); }
+
+
+/* In-chart range selection result, kept in flow for narrow drawers and zoom. */
+.operator-range-stats[data-range-active="true"]{border:1px solid var(--line);border-inline-start:3px solid var(--accent);padding:.55rem .7rem;border-radius:.4rem;background:var(--panel);color:var(--fg);overflow-wrap:anywhere}

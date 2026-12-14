@@ -1,6 +1,7 @@
-"""Test the shipped desktop WLC memory display through synthetic loopback."""
+"""Test the desktop WLC memory and slow-link panels through synthetic loopback."""
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import time
@@ -12,9 +13,9 @@ from awqm.controller_resources import MEMORY
 from tools.ui2_local_scale import local_server
 
 
-def run():
-    with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile", extended=True) as (devices,wires,base,token):
-        assert not devices.core_only, "explicit synthetic extended opt-in was not loaded"
+def run(*, extended=True):
+    with tempfile.TemporaryDirectory() as tmp, local_server(Path(tmp)/"profile", extended=extended) as (devices,wires,base,token):
+        assert devices.core_only is not extended, "unexpected synthetic runtime scope"
         devices.operations.diagnostics._usage=lambda _:SimpleNamespace(total=500*2**30,free=100*2**30)
         devices.dispatch({"action":"memory_collection","id":"WLC-2","enabled":False})
         devices.dispatch({"action":"start_all"})
@@ -32,6 +33,13 @@ def run():
                 errors=[]
                 page.on("pageerror",lambda e:errors.append(e.message))
                 page.goto(base+"/#settings="+token)
+                page.locator("#nav [data-view=overview]").click()
+                on = page.locator('.controller-card[data-controller="WLC-1"]')
+                off = page.locator('.controller-card[data-controller="WLC-2"]')
+                expect(on).to_contain_text("MEM 60%")
+                expect(on.locator(".wlc-collection-success")).to_have_text(re.compile(r"1시간 수집 \d+ / \d+"))
+                expect(off).to_contain_text("MEM OFF")
+                expect(off.locator(".wlc-values")).to_have_attribute("title", "메모리: 수집 OFF")
                 page.locator("#nav [data-view=observations]").click()
                 page.locator('[data-obs-tab="wlc"]').click()
                 wlc=page.locator('[data-focus-key="obs-wlc-WLC-1"]')
@@ -40,6 +48,7 @@ def run():
                 expect(table).to_contain_text("수집 OFF")
                 expect(table).not_to_contain_text("1000 Kb")
                 wlc.click()
+                expect(page.locator("#detailBody .wlc-collection-success")).to_have_text(re.compile(r"1시간 수집 \d+ / \d+"))
                 panel=page.locator("#wlc-memory-detail")
                 expect(panel).to_contain_text("1000 Kb")
                 expect(panel).to_contain_text("600 Kb")
@@ -51,12 +60,32 @@ def run():
                 expect(panel).not_to_contain_text("1000 Kb")
                 assert not devices.profiles.memory_enabled(devices.profiles.list()[0])
                 assert sum(any(x.startswith(MEMORY+"\n") for x in w.sent) for w in wires)>=1
+                link=page.locator("#wlc-link-settings")
+                expect(link).to_contain_text("저속망 꺼짐")
+                link.get_by_role("button",name="저속망 켜기").click()
+                expect(link).to_contain_text("1.5배 (회차 한도 90초)")
+                first,second=devices.profiles.list()[:2]
+                assert devices.profiles.wan_slow_link(first)
+                assert not devices.profiles.wan_slow_link(second)
+                # Reopen from a fresh page and prove the setting was persisted.
+                page.reload()
+                page.locator("#nav [data-view=observations]").click()
+                page.locator('[data-obs-tab="wlc"]').click()
+                wlc.click()
+                expect(link).to_contain_text("저속망 켜짐")
+                link.get_by_role("button",name="저속망 끄기").click()
+                expect(link).to_contain_text("저속망 꺼짐")
+                assert not devices.profiles.wan_slow_link(first)
                 assert not errors, errors
                 return dict(synthetic=True,browser=br.version,desktop=True,installed=False,
-                            memory_percent=60,unit="Kb",persistent_opt_out=True,field_validated=False)
+                            memory_percent=60,unit="Kb",core_only=devices.core_only,persistent_opt_out=True,per_wlc_slow_link_verified=True,field_validated=False)
             finally:
                 br.close()
 
 
 if __name__=="__main__":
-    print(json.dumps(run(),indent=2))
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--core-only", action="store_true")
+    args = parser.parse_args()
+    print(json.dumps(run(extended=not args.core_only),indent=2))

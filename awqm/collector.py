@@ -5,7 +5,8 @@ from threading import Lock
 import re
 import socket
 
-from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS
+from .cli_command_keys import AP_COMMANDS, BASE_COMMANDS, PROTECTED_CLUSTER_COMMANDS, ROLE_COMMANDS, ROLE_PROBE
+from .cli_command_keys import HANG_FAILURE_COMMANDS, HANG_FAILURE_PROBE
 
 MAC=re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}",re.ASCII)
 AP=re.compile(r"[A-Za-z0-9_.-]{1,128}",re.ASCII)
@@ -13,6 +14,15 @@ DENIED=re.compile(r"(?im)^\s*(?:%\s*)?(?:permission denied|access denied|not aut
 UNSUPPORTED=re.compile(r"(?im)^\s*(?:%\s*)?(?:invalid (?:input|command)|unknown command|command not found|unrecognized command|ambiguous command|incomplete command)")
 
 def command(name, target=None):
+    if (name in HANG_FAILURE_COMMANDS and type(target) is tuple and len(target) == 2
+            and target[0] is HANG_FAILURE_PROBE and isinstance(target[1], str)):
+        # A local, reviewed failure-table adapter is the only bearer. The wire
+        # grammar is checked a second time at the transport boundary.
+        wire = target[1]
+        if re.fullmatch(re.escape(name) + r'(?: ap-name (?:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}|"[A-Za-z0-9][ A-Za-z0-9_.-]{0,63}")| wired-mac (?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})?', wire):
+            return wire
+    if name in ROLE_COMMANDS and target is ROLE_PROBE:
+        return name
     if name in BASE_COMMANDS and target is None:
         return name
     if name in PROTECTED_CLUSTER_COMMANDS and target=="cluster_approved":
