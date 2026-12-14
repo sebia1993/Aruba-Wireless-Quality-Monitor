@@ -100,10 +100,12 @@ def stagger_offsets(count, interval):
 
 
 class Scheduler:
-    def __init__(self,start=0,offset=0,polls=DEFAULT_POLLS,mode="safe"):
+    def __init__(self,start=0,offset=0,polls=DEFAULT_POLLS,mode="safe",*,wall=None,policy=None):
         if mode not in ("safe","standard"):
             raise ValueError("invalid mode")
         self.mode=mode
+        self.wall=wall
+        self.policy=policy
         self.polls={p.name:p for p in polls}
         self.due={p.name:start+offset for p in polls}
         self.running=None
@@ -111,11 +113,33 @@ class Scheduler:
         self.skipped=0
         self.last_skipped={}
         self.paused=False
+
+    def update_policy(self, policy, now):
+        """Update KST collection policy without interrupting an active poll or bursting overdue polls."""
+        self.policy = policy
+        if policy is not None and policy.cadence_profile in ("standard", "safe"):
+            self.mode = policy.cadence_profile
+        for name, p in self.polls.items():
+            if self.running and self.running[0].name == name:
+                continue
+            due = self.due.get(name)
+            if due is None or due == float("inf"):
+                continue
+            new_iv = self.interval(p, now)
+            if due > now + new_iv:
+                self.due[name] = now + new_iv
+
     def interval(self,p,now):
         base=p.interval
         if self.mode=="safe":
             if p.name=="show ap radio-summary":base=max(base,180)
             if p.name=="show ap association":base=max(base,300)
+        if self.policy is not None and self.wall is not None:
+            from .collection_policy import PROTECTED_CADENCE_COMMANDS, scale_command_interval
+            if p.name not in PROTECTED_CADENCE_COMMANDS:
+                # Scale nominal interval relative to 60s baseline and active KST business/offhours policy.
+                scaled_base = base * (self.policy.business_interval / 60.0)
+                base = scale_command_interval(scaled_base, self.wall(), self.policy, command=p.name)
         if self.protection.effective(now) in ("limited","unknown"):
             base*=2 if p.name!="show cpuload" else 1
         return base

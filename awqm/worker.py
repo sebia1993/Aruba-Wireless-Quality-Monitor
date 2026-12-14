@@ -19,7 +19,9 @@ from .controller_maintenance import ControllerMaintenance
 from .ap_owner_transition import OWNER_FRAME_BUSY, OwnerFrame
 from .ap_client_surge import APClientSurgeHistory, SurgeSource, compare_surge_sources, current_surge_scopes
 from .ap_loss_impact import APPreLossCounts
-from .collection_success import CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker
+from .collection_success import (
+    CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker, ScheduledCollectionTracker,
+)
 from .daily_cpu_peak import DailyCPUPeak
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .daily_collection import DailyCollection
@@ -140,11 +142,14 @@ CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + C
 
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,ap_surge_host=None):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,cluster_in_core=False,collection_policy=None,ap_surge_host=None):
         self.core_only=bool(core_only)
+        self.cluster_in_core=bool(cluster_in_core)
         self.hang_optional = None
         if self.core_only:
-            enable_cluster=live_detail=manual_detail=False
+            if not self.cluster_in_core:
+                enable_cluster=False
+            live_detail=manual_detail=False
             client_approval=station_approval=neighbor_approval=resource_approval=anchor_approval=None
             port_approval=rf_approval=arm_approval=stats_approval=monitor_approval=None
             cluster_peer_approval=client_trail_approval=None
@@ -157,6 +162,7 @@ class ControllerWorker:
         self._role_recheck_pending = False
         self.clock=clock;self.wall=wall
         self._collection_success=CollectionSuccessWindow()
+        self._scheduled_collection=ScheduledCollectionTracker()
         self._collection_delays=CommandDelayTracker()
         self._command_timeline=WLCCommandHistory()
         self._observed_firmware=FirmwareChangeTracker()
@@ -189,11 +195,14 @@ class ControllerWorker:
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
         if self.core_only:
             # The version check below is metadata for the existing attestation.
-            # Keep the established user-table path, never standby/internal detail.
-            polls=tuple(p for p in polls if p.name in DIAGNOSTIC_COMMANDS or p.name=="show user-table")
+            # Keep the established user-table path and approved base cluster membership.
+            allowed_core = set(DIAGNOSTIC_COMMANDS) | {"show user-table"}
+            if enable_cluster:
+                allowed_core.add(MEMBERSHIP)
+            polls=tuple(p for p in polls if p.name in allowed_core)
         if enable_cluster:polls=polls+CLUSTER_LOAD_POLLS
         if field_approval is not None:polls=polls+(Poll("show version",600,30,0),)
-        self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode)
+        self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode,wall=wall,policy=collection_policy)
         self._daily_collection_commands=tuple(dict.fromkeys(p.name for p in polls))
         self._daily_collection=DailyCollection(self._daily_collection_commands)
         self.session=None;self.next_connect=clock()+offset;self.failures=0
@@ -615,6 +624,12 @@ class ControllerWorker:
     def collection_success(self):
         return self._collection_success.snapshot(self.clock())
 
+    def collection_schedule_summary(self):
+        return self._scheduled_collection.summary(self.wall())
+
+    def collection_schedule_bins(self):
+        return self._scheduled_collection.bins(self.wall())
+
     def collection_failures(self):
         return self._collection_failures.snapshot(self.clock())
 
@@ -886,9 +901,19 @@ class ControllerWorker:
             p = self.schedule.next(self.clock()) if reading is None and not detail_only else None
             if self.schedule.last_skipped:
                 now_wall=int(self.wall())
+                pol_ver = self.schedule.policy.policy_version if self.schedule.policy is not None else ""
                 for cmd,(_skip_mono,skip_reason) in list(self.schedule.last_skipped.items()):
                     if cmd in TRACKED_PIPELINE_COMMANDS:
                         self.protection_skips[cmd]=(now_wall,skip_reason,self.generation)
+                    self._scheduled_collection.record_outcome(
+                        f"{self.controller}:{cmd}:{now_wall}",
+                        command=cmd,
+                        scheduled_at=now_wall,
+                        status=skip_reason,
+                        reason=skip_reason,
+                        policy_version=pol_ver,
+                        planned_maintenance=self._planned_maintenance.active_at(self.clock()),
+                    )
                 self.schedule.last_skipped.clear()
                 self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
                 self.association_snapshot=self._build_association_snapshot_locked()
@@ -933,6 +958,8 @@ class ControllerWorker:
             was_ssh=isinstance(self.session, ShellSession)
             started_mono=self.clock()
             planned=self._planned_maintenance.active_at(started_mono)
+            pol_ver=self.schedule.policy.policy_version if self.schedule.policy is not None else ""
+            sched_id=f"{self.controller}:{p.name}:{attempt_at}:{self.generation}"
             try:
                 if self.service_collection_watch is None:
                     reply=receive_reply(self.session,p.name,timeout=p.timeout)
@@ -948,6 +975,13 @@ class ControllerWorker:
                 if not planned:
                     self._collection_delays.record(p.name, {"status": result.status})
                 self._collection_success.record(started_mono,result.status,planned_maintenance=planned)
+                self._scheduled_collection.record_outcome(
+                    sched_id, command=p.name, scheduled_at=attempt_at,
+                    started_at=attempt_at, finished_at=int(self.wall()),
+                    last_success_at=prev_success_at,
+                    status="timeout" if type(exc).__name__ in ("ShellPromptTimeout", "TimeoutError") else "transport_error",
+                    reason=result.reason, policy_version=pol_ver, planned_maintenance=planned,
+                )
                 self._collection_failures.record(started_mono,result.status,type(exc).__name__)
                 if self._daily_cpu_key:
                     self._daily_collection.record(attempt_at,p.name,result.status)
@@ -1029,6 +1063,19 @@ class ControllerWorker:
             delayed = not planned and self._collection_delays.record(
                 p.name, {"status": r.status, "diagnostics": r.diagnostics})
             self._collection_success.record(started_mono,r.status,planned_maintenance=planned,delayed=delayed)
+            next_due_mono = self.schedule.due.get(p.name)
+            now_mono_end = self.clock()
+            now_wall_end = int(self.wall())
+            next_due_wall = (int(now_wall_end + max(0.0, next_due_mono - now_mono_end))
+                             if next_due_mono is not None and isfinite(next_due_mono) else None)
+            self._scheduled_collection.record_outcome(
+                sched_id, command=p.name, scheduled_at=attempt_at,
+                started_at=attempt_at, finished_at=now_wall_end,
+                last_success_at=r.observed_at if r.status == "success" else prev_success_at,
+                next_due_at=next_due_wall,
+                status=r.status, reason=r.reason, policy_version=pol_ver,
+                planned_maintenance=planned,
+            )
             self._collection_failures.record(started_mono,r.status)
             if self._daily_cpu_key:
                 evidence = reply.evidence
@@ -1211,6 +1258,15 @@ class ControllerWorker:
             raise ValueError("core_only")
         # Separate queue lock allows reservation even while the worker awaits SSH.
         return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding,context=context)
+    def submit_approved_investigation(self,request_id,name,target,*,approval_id,ttl=300,binding=None,context=None):
+        """Queue an explicitly operator-approved single-AP Hang investigation even when core_only is True."""
+        if not isinstance(approval_id,str) or not approval_id.strip():
+            raise ValueError("approval_required")
+        if not isinstance(request_id,str) or not request_id.startswith("hang-approved-"):
+            raise ValueError("invalid_approved_request_id")
+        if name not in DETAIL_PARSERS:
+            raise ValueError("unsupported_investigation_command")
+        return self.jobs.submit(request_id,name,target,self.wall(),min(300,int(ttl)),binding=binding,context=context)
     def admits_automatic_detail(self,target,binding):
         """Do not reserve work against a busy, untrusted, or throttled WLC."""
         if not self.lock.acquire(blocking=False):return False

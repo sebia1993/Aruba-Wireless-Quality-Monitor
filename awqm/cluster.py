@@ -33,6 +33,36 @@ _CLUSTER_TITLES={
 }
 
 
+_PROFILE_NAME_RE = re.compile(
+    r'(?im)(?:^|,)\s*(?:cluster\s+)?profile\s+name\s*[:=]\s*"?([A-Za-z0-9_.-]{1,64})"?\s*(?:,|$)'
+)
+
+
+def extract_cluster_profile_name(text):
+    """Extract validated cluster profile name from group-membership preamble without exposing passphrases.
+
+    Returns None if unconfirmed or absent (displayed as '프로파일명 미확인').
+    """
+    if not isinstance(text, str):
+        return None
+    clean = ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    # Only scan preamble above the Cluster Info Table title.
+    lines = []
+    target = norm(_CLUSTER_TITLES[MEMBERSHIP])
+    for line in clean.splitlines():
+        if norm(line) == target:
+            break
+        if re.search(r"(?i)\b(?:vrrp\s+passphrase|passphrase|password|shared[\s_-]*key|secret)\b", line):
+            continue
+        lines.append(line)
+    matches = _PROFILE_NAME_RE.findall("\n".join(lines))
+    if len(matches) == 1:
+        candidate = matches[0].strip()
+        if candidate and candidate.lower() not in ("none", "n/a", "null", "unknown"):
+            return candidate
+    return None
+
+
 def redact_cluster_output(command,text):
     """Strip configuration preamble (including profile name and VRRP passphrase) before storage."""
     if not isinstance(text,str):
@@ -116,8 +146,8 @@ def _body(text,title,header):
     return lines[i+2:]
 
 def group_membership(text):
-    # Do not retain profile names or any configuration preamble (which may
-    # include VRRP passphrase fields).
+    # Do not retain VRRP passphrase or any configuration secrets.
+    profile_name = extract_cluster_profile_name(text)
     rows=_body(text,"Cluster Info Table",r"type ipv[46] address priority connection-type status")
     out=[];seen=set()
     for line in rows:
@@ -135,8 +165,11 @@ def group_membership(text):
             if r:role=r[1].lower()
         # Only the known link types are public; unverified states remain unknown.
         link={"l2-connected":"L2","l3-connected":"L3","n/a":None}.get(connection.lower())
-        out.append({"type":kind.lower(),"address":addr,"priority":int(priority),
-                    "state":state,"role":role,"link":link})
+        entry={"type":kind.lower(),"address":addr,"priority":int(priority),
+               "state":state,"role":role,"link":link}
+        if profile_name and kind.lower()=="self":
+            entry["profile_name"]=profile_name
+        out.append(entry)
         if len(out)>32:raise ParseError("membership exceeds supported bound")
     if not out or sum(x["type"]=="self" for x in out)!=1:raise ParseError("unique self required")
     return out
@@ -169,17 +202,41 @@ class ClusterMonitor:
     No adding together duplicate cluster-wide tables. No raw addresses or
     device text are exported. Explicit conflict is not a hardware diagnosis.
     """
-    def __init__(self,targets):
+    def __init__(self,targets,*,aliases=None):
         self.targets={k:_address(v) for k,v in targets.items()}
         if not self.targets or len(set(self.targets.values()))!=len(self.targets):
             raise ValueError("unique registered cluster targets required")
+        self.aliases={}
         self.reverse={v:k for k,v in self.targets.items()}
+        for slot,alias_ip in (aliases or {}).items():
+            if slot not in self.targets:
+                continue
+            norm_alias=_address(alias_ip)
+            owner=self.reverse.get(norm_alias)
+            if owner is not None and owner!=slot:
+                raise ValueError("duplicate cluster alias address")
+            self.aliases[slot]=norm_alias
+            self.reverse[norm_alias]=slot
         self.representative=next(iter(self.targets));self.selected_at=None
         self.representatives={self.representative}
         self._group_reps={}
         self.last_confirmed_links={}
         self.last_membership_success_at={}
+        self.last_confirmed_membership={}
         self.last_valid_load={"ap":None,"client":None}
+
+    def _slot_addresses(self, slot):
+        addrs = (self.targets[slot],)
+        alias = self.aliases.get(slot)
+        return (self.targets[slot], alias) if alias and alias != self.targets[slot] else addrs
+
+    def _self_row(self, rows_by_addr, slot):
+        matches = [rows_by_addr[a] for a in self._slot_addresses(slot) if a in rows_by_addr and rows_by_addr[a]["type"] == "self"]
+        return matches[0] if len(matches) == 1 else None
+
+    def _peer_row(self, rows_by_addr, slot):
+        matches = [rows_by_addr[a] for a in self._slot_addresses(slot) if a in rows_by_addr and rows_by_addr[a]["type"] == "peer"]
+        return matches[0] if len(matches) == 1 else None
 
     def is_representative(self,controller):
         return controller in self.representatives
@@ -197,7 +254,8 @@ class ClusterMonitor:
         membership=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
         if not (frame.get("connected") and cpu and cpu.data<70 and membership):
             return False
-        self_rows=[x for x in membership.data if x["type"]=="self" and x["address"]==self.targets[source] and x["state"]=="CONNECTED"]
+        allowed_self=set(self._slot_addresses(source))
+        self_rows=[x for x in membership.data if x["type"]=="self" and x["address"] in allowed_self and x["state"]=="CONNECTED"]
         if len(self_rows)!=1 or any(cmd in frame.get("disabled",()) for cmd in LOAD_COMMANDS):
             return False
         if any(r and r.status in ("parse_error","transport_error","unsupported","permission_denied")
@@ -212,18 +270,19 @@ class ClusterMonitor:
         for an AP transition. An unavailable cohort cannot turn into all WLCs.
         """
         claims, stamps = {}, {}
-        for source, own in self.targets.items():
+        for source in self.targets:
             if not (frames.get(source) or {}).get("connected"):
                 continue
             reading = self._fresh(frames, source, MEMBERSHIP, now, MEMBERSHIP_MAX_AGE)
             if not reading or not isinstance(reading.data, (list, tuple)):
                 continue
+            own_addrs = set(self._slot_addresses(source))
             members = set()
             for row in reading.data:
                 address = row.get("address")
                 slot = self.reverse.get(address)
                 if (slot is None or slot in members or row.get("state") != "CONNECTED"
-                        or row.get("type") != ("self" if address == own else "peer")):
+                        or row.get("type") != ("self" if address in own_addrs else "peer")):
                     break
                 members.add(slot)
             else:
@@ -241,35 +300,37 @@ class ClusterMonitor:
 
     def _observed_groups(self,frames,now):
         """Discover disjoint cluster groups from fresh CONNECTED memberships without exposing IPs."""
-        obs_ips={}
-        for source,address in self.targets.items():
+        obs_slots={}
+        for source in self.targets:
             m=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
             if not m:continue
             rows={x["address"]:x for x in m.data}
-            if address not in rows or rows[address]["type"]!="self" or rows[address]["state"]!="CONNECTED":
+            self_row=self._self_row(rows,source)
+            if self_row is None or self_row["state"]!="CONNECTED":
                 continue
-            obs_ips[source]=frozenset(rows.keys())
-        if len(obs_ips)<2:
+            # Represent members by canonical slot ID when registered, or raw IP token for unregistered peers.
+            obs_slots[source]=frozenset(self.reverse.get(addr, addr) for addr in rows.keys())
+        if len(obs_slots)<2:
             return []
         visited=set()
         components=[]
         for start in self.targets:
-            if start not in obs_ips or start in visited:
+            if start not in obs_slots or start in visited:
                 continue
             comp_sources=set()
-            union_ips=set(obs_ips[start])
+            union_keys=set(obs_slots[start])
             queue=[start]
             visited.add(start)
             while queue:
                 cur=queue.pop()
                 comp_sources.add(cur)
-                union_ips.update(obs_ips[cur])
-                for other,oips in obs_ips.items():
-                    if other not in visited and (union_ips & oips):
+                union_keys.update(obs_slots[cur])
+                for other,okeys in obs_slots.items():
+                    if other not in visited and (union_keys & okeys):
                         visited.add(other)
                         queue.append(other)
-            reg_members=tuple(c for c in self.targets if c in comp_sources or self.targets[c] in union_ips)
-            components.append((reg_members,frozenset(union_ips)))
+            reg_members=tuple(c for c in self.targets if c in comp_sources or c in union_keys)
+            components.append((reg_members,frozenset(union_keys)))
         return components if len(components)>=2 else []
 
     def _choose_in_pool(self,pool,old,selected_at,frames,now,inflight):
@@ -322,7 +383,8 @@ class ClusterMonitor:
 
     def report(self,frames,now):
         memberships={};cpu_rows={};unknown_members=0;unknown_by_source={}
-        for source,address in self.targets.items():
+        self_addrs={}
+        for source in self.targets:
             r=self._fresh(frames,source,MEMBERSHIP,now,MEMBERSHIP_MAX_AGE)
             cpu=(frames.get(source) or {}).get("readings", {}).get("show cpuload")
             if cpu is not None and (cpu.status != "success" or cpu.observed_at > now):
@@ -330,25 +392,29 @@ class ClusterMonitor:
             cpu_rows[source]=cpu
             if not r:continue
             rows={x["address"]:x for x in r.data}
-            if address not in rows or rows[address]["type"]!="self":continue
+            self_row=self._self_row(rows,source)
+            if self_row is None:continue
             # Unknown IPs are not leaked or included in registered cluster totals.
             extra=sum(x not in self.reverse for x in rows)
             unknown_members+=extra
             unknown_by_source[source]=extra
             memberships[source]=(r.observed_at,rows)
+            self_addrs[source]=self_row["address"]
             prev_ok=self.last_membership_success_at.get(source)
             if prev_ok is None or r.observed_at>prev_ok:
                 self.last_membership_success_at[source]=r.observed_at
 
         nodes=[];links=[];nodes_by_id={}
-        for target,address in self.targets.items():
+        for target in self.targets:
             own=memberships.get(target)
-            self_state=own[1][address]["state"] if own else None
+            own_row=own[1][self_addrs[target]] if own else None
+            self_state=own_row["state"] if own_row else None
+            profile_name=own_row.get("profile_name") if own_row else None
             peers=[];aligned=[]
             for observer,(at,rows) in memberships.items():
-                if observer==target or address not in rows:continue
-                r=rows[address]
-                if r["type"]!="peer":continue
+                if observer==target:continue
+                r=self._peer_row(rows,target)
+                if r is None:continue
                 peers.append(r["state"])
                 if own and abs(at-own[0])<=PEER_ALIGNMENT:aligned.append(r["state"])
                 links.append({"from":observer,"to":target,"state":r["state"],"link":r["link"],
@@ -378,11 +444,37 @@ class ClusterMonitor:
             }[status]
             frame_info=frames.get(target) or {}
             cpu=cpu_rows[target]
+            mem_reading=(frame_info.get("readings") or {}).get(MEMBERSHIP)
+            mem_status_code = mem_reading.status if mem_reading is not None else "not_run"
+            if status=="connected_observed" and own is not None:
+                self.last_confirmed_membership[target]={
+                    "observed_at":own[0],
+                    "role":own_row.get("role"),
+                    "profile_name":profile_name,
+                    "peer_count":len(peers),
+                }
+            last_confirmed=self.last_confirmed_membership.get(target)
+            if status=="connected_observed":
+                membership_affiliation="confirmed"
+            elif mem_status_code in ("permission_denied","unsupported"):
+                membership_affiliation=mem_status_code
+            elif mem_status_code in ("parse_error","transport_error"):
+                membership_affiliation="failed"
+            elif status=="self_only" and own is not None and len(own[1])==1:
+                membership_affiliation="standalone"
+            elif last_confirmed is not None:
+                membership_affiliation="last_confirmed"
+            else:
+                membership_affiliation="awaiting"
             node={"controller":target,"cpu":cpu.data if cpu else None,"state":status,
                   "cpu_observed_at":cpu.observed_at if cpu else None,
                   "connected":bool(frame_info.get("connected")),
                   "collection_timing":frame_info.get("collection_timing", {}),
-                  "role":own[1][address]["role"] if own else None,
+                  "role":own_row["role"] if own_row else None,
+                  "profile_name":profile_name,
+                  "profile_label":profile_name or "프로파일명 미확인",
+                  "membership_affiliation":membership_affiliation,
+                  "last_confirmed_membership":dict(last_confirmed) if last_confirmed else None,
                   "self_state":self_state,"peer_observations":len(peers),
                   "aligned_peer_observations":len(aligned) if own else None,
                   "cross_check_status":cross_check,
@@ -537,7 +629,6 @@ class ClusterMonitor:
         def _evaluate_pool(cmd,pool_controllers,pool_rep,expected_reg_set,*,allow_partial):
             valid=[];unaligned=0;rejections={}
             for source in pool_controllers:
-                address=self.targets[source]
                 frame=frames.get(source) or {}
                 raw_r=frame.get("readings",{}).get(cmd)
                 r=self._fresh(frames,source,cmd,now,150)
@@ -550,6 +641,7 @@ class ClusterMonitor:
                 if source not in memberships:
                     rejections[source]=("withheld","membership_missing")
                     continue
+                address=self_addrs[source]
                 member_at,member_rows=memberships[source]
                 if member_rows[address]["state"]!="CONNECTED":
                     rejections[source]=("withheld","membership_not_connected")

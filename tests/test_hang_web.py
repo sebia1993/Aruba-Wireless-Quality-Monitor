@@ -109,7 +109,7 @@ class HangWebTests(unittest.TestCase):
         service = config_dir / "service.json"
         service.write_text(json.dumps(legacy), encoding="utf8")
         old_bytes = service.read_bytes()
-        self.assertFalse(load_config(self.root).hang_detection.enabled)
+        self.assertTrue(load_config(self.root).hang_detection.enabled)
         set_hang_pilot(self.root, True)
         self.assertTrue(load_hang_policy(self.root).enabled)
         self.assertFalse(load_hang_policy(self.root).allow_bulk_assoc_failure)

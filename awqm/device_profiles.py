@@ -619,12 +619,16 @@ class Profiles:
             db.execute("INSERT INTO desktop_settings(id, interval) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET interval=excluded.interval", (seconds,))
 
     def quiet_collection(self):
+        explicit = self.explicit_quiet_collection()
+        return False if explicit is None else explicit
+
+    def explicit_quiet_collection(self):
         if not (self.root / "devices.sqlite3").exists():
-            return False
+            return None
         with self._lock, self._database() as db:
             db.execute("CREATE TABLE IF NOT EXISTS desktop_quiet_collection (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))")
             row = db.execute("SELECT enabled FROM desktop_quiet_collection WHERE id=1").fetchone()
-            return bool(row[0]) if row else False
+            return bool(row[0]) if row else None
 
     def set_quiet_collection(self, enabled):
         if type(enabled) is not bool:

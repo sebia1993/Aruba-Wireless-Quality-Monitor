@@ -29,8 +29,20 @@ from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_d
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .collection_owner import CollectionBusy, local_collection_lease
+from .collection_policy import (
+    CollectionPolicy,
+    DEFAULT_POLICY,
+    cadence_multiplier,
+    is_kst_business_time,
+    next_transition_at,
+)
 from .controller_maintenance import ControllerMaintenance
-from .collection_success import CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker
+from .collection_success import (
+    CollectionFailureWindow,
+    CollectionSuccessWindow,
+    CommandDelayTracker,
+    ScheduledCollectionTracker,
+)
 from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, DeviceShellUnavailable, HostKeyMismatch, open_session
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
@@ -355,6 +367,7 @@ class _ObservationHistory:
     firmware: FirmwareChangeTracker = field(default_factory=FirmwareChangeTracker)
     command_timeline: WLCCommandHistory = field(default_factory=WLCCommandHistory)
     collection_success: CollectionSuccessWindow = field(default_factory=CollectionSuccessWindow)
+    scheduled_collection: ScheduledCollectionTracker = field(default_factory=ScheduledCollectionTracker)
     collection_failures: CollectionFailureWindow = field(default_factory=CollectionFailureWindow)
     daily_cpu_peak: DailyCPUPeak = field(default_factory=DailyCPUPeak)
     daily_collection: DailyCollection = field(default_factory=lambda: DailyCollection((*PERIODS, MEMORY)))
@@ -526,6 +539,7 @@ class DeviceMonitor:
         memory_policy=None,
         wan_policy=None,
         role_gate=None,
+        collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
         max_sessions=DEFAULT_MAX_SESSIONS,
@@ -551,8 +565,13 @@ class DeviceMonitor:
             local_collection_lease if session_factory is open_session else nullcontext)
         self._owner = None
         self._owner_failed = False
-        self._interval = interval
-        self._quiet_collection = False
+        self._collection_policy = collection_policy
+        if collection_policy is not None:
+            self._interval = collection_policy.business_interval
+            self._quiet_collection = collection_policy.differentiated
+        else:
+            self._interval = interval
+            self._quiet_collection = False
         self.captures = captures if captures is not None else CaptureStore()
         self._lock = Lock()
         self._changed = Condition(self._lock)
@@ -596,27 +615,64 @@ class DeviceMonitor:
             raise ValueError("수집 주기는 60~600초 사이의 정수로 입력하세요.")
         with self._lock:
             self._interval = seconds
+            if self._collection_policy is not None:
+                ratio = self._collection_policy.offhours_ratio
+                off = min(1200, max(seconds, int(round(seconds * ratio))))
+                self._collection_policy = replace(
+                    self._collection_policy, business_interval=seconds, offhours_interval=off
+                )
 
     def configure_quiet_collection(self, enabled):
         if type(enabled) is not bool:
             raise ValueError("저빈도 수집 설정을 확인하세요.")
         with self._lock:
             self._quiet_collection = enabled
+            if self._collection_policy is not None:
+                self._collection_policy = replace(self._collection_policy, differentiated=enabled)
+
+    def configure_collection_policy(self, policy):
+        """Apply a unified KST CollectionPolicy without interrupting active SSH sessions."""
+        if policy is not None and not isinstance(policy, CollectionPolicy):
+            raise ValueError("수집 정책 형식을 확인하세요.")
+        with self._lock:
+            self._collection_policy = policy
+            if policy is not None:
+                self._interval = policy.business_interval
+                self._quiet_collection = policy.differentiated
 
     def _collection_factor(self, enabled=None):
-        if not (self._quiet_collection if enabled is None else enabled):
+        policy = self._collection_policy
+        active_flag = (policy.differentiated if policy is not None else self._quiet_collection) if enabled is None else enabled
+        if not active_flag:
             return 1
-        local = datetime.fromtimestamp(time.time(), _KST)
-        return 2 if local.weekday() >= 5 or local.hour < 7 or local.hour >= 22 else 1
+        effective_policy = policy if policy is not None else DEFAULT_POLICY
+        mult = cadence_multiplier(time.time(), replace(effective_policy, differentiated=True))
+        return int(mult) if float(mult).is_integer() else mult
 
     def collection_cadence(self):
         # Diagnostic startup reads this while holding its store lock. A worker
         # can be starting under the monitor lock, so read only immutable scalars
         # and never acquire that lock here.
-        enabled, base = self._quiet_collection, self._interval
+        policy = self._collection_policy
+        enabled = policy.differentiated if policy is not None else self._quiet_collection
+        base = self._interval
         factor = self._collection_factor(enabled)
-        return {"enabled": enabled, "active": factor == 2,
-                "base_seconds": base, "effective_seconds": base * factor}
+        effective_policy = policy if policy is not None else DEFAULT_POLICY
+        now_wall = time.time()
+        return {
+            "enabled": enabled,
+            "active": factor > 1,
+            "is_business_hours": is_kst_business_time(now_wall, effective_policy),
+            "base_seconds": base,
+            "offhours_seconds": effective_policy.offhours_interval if policy is not None else base * 2,
+            "effective_seconds": int(round(base * factor)),
+            "factor": factor,
+            "business_start_hour": effective_policy.business_start_hour,
+            "business_end_hour": effective_policy.business_end_hour,
+            "holidays_count": len(effective_policy.holidays),
+            "policy_version": effective_policy.policy_version,
+            "next_transition_at": next_transition_at(now_wall, replace(effective_policy, differentiated=True)) if enabled else None,
+        }
 
     def start(self, profile, password, *, once=False, probe=False, capture=None, detail=None, isolated_account=False, start_not_before=None, preflight=False):
         if ((detail is not None and (capture is None or getattr(capture, "passive", False)))
@@ -799,16 +855,19 @@ class DeviceMonitor:
                 continue
             cached = self._histories.get(dev_id)
             profile = state.get("profile")
-            rate = timeline = failure_summary = cpu_peak = None
+            rate = timeline = failure_summary = cpu_peak = schedule_summary = schedule_bins = None
             if cached is not None and profile is not None and "host_key_fingerprint" in state:
                 identity = (profile.host, profile.username, state["host_key_fingerprint"])
                 if cached[0] == identity:
                     now_mono = time.monotonic()
+                    now_wall = time.time()
                     rate = cached[1].collection_success.snapshot(now_mono)
                     timeline = cached[1].collection_success.timeline(now_mono)
+                    schedule_summary = cached[1].scheduled_collection.summary(now_wall)
+                    schedule_bins = cached[1].scheduled_collection.bins(now_wall)
                     failure_summary = cached[1].collection_failures.snapshot(now_mono)
                     if identity[2]:
-                        cpu_peak = cached[1].daily_cpu_peak.snapshot(int(time.time()))
+                        cpu_peak = cached[1].daily_cpu_peak.snapshot(int(now_wall))
             raw_sources = state.get("sources") or ()
             cpu_source = next((src for src in raw_sources if isinstance(src, dict) and
                                src.get("command") == CPU and src.get("status") == "parsed"), {})
@@ -854,6 +913,8 @@ class DeviceMonitor:
                 "memory": memory,
                 "collection_success": rate,
                 "collection_timeline": timeline,
+                "collection_schedule_summary": schedule_summary,
+                "collection_schedule_bins": schedule_bins,
                 "collection_failures": failure_summary,
                 **({"daily_cpu_peak": cpu_peak,
                     "routine_cpu": state.get("_routine_cpu") if state.get("running") and not state.get("stale") else None}
@@ -1869,6 +1930,8 @@ class DeviceMonitor:
                     session = self._connect(target,password,stopped,generation)
                 if ticket is not None:
                     session = self.role_gate.admit(session, ticket)
+                elif self.role_gate is not None:
+                    session = self.role_gate.admit_after_tofu(session, id, profile.host)
                 with self._lock:
                     slot.session = session
                 if stopped.is_set():
@@ -2510,6 +2573,40 @@ class DeviceMonitor:
                     command = source["command"]
                     if visible_outcomes.get(command, {}).get("status") not in ("disabled","configuration_unavailable","permission_denied","unsupported"):
                         source["next_due_at"] = wall + (max(deadline, command_due(command)) - published_at)
+            if not once:
+                finish_wall = time.time()
+                source_next = {s["command"]: s.get("next_due_at") for s in sources if isinstance(s, dict)}
+                pol_ver = self._collection_policy.policy_version if self._collection_policy is not None else ""
+                attempted_by_cmd = {r["command"]: r for r in attempted if r.get("command") != "remaining"}
+                round_key = int(round(now))
+                for entry in commands:
+                    cmd = entry[0]
+                    if cmd not in PERIODS and cmd != MEMORY:
+                        continue
+                    att_wall = history.attempts.get(cmd)
+                    sched_wall = att_wall if att_wall is not None else finish_wall
+                    res = attempted_by_cmd.get(cmd)
+                    vis = visible_outcomes.get(cmd, {})
+                    raw_status = res["status"] if res is not None else vis.get("status", "not_run")
+                    if raw_status == "transport_error" and res is not None and res.get("error") in ("ShellPromptTimeout", "TimeoutError"):
+                        raw_status = "timeout"
+                    reason = (res.get("reason_code") or res.get("error") or "") if res is not None else (vis.get("reason_code") or raw_status)
+                    pub_status = "failed" if (storage_failed and raw_status == "parsed") else ("published" if raw_status == "parsed" else "not_applicable")
+                    history.scheduled_collection.record_outcome(
+                        f"{profile.id}:{cmd}:{round_key}",
+                        command=cmd,
+                        scheduled_at=sched_wall,
+                        started_at=att_wall if res is not None else None,
+                        finished_at=finish_wall if res is not None else None,
+                        last_success_at=history.complete_times.get(cmd),
+                        next_due_at=source_next.get(cmd),
+                        status=raw_status,
+                        reason=str(reason or ""),
+                        policy_version=pol_ver,
+                        planned_maintenance=cmd in planned_attempts,
+                        publish_status=pub_status,
+                        publish_reason="storage_error" if storage_failed else "",
+                    )
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
                            _observation_status(visible_outcomes, cpu, failed_transport))
             fields = dict(status=cli, cli=f"{cli} · {paging_hint}" if paging_hint else cli,

@@ -15,9 +15,9 @@ class QuietCollectionTests(unittest.TestCase):
         monitor = dm.DeviceMonitor(interval=60)
         try:
             for utc, expected in [
-                ("2026-12-11T12:59", 60), ("2026-12-11T13:00", 120),
+                ("2026-12-11T07:59", 60), ("2026-12-11T08:00", 120),
                 ("2026-12-12T03:00", 120), ("2026-12-13T03:00", 120),
-                ("2026-12-13T22:00", 60), ("2026-12-13T21:59", 120),
+                ("2026-12-13T23:00", 60), ("2026-12-13T22:59", 120),
             ]:
                 wall = datetime.fromisoformat(utc).replace(tzinfo=timezone.utc).timestamp()
                 with self.subTest(utc=utc), patch.object(dm.time, "time", return_value=wall):

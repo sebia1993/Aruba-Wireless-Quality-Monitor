@@ -423,10 +423,10 @@ class OptionalRuntime:
         self.crash_runs = {}
 
     def target_approval(self, worker, proof):
-        from .hang_roles import confirmed_md
+        from .hang_roles import confirmed_md_strict
         policy = self.policy()
         if (not policy.enabled or not policy.allow_targeted_detail or worker.blocked
-                or worker.maintenance_requested or not proof or confirmed_md(worker.session) != proof):
+                or worker.maintenance_requested or not proof or confirmed_md_strict(worker.session) != proof):
             return None
         approval = self.adapter.approval(proof[0])
         if (not approval or not approval.targeted or not approval.target_opt_in or not approval.targeted_syntax
@@ -561,8 +561,8 @@ class OptionalRuntime:
         return results
 
     def still_allowed(self, worker, scope):
-        from .hang_roles import confirmed_md
-        proof = confirmed_md(worker.session)
+        from .hang_roles import confirmed_md_strict
+        proof = confirmed_md_strict(worker.session)
         if not scope or not proof or worker.maintenance_requested or worker.blocked:
             return False
         binding, step, target = scope
@@ -605,12 +605,12 @@ class OptionalRuntime:
                     and j.session == f"{worker.instance_id}:{worker.generation}"}
 
     def idle_turn(self, worker):
-        from .hang_roles import confirmed_md
+        from .hang_roles import confirmed_md_strict
         from .hang_packets import PacketSample
         from .hang_support import DetailSample
         from .worker import Reading
         policy = self.policy()
-        proof = confirmed_md(worker.session)
+        proof = confirmed_md_strict(worker.session)
         if proof is None:
             return None
         owner, _ = proof
@@ -648,7 +648,7 @@ class OptionalRuntime:
         # No other work can dispatch on this worker while it is in idle_turn.
         # Check revocation after queue selection and again in the admitted SSH wrapper.
         try:
-            if (confirmed_md(worker.session) != proof or self.policy() != policy
+            if (confirmed_md_strict(worker.session) != proof or self.policy() != policy
                     or self.adapter.approval(owner) != approval or worker.maintenance_requested):
                 self.slots.cancel(owner)
                 return None

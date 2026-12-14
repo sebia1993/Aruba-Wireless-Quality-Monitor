@@ -126,8 +126,32 @@ class DeviceWeb:
         self.service_endpoint = service_endpoint
         self.service_status = service_status
         self.interval = self.profiles.poll_interval()
+        from .collection_policy import CollectionPolicy, POLICY_FILE, load_collection_policy, save_collection_policy
+        self._collection_policy_file = self.profiles.root / POLICY_FILE
+        if self._collection_policy_file.exists():
+            self.collection_policy = load_collection_policy(self.profiles.root)
+            self.interval = self.collection_policy.business_interval
+        elif monitor is None:
+            # New or upgraded Desktop runtime defaults to unified KST 08-17 60s/120s cadence,
+            # preserving explicit user overrides in devices.sqlite3 if previously set.
+            explicit_quiet = self.profiles.explicit_quiet_collection() if hasattr(self.profiles, "explicit_quiet_collection") else None
+            diff = True if explicit_quiet is None else bool(explicit_quiet)
+            self.collection_policy = CollectionPolicy(
+                business_interval=self.interval,
+                offhours_interval=min(1200, max(self.interval, self.interval * 2)),
+                differentiated=diff,
+            )
+        else:
+            self.collection_policy = CollectionPolicy(
+                business_interval=self.interval,
+                offhours_interval=min(1200, max(self.interval, self.interval * 2)),
+                differentiated=bool(self.profiles.quiet_collection()),
+            )
         if issubclass(type(self.monitor), DeviceMonitor):
-            self.monitor.configure_quiet_collection(self.profiles.quiet_collection())
+            if monitor is None or self._collection_policy_file.exists():
+                self.monitor.configure_collection_policy(self.collection_policy)
+            else:
+                self.monitor.configure_quiet_collection(self.profiles.quiet_collection())
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics._poll_interval = lambda:self.collection_cadence()["effective_seconds"]
         self.raw_history_choice = RawHistoryChoice(self.profiles.root)
@@ -160,12 +184,9 @@ class DeviceWeb:
     def collection_cadence(self):
         if issubclass(type(self.monitor), DeviceMonitor):
             cadence = self.monitor.collection_cadence()
-            active = cadence["active"]
-            enabled = cadence["enabled"]
-        else:
-            active = enabled = False
-        return {"enabled": enabled, "active": active, "base_seconds": self.interval,
-                "effective_seconds": self.interval * (2 if active else 1)}
+            return dict(cadence, base_seconds=self.interval)
+        return {"enabled": False, "active": False, "base_seconds": self.interval,
+                "effective_seconds": self.interval}
 
     def make_role_gate(self):
         from .hang_roles import RoleGate
@@ -174,7 +195,9 @@ class DeviceWeb:
         policy = load_hang_policy(self.profiles.root)
         return RoleGate(safe_path(self.profiles.root, "controller-roles.sqlite3"),
                         trusted_keys=self.profiles.trusted_role_keys,
-                        probe=load_field_role_probe(self.profiles.root,allow_fallback=policy.role_probe_allow_switches_fallback))
+                        probe=load_field_role_probe(self.profiles.root,allow_fallback=policy.role_probe_allow_switches_fallback),
+                        allow_passive_unmapped=True,
+                        allow_tofu=True)
 
     @property
     def ap_detail(self):
@@ -1061,6 +1084,18 @@ class DeviceWeb:
                 self.profiles.set_poll_interval(seconds)
                 self.monitor.configure_interval(seconds)
                 self.interval = seconds
+                if changed or self._collection_policy_file.exists():
+                    from dataclasses import replace as _replace
+                    from .collection_policy import save_collection_policy
+                    ratio = self.collection_policy.offhours_ratio
+                    off = min(1200, max(seconds, int(round(seconds * ratio))))
+                    self.collection_policy = _replace(
+                        self.collection_policy,
+                        business_interval=seconds,
+                        offhours_interval=off,
+                        updated_at=int(time.time()),
+                    )
+                    save_collection_policy(self.profiles.root, self.collection_policy)
                 return self._saved_settings_result("desktop_interval_changed",changed)
             if action == "quiet_collection":
                 if set(data) != {"action", "enabled"} or type(data["enabled"]) is not bool:
@@ -1068,7 +1103,38 @@ class DeviceWeb:
                 changed=data["enabled"]!=self.profiles.quiet_collection()
                 self.profiles.set_quiet_collection(data["enabled"])
                 self.monitor.configure_quiet_collection(data["enabled"])
+                from dataclasses import replace as _replace
+                from .collection_policy import save_collection_policy
+                self.collection_policy = _replace(
+                    self.collection_policy,
+                    differentiated=data["enabled"],
+                    updated_at=int(time.time()),
+                )
+                save_collection_policy(self.profiles.root, self.collection_policy)
                 return self._saved_settings_result("desktop_quiet_collection_changed",changed)
+            if action == "collection_policy":
+                from .collection_policy import CollectionPolicy, save_collection_policy
+                if set(data) == {"action"}:
+                    return {"ok": True, "policy": self.collection_policy.to_dict(), "cadence": self.collection_cadence()}
+                if set(data) != {"action", "policy"} or not isinstance(data["policy"], dict):
+                    raise ValueError("수집 정책 설정을 확인하세요.")
+                payload = dict(data["policy"])
+                payload["updated_at"] = int(time.time())
+                updated = CollectionPolicy.from_dict(payload)
+                changed = updated.policy_version != self.collection_policy.policy_version
+                save_collection_policy(self.profiles.root, updated)
+                self.collection_policy = updated
+                self.interval = updated.business_interval
+                self.profiles.set_poll_interval(updated.business_interval)
+                self.profiles.set_quiet_collection(updated.differentiated)
+                if issubclass(type(self.monitor), DeviceMonitor):
+                    self.monitor.configure_collection_policy(updated)
+                else:
+                    self.monitor.configure_interval(updated.business_interval)
+                res = self._saved_settings_result("desktop_quiet_collection_changed", changed)
+                res["policy"] = updated.to_dict()
+                res["cadence"] = self.collection_cadence()
+                return res
             if action == "alerts":
                 if set(data) != {"action", "enabled"} or type(data["enabled"]) is not bool:
                     raise ValueError("알림 설정을 확인하세요.")
