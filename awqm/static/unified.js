@@ -6,6 +6,12 @@ window.AwqmUnified = (() => {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const credential = desktop && !fragment.has("share") ? fragment.get("settings") : null;
   const number = new Intl.NumberFormat("ko-KR");
+  // Live tables format many cells on each refresh. Keep the locale setup
+  // per page, with the same date/time fields as Date.toLocaleString defaults.
+  const kstDateTime = new Intl.DateTimeFormat("ko-KR", {
+    timeZone:"Asia/Seoul", hour12:false, year:"numeric", month:"numeric", day:"numeric",
+    hour:"numeric", minute:"numeric", second:"numeric",
+  });
   function node(tag, value, className) {
     const result = document.createElement(tag);
     if (value !== undefined && value !== null) result.textContent = value;
@@ -24,7 +30,7 @@ window.AwqmUnified = (() => {
     return typeof value === "number" && Number.isFinite(value) ? number.format(value) + suffix : "미측정";
   }
   function time(value) {
-    return Number.isFinite(value) ? new Date(value * 1000).toLocaleString("ko-KR", {timeZone:"Asia/Seoul", hour12:false}) + " KST" : "미확인";
+    return Number.isFinite(value) ? kstDateTime.format(value * 1000) + " KST" : "미확인";
   }
   const preferenceViews = ["overview", "observations", "incidents", "settings"];
   const observationTabs = ["ap", "wlc", "client", "radios", "ssids", "rf-cluster"];
