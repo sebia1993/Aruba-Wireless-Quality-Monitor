@@ -1372,8 +1372,8 @@ if (!unifiedShell) $("device-nav").addEventListener("click", e => {
 if (unifiedShell) {
   window.awqmConfirmDiscardDeviceEdits = confirmDiscardSettings;
   window.awqmHasUnsavedDeviceDraft = () => Boolean(edited);
-  window.awqmDeviceApi = api;
-  window.awqmRefreshDevices = () => refresh();
+  window.awqmDeviceApi = typeof api === "function" ? api : null;
+  window.awqmRefreshDevices = typeof refresh === "function" ? (() => refresh()) : null;
   window.awqmDiagnosticsHelpers = {
     sourceStateText,
     diagnosticsCell,

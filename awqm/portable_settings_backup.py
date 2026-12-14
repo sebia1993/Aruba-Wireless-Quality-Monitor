@@ -354,15 +354,16 @@ def encode_device_policy_bundle(*, collection_policy=None, rf_policy=None, areas
         "sections": sections,
     }
     raw = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    if len(raw) > 2 * MAX_BACKUP_BYTES:
+    if len(raw) > 8 * 1024 * 1024:
         raise ValueError("정책 백업 크기가 허용 한도를 초과합니다.")
     return raw
 
 
 def decode_device_policy_bundle(raw: bytes) -> dict:
     """Validate and decode a v1.5 '장비·운영 정책' bundle."""
-    if type(raw) is not bytes or not 0 < len(raw) <= 2 * MAX_BACKUP_BYTES:
+    if type(raw) is not bytes or not 0 < len(raw) <= 8 * 1024 * 1024:
         raise ValueError(_ERROR)
+
     try:
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
     except (ValueError, UnicodeDecodeError, RecursionError):

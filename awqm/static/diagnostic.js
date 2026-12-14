@@ -3985,8 +3985,8 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
       el("p","화면 표시·수집·파싱 지연은 실제 장비 또는 무선 장애 판정이 아닙니다."),
       controls, counters,
       summaryTable, ...detailActions,
-      ...(controllerFilter?[wlcDailyCollectionPanel(controllerFilter,()=>!expired&&view==="diagnostics"&&diagScope===controllerFilter)]:[]),
-      ...(window.AwqmV15Panels?.selfDiagnosticsPanel?[window.AwqmV15Panels.selfDiagnosticsPanel()]:[]),
+      ...(controllerFilter&&typeof wlcDailyCollectionPanel==="function"?[wlcDailyCollectionPanel(controllerFilter,()=>!expired&&view==="diagnostics"&&diagScope===controllerFilter)]:[]),
+      ...(typeof window!=="undefined"&&window.AwqmV15Panels?.selfDiagnosticsPanel?[window.AwqmV15Panels.selfDiagnosticsPanel()]:[]),
     ];
     if(d.raw_capture_supported && desktopHost){
       const helpers=window.awqmDiagnosticsHelpers;
@@ -9778,14 +9778,22 @@ new MutationObserver(()=>{
 if(unified){
   $("refresh").addEventListener("click",()=>refresh(true));
   $("operator-palette-open").onclick=openOperatorPalette;
-  $("quality-ap")?.addEventListener("click",()=>{
-    obsHubState.tab="ap";obsHubState.apSubView="physical";
+  const switchQualityObsTab=(targetTab)=>{
+    if(view==="observations"){
+      const curKey=observationKey();
+      const qEl=$("obs-hub-query");
+      if(qEl)obsHubState.tabQueries[curKey]=qEl.value.trim();
+    }
+    obsHubState.tab=targetTab;
+    obsHubState.apSubView="physical";
+    const nextKey=observationKey();
+    obsHubState.q=obsHubState.tabQueries[nextKey]||"";
+    obsHubState.page=1;
+    clearDetail();
     if(view==="observations")renderObservationsHub($("content"));else navigate("observations");
-  });
-  $("quality-client")?.addEventListener("click",()=>{
-    obsHubState.tab="client";obsHubState.apSubView="physical";
-    if(view==="observations")renderObservationsHub($("content"));else navigate("observations");
-  });
+  };
+  $("quality-ap")?.addEventListener("click",()=>switchQualityObsTab("ap"));
+  $("quality-client")?.addEventListener("click",()=>switchQualityObsTab("client"));
   $("quality-incidents")?.addEventListener("click",()=>navigate("incidents"));
   $("global-wlc").addEventListener("change",()=>{
     if(expired)return;

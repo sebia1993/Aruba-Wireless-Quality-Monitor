@@ -196,14 +196,21 @@ class APAreaStore:
         self.db_path = safe_path(self.root, AREA_STORE_DB)
         self.clock = clock
         self._lock = threading.RLock()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._initialized = False
 
     def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
+
+    def _ensure_schema(self):
+        with self._lock:
+            if self._initialized and self.db_path.is_file():
+                return
+            self._init_schema()
+            self._initialized = True
 
     def _init_schema(self):
         with self._lock, closing(self._connect()) as db:
@@ -281,6 +288,7 @@ class APAreaStore:
         aid = stable_area_id(site_c, bldg_c, flr_c, zone_c)
         label = format_area_label(bldg_c, flr_c, zone_c)
 
+        self._ensure_schema()
         with self._lock, closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -314,6 +322,9 @@ class APAreaStore:
         }
 
     def remove_assignment(self, physical_ap_id: str) -> bool:
+        if not self.db_path.is_file():
+            return False
+        self._ensure_schema()
         with self._lock, closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -326,6 +337,9 @@ class APAreaStore:
                 raise
 
     def list_assignments(self) -> list[dict]:
+        if not self.db_path.is_file():
+            return []
+        self._ensure_schema()
         with self._lock, closing(self._connect()) as db:
             return [dict(r) for r in db.execute("SELECT * FROM ap_area_current ORDER BY area_label, ap_name").fetchall()]
 
@@ -344,48 +358,50 @@ class APAreaStore:
         If only a newer assignment exists, returns it with reclassified_by_current_area=True.
         """
         inferred_site = site or (physical_ap_id.split(":", 1)[0] if ":" in physical_ap_id else "default")
-        with self._lock, closing(self._connect()) as db:
-            if at_utc is not None:
-                hist = db.execute(
-                    """SELECT * FROM ap_area_history
-                       WHERE physical_ap_id=? AND effective_at <= ?
-                       ORDER BY effective_at DESC, history_id DESC LIMIT 1""",
-                    (physical_ap_id, int(at_utc)),
+        if self.db_path.is_file():
+            self._ensure_schema()
+            with self._lock, closing(self._connect()) as db:
+                if at_utc is not None:
+                    hist = db.execute(
+                        """SELECT * FROM ap_area_history
+                           WHERE physical_ap_id=? AND effective_at <= ?
+                           ORDER BY effective_at DESC, history_id DESC LIMIT 1""",
+                        (physical_ap_id, int(at_utc)),
+                    ).fetchone()
+                    if hist is not None:
+                        return {
+                            "area_id": hist["area_id"],
+                            "label": hist["area_label"],
+                            "site": hist["site"],
+                            "building": hist["building"],
+                            "floor": hist["floor"],
+                            "zone": hist["zone"],
+                            "source": hist["source"],
+                            "effective_at": hist["effective_at"],
+                            "reclassified_by_current_area": False,
+                            "basis_label": "수동 지정" if hist["source"] == "manual" else "엑셀 일괄 등록",
+                        }
+                cur = db.execute(
+                    "SELECT * FROM ap_area_current WHERE physical_ap_id=?",
+                    (physical_ap_id,),
                 ).fetchone()
-                if hist is not None:
+                if cur is not None:
+                    reclassified = at_utc is not None and int(cur["effective_at"]) > int(at_utc)
                     return {
-                        "area_id": hist["area_id"],
-                        "label": hist["area_label"],
-                        "site": hist["site"],
-                        "building": hist["building"],
-                        "floor": hist["floor"],
-                        "zone": hist["zone"],
-                        "source": hist["source"],
-                        "effective_at": hist["effective_at"],
-                        "reclassified_by_current_area": False,
-                        "basis_label": "수동 지정" if hist["source"] == "manual" else "엑셀 일괄 등록",
+                        "area_id": cur["area_id"],
+                        "label": cur["area_label"],
+                        "site": cur["site"],
+                        "building": cur["building"],
+                        "floor": cur["floor"],
+                        "zone": cur["zone"],
+                        "source": cur["source"],
+                        "effective_at": cur["effective_at"],
+                        "reclassified_by_current_area": reclassified,
+                        "basis_label": (
+                            "현재 구역 기준 재분류" if reclassified
+                            else ("수동 지정" if cur["source"] == "manual" else "엑셀 일괄 등록")
+                        ),
                     }
-            cur = db.execute(
-                "SELECT * FROM ap_area_current WHERE physical_ap_id=?",
-                (physical_ap_id,),
-            ).fetchone()
-            if cur is not None:
-                reclassified = at_utc is not None and int(cur["effective_at"]) > int(at_utc)
-                return {
-                    "area_id": cur["area_id"],
-                    "label": cur["area_label"],
-                    "site": cur["site"],
-                    "building": cur["building"],
-                    "floor": cur["floor"],
-                    "zone": cur["zone"],
-                    "source": cur["source"],
-                    "effective_at": cur["effective_at"],
-                    "reclassified_by_current_area": reclassified,
-                    "basis_label": (
-                        "현재 구역 기준 재분류" if reclassified
-                        else ("수동 지정" if cur["source"] == "manual" else "엑셀 일괄 등록")
-                    ),
-                }
 
         # Fallback: auto AP-name prefix rule (name-only hint, never certifies physical location).
         names = tuple(observed_names) if observed_names else ((ap_name,) if ap_name else ())
@@ -416,6 +432,107 @@ class APAreaStore:
             "reclassified_by_current_area": False,
             "basis_label": "구역 미확인",
         }
+
+    def build_batch_resolver(self):
+        """Preload current and historical assignments in 2 bulk queries for O(1) lookup.
+
+        Semantically identical to resolve(physical_ap_id, ap_name=..., at_utc=...) while
+        avoiding N+1 SQLite round-trips across large (10,000 AP x 24h) heatmap queries.
+        """
+        current_normal: dict[str, dict] = {}
+        current_reclass: dict[str, dict] = {}
+        current_eff: dict[str, int] = {}
+        history_map: dict[str, list[dict]] = {}
+        if self.db_path.is_file():
+            self._ensure_schema()
+            with self._lock, closing(self._connect()) as db:
+                for row in db.execute(
+                    "SELECT physical_ap_id, area_id, area_label, site, building, floor, zone, source, effective_at FROM ap_area_current"
+                ).fetchall():
+                    pid = row[0]
+                    src = row[7]
+                    eff = int(row[8])
+                    current_eff[pid] = eff
+                    base = {
+                        "area_id": row[1], "label": row[2], "site": row[3],
+                        "building": row[4], "floor": row[5], "zone": row[6],
+                        "source": src, "effective_at": eff,
+                    }
+                    current_normal[pid] = {
+                        **base,
+                        "reclassified_by_current_area": False,
+                        "basis_label": "수동 지정" if src == "manual" else "엑셀 일괄 등록",
+                    }
+                    current_reclass[pid] = {
+                        **base,
+                        "reclassified_by_current_area": True,
+                        "basis_label": "현재 구역 기준 재분류",
+                    }
+                for row in db.execute(
+                    """SELECT physical_ap_id, area_id, area_label, site, building, floor, zone, source, effective_at, history_id
+                       FROM ap_area_history ORDER BY physical_ap_id, effective_at DESC, history_id DESC"""
+                ).fetchall():
+                    src = row[7]
+                    history_map.setdefault(row[0], []).append({
+                        "area_id": row[1], "label": row[2], "site": row[3],
+                        "building": row[4], "floor": row[5], "zone": row[6],
+                        "source": src, "effective_at": int(row[8]),
+                        "reclassified_by_current_area": False,
+                        "basis_label": "수동 지정" if src == "manual" else "엑셀 일괄 등록",
+                    })
+
+        has_history = bool(history_map)
+        prefix_cache: dict[tuple[str, str], dict] = {}
+
+        def _resolve(physical_ap_id: str, ap_name: str | None = None, at_utc: int | None = None) -> dict:
+            if has_history and at_utc is not None:
+                hlist = history_map.get(physical_ap_id)
+                if hlist:
+                    at_i = int(at_utc)
+                    for hist in hlist:
+                        if hist["effective_at"] <= at_i:
+                            return hist
+            eff = current_eff.get(physical_ap_id)
+            if eff is not None:
+                if at_utc is not None and eff > int(at_utc):
+                    return current_reclass[physical_ap_id]
+                return current_normal[physical_ap_id]
+            inferred_site = physical_ap_id.split(":", 1)[0] if ":" in physical_ap_id else "default"
+            ckey = (inferred_site, ap_name or "")
+            cached = prefix_cache.get(ckey)
+            if cached is not None:
+                return cached
+            prefix = auto_area_prefix(ap_name) if ap_name else None
+            if prefix is not None:
+                res = {
+                    "area_id": stable_area_id(inferred_site, "", "", prefix),
+                    "label": prefix,
+                    "site": inferred_site,
+                    "building": "",
+                    "floor": "",
+                    "zone": prefix,
+                    "source": "auto_prefix",
+                    "effective_at": None,
+                    "reclassified_by_current_area": False,
+                    "basis_label": f"AP 이름 규칙 자동 분류 ({prefix} · 추정)",
+                }
+            else:
+                res = {
+                    "area_id": UNCONFIRMED_AREA_ID,
+                    "label": UNCONFIRMED_LABEL,
+                    "site": inferred_site,
+                    "building": "",
+                    "floor": "",
+                    "zone": "",
+                    "source": "unconfirmed",
+                    "effective_at": None,
+                    "reclassified_by_current_area": False,
+                    "basis_label": "구역 미확인",
+                }
+            prefix_cache[ckey] = res
+            return res
+
+        return _resolve
 
     def preview_bulk_import(
         self,

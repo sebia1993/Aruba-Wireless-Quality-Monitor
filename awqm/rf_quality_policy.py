@@ -88,9 +88,6 @@ class RFQualityPolicy:
         if not isinstance(self.history, (tuple, list)):
             raise ValueError("history must be a list")
         object.__setattr__(self, "history", tuple(self.history[-MAX_HISTORY_ENTRIES:]))
-
-    @property
-    def policy_version(self) -> str:
         core = {
             "v": self.version,
             "uw": self.util_watch, "ud": self.util_danger,
@@ -102,7 +99,11 @@ class RFQualityPolicy:
             "ss": self.sustained_min_samples, "st": self.sustained_min_seconds,
         }
         digest = hashlib.sha256(json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        return f"rfp-v1-{digest[:12]}"
+        object.__setattr__(self, "_policy_version", f"rfp-v1-{digest[:12]}")
+
+    @property
+    def policy_version(self) -> str:
+        return self._policy_version
 
     def thresholds_dict(self) -> dict:
         return {
@@ -520,35 +521,65 @@ def evaluate_zone_hourly_grade(
     - Equal-weighted AP averages are computed as reference metrics only; zone grade
       strictly follows D/V and (W+D)/V ratios (pre-rounding).
     """
-    maint_excluded = [a for a in ap_grades if a.get("grade") == "maintenance_excluded"]
-    eligible = [a for a in ap_grades if a.get("grade") != "maintenance_excluded"]
-    n_total = len(eligible)
-    valid_aps = [a for a in eligible if a.get("grade") in _GRADE_SEVERITY]
-    v_valid = len(valid_aps)
-    d_count = sum(1 for a in valid_aps if a["grade"] == "danger")
-    w_count = sum(1 for a in valid_aps if a["grade"] == "watch")
-    ok_count = sum(1 for a in valid_aps if a["grade"] == "normal_reference")
+    maint_excluded_count = 0
+    n_total = 0
+    v_valid = 0
+    d_count = 0
+    w_count = 0
+    ok_count = 0
+    mcheck_count = 0
+    transient_count = 0
+    sustained_count = 0
+    u_sum = i_sum = rnf_sum = gnf_sum = c_sum = 0.0
+    u_cnt = i_cnt = rnf_cnt = gnf_cnt = c_cnt = 0
+
+    for a in ap_grades:
+        g = a.get("grade")
+        if g == "maintenance_excluded":
+            maint_excluded_count += 1
+            continue
+        n_total += 1
+        if g == "danger":
+            v_valid += 1
+            d_count += 1
+        elif g == "watch":
+            v_valid += 1
+            w_count += 1
+        elif g == "normal_reference":
+            v_valid += 1
+            ok_count += 1
+        if a.get("measurement_check_needed"):
+            mcheck_count += 1
+        if a.get("transient_risk"):
+            transient_count += 1
+        if a.get("sustained_risk"):
+            sustained_count += 1
+        wr = a.get("worst_radio")
+        if wr:
+            uv = wr.get("util_mean")
+            if uv is not None and isfinite(uv):
+                u_sum += uv; u_cnt += 1
+            iv = wr.get("interf_mean")
+            if iv is not None and isfinite(iv):
+                i_sum += iv; i_cnt += 1
+            rv = wr.get("raw_nf_mean")
+            if rv is not None and isfinite(rv):
+                rnf_sum += rv; rnf_cnt += 1
+            gv = wr.get("grade_nf_mean")
+            if gv is not None and isfinite(gv):
+                gnf_sum += gv; gnf_cnt += 1
+            cv = wr.get("clients_mean")
+            if cv is not None and isfinite(cv):
+                c_sum += cv; c_cnt += 1
+
     held_count = n_total - v_valid
-    mcheck_count = sum(1 for a in eligible if a.get("measurement_check_needed"))
-    transient_count = sum(1 for a in eligible if a.get("transient_risk"))
-    sustained_count = sum(1 for a in eligible if a.get("sustained_risk"))
-
-    # Equal-weighted AP reference averages (each AP contributes once regardless of sample count).
-    def _eq_avg(field):
-        vals = []
-        for a in eligible:
-            wr = a.get("worst_radio") or {}
-            v = wr.get(field)
-            if v is not None and isfinite(v):
-                vals.append(v)
-        return (sum(vals) / len(vals)) if vals else None
-
+    maint_excluded = [None] * maint_excluded_count
     ref_avgs = {
-        "util_mean": _eq_avg("util_mean"),
-        "interf_mean": _eq_avg("interf_mean"),
-        "raw_nf_mean": _eq_avg("raw_nf_mean"),
-        "grade_nf_mean": _eq_avg("grade_nf_mean"),
-        "clients_mean": _eq_avg("clients_mean"),
+        "util_mean": (u_sum / u_cnt) if u_cnt else None,
+        "interf_mean": (i_sum / i_cnt) if i_cnt else None,
+        "raw_nf_mean": (rnf_sum / rnf_cnt) if rnf_cnt else None,
+        "grade_nf_mean": (gnf_sum / gnf_cnt) if gnf_cnt else None,
+        "clients_mean": (c_sum / c_cnt) if c_cnt else None,
     }
 
     coverage_pct = (v_valid / n_total * 100.0) if n_total > 0 else None

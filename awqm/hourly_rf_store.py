@@ -810,31 +810,232 @@ class HourlyRFStore:
 
         with self._lock:
             db = self._connect()
-            rows = [dict(r) for r in db.execute(f"SELECT * FROM rf_hourly_v2 WHERE {' AND '.join(where)}", params).fetchall()]
+            raw_rows = db.execute(
+                f"""SELECT hour_start, physical_ap_id, ap_name, area_id, area_label,
+                           util_sum, util_count,
+                           interf_sum, interf_count,
+                           raw_nf_sum, raw_nf_count,
+                           grade_nf_sum, grade_nf_count,
+                           zero_zero_nf_excluded, clients_sum, clients_count,
+                           scheduled_opportunities, maintenance_excluded_opportunities,
+                           risk_sample_count, transient_risk_flag, sustained_risk_flag
+                    FROM rf_hourly_v2 WHERE {' AND '.join(where)}""",
+                params,
+            ).fetchall()
 
-        # Group by (area_id, hour, physical_ap_id).
+        # Group by (area_id, hour, physical_ap_id) using compact raw tuples (zero dict overhead).
         area_meta: dict[str, dict] = {}
         area_hour_aps: dict[str, dict[int, dict[str, list]]] = {}
-        for r in rows:
-            h = (r["hour_start"] - day_zero) // 3600
+        has_resolver = callable(area_resolver)
+        for r in raw_rows:
+            h_start_val = r[0]
+            h = (h_start_val - day_zero) // 3600
             if not 0 <= h < 24:
                 continue
-            aid = r["area_id"] or "unconfirmed"
-            alabel = r["area_label"] or ("구역 미확인" if aid == "unconfirmed" else aid)
+            pid = r[1]
+            aid = r[3] or "unconfirmed"
+            alabel = r[4] or ("구역 미확인" if aid == "unconfirmed" else aid)
             reclassified = False
-            if callable(area_resolver):
-                resolved = area_resolver(r["physical_ap_id"], r["ap_name"], r["hour_start"])
+            if has_resolver:
+                resolved = area_resolver(pid, r[2], h_start_val)
                 if resolved is not None:
                     aid = resolved["area_id"]
                     alabel = resolved["label"]
                     reclassified = bool(resolved.get("reclassified_by_current_area", False))
-            meta = area_meta.setdefault(aid, {
-                "area_id": aid, "label": alabel, "aps": set(), "reclassified_by_current_area": False
-            })
-            meta["aps"].add(r["physical_ap_id"])
+            meta = area_meta.get(aid)
+            if meta is None:
+                meta = {
+                    "area_id": aid, "label": alabel, "aps": set(), "reclassified_by_current_area": False
+                }
+                area_meta[aid] = meta
+            meta["aps"].add(pid)
             if reclassified:
                 meta["reclassified_by_current_area"] = True
-            area_hour_aps.setdefault(aid, {}).setdefault(h, {}).setdefault(r["physical_ap_id"], []).append(r)
+            ah = area_hour_aps.get(aid)
+            if ah is None:
+                ah = {}
+                area_hour_aps[aid] = ah
+            hb = ah.get(h)
+            if hb is None:
+                hb = {}
+                ah[h] = hb
+            ap_list = hb.get(pid)
+            if ap_list is None:
+                hb[pid] = [r]
+            else:
+                ap_list.append(r)
+
+        # Precompute KST business-hour flags and policy constants once per query.
+        is_biz_hour = [is_kst_business_hour(day_zero, h, collection_policy) for h in range(24)]
+        uw, ud = policy.util_watch, policy.util_danger
+        iw, id_ = policy.interf_watch, policy.interf_danger
+        nw, nd = policy.noise_watch, policy.noise_danger
+        ap_min_pct = policy.ap_min_valid_pct
+        z_min_pct = policy.zone_min_valid_pct
+        z_danger_pct = policy.zone_danger_pct
+        z_watch_pct = policy.zone_watch_pct
+        z_comb_pct = policy.zone_combined_watch_pct
+        p_ver = policy.policy_version
+
+        def _eval_zone_fast(ap_map: dict[str, list]) -> dict:
+            maint_excl_aps = 0
+            n_total = 0
+            v_valid = 0
+            d_cnt = 0
+            w_cnt = 0
+            ok_cnt = 0
+            mcheck_cnt = 0
+            trans_cnt = 0
+            sust_cnt = 0
+            u_sum = i_sum = rnf_sum = gnf_sum = c_sum = 0.0
+            u_cnt = i_cnt = rnf_cnt = gnf_cnt = c_cnt = 0
+
+            for rlist in ap_map.values():
+                # Evaluate AP across its same-band radio tuples (exact match to evaluate_ap_hourly_grade).
+                ap_all_maint = True
+                ap_has_held = False
+                ap_any_mcheck = False
+                ap_any_trans = False
+                ap_any_sust = False
+                best_sev = -1
+                best_key = None
+                best_means = None
+                first_non_maint_means = None
+
+                for r in rlist:
+                    uc = r[6] or 0
+                    ic = r[8] or 0
+                    rnc = r[10] or 0
+                    gnc = r[12] or 0
+                    zex = r[13] or 0
+                    cc = r[15] or 0
+                    sched = r[16] or 0
+                    maint = r[17] or 0
+                    if r[19] or (r[18] or 0) > 0:
+                        ap_any_trans = True
+                    if r[20]:
+                        ap_any_sust = True
+
+                    um = (r[5] / uc) if uc > 0 else None
+                    im = (r[7] / ic) if ic > 0 else None
+                    rnm = (r[9] / rnc) if rnc > 0 else None
+                    gnm = (r[11] / gnc) if gnc > 0 else None
+                    cm = (r[14] / cc) if cc > 0 else None
+
+                    if sched <= 0:
+                        if maint > 0:
+                            continue
+                        ap_all_maint = False
+                        ap_has_held = True
+                        if first_non_maint_means is None:
+                            first_non_maint_means = (um, im, rnm, gnm, cm)
+                        continue
+
+                    ap_all_maint = False
+                    if first_non_maint_means is None:
+                        first_non_maint_means = (um, im, rnm, gnm, cm)
+
+                    u_pct = uc * 100.0 / sched
+                    i_pct = ic * 100.0 / sched
+                    gn_pct = gnc * 100.0 / sched
+                    if um is None or im is None or gnm is None or u_pct < ap_min_pct or i_pct < ap_min_pct or gn_pct < ap_min_pct:
+                        ap_has_held = True
+                        if (gnc == 0 and zex > 0) or (zex > 0 and gn_pct < ap_min_pct):
+                            ap_any_mcheck = True
+                        continue
+
+                    # Graded radio: severity 2=danger, 1=watch, 0=normal_reference
+                    sev = 0
+                    if um >= ud or im >= id_ or gnm > nd:
+                        sev = 2
+                    elif um >= uw or im >= iw or gnm > nw:
+                        sev = 1
+                    key = (sev, um, im, gnm)
+                    if best_key is None or key > best_key:
+                        best_key = key
+                        best_sev = sev
+                        best_means = (um, im, rnm, gnm, cm)
+
+                if ap_all_maint:
+                    maint_excl_aps += 1
+                    continue
+                n_total += 1
+                if ap_any_trans:
+                    trans_cnt += 1
+                if ap_any_sust:
+                    sust_cnt += 1
+                if ap_has_held:
+                    if ap_any_mcheck:
+                        mcheck_cnt += 1
+                    means = best_means if best_means is not None else first_non_maint_means
+                else:
+                    v_valid += 1
+                    if best_sev == 2:
+                        d_cnt += 1
+                    elif best_sev == 1:
+                        w_cnt += 1
+                    else:
+                        ok_cnt += 1
+                    means = best_means
+                if means is not None:
+                    um, im, rnm, gnm, cm = means
+                    if um is not None:
+                        u_sum += um; u_cnt += 1
+                    if im is not None:
+                        i_sum += im; i_cnt += 1
+                    if rnm is not None:
+                        rnf_sum += rnm; rnf_cnt += 1
+                    if gnm is not None:
+                        gnf_sum += gnm; gnf_cnt += 1
+                    if cm is not None:
+                        c_sum += cm; c_cnt += 1
+
+            held_cnt = n_total - v_valid
+            cov_pct = (v_valid / n_total * 100.0) if n_total > 0 else None
+            d_pct = (d_cnt / v_valid * 100.0) if v_valid > 0 else None
+            comb_pct = ((w_cnt + d_cnt) / v_valid * 100.0) if v_valid > 0 else None
+
+            if n_total == 0:
+                grade, reason = (
+                    ("maintenance_excluded", "all_aps_in_planned_maintenance")
+                    if maint_excl_aps else ("held", "no_eligible_aps")
+                )
+            elif v_valid == 0 or cov_pct < z_min_pct:
+                grade, reason = "held", "zone_coverage_below_threshold"
+            elif d_pct >= z_danger_pct:
+                grade, reason = "danger", "danger_ratio_exceeded"
+            elif d_pct >= z_watch_pct or comb_pct >= z_comb_pct:
+                grade = "watch"
+                reason = "watch_danger_ratio_exceeded" if d_pct >= z_watch_pct else "combined_ratio_exceeded"
+            else:
+                grade, reason = "normal_reference", "within_zone_reference_thresholds"
+
+            return {
+                "N": n_total,
+                "V": v_valid,
+                "D": d_cnt,
+                "W": w_cnt,
+                "normal_reference": ok_cnt,
+                "held_count": held_cnt,
+                "measurement_check_count": mcheck_cnt,
+                "maintenance_excluded_aps": maint_excl_aps,
+                "transient_risk_aps": trans_cnt,
+                "sustained_risk_aps": sust_cnt,
+                "coverage_pct": cov_pct,
+                "danger_pct": d_pct,
+                "combined_watch_danger_pct": comb_pct,
+                "reference_averages": {
+                    "util_mean": (u_sum / u_cnt) if u_cnt else None,
+                    "interf_mean": (i_sum / i_cnt) if i_cnt else None,
+                    "raw_nf_mean": (rnf_sum / rnf_cnt) if rnf_cnt else None,
+                    "grade_nf_mean": (gnf_sum / gnf_cnt) if gnf_cnt else None,
+                    "clients_mean": (c_sum / c_cnt) if c_cnt else None,
+                },
+                "policy_version": p_ver,
+                "inventory_verified": True,
+                "grade": grade,
+                "reason": reason,
+            }
 
         needle = search.strip().casefold()
         area_rows = []
@@ -844,21 +1045,20 @@ class HourlyRFStore:
             cells = []
             danger_hours = watch_hours = 0
             max_danger_pct = -1.0
+            area_hours = area_hour_aps.get(aid, {})
             for h in range(24):
                 h_start = day_zero + h * 3600
-                is_biz = is_kst_business_hour(day_zero, h, collection_policy)
-                if business_hours and not is_biz:
+                if business_hours and not is_biz_hour[h]:
                     cells.append({"hour": h, "start": h_start, "state": "excluded", "zone": None})
                     continue
                 if h > current_hour:
                     cells.append({"hour": h, "start": h_start, "state": "future", "zone": None})
                     continue
-                ap_map = area_hour_aps.get(aid, {}).get(h, {})
+                ap_map = area_hours.get(h)
                 if not ap_map:
                     cells.append({"hour": h, "start": h_start, "state": "unmeasured", "zone": None})
                     continue
-                ap_grades = [evaluate_ap_hourly_grade(rlist, policy=policy) for rlist in ap_map.values()]
-                z = evaluate_zone_hourly_grade(ap_grades, policy=policy)
+                z = _eval_zone_fast(ap_map)
                 if z["grade"] == "danger":
                     danger_hours += 1
                 elif z["grade"] == "watch":

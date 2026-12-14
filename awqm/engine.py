@@ -470,18 +470,23 @@ class Engine:
                 if s is None:continue
                 # Never relabel an expired cached snapshot as a current reading.
                 w=self.workers[name]
-                max_radio=360 if w.schedule.mode=="safe" else 90
+                if hasattr(w, "_freshness_limits"):
+                    lims = w._freshness_limits(wall)
+                    max_radio, max_anchor, max_inv, max_assoc = lims["radio"], lims["active"], lims["inventory"], lims["assoc"]
+                else:
+                    max_radio = 360 if w.schedule.mode=="safe" else 90
+                    max_anchor, max_inv, max_assoc = 150, 660, 150
                 if not 0<=wall-s.observed_at<=max_radio:continue
-                if s.anchor_at is None or not 0<=wall-s.anchor_at<=150:continue
-                if s.inventory_at is None or not 0<=wall-s.inventory_at<=660:continue
-                if s.associations is not None and (s.association_at is None or not 0<=wall-s.association_at<=150):
+                if s.anchor_at is None or not 0<=wall-s.anchor_at<=max_anchor:continue
+                if s.inventory_at is None or not 0<=wall-s.inventory_at<=max_inv:continue
+                if s.associations is not None and (s.association_at is None or not 0<=wall-s.association_at<=max_assoc):
                     s=replace(s,associations=None,association_at=None)
                 active.append(s)
                 # Strict RF correlation continues to require time-aligned association on
-                # a fresh Radio/AP snapshot (<=150s, max_skew=45s).
+                # a fresh Radio/AP snapshot (<=max_assoc, max_skew=45s).
                 assoc_for_rf=self.inventory_associations.get(name)
                 if (assoc_for_rf is not None and assoc_for_rf.generation==w.generation and not self.paused
-                    and 0<=wall-assoc_for_rf.observed_at<=150
+                    and 0<=wall-assoc_for_rf.observed_at<=max_assoc
                     and s.associations is not None and s.association_at==assoc_for_rf.observed_at):
                     aligned_tables.append(s.associations)
             # Standalone display client count uses each controller's own association schedule

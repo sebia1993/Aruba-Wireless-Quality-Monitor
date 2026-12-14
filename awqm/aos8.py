@@ -496,6 +496,9 @@ class ControllerSnapshot:
     field_until: int | None = None
     field_connection: str = ""
     field_profile: str = "safe"
+    radio_interval: int = 60
+    assoc_interval: int = 120
+    bss_interval: int = 300
 
 def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
     """Only map physical radios with unique AP MAC, AAC and matching physical Radio ID.

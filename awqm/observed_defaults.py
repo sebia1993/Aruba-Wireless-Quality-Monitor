@@ -33,12 +33,12 @@ class ObservedRadio:
     approved_at: int = 0
     valid_until: int = 253402300799
 
-    def permits(self, identity, key, observed_at, now, version_at):
+    def permits(self, identity, key, observed_at, now, version_at, *, max_version_age=660):
         if not (isinstance(identity, tuple) and len(identity) == 2
                 and isinstance(identity[0], str) and identity[0].strip()
                 and isinstance(identity[1], str) and VERSION.fullmatch(identity[1])
                 and 0 <= version_at <= observed_at <= now < self.valid_until
-                and now - version_at <= 660):
+                and now - version_at <= max_version_age):
             return False
         return self.matches_key(key)
 

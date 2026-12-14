@@ -1280,17 +1280,43 @@ class ControllerWorker:
                         and self.schedule.protection.allowed(Poll(name,60,10,3,True),self.clock())
                         and current_ap_binding(self,target,int(self.wall()))==binding)
         finally:self.lock.release()
+    def _freshness_limits(self, now: int) -> dict[str, int]:
+        """Compute cadence-aware freshness windows without inflating on CPU protection."""
+        nom = getattr(self.schedule, "nominal_interval", None)
+        if nom is None:
+            radio_iv = 180 if self.schedule.mode == "safe" else 60
+            active_iv, assoc_iv, bss_iv, inv_iv, ver_iv = 120, (300 if self.schedule.mode == "safe" else 120), 300, 600, 600
+        else:
+            radio_iv = int(nom("show ap radio-summary", now))
+            active_iv = int(nom("show ap active details", now))
+            assoc_iv = int(nom("show ap association", now))
+            bss_iv = int(nom("show ap bss-table", now))
+            inv_iv = int(nom("show ap database long", now))
+            ver_iv = int(nom("show version", now))
+        return {
+            "radio": max(360 if self.schedule.mode == "safe" else 90, int(radio_iv * 1.5)),
+            "active": max(150, active_iv + 30),
+            "assoc": max(150, assoc_iv + 30),
+            "assoc_detail": 90 if assoc_iv <= 120 else max(90, assoc_iv + 30),
+            "bss": max(330, bss_iv + 30),
+            "inventory": max(660, inv_iv + 60),
+            "version": max(660, ver_iv + 60),
+            "radio_interval": radio_iv,
+            "assoc_interval": assoc_iv,
+            "bss_interval": bss_iv,
+        }
     def _detail_target(self,job):
         now=int(self.wall())
+        lims=self._freshness_limits(now)
         if job.name==NEIGHBOR:
             b=self.latest.get("show ap bss-table");a=self.latest.get("show ap active details")
             if any(not x or x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in (b,a)):return False
-            if not 0<=now-b.observed_at<=330 or not 0<=now-a.observed_at<=150:return False
+            if not 0<=now-b.observed_at<=lims["bss"] or not 0<=now-a.observed_at<=lims["active"]:return False
             rows=[x for x in b.data if x["bssid"]==job.target and x["service"]]
             return len(rows)==1 and sum(x["name"]==rows[0]["ap_name"] and x["ip"]==rows[0]["ip"] and "A" in x["roles"] for x in a.data)==1
         if job.name.endswith("client-table"):
             r=self.latest.get("show ap active details")
-            if not r or r.generation!=self.generation or self.outcomes[r.command].status!="success" or not 0<=now-r.observed_at<=150:
+            if not r or r.generation!=self.generation or self.outcomes[r.command].status!="success" or not 0<=now-r.observed_at<=lims["active"]:
                 return False
             anchors=[a for a in r.data if a["name"]==job.target and "A" in a["roles"]]
             if len(anchors)!=1:return False
@@ -1299,19 +1325,23 @@ class ControllerWorker:
             return True
         r=self.latest.get("show ap association")
         a=self.latest.get("show ap active details")
-        if not r or not a or any(x.generation!=self.generation or self.outcomes[x.command].status!="success" or not 0<=now-x.observed_at<=150 for x in (r,a)):
+        if not r or not a or any(x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in (r,a)):
+            return False
+        if not 0<=now-r.observed_at<=lims["assoc"] or not 0<=now-a.observed_at<=lims["active"]:
             return False
         claims=[x for x in r.data if x["client_mac"]==job.target and x["active"]]
         return len(claims)==1 and sum(x["name"]==claims[0]["ap_name"] and "A" in x["roles"] for x in a.data)==1
     def _live_detail_allowed(self,job):
+        now=int(self.wall())
+        lims=self._freshness_limits(now)
         if job.name==NEIGHBOR:
-            a=self.neighbor_approval;radio=self.field_approval;now=int(self.wall())
+            a=self.neighbor_approval;radio=self.field_approval
             if not self.live_detail or not a or not a.automatic or not radio:return False
             readings=[self.latest.get(k) for k in ("show version","show ap radio-summary","show ap bss-table")]
             if any(not x or x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in readings):return False
             v,r,b=readings
-            if not (0<=now-r.observed_at<=90 and 0<=now-b.observed_at<=330):return False
-            if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at) or not a.permits(radio.tag,r.observed_at,now):return False
+            if not (0<=now-r.observed_at<=lims["radio"] and 0<=now-b.observed_at<=lims["bss"]):return False
+            if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at,max_version_age=lims["version"]) or not a.permits(radio.tag,r.observed_at,now):return False
             target=[x for x in b.data if x["bssid"]==job.target and x["service"]]
             if len(target)!=1:return False
             t=target[0];width=width_value(t["width"])
@@ -1326,7 +1356,6 @@ class ControllerWorker:
         # client approval, current version/key, and recent association/BSS
         # and RF observations are required before a CLI is sent.
         a=self.client_approval;radio=self.field_approval
-        now=int(self.wall())
         manual=self.manual_detail and job.name=="show ap debug client-table" and job.request_id.startswith("manual-")
         if job.request_id.startswith("manual-") and not manual:return False
         if not a or not (a.automatic or manual) or not radio or job.name not in ("show ap debug client-table","show ap debug client-stats"):return False
@@ -1334,8 +1363,8 @@ class ControllerWorker:
         readings=[self.latest.get(k) for k in keys]
         if any(not x or x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in readings):return False
         v,r,assoc,bss=readings
-        if not (0<=now-r.observed_at<=90 and 0<=now-assoc.observed_at<=90 and 0<=now-bss.observed_at<=330):return False
-        if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at):return False
+        if not (0<=now-r.observed_at<=lims["radio"] and 0<=now-assoc.observed_at<=lims["assoc_detail"] and 0<=now-bss.observed_at<=lims["bss"]):return False
+        if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at,max_version_age=lims["version"]):return False
         if not a.permits(radio.tag,r.observed_at,now):return False
         target=job.target
         if job.name=="show ap debug client-table" and hasattr(self,"detail_grants"):
@@ -1672,9 +1701,10 @@ class ControllerWorker:
         generation = self.generation
         if self.session is None or self.blocked or self.maintenance_requested or self.schedule.paused:
             return None
-        if inv and (inv.generation != generation or not 0 <= now - inv.observed_at <= 660):
+        lims = self._freshness_limits(int(now))
+        if inv and (inv.generation != generation or not 0 <= now - inv.observed_at <= lims["inventory"]):
             inv = None
-        if active and (active.generation != generation or not 0 <= now - active.observed_at <= 150):
+        if active and (active.generation != generation or not 0 <= now - active.observed_at <= lims["active"]):
             active = None
         if not (inv or active):
             return None
@@ -1683,7 +1713,10 @@ class ControllerWorker:
                    for name, ip, aac in active.rows] if active else []
         return ControllerSnapshot(self.controller, max(f.observed_at for f in (inv, active) if f),
                                   inventory, anchors, [], inventory_at=inv.observed_at if inv else None,
-                                  anchor_at=active.observed_at if active else None)
+                                  anchor_at=active.observed_at if active else None,
+                                  radio_interval=lims["radio_interval"],
+                                  assoc_interval=lims["assoc_interval"],
+                                  bss_interval=lims["bss_interval"])
 
     def snapshot(self,max_skew=45):
         """Each command has its own freshness contract; anchor identity is rechecked.
@@ -1703,21 +1736,24 @@ class ControllerWorker:
             # Inventory and physical anchor metadata have slower approved poll periods.
             # Never use future data or a failed refresh as authoritative current data.
             ages=[now-t for t in times]
-            # Safe mode intentionally polls radio/association more slowly.
-            radio_limit=360 if self.schedule.mode=="safe" else max_skew+45
-            limits=(660,150,radio_limit)
+            lims=self._freshness_limits(now)
+            # Safe mode and off-hours policy intentionally poll radio/association more slowly.
+            radio_limit=max(lims["radio"], max_skew+45) if self.schedule.mode!="safe" else lims["radio"]
+            limits=(lims["inventory"],lims["active"],radio_limit)
             if any(age<0 or age>limit for age,limit in zip(ages,limits)):return None
-            if abs(times[0]-radio_t)>660 or abs(times[1]-radio_t)>150:return None
+            if abs(times[0]-radio_t)>lims["inventory"] or abs(times[1]-radio_t)>lims["active"]:return None
             a=self.latest.get("show ap association")
-            assoc=a.data if a and a.generation==self.generation and self.outcomes[a.command].status=="success" and 0<=now-a.observed_at<=150 and abs(a.observed_at-radio_t)<=max_skew else None
+            assoc=a.data if a and a.generation==self.generation and self.outcomes[a.command].status=="success" and 0<=now-a.observed_at<=lims["assoc"] and abs(a.observed_at-radio_t)<=max_skew else None
             approval=self.field_approval;tag=None;until=None
             v=self.latest.get("show version")
             if (approval and v and v.generation==self.generation and self.outcomes[v.command].status=="success"
-                and approval.permits(v.data,fingerprint(self.session),radio_t,now,v.observed_at)):
-                tag=approval.tag;until=min(approval.valid_until,v.observed_at+660)
+                and approval.permits(v.data,fingerprint(self.session),radio_t,now,v.observed_at,max_version_age=lims["version"])):
+                tag=approval.tag;until=min(approval.valid_until,v.observed_at+lims["version"])
             return ControllerSnapshot(self.controller,radio_t,readings[0].data,readings[1].data,readings[2].data,assoc,
                 inventory_at=times[0],anchor_at=times[1],association_at=a.observed_at if assoc is not None else None,
-                field_tag=tag,field_until=until,field_connection=self.instance_id+":"+str(self.generation),field_profile=self.schedule.mode)
+                field_tag=tag,field_until=until,field_connection=self.instance_id+":"+str(self.generation),
+                field_profile=self.schedule.mode,radio_interval=lims["radio_interval"],
+                assoc_interval=lims["assoc_interval"],bss_interval=lims["bss_interval"])
 
 class ClusterWorkers:
     def __init__(self,workers):

@@ -212,7 +212,7 @@ class LocalManualJobsTests(unittest.TestCase):
         wall, mono = int(time.time()), time.monotonic()
         engine.wall = worker.wall = lambda: wall + minute*60
         engine.clock = worker.clock = lambda: mono + minute*60
-        for minute in range(3):
+        for minute in range(6):
             with patch("time.monotonic", worker.clock), patch("time.time", worker.wall):
                 for _ in range(40):
                     reading = worker.tick()

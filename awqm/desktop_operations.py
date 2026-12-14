@@ -368,7 +368,10 @@ class DesktopOperations:
                 "collection_failures": item.get("collection_failures"),
                 "planned_maintenance_seconds": reported_remaining_seconds(planned(prof))
                 if prof is not None and callable(planned) else None,
-                "maintenance_status": planned_st(prof) if prof is not None and callable(planned_st) else None,
+                "maintenance_status": (
+                    (lambda v: v if isinstance(v, dict) else None)(planned_st(prof))
+                    if prof is not None and callable(planned_st) else None
+                ),
                 "cpu_reply_ms": item.get("cpu_reply_ms") if item.get("running") and not item.get("stale") else None,
                 "cpu_reply_at": item.get("cpu_reply_at"),
                 "desktop_memory": ({"status":"disabled"} if prof and prof.host in disabled else

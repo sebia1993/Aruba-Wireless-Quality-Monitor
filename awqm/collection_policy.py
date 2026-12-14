@@ -88,9 +88,6 @@ class CollectionPolicy:
         if len(normalized) > MAX_HOLIDAYS:
             raise ValueError("too many holidays configured")
         object.__setattr__(self, "holidays", tuple(sorted(normalized)))
-
-    @property
-    def policy_version(self) -> str:
         payload = {
             "v": self.version,
             "start": self.business_start_hour,
@@ -102,7 +99,11 @@ class CollectionPolicy:
             "holidays": list(self.holidays),
         }
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-        return f"cp-v1-{digest[:12]}"
+        object.__setattr__(self, "_policy_version", f"cp-v1-{digest[:12]}")
+
+    @property
+    def policy_version(self) -> str:
+        return self._policy_version
 
     @property
     def offhours_ratio(self) -> float:

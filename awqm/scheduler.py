@@ -129,17 +129,28 @@ class Scheduler:
             if due > now + new_iv:
                 self.due[name] = now + new_iv
 
+    def nominal_interval(self, command: str, wall_ts: float | None = None) -> float:
+        """Scheduled interval for *command* under active mode & KST policy (excluding CPU backoff)."""
+        p = self.polls.get(command)
+        if p is None:
+            return 60.0
+        base = float(p.interval)
+        if self.mode == "safe":
+            if p.name == "show ap radio-summary":
+                base = max(base, 180.0)
+            if p.name == "show ap association":
+                base = max(base, 300.0)
+        if self.policy is not None:
+            ts = wall_ts if wall_ts is not None else (self.wall() if self.wall is not None else None)
+            if ts is not None:
+                from .collection_policy import PROTECTED_CADENCE_COMMANDS, scale_command_interval
+                if p.name not in PROTECTED_CADENCE_COMMANDS:
+                    scaled_base = base * (self.policy.business_interval / 60.0)
+                    base = float(scale_command_interval(scaled_base, ts, self.policy, command=p.name))
+        return base
+
     def interval(self,p,now):
-        base=p.interval
-        if self.mode=="safe":
-            if p.name=="show ap radio-summary":base=max(base,180)
-            if p.name=="show ap association":base=max(base,300)
-        if self.policy is not None and self.wall is not None:
-            from .collection_policy import PROTECTED_CADENCE_COMMANDS, scale_command_interval
-            if p.name not in PROTECTED_CADENCE_COMMANDS:
-                # Scale nominal interval relative to 60s baseline and active KST business/offhours policy.
-                scaled_base = base * (self.policy.business_interval / 60.0)
-                base = scale_command_interval(scaled_base, self.wall(), self.policy, command=p.name)
+        base=self.nominal_interval(p.name)
         if self.protection.effective(now) in ("limited","unknown"):
             base*=2 if p.name!="show cpuload" else 1
         return base

@@ -353,10 +353,10 @@ def open_advanced(page):
     settings=page.locator('#nav [data-view="settings"]')
     settings.click()
     expect(settings).to_have_attribute("aria-current","page")
-    expand_advanced_settings(page)
-    advanced = page.locator('[data-settings-tab="advanced"]')
-    advanced.click()
-    expect(advanced).to_have_attribute("aria-pressed","true")
+    data_tab = page.locator('[data-settings-tab="data"]')
+    data_tab.click()
+    expect(data_tab).to_have_attribute("aria-pressed","true")
+    page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
 
 
 def cross_menu_search(page):
@@ -580,7 +580,7 @@ def browser_test(output, display_channels=()):
                             page.locator('#nav [data-view="observations"]').click()
                             page.locator('#obs-hub button[data-obs-tab="ap"]').click()
                             expect(page.locator('#obs-hub [role="tab"]')).to_have_text(
-                                ["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
+                                ["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
                             page.locator('#obs-hub button[data-obs-tab="radios"]').click()
                             table=page.locator("#obs-hub .obs-hub-body .table-wrap tbody tr")
                             expect(table).to_have_count(50)
@@ -671,7 +671,7 @@ def browser_test(output, display_channels=()):
                             require(actual_csv==expected_csv,"native CSV bytes differ from HTTPS response")
                             result["scenarios"][f"{width}x{height}-{theme}-csv"]="pass"
                             page.locator("#close").click()
-                            page.locator('#obs-hub button[data-obs-tab="client"]').click()
+                            page.locator('#quality-client').click()
                             expect(page.locator("#detail")).to_be_hidden()
                             expect(page.locator("#detailBody")).to_be_empty()
                             disclosure=page.locator('#obs-hub [data-diagnostic-note="client-observation"]')
@@ -687,7 +687,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub")).to_contain_text("현장 미검증")
                             page.locator("#obs-hub-query").fill("DEMO-BROWSER-0102")
                             page.locator('#obs-hub .obs-hub-filters button[type="submit"]').click()
-                            page.locator('#obs-hub button[data-obs-tab="ap"]').click()
+                            page.locator('#quality-ap').click()
                             expect(page.locator("#obs-hub-query")).to_have_value("")
                             page.locator('#obs-hub button[data-obs-tab="radios"]').click()
                             expect(page.locator("#obs-hub-query")).to_have_value("DEMO-BROWSER-0001")
@@ -697,7 +697,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                                "RF 확인 후보 전체", "정식 장애 이력", "AP 행 사건", "수동 조사"])
+                                "RF 확인 후보 전체", "정식 장애 이력", "AP 행 사건", "공통 원인 분석", "수동 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.
@@ -737,7 +737,9 @@ def browser_test(output, display_channels=()):
                             cross_menu_search(page)
                             result["scenarios"][f"{width}x{height}-{theme}-global-search-client-detail"]="pass"
                             page.locator('#nav [data-view="settings"]').click()
-                            expect(page.locator('[data-settings-tab="advanced"]')).to_be_hidden()
+                            expect(page.locator('[data-settings-tab="advanced"]')).to_have_count(0)
+                            page.locator('[data-settings-tab="data"]').click()
+                            expect(page.get_by_role("button",name="관리자 상태 화면 열기",exact=True)).to_have_count(0)
                             expect(page.locator("#search")).to_be_disabled()
                             expect(page.locator("#selected-history")).to_have_count(0)
                             expect(page.get_by_role("button",name="관리자 상태 조회",exact=True)).to_have_count(0)

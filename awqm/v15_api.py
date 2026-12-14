@@ -336,10 +336,7 @@ class V15Services:
         page = int(params.get("page") or 1)
         size = int(params.get("size") or 50)
         search = str(params.get("search") or "")
-        store = self.area_store
-
-        def resolver(pid, ap_name, at_utc):
-            return store.resolve(pid, ap_name=ap_name, at_utc=at_utc)
+        resolver = self.area_store.build_batch_resolver()
 
         return self.hourly_rf.query_area_24h_heatmap(
             day_start,
@@ -365,10 +362,7 @@ class V15Services:
         biz = str(params.get("business_hours", "")).lower() in ("1", "true", "yes")
         page = int(params.get("page") or 1)
         size = int(params.get("size") or 100)
-        store = self.area_store
-
-        def resolver(pid, ap_name, at_utc):
-            return store.resolve(pid, ap_name=ap_name, at_utc=at_utc)
+        resolver = self.area_store.build_batch_resolver()
 
         return self.hourly_rf.query_ap_24h_heatmap(
             day_start,
@@ -633,11 +627,12 @@ class V15Services:
         area_totals: dict[str, int] = {}
 
         if not collected:
+            area_resolve = self.area_store.build_batch_resolver()
             # Pull open/recent v1.5 Hang incidents (both auto and manual VOC reports)
             for inc in self.hang_investigations.list_incidents(limit=300):
                 if inc.get("state") == "RECOVERED_CONFIRMED":
                     continue
-                area = self.area_store.resolve(inc["physical_ap_id"], ap_name=inc.get("ap_name") or "")
+                area = area_resolve(inc["physical_ap_id"], ap_name=inc.get("ap_name") or "")
                 collected.append({
                     "physical_ap_id": inc["physical_ap_id"],
                     "ap_name": inc.get("ap_name") or inc["physical_ap_id"],
@@ -657,13 +652,17 @@ class V15Services:
                     snap = store.snapshot()
                     seen_wlc_aps: dict[str, set[str]] = {}
                     seen_area_aps: dict[str, set[str]] = {}
+                    seen_ap_areas: dict[str, str] = {}
                     for r in snap.get("radios", ()):
                         ap_id = str(r.get("ap_id") or "")
                         wlc = str(r.get("controller") or "")
                         if ap_id and wlc:
                             seen_wlc_aps.setdefault(wlc, set()).add(ap_id)
-                            area = self.area_store.resolve(ap_id, ap_name=str(r.get("ap_name") or ""))
-                            aid = area.get("area_id") or ""
+                            aid = seen_ap_areas.get(ap_id)
+                            if aid is None:
+                                area = area_resolve(ap_id, ap_name=str(r.get("ap_name") or ""))
+                                aid = area.get("area_id") or ""
+                                seen_ap_areas[ap_id] = aid
                             if aid:
                                 seen_area_aps.setdefault(aid, set()).add(ap_id)
                     wlc_totals = {k: len(v) for k, v in seen_wlc_aps.items()}
@@ -672,7 +671,7 @@ class V15Services:
                         if inc.get("closed_at") is not None:
                             continue
                         ap_id = str(inc.get("ap_id") or inc.get("radio_id") or "")
-                        area = self.area_store.resolve(ap_id, ap_name=str(inc.get("ap_name") or ""))
+                        area = area_resolve(ap_id, ap_name=str(inc.get("ap_name") or ""))
                         collected.append({
                             "physical_ap_id": ap_id,
                             "ap_name": str(inc.get("ap_name") or ap_id),
