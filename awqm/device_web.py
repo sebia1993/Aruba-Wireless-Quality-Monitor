@@ -148,6 +148,9 @@ class DeviceWeb:
                 differentiated=bool(self.profiles.quiet_collection()),
             )
         if issubclass(type(self.monitor), DeviceMonitor):
+            from .controller_maintenance import PersistentMaintenanceStore
+            if getattr(self.monitor, "_maintenance_store", None) is None and monitor is None:
+                self.monitor._maintenance_store = PersistentMaintenanceStore(self.profiles.root)
             if monitor is None or self._collection_policy_file.exists():
                 self.monitor.configure_collection_policy(self.collection_policy)
             else:

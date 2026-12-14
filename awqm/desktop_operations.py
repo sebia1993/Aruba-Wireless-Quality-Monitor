@@ -44,6 +44,15 @@ class DesktopOperations:
         self._focus_lock = RLock()
         self._focus_handles = {}
         self._focus_epoch = token_hex(16)
+        self._v15 = None
+
+    @property
+    def v15(self):
+        with self._lock:
+            if self._v15 is None:
+                from .v15_api import V15Services
+                self._v15 = V15Services(self.root, self.root / "data", owner="desktop")
+            return self._v15
 
     def _metadata_path(self, name):
         root = _safe_user_root(self.root / "data").parent
@@ -321,6 +330,7 @@ class DesktopOperations:
         # tray_metadata copies fixed fields only, never polls a controller or loads table bodies.
         monitor = self.devices.monitor
         planned = getattr(monitor, "planned_maintenance_remaining", None)
+        planned_st = getattr(monitor, "planned_maintenance_status", None)
         metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
         indexed = {r["id"]: r for r in metadata or ()}
         cadence = getattr(self.devices, "interval", None)
@@ -353,9 +363,12 @@ class DesktopOperations:
                 "cpu_interval_seconds": cadence,
                 "collection_success": item.get("collection_success"),
                 "collection_timeline": item.get("collection_timeline"),
+                "collection_schedule_summary": item.get("collection_schedule_summary"),
+                "collection_schedule_bins": item.get("collection_schedule_bins"),
                 "collection_failures": item.get("collection_failures"),
                 "planned_maintenance_seconds": reported_remaining_seconds(planned(prof))
                 if prof is not None and callable(planned) else None,
+                "maintenance_status": planned_st(prof) if prof is not None and callable(planned_st) else None,
                 "cpu_reply_ms": item.get("cpu_reply_ms") if item.get("running") and not item.get("stale") else None,
                 "cpu_reply_at": item.get("cpu_reply_at"),
                 "desktop_memory": ({"status":"disabled"} if prof and prof.host in disabled else
@@ -699,6 +712,8 @@ class DesktopOperations:
             if path.path==AP_DETAIL_READ and "fields" in request:
                 raise ValueError("AP detail read does not accept action fields")
             return host.dispatch(path,request.get("fields"))
+        if path.path.startswith("/api/v15/"):
+            return self._handle_v15(path, request)
         if "fields" in request:
             if path.query:
                 raise ValueError("Invalid form")
@@ -1002,3 +1017,90 @@ class DesktopOperations:
             value = self.interests.remove("desktop-user", ident, view)
         self.record("interest_remove" if route.endswith("/remove") else "interest_add", ident)
         return 200, value
+
+    def _known_aps_map(self) -> dict:
+        view = self.diagnostics.view()
+        snap = view.store.snapshot() if hasattr(view, "store") else {}
+        out = {}
+        for r in snap.get("radios", ()):
+            ap_id = r.get("ap_id")
+            if ap_id and ap_id not in out:
+                site = ap_id.split(":", 1)[0] if ":" in ap_id else "default"
+                mac = ap_id.split(":", 1)[1] if ":" in ap_id else ""
+                out[ap_id] = {"wired_mac": mac, "ap_name": r.get("ap_name", ""), "site": site}
+        return out
+
+    def _handle_v15(self, path, request):
+        import json as _json
+        from urllib.parse import parse_qs
+
+        route = path.path
+        params = {k: v[-1] for k, v in parse_qs(path.query, keep_blank_values=True).items() if v}
+        body = None
+        if "json" in request and isinstance(request["json"], dict):
+            body = request["json"]
+        elif "fields" in request and isinstance(request["fields"], dict):
+            f = request["fields"]
+            body = _json.loads(f["payload"]) if "payload" in f else dict(f)
+
+        if route == "/api/v15/hourly-rf" and body is None:
+            return 200, self.v15.query_hourly_rf(params)
+        if route == "/api/v15/area-heatmap" and body is None:
+            return 200, self.v15.query_area_heatmap(params)
+        if route == "/api/v15/ap-heatmap" and body is None:
+            return 200, self.v15.query_ap_heatmap(params)
+        if route == "/api/v15/rf-policy":
+            if body is None:
+                return 200, {"ok": True, "policy": self.v15.rf_policy().to_dict()}
+            res = self.v15.update_rf_policy(body, actor="desktop-user")
+            self.record("desktop_rf_policy_changed", res["policy"]["policy_version"])
+            return 200, res
+        if route == "/api/v15/collection-policy":
+            if body is None:
+                return 200, {"ok": True, "policy": self.devices.collection_policy.to_dict(), "cadence": self.devices.collection_cadence()}
+            return 200, self.devices.dispatch({"action": "collection_policy", "policy": body})
+        if route == "/api/v15/areas" and body is None:
+            return 200, {"ok": True, "assignments": self.v15.area_store.list_assignments()}
+        if route == "/api/v15/areas/assign" and body is not None:
+            saved = self.v15.area_store.set_assignment(
+                physical_ap_id=str(body.get("physical_ap_id") or ""),
+                site=str(body.get("site") or "default"),
+                building=str(body.get("building") or ""),
+                floor=str(body.get("floor") or ""),
+                zone=str(body.get("zone") or ""),
+                source="manual",
+                actor="desktop-user",
+                wired_mac=str(body.get("wired_mac") or ""),
+                ap_name=str(body.get("ap_name") or ""),
+            )
+            return 200, {"ok": True, "assignment": saved}
+        if route == "/api/v15/areas/remove" and body is not None:
+            removed = self.v15.area_store.remove_assignment(str(body.get("physical_ap_id") or ""))
+            return 200, {"ok": True, "removed": removed}
+        if route == "/api/v15/areas/import-preview" and body is not None:
+            return 200, {"ok": True, "preview": self.v15.preview_area_import(body, known_aps=self._known_aps_map())}
+        if route == "/api/v15/areas/import-apply" and body is not None:
+            return 200, self.v15.apply_area_import(body, known_aps=self._known_aps_map(), actor="desktop-user")
+        if route == "/api/v15/areas/export.csv" and body is None:
+            return 200, {"ok": True, "filename": "awqm-ap-areas.csv", "csv": self.v15.area_store.export_csv()}
+        if route == "/api/v15/collection-schedule" and body is None:
+            ctrls = self._controller_status()
+            wlc_id = params.get("id")
+            if wlc_id:
+                ctrls = [c for c in ctrls if c["id"] == wlc_id]
+            return 200, {
+                "ok": True,
+                "controllers": [
+                    {
+                        "id": c["id"],
+                        "hostname": c.get("hostname"),
+                        "summary": c.get("collection_schedule_summary"),
+                        "bins": c.get("collection_schedule_bins"),
+                        "maintenance_status": c.get("maintenance_status"),
+                    }
+                    for c in ctrls
+                ],
+            }
+        if route == "/api/v15/self-diagnostics" and body is None:
+            return 200, self.v15.self_diag.snapshot()
+        return 404, {"error": "unknown_v15_route"}

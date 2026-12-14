@@ -20,15 +20,26 @@ def area_prefix(name):
     return canonical.rsplit("-",1)[0] if _AREA_RE.fullmatch(canonical) else None
 
 
-def ap_area(view, record):
-    labels = {area_prefix(name) for name in record.get("observed_names") or (record["ap_name"],)}
+def ap_area(view, record, *, area_store=None):
+    site = record["physical_id"].split(":", 1)[0]
     controllers = tuple(dict.fromkeys(record.get("controllers") or (record["controller"],)))
-    if len(labels) != 1 or None in labels or len(controllers) != 1:
-        return view.token("operator-area-other"), "기타 구역", ""
+    slot_label = controllers[0] if len(controllers) == 1 else (",".join(controllers) if controllers else "")
+    if area_store is not None:
+        resolved = area_store.resolve(
+            record["physical_id"],
+            ap_name=record.get("ap_name"),
+            observed_names=record.get("observed_names") or (record["ap_name"],),
+            site=site,
+        )
+        if resolved["source"] in ("manual", "excel_import"):
+            return view.token("operator-area-v2\0" + resolved["area_id"]), resolved["label"], slot_label or "multi"
+    labels = {area_prefix(name) for name in record.get("observed_names") or (record["ap_name"],)}
+    if len(labels) != 1 or None in labels:
+        return view.token("operator-area-other"), "구역 미확인", ""
     label = next(iter(labels))
-    site = record["physical_id"].split(":",1)[0]
-    slot = controllers[0]
-    return view.token("operator-area\0"+site+"\0"+slot+"\0"+label), label, slot
+    # V141-05: Area key is scoped to (site, label), independent of WLC slot,
+    # so failover APs observed across multiple WLCs keep their area.
+    return view.token("operator-area\0" + site + "\0" + label), label, slot_label or "multi"
 
 
 def _live_channel(row, band, channel, at=None):
@@ -41,19 +52,28 @@ def current_channel_rows(ap, band, channel, at=None):
     return [row for row in ap["_radios"] if _live_channel(row, band, channel, at)]
 
 
-def area_groups(view, matched, records, selected, *, hidden, channel, channel_at):
-    """Accurate counts over admitted APs before the page is cut."""
+def area_groups(view, matched, records, selected, *, hidden, channel, channel_at, area_store=None, area_search="", area_page=None, area_size=None):
+    """Accurate counts over admitted APs before the page is cut (no 120-area truncation)."""
+    unconfirmed_id = view.token("operator-area-other")
     areas, by_group = {}, {}
     for item in matched:
-        record=records[item["id"]]
-        ident, label, slot = ap_area(view, record)
+        record = records[item["id"]]
+        ident, label, slot = ap_area(view, record, area_store=area_store)
+        is_unconfirmed = ident == unconfirmed_id or not slot
         if channel is not None and (ident != selected or item["maintenance_id"] in hidden):
             continue
         group = areas.get(ident)
         if group is None:
-            group = areas[ident] = {"id":ident,"label":label,"controller":slot,
-                                    "total":0,"attention":0,"measured":0,"top_client_reference":None,
-                                    "rf_counts":dict(normal=0, watch=0, congestion=0, unknown=0, maintenance=0)}
+            group = areas[ident] = {
+                "id": ident, "label": label, "controller": "" if is_unconfirmed else slot,
+                "unconfirmed": is_unconfirmed,
+                "controllers": set(),
+                "total": 0, "attention": 0, "measured": 0, "top_client_reference": None,
+                "rf_counts": dict(normal=0, watch=0, congestion=0, unknown=0, maintenance=0),
+            }
+        for c in (record.get("controllers") or (record.get("controller"),)):
+            if c:
+                group["controllers"].add(c)
         group["total"] += 1
         level = item["operator_reading"].get("level")
         bucket = ("maintenance" if item["maintenance_id"] in hidden else
@@ -62,39 +82,53 @@ def area_groups(view, matched, records, selected, *, hidden, channel, channel_at
         if bucket in ("normal", "watch", "congestion"):
             group["measured"] += 1
             group["attention"] += bucket in ("watch", "congestion")
-        # The table already supplies a scoped, complete same-owner Radio count.
-        # Do not rank missing, maintained, mixed-area or channel-only observations.
         candidate = item["operator_reading"].get("client_reference")
-        if slot and channel is None and bucket != "maintenance" and candidate is not None:
+        if not is_unconfirmed and channel is None and bucket != "maintenance" and candidate is not None:
             best = group["top_client_reference"]
             name = item["ap_name"]
             rank = (-candidate["clients"], name.casefold(), name)
             if best is None or rank < (-best["clients"], best["ap_name"].casefold(), best["ap_name"]):
-                group["top_client_reference"] = {"ap_name":name, **candidate}
-        by_group.setdefault(ident,[]).append(item)
+                group["top_client_reference"] = {"ap_name": name, **candidate}
+        by_group.setdefault(ident, []).append(item)
     for group in areas.values():
+        ctrls = sorted(group.pop("controllers"))
+        if not group["unconfirmed"]:
+            group["controller"] = ctrls[0] if len(ctrls) == 1 else ", ".join(ctrls)
         if not group["measured"]:
             group["attention"] = None
-    ordered=sorted(areas.values(), key=lambda g: (not g["controller"], -(g["attention"] or 0),
-                                                  g["label"],g["controller"],g["id"]))
-    active=selected if selected in areas else (ordered[0]["id"] if ordered and channel is None else "")
-    visible=ordered[:AREA_LIMIT]
-    visible_ids={g["id"] for g in visible}
-    for group in ordered:
-        if group["id"] not in visible_ids and (group["id"]==active or not group["controller"]):
-            visible.append(group)
-    return ({"groups":visible,"selected":active,"scope_groups":len(ordered),
-             "matched_total":sum(g["total"] for g in ordered),"channel":channel,"channel_at":channel_at},
+    ordered = sorted(areas.values(), key=lambda g: (
+        g["unconfirmed"], -(g["attention"] or 0), g["label"], g["controller"], g["id"],
+    ))
+    needle = (area_search or "").strip().casefold()
+    if needle:
+        filtered = [g for g in ordered if needle in g["label"].casefold() or needle in g["controller"].casefold()]
+    else:
+        filtered = ordered
+    active = selected if selected in areas else (filtered[0]["id"] if filtered and channel is None else "")
+    if area_page is not None and area_size is not None:
+        p = max(1, int(area_page))
+        s = max(1, min(500, int(area_size)))
+        visible = filtered[(p - 1) * s : p * s]
+        visible_ids = {g["id"] for g in visible}
+        if active and active not in visible_ids and active in areas:
+            visible.append(areas[active])
+    else:
+        # V141-05: Never drop areas beyond 120; return full ordered list.
+        visible = list(filtered)
+    return ({"groups": visible, "selected": active, "scope_groups": len(ordered),
+             "filtered_groups": len(filtered),
+             "matched_total": sum(g["total"] for g in ordered), "channel": channel, "channel_at": channel_at},
             by_group.get(active, []))
 
 
-def area_filter_chips(view, matched, records, selected, *, available):
+def area_filter_chips(view, matched, records, selected, *, available, area_store=None):
     """Bounded AP name filters computed from scoped physical rows, before paging."""
+    unconfirmed_id = view.token("operator-area-other")
     groups = {}
     if available:
         for row in matched:
-            ident, label, slot = ap_area(view, records[row["id"]])
-            if slot:
+            ident, label, slot = ap_area(view, records[row["id"]], area_store=area_store)
+            if ident != unconfirmed_id and slot:
                 group = groups.setdefault(ident, {"id": ident, "label": label, "controller": slot, "rows": []})
                 group["rows"].append(row)
     eligible = sorted((g for g in groups.values() if len(g["rows"]) >= 2),
@@ -113,13 +147,16 @@ def area_filter_chips(view, matched, records, selected, *, available):
     return payload, [row for row in matched if row["id"] in active_ids]
 
 
-def cochannel_reference(view, target, records, *, excluded, maintenance_id):
+def cochannel_reference(view, target, records, *, excluded, maintenance_id, area_store=None):
     """Corroborating same-cycle reuse only; never infer interference causation."""
-    ident, label, slot = ap_area(view, target)
-    if not slot or maintenance_id(view,target["physical_id"]) in excluded:
+    unconfirmed_id = view.token("operator-area-other")
+    ident, label, slot = ap_area(view, target, area_store=area_store)
+    if ident == unconfirmed_id or not slot or maintenance_id(view, target["physical_id"]) in excluded:
         return None
-    peers=[ap for ap in records if ap["id"]!=target["id"] and ap_area(view,ap)[0]==ident
-           and maintenance_id(view,ap["physical_id"]) not in excluded]
+    target_ctrl = target.get("controller")
+    peers = [ap for ap in records if ap["id"] != target["id"] and ap_area(view, ap, area_store=area_store)[0] == ident
+             and (not target_ctrl or ap.get("controller") == target_ctrl)
+             and maintenance_id(view, ap["physical_id"]) not in excluded]
     if not peers:
         return None
     candidates = []

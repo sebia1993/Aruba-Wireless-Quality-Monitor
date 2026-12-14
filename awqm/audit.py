@@ -14,7 +14,9 @@ from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT
 EVENTS=frozenset(("login","denied","logout","collection_reauth","reauth_denied","history","report_download","export_csv","export_html","admin_status","incident_detail","incident_as_of","client_view","incident_summary","incident_csv","incident_html","neighbor_view","ap_radio_view","ap_inventory_search","association_history","selected_history","cl02_history","cl02_csv","cl02_html","manual_job_request","manual_job_cancel","manual_diagnostic_preset","manual_investigation","manual_investigation_csv","manual_investigation_html","interest_list","interest_add","interest_remove","rf_radio_detail","rf_export_xlsx","rf_export_html","rf_export_csv","wlc_pause_requested","wlc_resume_requested")) | frozenset(AUDIT_EVENTS.values())
 
 DESKTOP_SETTINGS_EVENTS = frozenset({
-    "desktop_interval_changed", "desktop_quiet_collection_changed", "desktop_alerts_changed", "desktop_wlc_metadata_restored",
+    "desktop_interval_changed", "desktop_quiet_collection_changed", "desktop_alerts_changed",
+    "desktop_wlc_metadata_restored", "desktop_rf_policy_changed", "desktop_collection_stopped",
+    "desktop_collection_started", "desktop_area_updated", "desktop_backup_restored",
 })
 BACKUP_EVENT = "verified_backup_completed"
 EVENTS |= DESKTOP_SETTINGS_EVENTS | {BACKUP_EVENT, UNDO_AUDIT_EVENT}
@@ -24,7 +26,12 @@ SETTINGS_EVENTS = tuple(sorted(set(AUDIT_EVENTS.values()) | DESKTOP_SETTINGS_EVE
 }))
 SETTINGS_AUDIT_LIMIT = 50
 
-EVENTS = EVENTS | {"hang_detail", "hang_export", "hang_operator_action", "hang_policy", "hang_role_recheck", "hang_connection_probe", "hang_host_trust"}
+EVENTS = EVENTS | {
+    "hang_detail", "hang_export", "hang_operator_action", "hang_policy",
+    "hang_role_recheck", "hang_connection_probe", "hang_host_trust",
+    "rf_policy_changed", "area_updated", "ap_reboot_requested", "ap_reboot_executed",
+    "ap_reboot_resolved", "control_account_updated", "collection_policy_changed",
+}
 
 class AuditLog:
     def __init__(self,path,clock=time.time):

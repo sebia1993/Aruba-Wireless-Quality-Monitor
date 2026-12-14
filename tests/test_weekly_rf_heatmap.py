@@ -37,13 +37,13 @@ class WeeklyRfHeatmapTests(unittest.TestCase):
             self.assertIsNone(hrs[hour]["congested_percent"])
 
     def test_business_hours_filtered_kst_and_hours_do_not_cross_day(self):
-        rows = [(FRIDAY+hour*HOUR, 9, 2) for hour in (8,9,17,18)]
+        rows = [(FRIDAY+hour*HOUR, 9, 2) for hour in (7,8,16,17)]
         rows += [(FRIDAY+DAY+10*HOUR, 3601, 90)]
         grid = weekly_heatmap(SUNDAY, rows, business_hours=True)
         hours=grid["days"][4]["hours"]
-        self.assertEqual([hours[hr]["state"] for hr in (8,9,17,18)],
+        self.assertEqual([hours[hr]["state"] for hr in (7,8,16,17)],
                          ["excluded","observed","observed","excluded"])
-        self.assertEqual(hours[9]["congested_percent"],22.2)
+        self.assertEqual(hours[8]["congested_percent"],22.2)
         self.assertEqual(grid["days"][5]["hours"][10]["state"],"excluded")
         self.assertEqual(grid["coverage"]["eligible_hours"],45)
 

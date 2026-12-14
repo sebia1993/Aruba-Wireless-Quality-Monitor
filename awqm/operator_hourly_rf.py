@@ -5,35 +5,42 @@ This is not the formal incident ledger, a long-term store, or a proof of coverag
 from threading import RLock
 import re
 
+from .collection_policy import (
+    DEFAULT_POLICY,
+    is_kst_business_hour as _policy_business_hour,
+    kst_business_windows as _policy_business_windows,
+)
 from .model import number
 from .radio_attention import REFERENCE_THRESHOLDS
+from .rf_quality_policy import DEFAULT_RF_POLICY, is_simultaneous_zero_nf_danger
 
 
 def kst_day(seconds):
     return (seconds + 32400) // 86400 * 86400 - 32400
 
 
-def kst_business_hour(day_start, hour):
-    """0900 inclusive through 1800 exclusive on KST Monday to Friday."""
-    local_day = (day_start + 32400) // 86400
-    return (local_day + 3) % 7 < 5 and 9 <= hour < 18
+def kst_business_hour(day_start, hour, policy=DEFAULT_POLICY):
+    """Unified KST business hours (default 08:00 inclusive through 17:00 exclusive on non-holiday weekdays)."""
+    return _policy_business_hour(day_start, hour, policy)
 
 
-def kst_business_windows(start, end):
-    """Chronological clipped weekday windows, with an exclusive end."""
-    for day in range(kst_day(start), end, 86400):
-        if kst_business_hour(day, 9):
-            lo, hi = max(start, day+9*3600), min(end,day+18*3600)
-            if lo < hi:
-                yield lo, hi
+def kst_business_windows(start, end, policy=DEFAULT_POLICY):
+    """Chronological clipped weekday (non-holiday) business windows, with an exclusive end."""
+    return _policy_business_windows(start, end, policy)
 
 
-def _level(row):
+def _level(row, policy=DEFAULT_RF_POLICY):
+    u = number(row.get("utilization"), 0, 100)
+    i = number(row.get("interference"), 0, 100)
+    n = number(row.get("noise"), -130, 0)
+    if u is None or i is None or n is None:
+        return None
+    # FIX-01 / UI-015: simultaneous 0% util & 0% interf with NF danger is held (measurement_check_needed),
+    # excluded from danger/normal reference counts.
+    if is_simultaneous_zero_nf_danger(u, i, n, policy=policy):
+        return None
     levels = []
-    for key, bounds in (("utilization", (0, 100)), ("interference", (0, 100)), ("noise", (-130, 0))):
-        value = number(row.get(key), *bounds)
-        if value is None:
-            return None
+    for key, value in (("utilization", u), ("interference", i), ("noise", n)):
         level = 0
         for severity, which in ((2, "danger"), (1, "watch")):
             limit = REFERENCE_THRESHOLDS[key][which]

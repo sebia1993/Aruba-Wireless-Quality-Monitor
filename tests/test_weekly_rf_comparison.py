@@ -58,12 +58,12 @@ class WeeklyRfComparisonTests(unittest.TestCase):
 
     def test_business_hours_include_9_exclude_18(self):
         elapsed=19*HOUR
-        slots=tuple(range(8,19))
-        cur=[(MONDAY+h*HOUR,60,30 if 9<=h<18 else 60) for h in slots]
-        prev=[(PREVIOUS+h*HOUR,60,15 if 9<=h<18 else 1) for h in slots]
+        slots=tuple(range(7,18))
+        cur=[(MONDAY+h*HOUR,60,30 if 8<=h<17 else 60) for h in slots]
+        prev=[(PREVIOUS+h*HOUR,60,15 if 8<=h<17 else 1) for h in slots]
         result=compare_weekly_rf(MONDAY+elapsed,cur,prev,business_hours=True)
         self.assertEqual((result["coverage"]["eligible_hours"],result["change_percent"]),(9,100.0))
-        early=compare_weekly_rf(MONDAY+9*HOUR,(),(),business_hours=True)
+        early=compare_weekly_rf(MONDAY+8*HOUR,(),(),business_hours=True)
         self.assertEqual(early["status"],"no_eligible_hours")
 
     def test_unaligned_future_and_duplicate(self):

@@ -487,7 +487,7 @@ class RFLiveIntegrationTests(unittest.TestCase):
         from urllib.parse import urlsplit
         from datetime import timezone
 
-        morning = int(datetime(2026,12,11,0,0,tzinfo=timezone.utc).timestamp())  # Fri 09:00 KST
+        morning = int(datetime(2026,12,10,23,0,tzinfo=timezone.utc).timestamp())  # Fri 08:00 KST
         with tempfile.TemporaryDirectory() as td, Store(Path(td)/"data",mode="diagnostic") as store:
             rf=RFStore(store)
             targets={slot:TARGETS_6[slot] for slot in GROUP_B}
@@ -516,7 +516,7 @@ class RFLiveIntegrationTests(unittest.TestCase):
                 payload=render()[2]
                 text=payload.decode("utf-8-sig") if fmt=="csv" else str(
                     _read_xlsx_sheet_cells(payload,1)+_read_xlsx_sheet_cells(payload,2))
-                self.assertIn("평일 09:00~18:00 KST",text)
+                self.assertIn("평일 08:00~17:00 KST",text)
                 self.assertIn("ON-HOURS",text)
                 self.assertNotIn("OFF-HOURS",text)
             for invalid in ("&biz_hours=0","&biz_hours=1&biz_hours=1"):

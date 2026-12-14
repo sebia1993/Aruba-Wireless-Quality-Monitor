@@ -45,6 +45,7 @@ OBSERVATION_ATTENTION_STATUSES = (
     "danger",
     "watch",
     "normal_reference",
+    "measurement_check_needed",
     "incomplete",
     "unmeasured",
     "unavailable",
@@ -54,6 +55,7 @@ OBSERVATION_ATTENTION_REASON_LABELS = {
     "ok": "기준선 참고 평가 완료",
     "threshold_exceeded": "기준선 참고 임계치 초과",
     "threshold_exceeded_partial_metrics": "기준선 참고 임계치 초과 (일부 지표 누락)",
+    "simultaneous_zero_nf_danger": "사용률·간섭률 동시 0% · NF 위험 초과(측정 확인 필요 · 위험 참고 제외)",
     "within_reference_thresholds": "유효 3개 지표 모두 기준선 이내 (현장 미검증 참고)",
     "missing_metrics_not_assumed_normal": "일부 지표 누락 · 정상으로 간주하지 않음",
     "all_metrics_missing": "사용률·간섭률·NF 유효 측정값 없음",
@@ -83,14 +85,15 @@ def _metric_trigger(metric, value, watch, danger, *, strict_gt=False, unit=""):
             return None
     label = {"utilization": "사용률", "interference": "간섭률", "noise": "NF"}[metric]
     formatted = int(value) if float(value).is_integer() else round(value, 1)
+    thr_fmt = int(threshold) if float(threshold).is_integer() else round(threshold, 1)
     return {
         "metric": metric,
         "value": formatted,
         "unit": unit,
         "level": level,
-        "threshold": threshold,
+        "threshold": thr_fmt,
         "operator": op,
-        "summary": f"{label} {formatted}{unit} ({op}{threshold}{unit})",
+        "summary": f"{label} {formatted}{unit} ({op}{thr_fmt}{unit})",
     }
 
 
@@ -106,12 +109,18 @@ def _trigger_margin(trigger):
     return (val - threshold) / 10.0
 
 
-def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=None):
+def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=None, policy=None):
     """Evaluate one Radio row against unvalidated baseline reference thresholds.
 
     Only valid in-range fields are evaluated. Missing or invalid fields are tracked in
     `missing_fields` and are never treated as normal.
+    Applies UI-015 / FIX-01: when pre-rounding utilization == 0 AND interference == 0
+    AND noise > danger threshold, classifies as `measurement_check_needed` and excludes
+    from reference danger candidates/alerts while preserving raw NF value and reason.
     """
+    from .rf_quality_policy import DEFAULT_RF_POLICY, is_simultaneous_zero_nf_danger
+
+    eff_policy = policy if policy is not None else DEFAULT_RF_POLICY
     observed_at = row.get("observed_at")
     if not eligible:
         return {
@@ -123,22 +132,26 @@ def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=No
             "evaluated": False,
             "complete_metrics": False,
             "partial_metrics": False,
+            "measurement_check_needed": False,
             "valid_fields": [],
             "missing_fields": [],
             "triggers": [],
+            "excluded_triggers": [],
             "observed_at": observed_at,
         }
 
     specs = (
-        ("utilization", UTILIZATION_RANGE, UTILIZATION_WATCH, UTILIZATION_DANGER, False, "%"),
-        ("interference", INTERFERENCE_RANGE, INTERFERENCE_WATCH, INTERFERENCE_DANGER, False, "%"),
-        ("noise", NOISE_RANGE, NOISE_WATCH, NOISE_DANGER, True, "dBm"),
+        ("utilization", UTILIZATION_RANGE, eff_policy.util_watch, eff_policy.util_danger, False, "%"),
+        ("interference", INTERFERENCE_RANGE, eff_policy.interf_watch, eff_policy.interf_danger, False, "%"),
+        ("noise", NOISE_RANGE, eff_policy.noise_watch, eff_policy.noise_danger, True, "dBm"),
     )
     valid_fields = []
     missing_fields = []
     triggers = []
+    parsed_vals = {}
     for name, (lo, hi), watch, danger, strict_gt, unit in specs:
         val = number(row.get(name), lo, hi)
+        parsed_vals[name] = val
         if val is None:
             missing_fields.append(name)
             continue
@@ -157,9 +170,35 @@ def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=No
             "evaluated": False,
             "complete_metrics": False,
             "partial_metrics": False,
+            "measurement_check_needed": False,
             "valid_fields": [],
             "missing_fields": missing_fields,
             "triggers": [],
+            "excluded_triggers": [],
+            "observed_at": observed_at,
+        }
+
+    # UI-015 / FIX-01: Simultaneous pre-rounding 0% util & 0% interference with NF danger.
+    if is_simultaneous_zero_nf_danger(
+        parsed_vals.get("utilization"),
+        parsed_vals.get("interference"),
+        parsed_vals.get("noise"),
+        policy=eff_policy,
+    ):
+        return {
+            "reference_only": True,
+            "field_validated": False,
+            "status": "measurement_check_needed",
+            "reason": "simultaneous_zero_nf_danger",
+            "candidate": False,
+            "evaluated": True,
+            "complete_metrics": True,
+            "partial_metrics": False,
+            "measurement_check_needed": True,
+            "valid_fields": valid_fields,
+            "missing_fields": [],
+            "triggers": [],
+            "excluded_triggers": triggers,
             "observed_at": observed_at,
         }
 
@@ -174,9 +213,11 @@ def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=No
             "evaluated": True,
             "complete_metrics": not missing_fields,
             "partial_metrics": bool(missing_fields),
+            "measurement_check_needed": False,
             "valid_fields": valid_fields,
             "missing_fields": missing_fields,
             "triggers": triggers,
+            "excluded_triggers": [],
             "observed_at": observed_at,
         }
 
@@ -191,9 +232,11 @@ def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=No
             "evaluated": True,
             "complete_metrics": False,
             "partial_metrics": True,
+            "measurement_check_needed": False,
             "valid_fields": valid_fields,
             "missing_fields": missing_fields,
             "triggers": [],
+            "excluded_triggers": [],
             "observed_at": observed_at,
         }
 
@@ -206,9 +249,11 @@ def evaluate_radio_observation_attention(row, *, eligible, unavailable_reason=No
         "evaluated": True,
         "complete_metrics": True,
         "partial_metrics": False,
+        "measurement_check_needed": False,
         "valid_fields": valid_fields,
         "missing_fields": [],
         "triggers": [],
+        "excluded_triggers": [],
         "observed_at": observed_at,
     }
 
@@ -276,6 +321,7 @@ def summarize_radio_attention(
     danger_count = 0
     watch_count = 0
     normal_reference_count = 0
+    measurement_check_needed_count = 0
     incomplete_count = 0
     unattested_eligible_rows = 0
     observed_rows = 0
@@ -308,6 +354,8 @@ def summarize_radio_attention(
             watch_count += 1
         elif st == "normal_reference":
             normal_reference_count += 1
+        elif st == "measurement_check_needed":
+            measurement_check_needed_count += 1
         elif st == "incomplete":
             incomplete_count += 1
 
@@ -322,6 +370,8 @@ def summarize_radio_attention(
                 "status": st,
                 "reason": obs_eval["reason"],
                 "triggers": obs_eval["triggers"],
+                "excluded_triggers": obs_eval.get("excluded_triggers", []),
+                "measurement_check_needed": bool(obs_eval.get("measurement_check_needed", False)),
                 "valid_fields": obs_eval["valid_fields"],
                 "missing_fields": obs_eval["missing_fields"],
                 "partial_metrics": obs_eval["partial_metrics"],
@@ -377,6 +427,10 @@ def summarize_radio_attention(
         obs_status = "incomplete_metrics_only"
         obs_reason = "missing_metrics_not_assumed_normal"
         obs_total = None
+    elif normal_reference_count == 0 and measurement_check_needed_count > 0:
+        obs_status = "measurement_check_needed"
+        obs_reason = "simultaneous_zero_nf_danger"
+        obs_total = 0
     else:
         obs_status = "none_exceeded"
         obs_reason = "partial_coverage" if has_gaps else "ok"
@@ -395,7 +449,7 @@ def summarize_radio_attention(
                           -(item["clients"] or 0), _candidate_sort_key(item)))
     elif review_mode is not None:
         review_items.sort(key=lambda item: (
-            {"danger": 0, "watch": 1, "incomplete": 2, "normal_reference": 3}.get(item["status"], 4),
+            {"danger": 0, "watch": 1, "measurement_check_needed": 2, "incomplete": 3, "normal_reference": 4}.get(item["status"], 5),
             _candidate_sort_key(item)))
     listed = candidates if review_mode is None else review_items if available else []
     displayed_candidates = listed[offset:offset + display_limit]
@@ -433,6 +487,7 @@ def summarize_radio_attention(
             "danger_count": danger_count,
             "watch_count": watch_count,
             "normal_reference_count": normal_reference_count,
+            "measurement_check_needed_count": measurement_check_needed_count,
             "incomplete_count": incomplete_count,
             "display_limit": display_limit,
             "displayed_count": len(displayed_candidates),

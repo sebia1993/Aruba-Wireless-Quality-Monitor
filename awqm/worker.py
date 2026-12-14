@@ -142,7 +142,7 @@ CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + C
 
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,cluster_in_core=False,collection_policy=None,ap_surge_host=None):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,cluster_in_core=False,collection_policy=None,maintenance_store=None,ap_surge_host=None):
         self.core_only=bool(core_only)
         self.cluster_in_core=bool(cluster_in_core)
         self.hang_optional = None
@@ -166,7 +166,7 @@ class ControllerWorker:
         self._collection_delays=CommandDelayTracker()
         self._command_timeline=WLCCommandHistory()
         self._observed_firmware=FirmwareChangeTracker()
-        self._planned_maintenance=ControllerMaintenance()
+        self._planned_maintenance=ControllerMaintenance(persist_store=maintenance_store,wlc_id=controller,wall=wall,mono=clock)
         self._collection_failures=CollectionFailureWindow()
         self._daily_cpu_peak=DailyCPUPeak()
         self._daily_cpu_key=None
@@ -617,6 +617,9 @@ class ControllerWorker:
 
     def planned_maintenance_remaining(self):
         return self._planned_maintenance.remaining_at(self.clock())
+
+    def planned_maintenance_status(self):
+        return self._planned_maintenance.status_at(self.clock(), wall_now=int(self.wall()))
 
     def collection_timeline(self):
         return self._collection_success.timeline(self.clock())

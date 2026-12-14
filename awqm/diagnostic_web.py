@@ -473,17 +473,23 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                 pipe = pipe if isinstance(pipe, dict) else {}
                                 rate = getattr(w, "collection_success", None)
                                 timeline = getattr(w, "collection_timeline", None)
+                                sched_sum = getattr(w, "collection_schedule_summary", None)
+                                sched_bins = getattr(w, "collection_schedule_bins", None)
                                 failures = getattr(w, "collection_failures", None)
                                 planned = getattr(w, "planned_maintenance_remaining", None)
+                                planned_st = getattr(w, "planned_maintenance_status", None)
                                 cpu_display = getattr(w, "cpu_display_snapshot", None)
                                 peak, routine_cpu = cpu_display() if callable(cpu_display) else (None, None)
                                 svc_status.append({
                                     "id": target.id,
                                     "collection_success": rate() if callable(rate) else None,
                                     "collection_timeline": timeline() if callable(timeline) else None,
+                                    "collection_schedule_summary": sched_sum() if callable(sched_sum) else None,
+                                    "collection_schedule_bins": sched_bins() if callable(sched_bins) else None,
                                     "collection_failures": failures() if callable(failures) else None,
                                     "daily_cpu_peak": peak, "routine_cpu": routine_cpu,
                                     "planned_maintenance_seconds": reported_remaining_seconds(planned()) if callable(planned) else None,
+                                    "maintenance_status": planned_st() if callable(planned_st) else None,
                                     "display_group": (display_groups or {}).get(target.id),
                                     "group_name": (wlc_site_names or {}).get(target.id),
                                     "group_name_error": wlc_site_error,

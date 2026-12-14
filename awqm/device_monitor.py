@@ -1060,22 +1060,39 @@ class DeviceMonitor:
             state.pop("_ap_area_loss_publication", None)
             state.pop("_ap_client_surge_publication", None)
 
+    def _maintenance_plan_locked(self, profile):
+        current = self._planned_maintenance.get(profile.id)
+        if current and current[0] == profile.host:
+            return current[1]
+        store = getattr(self, "_maintenance_store", None)
+        if store is not None:
+            plan = ControllerMaintenance(persist_store=store, wlc_id=profile.id)
+            self._planned_maintenance[profile.id] = (profile.host, plan)
+            return plan
+        return None
+
     def set_planned_maintenance(self, profile, choice, *, undo_owner=None):
         """Set an already authorized profile's notification/rate mute only."""
         identity = profile.host
         with self._lock:
             if self._closed:
                 raise RuntimeError("Local monitor closed")
-            current = self._planned_maintenance.get(profile.id)
-            plan = current[1] if current and current[0] == identity else ControllerMaintenance()
+            plan = self._maintenance_plan_locked(profile)
+            if plan is None:
+                plan = ControllerMaintenance(
+                    persist_store=getattr(self, "_maintenance_store", None),
+                    wlc_id=profile.id,
+                )
             now = time.monotonic()
             receipt = plan.set_with_undo(choice,now,undo_owner) if undo_owner else None
             if not undo_owner:
                 plan.set(choice, now)
             self._refresh_maintenance_projection_locked(profile,now)
             if choice == "off" and not receipt:
-                if current and current[0] == identity:
+                if getattr(self, "_maintenance_store", None) is None:
                     self._planned_maintenance.pop(profile.id, None)
+                else:
+                    self._planned_maintenance[profile.id] = identity, plan
             else:
                 self._planned_maintenance[profile.id] = identity, plan
             remaining = plan.remaining_at(now)
@@ -1092,18 +1109,26 @@ class DeviceMonitor:
                 return None
             self._refresh_maintenance_projection_locked(profile,now)
             remaining=plan.remaining_at(now)
-            if not remaining:self._planned_maintenance.pop(profile.id,None)
+            if not remaining and getattr(self, "_maintenance_store", None) is None:
+                self._planned_maintenance.pop(profile.id,None)
             return remaining
 
     def _planned_maintenance_remaining_locked(self, profile, now):
-        current = self._planned_maintenance.get(profile.id)
-        if not current or current[0] != profile.host:
-            return 0
-        return current[1].remaining_at(now)
+        plan = self._maintenance_plan_locked(profile)
+        return 0 if plan is None else plan.remaining_at(now)
 
     def planned_maintenance_remaining(self, profile):
         with self._lock:
             return 0 if self._closed else self._planned_maintenance_remaining_locked(profile, time.monotonic())
+
+    def planned_maintenance_status(self, profile):
+        with self._lock:
+            if self._closed:
+                return {"state": "unavailable", "label": "점검 상태 확인 불가", "remaining_seconds": None}
+            plan = self._maintenance_plan_locked(profile)
+            if plan is None:
+                return ControllerMaintenance().status_at(time.monotonic())
+            return plan.status_at(time.monotonic())
 
     def ap_down_reports(self, id):
         """Read the safe name/elapsed projection, bound to this live collector."""
