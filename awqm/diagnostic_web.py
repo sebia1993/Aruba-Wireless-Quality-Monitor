@@ -708,6 +708,10 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                 "maintenance_status": maint_st.status_at(cid, now_utc=now_ts) if maint_st else None,
                             })
                         self._json(200, {"ok": True, "controllers": ctrls})
+                    elif route == "/api/v15/backup/policy-export":
+                        if s.role != "admin":
+                            self._json(403, {"error": "access_denied"}); return
+                        self._attachment(svc.export_policy_bundle())
                     elif route == "/api/v15/self-diagnostics":
                         self._json(200, svc.self_diag.snapshot())
                     else:
@@ -1007,6 +1011,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             res=svc.apply_area_import(body,known_aps=known,actor=s.username)
                             audit.record(s.username,"area_updated")
                             self._json(200,res)
+                    elif self.path in ("/api/v15/backup/policy-preview", "/api/v15/backup/policy-apply"):
+                        if s.role != "admin":
+                            self._json(403, {"error": "access_denied"}); return
+                        raw_json = str(body.get("raw") or "").encode("utf-8")
+                        mode = str(body.get("mode") or "merge")
+                        sel = body.get("selected_sections")
+                        if self.path.endswith("preview"):
+                            self._json(200, svc.preview_policy_bundle(raw_json, mode=mode, selected_sections=sel))
+                        else:
+                            res = svc.apply_policy_bundle(raw_json, mode=mode, selected_sections=sel, actor=s.username)
+                            audit.record(s.username, "desktop_backup_restored", "device_policy")
+                            self._json(200, res)
                     else:self._send(404)
                 else:self._send(404)
             except ReportQueueFull:self._json(429,{"error":"report_queue_full"})

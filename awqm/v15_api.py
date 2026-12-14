@@ -446,3 +446,96 @@ class V15Services:
         preview = self.preview_area_import(payload, known_aps=known_aps)
         result = self.area_store.apply_bulk_import(preview, actor=actor)
         return {"ok": True, "preview": preview["counts"], **result}
+
+    def _current_policy_state(self, wlc_metadata: dict | None = None) -> dict:
+        return {
+            "collection_policy": self.collection_policy().to_dict(),
+            "rf_policy": {k: v for k, v in self.rf_policy().to_dict().items() if k != "policy_version"},
+            "areas": [
+                {
+                    "physical_ap_id": str(a["physical_ap_id"]),
+                    "site": str(a.get("site") or "default"),
+                    "building": str(a.get("building") or ""),
+                    "floor": str(a.get("floor") or ""),
+                    "zone": str(a.get("zone") or ""),
+                    "ap_name": str(a.get("ap_name") or ""),
+                    "source": str(a.get("source") or "manual"),
+                }
+                for a in self.area_store.list_assignments()
+            ],
+            "wlc_metadata": wlc_metadata or {},
+        }
+
+    def export_policy_bundle(self, *, wlc_metadata: dict | None = None) -> tuple[str, str, bytes]:
+        from .portable_settings_backup import encode_device_policy_bundle
+        cur = self._current_policy_state(wlc_metadata=wlc_metadata)
+        raw = encode_device_policy_bundle(
+            collection_policy=cur["collection_policy"],
+            rf_policy=cur["rf_policy"],
+            areas=cur["areas"],
+            wlc_metadata=cur["wlc_metadata"],
+            exported_at=int(self.clock()),
+        )
+        return ("application/json; charset=utf-8", "AWQM-device-policy-backup.json", raw)
+
+    def preview_policy_bundle(self, raw_bytes: bytes, *, mode: str = "merge", selected_sections=None, wlc_metadata=None) -> dict:
+        from .portable_settings_backup import preview_device_policy_restore
+        cur = self._current_policy_state(wlc_metadata=wlc_metadata)
+        return preview_device_policy_restore(cur, raw_bytes, mode=mode, selected_sections=selected_sections)
+
+    def apply_policy_bundle(self, raw_bytes: bytes, *, mode: str = "merge", selected_sections=None, actor: str = "operator", fail_hook=None) -> dict:
+        """Staged multi-store apply with compensating rollback on partial failure (UI-012)."""
+        preview = self.preview_policy_bundle(raw_bytes, mode=mode, selected_sections=selected_sections)
+        sections = preview["sections"]
+        # Snapshot rollback states before writing any store
+        prev_cpol = self.collection_policy()
+        prev_rpol = self.rf_policy()
+        prev_areas = self.area_store.list_assignments()
+        applied = []
+        try:
+            if "collection_policy" in sections:
+                self.update_collection_policy(sections["collection_policy"])
+                applied.append("collection_policy")
+            if "rf_policy" in sections:
+                if callable(fail_hook):
+                    fail_hook("rf_policy")
+                self.update_rf_policy(sections["rf_policy"], actor=actor)
+                applied.append("rf_policy")
+            if "areas" in sections:
+                if callable(fail_hook):
+                    fail_hook("areas")
+                existing_ids = {a["physical_ap_id"] for a in prev_areas}
+                for a in sections["areas"]:
+                    pid = str(a["physical_ap_id"])
+                    if mode == "merge" and pid in existing_ids:
+                        continue
+                    self.area_store.set_assignment(
+                        physical_ap_id=pid,
+                        site=str(a.get("site") or "default"),
+                        building=str(a.get("building") or ""),
+                        floor=str(a.get("floor") or ""),
+                        zone=str(a.get("zone") or ""),
+                        source=str(a.get("source") or "manual"),
+                        actor=actor,
+                        ap_name=str(a.get("ap_name") or ""),
+                    )
+                applied.append("areas")
+            return {"ok": True, "applied": applied, "counts": preview["counts"]}
+        except BaseException:
+            # Compensating rollback across stores so partial failure never leaves split state
+            if "collection_policy" in applied:
+                save_collection_policy(self.root, prev_cpol)
+            if "rf_policy" in applied:
+                save_rf_quality_policy(self.root, prev_rpol, actor=actor, now=int(self.clock()))
+            if "areas" in applied:
+                cur_ids = {a["physical_ap_id"] for a in self.area_store.list_assignments()}
+                prev_map = {a["physical_ap_id"]: a for a in prev_areas}
+                for pid in cur_ids - set(prev_map):
+                    self.area_store.remove_assignment(pid)
+                for pid, a in prev_map.items():
+                    self.area_store.set_assignment(
+                        physical_ap_id=pid, site=a["site"], building=a["building"],
+                        floor=a["floor"], zone=a["zone"], source=a["source"],
+                        actor="rollback", ap_name=a.get("ap_name", ""),
+                    )
+            raise

@@ -1109,6 +1109,26 @@ class DesktopOperations:
         if route == "/api/v15/comparison/export.html" and body is None:
             self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
             return 200, self.v15.export_comparison(params, fmt="html")
+        if route == "/api/v15/backup/policy-export" and body is None:
+            meta = {}
+            try:
+                meta = {"groups": self.devices.profiles.display_groups().get("groups", []),
+                        "sites": self.devices.profiles.wlc_sites().get("group_names", {})}
+            except Exception:
+                meta = {}
+            return 200, self.v15.export_policy_bundle(wlc_metadata=meta)
+        if route == "/api/v15/backup/policy-preview" and body is not None:
+            raw_json = str(body.get("raw") or "").encode("utf-8")
+            mode = str(body.get("mode") or "merge")
+            sel = body.get("selected_sections")
+            return 200, self.v15.preview_policy_bundle(raw_json, mode=mode, selected_sections=sel)
+        if route == "/api/v15/backup/policy-apply" and body is not None:
+            raw_json = str(body.get("raw") or "").encode("utf-8")
+            mode = str(body.get("mode") or "merge")
+            sel = body.get("selected_sections")
+            res = self.v15.apply_policy_bundle(raw_json, mode=mode, selected_sections=sel, actor="desktop-user")
+            self.record("desktop_backup_restored", "device_policy")
+            return 200, res
         if route == "/api/v15/self-diagnostics" and body is None:
             return 200, self.v15.self_diag.snapshot()
         return 404, {"error": "unknown_v15_route"}
