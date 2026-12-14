@@ -714,6 +714,22 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         self._attachment(svc.export_policy_bundle())
                     elif route == "/api/v15/self-diagnostics":
                         self._json(200, svc.self_diag.snapshot())
+                    elif route == "/api/v15/hang/incidents":
+                        self._json(200, {"ok": True, "incidents": svc.hang_investigations.list_incidents(
+                            physical_ap_id=q.get("physical_ap_id") or None,
+                            state=q.get("state") or None,
+                        )})
+                    elif route == "/api/v15/hang/investigations":
+                        self._json(200, {
+                            "ok": True,
+                            "investigations": svc.hang_investigations.list_investigations(
+                                owner_wlc_id=q.get("owner_wlc_id") or None,
+                                state=q.get("state") or None,
+                            ),
+                            "queue": svc.hang_investigations.queue_stats(),
+                        })
+                    elif route == "/api/v15/common-cause":
+                        self._json(200, svc.query_common_causes(store=getattr(view, "store", None), params=q))
                     else:
                         self._send(404)
                 else:self._send(404)
@@ -1023,6 +1039,22 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             res = svc.apply_policy_bundle(raw_json, mode=mode, selected_sections=sel, actor=s.username)
                             audit.record(s.username, "desktop_backup_restored", "device_policy")
                             self._json(200, res)
+                    elif self.path == "/api/v15/hang/manual-report":
+                        inc = svc.register_manual_hang_report(body, actor=s.username)
+                        audit.record(s.username, "hang_operator_action", inc["incident_id"])
+                        self._json(200, {"ok": True, "incident": inc})
+                    elif self.path == "/api/v15/hang/investigate":
+                        job = svc.approve_hang_investigation(body, actor=s.username)
+                        audit.record(s.username, "hang_operator_action", job["job_id"])
+                        self._json(200, {"ok": True, "job": job})
+                    elif self.path == "/api/v15/hang/cancel":
+                        job = svc.cancel_hang_investigation(body, actor=s.username)
+                        audit.record(s.username, "hang_operator_action", job["job_id"])
+                        self._json(200, {"ok": True, "job": job})
+                    elif self.path == "/api/v15/hang/recovery":
+                        inc = svc.record_hang_recovery(body, actor=s.username)
+                        audit.record(s.username, "hang_operator_action", inc["incident_id"])
+                        self._json(200, {"ok": True, "incident": inc})
                     else:self._send(404)
                 else:self._send(404)
             except ReportQueueFull:self._json(429,{"error":"report_queue_full"})

@@ -1509,6 +1509,202 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
+  // UI-014 §15.5.1 (FIX-03): Manual VOC/Operator Hang Report & Approved Single-AP Investigation Panel (AP Detail).
+  function manualHangReportPanel(opts = {}) {
+    const box = el("details", null, "obs-detail-section v15-hang-manual-panel");
+    box.id = "v15-manual-hang-panel";
+    const summary = el("summary", "수동 장애 신고 · 승인형 단일 AP 상세 조사 (FIX-03)");
+    const body = el("div");
+    box.append(summary, body);
+
+    body.append(el("p", "자동 후보가 없는 서비스 AP도 현장 신고(VOC)나 운영자 관찰을 등록할 수 있습니다. 등록만으로 추가 SSH를 실행하지 않으며, 명시적 '조사 시작' 승인 후에만 단일 AP 조사를 대기열에 등록합니다.", "obs-note"));
+
+    const form = el("form", null, "v15-controls");
+    const symSel = el("select");
+    for (const [v, l] of [
+      ["comm_stall", "연결 유지·통신 정체"],
+      ["join_fail", "신규 단말 접속 실패"],
+      ["ap_drop", "AP 관측 소실"],
+      ["radio_bss_loss", "Radio/BSSID 소실"],
+      ["client_drop", "단말 활동 급감"],
+      ["other", "기타 Hang 의심"],
+    ]) symSel.append(new Option(l, v));
+    const chSel = el("select");
+    chSel.append(new Option("현장 VOC 신고", "voc"), new Option("운영자 관찰", "operator"));
+    const noteIn = el("input");
+    noteIn.placeholder = "증상 메모 (선택)";
+    noteIn.maxLength = 200;
+    const regBtn = el("button", "수동 신고 등록 (SSH 0회)");
+    regBtn.type = "submit";
+    form.append(symSel, chSel, noteIn, regBtn);
+
+    const status = el("p", "", "obs-note");
+    const listHost = el("div");
+    body.append(form, status, listHost);
+
+    async function loadIncidents() {
+      if (!opts.physical_ap_id) return;
+      try {
+        const res = await v15Get("/api/v15/hang/incidents?" + new URLSearchParams({ physical_ap_id: opts.physical_ap_id }));
+        const rows = res.incidents || [];
+        listHost.replaceChildren();
+        if (!rows.length) {
+          listHost.append(el("p", "등록된 수동/자동 Hang 사건이 없습니다.", "obs-note"));
+          return;
+        }
+        const ul = el("ul", null, "v15-header-wlc-list");
+        for (const inc of rows.slice(0, 8)) {
+          const li = el("li");
+          li.append(el("span", `${inc.incident_id} · ${inc.symptom_type} · ${inc.state} (${kstTime(inc.recorded_at)})`));
+          const tools = el("div", null, "panel-tools");
+          if (inc.state !== "RECOVERED_CONFIRMED") {
+            tools.append(btn("조사 시작 (단일 AP 승인)", async () => {
+              try {
+                const j = await v15Post("/api/v15/hang/investigate", {
+                  incident_id: inc.incident_id,
+                  physical_ap_id: inc.physical_ap_id,
+                  ap_name: inc.ap_name || opts.ap_name || inc.physical_ap_id,
+                  owner_wlc_id: inc.owner_wlc_id || opts.owner_wlc_id || "",
+                  commands: ["show ap debug client-table"],
+                });
+                status.textContent = `단일 AP 조사 승인·대기열 등록 완료 (${j.job?.job_id || ""})`;
+              } catch {
+                status.textContent = "조사 승인 등록에 실패했습니다.";
+              }
+            }));
+            tools.append(btn("현장 복구 확인", async () => {
+              try {
+                const r = await v15Post("/api/v15/hang/recovery", {
+                  incident_id: inc.incident_id,
+                  source: "operator_confirmed",
+                });
+                status.textContent = `현장 복구 확인 완료 (대기 조사 취소 ${(r.incident?.cancelled_jobs || []).length}건)`;
+                void loadIncidents();
+              } catch {
+                status.textContent = "복구 기록에 실패했습니다.";
+              }
+            }));
+          }
+          li.append(tools);
+          ul.append(li);
+        }
+        listHost.append(ul);
+      } catch {
+        listHost.replaceChildren(el("p", "Hang 사건을 조회하지 못했습니다.", "obs-note"));
+      }
+    }
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!opts.physical_ap_id) { status.textContent = "물리 AP ID를 확인할 수 없습니다."; return; }
+      regBtn.disabled = true;
+      try {
+        const res = await v15Post("/api/v15/hang/manual-report", {
+          physical_ap_id: opts.physical_ap_id,
+          ap_name: opts.ap_name || opts.physical_ap_id,
+          owner_wlc_id: opts.owner_wlc_id || "",
+          symptom_type: symSel.value,
+          channel: chSel.value,
+          note: noteIn.value.trim(),
+        });
+        status.textContent = res.incident?.linked_existing
+          ? `기존 진행 중 사건(${res.incident.incident_id})에 신고를 연결했습니다.`
+          : `수동 사건(${res.incident?.incident_id || ""})을 등록했습니다. (추가 SSH 0회)`;
+        noteIn.value = "";
+        void loadIncidents();
+      } catch {
+        status.textContent = "수동 신고 등록에 실패했습니다.";
+      } finally {
+        regBtn.disabled = false;
+      }
+    });
+
+    box.addEventListener("toggle", () => { if (box.open) void loadIncidents(); });
+    return box;
+  }
+
+  // UI-020: Multi-AP Common-Cause Analysis Panel (장애 관리 → 공통 원인 분석, 0 SSH).
+  function commonCausePanel(opts = {}) {
+    const box = el("section", null, "panel v15-common-cause-panel");
+    box.id = "v15-common-cause-panel";
+    const head = el("div", null, "panel-heading");
+    head.append(el("h3", "다수 AP 공통 원인 분석 (UI-020)"), btn("다시 분석", () => void load()));
+    box.append(
+      head,
+      el("p", "같은 증상군(단절군 · 접속·Hang군 · RF 품질군)의 최초 유효 근거 기준 5분 고정 창에서 고유 서비스 AP 2대 이상·공통 차원(WLC·구역·다중 WLC 접속 실패 집중)을 조사용으로 묶습니다. 추가 SSH·일괄 조사·일괄 재부팅을 실행하지 않습니다.", "obs-note")
+    );
+    const body = el("div", "공통 원인 후보를 분석하는 중…");
+    box.append(body);
+
+    async function load() {
+      try {
+        const qs = new URLSearchParams();
+        if (opts.controller) qs.set("controller", opts.controller);
+        const d = await v15Get("/api/v15/common-cause" + (qs.toString() ? "?" + qs : ""));
+        body.replaceChildren();
+        const clusters = d.clusters || [];
+        const gaps = d.collection_path_notices || [];
+        const indiv = d.individual_incidents || [];
+
+        if (gaps.length) {
+          const warn = el("div", null, "notice");
+          warn.append(el("strong", `수집 경로 확인 필요 (${gaps.length}건)`));
+          for (const g of gaps) {
+            warn.append(el("p", `${g.dimension_label} · ${g.symptom_label} · ${g.affected_ap_count}대 (${kstTime(g.first_evidence_utc)}) — 수집 공백·지연만 확인되어 장비 장애로 단정하지 않습니다.`));
+          }
+          body.append(warn);
+        }
+
+        if (!clusters.length) {
+          body.append(el("p", `공통 원인 묶음 후보가 없습니다. (개별 조사 대상 AP ${indiv.length}건 · AM/WIPS 제외 ${d.excluded_non_service_aps || 0}대)`, "obs-note"));
+        } else {
+          const tbl = el("table");
+          const hr = tbl.createTHead().insertRow();
+          for (const h of ["증상군", "공통 범위", "우선 확인 후보", "영향 AP", "최초·최근 시각", "근거 · 한계", "연계"]) hr.append(el("th", h));
+          const tb = tbl.createTBody();
+          for (const cl of clusters) {
+            const tr = tb.insertRow();
+            const apTxt = cl.target_ap_count != null
+              ? `${cl.affected_ap_count} / ${cl.target_ap_count}대 (${cl.affected_ratio_pct}%)`
+              : `${cl.affected_ap_count}대 (전체 인벤토리 미확정)`;
+            const notes = [
+              ...(cl.supporting_evidence || []),
+              ...(cl.conflicting_evidence || []),
+              ...(cl.unconfirmed_items || []),
+            ].join(" · ");
+            tr.append(
+              el("td", cl.symptom_label),
+              el("td", cl.dimension_label),
+              el("td", cl.primary_candidate),
+              el("td", apTxt),
+              el("td", `${kstTime(cl.first_evidence_utc)} ~ ${kstTime(cl.latest_evidence_utc)}`),
+              el("td", notes),
+            );
+            const actTd = tr.insertCell();
+            if (opts.onOpenComparison && cl.comparison_anchor_utc) {
+              actTd.append(btn("전후 비교 열기", () => opts.onOpenComparison({
+                scope: cl.dimension === "same_area" ? "zone" : "ap",
+                area_id: cl.dimension === "same_area" ? cl.dimension_key : undefined,
+                physical_ap_id: cl.dimension !== "same_area" ? cl.ap_ids?.[0] : undefined,
+                target_label: cl.dimension_label,
+                t_utc: cl.comparison_anchor_utc,
+              })));
+            }
+          }
+          const wrap = el("div", null, "table-wrap");
+          wrap.append(tbl);
+          body.append(wrap);
+        }
+        body.append(el("p", d.note || "", "obs-note"));
+      } catch {
+        body.replaceChildren(el("p", "공통 원인 분석을 불러오지 못했습니다.", "warn"));
+      }
+    }
+
+    void load();
+    return box;
+  }
+
   return {
     v15Get,
     v15Post,
@@ -1526,6 +1722,8 @@ window.AwqmV15Panels = (() => {
     collectionPolicyPanel,
     qualityPolicyPanel,
     unifiedDataBackupPanel,
+    manualHangReportPanel,
+    commonCausePanel,
     kstTime,
   };
 })();

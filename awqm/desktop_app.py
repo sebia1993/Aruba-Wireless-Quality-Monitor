@@ -923,8 +923,29 @@ class DesktopWindow:
             return
         # NIF_INFO with an informational/warning balloon. Windows may suppress
         # it during focus assist; the local web log retains the event.
+        if isinstance(event, dict) and event.get("kind") == "hang_suspect":
+            from .hang_investigation import build_hang_balloon_payload
+            payload = build_hang_balloon_payload(event)
+            self._last_balloon_fragment = payload["deep_link_fragment"]
+            self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
+            return
+        self._last_balloon_fragment = None
         text = event["id"] + " · " + event["status"] + " (수집 상태)"
         self.tray_icon.show_alert("AWQM 수집 알림", text, timeout_ms=10000, info_flags=2)
+
+    def _open_balloon_deep_link(self):
+        """Open read-only dashboard deep-link when the user clicks a Hang balloon (0 CLI/reboot)."""
+        frag = getattr(self, "_last_balloon_fragment", None)
+        self._last_balloon_fragment = None
+        if not frag:
+            self.open()
+            return
+        base = self.dashboard.address() if hasattr(self.dashboard, "address") else ""
+        if base and hasattr(self.dashboard, "open_url"):
+            sep = "&" if "#" in base else "#"
+            self.dashboard.open_url(f"{base}{sep}{frag}")
+        else:
+            self.open()
 
     def begin_shutdown(self):
         """Unified, idempotent explicit AWQM exit path (keeps UI responsive while closing)."""
@@ -1041,6 +1062,8 @@ class DesktopWindow:
                 self.open()
             elif lparam == c.WM_RBUTTONUP:
                 self.tray_menu()
+            elif lparam == 0x0405:  # NIN_BALLOONUSERCLICK (V141-09 read-only deep-link)
+                self._open_balloon_deep_link()
             return 0
         if msg == self.taskbar_message:
             if self._tray_sync is not None:

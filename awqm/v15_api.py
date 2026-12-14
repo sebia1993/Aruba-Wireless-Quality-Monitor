@@ -138,6 +138,7 @@ class V15Services:
         self._area_store: APAreaStore | None = None
         self._self_diag: SelfDiagnosticsStore | None = None
         self._control_ledger: ControlLedger | None = None
+        self._hang_investigations = None
 
     @property
     def hourly_rf(self) -> HourlyRFStore:
@@ -167,12 +168,21 @@ class V15Services:
                 self._control_ledger = ControlLedger(self.root, clock=self.clock)
             return self._control_ledger
 
+    @property
+    def hang_investigations(self):
+        with self._lock:
+            if self._hang_investigations is None:
+                from .hang_investigation import HangInvestigationManager
+                self._hang_investigations = HangInvestigationManager(self.root, clock=self.clock)
+            return self._hang_investigations
+
     def close_observation_stores(self):
         """Release observation SQLite pools (HourlyRFStore) for UI-012 online restore without touching control/."""
         with self._lock:
             if self._hourly_rf is not None:
                 self._hourly_rf.close()
                 self._hourly_rf = None
+            self._hang_investigations = None
 
     def close(self):
         self.close_observation_stores()
@@ -539,3 +549,130 @@ class V15Services:
                         actor="rollback", ap_name=a.get("ap_name", ""),
                     )
             raise
+
+    # ── Stage 5: UI-014 Manual Hang Reports, Approved Investigations & UI-020 Common Cause ──
+
+    def register_manual_hang_report(self, body: dict, *, actor: str = "operator") -> dict:
+        return self.hang_investigations.register_manual_report(
+            physical_ap_id=str(body.get("physical_ap_id") or "").strip(),
+            ap_name=str(body.get("ap_name") or "").strip(),
+            owner_wlc_id=str(body.get("owner_wlc_id") or "").strip(),
+            owner_wlc_ip=str(body.get("owner_wlc_ip") or "").strip(),
+            symptom_type=str(body.get("symptom_type") or "comm_stall").strip(),
+            channel=str(body.get("channel") or "voc").strip(),
+            actual_report_utc=_opt_int(body.get("actual_report_utc")),
+            ap_up=body.get("ap_up") if isinstance(body.get("ap_up"), bool) else True,
+            note=str(body.get("note") or ""),
+            actor=actor,
+        )
+
+    def approve_hang_investigation(self, body: dict, *, actor: str = "operator") -> dict:
+        cmds = body.get("commands") or ["show ap debug client-table"]
+        return self.hang_investigations.approve_and_queue(
+            str(body.get("incident_id") or "").strip(),
+            physical_ap_id=str(body.get("physical_ap_id") or "").strip(),
+            ap_name=str(body.get("ap_name") or "").strip(),
+            owner_wlc_id=str(body.get("owner_wlc_id") or "").strip(),
+            owner_wlc_ip=str(body.get("owner_wlc_ip") or "").strip(),
+            commands=cmds,
+            actor=actor,
+            idempotency_key=str(body.get("idempotency_key") or "").strip() or None,
+        )
+
+    def cancel_hang_investigation(self, body: dict, *, actor: str = "operator") -> dict:
+        return self.hang_investigations.cancel_investigation(
+            str(body.get("job_id") or "").strip(),
+            actor=actor,
+            reason=str(body.get("reason") or "user_cancelled"),
+        )
+
+    def record_hang_recovery(self, body: dict, *, actor: str = "operator") -> dict:
+        return self.hang_investigations.record_recovery(
+            str(body.get("incident_id") or "").strip(),
+            source=str(body.get("source") or "operator_confirmed"),
+            actor=actor,
+            reason=str(body.get("reason") or ""),
+        )
+
+    def query_common_causes(
+        self,
+        *,
+        store=None,
+        events: list[dict] | None = None,
+        params: dict | None = None,
+        wlc_diagnostics: dict | None = None,
+    ) -> dict:
+        """Read-only UI-020 multi-AP common-cause analysis over local stored events (0 SSH)."""
+        from .common_cause_analysis import analyze_common_causes
+
+        params = params or {}
+        collected: list[dict] = list(events or [])
+        wlc_totals: dict[str, int] = {}
+        area_totals: dict[str, int] = {}
+
+        if not collected:
+            # Pull open/recent v1.5 Hang incidents (both auto and manual VOC reports)
+            for inc in self.hang_investigations.list_incidents(limit=300):
+                if inc.get("state") == "RECOVERED_CONFIRMED":
+                    continue
+                area = self.area_store.resolve(inc["physical_ap_id"], ap_name=inc.get("ap_name") or "")
+                collected.append({
+                    "physical_ap_id": inc["physical_ap_id"],
+                    "ap_name": inc.get("ap_name") or inc["physical_ap_id"],
+                    "owner_wlc_id": inc.get("owner_wlc_id") or "",
+                    "area_id": area.get("area_id") or "",
+                    "area_label": area.get("label") or "구역 미확인",
+                    "symptom": inc.get("symptom_type") or "comm_stall",
+                    "observed_at": inc.get("first_auto_utc") or inc.get("recorded_at"),
+                    "reported_at": inc.get("first_report_utc"),
+                    "source": inc.get("origin") or "manual",
+                    "incident_id": inc["incident_id"],
+                    "auth_or_join_failure": inc.get("symptom_type") in ("join_fail", "comm_stall"),
+                })
+            # Also fold in active RF/incident observations from Store if available
+            if store is not None:
+                try:
+                    snap = store.snapshot()
+                    seen_wlc_aps: dict[str, set[str]] = {}
+                    seen_area_aps: dict[str, set[str]] = {}
+                    for r in snap.get("radios", ()):
+                        ap_id = str(r.get("ap_id") or "")
+                        wlc = str(r.get("controller") or "")
+                        if ap_id and wlc:
+                            seen_wlc_aps.setdefault(wlc, set()).add(ap_id)
+                            area = self.area_store.resolve(ap_id, ap_name=str(r.get("ap_name") or ""))
+                            aid = area.get("area_id") or ""
+                            if aid:
+                                seen_area_aps.setdefault(aid, set()).add(ap_id)
+                    wlc_totals = {k: len(v) for k, v in seen_wlc_aps.items()}
+                    area_totals = {k: len(v) for k, v in seen_area_aps.items()}
+                    for inc in snap.get("incidents", ()):
+                        if inc.get("closed_at") is not None:
+                            continue
+                        ap_id = str(inc.get("ap_id") or inc.get("radio_id") or "")
+                        area = self.area_store.resolve(ap_id, ap_name=str(inc.get("ap_name") or ""))
+                        collected.append({
+                            "physical_ap_id": ap_id,
+                            "ap_name": str(inc.get("ap_name") or ap_id),
+                            "owner_wlc_id": str(inc.get("controller") or ""),
+                            "area_id": area.get("area_id") or "",
+                            "area_label": area.get("label") or "구역 미확인",
+                            "symptom": str(inc.get("kind") or inc.get("status") or "rf_quality"),
+                            "observed_at": inc.get("opened_at") or inc.get("detected_at"),
+                            "source": "auto",
+                            "incident_id": str(inc.get("id") or ""),
+                        })
+                except Exception:
+                    pass
+
+        ctrl_filter = str(params.get("controller") or "").strip()
+        if ctrl_filter:
+            collected = [e for e in collected if e.get("owner_wlc_id") == ctrl_filter]
+
+        return analyze_common_causes(
+            collected,
+            wlc_diagnostics=wlc_diagnostics,
+            wlc_service_ap_totals=wlc_totals or None,
+            area_service_ap_totals=area_totals or None,
+        )
+

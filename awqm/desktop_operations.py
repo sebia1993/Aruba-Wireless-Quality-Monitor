@@ -1131,4 +1131,36 @@ class DesktopOperations:
             return 200, res
         if route == "/api/v15/self-diagnostics" and body is None:
             return 200, self.v15.self_diag.snapshot()
+        if route == "/api/v15/hang/incidents" and body is None:
+            return 200, {"ok": True, "incidents": self.v15.hang_investigations.list_incidents(
+                physical_ap_id=params.get("physical_ap_id") or None,
+                state=params.get("state") or None,
+            )}
+        if route == "/api/v15/hang/investigations" and body is None:
+            return 200, {
+                "ok": True,
+                "investigations": self.v15.hang_investigations.list_investigations(
+                    owner_wlc_id=params.get("owner_wlc_id") or None,
+                    state=params.get("state") or None,
+                ),
+                "queue": self.v15.hang_investigations.queue_stats(),
+            }
+        if route == "/api/v15/hang/manual-report" and body is not None:
+            inc = self.v15.register_manual_hang_report(body, actor="desktop-user")
+            self.record("hang_operator_action", inc["incident_id"])
+            return 200, {"ok": True, "incident": inc}
+        if route == "/api/v15/hang/investigate" and body is not None:
+            job = self.v15.approve_hang_investigation(body, actor="desktop-user")
+            self.record("hang_operator_action", job["job_id"])
+            return 200, {"ok": True, "job": job}
+        if route == "/api/v15/hang/cancel" and body is not None:
+            job = self.v15.cancel_hang_investigation(body, actor="desktop-user")
+            self.record("hang_operator_action", job["job_id"])
+            return 200, {"ok": True, "job": job}
+        if route == "/api/v15/hang/recovery" and body is not None:
+            inc = self.v15.record_hang_recovery(body, actor="desktop-user")
+            self.record("hang_operator_action", inc["incident_id"])
+            return 200, {"ok": True, "incident": inc}
+        if route == "/api/v15/common-cause" and body is None:
+            return 200, self.v15.query_common_causes(store=self._store, params=params)
         return 404, {"error": "unknown_v15_route"}

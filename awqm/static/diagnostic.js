@@ -3740,6 +3740,13 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       });
       out.append(hang);
     }
+    if(window.AwqmV15Panels?.manualHangReportPanel){
+      out.append(window.AwqmV15Panels.manualHangReportPanel({
+        physical_ap_id:d.ap_id||d.anchor_radio_id||apToken,
+        ap_name:d.ap_name||apToken,
+        owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
+      }));
+    }
     if(unified){
       rememberOperatorAp(d);
       const areaNeighbors=operatorAreaNeighbors(d.area_neighbors,()=>selected===ticket);
@@ -6844,7 +6851,7 @@ async function renderIncidentsHub(parent){
   if(incidentsHubState.tab==="hourly"&&!incidentsHubState.hourly)incidentsHubState.tab="history";
   syncSafeBookmark();
   const incidentTabs=[...(incidentsHubState.hourly?[["hourly","시간대 RF 이력"]]:[]),...(desktopHost?[["focus","집중 관측"]]:[]),["current","RF 확인 후보 전체"],
-    ...(desktopHost?[["ended","종료 이력"]]:[]),["history","정식 장애 이력"],["hang","AP 행 사건"],["manual","수동 조사"]];
+    ...(desktopHost?[["ended","종료 이력"]]:[]),["history","정식 장애 이력"],["hang","AP 행 사건"],["common-cause","공통 원인 분석"],["manual","수동 조사"]];
   for(const [key,label] of incidentTabs){
     const b=el("button",label);
     b.type="button";b.dataset.incTab=key;b.setAttribute("role","tab");
@@ -6895,6 +6902,19 @@ async function renderIncidentsHub(parent){
 
   if(incidentsHubState.tab==="hang"){
     incidentsHubState.reload=hangPanel.list(body,{group:incidentsHubState.hangGroup});
+    return;
+  }
+  if(incidentsHubState.tab==="common-cause"){
+    const renderCC=()=>{
+      if(window.AwqmV15Panels?.commonCausePanel){
+        body.replaceChildren(window.AwqmV15Panels.commonCausePanel({
+          controller:$("global-wlc")?.value||boardFilters.controller||"",
+          onOpenComparison:openV15Comparison,
+        }));
+      }
+    };
+    incidentsHubState.reload=renderCC;
+    renderCC();
     return;
   }
   if(incidentsHubState.tab==="hourly"){
