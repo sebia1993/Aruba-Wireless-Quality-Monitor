@@ -3747,6 +3747,15 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
         owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
       }));
     }
+    if(window.AwqmV15Panels?.manualApRebootPanel){
+      out.append(window.AwqmV15Panels.manualApRebootPanel({
+        physical_ap_id:d.ap_id||d.anchor_radio_id||apToken,
+        ap_name:d.ap_name||apToken,
+        owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
+        clients_count:typeof d.clients_total==="number"?d.clients_total:null,
+        canControl:desktopHost||$("role")?.textContent.trim()==="권한: admin",
+      }));
+    }
     if(unified){
       rememberOperatorAp(d);
       const areaNeighbors=operatorAreaNeighbors(d.area_neighbors,()=>selected===ticket);
@@ -8582,16 +8591,15 @@ function showSettings(c){
 
   if(tab==="devices"){
     if(desktopHost){
-      const ctrlBox=el("section",null,"panel v15-control-account-panel");
-      ctrlBox.id="v15-control-account-slot";
-      ctrlBox.append(
-        el("h3","단일 AP 수동 재부팅 제어 전용 계정 (조회 계정과 분리)"),
-        el("p","일반 WLC 조회 계정·세션과 완전히 분리된 제어 전용 계정 영역입니다. 별도 enable 비밀번호 없이 로그인 즉시 #(Privileged EXEC) 프롬프트로 진입하는 계정만 허용되며, 미등록 상태에서도 일반 수집은 정상 동작합니다.","obs-note")
-      );
-      c.append(ctrlBox);
+      if(window.AwqmV15Panels?.controlAccountPanel){
+        c.append(window.AwqmV15Panels.controlAccountPanel({canEdit:true}));
+      }
       return;
     }
     c.append(el("p","서비스 호스트의 승인된 구성입니다. 장비와 계정은 서비스 관리자가 호스트에서 관리합니다."));
+    if(window.AwqmV15Panels?.controlAccountPanel){
+      c.append(window.AwqmV15Panels.controlAccountPanel({canEdit:admin}));
+    }
     const box=el("div","등록 장비 조회 중");c.append(box);
     request("/api/operations/overview").then(d=>{
       if(expired||!box.isConnected)return;

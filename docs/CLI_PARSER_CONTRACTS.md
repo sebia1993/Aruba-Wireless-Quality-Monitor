@@ -34,8 +34,8 @@
 ### 2.1 명령별 세부 주의사항
 
 - **Radio summary ([O1]):** 공식 웹 페이지의 좌·우 가로 분할 배치는 문서 편집용이며 실제 CLI는 한 개의 긴 표다. 런타임은 가로 분할 텍스트를 임의로 이어 붙이지 않고 필수 열 누락(`TABLE_HEADER_UNRECOGNIZED`)으로 거절한다. 문서 예시 마지막 행의 불완전한 `TM`/`TC`를 임의 값으로 채우지 않는다.
-- **Active details ([O2], [O8]):** `[O2]` 공식 예시는 `Num APs:0` 빈 표이며, `[O8]` `show ap active 6GHz details`는 관련 필터 명령의 구조 근거로 단일 긴 머리글과 빈 `Cluster Role`/`Radio 0`/`Radio 1` 배치를 확인하는 데 사용한다.
-- **Database long ([O3], [O9]):** `[O9]` VSG 그림의 행 수와 `Total APs` 불일치를 맞추기 위해 행 수 검증을 해제하지 않는다. `Wired MAC Address`가 빠진 응답은 `long` 계약으로 채택하지 않는다. 기본 명령 키로 재생한 파일은 별도 기본 표 계약으로 검사할 수 있다.
+- **Active details ([O2], [O8]):** `[O2]` 공식 예시는 `Num APs:0` 빈 표이며, `[O8]` `show ap active 6GHz details`는 관련 필터 명령의 구조 근거로 단일 긴 머리글과 빈 `Cluster Role`/`Radio 0`/`Radio 1` 배치를 확인하는 데 사용한다. 선택 열 `Uptime`이 존재하고 `12d:3h:4m:5s` / `5m:12s` 형식이면 초 단위 `uptime_seconds`로 해석하며, 누락·미지원 형식은 실패시키지 않고 `None`으로 보존한다(V141-10 / FIX-04).
+- **Database long ([O3], [O9]):** `[O9]` VSG 그림의 행 수와 `Total APs` 불일치를 맞추기 위해 행 수 검증을 해제하지 않는다. `Wired MAC Address`가 빠진 응답은 `long` 계약으로 채택하지 않는다. 기본 명령 키로 재생한 파일은 별도 기본 표 계약으로 검사할 수 있다. `Status` 열이 `Up <기간>`(`Up 12d:3h:4m:5s`, `Up 5m:12s`) 형태이면 초 단위 `uptime_seconds`를 추출하고 `Down`·기간 미포함 상태는 `None`으로 유지한다(V141-10 / FIX-04).
 - **Association ([O4]):** 주 합계 `Num Clients:0`과 정상 머리글이 있는 경우에만 정상 0건이다. 빈 문자열은 `RESPONSE_EMPTY` 실패이다. 주 합계 뒤 대역별 통계는 데이터 행이나 두 번째 주 합계로 세지 않는다.
 - **BSS table ([O5]):**
   - 형식 선택은 수신한 머리글과 필수 열 구조(`phy` vs `band/ht-mode/bandwidth`)를 우선한다. 8.9 이전, 8.9/8.10 문서 기반, 8.11/8.12 문서 기반 형식을 구분 관리한다.

@@ -1705,6 +1705,133 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
+  // Stage 6 (Owner Decision 1 + V141-10): Separated Control Account & Field Attestation Panel (장비 및 계정).
+  function controlAccountPanel(opts = {}) {
+    const box = el("section", null, "panel v15-control-account-panel");
+    box.id = "v15-control-account-slot";
+    box.append(
+      el("h3", "단일 AP 수동 재부팅 제어 전용 계정 (조회 계정과 분리)"),
+      el("p", "일반 읽기 전용 WLC 조회 계정·세션과 완전히 분리됩니다. 별도 enable 비밀번호 없이 로그인 즉시 #(Privileged EXEC) 프롬프트로 진입하는 권한 계정만 등록할 수 있으며, 미등록 상태에서도 일반 수집은 정상 동작합니다.", "obs-note")
+    );
+    const status = el("p", "제어 계정 상태를 확인하는 중…", "obs-note");
+    const form = el("form", null, "v15-controls");
+    const userIn = el("input"); userIn.placeholder = "제어 전용 계정명"; userIn.maxLength = 128; userIn.required = true;
+    const pwIn = el("input"); pwIn.type = "password"; pwIn.placeholder = "제어 비밀번호 (세션 기본)"; pwIn.maxLength = 1024; pwIn.required = true;
+    const remIn = el("input"); remIn.type = "checkbox";
+    const remLbl = el("label", " 보호 저장소에 저장 (Desktop DPAPI / Service ACL)"); remLbl.prepend(remIn);
+    const saveBtn = el("button", "제어 계정 저장"); saveBtn.type = "submit";
+    const clearBtn = btn("제어 계정 삭제", async () => {
+      try {
+        await v15Post("/api/v15/control/account", { clear: true });
+        userIn.value = ""; pwIn.value = "";
+        status.textContent = "제어 전용 계정을 삭제했습니다.";
+        void load();
+      } catch { status.textContent = "제어 계정 삭제에 실패했습니다."; }
+    });
+    if (!opts.canEdit) { saveBtn.disabled = true; clearBtn.disabled = true; }
+    form.append(userIn, pwIn, remLbl, saveBtn, clearBtn);
+
+    const lockHost = el("div");
+    box.append(status, form, lockHost);
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await v15Post("/api/v15/control/account", {
+          username: userIn.value.trim(),
+          password: pwIn.value,
+          remember: remIn.checked,
+        });
+        pwIn.value = "";
+        status.textContent = "제어 전용 계정을 저장했습니다.";
+        void load();
+      } catch {
+        status.textContent = "제어 계정 저장에 실패했습니다. 입력값·권한·보호 저장소를 확인하세요.";
+      }
+    });
+
+    async function load() {
+      try {
+        const d = await v15Get("/api/v15/control/status");
+        const acc = d.account || {};
+        userIn.value = acc.username || "";
+        remIn.checked = Boolean(acc.remember);
+        const holdTxt = acc.auth_held ? ` · [인증 보류: ${acc.auth_held_reason || "재확인 필요"}]` : "";
+        status.textContent = `${acc.configured ? "등록됨" : "미등록"} · 보관: ${acc.storage_scope || "세션 메모리"} · 현장 증빙 WLC ${(d.attestations || []).length}대${holdTxt}`;
+        lockHost.replaceChildren();
+        if (d.active_lock) {
+          const lk = d.active_lock;
+          const warn = el("div", null, "notice");
+          warn.append(el("strong", `전역 수동 AP 재부팅 잠금 활성 (${lk.request_id} · ${lk.state})`));
+          warn.append(el("p", `대상 MAC ${lk.ap_mac} · owner ${lk.owner_wlc_id} · 원장 연속성 ${d.continuity?.ok ? "정상" : "점검 필요"}`));
+          if (lk.state === "OUTCOME_UNCONFIRMED" && opts.canEdit) {
+            const noteIn = el("input"); noteIn.placeholder = "현장 확인 및 잠금 해제 사유";
+            warn.append(noteIn, btn("현장 확인 후 잠금 해제", async () => {
+              if (!noteIn.value.trim()) return;
+              try {
+                await v15Post("/api/v15/control/resolve", { request_id: lk.request_id, confirmation_note: noteIn.value.trim() });
+                void load();
+              } catch { status.textContent = "잠금 해제에 실패했습니다."; }
+            }));
+          }
+          lockHost.append(warn);
+        }
+      } catch {
+        status.textContent = "제어 계정 상태를 확인하지 못했습니다.";
+      }
+    }
+    void load();
+    return box;
+  }
+
+  // Stage 6 (UI-014 §15.6): AP Detail Manual Single-AP Reboot Entry (strictly manual, gated, zero auto-trigger).
+  function manualApRebootPanel(opts = {}) {
+    const box = el("details", null, "obs-detail-section v15-ap-reboot-panel");
+    box.id = "v15-manual-ap-reboot-panel";
+    box.append(el("summary", "단일 AP 수동 재부팅 (현장 증빙·제어 권한 필요)"));
+    const body = el("div");
+    box.append(body);
+    body.append(
+      el("p", "단일 서비스 AP에 대한 수동 조치입니다. Hang 탐지·알림·상세 조사·스케줄러는 재부팅을 자동 실행하지 않으며, 운영자가 별도 SSH로 apboot wired-mac 지원 및 #(Privileged EXEC) 권한을 확인·증빙한 MD WLC에서만 활성화됩니다.", "obs-note")
+    );
+    const status = el("p", "제어 준비 상태를 확인하는 중…", "obs-note");
+    const info = el("p", `대상 AP: ${opts.ap_name || "미확인"} · 소속 WLC: ${opts.owner_wlc_id || "미확인"} · 최근 단말: ${opts.clients_count != null ? opts.clients_count + "대" : "미확인"} (실제 서비스 영향 전체와 다를 수 있음)`, "obs-note");
+    const actionBtn = btn("단일 AP 수동 재부팅 요청 (최종 확인 필요)", null, "v15-header-btn warn");
+    actionBtn.disabled = true;
+    body.append(info, status, actionBtn);
+
+    box.addEventListener("toggle", async () => {
+      if (!box.open) return;
+      try {
+        const d = await v15Get("/api/v15/control/status");
+        const acc = d.account || {};
+        const att = (d.attestations || []).find(a => a.wlc_id === opts.owner_wlc_id && a.apboot_wired_mac_supported && a.privileged_exec_verified);
+        if (d.active_lock) {
+          status.textContent = `차단됨: 전역 재부팅 잠금 활성(${d.active_lock.request_id} · ${d.active_lock.state}). 동시 재부팅은 금지됩니다.`;
+          actionBtn.disabled = true;
+        } else if (!acc.configured || acc.auth_held) {
+          status.textContent = acc.auth_held
+            ? "차단됨: 제어 계정 인증 보류 상태입니다. 장비 및 계정에서 제어 계정을 재확인하세요."
+            : "비활성: 장비 및 계정 탭에서 별도의 제어 전용 계정(# 직접 진입)을 등록해야 합니다.";
+          actionBtn.disabled = true;
+        } else if (!att) {
+          status.textContent = "비활성: 이 WLC에 대한 운영자 현장 SSH 확인 증빙(apboot wired-mac 지원 및 # 권한)이 등록되지 않았습니다(자동 apboot ? 프로브 금지).";
+          actionBtn.disabled = true;
+        } else if (!opts.canControl) {
+          status.textContent = "비활성: 현재 계정에 제어 실행 권한이 없습니다.";
+          actionBtn.disabled = true;
+        } else {
+          status.textContent = `준비됨: 증빙 WLC ${att.wlc_id} (${att.management_ip}) · 명령 템플릿 apboot wired-mac <검증된 MAC>`;
+          actionBtn.disabled = false;
+        }
+      } catch {
+        status.textContent = "제어 준비 상태를 확인하지 못했습니다.";
+        actionBtn.disabled = true;
+      }
+    });
+    return box;
+  }
+
   return {
     v15Get,
     v15Post,
@@ -1724,6 +1851,8 @@ window.AwqmV15Panels = (() => {
     unifiedDataBackupPanel,
     manualHangReportPanel,
     commonCausePanel,
+    controlAccountPanel,
+    manualApRebootPanel,
     kstTime,
   };
 })();

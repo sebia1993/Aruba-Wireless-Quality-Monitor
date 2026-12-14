@@ -139,6 +139,8 @@ class V15Services:
         self._self_diag: SelfDiagnosticsStore | None = None
         self._control_ledger: ControlLedger | None = None
         self._hang_investigations = None
+        self._control_credentials = None
+        self._reboot_controller = None
 
     @property
     def hourly_rf(self) -> HourlyRFStore:
@@ -167,6 +169,26 @@ class V15Services:
             if self._control_ledger is None:
                 self._control_ledger = ControlLedger(self.root, clock=self.clock)
             return self._control_ledger
+
+    @property
+    def control_credentials(self):
+        with self._lock:
+            if self._control_credentials is None:
+                from .control_credentials import ControlCredentialStore
+                self._control_credentials = ControlCredentialStore(self.root, owner=self.owner, clock=self.clock)
+            return self._control_credentials
+
+    @property
+    def reboot_controller(self):
+        with self._lock:
+            if self._reboot_controller is None:
+                from .ap_reboot_control import APRebootController
+                self._reboot_controller = APRebootController(
+                    self.control_ledger,
+                    self.control_credentials,
+                    clock=self.clock,
+                )
+            return self._reboot_controller
 
     @property
     def hang_investigations(self):
@@ -675,4 +697,16 @@ class V15Services:
             wlc_service_ap_totals=wlc_totals or None,
             area_service_ap_totals=area_totals or None,
         )
+
+    def control_status(self) -> dict:
+        """Read-only status of separated control credentials, field attestations, and isolated control/ ledger."""
+        return {
+            "ok": True,
+            "account": self.control_credentials.status(),
+            "attestations": self.control_credentials.list_attestations(),
+            "active_lock": self.control_ledger.active_lock(),
+            "blocking_actions": self.control_ledger.blocking_actions(),
+            "recent_actions": self.control_ledger.list_actions(limit=20),
+            "continuity": self.control_ledger.verify_continuity(),
+        }
 

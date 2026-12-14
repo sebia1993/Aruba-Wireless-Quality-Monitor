@@ -730,6 +730,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         })
                     elif route == "/api/v15/common-cause":
                         self._json(200, svc.query_common_causes(store=getattr(view, "store", None), params=q))
+                    elif route == "/api/v15/control/status":
+                        self._json(200, svc.control_status())
                     else:
                         self._send(404)
                 else:self._send(404)
@@ -1055,6 +1057,47 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         inc = svc.record_hang_recovery(body, actor=s.username)
                         audit.record(s.username, "hang_operator_action", inc["incident_id"])
                         self._json(200, {"ok": True, "incident": inc})
+                    elif self.path == "/api/v15/control/account":
+                        if s.role != "admin":
+                            self._json(403, {"error": "access_denied"}); return
+                        if body.get("clear") is True:
+                            st = svc.control_credentials.clear()
+                            audit.record(s.username, "control_account_updated", "cleared")
+                            self._json(200, {"ok": True, "account": st}); return
+                        st = svc.control_credentials.configure(
+                            username=str(body.get("username") or ""),
+                            password=str(body.get("password") or ""),
+                            remember=bool(body.get("remember", False)),
+                            enable_password=body.get("enable_password"),
+                        )
+                        audit.record(s.username, "control_account_updated", "configured")
+                        self._json(200, {"ok": True, "account": st})
+                    elif self.path == "/api/v15/control/attestation":
+                        if s.role != "admin":
+                            self._json(403, {"error": "access_denied"}); return
+                        rec = svc.control_credentials.record_attestation(
+                            wlc_id=str(body.get("wlc_id") or ""),
+                            management_ip=str(body.get("management_ip") or ""),
+                            host_key_fingerprint=str(body.get("host_key_fingerprint") or ""),
+                            apboot_wired_mac_supported=bool(body.get("apboot_wired_mac_supported")),
+                            privileged_exec_verified=bool(body.get("privileged_exec_verified")),
+                            attested_by=s.username,
+                            firmware=str(body.get("firmware") or ""),
+                            model=str(body.get("model") or ""),
+                            note=str(body.get("note") or ""),
+                        )
+                        audit.record(s.username, "control_account_updated", f"attest:{rec['wlc_id']}")
+                        self._json(200, {"ok": True, "attestation": rec})
+                    elif self.path == "/api/v15/control/resolve":
+                        if s.role != "admin":
+                            self._json(403, {"error": "access_denied"}); return
+                        act = svc.reboot_controller.resolve_unconfirmed(
+                            str(body.get("request_id") or ""),
+                            actor=s.username,
+                            confirmation_note=str(body.get("confirmation_note") or ""),
+                        )
+                        audit.record(s.username, "ap_reboot_resolved", act["request_id"])
+                        self._json(200, {"ok": True, "action": act})
                     else:self._send(404)
                 else:self._send(404)
             except ReportQueueFull:self._json(429,{"error":"report_queue_full"})

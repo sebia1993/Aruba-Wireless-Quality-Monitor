@@ -1163,4 +1163,41 @@ class DesktopOperations:
             return 200, {"ok": True, "incident": inc}
         if route == "/api/v15/common-cause" and body is None:
             return 200, self.v15.query_common_causes(store=self._store, params=params)
+        if route == "/api/v15/control/status" and body is None:
+            return 200, self.v15.control_status()
+        if route == "/api/v15/control/account" and body is not None:
+            if body.get("clear") is True:
+                st = self.v15.control_credentials.clear()
+                self.record("control_account_updated", "cleared")
+                return 200, {"ok": True, "account": st}
+            st = self.v15.control_credentials.configure(
+                username=str(body.get("username") or ""),
+                password=str(body.get("password") or ""),
+                remember=bool(body.get("remember", False)),
+                enable_password=body.get("enable_password"),
+            )
+            self.record("control_account_updated", "configured")
+            return 200, {"ok": True, "account": st}
+        if route == "/api/v15/control/attestation" and body is not None:
+            rec = self.v15.control_credentials.record_attestation(
+                wlc_id=str(body.get("wlc_id") or ""),
+                management_ip=str(body.get("management_ip") or ""),
+                host_key_fingerprint=str(body.get("host_key_fingerprint") or ""),
+                apboot_wired_mac_supported=bool(body.get("apboot_wired_mac_supported")),
+                privileged_exec_verified=bool(body.get("privileged_exec_verified")),
+                attested_by="desktop-user",
+                firmware=str(body.get("firmware") or ""),
+                model=str(body.get("model") or ""),
+                note=str(body.get("note") or ""),
+            )
+            self.record("control_account_updated", f"attest:{rec['wlc_id']}")
+            return 200, {"ok": True, "attestation": rec}
+        if route == "/api/v15/control/resolve" and body is not None:
+            act = self.v15.reboot_controller.resolve_unconfirmed(
+                str(body.get("request_id") or ""),
+                actor="desktop-user",
+                confirmation_note=str(body.get("confirmation_note") or ""),
+            )
+            self.record("ap_reboot_resolved", act["request_id"])
+            return 200, {"ok": True, "action": act}
         return 404, {"error": "unknown_v15_route"}
