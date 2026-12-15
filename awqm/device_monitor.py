@@ -538,6 +538,7 @@ class DeviceMonitor:
         diagnostics=None,
         memory_policy=None,
         wan_policy=None,
+        role_policy=None,
         role_gate=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
@@ -555,6 +556,7 @@ class DeviceMonitor:
         self.diagnostics = diagnostics
         self._memory_policy = memory_policy
         self._wan_policy = wan_policy
+        self._role_policy = role_policy
         self.role_gate = role_gate
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
@@ -2209,22 +2211,34 @@ class DeviceMonitor:
             if not once and not history.heavy_due:
                 history.heavy_due.update(
                     (name, now + index*interval) for index,name in enumerate(_HEAVY_ORDER))
-            eligible = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
-                now >= command_due(entry[0]) and
-                outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
-            commands = eligible
-            if extra_focus:
-                radio_ready = (now >= history.isolation.until(RADIO) and
-                               now >= history.last_regular_start.get(RADIO,float("-inf")) + focus_interval and
-                               outcomes.get(RADIO,{}).get("status") not in ("permission_denied","unsupported"))
-                commands = COMMANDS[:2] if radio_ready else COMMANDS[:1]
-            elif not once:
-                # Keep oldest due rather than favoring a short-interval command
-                # over a long-waiting one after a busy or protected round.
-                heavy = sorted((e[0] for e in eligible if e[0] in _HEAVY_COMMANDS),
-                               key=history.heavy_due.__getitem__)
-                selected_heavy = set(heavy[:MAX_HEAVY_PER_ROUND])
-                commands = tuple(e for e in eligible if e[0] not in _HEAVY_COMMANDS or e[0] in selected_heavy)
+            is_mm_device = False
+            if self._role_policy is not None:
+                try:
+                    is_mm_device = self._role_policy(profile) == "mm"
+                except (OSError, RuntimeError, ValueError) as exc:
+                    record_suppressed_exception("device_monitor.role_policy", exc)
+                    is_mm_device = False
+            if is_mm_device:
+                # MM(Mobility Master): run only connectivity/hostname/CPU(+memory) checks;
+                # exclude WLC AP/Radio/client/cluster commands.
+                commands = COMMANDS[:1]
+            else:
+                eligible = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
+                    now >= command_due(entry[0]) and
+                    outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
+                commands = eligible
+                if extra_focus:
+                    radio_ready = (now >= history.isolation.until(RADIO) and
+                                   now >= history.last_regular_start.get(RADIO,float("-inf")) + focus_interval and
+                                   outcomes.get(RADIO,{}).get("status") not in ("permission_denied","unsupported"))
+                    commands = COMMANDS[:2] if radio_ready else COMMANDS[:1]
+                elif not once:
+                    # Keep oldest due rather than favoring a short-interval command
+                    # over a long-waiting one after a busy or protected round.
+                    heavy = sorted((e[0] for e in eligible if e[0] in _HEAVY_COMMANDS),
+                                   key=history.heavy_due.__getitem__)
+                    selected_heavy = set(heavy[:MAX_HEAVY_PER_ROUND])
+                    commands = tuple(e for e in eligible if e[0] not in _HEAVY_COMMANDS or e[0] in selected_heavy)
             memory_policy_error = False
             try:
                 memory_enabled = self._memory_policy is None or self._memory_policy(profile) is True

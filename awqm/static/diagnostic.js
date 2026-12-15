@@ -66,9 +66,17 @@ const rawDetailHash = desktopDetail || location.hash.slice(1);
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
   || /^(rf-radio)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{32})$/i.exec(rawDetailHash);
 let nocRfGroupId="", pendingOpenOverviewHistory=false;
-let nocDetailed=false,nocPaused=false,nocPage=0,nocClock=null,nocNext=0,nocScope=null,kioskActive=false;
+let nocDetailed=false,nocPaused=false,nocAutoTurn=false,nocAutoIntervalMs=15000,nocPage=0,nocClock=null,nocNext=0,nocScope=null,kioskActive=false;
 const kioskSlides=["risk","wlc","rf"], kioskSlideLabels=["현재 RF 확인 후보","WLC 수집 현황","클러스터 RF 요약"];
 let kioskSlide=0,kioskSlidePeriod=0,kioskSlideDue=0;
+function nocLiveClockText(){
+  try{
+    return new Intl.DateTimeFormat("ko-KR",{timeZone:"Asia/Seoul",hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"}).format(new Date());
+  }catch{
+    const d=new Date(), pad=n=>String(n).padStart(2,"0");
+    return pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds());
+  }
+}
 function syncKioskRotation(){
   const controls=$("kiosk-rotation-controls");
   if(!controls)return;
@@ -89,7 +97,7 @@ function stopNocClock(){
   clearInterval(nocClock);nocClock=null;nocNext=0;
 }
 function resetNocDisplay(){
-  stopNocClock();nocDetailed=nocPaused=false;nocPage=0;nocScope=null;
+  stopNocClock();nocDetailed=nocPaused=nocAutoTurn=false;nocPage=0;nocScope=null;
   kioskSlide=0;stopKioskRotation();
   boardTrendElement=null;
   delete document.body.dataset.nocDetail;
@@ -97,13 +105,28 @@ function resetNocDisplay(){
 function syncNocClock(){
   if(view!=="noc"||expired||document.hidden||nocDetailed){stopNocClock();return;}
   if(nocClock===null){
-    nocNext=performance.now()+10000;
+    nocNext=performance.now()+nocAutoIntervalMs;
     nocClock=setInterval(tickNoc,1000);
   }
+}
+function stepNocPage(delta){
+  if(view!=="noc"||expired||nocDetailed)return;
+  const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
+  if(f.pages<=1)return;
+  const next=Math.min(Math.max(f.page+delta,0),f.pages-1);
+  if(next===f.page)return;
+  nocPage=next;
+  nocAutoTurn=false;
+  nocNext=performance.now()+nocAutoIntervalMs;
+  render();
 }
 function tickNoc(){
   if(view!=="noc"||expired||document.hidden||nocDetailed){stopNocClock();return;}
   const now=performance.now();
+  const clockText=nocLiveClockText();
+  for(const node of document.querySelectorAll('[data-noc-live-clock="1"]')){
+    if(node.textContent!==clockText)node.textContent=clockText;
+  }
   if(kioskActive&&kioskSlidePeriod){
     if(document.body.dataset.sessionPending||displayFrozen||document.querySelector("dialog[open]")||!$("detail").hidden)
       stopKioskRotation();
@@ -117,14 +140,23 @@ function tickNoc(){
   if(!root)return;
   const f=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage);
   let next=f.page;
-  if(now>=nocNext){
-    nocNext=now+10000;
-    if(!nocPaused&&f.pages>1)next=(f.page+1)%f.pages;
+  if(nocAutoTurn&&!nocPaused&&f.pages>1&&now>=nocNext){
+    nocNext=now+nocAutoIntervalMs;
+    next=(f.page+1)%f.pages;
   }
   nocPage=next;
   if(next!==Number(root.dataset.page)||f.state!==root.dataset.frame||f.pages!==Number(root.dataset.pages)||
      (f.listed||0)!==Number(root.dataset.listed))updateBoard($("content"));
 }
+document.addEventListener("keydown",ev=>{
+  if(view!=="noc"||expired||nocDetailed)return;
+  if(ev.metaKey||ev.ctrlKey||ev.altKey)return;
+  const tag=ev.target?.tagName;
+  if(tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA"||ev.target?.isContentEditable)return;
+  if(document.querySelector("dialog[open]")||!$("detail")?.hidden)return;
+  if(ev.key==="ArrowLeft"){ev.preventDefault();stepNocPage(-1);}
+  else if(ev.key==="ArrowRight"){ev.preventDefault();stepNocPage(1);}
+});
 function toggleNocDetail(){
   if(view!=="noc"||expired)return;
   nocDetailed=!nocDetailed;
@@ -425,7 +457,11 @@ async function openRfRadioDetail(groupId,radioToken,opts={}){
       );
     }
     if(d.gaps?.length){
-      const gapReasons={collection_gap:"수집 공백 (2×예정 주기 초과)",invalid_or_missing_value:"결측 또는 무효 측정값"};
+      const gapReasons={
+        collection_gap:"수집 공백 (2×예정 주기 초과)",
+        invalid_or_missing_value:"결측 또는 무효 측정값",
+        user_intervention_stopped:"사용자 개입으로 수집 중단"
+      };
       items.push(
         el("h4","수집 공백 및 결측 구간 ("+d.gaps.length+"건 · 직선 연결 안 함)"),
         table(["시작 (KST)","종료 (KST)","공백(초)","사유"],d.gaps.map(g=>[g.start_kst||kst(g.start),g.end_kst||kst(g.end),g.duration,gapReasons[g.reason]||g.reason]))
@@ -2815,14 +2851,10 @@ function openWlcDetail(row,data=overviewData){
     ["CPU / 메모리",wlcResourceCell(row.cpu,row.resource_collection?.cpu_status,row.resource_collection?.cpu_observed_at)+" / "+wlcResourceCell(row.memory,row.resource_collection?.memory_status,row.resource_collection?.memory_observed_at)],
     ["AP 부하",loadText(row.ap_load)],
     ["단말 부하",loadText(row.client_load)],
-    ["최근 1시간 수집",unified.collectionSuccessCell(row.collection_success)],
     ["마지막 정상 관측",ageText],
     ["다음 예정",kst(row.next_due_at)],
   ];
   basicSec.append(el("h4","WLC 요약"),table(["항목","관측값"],summaryRows));
-  if(row.collection_schedule_summary && window.AwqmV15Panels?.scheduleSummaryWidget){
-    basicSec.append(window.AwqmV15Panels.scheduleSummaryWidget(row.collection_schedule_summary, row.collection_schedule_bins, row.id));
-  }
   const detailProof=unified.controllerDetail(row,data);
   if(detailProof)basicSec.append(detailProof);
 
@@ -4133,6 +4165,56 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
         advanced.append(el("summary","명령별 근거 전체 보기"),capSec);
         children.push(advanced);
       }
+      // #8: 사용자 개입 미수집 이력 분리 표기
+      const uiSec=el("section",null,"card user-intervention-section");
+      uiSec.id="diag-user-interventions";
+      uiSec.append(el("h4","사용자 개입 미수집 이력"),el("p","수동 중지·일시정지·설정 변경 등 사용자 개입으로 수집이 중단된 구간을 장비/네트워크 장애와 분리해 기록합니다.","notice"));
+      const filterRow=el("div",null,"toolbar");
+      const wlcSel=el("select");
+      wlcSel.setAttribute("aria-label","개입 이력 장비 필터");
+      wlcSel.append(new Option("전체 장비","all"));
+      for(const c of (d.controllers||[])){
+        wlcSel.append(new Option(c.controller+(c.hostname?" ("+c.hostname+")":""),c.controller));
+      }
+      if(controllerFilter)wlcSel.value=controllerFilter;
+      const kindSel=el("select");
+      kindSel.setAttribute("aria-label","개입 유형 필터");
+      for(const [val,lbl] of [["all","전체 유형"],["stop_all","전체 점검 중지"],["stop_wlc","개별 장비 중지"],["pause_wlc","장비 일시정지"],["pause_all","전체 수집 일시정지"],["config_change","장비·계정 설정 변경"]]){
+        kindSel.append(new Option(lbl,val));
+      }
+      const uiBody=el("div");
+      uiBody.append(el("p","개입 이력을 불러오는 중입니다.","notice"));
+      const loadInterventions=async()=>{
+        try{
+          const qs=new URLSearchParams();
+          if(wlcSel.value&&wlcSel.value!=="all")qs.set("controller",wlcSel.value);
+          if(kindSel.value&&kindSel.value!=="all")qs.set("kind",kindSel.value);
+          const res=await get("/api/user-interventions"+(qs.toString()?"?"+qs.toString():""));
+          const rows=res?.events||[];
+          if(!rows.length){
+            uiBody.replaceChildren(el("p","기록된 사용자 개입 미수집 이력이 없습니다.","notice"));
+            return;
+          }
+          const uiTbl=table(["시작 (KST)","종료 (KST)","공백(초)","개입 유형","대상 장비","중단된 명령","비고"],rows.map(ev=>[
+            ev.started_kst||kst(ev.started_at),
+            ev.ongoing?"진행 중(미재개)":(ev.ended_kst||kst(ev.ended_at)),
+            ev.duration_s!=null?String(ev.duration_s):"—",
+            ev.kind_label||ev.kind,
+            ev.target==="ALL"?"전체"+(ev.targets?.length?" ("+ev.targets.length+"대)":""):ev.target,
+            ev.interrupted_commands?.length?ev.interrupted_commands.join(", "):"—",
+            ev.detail||"—"
+          ]));
+          uiBody.replaceChildren(uiTbl);
+        }catch(_e){
+          uiBody.replaceChildren(el("p","사용자 개입 이력을 불러오지 못했습니다.","notice"));
+        }
+      };
+      wlcSel.addEventListener("change",loadInterventions);
+      kindSel.addEventListener("change",loadInterventions);
+      filterRow.append(wlcSel,kindSel);
+      uiSec.append(filterRow,uiBody);
+      children.push(uiSec);
+      loadInterventions();
     }else{
       const helpText="서비스 화면은 수집 원문을 보관하거나 표시하지 않습니다. 저장된 진단 요약만 볼 수 있습니다.";
       children.push(unified?.operatorHelp?.("서비스 화면의 수집 원문 안내",helpText)||el("p",helpText));
@@ -9051,12 +9133,28 @@ function renderBoard(c,patching=false,stateRoot=c) {
   }
   if(view==="noc"&&!nocDetailed){
     const scope=JSON.stringify([sessionGeneration,boardFilters]);
-    if(nocScope!==scope){nocPage=0;nocScope=scope;nocNext=performance.now()+10000;}
+    if(nocScope!==scope){nocPage=0;nocScope=scope;nocNext=performance.now()+nocAutoIntervalMs;}
     nocPage=unified.operatorNocFrame(overviewData,Object.values(boardFilters).some(Boolean),nocPage).page;
     unified.renderView(c,view,overviewData,{
       limited:Object.values(boardFilters).some(Boolean),nocDetailed:()=>false,
       nocPage:()=>nocPage,nocPaused:()=>nocPaused,
-      toggleNocPause:()=>{if(kioskActive)stopKioskRotation();nocPaused=!nocPaused;nocNext=performance.now()+10000;render();}
+      nocAutoTurn:()=>nocAutoTurn,
+      nocAutoIntervalMs:()=>nocAutoIntervalMs,
+      prevNocPage:()=>stepNocPage(-1),
+      nextNocPage:()=>stepNocPage(1),
+      toggleNocAutoTurn:()=>{
+        if(kioskActive)stopKioskRotation();
+        nocAutoTurn=!nocAutoTurn;
+        if(nocAutoTurn)nocPaused=false;
+        nocNext=performance.now()+nocAutoIntervalMs;
+        render();
+      },
+      setNocAutoInterval:ms=>{
+        nocAutoIntervalMs=ms===30000?30000:15000;
+        nocNext=performance.now()+nocAutoIntervalMs;
+        render();
+      },
+      toggleNocPause:()=>{if(kioskActive)stopKioskRotation();nocPaused=!nocPaused;nocNext=performance.now()+nocAutoIntervalMs;render();}
     });
     if(availability&&overviewData?.ap_availability)c.prepend(availability.board(overviewData.ap_availability));
     syncNocClock();

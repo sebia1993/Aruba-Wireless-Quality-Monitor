@@ -1,0 +1,244 @@
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+from awqm import device_profiles, operations_overview, user_interventions
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _ensure_paramiko_stub():
+    if "paramiko" not in sys.modules:
+        stub = types.ModuleType("paramiko")
+        stub.SSHClient = object
+        stub.AutoAddPolicy = object
+        stub.RejectPolicy = object
+        stub.SSHException = Exception
+        stub.AuthenticationException = Exception
+        sys.modules["paramiko"] = stub
+
+
+def _strip_js_line_comments(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
+
+
+class UiUxImprovementsTests(unittest.TestCase):
+    def test_noc_excludes_noise_only_and_includes_clients_without_48_cap(self):
+        records = [
+            (
+                "ap-noise-only",
+                {
+                    "ap_name": "AP-NOISE",
+                    "band": "5GHz",
+                    "channel": 36,
+                    "utilization": 12,
+                    "interference": 1,
+                    "noise": -72,
+                    "clients": 5,
+                    "observed_at": 2000,
+                },
+                {
+                    "status": "danger",
+                    "candidate": True,
+                    "triggers": [
+                        {"metric": "noise", "level": "danger", "value": -72, "threshold": -80}
+                    ],
+                },
+            ),
+            (
+                "ap-util-and-noise",
+                {
+                    "ap_name": "AP-UTIL",
+                    "band": "5GHz",
+                    "channel": 44,
+                    "utilization": 62,
+                    "interference": 5,
+                    "noise": -70,
+                    "clients": 14,
+                    "observed_at": 2000,
+                },
+                {
+                    "status": "danger",
+                    "candidate": True,
+                    "triggers": [
+                        {"metric": "noise", "level": "danger", "value": -70, "threshold": -80},
+                        {"metric": "utilization", "level": "watch", "value": 62, "threshold": 50},
+                    ],
+                },
+            ),
+            (
+                "ap-clients-missing",
+                {
+                    "ap_name": "AP-NOCLIENTS",
+                    "band": "2.4GHz",
+                    "channel": 1,
+                    "utilization": 82,
+                    "interference": 12,
+                    "observed_at": 2000,
+                },
+                {
+                    "status": "danger",
+                    "candidate": True,
+                    "triggers": [
+                        {"metric": "utilization", "level": "danger", "value": 82, "threshold": 75}
+                    ],
+                },
+            ),
+        ]
+        payload = operations_overview.operator_noc_candidates(records, available=True, now=2010)
+        names = [item["ap_name"] for item in payload["items"]]
+        self.assertNotIn("AP-NOISE", names)
+        self.assertEqual(payload["candidate_total"], 2)
+        by_name = {item["ap_name"]: item for item in payload["items"]}
+        self.assertEqual(by_name["AP-UTIL"]["status"], "watch")
+        self.assertEqual(by_name["AP-UTIL"]["clients"], 14)
+        self.assertNotIn("noise", by_name["AP-UTIL"])
+        self.assertIsNone(by_name["AP-NOCLIENTS"]["clients"])
+
+        # >48 items must all be returned (no 48-item truncation)
+        many = [
+            (
+                f"ap-{i}",
+                {
+                    "ap_name": f"AP-{i}",
+                    "band": "5GHz",
+                    "channel": 36,
+                    "utilization": 80,
+                    "interference": 10,
+                    "clients": i,
+                    "observed_at": 2000,
+                },
+                {
+                    "status": "danger",
+                    "candidate": True,
+                    "triggers": [
+                        {"metric": "utilization", "level": "danger", "value": 80, "threshold": 75}
+                    ],
+                },
+            )
+            for i in range(60)
+        ]
+        many_payload = operations_overview.operator_noc_candidates(many, available=True, now=2010)
+        self.assertEqual(many_payload["candidate_total"], 60)
+        self.assertEqual(len(many_payload["items"]), 60)
+
+    def test_device_role_storage_defaults_to_wlc_and_persists_mm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = device_profiles.Profiles(Path(tmp))
+            profile = device_profiles.DeviceProfile(
+                id="mm-01", host="10.0.0.10", username="admin"
+            )
+            store.save(profile, "", False)
+            self.assertEqual(store.device_role(profile), "wlc")
+            store.set_device_role(profile, "mm")
+            self.assertEqual(store.device_role(profile), "mm")
+            self.assertEqual(store.device_roles().get("10.0.0.10"), "mm")
+            store.set_device_role(profile, "wlc")
+            self.assertEqual(store.device_role(profile), "wlc")
+            with self.assertRaises(ValueError):
+                store.set_device_role(profile, "invalid-role")
+
+    def test_user_intervention_store_record_close_list_and_rf_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "interventions.db"
+            store = user_interventions.UserInterventionStore(db_path)
+            row_id = store.record_intervention(
+                kind="stop_all",
+                target="ALL",
+                targets=["wlc-1", "wlc-2"],
+                started_at=1000.0,
+                detail="사용자 점검 중지",
+            )
+            self.assertIsInstance(row_id, int)
+            open_rows = store.list_events(kind="stop_all")
+            self.assertEqual(len(open_rows), 1)
+            self.assertIsNone(open_rows[0]["ended_at"])
+
+            closed = store.close_open(ended_at=1300.0)
+            self.assertGreaterEqual(closed, 1)
+
+            filtered = store.list_events(controller="wlc-1")
+            self.assertEqual(len(filtered), 1)
+            self.assertEqual(filtered[0]["ended_at"], 1300.0)
+            self.assertEqual(filtered[0]["duration_s"], 300.0)
+
+            gaps = [{"start": 1100.0, "end": 1400.0, "reason": "collection_gap"}]
+            annotated = store.annotate_rf_gaps(gaps, controllers=["wlc-1"])
+            self.assertEqual(annotated[0]["reason"], "user_intervention_stopped")
+            self.assertTrue(annotated[0]["user_intervention"])
+            self.assertEqual(annotated[0]["intervention_kind"], "stop_all")
+
+    def test_stop_all_preserves_last_captures(self):
+        _ensure_paramiko_stub()
+        from awqm import device_monitor
+
+        class _SpyCaptures:
+            def __init__(self):
+                self.cleared = False
+                self.cancelled = []
+
+            def clear(self):
+                self.cleared = True
+
+            def cancel_owner_runs(self, id, token):
+                self.cancelled.append((id, token))
+
+        spy = _SpyCaptures()
+        mgr = device_monitor.DeviceMonitor(session_factory=lambda *a, **kw: None, captures=spy)
+        mgr.stop_all()
+        self.assertFalse(spy.cleared)
+
+    def test_static_ui_contracts_for_all_13_requirements(self):
+        unified_js = _strip_js_line_comments((REPO_ROOT / "awqm/static/unified.js").read_text(encoding="utf-8"))
+        unified_css = (REPO_ROOT / "awqm/static/unified.css").read_text(encoding="utf-8")
+        diagnostic_html = (REPO_ROOT / "awqm/static/diagnostic.html").read_text(encoding="utf-8")
+        diagnostic_js = _strip_js_line_comments((REPO_ROOT / "awqm/static/diagnostic.js").read_text(encoding="utf-8"))
+        devices_html = (REPO_ROOT / "awqm/static/devices.html").read_text(encoding="utf-8")
+        devices_js = _strip_js_line_comments((REPO_ROOT / "awqm/static/devices.js").read_text(encoding="utf-8"))
+
+        # #1 single toggle button state machine
+        self.assertIn("점검 중지", devices_js)
+        self.assertIn("중지 중...", devices_js)
+        # #2 NOC 12-per-page + manual/auto turn
+        self.assertIn("const PAGE_SIZE = 12;", unified_js)
+        self.assertIn("자동 넘김 켜기", unified_js)
+        self.assertIn("ArrowLeft", diagnostic_js)
+        # #3 NOC clients instead of noise
+        self.assertIn("연결 단말 수 ", unified_js)
+        self.assertNotIn('"노이즈 "+', unified_js)
+        # #4 confirmed cluster rename
+        self.assertIn("이름 변경", unified_js)
+        # #5 group management tab removed from settings
+        self.assertNotIn("그룹·구역 관리", diagnostic_html)
+        # #6 MM selector & top section
+        self.assertIn("MM (상위 관리)", devices_html)
+        self.assertIn("MM (상위 관리)", unified_js)
+        # #7 full hostname line without ellipsis
+        self.assertIn("wlc-host-line", unified_js)
+        self.assertIn("overflow-wrap:anywhere", unified_css)
+        # #8 user intervention section
+        self.assertIn("사용자 개입 미수집 이력", diagnostic_js)
+        # #9 NOC live KST clock separated from refresh time
+        self.assertIn("data-noc-live-clock", diagnostic_js)
+        self.assertIn("최근 갱신", unified_js)
+        # #10 command status bar & diagnostic modal
+        self.assertIn("cmd-status-bar", unified_js)
+        self.assertIn("awqm-cmd-diag-modal", unified_js)
+        self.assertIn("입력 안 됨", unified_js)
+        self.assertIn("출력 안 됨", unified_js)
+        # #11 execution/schedule rates removed
+        self.assertNotIn("실행 성공률", unified_js)
+        self.assertNotIn("예정 이행률", unified_js)
+        self.assertNotIn("실행 성공률", diagnostic_js)
+        self.assertNotIn("예정 이행률", diagnostic_js)
+        # #12 CPU CLI XX ms removed from WLC controller card
+        self.assertNotIn("wlc-card-reply", unified_js)
+        # #13 controller role colored pills
+        self.assertIn('.wlc-role[data-role-badge="leader"]', unified_css)
+        self.assertIn('.wlc-role[data-role-badge="standalone"]', unified_css)
+
+
+if __name__ == "__main__":
+    unittest.main()

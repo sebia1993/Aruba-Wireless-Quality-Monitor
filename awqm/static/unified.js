@@ -1312,9 +1312,13 @@ window.AwqmUnified = (() => {
       if (desktop) box.append(button("장비 등록 열기",()=>navigate("settings"),"register-wlc"));
       return box;
     }
-    const total = measure(data.controller_count ?? index.rows.size);
+    const allNodes = Array.from(index.rows.values());
+    const mmNodes = allNodes.filter(r => r.device_role === "mm");
+    const wlcOnlyCount = allNodes.filter(r => r.device_role !== "mm").length;
+    const total = measure(mmNodes.length ? wlcOnlyCount : (data.controller_count ?? index.rows.size));
     const scope = topo.filter_active ? " · 집계 범위 " + measure(topo.matching_controllers?.length) + "대" : "";
-    box.append(node("p","등록 WLC " + total + "대 고정 표시" + scope +
+    const mmSummaryNote = mmNodes.length ? " · MM " + measure(mmNodes.length) + "대 별도 표시" : "";
+    box.append(node("p","등록 WLC " + total + "대 고정 표시" + mmSummaryNote + scope +
       " · 실선은 논리 멤버십, 점선은 보류 또는 HA 설정입니다. 물리 연결과 장비 장애는 판정하지 않습니다.","obs-note"));
     if (data.controllers_truncated) box.append(node("p","조회 상한으로 전체 " + total + "대 중 " + index.rows.size + "대를 표시합니다.","warn"));
     if (Array.from(index.rows.values()).some(r => r.display_group_error))
@@ -1352,7 +1356,266 @@ window.AwqmUnified = (() => {
       sites.set(label,entry);
       return entry;
     }
-    for (const g of controllerGroups(data,index)) {
+    function roleBadgeTone(roleText, isMm) {
+      if (isMm) return "mm";
+      const r = String(roleText || "").toLowerCase();
+      if (r === "leader") return "leader";
+      if (r === "standalone") return "standalone";
+      if (r.includes("member") || r.includes("standby")) return "muted";
+      return "muted";
+    }
+    function classifyCommandItem(src, row, data) {
+      const st = src?.status || "not_run";
+      if (st === "parsed") return {bucket:"ok", label:"정상", detail:src.rows != null ? src.rows + "건 확인" : "조회 성공"};
+      const inputMissing = new Set(["not_run", "cpu_protection", "budget_deferred", "disabled"]);
+      if (inputMissing.has(st)) {
+        const reasons = {not_run:"미실행", cpu_protection:"CPU 보호로 보류", budget_deferred:"시간 한도로 보류", disabled:"수집 비활성화"};
+        return {bucket:"input_missing", label:"입력 안 됨", detail:reasons[st] || st};
+      }
+      const outputReasons = {
+        parse_error:"응답 해석 실패", partial:"일부 응답만 수신", permission_denied:"권한 부족",
+        unsupported:"명령 미지원", transport_error:"CLI 응답 미수신·통신 실패", configuration_unavailable:"설정 확인 불가"
+      };
+      const detail = (outputReasons[st] || st) + (src.reason_code ? " (" + src.reason_code + ")" : "");
+      return {bucket:"output_missing", label:"출력 안 됨", detail};
+    }
+    function openCommandDiagModal(row, data) {
+      let dlg = document.getElementById("awqm-cmd-diag-modal");
+      if (!dlg) {
+        dlg = document.createElement("dialog");
+        dlg.id = "awqm-cmd-diag-modal";
+        dlg.className = "cmd-diag-modal";
+        document.body.append(dlg);
+      }
+      const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
+      const isMm = row.device_role === "mm";
+      const liveSnap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
+      const liveSlot = liveSnap?.slots?.find(s => s.id === row.id);
+      const sources = (row.sources && row.sources.length) ? row.sources : (liveSlot?.sources || []);
+      const expected = isMm ? sources.filter(s => s.command === "show cpuload" || s.command === "show memory") : sources;
+      const items = expected.length ? expected : sources;
+      const head = node("div", null, "cmd-diag-head");
+      head.append(node("h3", host + (isMm ? " (MM)" : "") + " · 명령 수집 진단"));
+      const closeBtn = button("닫기", () => dlg.close());
+      head.append(closeBtn);
+      const sub = node("p", "장비에 추가 SSH 명령을 보내지 않고 마지막 수집 결과를 기준으로 정상 / 입력 안 됨 / 출력 안 됨을 분류합니다.", "obs-note");
+      const body = node("div", null, "cmd-diag-body");
+      if (!items.length) {
+        body.append(node("p", "아직 수집된 명령 이력이 없습니다. 점검을 시작하면 명령별 상태가 표시됩니다.", "obs-note"));
+      } else {
+        const tbl = document.createElement("table");
+        const thead = document.createElement("thead"), hr = document.createElement("tr");
+        for (const h of ["항목", "명령", "분류", "상세 사유", "마지막 성공", "원문"]) hr.append(node("th", h));
+        thead.append(hr);
+        const tbody = document.createElement("tbody");
+        for (const src of items) {
+          const cls = classifyCommandItem(src, row, data);
+          const tr = document.createElement("tr");
+          const badge = node("span", cls.label, "cmd-diag-pill");
+          badge.dataset.bucket = cls.bucket;
+          const tdCls = document.createElement("td");
+          tdCls.append(badge);
+          const tdRaw = document.createElement("td");
+          if (window.localCapture?.open && liveSlot) {
+            const liveSrc = (liveSlot.sources || []).find(s => s.command === src.command) || src;
+            const rawBtn = button("원문 보기", () => { dlg.close(); window.localCapture.open(liveSlot, liveSrc); });
+            rawBtn.className = "cmd-diag-raw";
+            tdRaw.append(rawBtn);
+          } else {
+            tdRaw.textContent = "—";
+          }
+          tr.append(
+            node("td", src.label || src.command || "—"),
+            node("td", src.command || "—"),
+            tdCls,
+            node("td", cls.detail),
+            node("td", src.last_success_at ? time(src.last_success_at) : "—"),
+            tdRaw
+          );
+          tbody.append(tr);
+        }
+        tbl.append(thead, tbody);
+        body.append(tbl);
+      }
+      dlg.replaceChildren(head, sub, body);
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+    }
+    function buildCommandStatusBar(row, data) {
+      const isMm = row.device_role === "mm";
+      const liveSnap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
+      const liveSlot = liveSnap?.slots?.find(s => s.id === row.id);
+      const rawSources = (row.sources && row.sources.length) ? row.sources : (liveSlot?.sources || []);
+      const list = isMm ? rawSources.filter(s => s.command === "show cpuload" || s.command === "show memory") : rawSources;
+      const ssh = row.ssh_connection?.status;
+      const stopped = Boolean(data.paused || ssh === "paused" || row.status === "중지됨" || (!list.length && !row.last_success_at));
+      const bar = node("span", null, "cmd-status-bar");
+      bar.setAttribute("role", "button");
+      bar.tabIndex = 0;
+      let tone = "idle", text = "수집 대기";
+      if (stopped && !list.some(s => s.status === "parsed")) {
+        tone = "idle";
+        text = (data.paused || ssh === "paused" || row.status === "중지됨") ? "수집 중지" : "수집 대기";
+      } else if (list.length) {
+        const totalCmd = list.length;
+        const okCount = list.filter(s => s.status === "parsed").length;
+        const issueCount = totalCmd - okCount;
+        if (issueCount === 0) {
+          tone = "ok";
+          text = "정상 " + okCount + "/" + totalCmd;
+        } else {
+          tone = "issue";
+          text = "이상 " + issueCount + "/" + totalCmd;
+        }
+      } else if (row.last_success_at && !row.recent_error) {
+        tone = "ok";
+        text = "정상";
+      } else if (row.recent_error) {
+        tone = "issue";
+        text = "이상 확인 필요";
+      }
+      bar.dataset.tone = tone;
+      bar.title = "클릭하여 명령별 입력/출력 상태 진단 보기";
+      const track = node("span", null, "cmd-status-track");
+      const fill = node("span", null, "cmd-status-fill");
+      track.append(fill);
+      bar.append(track, node("span", text, "cmd-status-label"));
+      const openDiag = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        openCommandDiagModal(row, data);
+      };
+      bar.addEventListener("click", openDiag);
+      bar.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") openDiag(e); });
+      return bar;
+    }
+    async function renameConfirmedCluster(g) {
+      if (!window.awqmDeviceApi) return;
+      const currentName = g.displayGroup?.name || g.name || "";
+      const next = prompt("새 클러스터 표시명을 입력하세요 (최대 48자):", currentName);
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed || trimmed.length > 48) {
+        alert("클러스터 이름은 1~48자 사이로 입력하세요.");
+        return;
+      }
+      try {
+        const cur = await window.awqmDeviceApi({action:"display_groups"});
+        const memberIds = g.rows.map(r => r.id);
+        const memberSet = new Set(memberIds);
+        const existingId = g.displayGroup?.id || ("cl-" + g.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "cluster");
+        const others = (cur.groups || []).filter(item => {
+          if (item.id === existingId) return false;
+          const ids = (item.members || []).map(m => m.controller);
+          return !(item.type === "cluster" && ids.length === memberIds.length && ids.every(id => memberSet.has(id)));
+        });
+        others.push({
+          id: existingId,
+          type: "cluster",
+          name: trimmed,
+          members: memberIds.map(controller => ({controller, role:""})),
+        });
+        await window.awqmDeviceApi({action:"set_display_groups", groups:others, revision:cur.revision});
+        window.awqmRefreshOverview?.();
+      } catch (err) {
+        alert(err?.message || "클러스터 이름을 변경하지 못했습니다.");
+      }
+    }
+    function renderDeviceCard(row, g, summaryText, diagnostics) {
+      const isMm = row.device_role === "mm";
+      const card = button("",()=>onSelect(row.id,controllerSnapshot(row,data),data),"wlc-"+row.id);
+      card.className = "controller-card" + (isMm ? " is-mm-card" : "");
+      card.dataset.controller = row.id;
+      card.dataset.deviceRole = isMm ? "mm" : "wlc";
+      card.dataset.filterMatch = String(row.matches_filter !== false);
+      card.setAttribute("aria-label",row.id + " 관측 조회");
+      const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
+      let role;
+      if (isMm) {
+        role = row.display_group?.role || "MM";
+      } else if (g.type === "ha") {
+        role = row.display_group?.role || "Standalone";
+      } else if (g.multipleLeaders && roleOf(row) === "Leader") {
+        role = "역할 상충";
+      } else if (g.type === "single") {
+        role = observedRole(row, "Standalone");
+      } else {
+        role = observedRole(row, "Standalone");
+      }
+      const state = cardState(row,data), mark = node("span",state.text,"observation-state");
+      mark.dataset.tone = state.tone;
+      // #7: dedicated full-width hostname line without ellipsis
+      const hostLine = node("span", null, "wlc-host-line");
+      hostLine.append(node("strong", host));
+      const metaLine = node("span", null, "wlc-line");
+      const roleBadge = node("span", role, "wlc-role");
+      roleBadge.dataset.roleBadge = roleBadgeTone(role, isMm);
+      metaLine.append(roleBadge, mark);
+      if(window.AwqmV15Panels?.maintenanceStatusBadge){
+        metaLine.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
+      }
+      if(g.retained?.has(row.id))metaLine.append(node("span",g.retained.get(row.id),"card-scope-badge"));
+      const resources = row.resource_collection || {};
+      const staleCpu = resources.cpu_status === "stale" && Number.isFinite(row.cpu);
+      const [cpuLabel,cpuHint] = wlcResourceAvailability(data.available && !data.paused || staleCpu ? row.cpu : null,resources.cpu_status);
+      const [memoryLabel,memoryHint] = wlcResourceAvailability(
+        data.available && !data.paused && resources.memory_status === "observed" ? row.memory : null, resources.memory_status);
+      const compactMemory = {disabled:"OFF",cpu_protection:"보류",budget_deferred:"보류"};
+      const second = node("span", "CPU " + cpuLabel + " · MEM " +
+        (Object.hasOwn(compactMemory,resources.memory_status) ? compactMemory[resources.memory_status] : memoryLabel),"wlc-values");
+      const resourceHints = [];
+      if (staleCpu && Number.isFinite(resources.cpu_observed_at))
+        resourceHints.push("CPU 마지막 측정 "+time(resources.cpu_observed_at));
+      else if (cpuHint && resources.cpu_status !== "unavailable") resourceHints.push("CPU: "+cpuHint);
+      if (memoryHint && !["unavailable",undefined].includes(resources.memory_status))
+        resourceHints.push(resources.memory_status === "disabled" ? "메모리: 수집 OFF" : "메모리: "+memoryHint);
+      if (resourceHints.length) second.title = resourceHints.join(" · ");
+      if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
+      card.title = [host,role,state.text,second.textContent,...resourceHints,summaryText].filter(Boolean).join(" · ");
+      card.setAttribute("aria-description",card.title);
+      // #11 & #12: remove CPU CLI XX ms, 실행 성공률, 예정 이행률, duplicate bars -> keep countdown + hint + #10 unified bar
+      const compact=wlcCardSummary(row,data), line=node("span",null,"wlc-card-summary");
+      const countdown=node("span",wlcCountdownText(compact.due));
+      if(compact.due!=null)countdown.dataset.wlcDue=String(compact.due);
+      line.append(countdown);
+      if(compact.hint)line.append(node("span",compact.hint,"wlc-card-hint"));
+      if(!isMm && compact.priorRadioAt!=null){
+        const prior=node("span","직전 정상 Radio 수집 "+time(compact.priorRadioAt)+" (이전 관측)","wlc-card-hint");
+        prior.dataset.wlcPriorUntil=String(compact.priorRadioUntil);
+        line.append(prior);
+      }
+      const statusBar = buildCommandStatusBar(row, data);
+      card.append(hostLine, metaLine, second, line, statusBar);
+      const radio=row.radio_observation_status;
+      const needsCheck=["auth_blocked","disconnected","reconnecting"].includes(row.ssh_connection?.status) ||
+        (!isMm && ["delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed"].includes(radio));
+      if(needsCheck&&loadOptions?.diagnostics&&diagnostics){
+        diagnostics.append(button(host+(row.ssh_connection?.status==="reconnecting"?" · 재연결 상태 보기":" · 수집 확인 필요"),()=>loadOptions.diagnostics(row.id),"wlc-diag-"+row.id));
+      }
+      return card;
+    }
+    // #6: Dedicated MM (상위 관리) top section when >= 1 MM is registered
+    if (mmNodes.length) {
+      const mmSec = node("div", null, "wlc-group mm-section");
+      mmSec.dataset.type = "mm";
+      mmSec.dataset.size = mmNodes.length;
+      const mmHeading = node("h4");
+      mmHeading.append(node("span", "MM (상위 관리)"), node("small", mmNodes.length + "대"));
+      const mmSummary = node("p", "Mobility Master 상위 관리 장비 · 연결·호스트네임·CPU/메모리만 점검하며 WLC/AP/단말 집계에서 제외됩니다.", "wlc-summary");
+      const mmNodesWrap = node("div", null, "wlc-nodes");
+      const mmDiag = node("div", null, "panel-tools collection-links");
+      const mmGroupStub = {type:"mm", retained:null};
+      for (const row of mmNodes) {
+        mmNodesWrap.append(renderDeviceCard(row, mmGroupStub, mmSummary.textContent, mmDiag));
+      }
+      const mmBody = node("div", null, "wlc-group-body");
+      mmBody.append(mmNodesWrap);
+      if (mmDiag.children.length) mmBody.append(mmDiag);
+      mmSec.append(mmHeading, mmSummary, mmBody);
+      grid.append(mmSec);
+    }
+    const wlcIndex = {rows: new Map(Array.from(index.rows.entries()).filter(([,r]) => r.device_role !== "mm")), id: index.id, name: index.name};
+    for (const g of controllerGroups(data,wlcIndex)) {
       const group = node("div",null,"wlc-group"), nodes = node("div",null,"wlc-nodes");
       group.dataset.type = g.type;
       group.dataset.review = String(g.review);
@@ -1361,6 +1624,12 @@ window.AwqmUnified = (() => {
       name.title = g.name;
       summary.title = summary.textContent;
       heading.append(name,node("small",g.rows.length + "대" + (g.type === "ha" ? " HA" : "")));
+      // #4: Inline rename button on confirmed cluster cards only
+      if (g.type === "cluster" && window.awqmDeviceApi) {
+        const renameBtn = button("이름 변경", () => renameConfirmedCluster(g), "cluster-rename-" + g.id);
+        renameBtn.className = "cluster-rename-btn";
+        heading.append(renameBtn);
+      }
       group.append(heading,summary);
       const body = node("div",null,"wlc-group-body");
       body.append(nodes);
@@ -1392,70 +1661,7 @@ window.AwqmUnified = (() => {
         body.append(renderGroupLoad(data,slots,loadOptions.noc,loadOptions.expanded,JSON.stringify(slots.slice().sort())));
       }
       for (const row of g.rows) {
-        const card = button("",()=>onSelect(row.id,controllerSnapshot(row,data),data),"wlc-"+row.id);
-        card.className = "controller-card";
-        card.dataset.controller = row.id;
-        card.dataset.filterMatch = String(row.matches_filter !== false);
-        card.setAttribute("aria-label",row.id + " 관측 조회");
-        const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
-        const role = g.type === "ha" ? "설정 " + (row.display_group.role || "미정") :
-          g.multipleLeaders && roleOf(row) === "Leader" ? "역할 상충" : observedRole(row,"미확인");
-        const state = cardState(row,data), mark = node("span",state.text,"observation-state");
-        mark.dataset.tone = state.tone;
-        const first = node("span",null,"wlc-line");
-        first.append(node("strong",host),node("span",role,"wlc-role"),mark);
-        if(window.AwqmV15Panels?.maintenanceStatusBadge){
-          first.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
-        }
-        if(g.retained?.has(row.id))first.append(node("span",g.retained.get(row.id),"card-scope-badge"));
-        const resources = row.resource_collection || {};
-        const staleCpu = resources.cpu_status === "stale" && Number.isFinite(row.cpu);
-        const [cpuLabel,cpuHint] = wlcResourceAvailability(data.available && !data.paused || staleCpu ? row.cpu : null,resources.cpu_status);
-        // In the compact summary, retain only the existing stale CPU reference.
-        const [memoryLabel,memoryHint] = wlcResourceAvailability(
-          data.available && !data.paused && resources.memory_status === "observed" ? row.memory : null, resources.memory_status);
-        const compactMemory = {disabled:"OFF",cpu_protection:"보류",budget_deferred:"보류"};
-        const second = node("span", "CPU " + cpuLabel + " · MEM " +
-          (Object.hasOwn(compactMemory,resources.memory_status) ? compactMemory[resources.memory_status] : memoryLabel),"wlc-values");
-        const resourceHints = [];
-        if (staleCpu && Number.isFinite(resources.cpu_observed_at))
-          resourceHints.push("CPU 마지막 측정 "+time(resources.cpu_observed_at));
-        else if (cpuHint && resources.cpu_status !== "unavailable") resourceHints.push("CPU: "+cpuHint);
-        if (memoryHint && !["unavailable",undefined].includes(resources.memory_status))
-          resourceHints.push(resources.memory_status === "disabled" ? "메모리: 수집 OFF" : "메모리: "+memoryHint);
-        if (resourceHints.length) second.title = resourceHints.join(" · ");
-        if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
-        card.title = [host,role,state.text,second.textContent,...resourceHints,summary.textContent].join(" · ");
-        card.setAttribute("aria-description",card.title);
-        const compact=wlcCardSummary(row,data), line=node("span",null,"wlc-card-summary");
-        const reply=node("span",compact.reply);
-        reply.title="마지막 성공한 CPU 명령의 CLI 응답 소요 시간. 네트워크 RTT가 아닙니다.";
-        if(compact.validUntil!=null)reply.dataset.wlcReplyUntil=String(compact.validUntil);
-        const countdown=node("span",wlcCountdownText(compact.due));
-        if(compact.due!=null)countdown.dataset.wlcDue=String(compact.due);
-        line.append(reply,collectionSuccessCell(row.collection_success),countdown);
-        if(compact.hint)line.append(node("span",compact.hint,"wlc-card-hint"));
-        if(compact.priorRadioAt!=null){
-          const prior=node("span","직전 정상 Radio 수집 "+time(compact.priorRadioAt)+" (이전 관측)","wlc-card-hint");
-          prior.dataset.wlcPriorUntil=String(compact.priorRadioUntil);
-          line.append(prior);
-        }
-        card.append(first,second,line);
-        if(row.collection_schedule_summary && window.AwqmV15Panels?.scheduleSummaryWidget){
-          card.append(window.AwqmV15Panels.scheduleSummaryWidget(row.collection_schedule_summary, row.collection_schedule_bins, row.id));
-        }
-        const timeline=collectionTimeline(row.collection_timeline);
-        if(timeline){
-          card.append(timeline);
-          card.setAttribute("aria-description",card.title+" · "+timeline.title);
-        }
-        const radio=row.radio_observation_status;
-        const needsCheck=["auth_blocked","disconnected","reconnecting"].includes(row.ssh_connection?.status) ||
-          ["delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed"].includes(radio);
-        if(needsCheck&&loadOptions?.diagnostics){
-          diagnostics.append(button(host+(row.ssh_connection?.status==="reconnecting"?" · 재연결 상태 보기":" · 수집 확인 필요"),()=>loadOptions.diagnostics(row.id),"wlc-diag-"+row.id));
-        }
-        nodes.append(card);
+        nodes.append(renderDeviceCard(row, g, summary.textContent, diagnostics));
       }
       if(diagnostics.children.length)body.append(diagnostics);
       // A configured site wraps complete topology units, never merges or splits them.
@@ -1766,7 +1972,7 @@ window.AwqmUnified = (() => {
       const obsSec = node("div", null, "attention-section attention-observation");
       obsSec.append(
         node("h4", "관측 기반 확인 후보 (현장 미검증 기준선 참고)"),
-        node("p", "기준선 사용률 50/75% · 간섭률 10/30% · NF >-90/>-80 dBm 기준 참고 지표입니다. 정책 품질 점수·장애 이력(Incident)·원인 확정·자동 정밀 조회를 생성하지 않으며, 누락된 필드는 정상으로 간주하지 않습니다.", "obs-note")
+        node("p", "기준선 사용률 50/75% · 간섭률 10/30% 기준 참고 지표입니다. 정책 품질 점수·장애 이력(Incident)·원인 확정·자동 정밀 조회를 생성하지 않으며, 누락된 필드는 정상으로 간주하지 않습니다.", "obs-note")
       );
       let summaryText;
       if (obs.candidate_total == null) {
@@ -2452,23 +2658,39 @@ window.AwqmUnified = (() => {
       coverage: live ? rf?.coverage_status : null,
     };
   }
+  function formatNocLiveClock() {
+    try {
+      return new Intl.DateTimeFormat("ko-KR", {
+        timeZone: "Asia/Seoul",
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      }).format(new Date());
+    } catch {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, "0");
+      return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    }
+  }
   function operatorNocFrame(data, limited, page=0, now=Date.now()/1000) {
+    const PAGE_SIZE = 12;
     const source = data?.operator_noc, at = data?.published_at;
     const blank = state => ({state,page:0,pages:1,items:[],total:null,danger:null,watch:null,coverage:null,at:null});
     if (!data?.available || data.paused || !Number.isFinite(at) || at<=0 || at>now || !source) return blank("unknown");
     if (now-at>=180) return blank("stale");
     const total = source.candidate_total, summary = operatorOverview(data, limited);
     if (!Number.isSafeInteger(total) || total<0) return blank("unknown");
-    const items = (Array.isArray(source.items)?source.items.slice(0,48):[])
+    const items = (Array.isArray(source.items)?source.items:[])
       .filter(item=>item&&["danger","watch"].includes(item.status)&&
         Number.isFinite(item.observed_at)&&item.observed_at<=now&&now-item.observed_at<180);
-    const pages=Math.max(1,Math.ceil(items.length/8));
+    const pages=Math.max(1,Math.ceil(items.length/PAGE_SIZE));
     page=Math.min(Math.max(Number.isSafeInteger(page)?page:0,0),pages-1);
     // A filtered, expired or incomplete sample cannot be called clear.
     const oldest=source.clear_observed_at;
     const clear=summary.state==="clear"&&!total&&Number.isFinite(oldest)&&oldest<=now&&now-oldest<180;
     const state=items.length?"candidates":clear?"clear":"partial";
-    return {state,page,pages,items:items.slice(page*8,(page+1)*8),total,danger:items.filter(item=>item.status==="danger").length,
+    return {state,page,pages,items:items.slice(page*PAGE_SIZE,(page+1)*PAGE_SIZE),total,danger:items.filter(item=>item.status==="danger").length,
       watch:items.filter(item=>item.status==="watch").length,coverage:summary.coverage,at,listed:items.length,
       observed:summary.observed,expected:summary.expected};
   }
@@ -2484,31 +2706,60 @@ window.AwqmUnified = (() => {
       : ({clear:["관측 기준 초과 없음","good"],partial:["일부 관측 또는 범위 제한","muted"],
           stale:["관측 자료 오래됨","muted"],unknown:["현재 관측 확인 불가","muted"]}[f.state]);
     const signal=node("div",null,"operator-noc-signal");signal.dataset.tone=tone;
-    signal.append(node("h3",label));
-    const meta=f.at===null?"현재 유효한 자료 없음":time(f.at)+" · WLC "+measure(f.observed)+" / "+measure(f.expected)+
+    const headRow=node("div",null,"operator-noc-head-row");
+    headRow.append(node("h3",label));
+    const clockRow=node("div",null,"operator-noc-clock-row");
+    const liveClock=node("span",formatNocLiveClock(),"operator-noc-live-clock");
+    liveClock.dataset.nocLiveClock="1";
+    const liveWrap=node("span",null,"operator-noc-clock-chip");
+    liveWrap.append(node("small","현재 시각"),liveClock);
+    const refreshWrap=node("span",null,"operator-noc-refresh-chip");
+    refreshWrap.append(node("small","최근 갱신"),node("span",f.at===null?"미확인":time(f.at),"operator-noc-refresh-at"));
+    clockRow.append(liveWrap,refreshWrap);
+    headRow.append(clockRow);
+    signal.append(headRow);
+    const meta=f.at===null?"현재 유효한 자료 없음":"WLC "+measure(f.observed)+" / "+measure(f.expected)+
       (actions.limited?" · 선택 범위":"")+(f.coverage==="partial"?" · 일부 측정 누락":"");
     signal.append(node("p",meta),node("small","관측 참고 기준 · 실제 장애 또는 무선 서비스 상태 판정이 아닙니다."));
     root.append(signal);
     if(f.items.length){
       const list=node("ul",null,"operator-noc-cards");
       const metric=(value)=>Number.isFinite(value)&&value>=0&&value<=100?value+"%":"미측정";
+      const clientsText=(value)=>Number.isInteger(value)&&value>=0?value+"대":"미측정";
       for(const row of f.items){
         const card=node("li",null,"operator-noc-card");card.dataset.tone=row.status==="danger"?"bad":"warn";
         card.append(node("strong",row.ap_name||"이름 미확인"),
           node("span",(row.status==="danger"?"위험":"주의")+" 참고 · "+(row.band||"대역 미확인")+" / CH "+measure(row.channel)),
           node("span","채널 사용 "+metric(row.utilization)+" · 간섭 "+metric(row.interference)),
-          node("span","노이즈 "+(Number.isFinite(row.noise)?row.noise+" dBm":"미측정")));
+          node("span","연결 단말 수 "+clientsText(row.clients)));
         list.append(card);
       }
       root.append(list);
     }
     const footer=node("div",null,"operator-noc-footer");
-    footer.append(node("span",f.total!==null&&f.listed<f.total
-      ? "현재 후보 "+measure(f.listed)+" / "+measure(f.total)+" AP 표시":""));
-    if(f.pages>1){
-      footer.append(node("span",(f.page+1)+" / "+f.pages,"operator-noc-page"),
-        button(actions.nocPaused()?"순환 재개":"일시정지",actions.toggleNocPause,"noc-cycle"));
+    footer.append(node("span",f.listed?"전체 확인 대상 "+measure(f.listed)+"대 · 페이지당 12대 표시":""));
+    const controls=node("div",null,"operator-noc-controls");
+    const prevBtn=button("이전",()=>actions.prevNocPage?.(),"noc-prev");
+    prevBtn.disabled=f.pages<=1||f.page<=0;
+    const nextBtn=button("다음",()=>actions.nextNocPage?.(),"noc-next");
+    nextBtn.disabled=f.pages<=1||f.page>=f.pages-1;
+    const pageLabel=node("span",(f.page+1)+" / "+f.pages+" 페이지","operator-noc-page");
+    const autoOn=Boolean(actions.nocAutoTurn?.());
+    const autoBtn=button(autoOn?"자동 넘김 끄기":"자동 넘김 켜기",()=>actions.toggleNocAutoTurn?.(),"noc-auto-turn");
+    autoBtn.setAttribute("aria-pressed",String(autoOn));
+    autoBtn.disabled=f.pages<=1;
+    const intervalSel=node("select",null,"operator-noc-interval");
+    intervalSel.setAttribute("aria-label","자동 넘김 간격");
+    intervalSel.disabled=f.pages<=1;
+    for(const [ms,text] of [[15000,"15초"],[30000,"30초"]]){
+      const opt=document.createElement("option");
+      opt.value=String(ms);opt.textContent=text;
+      if(Number(actions.nocAutoIntervalMs?.()||15000)===ms)opt.selected=true;
+      intervalSel.append(opt);
     }
+    intervalSel.addEventListener("change",()=>actions.setNocAutoInterval?.(Number(intervalSel.value)));
+    controls.append(prevBtn,pageLabel,nextBtn,autoBtn,intervalSel);
+    footer.append(controls);
     root.append(footer);
     return root;
   }

@@ -24,7 +24,7 @@ class OperatorNocTests(unittest.TestCase):
         limited = operations_overview.operator_noc_candidates(raw * 4 + [
             (f"extra-private-{i}", raw[0][1], raw[0][2]) for i in range(100)
         ], available=True, now=2010)
-        self.assertEqual((limited["candidate_total"], len(limited["items"])), (115, 48))
+        self.assertEqual((limited["candidate_total"], len(limited["items"])), (115, 115))
 
     @unittest.skipUnless(shutil.which("node"), "Node required")
     def test_page_and_clear_are_based_on_current_proven_evidence(self):
@@ -35,11 +35,11 @@ const ctx={document:{body:{dataset:{}}},window:{},location:{hash:""},URLSearchPa
 vm.createContext(ctx); vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
 const {operatorNocFrame:f}=ctx.window.AwqmUnified;
 const data={available:true,published_at:2000,coherent_controllers:2,expected_controllers:2,
-  rf_candidates:{coverage_status:"full",scope_rows:12},
-  operator_noc:{candidate_total:12,danger_count:10,watch_count:2,
-    items:Array.from({length:12},(_,i)=>({ap_name:"AP"+i,observed_at:2000,status:i<10?"danger":"watch"}))}};
-assert.equal(f(data,false,0,2010).items.length,8);
-assert.equal(f(data,false,1,2010).items.length,4);
+  rf_candidates:{coverage_status:"full",scope_rows:15},
+  operator_noc:{candidate_total:15,danger_count:10,watch_count:5,
+    items:Array.from({length:15},(_,i)=>({ap_name:"AP"+i,observed_at:2000,status:i<10?"danger":"watch",clients:i}))}};
+assert.equal(f(data,false,0,2010).items.length,12);
+assert.equal(f(data,false,1,2010).items.length,3);
 assert.equal(f(data,false,99,2010).page,1);
 assert.equal(f(data,false,0,2180).state,"stale");
 assert.equal(f(data,false,0,2180).items.length,0);

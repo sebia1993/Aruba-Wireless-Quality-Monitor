@@ -147,6 +147,9 @@ class Profiles:
                 )""")
                 db.execute("CREATE TABLE IF NOT EXISTS wan_slow_links (host TEXT PRIMARY KEY)")
                 db.execute("CREATE TABLE IF NOT EXISTS paused_collection (host TEXT PRIMARY KEY)")
+                db.execute("""CREATE TABLE IF NOT EXISTS device_roles (
+                    host TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'wlc'
+                )""")
                 db.execute("""CREATE TABLE IF NOT EXISTS wlc_account_exceptions (
                     id TEXT PRIMARY KEY, host TEXT NOT NULL, fingerprint TEXT NOT NULL, known_hosts TEXT NOT NULL,
                     username TEXT NOT NULL, revision BLOB NOT NULL, credential BLOB)""")
@@ -214,6 +217,38 @@ class Profiles:
                 db.execute("INSERT OR IGNORE INTO wan_slow_links(host) VALUES(?)", (profile.host,))
             else:
                 db.execute("DELETE FROM wan_slow_links WHERE host=?", (profile.host,))
+
+    def device_roles(self):
+        if not (self.root / "devices.sqlite3").exists():
+            return {}
+        with self._database() as db:
+            return {
+                r[0]: (r[1] if r[1] in ("wlc", "mm") else "wlc")
+                for r in db.execute("SELECT host, role FROM device_roles")
+            }
+
+    def device_role(self, profile_or_host):
+        if not (self.root / "devices.sqlite3").exists():
+            return "wlc"
+        host = profile_or_host.host if isinstance(profile_or_host, DeviceProfile) else str(profile_or_host or "")
+        if not host:
+            return "wlc"
+        with self._database() as db:
+            row = db.execute("SELECT role FROM device_roles WHERE host=?", (host,)).fetchone()
+            return row[0] if row and row[0] in ("wlc", "mm") else "wlc"
+
+    def set_device_role(self, profile, role):
+        if not isinstance(profile, DeviceProfile) or role not in ("wlc", "mm"):
+            raise ValueError("장비 역할은 WLC 또는 MM만 지정할 수 있습니다.")
+        with self._lock, self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM profiles WHERE id=? AND host=?",
+                          (profile.id, profile.host)).fetchone() is None:
+                raise ValueError("현재 등록된 장비를 확인하세요.")
+            if role == "wlc":
+                db.execute("DELETE FROM device_roles WHERE host=?", (profile.host,))
+            else:
+                db.execute("INSERT OR REPLACE INTO device_roles(host, role) VALUES(?, ?)", (profile.host, role))
 
     def backup_wlc_links(self, verified_wlc, *, create_key=False):
         """Snapshot local low-speed flags for server-verified WLC identities.
