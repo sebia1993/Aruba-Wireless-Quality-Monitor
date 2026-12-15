@@ -15,7 +15,7 @@ USER=re.compile(r"[A-Za-z0-9_.@\\-]{1,128}",re.ASCII)
 
 @dataclass(frozen=True)
 class HangPolicy:
-    enabled: bool = False
+    enabled: bool = True
     mode: str = "shadow"
     allow_bulk_assoc_failure: bool = False
     allow_targeted_detail: bool = False
@@ -31,6 +31,9 @@ class HangPolicy:
     exclude_ap_group_patterns: tuple = ("*WIPS*",)
     export_mask_client_pii: bool = True
     role_probe_allow_switches_fallback: bool = False
+    alert_suppression_minutes: int = 30
+    investigation_max_seconds: int = 300
+    investigation_queue_wait_seconds: int = 300
 
     @classmethod
     def from_settings(cls, values):
@@ -61,7 +64,7 @@ class HangPolicy:
 
 
 def load_hang_policy(root, default=None):
-    """The pilot toggle is separate so a 1.0.39 installation can still read its settings."""
+    """Load Hang policy with v1.5 Path C default-enabled migration on new installs and upgrades."""
     from dataclasses import replace
     base = default
     if base is None:
@@ -80,12 +83,19 @@ def load_hang_policy(root, default=None):
         with path.open("rb") as stream:
             raw = stream.read(1025)
     except FileNotFoundError:
-        return base
+        # Owner Decision 3: Path C is unconditionally default-enabled on new installs and upgrades.
+        return replace(base, enabled=True)
     if len(raw) > 1024:
         raise ValueError("invalid pilot settings")
     data = json.loads(raw)
-    if not isinstance(data, dict) or set(data) != {"enabled"} or type(data["enabled"]) is not bool:
+    if (not isinstance(data, dict) or not {"enabled"} <= set(data)
+            or set(data) - {"enabled", "explicit"}
+            or type(data["enabled"]) is not bool
+            or ("explicit" in data and type(data["explicit"]) is not bool)):
         raise ValueError("invalid pilot settings")
+    # Legacy pre-v1.5 {"enabled": false} without explicit v1.5 opt-out migrates to Path C enabled.
+    if data["enabled"] is False and data.get("explicit") is not True:
+        return replace(base, enabled=True)
     return replace(base, enabled=data["enabled"])
 
 
@@ -95,7 +105,7 @@ def set_hang_pilot(root, enabled):
         raise ValueError("invalid pilot toggle")
     path = safe_path(root, "config/hang-pilot.json")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write_text(path, json.dumps({"enabled": enabled}))
+    atomic_write_text(path, json.dumps({"enabled": enabled, "explicit": True}))
 
 @dataclass(frozen=True)
 class Target:

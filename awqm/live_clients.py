@@ -97,9 +97,10 @@ class LiveClients:
 
     def eligible(self,r,s,q,now,automatic=False):
         a=self.approvals.get(r.controller)
+        radio_max=max(90,int(getattr(s,"radio_interval",60)*1.5)) if s else 90
         return bool(a and (not automatic or a.automatic) and s and s.controller==r.controller and q and r.valid and
             q.get("observed_at")==r.observed_at and q.get("status")=="PERSISTENT" and
-            s.field_tag and now<(s.field_until or 0) and 0<=now-r.observed_at<=90 and
+            s.field_tag and now<(s.field_until or 0) and 0<=now-r.observed_at<=radio_max and
             a.permits(s.field_tag,r.observed_at,now))
     def plan(self,radios,snapshots,quality,now,workers,cluster=None):
         by={s.controller:s for s in snapshots}
@@ -154,10 +155,14 @@ class LiveClients:
         if reading.command!="show ap debug client-table" or not reading.target:return 0
         def invalid():
             self.invalidate_ap(controller,reading.target);return 0
+        radio_max=max(90,int(getattr(snapshot,"radio_interval",60)*1.5)) if snapshot else 90
+        assoc_iv=getattr(snapshot,"assoc_interval",120) if snapshot else 120
+        assoc_max=90 if assoc_iv<=120 else max(90,int(assoc_iv)+30)
+        bss_max=max(330,int(getattr(snapshot,"bss_interval",300))+30) if snapshot else 330
         if (reading.status!="success" or not snapshot or not assoc or not bss or
             reading.generation!=assoc.generation or reading.generation!=bss.generation or
-            not 0<=now-reading.observed_at<=90 or not 0<=reading.observed_at-assoc.observed_at<=90 or
-            not 0<=reading.observed_at-bss.observed_at<=330):
+            not 0<=now-reading.observed_at<=radio_max or not 0<=reading.observed_at-assoc.observed_at<=assoc_max or
+            not 0<=reading.observed_at-bss.observed_at<=bss_max):
             return invalid()
         if not isinstance(reading.data,list) or len(reading.data)>2000:return invalid()
         a=self.approvals.get(controller)
@@ -177,7 +182,7 @@ class LiveClients:
             if claim["ap_name"]!=reading.target or claim["bssid"]!=d["bssid"] or claim["ssid"]!=d["ssid"]:continue
             rid=match_bss(d["bssid"],d["ssid"],bss.data,relevant)
             r=current.get(rid)
-            if not r or abs(r.observed_at-reading.observed_at)>90 or not self.eligible(r,snapshot,quality.get(rid),now):continue
+            if not r or abs(r.observed_at-reading.observed_at)>radio_max or not self.eligible(r,snapshot,quality.get(rid),now):continue
             # Duplicate client identity in different rows is ambiguous, even
             # if one row can be mapped. Do not choose whichever was last.
             if counts[mac]!=1:continue

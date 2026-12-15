@@ -126,8 +126,35 @@ class DeviceWeb:
         self.service_endpoint = service_endpoint
         self.service_status = service_status
         self.interval = self.profiles.poll_interval()
+        from .collection_policy import CollectionPolicy, POLICY_FILE, load_collection_policy, save_collection_policy
+        self._collection_policy_file = self.profiles.root / POLICY_FILE
+        if self._collection_policy_file.exists():
+            self.collection_policy = load_collection_policy(self.profiles.root)
+            self.interval = self.collection_policy.business_interval
+        elif monitor is None:
+            # New or upgraded Desktop runtime defaults to unified KST 08-17 60s/120s cadence,
+            # preserving explicit user overrides in devices.sqlite3 if previously set.
+            explicit_quiet = self.profiles.explicit_quiet_collection() if hasattr(self.profiles, "explicit_quiet_collection") else None
+            diff = True if explicit_quiet is None else bool(explicit_quiet)
+            self.collection_policy = CollectionPolicy(
+                business_interval=self.interval,
+                offhours_interval=min(1200, max(self.interval, self.interval * 2)),
+                differentiated=diff,
+            )
+        else:
+            self.collection_policy = CollectionPolicy(
+                business_interval=self.interval,
+                offhours_interval=min(1200, max(self.interval, self.interval * 2)),
+                differentiated=bool(self.profiles.quiet_collection()),
+            )
         if issubclass(type(self.monitor), DeviceMonitor):
-            self.monitor.configure_quiet_collection(self.profiles.quiet_collection())
+            from .controller_maintenance import PersistentMaintenanceStore
+            if getattr(self.monitor, "_maintenance_store", None) is None and monitor is None:
+                self.monitor._maintenance_store = PersistentMaintenanceStore(self.profiles.root)
+            if monitor is None or self._collection_policy_file.exists():
+                self.monitor.configure_collection_policy(self.collection_policy)
+            else:
+                self.monitor.configure_quiet_collection(self.profiles.quiet_collection())
         if isinstance(diagnostics, LocalDiagnostics):
             diagnostics._poll_interval = lambda:self.collection_cadence()["effective_seconds"]
         self.raw_history_choice = RawHistoryChoice(self.profiles.root)
@@ -160,12 +187,9 @@ class DeviceWeb:
     def collection_cadence(self):
         if issubclass(type(self.monitor), DeviceMonitor):
             cadence = self.monitor.collection_cadence()
-            active = cadence["active"]
-            enabled = cadence["enabled"]
-        else:
-            active = enabled = False
-        return {"enabled": enabled, "active": active, "base_seconds": self.interval,
-                "effective_seconds": self.interval * (2 if active else 1)}
+            return dict(cadence, base_seconds=self.interval)
+        return {"enabled": False, "active": False, "base_seconds": self.interval,
+                "effective_seconds": self.interval}
 
     def make_role_gate(self):
         from .hang_roles import RoleGate
@@ -174,7 +198,9 @@ class DeviceWeb:
         policy = load_hang_policy(self.profiles.root)
         return RoleGate(safe_path(self.profiles.root, "controller-roles.sqlite3"),
                         trusted_keys=self.profiles.trusted_role_keys,
-                        probe=load_field_role_probe(self.profiles.root,allow_fallback=policy.role_probe_allow_switches_fallback))
+                        probe=load_field_role_probe(self.profiles.root,allow_fallback=policy.role_probe_allow_switches_fallback),
+                        allow_passive_unmapped=True,
+                        allow_tofu=True)
 
     @property
     def ap_detail(self):
@@ -508,9 +534,51 @@ class DeviceWeb:
                     trace["displayed_rows"] = projected_row_count(source.get("command"), table,
                                                                   page_by_slot.get(entry["id"], ()))
         host = self.ap_detail
+        blocking_reboots = 0
+        try:
+            ops = getattr(self, "operations", None)
+            if ops is not None and hasattr(ops, "v15"):
+                blocking_reboots = len(ops.v15.control_ledger.blocking_actions())
+        except Exception:
+            blocking_reboots = 0
+        running_count = sum(1 for e in entries if e.get("running"))
+        paused_count = sum(1 for e in entries if e.get("collection_paused"))
+        if not entries:
+            hstate = "no_devices"
+        elif self.handoff_pending:
+            hstate = "handoff"
+        elif running_count > 0 or self.batch is not None:
+            hstate = "running"
+        else:
+            hstate = "stopped"
+        header_control = {
+            "state": hstate,
+            "device_count": len(entries),
+            "running_count": running_count,
+            "paused_count": paused_count,
+            "tray_paused": bool(self._paused_targets),
+            "handoff_pending": self.handoff_pending,
+            "has_username": bool(username),
+            "username": username or "",
+            "has_password": bool(password),
+            "remember": bool(remember),
+            "reboot_observation_active": blocking_reboots > 0,
+            "blocking_reboot_count": blocking_reboots,
+            "controllers": [
+                {
+                    "id": e["id"],
+                    "host": (e.get("profile") or {}).get("host", ""),
+                    "hostname": e.get("hostname") or e["id"],
+                    "running": bool(e.get("running")),
+                    "paused": bool(e.get("collection_paused")),
+                }
+                for e in entries
+            ],
+        }
         return {"local_ownership": self._ownership(), "collector_version": __version__,
                 "observation_scope_revision": self.observation_scope_revision,
                 "handoff_pending": self.handoff_pending, "core_only": self.core_only,
+                "header_control": header_control,
                 "slots": entries, "account": {"username":username, "has_password":bool(password), "remember":remember},
                 "testing": self.batch is not None,
                 "interval": self.interval, "alerts_enabled": self.alerts_enabled,
@@ -1061,6 +1129,18 @@ class DeviceWeb:
                 self.profiles.set_poll_interval(seconds)
                 self.monitor.configure_interval(seconds)
                 self.interval = seconds
+                if changed or self._collection_policy_file.exists():
+                    from dataclasses import replace as _replace
+                    from .collection_policy import save_collection_policy
+                    ratio = self.collection_policy.offhours_ratio
+                    off = min(1200, max(seconds, int(round(seconds * ratio))))
+                    self.collection_policy = _replace(
+                        self.collection_policy,
+                        business_interval=seconds,
+                        offhours_interval=off,
+                        updated_at=int(time.time()),
+                    )
+                    save_collection_policy(self.profiles.root, self.collection_policy)
                 return self._saved_settings_result("desktop_interval_changed",changed)
             if action == "quiet_collection":
                 if set(data) != {"action", "enabled"} or type(data["enabled"]) is not bool:
@@ -1068,7 +1148,38 @@ class DeviceWeb:
                 changed=data["enabled"]!=self.profiles.quiet_collection()
                 self.profiles.set_quiet_collection(data["enabled"])
                 self.monitor.configure_quiet_collection(data["enabled"])
+                from dataclasses import replace as _replace
+                from .collection_policy import save_collection_policy
+                self.collection_policy = _replace(
+                    self.collection_policy,
+                    differentiated=data["enabled"],
+                    updated_at=int(time.time()),
+                )
+                save_collection_policy(self.profiles.root, self.collection_policy)
                 return self._saved_settings_result("desktop_quiet_collection_changed",changed)
+            if action == "collection_policy":
+                from .collection_policy import CollectionPolicy, save_collection_policy
+                if set(data) == {"action"}:
+                    return {"ok": True, "policy": self.collection_policy.to_dict(), "cadence": self.collection_cadence()}
+                if set(data) != {"action", "policy"} or not isinstance(data["policy"], dict):
+                    raise ValueError("수집 정책 설정을 확인하세요.")
+                payload = dict(data["policy"])
+                payload["updated_at"] = int(time.time())
+                updated = CollectionPolicy.from_dict(payload)
+                changed = updated.policy_version != self.collection_policy.policy_version
+                save_collection_policy(self.profiles.root, updated)
+                self.collection_policy = updated
+                self.interval = updated.business_interval
+                self.profiles.set_poll_interval(updated.business_interval)
+                self.profiles.set_quiet_collection(updated.differentiated)
+                if issubclass(type(self.monitor), DeviceMonitor):
+                    self.monitor.configure_collection_policy(updated)
+                else:
+                    self.monitor.configure_interval(updated.business_interval)
+                res = self._saved_settings_result("desktop_quiet_collection_changed", changed)
+                res["policy"] = updated.to_dict()
+                res["cadence"] = self.collection_cadence()
+                return res
             if action == "alerts":
                 if set(data) != {"action", "enabled"} or type(data["enabled"]) is not bool:
                     raise ValueError("알림 설정을 확인하세요.")
@@ -1079,6 +1190,37 @@ class DeviceWeb:
                     self.alert_conditions.clear()
                 return self._saved_settings_result("desktop_alerts_changed",changed)
             id = data.get("id")
+            if action == "stop_all":
+                if not set(data) <= {"action", "confirm_reboot_observation"}:
+                    raise ValueError("전체 점검 중지 요청을 확인하세요.")
+                confirm_reboot = data.get("confirm_reboot_observation", False)
+                if type(confirm_reboot) is not bool:
+                    raise ValueError("전체 점검 중지 요청을 확인하세요.")
+                blocking = []
+                try:
+                    ops = getattr(self, "operations", None)
+                    if ops is not None and hasattr(ops, "v15"):
+                        blocking = ops.v15.control_ledger.blocking_actions()
+                except Exception:
+                    blocking = []
+                if blocking and not confirm_reboot:
+                    return {
+                        "ok": False,
+                        "requires_reboot_confirmation": True,
+                        "blocking_reboot_count": len(blocking),
+                        "warning": "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 지금 수집을 중지하면 자동 복구 확인이 결과 미확인(전역 재부팅 잠금 유지)으로 남을 수 있습니다.",
+                    }
+                self._paused_targets = ()
+                self._cancel_batch()
+                self._cancel_exception_probe()
+                self.checks.clear()
+                self.monitored.clear()
+                self._oneshot_kinds.clear()
+                self.alert_conditions.clear()
+                self.captures.clear()
+                self.monitor.stop_all()
+                self.operations.record("desktop_collection_stopped", "all")
+                return {"ok": True, "stopped": True}
             if action in ("stop", "remove"):
                 if not isinstance(id, str) or id not in self._saved() or set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
@@ -1111,6 +1253,33 @@ class DeviceWeb:
                 # In particular, a stale tab must not change saved credentials
                 # or restart a session while the operator is handing off.
                 raise CollectionBusy("explicit local enable required", reason="handoff_pending")
+            if action == "start_with_session_password":
+                if not set(data) <= {"action", "password", "remember"} or "password" not in data:
+                    raise ValueError("세션 비밀번호 요청을 확인하세요.")
+                pw = data.get("password")
+                remember = data.get("remember", False)
+                if type(pw) is not str or not pw or len(pw) > 1024 or type(remember) is not bool:
+                    raise ValueError("공통 비밀번호를 입력하세요.")
+                saved = self._saved()
+                if not saved:
+                    raise ValueError("등록된 WLC가 없습니다. 장비 및 계정에서 WLC를 먼저 등록하세요.")
+                username, _, _ = self.profiles.shared_credentials()
+                if not username:
+                    raise ValueError("공통 조회 계정명이 등록되어 있지 않습니다.")
+                hosts = [p.host for p in saved.values()]
+                self.profiles.configure_shared(username, pw, remember, hosts)
+                self._paused_targets = ()
+                self.operations.record("desktop_collection_started", "session_password")
+                return self._begin_sequence("start_all", None)
+            if action == "header_start":
+                if set(data) != {"action"}:
+                    raise ValueError("점검 시작 요청을 확인하세요.")
+                if self._paused_targets:
+                    self.toggle_collection_pause()
+                    self.operations.record("desktop_collection_started", "resume_tray")
+                    return {"ok": True, "resumed": True}
+                self.operations.record("desktop_collection_started", "header")
+                return self._begin_sequence("start_all", None)
             if action == "collection_focus":
                 profile = self._saved().get(id) if type(id) is str else None
                 if (profile is None or set(data) != {"action","id","enabled"}
@@ -1121,10 +1290,29 @@ class DeviceWeb:
                 return {"ok":True, **self.monitor.set_collection_focus(id,data["enabled"])}
             if action in ("pause_wlc","resume_wlc"):
                 profile=self._saved().get(id) if type(id) is str else None
-                if profile is None or set(data)!={"action","id"}:
+                allowed_keys={"action","id"} | ({"confirm_reboot_observation"} if action=="pause_wlc" else set())
+                if profile is None or not ({"action","id"} <= set(data) <= allowed_keys):
                     raise ValueError("일시정지 또는 재개할 WLC를 선택하세요.")
                 paused=profile.host in self._paused_hosts()
                 if action=="pause_wlc":
+                    confirm_reboot=data.get("confirm_reboot_observation",False)
+                    if type(confirm_reboot) is not bool:
+                        raise ValueError("일시정지 요청을 확인하세요.")
+                    blocking=[]
+                    try:
+                        ops=getattr(self,"operations",None)
+                        if ops is not None and hasattr(ops,"v15"):
+                            blocking=[a for a in ops.v15.control_ledger.blocking_actions()
+                                      if a.get("owner_wlc_id") in (id, profile.host) or not a.get("owner_wlc_id")]
+                    except Exception:
+                        blocking=[]
+                    if blocking and not confirm_reboot:
+                        return {
+                            "ok": False,
+                            "requires_reboot_confirmation": True,
+                            "blocking_reboot_count": len(blocking),
+                            "warning": "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 이 WLC의 수집을 중지하면 자동 복구 확인이 결과 미확인(전역 재부팅 잠금 유지)으로 남을 수 있습니다.",
+                        }
                     if not paused:
                         self.operations.record("wlc_pause_requested",id)
                         self.profiles.set_collection_paused(profile,True)

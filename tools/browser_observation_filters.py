@@ -148,7 +148,7 @@ def verify(browser, server):
             opener.click()
             query.fill("old-query")
             page.locator("[data-view=settings]").click()
-            page.locator('[data-settings-tab="account"]').click()
+            page.locator('[data-settings-tab="devices"]').click()
             page.locator("#username").fill("unsaved")
             devices.dispatch(dict(config, password="fixture-b"))
             set_fixture(devices, "WLC-1", ["Current scope"])

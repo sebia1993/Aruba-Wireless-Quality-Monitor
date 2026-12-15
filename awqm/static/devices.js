@@ -133,11 +133,11 @@ function show(name) {
 }
 function syncSettingsVisibility(tab = currentTab) {
   const hasSlots = Boolean(snapshot?.slots?.length);
-  const hasPassword = Boolean(snapshot?.account?.has_password);
-  $("account-inputs").hidden = unifiedShell && tab === "devices" && hasSlots && hasPassword;
-  $("host-inputs").hidden = tab === "account";
-  $("device-health").hidden = tab === "account" || !hasSlots;
-  if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots || (unifiedShell && tab !== "account");
+  // UI-010: 장비 및 계정 (devices) merges WLC registration + common SSH account + collapsed exception panel.
+  $("account-inputs").hidden = false;
+  $("host-inputs").hidden = false;
+  $("device-health").hidden = !hasSlots;
+  if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots || (unifiedShell && tab !== "devices" && tab !== "account");
   renderFirstSetup();
 }
 function showDevicePanel(name, tab = "devices") {
@@ -152,9 +152,10 @@ function showDevicePanel(name, tab = "devices") {
   $("group-panel").hidden = !settings || tab !== "groups";
   syncSettingsVisibility(tab);
   $("operations").hidden = !legacy && !(settings && ["collection", "advanced", "data"].includes(tab));
-  for (const section of ["collection", "advanced", "data"]) {
-    $(section + "-settings").hidden = !legacy && tab !== section;
-  }
+  // UI-010: collection tab hosts both collection-settings and advanced-settings (Windows Service advanced).
+  $("collection-settings").hidden = !legacy && tab !== "collection";
+  $("advanced-settings").hidden = !legacy && tab !== "collection" && tab !== "advanced";
+  $("data-settings").hidden = !legacy && tab !== "data";
   if (settings && tab === "groups") groupEditor.sync();
   siteEditor.sync();
   if (!unifiedShell) $("heading").textContent=headings[name];
@@ -1370,6 +1371,9 @@ if (!unifiedShell) $("device-nav").addEventListener("click", e => {
 });
 if (unifiedShell) {
   window.awqmConfirmDiscardDeviceEdits = confirmDiscardSettings;
+  window.awqmHasUnsavedDeviceDraft = () => Boolean(edited);
+  window.awqmDeviceApi = typeof api === "function" ? api : null;
+  window.awqmRefreshDevices = typeof refresh === "function" ? (() => refresh()) : null;
   window.awqmDiagnosticsHelpers = {
     sourceStateText,
     diagnosticsCell,

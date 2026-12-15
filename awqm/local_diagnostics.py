@@ -207,8 +207,6 @@ class LocalDiagnostics:
 
     def supplemental_periods(self):
         """Read current policy without waiting on SSH or creating a worker."""
-        if self.core_only:
-            return []
         runtime=None
         if self._lock.acquire(blocking=False):
             try:

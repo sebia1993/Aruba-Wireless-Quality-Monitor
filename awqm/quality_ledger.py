@@ -64,7 +64,9 @@ class QualityLedger:
                     # A new validation/connection context starts a new evidence
                     # sequence. The prior event is retained, not marked recovered.
                     row=replace(r,epoch=context)
-                    state=advance(previous,row,max_gap=270 if s.field_profile=="safe" else 90)
+                    radio_iv=getattr(s,"radio_interval",60)
+                    max_gap=max(270 if s.field_profile=="safe" else 90, int(radio_iv*1.5))
+                    state=advance(previous,row,max_gap=max_gap)
                     score=radio_score(row)
                     c.execute("""INSERT INTO radio_quality_latest VALUES(?,?,?,?,?,?)
                         ON CONFLICT(radio_id) DO UPDATE SET observed_at=excluded.observed_at,

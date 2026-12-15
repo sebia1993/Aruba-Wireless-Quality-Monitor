@@ -469,7 +469,16 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     resources.callback(store.close)
     # Nominal service radio period; the worker still owns effective intervals.
     offsets = stagger_offsets(len(cfg.targets), 60)
-    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=profile,offset=offset,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only,ap_surge_host=t.ip) for t,offset in zip(cfg.targets,offsets)]
+    from .collection_policy import load_collection_policy
+    from .controller_maintenance import PersistentMaintenanceStore
+    from .v15_api import V15Services
+    collection_policy = load_collection_policy(cfg.root)
+    maintenance_store = PersistentMaintenanceStore(cfg.root)
+    v15_services = V15Services(cfg.root, safe_path(cfg.root, "data"), owner="desktop" if cfg.site == "desktop" else "service")
+    resources.callback(v15_services.close)
+    store.on_radio_recovered = lambda samples: v15_services.ingest_radios(samples, maintenance_store=maintenance_store)
+    effective_mode = profile if (safe_path(cfg.root, "config/collection.json").exists()) else collection_policy.cadence_profile
+    workers=[ControllerWorker(t.id,lambda t=t:connect(t),mode=effective_mode,offset=offset,enable_bss=True,field_approval=approvals.get(t.id),live_detail=True,client_approval=client_approvals.get(t.id),station_approval=station_approvals.get(t.id),enable_cluster=True,neighbor_approval=neighbor_approvals.get(t.id),history_approval=history_approvals.get(t.id),manual_detail=manual_enabled,resource_approval=resource_approvals.get(t.id),anchor_approval=anchor_approvals.get(t.id),port_approval=port_approvals.get(t.id),rf_approval=rf_approvals.get(t.id),arm_approval=arm_approvals.get(t.id),stats_approval=stats_approvals.get(t.id),monitor_approval=monitor_approvals.get(t.id),cluster_peer_approval=cluster_peer_approvals.get(t.id),client_trail_approval=client_trail_approvals.get(t.id),core_only=core_only,cluster_in_core=True,collection_policy=collection_policy,maintenance_store=maintenance_store,ap_surge_host=t.ip) for t,offset in zip(cfg.targets,offsets)]
     if role_gate is not None:
         from .hang_trust import approve_service_key
         for worker, target in zip(workers, cfg.targets):
@@ -512,7 +521,7 @@ def build_diagnostic_runtime(cfg, resources, connect, stop, *, before_store=None
     hang_detector.resume()
     engine=Engine(workers,store,site=cfg.site,hang_detector=hang_detector,
                   quality_ledger=quality,live_clients=live_clients,
-                  cluster_monitor=ClusterMonitor(targets_map),
+                  cluster_monitor=ClusterMonitor(targets_map, aliases=cluster_aliases),
                   live_neighbors=live_neighbors,association_history=history,selected_history=selected_history,auto_common_incidents=keep_summaries,
                   normalized_cause_inputs=cause_input_provider,
                   rf_collector=rf_collector)
@@ -556,7 +565,8 @@ def run_service(root,stop,on_ready=None):
                     return ()
                 return tuple(key.fingerprint for key in keys)
             role_gate = RoleGate(safe_path(cfg.root,"data/controller-roles.sqlite3"),trusted_keys=known_role_keys,
-                probe=load_field_role_probe(cfg.root,allow_fallback=hang_policy.role_probe_allow_switches_fallback))
+                probe=load_field_role_probe(cfg.root,allow_fallback=hang_policy.role_probe_allow_switches_fallback),
+                allow_passive_unmapped=True)
         def verify_credentials():
             # Preflight all blobs and known host entries before creating any session.
             import paramiko

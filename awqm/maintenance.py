@@ -201,6 +201,124 @@ def restore_new(source,destination):
         shutil.rmtree(stage,ignore_errors=True);raise
     return dst
 
+
+def restore_live_protected(
+    source,
+    state_root,
+    *,
+    data_dir=None,
+    stop_collection=None,
+    background_maintenance=None,
+    close_stores=None,
+    reopen_stores=None,
+    resume_collection=None,
+    control_ledger=None,
+    audit_hook=None,
+):
+    """UI-012 / V141-07 / FIX-02 protected online observation DB restore.
+
+    Sequence:
+    1. Acquire ControlLedger.begin_restore_fence() (blocks if active/unconfirmed reboot exists;
+       NEVER touches <state_root>/control/).
+    2. Stop collection & drain BackgroundMaintenance.
+    3. Verify source backup & stage into isolated sibling directory.
+    4. Drain/close ALL observation SQLite pools (preventing Windows WinError 32).
+    5. Atomically swap current data_dir -> pre-restore backup and stage -> data_dir,
+       rolling back cleanly on swap failure.
+    6. Reopen stores, verify ControlLedger continuity is intact, release restore fence,
+       and resume collection if requested.
+    """
+    from .control_ledger import ControlLedger
+
+    src = Path(source).resolve()
+    root = Path(state_root).resolve()
+    dst = Path(data_dir).resolve() if data_dir is not None else (root / "data")
+    control_dir = (root / "control").resolve()
+    if dst == control_dir or control_dir in dst.parents or dst in control_dir.parents:
+        raise ValueError("observation restore path must remain isolated from control/")
+    if src == dst or src in dst.parents:
+        raise ValueError("restore source must be outside live data directory")
+
+    ledger = control_ledger if control_ledger is not None else ControlLedger(root)
+    # Step 1: Acquire cross-session fence (raises ControlRestoreBlocked if reboot active/unconfirmed)
+    ledger.begin_restore_fence()
+    stage = None
+    pre_backup = None
+    swapped = False
+    try:
+        # Step 2: Stop live collection and background maintenance
+        if callable(stop_collection):
+            stop_collection()
+        if background_maintenance is not None and hasattr(background_maintenance, "finish"):
+            background_maintenance.finish()
+
+        # Step 3: Verify backup integrity and stage outside live data_dir
+        manifest = verify(src)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        stage = dst.parent / (".awqm-live-restore-" + uuid4().hex)
+        stage.mkdir()
+        for name in manifest["files"]:
+            shutil.copyfile(src / name, stage / name)
+            if digest(stage / name) != manifest["sha256"][name]:
+                raise ValueError("backup changed during online restore")
+        _validate_restored_incident_links(stage / "core.db")
+        with Store(stage, mode=manifest["mode"]) as staged_store:
+            with staged_store._db(stage / "core.db") as c:
+                days = [r[0] for r in c.execute("SELECT day FROM aggregate_manifest")]
+                for day in days:
+                    if not (stage / f"radio_{day}.db").is_file():
+                        c.execute("UPDATE aggregate_manifest SET retired=1 WHERE day=?", (day,))
+
+        # Step 4: Drain and close all open observation SQLite connections (WinError 32 prevention)
+        if callable(close_stores):
+            close_stores()
+
+        # Step 5: Atomic swap with automatic rollback if rename fails
+        pre_backup = dst.parent / (".awqm-pre-restore-" + uuid4().hex)
+        had_existing = dst.exists()
+        if had_existing:
+            dst.rename(pre_backup)
+        try:
+            stage.rename(dst)
+            swapped = True
+            stage = None
+        except BaseException:
+            if had_existing and pre_backup.exists() and not dst.exists():
+                pre_backup.rename(dst)
+            raise
+
+        # Step 6: Reopen stores & confirm isolated control/ ledger continuity
+        if callable(reopen_stores):
+            reopen_stores()
+        continuity = ledger.verify_continuity()
+        if not continuity.get("ok"):
+            raise RuntimeError("control_ledger_continuity_failed")
+        if callable(audit_hook):
+            audit_hook("desktop_backup_restored", "observation_db")
+        if pre_backup is not None and pre_backup.exists():
+            shutil.rmtree(pre_backup, ignore_errors=True)
+            pre_backup = None
+        return {
+            "ok": True,
+            "restored_files": list(manifest["files"]),
+            "control_continuity": continuity,
+        }
+    except BaseException:
+        if stage is not None and stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+        if swapped and pre_backup is not None and pre_backup.exists():
+            # Rollback swapped data if post-swap reopen failed
+            failed_dst = dst.parent / (".awqm-failed-restore-" + uuid4().hex)
+            if dst.exists():
+                dst.rename(failed_dst)
+            pre_backup.rename(dst)
+            shutil.rmtree(failed_dst, ignore_errors=True)
+        raise
+    finally:
+        ledger.end_restore_fence()
+        if callable(resume_collection):
+            resume_collection()
+
 class BackgroundMaintenance:
     """Run one maintenance pass at a time while collection and heartbeat continue."""
     def __init__(self, maintenance):

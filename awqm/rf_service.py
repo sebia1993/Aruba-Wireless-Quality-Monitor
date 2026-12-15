@@ -716,7 +716,7 @@ def render_rf_report(ranked, fmt):
     if "interference" in ranked:
         extra_meta.append(("간섭률 순위", "보존된 원본 표본만 · 정렬: "+ranked.get("interference_order","max")))
     if ranked.get("business_hours"):
-        extra_meta.append(("시간 필터","평일 09:00~18:00 KST"))
+        extra_meta.append(("시간 필터","평일 08:00~17:00 KST"))
     if export_scope is not None:
         extra_meta.extend([
             ("내보내기 범위", "선택 그룹·대역·기간 전체" if export_scope=="all" else "현재 필터 결과만"),

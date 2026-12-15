@@ -13,12 +13,15 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(re.findall('data-view="([^"]+)"', nav),
                              ['overview', 'observations', 'settings'])
             self.assertEqual(re.findall('data-settings-tab="([^"]+)"', page),
-                             ['devices', 'groups', 'account', 'collection', 'display', 'hang', 'data', 'advanced'])
-            self.assertIn('data-settings-tab="hang">AP 행 관찰</button>', page)
-            for old in ['operations', 'admin', 'noc']:
+                             ['devices', 'groups', 'collection', 'quality', 'data'])
+            self.assertNotIn('data-settings-tab="display"', page)
+            self.assertNotIn('data-settings-tab="hang"', page)
+            self.assertNotIn('<details id="settings-advanced"', page)
+            for old in ['operations', 'noc']:
                 self.assertIn(f'data-view="{old}"', page)
+            self.assertIn('id="operator-display-settings-btn"', page)
+            self.assertIn('id="operator-collection-control"', page)
             self.assertIn('품질·장애', nav)
-            self.assertIn('<details id="settings-advanced" hidden>', page)
             self.assertIn('id="quality-pages" aria-label="품질 및 장애 화면" hidden', page)
             self.assertIn('id="quality-incidents"', page)
             self.assertNotIn('id="topbar-diagnostics"', page)

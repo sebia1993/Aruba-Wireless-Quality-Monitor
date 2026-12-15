@@ -19,7 +19,9 @@ from .controller_maintenance import ControllerMaintenance
 from .ap_owner_transition import OWNER_FRAME_BUSY, OwnerFrame
 from .ap_client_surge import APClientSurgeHistory, SurgeSource, compare_surge_sources, current_surge_scopes
 from .ap_loss_impact import APPreLossCounts
-from .collection_success import CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker
+from .collection_success import (
+    CollectionFailureWindow, CollectionSuccessWindow, CommandDelayTracker, ScheduledCollectionTracker,
+)
 from .daily_cpu_peak import DailyCPUPeak
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .daily_collection import DailyCollection
@@ -140,11 +142,14 @@ CLUSTER_PERIOD_POLLS = tuple(p for p in DEFAULT_POLLS if p.name==MEMBERSHIP) + C
 
 
 class ControllerWorker:
-    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,ap_surge_host=None):
+    def __init__(self,controller,session_factory,clock=time.monotonic,wall=time.time,mode="safe",offset=0,enable_bss=False,field_approval=None,live_detail=False,client_approval=None,station_approval=None,enable_cluster=False,neighbor_approval=None,history_approval=None,manual_detail=False,resource_approval=None,anchor_approval=None,port_approval=None,rf_approval=None,arm_approval=None,stats_approval=None,monitor_approval=None,cluster_peer_approval=None,client_trail_approval=None,*,core_only=False,cluster_in_core=False,collection_policy=None,maintenance_store=None,ap_surge_host=None):
         self.core_only=bool(core_only)
+        self.cluster_in_core=bool(cluster_in_core)
         self.hang_optional = None
         if self.core_only:
-            enable_cluster=live_detail=manual_detail=False
+            if not self.cluster_in_core:
+                enable_cluster=False
+            live_detail=manual_detail=False
             client_approval=station_approval=neighbor_approval=resource_approval=anchor_approval=None
             port_approval=rf_approval=arm_approval=stats_approval=monitor_approval=None
             cluster_peer_approval=client_trail_approval=None
@@ -157,10 +162,11 @@ class ControllerWorker:
         self._role_recheck_pending = False
         self.clock=clock;self.wall=wall
         self._collection_success=CollectionSuccessWindow()
+        self._scheduled_collection=ScheduledCollectionTracker()
         self._collection_delays=CommandDelayTracker()
         self._command_timeline=WLCCommandHistory()
         self._observed_firmware=FirmwareChangeTracker()
-        self._planned_maintenance=ControllerMaintenance()
+        self._planned_maintenance=ControllerMaintenance(persist_store=maintenance_store,wlc_id=controller,wall=wall,mono=clock)
         self._collection_failures=CollectionFailureWindow()
         self._daily_cpu_peak=DailyCPUPeak()
         self._daily_cpu_key=None
@@ -189,11 +195,14 @@ class ControllerWorker:
         polls=tuple(p for p in DEFAULT_POLLS if p.name in PARSERS and p.name!="show version" and (enable_bss or p.name!="show ap bss-table") and (enable_cluster or p.name!=MEMBERSHIP) and (history_approval is not None or p.name not in USER_TABLES) and (resource_approval is not None or p.name not in RESOURCE_COMMANDS) and (enable_cluster and anchor_approval is not None or p.name not in ANCHOR_COMMANDS))
         if self.core_only:
             # The version check below is metadata for the existing attestation.
-            # Keep the established user-table path, never standby/internal detail.
-            polls=tuple(p for p in polls if p.name in DIAGNOSTIC_COMMANDS or p.name=="show user-table")
+            # Keep the established user-table path and approved base cluster membership.
+            allowed_core = set(DIAGNOSTIC_COMMANDS) | {"show user-table"}
+            if enable_cluster:
+                allowed_core.add(MEMBERSHIP)
+            polls=tuple(p for p in polls if p.name in allowed_core)
         if enable_cluster:polls=polls+CLUSTER_LOAD_POLLS
         if field_approval is not None:polls=polls+(Poll("show version",600,30,0),)
-        self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode)
+        self.schedule=Scheduler(start=clock(),offset=offset,polls=polls,mode=mode,wall=wall,policy=collection_policy)
         self._daily_collection_commands=tuple(dict.fromkeys(p.name for p in polls))
         self._daily_collection=DailyCollection(self._daily_collection_commands)
         self.session=None;self.next_connect=clock()+offset;self.failures=0
@@ -609,11 +618,20 @@ class ControllerWorker:
     def planned_maintenance_remaining(self):
         return self._planned_maintenance.remaining_at(self.clock())
 
+    def planned_maintenance_status(self):
+        return self._planned_maintenance.status_at(self.clock(), wall_now=int(self.wall()))
+
     def collection_timeline(self):
         return self._collection_success.timeline(self.clock())
 
     def collection_success(self):
         return self._collection_success.snapshot(self.clock())
+
+    def collection_schedule_summary(self):
+        return self._scheduled_collection.summary(self.wall())
+
+    def collection_schedule_bins(self):
+        return self._scheduled_collection.bins(self.wall())
 
     def collection_failures(self):
         return self._collection_failures.snapshot(self.clock())
@@ -886,9 +904,19 @@ class ControllerWorker:
             p = self.schedule.next(self.clock()) if reading is None and not detail_only else None
             if self.schedule.last_skipped:
                 now_wall=int(self.wall())
+                pol_ver = self.schedule.policy.policy_version if self.schedule.policy is not None else ""
                 for cmd,(_skip_mono,skip_reason) in list(self.schedule.last_skipped.items()):
                     if cmd in TRACKED_PIPELINE_COMMANDS:
                         self.protection_skips[cmd]=(now_wall,skip_reason,self.generation)
+                    self._scheduled_collection.record_outcome(
+                        f"{self.controller}:{cmd}:{now_wall}",
+                        command=cmd,
+                        scheduled_at=now_wall,
+                        status=skip_reason,
+                        reason=skip_reason,
+                        policy_version=pol_ver,
+                        planned_maintenance=self._planned_maintenance.active_at(self.clock()),
+                    )
                 self.schedule.last_skipped.clear()
                 self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
                 self.association_snapshot=self._build_association_snapshot_locked()
@@ -933,6 +961,8 @@ class ControllerWorker:
             was_ssh=isinstance(self.session, ShellSession)
             started_mono=self.clock()
             planned=self._planned_maintenance.active_at(started_mono)
+            pol_ver=self.schedule.policy.policy_version if self.schedule.policy is not None else ""
+            sched_id=f"{self.controller}:{p.name}:{attempt_at}:{self.generation}"
             try:
                 if self.service_collection_watch is None:
                     reply=receive_reply(self.session,p.name,timeout=p.timeout)
@@ -948,6 +978,13 @@ class ControllerWorker:
                 if not planned:
                     self._collection_delays.record(p.name, {"status": result.status})
                 self._collection_success.record(started_mono,result.status,planned_maintenance=planned)
+                self._scheduled_collection.record_outcome(
+                    sched_id, command=p.name, scheduled_at=attempt_at,
+                    started_at=attempt_at, finished_at=int(self.wall()),
+                    last_success_at=prev_success_at,
+                    status="timeout" if type(exc).__name__ in ("ShellPromptTimeout", "TimeoutError") else "transport_error",
+                    reason=result.reason, policy_version=pol_ver, planned_maintenance=planned,
+                )
                 self._collection_failures.record(started_mono,result.status,type(exc).__name__)
                 if self._daily_cpu_key:
                     self._daily_collection.record(attempt_at,p.name,result.status)
@@ -1029,6 +1066,19 @@ class ControllerWorker:
             delayed = not planned and self._collection_delays.record(
                 p.name, {"status": r.status, "diagnostics": r.diagnostics})
             self._collection_success.record(started_mono,r.status,planned_maintenance=planned,delayed=delayed)
+            next_due_mono = self.schedule.due.get(p.name)
+            now_mono_end = self.clock()
+            now_wall_end = int(self.wall())
+            next_due_wall = (int(now_wall_end + max(0.0, next_due_mono - now_mono_end))
+                             if next_due_mono is not None and isfinite(next_due_mono) else None)
+            self._scheduled_collection.record_outcome(
+                sched_id, command=p.name, scheduled_at=attempt_at,
+                started_at=attempt_at, finished_at=now_wall_end,
+                last_success_at=r.observed_at if r.status == "success" else prev_success_at,
+                next_due_at=next_due_wall,
+                status=r.status, reason=r.reason, policy_version=pol_ver,
+                planned_maintenance=planned,
+            )
             self._collection_failures.record(started_mono,r.status)
             if self._daily_cpu_key:
                 evidence = reply.evidence
@@ -1211,6 +1261,15 @@ class ControllerWorker:
             raise ValueError("core_only")
         # Separate queue lock allows reservation even while the worker awaits SSH.
         return self.jobs.submit(request_id,name,target,self.wall(),ttl,binding=binding,context=context)
+    def submit_approved_investigation(self,request_id,name,target,*,approval_id,ttl=300,binding=None,context=None):
+        """Queue an explicitly operator-approved single-AP Hang investigation even when core_only is True."""
+        if not isinstance(approval_id,str) or not approval_id.strip():
+            raise ValueError("approval_required")
+        if not isinstance(request_id,str) or not request_id.startswith("hang-approved-"):
+            raise ValueError("invalid_approved_request_id")
+        if name not in DETAIL_PARSERS:
+            raise ValueError("unsupported_investigation_command")
+        return self.jobs.submit(request_id,name,target,self.wall(),min(300,int(ttl)),binding=binding,context=context)
     def admits_automatic_detail(self,target,binding):
         """Do not reserve work against a busy, untrusted, or throttled WLC."""
         if not self.lock.acquire(blocking=False):return False
@@ -1221,17 +1280,43 @@ class ControllerWorker:
                         and self.schedule.protection.allowed(Poll(name,60,10,3,True),self.clock())
                         and current_ap_binding(self,target,int(self.wall()))==binding)
         finally:self.lock.release()
+    def _freshness_limits(self, now: int) -> dict[str, int]:
+        """Compute cadence-aware freshness windows without inflating on CPU protection."""
+        nom = getattr(self.schedule, "nominal_interval", None)
+        if nom is None:
+            radio_iv = 180 if self.schedule.mode == "safe" else 60
+            active_iv, assoc_iv, bss_iv, inv_iv, ver_iv = 120, (300 if self.schedule.mode == "safe" else 120), 300, 600, 600
+        else:
+            radio_iv = int(nom("show ap radio-summary", now))
+            active_iv = int(nom("show ap active details", now))
+            assoc_iv = int(nom("show ap association", now))
+            bss_iv = int(nom("show ap bss-table", now))
+            inv_iv = int(nom("show ap database long", now))
+            ver_iv = int(nom("show version", now))
+        return {
+            "radio": max(360 if self.schedule.mode == "safe" else 90, int(radio_iv * 1.5)),
+            "active": max(150, active_iv + 30),
+            "assoc": max(150, assoc_iv + 30),
+            "assoc_detail": 90 if assoc_iv <= 120 else max(90, assoc_iv + 30),
+            "bss": max(330, bss_iv + 30),
+            "inventory": max(660, inv_iv + 60),
+            "version": max(660, ver_iv + 60),
+            "radio_interval": radio_iv,
+            "assoc_interval": assoc_iv,
+            "bss_interval": bss_iv,
+        }
     def _detail_target(self,job):
         now=int(self.wall())
+        lims=self._freshness_limits(now)
         if job.name==NEIGHBOR:
             b=self.latest.get("show ap bss-table");a=self.latest.get("show ap active details")
             if any(not x or x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in (b,a)):return False
-            if not 0<=now-b.observed_at<=330 or not 0<=now-a.observed_at<=150:return False
+            if not 0<=now-b.observed_at<=lims["bss"] or not 0<=now-a.observed_at<=lims["active"]:return False
             rows=[x for x in b.data if x["bssid"]==job.target and x["service"]]
             return len(rows)==1 and sum(x["name"]==rows[0]["ap_name"] and x["ip"]==rows[0]["ip"] and "A" in x["roles"] for x in a.data)==1
         if job.name.endswith("client-table"):
             r=self.latest.get("show ap active details")
-            if not r or r.generation!=self.generation or self.outcomes[r.command].status!="success" or not 0<=now-r.observed_at<=150:
+            if not r or r.generation!=self.generation or self.outcomes[r.command].status!="success" or not 0<=now-r.observed_at<=lims["active"]:
                 return False
             anchors=[a for a in r.data if a["name"]==job.target and "A" in a["roles"]]
             if len(anchors)!=1:return False
@@ -1240,19 +1325,23 @@ class ControllerWorker:
             return True
         r=self.latest.get("show ap association")
         a=self.latest.get("show ap active details")
-        if not r or not a or any(x.generation!=self.generation or self.outcomes[x.command].status!="success" or not 0<=now-x.observed_at<=150 for x in (r,a)):
+        if not r or not a or any(x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in (r,a)):
+            return False
+        if not 0<=now-r.observed_at<=lims["assoc"] or not 0<=now-a.observed_at<=lims["active"]:
             return False
         claims=[x for x in r.data if x["client_mac"]==job.target and x["active"]]
         return len(claims)==1 and sum(x["name"]==claims[0]["ap_name"] and "A" in x["roles"] for x in a.data)==1
     def _live_detail_allowed(self,job):
+        now=int(self.wall())
+        lims=self._freshness_limits(now)
         if job.name==NEIGHBOR:
-            a=self.neighbor_approval;radio=self.field_approval;now=int(self.wall())
+            a=self.neighbor_approval;radio=self.field_approval
             if not self.live_detail or not a or not a.automatic or not radio:return False
             readings=[self.latest.get(k) for k in ("show version","show ap radio-summary","show ap bss-table")]
             if any(not x or x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in readings):return False
             v,r,b=readings
-            if not (0<=now-r.observed_at<=90 and 0<=now-b.observed_at<=330):return False
-            if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at) or not a.permits(radio.tag,r.observed_at,now):return False
+            if not (0<=now-r.observed_at<=lims["radio"] and 0<=now-b.observed_at<=lims["bss"]):return False
+            if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at,max_version_age=lims["version"]) or not a.permits(radio.tag,r.observed_at,now):return False
             target=[x for x in b.data if x["bssid"]==job.target and x["service"]]
             if len(target)!=1:return False
             t=target[0];width=width_value(t["width"])
@@ -1267,7 +1356,6 @@ class ControllerWorker:
         # client approval, current version/key, and recent association/BSS
         # and RF observations are required before a CLI is sent.
         a=self.client_approval;radio=self.field_approval
-        now=int(self.wall())
         manual=self.manual_detail and job.name=="show ap debug client-table" and job.request_id.startswith("manual-")
         if job.request_id.startswith("manual-") and not manual:return False
         if not a or not (a.automatic or manual) or not radio or job.name not in ("show ap debug client-table","show ap debug client-stats"):return False
@@ -1275,8 +1363,8 @@ class ControllerWorker:
         readings=[self.latest.get(k) for k in keys]
         if any(not x or x.generation!=self.generation or self.outcomes[x.command].status!="success" for x in readings):return False
         v,r,assoc,bss=readings
-        if not (0<=now-r.observed_at<=90 and 0<=now-assoc.observed_at<=90 and 0<=now-bss.observed_at<=330):return False
-        if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at):return False
+        if not (0<=now-r.observed_at<=lims["radio"] and 0<=now-assoc.observed_at<=lims["assoc_detail"] and 0<=now-bss.observed_at<=lims["bss"]):return False
+        if not radio.permits(v.data,fingerprint(self.session),r.observed_at,now,v.observed_at,max_version_age=lims["version"]):return False
         if not a.permits(radio.tag,r.observed_at,now):return False
         target=job.target
         if job.name=="show ap debug client-table" and hasattr(self,"detail_grants"):
@@ -1613,9 +1701,10 @@ class ControllerWorker:
         generation = self.generation
         if self.session is None or self.blocked or self.maintenance_requested or self.schedule.paused:
             return None
-        if inv and (inv.generation != generation or not 0 <= now - inv.observed_at <= 660):
+        lims = self._freshness_limits(int(now))
+        if inv and (inv.generation != generation or not 0 <= now - inv.observed_at <= lims["inventory"]):
             inv = None
-        if active and (active.generation != generation or not 0 <= now - active.observed_at <= 150):
+        if active and (active.generation != generation or not 0 <= now - active.observed_at <= lims["active"]):
             active = None
         if not (inv or active):
             return None
@@ -1624,7 +1713,10 @@ class ControllerWorker:
                    for name, ip, aac in active.rows] if active else []
         return ControllerSnapshot(self.controller, max(f.observed_at for f in (inv, active) if f),
                                   inventory, anchors, [], inventory_at=inv.observed_at if inv else None,
-                                  anchor_at=active.observed_at if active else None)
+                                  anchor_at=active.observed_at if active else None,
+                                  radio_interval=lims["radio_interval"],
+                                  assoc_interval=lims["assoc_interval"],
+                                  bss_interval=lims["bss_interval"])
 
     def snapshot(self,max_skew=45):
         """Each command has its own freshness contract; anchor identity is rechecked.
@@ -1644,21 +1736,24 @@ class ControllerWorker:
             # Inventory and physical anchor metadata have slower approved poll periods.
             # Never use future data or a failed refresh as authoritative current data.
             ages=[now-t for t in times]
-            # Safe mode intentionally polls radio/association more slowly.
-            radio_limit=360 if self.schedule.mode=="safe" else max_skew+45
-            limits=(660,150,radio_limit)
+            lims=self._freshness_limits(now)
+            # Safe mode and off-hours policy intentionally poll radio/association more slowly.
+            radio_limit=max(lims["radio"], max_skew+45) if self.schedule.mode!="safe" else lims["radio"]
+            limits=(lims["inventory"],lims["active"],radio_limit)
             if any(age<0 or age>limit for age,limit in zip(ages,limits)):return None
-            if abs(times[0]-radio_t)>660 or abs(times[1]-radio_t)>150:return None
+            if abs(times[0]-radio_t)>lims["inventory"] or abs(times[1]-radio_t)>lims["active"]:return None
             a=self.latest.get("show ap association")
-            assoc=a.data if a and a.generation==self.generation and self.outcomes[a.command].status=="success" and 0<=now-a.observed_at<=150 and abs(a.observed_at-radio_t)<=max_skew else None
+            assoc=a.data if a and a.generation==self.generation and self.outcomes[a.command].status=="success" and 0<=now-a.observed_at<=lims["assoc"] and abs(a.observed_at-radio_t)<=max_skew else None
             approval=self.field_approval;tag=None;until=None
             v=self.latest.get("show version")
             if (approval and v and v.generation==self.generation and self.outcomes[v.command].status=="success"
-                and approval.permits(v.data,fingerprint(self.session),radio_t,now,v.observed_at)):
-                tag=approval.tag;until=min(approval.valid_until,v.observed_at+660)
+                and approval.permits(v.data,fingerprint(self.session),radio_t,now,v.observed_at,max_version_age=lims["version"])):
+                tag=approval.tag;until=min(approval.valid_until,v.observed_at+lims["version"])
             return ControllerSnapshot(self.controller,radio_t,readings[0].data,readings[1].data,readings[2].data,assoc,
                 inventory_at=times[0],anchor_at=times[1],association_at=a.observed_at if assoc is not None else None,
-                field_tag=tag,field_until=until,field_connection=self.instance_id+":"+str(self.generation),field_profile=self.schedule.mode)
+                field_tag=tag,field_until=until,field_connection=self.instance_id+":"+str(self.generation),
+                field_profile=self.schedule.mode,radio_interval=lims["radio_interval"],
+                assoc_interval=lims["assoc_interval"],bss_interval=lims["bss_interval"])
 
 class ClusterWorkers:
     def __init__(self,workers):

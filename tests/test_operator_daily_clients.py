@@ -41,7 +41,7 @@ class OperatorDailyClientsTest(unittest.TestCase):
         self.assertEqual(self.rollup.read(at+308,(A,B)),both)
 
     def test_kst_hours_roster_change_clock_rollback_and_zero(self):
-        at=DAY+8*3600
+        at=DAY+7*3600
         self.ingest(at+3,frame(at+1,at+2,merged=50))
         business=at+3600
         self.ingest(business+3,frame(business+1,business+2,counts=(0,0),merged=0))
@@ -83,7 +83,7 @@ class OperatorDailyClientsTest(unittest.TestCase):
 
     def test_thirty_day_business_filters_prior_and_today_eligibility(self):
         friday=DAY+86400
-        for at,count in ((DAY+8*3600,90),(DAY+9*3600,0),(friday+10*3600,2)):
+        for at,count in ((DAY+7*3600,90),(DAY+8*3600,0),(friday+10*3600,2)):
             self.ingest(at,frame(at,at,merged=count))
         status=self.rollup.compare_window(friday+11*3600,(A,B),business_hours=True)
         self.assertEqual((status["reference"]["clients"],status["observed_days"],status["delta"]),(0,1,2))

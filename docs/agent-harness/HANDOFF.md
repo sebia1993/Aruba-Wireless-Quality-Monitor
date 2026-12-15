@@ -1,3 +1,43 @@
+# AWQM UI·운영 기능 통합 v1.5 후보 · 2026-12-14 (`feature/ui-001-022-v1.5`)
+
+- **기준(Base) SHA**: `befa7e75b5a345561d59ee961311bf2d9567b49f` (`v1.0.41`, `main` 무변경)
+- **작업 브랜치**: `feature/ui-001-022-v1.5` (Stage 0~7 순차 커밋; `main` 병합·정식 태그/릴리스·배포 메일 발송·실장비 접속/재부팅 미실행)
+- **승인 범위**: 소유자 요청(AWQM UI·운영 기능 통합 개발계획서 v1.5: UI-001~022, FIX-01~05, REV-01~12, V141-01~12, 소유자 확정 1~4)의 격리 개발 브랜치 단계별 구현, 합성·브라우저·성능 검증 및 완료 보고까지. 버전 상향, Windows Full CI 원격 실행, `main` 병합, 릴리스 게시 및 메일 발송은 소유자 별도 승인 대상.
+- **소유자 확정 1~4 반영 요약**:
+  1. **제어 계정 `#` 직접 진입 전용**: `awqm/control_credentials.py` + `awqm/ap_reboot_control.py`에서 `enable` 비밀번호 없이 로그인 즉시 `#`(Privileged EXEC) 프롬프트 진입 계정만 허용, `>` 진입 시 즉시 차단(`권한 부족(Privileged EXEC 필요)`), 조회 계정·세션과 완전 분리, `apboot ?` 자동 프로브 금지, 고정 명령 `apboot wired-mac <MAC>`, `control/` 격리 원장·교차 세션 잠금·WLC 슬롯 직렬화·FIX-04 동적 관찰 기한 및 3조건(`Up` + `uptime_seconds` 초기화 + Radio/BSSID 재관측) 조기 해제.
+  2. **Desktop·Service 기본 주기 통일**: KST 평일 08:00~17:00 미만 **60초** / 비업무·주말·휴무일 **120초**(`standard` 기본, 장주기 명령 배율 연동, `show cpuload` 30초 보호 유지, `safe` 명시 opt-in). 비업무 120초/240초/600초/1,200초에서도 정상 관측·연속성(`PERSISTENT`)·단말 테이블이 유지되도록 `Scheduler.nominal_interval` 기반 cadence-aware 신선도·연속성 한도 연동.
+  3. **Hang 경로 C 기본 활성화**: 신규 설치 및 기존 레거시 업그레이드 모두 신뢰 호스트 키·MD 확인 WLC에 추가 정기 CLI 0회인 경로 C 기본 활성화(운영자 명시적 중지 토글 제공, A/B 및 재부팅은 엄격 분리 유지).
+  4. **공통 상단 헤더 점검 시작·중지(UI-022 A안)**: `.workspace-heading`의 `#operator-collection-status` 인접 위치에 `[▶ 점검 시작]` / `[■ 점검 중지 ▾]` 배치, 세션 비밀번호 즉시 입력 팝오버, 중지 확인 팝오버(전체/개별 WLC 중지, 계획 점검 모드 구분, 재부팅 관찰 중 경고), NOC 숨김, Desktop/Service 권한·트레이 동기화.
+- **주요 단계 커밋**:
+  - Stage 0: `f217792` (`AGENTS.md` v1.5 소유자 확정 범위 동기화 및 기준선 측정)
+  - Stage 1: `4527689` (핵심 정책·`core_only` 경계·UI-001 클러스터·UI-013 60/120초·경로 C 기본·`control/` 격리 원장·FIX-02/05·UI-017/021)
+  - Stage 2: `4c22025` (영구 증분 시간대/5분 RF·FIX-01/UI-015 등급용 NF 분리·UI-006/007/008/019·V141-04/05/06)
+  - Stage 3: `4ed767a` (UI-018 전후 비교·XLSX/HTML 내보내기·실시간 `Store` 훅·UI-003~005 개요 간소화·UI-009 3단 내비게이션·UI-016 WLC 요약)
+  - Stage 4: `7df48b1` (UI-010 5탭 설정·UI-011 상단 인라인 표시 팝오버·UI-012 3분류 백업·FIX-02 온라인 보호 복원 펜스·UI-021 자가 진단·UI-022 헤더 시작/중지)
+  - Stage 5: `2a23b6f` (UI-014/FIX-03 수동 VOC 신고 0 SSH·승인형 단일 AP 조사 큐·30분 알림 중복 억제·트레이 풍선 읽기 전용 딥링크 V141-09·UI-020/V141-11 공통 원인 분석)
+  - Stage 6: `385df64` (V141-10 `uptime_seconds` 양쪽 명령 파싱·확정 1 분리 제어 계정·단일 AP 수동 재부팅 컨트롤러 및 FIX-04 조기 해제)
+  - Stage 7: 현재 커밋 (비업무 120초 cadence-aware 신선도/연속성 보강, P-04 2,000/10,000 AP 제로-할당 히트맵 및 일괄 구역 리졸버 최적화, 정책 백업 8 MiB 상한 상향, 브라우저 검증 v1.5 갱신, `tools/v15_perf_validation.py`, `HANDOFF.md`)
+- **검증 실행 증거 (Linux 합성/브라우저 환경: Python 3.12.16, SQLite 3.45.1, Node v22.23.5, Chromium 159.0.8154.6, `paramiko 5.1.0`, `cryptography 50.0.2`)**:
+  - `PYTHONPATH=tests python3 -m unittest discover -s tests`: **2,091건 실행, 0 실패, 0 오류** (Windows 전용 46건 skip; v1.5 신규 Stage 1~6 시험 42건 전원 통과).
+  - `python3 tests/t04_evidence.py`: **PASS** (Group B 28/28, Group M 11/11, 오탐 0).
+  - `python3 -m tools.ssh_validation`: **PASS** (루프백 SSH 5/5 통과).
+  - `python3 -m tools.aos810_replay_validation`: **PASS** (전 항목 `matched`, `first_mismatch: null`).
+  - `python3 -m tools.browser_device_validation`: **PASS** (28/28 항목).
+  - `python3 -m tools.browser_validation`: **PASS** (16/16 HTTPS 운영자·관리자 시나리오).
+  - `python3 -m tools.ui2_browser_validation`: **PASS** (12종 물리 해상도·배율·테마 조합 + 키보드·오류·CSV·문맥).
+  - 정적 불변 검사: `awqm/static/*.js` 14/14 문법 통과, `WEB_ASSETS` 23/23 정확 일치, `innerHTML` 등 금지 DOM sink 0건, 외부 CDN 0건, `awqm/` 내 `.db`/모의 모듈 0건.
+  - 성능·안정성 (`tools/v15_perf_validation.py`, 증거 `/home/antigravity/awqm-evidence/v1.5/perf-report.json`):
+    - **2,000 AP (4,000 Radio)**: P-01 p95 `0.148s` (≤2s PASS), P-02 p95 `0.132s` (≤0.5s PASS), P-03 p95 `0.129s` (≤1s PASS), P-04 p95 `0.689s` (≤3s PASS), P-05 추가 SSH `0` (PASS).
+    - **10,000 AP (20,000 Radio, 240,000시간행, 2-vCPU 스트레스 분리 보고)**: P-01 p95 `0.618s` (PASS), P-02 p95 `0.677s` (전체 스냅샷 기준), P-03 p95 `0.639s` (PASS), P-04 p95 `3.772s` (3.623s 중앙값), P-05 추가 SSH `0` (PASS).
+    - **P-06 (24시간 연속 실행)**: 10초 단축 리허설 33주기·워밍업 후 메모리 변화 `+6.3 KiB` 통과 → **`PENDING_24H_SOAK`** (동일 스크립트 `--soak-seconds 86400`로 대상 호스트 24시간 실행 필요).
+    - **P-07 (재시작 영속성)**: 8/8 항목 보존, 유실 `0`건 (**PASS**).
+- **남은 인수·현장 검증 항목**:
+  - `FIELD_UNVERIFIED`: 실사내 Aruba AOS 8.10.x MD/MM SSH 수집, 비업무 60↔120초 실장비 부하, 경로 C 72시간 현장 관찰, 외부 SSH 기반 단일 AP 수동 재부팅 검증 증빙(`apboot wired-mac`) 및 `#` 직접 진입 제어 계정 실증.
+  - `PENDING_24H_SOAK`: 대상 호스트(Windows 11)에서의 실제 24시간 연속 실행(P-06) 및 기준 커밋(`befa7e7`) 대비 동일 Windows 11 실측 비교.
+  - `WINDOWS_TRAY_UNVERIFIED`: Windows 11 x64 `windows-build.yml` 6-Job CI, 단일 `AWQM.exe` 설치/업데이트/중복실행/종료, DPAPI/서비스 ACL 보호 저장소, 네이티브 트레이 풍선 클릭(`NIN_BALLOONUSERCLICK`) 딥링크 시각·동작 검증.
+
+---
+
 # AP 행 탐지 후보 · 2026-12-12
 
 기준은 v1.0.39의 `955ea53f7abb32740b91b8e96e9bad494389c385`다. 소유자는 선행 133개·19개 배포 전에 Codex가 별도 브랜치에서 후보 개발을 시작하도록 지정했다. 설치 프로그램의 동등 버전 재실행과 후보 업데이트를 구분하기 위해 후보 내부 버전은 1.0.40을 사용한다. 기준 브랜치에 선행 배포가 반영되면 통합 SHA에서 다시 검증한다. [후보 PR와 최신 검증 기록](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/pull/13)

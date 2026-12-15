@@ -183,7 +183,7 @@ def verify_capture(browser):
                 and request.post_data_json.get("action") == action)
 
     def save_password(page, password):
-        page.locator('[data-settings-tab="account"]').click()
+        page.locator('[data-settings-tab="devices"]').click()
         page.locator("#password").fill(password)
         page.once("dialog",lambda dialog: dialog.accept())
         with page.expect_response(lambda response: action_response(response, "/api/desktop/devices", "configure")) as pending:
@@ -209,7 +209,7 @@ def verify_capture(browser):
             return !busy && !snapshot.testing && source?.run_id && source.run_id !== previous &&
                 source.capture?.snapshot_id && source.capture.run_id === source.run_id;
         }""", arg=previous, timeout=10000)
-        expect(page.locator("#heading")).to_have_text("실시간 RF 관측")
+        expect(page.locator("#heading")).to_have_text("AP 장애 분석")
 
     with tempfile.TemporaryDirectory() as tmp, server(tmp) as (base, token, devices):
         devices.profiles.configure_shared("fixture", "fixture-only-password", False, ["192.0.2.1", "192.0.2.2"])
@@ -235,7 +235,7 @@ def verify_capture(browser):
                 !!window.localCapture"""), "missing desktop diagnostic script"
             # A routine start supplies reopenable observations without extra SSH.
             page.locator("#start").click()
-            expect(page.locator("#heading")).to_have_text("실시간 RF 관측")
+            expect(page.locator("#heading")).to_have_text("AP 장애 분석")
             expect(page.locator("#capture-controls, #capture-start, #capture-enable, #capture-detail, #capture-target, "
                                 "#capture-pattern, #capture-copy, #capture-copy-status")).to_have_count(0)
             # Navigation follows the start acknowledgement; later WLC logins run
@@ -747,7 +747,7 @@ def verify(output):
             if response.status != 200:
                 raise AssertionError(f"Device registration failed: HTTP {response.status}, {response.json().get('error')}")
             # Wait for the actual save-and-start response before checking its navigation.
-            expect(page.locator("#heading")).to_have_text("실시간 RF 관측", timeout=15000)
+            expect(page.locator("#heading")).to_have_text("AP 장애 분석", timeout=15000)
             expect(page.locator("#source-results")).to_contain_text("2건 확인")
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(6)
             fifth_name = "fixture-WLC-5 (192.0.2.14)"
@@ -950,8 +950,7 @@ def verify(output):
             page.locator("#refresh").click()
             expect(page.locator("#alert-history")).to_contain_text("SSH 연결 실패")
             page.locator("#device-nav [data-view=settings]").click()
-            expand_advanced_settings(page)
-            page.locator("[data-settings-tab=advanced]").click()
+            page.locator("[data-settings-tab=collection]").click()
             page.locator("#check-service-setup").click()
             expect(page.locator("#service-setup-result")).to_contain_text("전환 준비가 끝나면")
             page.locator("#prepare-handoff").click()
@@ -965,8 +964,7 @@ def verify(output):
             expect(page.locator("#save")).to_be_disabled()
             expect(page.locator("#start")).to_be_disabled()
             page.locator("#device-nav [data-view=settings]").click()
-            expand_advanced_settings(page)
-            page.locator("[data-settings-tab=advanced]").click()
+            page.locator("[data-settings-tab=collection]").click()
             page.locator("#enable-local").click()
             expect(page.locator("#handoff-status")).to_contain_text("로컬 조회 요청 가능")
             if devices.monitor.requests != expected:
@@ -987,8 +985,7 @@ def verify(output):
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                 raise RuntimeError("Mobile layout overflows")
             page.locator("#device-nav [data-view=settings]").click()
-            expand_advanced_settings(page)
-            page.locator("[data-settings-tab=advanced]").click()
+            page.locator("[data-settings-tab=collection]").click()
             expect(page.locator("#open-service-dashboard")).to_be_disabled()
             page.locator("#prepare-handoff").click()
             expect(page.locator("#open-service-dashboard")).to_be_enabled()

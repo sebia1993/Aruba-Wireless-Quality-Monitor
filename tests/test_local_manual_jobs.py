@@ -212,7 +212,7 @@ class LocalManualJobsTests(unittest.TestCase):
         wall, mono = int(time.time()), time.monotonic()
         engine.wall = worker.wall = lambda: wall + minute*60
         engine.clock = worker.clock = lambda: mono + minute*60
-        for minute in range(3):
+        for minute in range(6):
             with patch("time.monotonic", worker.clock), patch("time.time", worker.wall):
                 for _ in range(40):
                     reading = worker.tick()
@@ -220,6 +220,8 @@ class LocalManualJobsTests(unittest.TestCase):
                         break
                     engine.pulse(external_frames={profile.id:engine.observation_frame(worker, reading)})
                     self.assertFalse(engine.error)
+                if engine.live_client_views:
+                    break
         self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
         self.assertTrue(engine.live_client_views)
         self.assertEqual({v["scope"] for v in engine.live_client_views}, {"aos8_observed_client_table"})

@@ -51,7 +51,14 @@ class DesktopFirstRunTests(unittest.TestCase):
             self.addCleanup(devices.close)
             payload=devices.dispatch({"action":"read","id":"WLC-1","table":"AP","page":0})
             self.assertTrue(payload["core_only"])
-            self.assertEqual(payload["supplemental_periods"],[])
+            self.assertEqual(
+                [p["command"] for p in payload["supplemental_periods"]],
+                [
+                    "show lc-cluster group-membership",
+                    "show lc-cluster load distribution ap",
+                    "show lc-cluster load distribution client",
+                ],
+            )
             self.assertEqual(payload["command_periods"][0]["command"],"show cpuload")
             self.assertEqual({p["command"]:p["seconds"] for p in payload["command_periods"]}["show memory"],180)
             self.assertIsNone(devices.ap_detail)

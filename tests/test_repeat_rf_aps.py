@@ -5,7 +5,7 @@ from awqm.repeat_rf_aps import rank_repeat_rf_aps
 from awqm.storage import day_start
 
 END=day_start("20261213")
-BASE=day_start("20261211")+9*3600
+BASE=day_start("20261211")+8*3600
 
 
 def rf(ap="private-ap-a", radio="private-radio-a", label="Fixture AP", seen=120, busy=60):

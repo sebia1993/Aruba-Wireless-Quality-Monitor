@@ -241,3 +241,199 @@ def preview_backup_restore(current, raw, mode):
             settings[section] = new_value
             changes.append({"section": section, "field": None, "action": "update"})
     return {"settings": settings, "changes": changes}
+
+
+# --- v1.5 UI-012 Unified 3-Category Backup & Legacy Auto-Detection ---
+V15_POLICY_BUNDLE_KIND = "awqm_device_policy_bundle"
+V15_POLICY_BUNDLE_VERSION = 1
+_FORBIDDEN_POLICY_KEYS = frozenset({
+    "password", "passwd", "passphrase", "secret", "dpapi", "dpapi_blob",
+    "token", "known_hosts", "host_key", "host_keys", "fingerprint",
+    "control_account", "control_password", "attestation", "field_approval",
+    "field_approvals", "reboot_approval", "private_key",
+})
+_POLICY_SECTIONS = frozenset({"collection_policy", "rf_policy", "areas", "wlc_metadata"})
+
+
+def _contains_forbidden_secret_key(obj) -> str | None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if kl in _FORBIDDEN_POLICY_KEYS:
+                return str(k)
+            hit = _contains_forbidden_secret_key(v)
+            if hit:
+                return hit
+    elif isinstance(obj, list):
+        for item in obj:
+            hit = _contains_forbidden_secret_key(item)
+            if hit:
+                return hit
+    return None
+
+
+def detect_backup_format(raw: bytes) -> dict:
+    """Auto-detect v1.5 unified or legacy JSON backup category without writing anything."""
+    if type(raw) is not bytes or not 0 < len(raw) <= 2 * MAX_BACKUP_BYTES:
+        raise ValueError("지원 크기(최대 128 KiB)를 초과하거나 비어 있는 파일입니다.")
+    head = raw.lstrip()[:16]
+    if head.startswith((b"PK\x03\x04", b"<", b"<!", b"SQLite format")):
+        raise ValueError("JSON 백업 파일이 아닙니다.")
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise ValueError("올바른 UTF-8 JSON 백업 파일이 아닙니다.") from None
+    if type(doc) is not dict:
+        raise ValueError("JSON 객체 형식이 아닙니다.")
+    forbidden = _contains_forbidden_secret_key(doc)
+    if forbidden:
+        raise ValueError(f"비밀정보 또는 신뢰/승인 필드('{forbidden}')는 일반 백업에서 허용되지 않습니다.")
+
+    if doc.get("kind") == V15_POLICY_BUNDLE_KIND and doc.get("version") == V15_POLICY_BUNDLE_VERSION:
+        sections = [k for k in ("collection_policy", "rf_policy", "areas", "wlc_metadata") if k in (doc.get("sections") or {})]
+        return {"category": "device_policy", "format": "v15_device_policy", "version": 1, "sections": sections}
+    if set(doc.keys()) == {"version", "settings"} and doc.get("version") == _VERSION:
+        settings = doc.get("settings") or {}
+        removed = ["overviewLayout"] if "overviewLayout" in settings else []
+        sections = [k for k in settings if k != "overviewLayout"]
+        return {"category": "user_settings", "format": "legacy_or_v1_user_settings", "version": 1, "sections": sections, "excluded_removed": removed}
+    if "aliases" in doc or doc.get("kind") == "ap_aliases":
+        return {"category": "device_policy", "format": "legacy_ap_aliases", "version": doc.get("version", 1), "sections": ["ap_aliases"]}
+    if "pins" in doc or doc.get("kind") in ("ap_pins", "wlc_pins"):
+        return {"category": "user_settings", "format": "legacy_pins", "version": doc.get("version", 1), "sections": ["pins"]}
+    if "groups" in doc or "group_names" in doc or "links" in doc:
+        return {"category": "device_policy", "format": "legacy_wlc_metadata", "version": doc.get("version", 1), "sections": ["wlc_metadata"]}
+    raise ValueError("지원하지 않거나 알 수 없는 버전의 백업 파일입니다.")
+
+
+def migrate_user_settings_backup(raw: bytes) -> dict:
+    """Decode v1 user-settings backup, stripping removed overviewLayout keys safely (UI-003~005/011/012)."""
+    parsed = decode_backup(raw)
+    excluded = []
+    if "overviewLayout" in parsed:
+        parsed.pop("overviewLayout", None)
+        excluded.append({"key": "overviewLayout", "reason": "종합 현황 상세 배치(삭제된 설정)는 자동 제외됩니다."})
+    return {"settings": parsed, "excluded": excluded}
+
+
+def encode_device_policy_bundle(*, collection_policy=None, rf_policy=None, areas=None, wlc_metadata=None, exported_at: int | None = None) -> bytes:
+    """Encode UI-012 '장비·운영 정책' bundle strictly excluding passwords, DPAPI blobs, SSH trust, and attestations."""
+    sections = {}
+    if collection_policy is not None:
+        sections["collection_policy"] = dict(collection_policy)
+    if rf_policy is not None:
+        sections["rf_policy"] = {k: v for k, v in dict(rf_policy).items() if k != "policy_version"}
+    if areas is not None:
+        sections["areas"] = [
+            {
+                "physical_ap_id": str(a["physical_ap_id"]),
+                "site": str(a.get("site") or "default"),
+                "building": str(a.get("building") or ""),
+                "floor": str(a.get("floor") or ""),
+                "zone": str(a.get("zone") or ""),
+                "ap_name": str(a.get("ap_name") or ""),
+                "source": str(a.get("source") or "manual"),
+            }
+            for a in areas
+        ]
+    if wlc_metadata is not None:
+        clean_meta = {}
+        for k, v in dict(wlc_metadata).items():
+            if str(k).lower() not in _FORBIDDEN_POLICY_KEYS:
+                clean_meta[k] = v
+        sections["wlc_metadata"] = clean_meta
+
+    forbidden = _contains_forbidden_secret_key(sections)
+    if forbidden:
+        raise ValueError(f"forbidden secret key in policy export: {forbidden}")
+    doc = {
+        "kind": V15_POLICY_BUNDLE_KIND,
+        "version": V15_POLICY_BUNDLE_VERSION,
+        "exported_at": int(exported_at or 0),
+        "excluded_note": "SSH 비밀번호·DPAPI·호스트 키(known_hosts)·제어 계정·현장 승인 증빙은 포함되지 않습니다.",
+        "sections": sections,
+    }
+    raw = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(raw) > 8 * 1024 * 1024:
+        raise ValueError("정책 백업 크기가 허용 한도를 초과합니다.")
+    return raw
+
+
+def decode_device_policy_bundle(raw: bytes) -> dict:
+    """Validate and decode a v1.5 '장비·운영 정책' bundle."""
+    if type(raw) is not bytes or not 0 < len(raw) <= 8 * 1024 * 1024:
+        raise ValueError(_ERROR)
+
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise ValueError(_ERROR) from None
+    if (type(doc) is not dict or doc.get("kind") != V15_POLICY_BUNDLE_KIND
+            or doc.get("version") != V15_POLICY_BUNDLE_VERSION
+            or type(doc.get("sections")) is not dict):
+        raise ValueError(_ERROR)
+    forbidden = _contains_forbidden_secret_key(doc)
+    if forbidden:
+        raise ValueError(f"비밀정보 필드('{forbidden}')가 포함되어 복원할 수 없습니다.")
+    unknown = set(doc["sections"].keys()) - _POLICY_SECTIONS
+    if unknown:
+        raise ValueError("지원하지 않는 정책 섹션이 포함되어 있습니다.")
+    return doc
+
+
+def preview_device_policy_restore(current: dict, raw: bytes, *, mode: str = "merge", selected_sections: list[str] | None = None) -> dict:
+    """Read-only preview of UI-012 '장비·운영 정책' selective restore."""
+    if mode not in ("merge", "replace"):
+        raise ValueError("mode must be merge or replace")
+    doc = decode_device_policy_bundle(raw)
+    incoming = doc["sections"]
+    chosen = set(selected_sections) if selected_sections is not None else set(incoming.keys())
+    unknown_sel = chosen - _POLICY_SECTIONS
+    if unknown_sel:
+        raise ValueError("invalid selected_sections")
+
+    checklist = []
+    counts = {"add": 0, "update": 0, "conflict": 0, "excluded": 0, "unchanged": 0}
+    labels = {
+        "collection_policy": "수집 관리 정책 (업무시간·휴무일·주기)",
+        "rf_policy": "품질 판단 설정 (AP·구역 임계치·최소 유효율)",
+        "areas": "AP 구역 배정 목록",
+        "wlc_metadata": "WLC 표시 메타데이터 (그룹·지점)",
+    }
+    for sec in ("collection_policy", "rf_policy", "areas", "wlc_metadata"):
+        if sec not in incoming:
+            continue
+        if sec not in chosen:
+            counts["excluded"] += 1
+            checklist.append({"section": sec, "label": labels[sec], "selected": False, "action": "excluded"})
+            continue
+        cur_val = current.get(sec)
+        new_val = incoming[sec]
+        if cur_val is None or (isinstance(cur_val, (list, dict)) and not cur_val):
+            action = "add"
+            counts["add"] += 1
+        elif cur_val == new_val:
+            action = "unchanged"
+            counts["unchanged"] += 1
+        else:
+            action = "update" if mode == "replace" else "conflict"
+            counts[action] += 1
+        checklist.append({
+            "section": sec,
+            "label": labels[sec],
+            "selected": True,
+            "action": action,
+            "requires_overwrite_confirm": action in ("update", "conflict"),
+        })
+    return {
+        "ok": True,
+        "kind": V15_POLICY_BUNDLE_KIND,
+        "version": doc["version"],
+        "exported_at": doc.get("exported_at", 0),
+        "mode": mode,
+        "excluded_note": doc.get("excluded_note", ""),
+        "counts": counts,
+        "checklist": checklist,
+        "sections": {k: incoming[k] for k in incoming if k in chosen},
+    }
+

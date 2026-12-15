@@ -42,6 +42,7 @@ _ROUTES = {
     "/diagnostic-panels.js": ("diagnostic-panels.js", "text/javascript"),
     "/portable-backup.js": ("portable-backup.js", "text/javascript"),
     "/hang-panel.js": ("hang-panel.js", "text/javascript"),
+    "/v15-panels.js": ("v15-panels.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),
@@ -160,7 +161,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             media = self.headers.get_content_type()
             if self.path == "/api/desktop/devices" and media == "application/x-ndjson" and length > 0:
                 request = self._read_inventory(length)
-            elif media == "application/json" and 1 <= length <= (_WLC_METADATA_BODY_BYTES if backup_route else 32768):
+            elif media == "application/json" and 1 <= length <= (_WLC_METADATA_BODY_BYTES if (backup_route or analysis_route) else 32768):
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError

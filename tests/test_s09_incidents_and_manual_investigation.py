@@ -103,12 +103,16 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             navigation = html.split('<nav id="nav"', 1)[1].split("</nav>", 1)[0]
             nav_views = re.findall(r'data-view="([^"]+)"', navigation)
             self.assertEqual(re.findall(r'data-view="([^"]+)"', html),
-                             ["overview", "observations", "settings", "noc", "operations", "admin"])
+                             ["overview", "observations", "settings", "noc", "operations"])
             self.assertIn('data-settings-tab="collection" data-view="operations"', html)
-            self.assertIn('data-settings-tab="advanced" data-view="admin"', html)
+            self.assertEqual(
+                re.findall(r'data-settings-tab="([^"]+)"', html),
+                ["devices", "groups", "collection", "quality", "data"],
+            )
             self.assertIn('id="noc-mode" data-view="noc"', html)
             self.assertIn('id="quality-incidents"', html)
-            self.assertIn('id="advanced-diagnostics"', html)
+            self.assertIn('id="operator-display-settings-btn"', html)
+            self.assertIn('id="operator-collection-control"', html)
             self.assertEqual(
                 nav_views,
                 ["overview", "observations", "settings"],
@@ -116,7 +120,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             for removed in ("workbench", "history", "radios", "clients", "rf"):
                 self.assertNotIn(f'data-view="{removed}"', html)
             self.assertIn("장애 관리", html)
-            self.assertNotIn("장애 분석", html)
+            self.assertNotIn(">장애 분석<", html)
             self.assertNotIn("장애 및 이력", html)
 
     def test_manual_investigation_without_automatic_incidents_and_missing_not_normal(self):

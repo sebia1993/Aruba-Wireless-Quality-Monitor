@@ -215,7 +215,7 @@ def operator_notification_snapshot(view, records, slots, states, *, now, availab
             continue
         if (slot not in samples or row.get("freshness") != "observed"
                 or row["observed_at"] != samples[slot]
-                or evidence.get("status") not in ("normal_reference", "watch", "danger")
+                or evidence.get("status") not in ("normal_reference", "watch", "danger", "measurement_check_needed")
                 or not evidence.get("complete_metrics")):
             return None
         covered.add(slot)
@@ -679,8 +679,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "last_success_at": latest,
             "collection_success": raw_timing.get("collection_success"),
             "collection_timeline": raw_timing.get("collection_timeline") if available and not paused_view and not raw_timing.get("paused") else None,
+            "collection_schedule_summary": raw_timing.get("collection_schedule_summary"),
+            "collection_schedule_bins": raw_timing.get("collection_schedule_bins") if available and not paused_view and not raw_timing.get("paused") else None,
             "collection_failures": raw_timing.get("collection_failures"),
             "planned_maintenance_seconds": raw_timing.get("planned_maintenance_seconds"),
+            "maintenance_status": raw_timing.get("maintenance_status"),
             "card_timing": compact_timing,
             "next_due_at": timing.get("next_due_at"),
             "recent_error": timing.get("recent_error"),

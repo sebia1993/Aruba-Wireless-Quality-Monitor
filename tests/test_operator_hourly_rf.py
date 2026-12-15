@@ -65,21 +65,21 @@ class OperatorHourlyRFTests(unittest.TestCase):
         self.assertEqual(result["hours"][23]["state"], "future")
 
     def test_business_hours_do_not_count_off_hours_or_weekends(self):
-        for hour in (8, 9, 17, 18):
-            now = self.sample(hour, [self.row(name=f"At {hour}")], 59*60 if hour < 18 else 0)
+        for hour in (7, 8, 16, 17):
+            now = self.sample(hour, [self.row(name=f"At {hour}")], 59*60 if hour < 17 else 0)
         hours = self.read(now, business_hours=True)["hours"]
-        self.assertEqual([hours[i]["state"] for i in (8, 9, 17, 18)],
+        self.assertEqual([hours[i]["state"] for i in (7, 8, 16, 17)],
                          ["excluded", "observed", "observed", "excluded"])
-        outside = self.read(now, start=self.day+18*3600, business_hours=True)
+        outside = self.read(now, start=self.day+17*3600, business_hours=True)
         self.assertEqual((outside["state"], outside["measured"], outside["rows"]), ("excluded", None, []))
-        self.assertEqual(self.read(now)["hours"][18]["state"], "observed")
+        self.assertEqual(self.read(now)["hours"][17]["state"], "observed")
         saturday = self.day+2*86400+9*3600
         self.state.ingest(saturday, [self.row()])
         self.assertTrue(all(row["state"]=="excluded" for row in self.read(saturday, business_hours=True)["hours"]))
         self.assertEqual(self.read(saturday)["hours"][9]["state"], "observed")
 
     def test_daily_utilization_peak_is_independent_of_worst_rf_reference(self):
-        self.sample(8, [self.row(name="Before shift", util=100)])
+        self.sample(7, [self.row(name="Before shift", util=100)])
         self.sample(9, [self.row(name="Prior label", util=96)], 2)
         self.sample(9, [self.row(name="Later noise", util=80, noise=-65)], 3)
         now = self.sample(10, [self.row(ap="token-b", ctrl="WLC-2", name="Another WLC", util=90),
@@ -98,7 +98,7 @@ class OperatorHourlyRFTests(unittest.TestCase):
 
     def test_daily_utilization_peak_withholds_on_in_scope_saturation(self):
         self.state = OperatorHourlyRF(hour_limit=1)
-        self.sample(8, [self.row(), self.row(ap="other")])
+        self.sample(7, [self.row(), self.row(ap="other")])
         now = self.sample(10, [self.row(util=0, noise=-110)])
         self.assertIsNone(self.read(now)["peak_utilization"])
         self.assertEqual(self.read(now,business_hours=True)["peak_utilization"]["utilization"],0)

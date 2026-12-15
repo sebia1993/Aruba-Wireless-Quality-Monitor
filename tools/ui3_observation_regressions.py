@@ -143,12 +143,12 @@ def check_desktop(browser, root, view):
         other.goto(base + "#settings=" + token)
         other.locator('#nav [data-view="observations"]').click()
         expect(other.locator('[data-obs-tab="radios"]')).to_have_attribute("aria-selected", "true")
-        # The second session edits the WLC schema; actually open WLC from the default Radio tab.
-        other.locator('[data-obs-tab="wlc"]').click()
-        expect(other.locator('.column-settings[data-schema="obs-wlc"]')).to_be_enabled()
+        # The second session edits the AP schema; actually open AP from the persisted Radio tab.
+        other.locator('[data-obs-tab="ap"]').click()
+        expect(other.locator('.column-settings[data-schema="obs-ap"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
-        change_column(other, "obs-wlc", "마지막 성공 / 다음 예정")
-        assert set(devices.profiles.display_preferences()["columns"]) == {"obs-wlc", "obs-radios"}
+        change_column(other, "obs-ap", "최대 사용률 / 간섭률 / NF")
+        assert set(devices.profiles.display_preferences()["columns"]) == {"obs-ap", "obs-radios"}
         other.close()
         count(103)
         page.get_by_role("button", name="SSID·BSSID 탭에서 검색").click()

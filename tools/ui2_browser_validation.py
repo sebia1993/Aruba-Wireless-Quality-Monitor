@@ -27,7 +27,7 @@ def overview_distribution(page, *, measured=True):
     board = page.locator("#content")
     panel = board.locator("#operator-overview-history")
     disclosure = panel.get_by_text("RF 이력·분포 보기",exact=True)
-    titles = ["RF 품질 추세", "채널 사용률·간섭률 추세", "대역별 Radio 분포", "채널별 Radio 분포"]
+    titles = ["대역별 Radio 분포", "채널별 Radio 분포"]
     expect(disclosure).to_be_visible()
     expect(panel).not_to_have_attribute("open","")
     for title in titles:
@@ -35,7 +35,7 @@ def overview_distribution(page, *, measured=True):
     disclosure.press("Enter")
     expect(panel).to_have_attribute("open","")
     grid = panel.locator(".ui-panels")
-    expect(grid.get_by_role("heading")).to_have_text(titles if measured else [titles[0], *titles[2:]])
+    expect(grid.get_by_role("heading")).to_have_text(titles)
     if measured:
         expect(grid.locator('meter[aria-label="5GHz 관측 수"]')).to_have_attribute("value","102")
     disclosure.press("Enter")
@@ -82,8 +82,8 @@ def check_layout(browser, url, output, size, scale, theme):
             if view == "diagnostics":
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
-                expect(page.locator("#settings-tabs button,#settings-advanced [data-settings-tab]")).to_have_text([
-                    "장비 관리", "그룹 관리", "계정 관리", "수집 설정", "화면 설정", "AP 행 관찰", "데이터 관리", "고급 설정"])
+                expect(page.locator("#settings-tabs button[data-settings-tab]")).to_have_text([
+                    "장비 및 계정", "그룹·구역 관리", "수집 관리", "품질 판단 설정", "데이터 관리"])
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
             if view == "overview":
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
@@ -97,13 +97,13 @@ def check_layout(browser, url, output, size, scale, theme):
                 page.locator("#noc-detail-mode").click()
                 expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "true")
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
-                expect(page.locator("#content .history-chart svg")).to_be_visible()
+                expect(page.get_by_role("heading",name="대역별 Radio 분포",exact=True)).to_be_visible()
                 expect(page.get_by_role("heading",name="채널별 Radio 분포",exact=True)).to_be_visible()
             if view == "observations":
-                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
+                expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
             if view == "incidents":
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 행 사건", "수동 조사"])
+                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 행 사건", "공통 원인 분석", "수동 조사"])
                 expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
                 expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
@@ -143,11 +143,10 @@ def states_and_exports(browser, url):
         page.locator("#clear-global-wlc").click()
         expect(page.locator("#clear-global-wlc")).to_be_hidden()
         expect(page.locator("#content .ui-kpi").nth(2)).to_contain_text("102")
-        risks = page.locator("#overview-optional-details")
-        expect(risks).not_to_have_attribute("open","")
-        risks.get_by_text("클러스터 RF·위험 관측 상세 보기",exact=True).click()
-        expect(risks).to_have_attribute("open","")
-        risks.get_by_role("button", name="장애 근거", exact=True).first.click(timeout=5000)
+        expect(page.locator("#overview-optional-details")).to_have_count(0)
+        open_secondary(page, "incidents")
+        page.locator('[data-inc-tab="history"]').click()
+        page.locator("#incidents-hub").get_by_role("button", name="DEMO-BROWSER-0102").first.click(timeout=5000)
         drawer = page.locator("#detail")
         expect(drawer).to_be_visible()
         page.locator("#expand-detail").click()
@@ -161,6 +160,8 @@ def states_and_exports(browser, url):
         assert downloaded.value.failure() is None and Path(downloaded.value.path()).stat().st_size > 0
         page.keyboard.press("Escape")
         expect(drawer).to_be_hidden()
+        page.locator('#nav [data-view="overview"]').click()
+        expect(page.locator("#content .ui-kpi")).to_have_count(5)
         current = page.locator("#theme-toggle").inner_text()
         expected = {"테마: 라이트": "테마: 시스템", "테마: 다크": "테마: 라이트", "테마: 시스템": "테마: 다크"}[current]
         with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices") and
@@ -210,13 +211,12 @@ def context_and_scope(browser, url, devices):
         page.locator('#noc-mode').click()
         expect(page.locator("#content .operator-noc-signal")).to_be_visible()
         page.locator("#noc-detail-mode").click()
-        page.get_by_role("button", name="6시간", exact=True).click()
-        expect(page.locator("#content .history-chart svg")).to_be_visible()
+        expect(page.get_by_role("heading", name="대역별 Radio 분포", exact=True)).to_be_visible()
         page.locator('#noc-mode').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
         page.locator('#noc-mode').click()
         page.locator("#noc-detail-mode").click()
-        expect(page.get_by_role("button",name="6시간",exact=True)).to_have_attribute("aria-pressed","true")
+        expect(page.get_by_role("heading", name="채널별 Radio 분포", exact=True)).to_be_visible()
         page.locator('#noc-mode').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
         page.locator("#global-wlc").select_option("WLC-2")
@@ -275,8 +275,8 @@ def verify(output):
             overview_distribution(page, measured=False)
             page.locator("#noc-mode").click()
             page.locator("#noc-detail-mode").click()
-            expect(page.get_by_role("heading",name="RF 품질 추세",exact=True)).to_be_visible()
-            expect(page.locator("#content")).to_contain_text("시계열을 연결할 수 있는 최근 Radio가 없습니다.")
+            expect(page.get_by_role("heading",name="대역별 Radio 분포",exact=True)).to_be_visible()
+            expect(page.locator("#content")).to_contain_text("미측정")
             context.close()
         assert not devices.monitor.requests, "viewing triggered device access"
         result = {"displays": results, "browser": browser.version, "device_connections": 0,

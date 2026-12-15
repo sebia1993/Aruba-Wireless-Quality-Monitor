@@ -832,10 +832,10 @@ class RFStore:
         constraints = ""
         args = [group,band,start,end]
         if business_hours:
-            # Integer arithmetic for nonnegative RF epoch seconds, matching kst_business_hour.
+            # Integer arithmetic for nonnegative RF epoch seconds, matching unified 08:00-17:00 KST policy.
             constraints += """ AND ((i.sample_at+32400)/86400+3)%7<5
-                               AND (i.sample_at+32400)%86400>=32400
-                               AND (i.sample_at+32400)%86400<64800"""
+                               AND (i.sample_at+32400)%86400>=28800
+                               AND (i.sample_at+32400)%86400<61200"""
         if channel is not None:
             constraints += " AND r.channel=?"
             args.append(channel)

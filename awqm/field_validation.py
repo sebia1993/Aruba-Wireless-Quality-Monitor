@@ -75,10 +75,10 @@ class Approval:
     approved_at:int
     valid_until:int
     tag:str
-    def permits(self,identity,key,observed_at,now,version_at):
+    def permits(self,identity,key,observed_at,now,version_at,*,max_version_age=660):
         return (identity==(self.model,self.firmware) and key==self.host_key
                 and self.approved_at<=version_at<=observed_at<=now<self.valid_until
-                and now-version_at<=660)
+                and now-version_at<=max_version_age)
 
 def load_approvals(cfg,now=None):
     path=safe_path(cfg.root,"config/radio-validation.json")

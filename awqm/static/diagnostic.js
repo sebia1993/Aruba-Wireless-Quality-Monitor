@@ -57,7 +57,7 @@ let boardFilters={}, overviewError="", overviewSource=null, refreshPaused=false,
 const expandedLoadGroups=new Set();
 const collapsedWlcGroups=new Set();
 let boardRfBand="5GHz", overviewRfDetail=null;
-const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"실시간 RF 관측",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상",pinned:"내 관심 장비"};
+const names={noc:"NOC 상황판",incidents:"장애 관리",observations:"AP 장애 분석",settings:"환경 설정",diagnostics:"수집 진단",operations:"환경 설정",overview:"종합 현황",admin:"환경 설정",results:"통합 검색 결과",interest:"관심 대상",pinned:"내 관심 장비"};
 let view="overview",page=1,snapshot=null,selected=null,busy=false,revision=0,expired=false,sessionGeneration=0;
 let updateSocket=null,updateTimer=null,lastSignal=0,lastAutomatic=0,lastPublication=null;
 let publicationTimer=null,publicationPending=false,clientRefreshTimer=null;
@@ -65,7 +65,7 @@ const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).
 const rawDetailHash = desktopDetail || location.hash.slice(1);
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
   || /^(rf-radio)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{32})$/i.exec(rawDetailHash);
-let nocRfGroupId="";
+let nocRfGroupId="", pendingOpenOverviewHistory=false;
 let nocDetailed=false,nocPaused=false,nocPage=0,nocClock=null,nocNext=0,nocScope=null,kioskActive=false;
 const kioskSlides=["risk","wlc","rf"], kioskSlideLabels=["현재 RF 확인 후보","WLC 수집 현황","클러스터 RF 요약"];
 let kioskSlide=0,kioskSlidePeriod=0,kioskSlideDue=0;
@@ -201,8 +201,12 @@ function invalidate(){
   if($("awqm-settings-version"))$("awqm-settings-version").hidden=true;
   for(const id of ["scope-summary","scope-note","last-published","detailBody"])$(id).replaceChildren();
   $("wlc-quick-scope")?.replaceChildren();
-  for(const id of ["interest-open","pinned-devices-open","advanced-diagnostics","refresh","noc-mode","restore-target"])$(id).disabled=true;
-  for(const id of ["scope-bar","clear-global-wlc","settings-tabs","settings-advanced","quality-pages","detail"])$(id).hidden=true;
+  for(const id of ["interest-open","pinned-devices-open","operator-display-settings-btn","refresh","noc-mode","restore-target"]){
+    const btn=$(id);if(btn)btn.disabled=true;
+  }
+  for(const id of ["scope-bar","clear-global-wlc","settings-tabs","quality-pages","detail"]){
+    const node=$(id);if(node)node.hidden=true;
+  }
   $("global-search-advanced").open=false;
   document.body.classList.remove("detail-page");
   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
@@ -920,6 +924,53 @@ function queueReportDownload(link){
     finally{link.removeAttribute("aria-disabled");link.textContent=label;}
   });
 }
+let v15ReturnStack=[];
+function saveV15ReturnState(extra={}){
+  v15ReturnStack.push({
+    view,
+    obsTab:obsHubState.tab,
+    apSubView:obsHubState.apSubView,
+    q:obsHubState.q,
+    controller:obsHubState.controller,
+    band:obsHubState.band,
+    page:obsHubState.page,
+    scrollY:window.scrollY,
+    selected:selected?{...selected}:null,
+    incidentId:incidentPanel?.id||null,
+    ...extra,
+  });
+  if(v15ReturnStack.length>12)v15ReturnStack.shift();
+}
+function restoreV15ReturnState(){
+  const prev=v15ReturnStack.pop();
+  if(!prev){clearDetail();return;}
+  if(prev.view!==view)navigate(prev.view);
+  if(prev.view==="observations"){
+    obsHubState.tab=prev.obsTab;
+    obsHubState.apSubView=prev.apSubView||"physical";
+    obsHubState.q=prev.q||"";
+    obsHubState.controller=prev.controller||"";
+    obsHubState.band=prev.band||"";
+    obsHubState.page=prev.page||1;
+    renderObservationsHub($("content"));
+  }
+  clearDetail();
+  if(prev.incidentId)void openIncident(prev.incidentId);
+  else if(prev.selected?.kind==="ap")void openApDetail(prev.selected.id,0,prev.controller||"");
+  else if(prev.selected?.kind==="client")void openClient(prev.selected.id);
+  requestAnimationFrame(()=>window.scrollTo(0,prev.scrollY||0));
+}
+function openV15Comparison(opts={}){
+  if(expired||!window.AwqmV15Panels?.comparisonPanel)return;
+  saveV15ReturnState();
+  const ticket={kind:"comparison",id:opts.physical_ap_id||opts.area_id||"comparison"};
+  selected=ticket;incidentPanel=null;$("detail").hidden=false;
+  const out=$("detailBody");
+  out.replaceChildren(window.AwqmV15Panels.comparisonPanel({
+    ...opts,
+    onBack:()=>restoreV15ReturnState(),
+  }));
+}
 async function openIncident(id){
   const ticket={id};incidentPanel=ticket;selected=null;$("detail").hidden=false;
   const out=$("detailBody");out.replaceChildren(el("p","이력 조회 중"));
@@ -944,7 +995,17 @@ async function openIncident(id){
         d.timeline.length<=1?false:undefined));
     if(unified){
       const actions=el("div",null,"obs-detail-actions");
-      actions.append(incidentStateWithDuration(d),operatorCopyButton(incidentShareRow(d),{recorded:true}),
+      const cmpBtn=el("button","전후 비교");
+      cmpBtn.type="button";
+      cmpBtn.addEventListener("click",()=>openV15Comparison({
+        scope:"ap",
+        physical_ap_id:d.ap_id||"",
+        radio_id:d.radio_id||"",
+        band:["2.4GHz","5GHz","6GHz"].includes(d.band)?d.band:"5GHz",
+        first_valid_anomaly_at:d.first_at,
+        target_label:d.ap_name||id,
+      }));
+      actions.append(incidentStateWithDuration(d),cmpBtn,operatorCopyButton(incidentShareRow(d),{recorded:true}),
         operatorIncidentLineButton("incident",d,()=>incidentPanel===ticket));
       summaryRow.before(actions);
     }
@@ -1261,7 +1322,24 @@ async function openClient(id){
     ];
     const manualBtn=detailRoute?null:el("button","이 단말 수동 조사");
     if(manualBtn)manualBtn.addEventListener("click",()=>openManualInvestigation({kind:"client",id,label:"임시 단말 "+id.slice(0,16)+" ("+row.ap_name+")"}));
-    out.replaceChildren(el("h3","임시 단말 "+row.id),detailLink("client",id),reload,...(detailRoute?[]:[interestButton("clients",row),manualBtn]),
+    const jumpApBtn=(!detailRoute&&(row.ap_token||row.ap_name))?el("button","연결 AP 장애 분석 보기"):null;
+    if(jumpApBtn){
+      jumpApBtn.type="button";
+      jumpApBtn.addEventListener("click",()=>{
+        saveV15ReturnState();
+        if(row.ap_token){
+          void openApDetail(row.ap_token,0,row.controller||"");
+        }else{
+          obsHubState.tab="ap";obsHubState.apSubView="physical";
+          obsHubState.q=row.ap_name||"";obsHubState.controller=row.controller||"";obsHubState.page=1;
+          clearDetail();
+          if(view==="observations")renderObservationsHub($("content"));else navigate("observations");
+        }
+      });
+    }
+    const backBtn=(!detailRoute&&v15ReturnStack.length)?el("button","이전 화면으로"):null;
+    if(backBtn){backBtn.type="button";backBtn.addEventListener("click",()=>restoreV15ReturnState());}
+    out.replaceChildren(el("h3","임시 단말 "+row.id),detailLink("client",id),reload,...(backBtn?[backBtn]:[]),...(jumpApBtn?[jumpApBtn]:[]),...(detailRoute?[]:[interestButton("clients",row),manualBtn]),
       diagnosticNote("client-detail","부분 품질 점수 · 원인 판정 아님","점수와 재시도율 계산 기준",
         "Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 유효한 Station Stats 구간에서 계산합니다.",noteOpen),
       table(["항목","관측값"],fields));
@@ -2463,10 +2541,16 @@ function validPlannedWlcSeconds(value){
 }
 function updatePlannedWlcLabel(label, value){
   if(validPlannedWlcSeconds(value))label.dataset.plannedWlcUntil=String(performance.now()+value*1000);
-  const minutes=Math.ceil(Math.max(0,Number(label.dataset.plannedWlcUntil)-performance.now())/60000);
-  const active=minutes>0, hours=Math.floor(minutes/60), rest=minutes%60;
-  const wording=hours?(hours+"시간"+(rest?" "+rest+"분":"")):(rest+"분");
-  const next=active?"점검 모드 적용 중 · 약 "+wording+" 남음":"점검 모드 꺼짐";
+  const remainingMs=Math.max(0,Number(label.dataset.plannedWlcUntil)-performance.now());
+  const active=remainingMs>0;
+  let wording="";
+  if(active&&remainingMs<60000){
+    wording="1분 미만";
+  }else if(active){
+    const minutes=Math.ceil(remainingMs/60000), hours=Math.floor(minutes/60), rest=minutes%60;
+    wording=hours?(hours+"시간"+(rest?" "+rest+"분":"")):(rest+"분");
+  }
+  const next=active?"점검 모드 적용 중 · "+wording+" 남음":"점검 모드 꺼짐";
   if(label.textContent!==next)label.textContent=next;
   label.hidden=!active&&label.dataset.badge==="true";
   const off=label.parentElement?.querySelector("[data-plan-mode=off]");
@@ -2677,88 +2761,74 @@ function openWlcDetail(row,data=overviewData){
     const tag=l.official?"공식":"보조 Active만";
     return "Active "+fmtCount(l.active)+" ("+fmtPct(l.active_share_percent)+") / Standby "+(l.standby==null?"미확인":fmtCount(l.standby)+" ("+fmtPct(l.standby_share_percent)+")")+" · "+tag;
   };
-  const actions=el("div",null,"obs-detail-actions");
-  const goAp=el("button","이 WLC의 AP 보기");
+  // UI-016: Exact 4 shortcuts (AP 보기, 단말 보기, 수집 진단, CLI 원문 보기).
+  const actions=el("div",null,"obs-detail-actions v15-wlc-shortcuts");
+  const goAp=el("button","AP 보기");
+  goAp.type="button";goAp.dataset.wlcShortcut="ap";
   goAp.addEventListener("click",()=>jumpObservation("ap",row.id));
-  const goClient=el("button","이 WLC의 단말 보기");
+  const goClient=el("button","단말 보기");
+  goClient.type="button";goClient.dataset.wlcShortcut="client";
   goClient.addEventListener("click",()=>jumpObservation("client",row.id));
-  const goDiag=el("button","이 WLC 수집 진단 열기");
+  const goDiag=el("button","수집 진단");
+  goDiag.type="button";goDiag.dataset.wlcShortcut="diagnostics";
   goDiag.addEventListener("click",()=>openDiagnostics(row.id));
-  const goManual=el("button","이 WLC 수동 조사");
-  goManual.addEventListener("click",()=>openManualInvestigation({kind:"wlc",id:row.id,label:row.id}));
-  const goRadio=el("button","이 WLC의 Radio 보기");
-  goRadio.onclick=()=>jumpObservation("radios",row.id);
-  actions.append(goAp,goRadio,goClient,goManual,goDiag);
-  if(unified)actions.append(operatorIncidentLineButton("wlc",{
-    available:data?.available,paused:data?.paused,published_at:data?.published_at,ssh_connection:row.ssh_connection,
-  },()=>selected===detailTicket));
+  const latest=el("button","CLI 원문 보기"), capState=el("span");
+  latest.type="button";latest.id="wlc-latest-capture";latest.dataset.wlcShortcut="cli";
+  latest.dataset.owner=row.id;capState.id="wlc-capture-state";
+  latest.setAttribute("aria-describedby",capState.id);
   if(desktopHost){
-    const latest=el("button","최근 CLI 원문 보기"),state=el("span");
-    latest.id="wlc-latest-capture";latest.type="button";latest.dataset.owner=row.id;latest.disabled=true;
-    state.id="wlc-capture-state";
-    latest.setAttribute("aria-describedby",state.id);
+    latest.disabled=true;
     latest.onclick=()=>window.localCapture?.openLatestFor(row.id);
-    actions.append(latest,state);
+  }else{
+    latest.disabled=true;
+    latest.title="로컬 Desktop 진단 전용";
+    capState.textContent="로컬 Desktop 진단 전용";
+    capState.className="obs-note";
   }
+  actions.append(goAp,goClient,goDiag,latest,capState);
 
-  const basicSec=el("section",null,"obs-detail-section");
-  const daily=row.resource_collection?.daily_cpu;
-  basicSec.append(el("h4","등록 · 연결 · 자원"),table(["항목","관측값"],[
-    ["WLC ID",row.id],
-    ["호스트네임",row.hostname||"미확인"],
-    ["관리 IP",row.management_ip||"권한 범위 외 / 미표시"],
-    ["SSH 연결",row.ssh_connection?.label||"미확인"],
-    ["CPU",wlcResourceCell(row.cpu,row.resource_collection?.cpu_status,row.resource_collection?.cpu_observed_at)],
-    ...(Number.isFinite(daily?.peak_percent)?[
-      ["오늘 최고 CPU(관측분)",daily.peak_percent+"% · "+kst(daily.peak_at)+" KST"],
-      ["오늘 관측 범위",kst(daily.first_observed_at)+" ~ "+kst(daily.latest_observed_at)+" KST"],
-      ["현재 70% 보호선 여유",wlcCPUHeadroom(daily)+(daily.current_at?" · "+kst(daily.current_at)+" KST":"")],
-    ]:[]),
-    ["메모리",wlcResourceCell(row.memory,row.resource_collection?.memory_status,row.resource_collection?.memory_observed_at)],
-    ["최근 1시간 수집",unified.collectionSuccessCell(row.collection_success)],
-    ["수집 실패 원인 상위 3개",collectionFailureSummary(row.collection_failures)],
-    ...(row.ap_inventory_delta?[[ "AP 목록 변동",apInventoryDeltaLabel(row.ap_inventory_delta) ]]:[]),
-    ["최근 수집 오류",collectionCodeLabel(row.recent_error,"보고 없음")],
-    ["마지막 성공",kst(row.last_success_at)],
-    ["다음 예정",kst(row.next_due_at)],
-  ]));
-
-  const clusterSec=el("section",null,"obs-detail-section");
   const m=row.membership||{};
-  clusterSec.append(el("h4","클러스터 멤버십 · 부하"),table(["항목","관측값"],[
-    ["멤버십 상태",(unified?.stateLabel?unified.stateLabel(m.state||"unknown"):m.state||"미확인")+(m.role?" ("+unified.observedRole(row)+")":"")],
-    ["교차 확인",crossLabels[row.cross_check?.status]||"미관측"],
-    ["동시 Peer / 전체",(m.aligned_peer_observations??"미확인")+" / "+(m.peer_observations??0)],
-    ["멤버십 시각 KST",kst(m.observed_at)],
+  const maintBadge=window.AwqmV15Panels?.maintenanceStatusBadge
+    ? window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row)
+    : el("span", validPlannedWlcSeconds(row.planned_maintenance_seconds) ? "계획 점검 중" : "정상 운영");
+  const basicSec=el("section",null,"obs-detail-section");
+  const ageText=Number.isFinite(row.last_success_at)
+    ? kst(row.last_success_at)+" KST ("+Math.max(0,Math.floor(Date.now()/1000-row.last_success_at))+"초 전)"
+    : "미확인";
+  const summaryRows=[
+    ["WLC ID / 호스트네임",row.id+(row.hostname?" · "+row.hostname:"")],
+    ["관리 IP",row.management_ip||"권한 범위 외 / 미표시"],
+    ...(row.model?[["모델",row.model]]:[]),
+    ["연결 · 신선도",row.ssh_connection?.label||"미확인"],
+    ["계획 점검 상태",maintBadge],
+    ["클러스터 · 역할",(unified?.stateLabel?unified.stateLabel(m.state||"unknown"):m.state||"미확인")+(m.role?" ("+unified.observedRole(row)+")":"")+" · "+(crossLabels[row.cross_check?.status]||"미관측")],
+    ["CPU / 메모리",wlcResourceCell(row.cpu,row.resource_collection?.cpu_status,row.resource_collection?.cpu_observed_at)+" / "+wlcResourceCell(row.memory,row.resource_collection?.memory_status,row.resource_collection?.memory_observed_at)],
     ["AP 부하",loadText(row.ap_load)],
     ["단말 부하",loadText(row.client_load)],
-  ]));
+    ["최근 1시간 수집",unified.collectionSuccessCell(row.collection_success)],
+    ["마지막 정상 관측",ageText],
+    ["다음 예정",kst(row.next_due_at)],
+  ];
+  basicSec.append(el("h4","WLC 요약"),table(["항목","관측값"],summaryRows));
+  if(row.collection_schedule_summary && window.AwqmV15Panels?.scheduleSummaryWidget){
+    basicSec.append(window.AwqmV15Panels.scheduleSummaryWidget(row.collection_schedule_summary, row.collection_schedule_bins, row.id));
+  }
+  const detailProof=unified.controllerDetail(row,data);
+  if(detailProof)basicSec.append(detailProof);
 
-  clusterSec.append(unified.controllerDetail(row,data));
-  const pipeSec=el("section",null,"obs-detail-section");
-  const rc=row.radio_observation, cc=row.client_count;
-  pipeSec.append(el("h4","Radio · 단말 수집 추적"),table(["항목","상태 / 관측값"],[
-    ["Radio 관측 상태",rc?(unified?.radioObsLabels?.[rc.observation_status]||rc.observation_status)+" · "+(unified?.radioReasonLabel?unified.radioReasonLabel(rc.reason):rc.reason):"미확인"],
-    ["Radio 식별 / 미식별",rc?(rc.identified_radios??0)+" / "+(rc.unidentified_radios??0):"미확인"],
-    ["Radio DB 커밋",rc?(rc.db_status==="commit_failed"?"저장 실패":kst(rc.last_db_commit_at)):"미확인"],
-    ["단말 Association 상태",cc?(unified?.radioObsLabels?.[cc.status]||cc.status)+" · "+(unified?.radioReasonLabel?unified.radioReasonLabel(cc.reason):cc.reason):"미확인"],
-    ["단독 고유 활성 단말",cc?(cc.active_clients==null?"미측정":String(cc.active_clients)):"미측정"],
-  ]));
+  const current=()=>!expired&&selected===detailTicket;
+  const memo=operatorWlcNoteEditor(row.operator_note_id,current);
+  const memoWrap=memo?el("details",null,"obs-detail-section"):null;
+  if(memoWrap){
+    memoWrap.append(el("summary","WLC 메모"),memo);
+  }
 
   out.replaceChildren(
-    el("h3",row.id+(row.hostname?" · "+row.hostname:"")+" · WLC 상세"),
-    el("p","수집·관측 상태 정보입니다. 미확인·연결 끊김은 실제 WLC 장애 확정이 아닙니다."),
-    actions, basicSec, clusterSec, pipeSec
+    el("h3",(row.hostname||row.id)+" · WLC 요약"),
+    el("p","등록·수집·부하 핵심 요약입니다. 명령별 이력·리소스 설정은 수집 진단/수집 관리, 이벤트·수동 조사는 장애 관리, AP 교체·안정성은 AP 장애 분석에서 조회하세요.","obs-note"),
+    actions, basicSec, ...(memoWrap?[memoWrap]:[])
   );
-  const current=()=>!expired&&selected===detailTicket;
-  basicSec.after(wlcDailyCollectionPanel(row.id,current),operatorEventTimelinePanel({wlc:row.id},current),
-    operatorApCapacityPanel(row.id,current),operatorApStabilityPanel(row.id,current));
-  const memo=operatorWlcNoteEditor(row.operator_note_id,current);
-  if(memo)basicSec.append(memo);
-  if(desktopHost)basicSec.after(wlcMemoryPanel(row.id,current),wlcSlowLinkPanel(row.id,current));
-  if(validPlannedWlcSeconds(row.planned_maintenance_seconds))
-    basicSec.after(wlcPlannedMaintenancePanel(row,current));
-  window.localCapture?.refreshShortcut();
+  if(desktopHost)window.localCapture?.refreshShortcut();
 }
 
 function trafficMbps(value){
@@ -3419,7 +3489,28 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     goHistory.addEventListener("click",()=>{if(d.anchor_radio_id){obsHubState.returnToAp=apToken;openRadio(d.anchor_radio_id);}});
     const goManual=el("button","이 물리 AP 수동 조사");
     goManual.addEventListener("click",()=>openManualInvestigation({kind:"ap",id:apToken,label:d.ap_name}));
-    actions.append(reload,goHistory,goManual,goDiag);
+    const goClients=el("button","이 AP의 연결 단말 보기");
+    goClients.type="button";
+    goClients.addEventListener("click",()=>{
+      saveV15ReturnState({selected:{kind:"ap",id:apToken,physical:true}});
+      obsHubState.tab="client";obsHubState.apSubView="physical";
+      obsHubState.q=d.ap_name||"";obsHubState.controller=d.controller||"";obsHubState.page=1;
+      clearDetail();
+      if(view==="observations")renderObservationsHub($("content"));else navigate("observations");
+    });
+    const goCompare=el("button","전후 비교");
+    goCompare.type="button";
+    goCompare.addEventListener("click",()=>openV15Comparison({
+      scope:"ap",
+      physical_ap_id:d.ap_id||apToken,
+      radio_id:representative?.id||d.anchor_radio_id||"",
+      band:["2.4GHz","5GHz","6GHz"].includes(representative?.band)?representative.band:"5GHz",
+      t_utc:representative?.observed_at||Math.floor(Date.now()/1000)-600,
+      target_label:d.ap_name||apToken,
+    }));
+    const backBtn=(!detailRoute&&v15ReturnStack.length)?el("button","이전 화면으로"):null;
+    if(backBtn){backBtn.type="button";backBtn.addEventListener("click",()=>restoreV15ReturnState());}
+    actions.append(reload,...(backBtn?[backBtn]:[]),goClients,goCompare,goHistory,goManual,goDiag);
     if(unified){
       const compare=unified.operatorApComparisonSnapshot(d,representative);
       if(compare&&comparisonContext()){
@@ -3649,6 +3740,22 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
       });
       out.append(hang);
     }
+    if(window.AwqmV15Panels?.manualHangReportPanel){
+      out.append(window.AwqmV15Panels.manualHangReportPanel({
+        physical_ap_id:d.ap_id||d.anchor_radio_id||apToken,
+        ap_name:d.ap_name||apToken,
+        owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
+      }));
+    }
+    if(window.AwqmV15Panels?.manualApRebootPanel){
+      out.append(window.AwqmV15Panels.manualApRebootPanel({
+        physical_ap_id:d.ap_id||d.anchor_radio_id||apToken,
+        ap_name:d.ap_name||apToken,
+        owner_wlc_id:d.controller||(d.controllers||[])[0]||"",
+        clients_count:typeof d.clients_total==="number"?d.clients_total:null,
+        canControl:desktopHost||$("role")?.textContent.trim()==="권한: admin",
+      }));
+    }
     if(unified){
       rememberOperatorAp(d);
       const areaNeighbors=operatorAreaNeighbors(d.area_neighbors,()=>selected===ticket);
@@ -3848,8 +3955,8 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
       detailActions.push(el("p",(group?group+" · ":"")+"마지막 확인된 수집 "+kst(c.last_success_at)+
         " · 연결 "+(c.ssh_connection?.label||"미확인")+" · 다음 예정 "+kst(c.next_due_at)));
       if(desktopHost&&window.awqmSelectWlcAccount){
-        const account=el("button","장비 계정 설정");account.type="button";
-        account.onclick=()=>{selectSettings("account");window.awqmSelectWlcAccount(c.controller);};
+        const account=el("button","장비 및 계정 설정");account.type="button";
+        account.onclick=()=>{selectSettings("devices");window.awqmSelectWlcAccount(c.controller);};
         detailActions.push(account);
       }
       if(desktopHost&&window.awqmDiagnosticsHelpers?.retryCollection){
@@ -3878,6 +3985,8 @@ async function renderDiagnostics(controllerFilter="", useCache=false, background
       el("p","화면 표시·수집·파싱 지연은 실제 장비 또는 무선 장애 판정이 아닙니다."),
       controls, counters,
       summaryTable, ...detailActions,
+      ...(controllerFilter&&typeof wlcDailyCollectionPanel==="function"?[wlcDailyCollectionPanel(controllerFilter,()=>!expired&&view==="diagnostics"&&diagScope===controllerFilter)]:[]),
+      ...(typeof window!=="undefined"&&window.AwqmV15Panels?.selfDiagnosticsPanel?[window.AwqmV15Panels.selfDiagnosticsPanel()]:[]),
     ];
     if(d.raw_capture_supported && desktopHost){
       const helpers=window.awqmDiagnosticsHelpers;
@@ -4143,32 +4252,64 @@ async function renderObservationsHub(parent){
   if(!operatorDisplaySupported())resetOperatorDisplay();
   else showOperatorDisplay();
   if(expired||!parent)return;
+  // UI-009 legacy route migration: WLC -> Overview WLC cards; RF cluster -> Overview RF History/Distribution deck.
+  if(obsHubState.tab==="wlc"){
+    obsHubState.tab="ap";obsHubState.apSubView="physical";
+    notice("WLC 구성 현황은 종합 현황에서 확인합니다.");
+    navigate("overview");
+    return;
+  }
+  if(obsHubState.tab==="rf-cluster"){
+    obsHubState.tab="ap";obsHubState.apSubView="physical";
+    pendingOpenOverviewHistory=true;
+    notice("클러스터 RF 분석은 종합 현황 → RF 이력·분포 보기에서 확인합니다.");
+    navigate("overview");
+    return;
+  }
   clearTimeout(obsHubState.debounceTimer);
   obsHubState.debounceTimer=null;
   const hub=el("section",null,"obs-hub");
   hub.id="obs-hub";
+  const isClientView=obsHubState.tab==="client";
+  const pageTitle=isClientView?"단말 장애 분석":"AP 장애 분석";
+  if($("heading"))$("heading").textContent=pageTitle;
+  if($("current-location"))$("current-location").textContent=pageTitle;
+  for(const [btnId,active] of [["quality-ap",!isClientView],["quality-client",isClientView],["quality-incidents",false]]){
+    const nb=$(btnId);
+    if(nb){
+      if(active)nb.setAttribute("aria-current","page");
+      else nb.removeAttribute("aria-current");
+    }
+  }
   const top=el("div",null,"obs-hub-top");
-  top.append(el("h3","실시간 RF 관측"));
+  top.append(el("h3",pageTitle));
   const topTools=el("div",null,"panel-tools");
+  if(v15ReturnStack.length){
+    const backBtn=el("button","이전 화면으로 돌아가기");
+    backBtn.type="button";
+    backBtn.addEventListener("click",()=>restoreV15ReturnState());
+    topTools.append(backBtn);
+  }
   const reloadBtn=el("button","관측 갱신");
   reloadBtn.addEventListener("click",()=>loadObsTab());
   topTools.append(reloadBtn);
   syncOperatorPageLink();
   top.append(topTools);
 
-  const statusLine=el("p","실시간 관측 자료를 불러오는 중…","obs-hub-status");
+  const statusLine=el("p","관측 자료를 불러오는 중…","obs-hub-status");
   statusLine.setAttribute("role","status");
 
+  // UI-009: AP 장애 분석 view modes (목록 보기 / 전체 Radio 비교 / SSID·BSSID); hidden in 단말 장애 분석.
   const tabBar=el("div",null,"obs-tabs");
   tabBar.setAttribute("role","tablist");
-  tabBar.setAttribute("aria-label","실시간 관측 대상");
+  tabBar.setAttribute("aria-label","AP 장애 분석 조회 방식");
+  tabBar.hidden=isClientView;
   const activeKey=observationKey();
-  const tabs=[["wlc","WLC"],["ap","AP"],["radios","Radio"],["rf-cluster","RF 클러스터 분석"],["ssids","SSID·BSSID"],["client","단말"]];
+  const tabs=[["ap","목록 보기"],["radios","전체 Radio 비교"],["ssids","SSID·BSSID"]];
   for(const [key,label] of tabs){
     const b=el("button",label);
     b.type="button";b.dataset.obsTab=key;b.setAttribute("role","tab");
-    // Legacy AP subview entry points select these same first-level tabs.
-    if(["ap","radios","ssids"].includes(key))b.dataset.apSubview=key==="ap"?"physical":key;
+    b.dataset.apSubview=key==="ap"?"physical":key;
     b.id="obs-tab-"+key;
     b.setAttribute("aria-controls","obs-panel");
     b.setAttribute("aria-selected",String(activeKey===key));
@@ -4181,8 +4322,8 @@ async function renderObservationsHub(parent){
       obsHubState.tabQueries[activeKey]=q;
       obsHubState.pages??={};
       obsHubState.pages[activeKey]={page:q===obsHubState.q?obsHubState.page:1,scope:observationScope()};
-      obsHubState.tab=b.dataset.apSubview?"ap":key;
-      if(b.dataset.apSubview)obsHubState.apSubView=b.dataset.apSubview;
+      obsHubState.tab="ap";
+      obsHubState.apSubView=b.dataset.apSubview;
       if(key!=="ap"&&["factory_name","long_down"].includes(obsHubState.quickRadio))obsHubState.quickRadio="";
       saveViewPreference({view:"observations",tab:key});
       obsHubState.q=obsHubState.tabQueries[key]||"";
@@ -4747,6 +4888,26 @@ async function renderObservationsHub(parent){
   const presets=operatorObservationPresets(activeKey,()=>renderObservationsHub(parent));
   if(presets)hub.append(presets);
   hub.append(panel,quickPreview);
+  if(!isClientView){
+    const wlcTools=el("details",null,"ui-collapsible-panel v15-ap-wlc-tools");
+    wlcTools.id="ap-capacity-stability-tools";
+    const wlcToolsBody=el("div");
+    wlcTools.append(el("summary","AP 교체·증설 검토 및 주간 안정성 Top 10 (WLC 기준)"),wlcToolsBody);
+    wlcTools.addEventListener("toggle",()=>{
+      if(!wlcTools.open){wlcToolsBody.replaceChildren();return;}
+      const targetWlc=obsHubState.controller||boardFilters.controller||obsHubState.wlcOptions[0]||"";
+      if(!targetWlc){
+        wlcToolsBody.replaceChildren(el("p","WLC 필터에서 대상 WLC를 선택하면 AP 교체·증설 검토 및 주간 안정성 순위를 조회합니다.","obs-note"));
+        return;
+      }
+      const alive=()=>!expired&&view==="observations"&&wlcTools.isConnected&&wlcTools.open;
+      wlcToolsBody.replaceChildren(
+        operatorApCapacityPanel(targetWlc,alive),
+        operatorApStabilityPanel(targetWlc,alive)
+      );
+    });
+    hub.append(wlcTools);
+  }
   parent.replaceChildren(hub);
 
   function syncWlcOptions(ids){
@@ -5892,7 +6053,11 @@ async function renderObservationsHub(parent){
     out.push(el("p",(desktopHost?"설치 위치는 물리 AP 상세에서 등록합니다. ":"")+"전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
     const goCluster=el("button","RF 클러스터 분석 탭 열기");
     goCluster.type="button";
-    goCluster.onclick=()=>$("obs-tab-rf-cluster")?.click();
+    goCluster.onclick=()=>{
+      obsHubState.tab="rf-cluster";
+      clearDetail();
+      renderObservationsHub($("content"));
+    };
     out[0].append(" ",goCluster);
     if(desktopHost){
       const searchSsids=el("button","SSID·BSSID 탭에서 검색");
@@ -6335,7 +6500,7 @@ function readHourlyBusinessHours(){
   return values.length===1&&values[0]==="1";
 }
 function hourlyBusinessHoursControl(){
-  const toggle=el("input"), label=el("label","업무시간만 (평일 09:00~18:00 KST) ");
+  const toggle=el("input"), label=el("label","업무시간만 (평일 08:00~17:00 KST) ");
   toggle.type="checkbox";toggle.checked=readHourlyBusinessHours();
   toggle.onchange=()=>{
     if(expired||view!=="overview")return;
@@ -6371,7 +6536,7 @@ function openOperatorDailyReport(data,query,scope,generation,returnFocus){
   dialog.setAttribute("aria-labelledby",headline.id);
   const built=Math.floor(Date.now()/1000), checked=unified.operatorAbsoluteKst(built);
   dialog.append(headline,el("p","기준일: "+unified.operatorAbsoluteKst(report.day)+" · 작성 "+checked),
-    el("p","집계 범위: "+scope.slice(0,128)+(query.includes("biz_hours=1")?" · 평일 09:00~18:00만":"")));
+    el("p","집계 범위: "+scope.slice(0,128)+(query.includes("biz_hours=1")?" · 평일 08:00~17:00만":"")));
   const coverage=el("dl",null,"daily-report-coverage");
   for(const [label,value] of [["관측 시간",report.known],["기준 초과 관측 시간",report.known?report.flagged:null],
      ["현재까지 미측정·보류",report.missing],["집계 제외 시간",report.excluded]]){
@@ -6530,7 +6695,7 @@ function attachOperatorClientComparison(panel,query,scope,stillCurrent){
          d.delta!==(d.today&&d.reference?d.today.clients-d.reference.clients:null))throw Error("client comparison value mismatch");
       const date=t=>unified.operatorAbsoluteKst(t);
       const display=v=>v?unified.measure(v.clients)+"대 · "+date(v.at):"미측정";
-      status.textContent=scope+" · 관측 "+d.observed_days+"/"+d.eligible_days+"일"+(d.business_hours?" · 평일 09:00~18:00 KST":"");
+      status.textContent=scope+" · 관측 "+d.observed_days+"/"+d.eligible_days+"일"+(d.business_hours?" · 평일 08:00~17:00 KST":"");
       summary.append(el("p","오늘 "+display(d.today)),el("p","이전 30일 관측 최고 "+display(d.reference)),
         el("p",d.delta===null?"같은 범위의 값이 모두 확인될 때만 차이를 표시합니다.":
           "오늘 − 이전 관측 최고: "+(d.delta>0?"+":"")+unified.measure(d.delta)+"대"),
@@ -6696,7 +6861,7 @@ async function renderIncidentsHub(parent){
   if(incidentsHubState.tab==="hourly"&&!incidentsHubState.hourly)incidentsHubState.tab="history";
   syncSafeBookmark();
   const incidentTabs=[...(incidentsHubState.hourly?[["hourly","시간대 RF 이력"]]:[]),...(desktopHost?[["focus","집중 관측"]]:[]),["current","RF 확인 후보 전체"],
-    ...(desktopHost?[["ended","종료 이력"]]:[]),["history","정식 장애 이력"],["hang","AP 행 사건"],["manual","수동 조사"]];
+    ...(desktopHost?[["ended","종료 이력"]]:[]),["history","정식 장애 이력"],["hang","AP 행 사건"],["common-cause","공통 원인 분석"],["manual","수동 조사"]];
   for(const [key,label] of incidentTabs){
     const b=el("button",label);
     b.type="button";b.dataset.incTab=key;b.setAttribute("role","tab");
@@ -6716,11 +6881,50 @@ async function renderIncidentsHub(parent){
   bindTablistKeys(tabBar);
 
   const body=el("div",null,"obs-hub-body");
-  hub.append(top,tabBar,body);
+  const wlcTools=el("details",null,"ui-collapsible-panel v15-wlc-incident-tools");
+  wlcTools.id="incidents-wlc-tools";
+  const wlcToolsBody=el("div");
+  wlcTools.append(el("summary","WLC 24시간 이벤트 · WLC 수동 조사 및 사건 기록"),wlcToolsBody);
+  wlcTools.addEventListener("toggle",()=>{
+    if(!wlcTools.open){wlcToolsBody.replaceChildren();return;}
+    const wlcId=$("global-wlc")?.value||boardFilters.controller||(overviewData?.controllers?.[0]?.id)||"";
+    if(!wlcId){
+      wlcToolsBody.replaceChildren(el("p","상단 WLC 필터에서 대상 WLC를 선택하세요.","obs-note"));
+      return;
+    }
+    const alive=()=>!expired&&view==="incidents"&&wlcTools.isConnected&&wlcTools.open;
+    const act=el("div",null,"obs-detail-actions");
+    const man=el("button","이 WLC 수동 조사 ("+wlcId+")");
+    man.type="button";
+    man.addEventListener("click",()=>openManualInvestigation({kind:"wlc",id:wlcId,label:wlcId}));
+    act.append(man);
+    const wlcRow=(overviewData?.controllers||[]).find(r=>r.id===wlcId);
+    if(unified){
+      act.append(operatorIncidentLineButton("wlc",{
+        available:overviewData?.available,paused:overviewData?.paused,published_at:overviewData?.published_at,
+        ssh_connection:wlcRow?.ssh_connection,
+      },alive));
+    }
+    wlcToolsBody.replaceChildren(act, operatorEventTimelinePanel({wlc:wlcId},alive));
+  });
+  hub.append(top,tabBar,wlcTools,body);
   parent.replaceChildren(hub);
 
   if(incidentsHubState.tab==="hang"){
     incidentsHubState.reload=hangPanel.list(body,{group:incidentsHubState.hangGroup});
+    return;
+  }
+  if(incidentsHubState.tab==="common-cause"){
+    const renderCC=()=>{
+      if(window.AwqmV15Panels?.commonCausePanel){
+        body.replaceChildren(window.AwqmV15Panels.commonCausePanel({
+          controller:$("global-wlc")?.value||boardFilters.controller||"",
+          onOpenComparison:openV15Comparison,
+        }));
+      }
+    };
+    incidentsHubState.reload=renderCC;
+    renderCC();
     return;
   }
   if(incidentsHubState.tab==="hourly"){
@@ -7245,27 +7449,24 @@ async function renderIncidentsHub(parent){
   return populateTargets();
 }
 
-const settingsControls = () => document.querySelectorAll("#settings-tabs [data-settings-tab],#settings-advanced [data-settings-tab]");
-const settingsKeys = Array.from(settingsControls(), b=>b.dataset.settingsTab);
+let operatorDisplayPopover=null;
+const settingsControls = () => document.querySelectorAll("#settings-tabs [data-settings-tab]");
+const settingsKeys = ["devices","groups","collection","quality","data"];
+const legacySettingsTabMap = {account:"devices",hang:"collection",advanced:"collection"};
 let settingsTab="devices", diagScope="", restoring=false;
 const isSettings=v=>["settings","admin","operations"].includes(v);
+function normalizeSettingsTab(tab){
+  const mapped=legacySettingsTabMap[tab]||tab;
+  return settingsKeys.includes(mapped)?mapped:null;
+}
 function syncSettingsTabs(){
   const bar=$("settings-tabs");
   if(!bar)return;
-  const admin=$("role")?.textContent.trim()==="권한: admin";
-  if(!desktopHost){
-    if(settingsTab==="groups"||settingsTab==="account")settingsTab="devices";
-    if(settingsTab==="advanced"&&!admin)settingsTab="devices";
-  }
-  const serviceLabels={devices:"장비·그룹",collection:"수집·예약",data:"데이터·백업",display:"화면 설정",advanced:"고급 관리"};
+  const activeTab=normalizeSettingsTab(settingsTab)||"devices";
+  settingsTab=activeTab;
   for(const b of settingsControls()){
     const key=b.dataset.settingsTab;
-    if(!desktopHost){
-      b.hidden=key==="groups"||key==="account"||(key==="advanced"&&!admin);
-      if(serviceLabels[key])b.textContent=serviceLabels[key];
-    }else{
-      b.hidden=false;
-    }
+    b.hidden=false;
     const active=key===settingsTab;
     if(b.getAttribute("role")==="tab"){
       b.setAttribute("aria-selected",String(active));
@@ -7275,13 +7476,17 @@ function syncSettingsTabs(){
   }
 }
 function selectSettings(tab, push=true){
-  if(expired||!settingsKeys.includes(tab))return;
-  const admin=$("role")?.textContent.trim()==="권한: admin";
-  if(!desktopHost&&(tab==="groups"||tab==="account"||(tab==="advanced"&&!admin)))tab="devices";
-  if(desktopHost&&isSettings(view)&&tab!==settingsTab&&window.awqmConfirmDiscardDeviceEdits&&!window.awqmConfirmDiscardDeviceEdits())return;
-  const dest=desktopHost?"settings":tab==="advanced"?"admin":tab==="collection"?"operations":"settings";
-  const changed=tab!==settingsTab;
-  settingsTab=tab;
+  if(expired||!tab)return;
+  if(tab==="display"){
+    operatorDisplayPopover?.open();
+    return;
+  }
+  const normalized=normalizeSettingsTab(tab);
+  if(!normalized)return;
+  if(desktopHost&&isSettings(view)&&normalized!==settingsTab&&window.awqmConfirmDiscardDeviceEdits&&!window.awqmConfirmDiscardDeviceEdits())return;
+  const dest=desktopHost?"settings":normalized==="collection"?"operations":"settings";
+  const changed=normalized!==settingsTab;
+  settingsTab=normalized;
   if(view!==dest){navigate(dest,push,true);return;}
   if(changed&&push)rememberRoute();
   clearDetail();setLocation(view);render();
@@ -8298,76 +8503,149 @@ function memoBackupPanel(){
   return panel;
 }
 
+function wlcPerDeviceCollectionSettingsPanel(){
+  const box=el("section",null,"panel v15-wlc-per-device-settings");
+  box.id="v15-wlc-collection-settings";
+  box.append(
+    el("h3","장비별 점검 설정 (계획 점검 · 메모리 · 저속망)"),
+    el("p","계획 점검은 실제 SSH 수집을 유지하면서 알림과 성공률 분모에서만 제외합니다. 실제 SSH 수집을 멈추려면 공통 상단의 '점검 중지'를 사용하세요.","obs-note")
+  );
+  const pickerWrap=el("label","대상 WLC ");
+  const select=el("select");
+  select.id="v15-per-wlc-select";
+  pickerWrap.append(select);
+  const host=el("div",null,"v15-per-wlc-body");
+  box.append(pickerWrap,host);
+  const generation=sessionGeneration;
+  const stillCurrent=()=>!expired&&generation===sessionGeneration&&box.isConnected&&isSettings(view);
+  let rowsById=new Map();
+
+  function renderSelected(id){
+    host.replaceChildren();
+    const row=rowsById.get(id);
+    if(!row){
+      host.append(el("p","선택할 수 있는 등록 WLC가 없습니다.","obs-note"));
+      return;
+    }
+    host.append(wlcPlannedMaintenancePanel(row,stillCurrent));
+    if(desktopHost){
+      host.append(wlcMemoryPanel(row.id,stillCurrent));
+      host.append(wlcSlowLinkPanel(row.id,stillCurrent));
+    }
+  }
+
+  select.addEventListener("change",()=>renderSelected(select.value));
+  request("/api/operations/overview").then(d=>{
+    if(!stillCurrent())return;
+    const ctrls=d?.controllers||[];
+    rowsById=new Map(ctrls.map(r=>[r.id,r]));
+    select.replaceChildren();
+    for(const r of ctrls){
+      select.append(new Option(r.hostname?`${r.hostname} (${r.id})`:r.id,r.id));
+    }
+    if(ctrls.length){
+      const preferred=boardFilters.controller&&rowsById.has(boardFilters.controller)?boardFilters.controller:ctrls[0].id;
+      select.value=preferred;
+      renderSelected(preferred);
+    }else{
+      renderSelected("");
+    }
+  }).catch(()=>{
+    if(stillCurrent())host.replaceChildren(el("p","WLC 목록을 불러오지 못했습니다.","obs-note"));
+  });
+  return box;
+}
+
+function hangAdvancedDetails(canEdit){
+  const wrap=el("details",null,"panel v15-hang-advanced");
+  wrap.id="v15-hang-advanced-details";
+  const body=el("div");
+  wrap.append(el("summary","AP 행 관찰 고급 정책 (Hang · 경로 C 기본 활성)"),body);
+  let loaded=false;
+  wrap.addEventListener("toggle",()=>{
+    if(!wrap.open||loaded)return;
+    loaded=true;
+    hangPanel.settings(body,canEdit);
+  });
+  return wrap;
+}
+
+function buildUserSettingsLegacyHost(){
+  const host=el("div");
+  const backupPreview=settingsBackupPreviewPanel();
+  if(backupPreview)host.append(backupPreview);
+  const aliasBackup=apAliasBackupPanel();
+  if(aliasBackup)host.append(aliasBackup);
+  const memos=memoBackupPanel(), pins=apPinBackupPanel(), wlcPins=wlcPinBackupPanel();
+  if(memos)host.append(memos);
+  if(pins)host.append(pins);
+  if(wlcPins)host.append(wlcPins);
+  const wlcMetadata=wlcMetadataBackupPanel();
+  if(wlcMetadata)host.append(wlcMetadata);
+  return host;
+}
+
 function showSettings(c){
-  if(settingsTab==="hang"){
-    hangPanel.settings(c,desktopHost||$("role").textContent.trim()==="권한: admin");
+  const admin=$("role")?.textContent.trim()==="권한: admin";
+  const tab=normalizeSettingsTab(settingsTab)||"devices";
+  settingsTab=tab;
+
+  if(tab==="devices"){
+    if(desktopHost){
+      if(window.AwqmV15Panels?.controlAccountPanel){
+        c.append(window.AwqmV15Panels.controlAccountPanel({canEdit:true}));
+      }
+      return;
+    }
+    c.append(el("p","서비스 호스트의 승인된 구성입니다. 장비와 계정은 서비스 관리자가 호스트에서 관리합니다."));
+    if(window.AwqmV15Panels?.controlAccountPanel){
+      c.append(window.AwqmV15Panels.controlAccountPanel({canEdit:admin}));
+    }
+    const box=el("div","등록 장비 조회 중");c.append(box);
+    request("/api/operations/overview").then(d=>{
+      if(expired||!box.isConnected)return;
+      const rows=(d.controllers||[]).map(r=>[r.id,r.hostname||"미확인",r.display_group_error?"설정 검토 필요":r.display_group?.name||"미지정",r.display_group?.role||"—",unified.observedRole(r,"미확인")]);
+      box.replaceChildren(rows.length?table(["장비","이름","설정 그룹","설정 역할","관측 역할"],rows):el("p","등록된 장비가 없습니다."));
+      if(d.controllers_truncated)box.append(el("p","조회 상한에 도달했습니다."));
+    }).catch(()=>{if(box.isConnected)box.textContent="서비스 등록 정보를 조회할 수 없습니다.";});
     return;
   }
-  if(settingsTab==="display"){
-    const panel=el("section",null,"panel display-options");
-    const choice=el("select");
-    choice.setAttribute("aria-label","화면 테마");
-    choice.id="display-theme";
-    for(const mode of themeOrder)choice.append(new Option(themeLabels[mode],mode));
-    choice.value=themeMode;
-    choice.addEventListener("change",()=>chooseTheme(choice.value));
-    const densityLabel=el("label","표 행 간격 "), density=el("select");
-    density.append(new Option("넉넉","roomy"),new Option("촘촘","compact"));
-    density.value=uiViewPrefs.density??"roomy";
-    density.onchange=()=>{
-      if(expired||document.body.dataset.sessionPending)return;
-      applyRowDensity(density.value);
-      saveViewPreference({density:density.value});
-    };
-    densityLabel.append(density);
-    const keysLabel=el("label"), keys=el("input");
-    keys.type="checkbox";keys.checked=uiViewPrefs.shortcuts!==false;
-    keys.onchange=()=>saveViewPreference({shortcuts:keys.checked});
-    keysLabel.append(keys,document.createTextNode(" 문자 단축키 사용"));
-    const contrastLabel=el("label"), contrast=el("input");
-    contrast.type="checkbox";contrast.checked=uiViewPrefs.highContrast===true;
-    contrast.onchange=()=>{
-      if(expired||document.body.dataset.sessionPending)return;
-      applyOperatorContrast(contrast.checked);
-      saveViewPreference({highContrast:contrast.checked});
-    };
-    contrastLabel.append(contrast,document.createTextNode(" 고대비 및 상태 기호"));
-    const kiosk=el("button","관제실 키오스크 열기");kiosk.type="button";
-    kiosk.onclick=()=>{
-      if(expired||detailRoute||document.body.dataset.sessionPending)return;
-      kioskActive=true;navigate("noc",false);
-      if(view==="noc")setKioskURL(true);
-      else kioskActive=false;
-    };
-    const shortcutHelp=el("button","키보드 단축키 도움말");
-    shortcutHelp.type="button";shortcutHelp.onclick=openOperatorShortcutHelp;
-    const reset=el("button","모든 표의 기본 열 복원");
-    reset.onclick=async()=>{
-      try{await dom.resetColumns();if(!expired)notice("기본 열 순서를 복원했습니다.");}
-      catch{if(!expired)notice("열 설정을 저장할 수 없습니다.");}
-    };
-    const screenReset=el("button","화면 표시 설정만 초기화");
-    screenReset.id="operator-display-reset";screenReset.type="button";
-    screenReset.onclick=()=>confirmOperatorDisplayReset(screenReset);
-    const collapse=el("button","메뉴 접기 / 펼치기");
-    collapse.onclick=()=>$("menu-toggle").click();
-    panel.append(el("h3","화면 설정"),choice,densityLabel,contrastLabel,keysLabel,shortcutHelp,kiosk,collapse,reset,screenReset,el("p","표의 열 설정에서 표시할 열과 순서를 선택합니다. 내보내기에는 원래 열 구성을 사용합니다."));
-    if(viewPrefsKey&&!detailRoute)panel.append(overviewLayoutSettings());
-    panel.append(referenceThresholdSettings());
-    const backupPreview=settingsBackupPreviewPanel();
-    if(backupPreview)panel.append(backupPreview);
-    const aliasBackup=apAliasBackupPanel();
-    if(aliasBackup)panel.append(aliasBackup);
-    const memos=memoBackupPanel(), pins=apPinBackupPanel(), wlcPins=wlcPinBackupPanel();
-    if(memos)panel.append(memos);
-    if(pins)panel.append(pins);
-    if(wlcPins)panel.append(wlcPins);
-    const wlcMetadata=wlcMetadataBackupPanel();
-    if(wlcMetadata)panel.append(wlcMetadata);
-    c.append(panel);return;
+
+  if(tab==="groups"){
+    if(!desktopHost){
+      c.append(el("p","서비스 호스트의 승인된 WLC 그룹 구성과 AP 구역 매핑을 관리합니다."));
+    }
+    if(window.AwqmV15Panels?.areaManagementPanel){
+      c.append(window.AwqmV15Panels.areaManagementPanel());
+    }
+    return;
   }
-  if(desktopHost){
-    if(settingsTab==="data"){
+
+  if(tab==="collection"){
+    if(window.AwqmV15Panels?.collectionPolicyPanel){
+      c.append(window.AwqmV15Panels.collectionPolicyPanel({
+        canEdit:desktopHost||admin,
+        onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
+      }));
+    }
+    c.append(wlcPerDeviceCollectionSettingsPanel());
+    c.append(hangAdvancedDetails(desktopHost||admin));
+    return;
+  }
+
+  if(tab==="quality"){
+    if(window.AwqmV15Panels?.qualityPolicyPanel){
+      c.append(window.AwqmV15Panels.qualityPolicyPanel({canEdit:desktopHost||admin}));
+    }
+    c.append(referenceThresholdSettings());
+    return;
+  }
+
+  if(tab==="data"){
+    const userSettingsHost=buildUserSettingsLegacyHost();
+    const obsHost=el("div");
+    if(desktopHost){
+      obsHost.append(el("p","로컬 관측 DB 용량과 보존·정리·온라인 보호 복원은 아래 저장소 정책과 함께 관리합니다.","obs-note"));
       const generation=sessionGeneration, settingsAudit=settingsAuditPanel();
       const showStorage=info=>{
         if(view!=="settings"||settingsTab!=="data"||expired||generation!==sessionGeneration)return;
@@ -8376,38 +8654,36 @@ function showSettings(c){
       };
       showStorage(null);
       request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
+    }else{
+      obsHost.append(el("p","서비스 저장 경로는 호스트에서 보호합니다. 복구는 관리자가 수집을 중지하고 검증한 백업을 복원한 뒤 확인합니다.","obs-note"));
+      if(admin){
+        const box=el("div");
+        const storage=el("dl",null,"storage-values");storage.id="service-storage";
+        obsHost.append(storage);
+        request("/api/operations/overview").then(d=>{
+          if(!expired&&storage.isConnected)unified.storage(d.storage,storage);
+        }).catch(()=>{if(!expired&&storage.isConnected)unified.storage(null,storage);});
+        const read=unified.button("백업 상태 및 보존 정책 조회",async()=>{
+          read.disabled=true;
+          try{
+            const d=await request("/api/admin/status");
+            if(!expired&&box.isConnected)box.replaceChildren(maintenancePanel(d.maintenance),selectedHistoryCapacityPanel(d.selected_history_capacity));
+          }catch{if(!expired)box.textContent="관리자 상태 조회 불가";}
+          finally{read.disabled=false;}
+        });
+        obsHost.append(read,box,settingsAuditPanel(),unified.button("관리자 상태 화면 열기",()=>navigate("admin",true,true)));
+      }else{
+        obsHost.append(el("p","백업 상태와 보존 정책은 관리자만 조회할 수 있습니다.","obs-note"));
+      }
     }
-    return;
-  }
-  if(settingsTab==="groups"||settingsTab==="devices"){
-    c.append(el("p","서비스 호스트의 승인된 구성입니다. 장비와 그룹은 서비스 관리자가 호스트에서 변경합니다."));
-    const box=el("div","등록 장비 조회 중");c.append(box);
-    request("/api/operations/overview").then(d=>{
-      if(expired||!box.isConnected)return;
-      const rows=(d.controllers||[]).map(r=>[r.id,r.hostname||"미확인",r.display_group_error?"설정 검토 필요":r.display_group?.name||"미지정",r.display_group?.role||"—",unified.observedRole(r,"미확인")]);
-      box.replaceChildren(rows.length?table(["장비","이름","설정 그룹","설정 역할","관측 역할"],rows):el("p","등록된 장비가 없습니다."));
-      if(d.controllers_truncated)box.append(el("p","조회 상한에 도달했습니다."));
-    }).catch(()=>{if(box.isConnected)box.textContent="서비스 등록 정보를 조회할 수 없습니다.";});
-  }else if(settingsTab==="account")c.append(el("p","서비스 개인 계정으로 로그인했습니다. 장비 인증 정보는 승인된 서비스 호스트에서 관리합니다."));
-  else if(settingsTab==="data"){
-    c.append(el("p","서비스 저장 경로는 호스트에서 보호합니다. 복구는 관리자가 수집을 중지하고 검증한 백업을 새 위치에 복원한 뒤 확인합니다."));
-    if($("role").textContent.trim()==="권한: admin"){
-      const box=el("div");
-      const storage=el("dl",null,"storage-values");storage.id="service-storage";
-      c.append(storage);
-      request("/api/operations/overview").then(d=>{
-        if(!expired&&storage.isConnected)unified.storage(d.storage,storage);
-      }).catch(()=>{if(!expired&&storage.isConnected)unified.storage(null,storage);});
-      const read=unified.button("백업 상태 및 보존 정책 조회",async()=>{
-        read.disabled=true;
-        try{
-          const d=await request("/api/admin/status");
-          if(!expired&&box.isConnected)box.replaceChildren(maintenancePanel(d.maintenance),selectedHistoryCapacityPanel(d.selected_history_capacity));
-        }catch{if(!expired)box.textContent="관리자 상태 조회 불가";}
-        finally{read.disabled=false;}
-      });
-      c.append(read,box,settingsAuditPanel(),unified.button("고급 관리 열기",()=>selectSettings("advanced")));
-    }else c.append(el("p","백업 상태와 보존 정책은 관리자만 조회할 수 있습니다."));
+    if(window.AwqmV15Panels?.unifiedDataBackupPanel){
+      c.append(window.AwqmV15Panels.unifiedDataBackupPanel({
+        userSettingsLegacyHost:userSettingsHost,
+        observationDataNote:obsHost,
+      }));
+    }else{
+      c.append(userSettingsHost,obsHost);
+    }
   }
 }
 let privateWlcBookmark=null, privateAreaBookmark=null, privateBookmarkEpoch=0, areaBookmarkEpoch=0, pendingPrivateBookmark=null;
@@ -8596,6 +8872,22 @@ function openBoardKpi(kind){
   jumpObservation(kind);
 }
 function jumpObservation(kind,controller=boardFilters.controller||""){
+  if(kind==="wlc"){
+    syncControllerScope(controller);
+    clearDetail();
+    navigate("overview");
+    return;
+  }
+  if(kind==="rf-cluster"){
+    syncControllerScope(controller);
+    clearDetail();
+    navigate("overview");
+    requestAnimationFrame(()=>{
+      const deck=$("operator-overview-history");
+      if(deck){deck.open=true;deck.scrollIntoView({block:"start"});}
+    });
+    return;
+  }
   obsHubState.tabQueries[observationKey()]=obsHubState.q;
   obsHubState.tab=["radios","ssids"].includes(kind)?"ap":kind;
   obsHubState.apSubView=["radios","ssids"].includes(kind)?kind:"physical";
@@ -8807,6 +9099,15 @@ function renderBoard(c,patching=false,stateRoot=c) {
     },
     expandedLoad:expandedLoadGroups,collapsedWlcGroups,paused:()=>refreshPaused,togglePause:()=>{refreshPaused=!refreshPaused;render();if(!refreshPaused)refresh(true);},
     controller:(id,row,data)=>openWlcDetail(row,data),
+    controllerFilter:boardFilters.controller||"",
+    openComparison:openV15Comparison,
+    rfClusterPanel:host=>{
+      if(!host)return;
+      host.replaceChildren(rfClusterWorkspace(rfViewState,{
+        openRfRadio:(gid,tok,opts)=>openRfRadioDetail(gid,tok,opts),
+        onStateChange:()=>{}
+      }));
+    },
     kpi:openBoardKpi,
     nocDetailed:()=>true,
     nocRfGroup:()=>nocRfGroupId,
@@ -8815,8 +9116,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
     setOverviewBand:band=>{
       if(!["5GHz","2.4GHz"].includes(band)||boardRfBand===band)return;
       boardRfBand=band;
-      if(view==="overview")requestOverviewRfDetail($("overview-optional-details"));
-      else refresh(true);
+      refresh(true);
     },
     openRfRadio:(gid,token,band)=>openRfRadioDetail(gid,token,{band,preset:"24h"}),
     openRfGroup:(gid,preset="24h",band=boardRfBand)=>{
@@ -8846,7 +9146,21 @@ function renderBoard(c,patching=false,stateRoot=c) {
     ])):el("p","확인된 MD에서 유효한 AP 관측을 기다립니다."));
     (c.querySelector('[data-overview-region="summary"]')||c).append(section);
   }
-  if(!patching&&view==="overview"){syncOperatorPins();void loadOperatorPins();}
+  if(!patching&&view==="overview"){
+    syncOperatorPins();void loadOperatorPins();
+    if(pendingOpenOverviewHistory){
+      const deck=c.querySelector("#operator-overview-history");
+      if(deck){
+        pendingOpenOverviewHistory=false;
+        if(!deck.open)deck.open=true;
+        else{
+          const existing=deck.querySelector("#rf-cluster-panel");
+          if(existing&&typeof existing.refreshData==="function")void existing.refreshData();
+        }
+        (deck.querySelector("#overview-rf-cluster-section")||deck).scrollIntoView?.({block:"start"});
+      }
+    }
+  }
 }
 function render(){
   const focusKey=document.activeElement?.dataset.focusKey;
@@ -8878,6 +9192,14 @@ function renderContent(){
   if(view==="operations"){
     const admin=$("role").textContent.trim()==="권한: admin";
     c.append(el("p","서비스가 관리하는 진단 이력과 보존 정책을 사용합니다."));
+    if(window.AwqmV15Panels?.collectionPolicyPanel){
+      c.append(window.AwqmV15Panels.collectionPolicyPanel({
+        canEdit:admin,
+        onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
+      }));
+    }
+    c.append(wlcPerDeviceCollectionSettingsPanel());
+    c.append(hangAdvancedDetails(admin));
     c.append(serviceCommandPeriods());
     if(admin)c.append(operationsPanel());else c.append(el("p","서비스 수집 제어에는 관리자 권한이 필요합니다."));
     c.append(jobsPanel());
@@ -9051,12 +9373,13 @@ function setLocation(v){
     $("restore-target").hidden=!viewContext.get(v)?.target;
     $("settings-tabs").hidden=!isSettings(v);
     if($("awqm-settings-version"))$("awqm-settings-version").hidden=!isSettings(v);
-    $("settings-advanced").hidden=!isSettings(v);
-    if(!isSettings(v))$("settings-advanced").open=false;
     $("quality-pages").hidden=!["observations","incidents"].includes(v);
-    for(const [key,target] of [["quality-observations","observations"],["quality-incidents","incidents"]]){
-      if(v===target)$(key).setAttribute("aria-current","page");
-      else $(key).removeAttribute("aria-current");
+    const isClient=v==="observations"&&obsHubState.tab==="client";
+    for(const [key,active] of [["quality-ap",v==="observations"&&!isClient],["quality-client",isClient],["quality-incidents",v==="incidents"]]){
+      const nb=$(key);
+      if(!nb)continue;
+      if(active)nb.setAttribute("aria-current","page");
+      else nb.removeAttribute("aria-current");
     }
     syncSettingsTabs();
     syncKioskRotation();
@@ -9069,11 +9392,12 @@ function setLocation(v){
     window.awqmDevicePanel?.(v,settingsTab);
     showOperatorDisplay();
     renderOperatorMaintenance();
+    syncHeaderCollectionControl();
   }
 }
 function navigate(v,push=true,internal=false){
   if(expired||!Object.hasOwn(names,v))return;
-  if(!internal&&isSettings(v))return selectSettings(({settings:"devices",operations:"collection",admin:"advanced"})[v],push);
+  if(!internal&&isSettings(v))return selectSettings(({settings:"devices",operations:"collection",admin:"data"})[v],push);
   if(view===v)return;
   if(view==="overview"){overviewHistoryEpoch++;overviewRfDetail=null;}
   if(desktopHost&&isSettings(view)&&!isSettings(v)&&window.awqmConfirmDiscardDeviceEdits&&!window.awqmConfirmDiscardDeviceEdits())return;
@@ -9365,7 +9689,7 @@ function openOperatorPalette(){
     const has=value=>String(value||"").toLocaleLowerCase("ko-KR").includes(folded);
     result.replaceChildren();
     status.textContent="";
-    for(const [label,tab] of [["화면 설정","display"],["수집 설정","collection"],["장비 관리","devices"]])
+    for(const [label,tab] of [["화면 설정","display"],["장비 및 계정","devices"],["그룹·구역 관리","groups"],["수집 관리","collection"],["품질 판단 설정","quality"],["데이터 관리","data"]])
       if(has(label)||folded==="설정")action(label,()=>selectSettings(tab),serial);
     if(cluster)return;
     for(const item of registeredWlcCatalog.filter(x=>(!controller||x.id===controller)
@@ -9468,14 +9792,24 @@ new MutationObserver(()=>{
 
 if(unified){
   $("refresh").addEventListener("click",()=>refresh(true));
-  $("advanced-diagnostics").addEventListener("click",()=>openDiagnostics(boardFilters.controller||""));
   $("operator-palette-open").onclick=openOperatorPalette;
-  $("quality-observations").addEventListener("click",()=>navigate("observations"));
-  $("quality-incidents").addEventListener("click",()=>navigate("incidents"));
-  $("settings-advanced").addEventListener("click",e=>{
-    const tab=e.target.closest?.("[data-settings-tab]")?.dataset.settingsTab;
-    if(tab)selectSettings(tab);
-  });
+  const switchQualityObsTab=(targetTab)=>{
+    if(view==="observations"){
+      const curKey=observationKey();
+      const qEl=$("obs-hub-query");
+      if(qEl)obsHubState.tabQueries[curKey]=qEl.value.trim();
+    }
+    obsHubState.tab=targetTab;
+    obsHubState.apSubView="physical";
+    const nextKey=observationKey();
+    obsHubState.q=obsHubState.tabQueries[nextKey]||"";
+    obsHubState.page=1;
+    clearDetail();
+    if(view==="observations")renderObservationsHub($("content"));else navigate("observations");
+  };
+  $("quality-ap")?.addEventListener("click",()=>switchQualityObsTab("ap"));
+  $("quality-client")?.addEventListener("click",()=>switchQualityObsTab("client"));
+  $("quality-incidents")?.addEventListener("click",()=>navigate("incidents"));
   $("global-wlc").addEventListener("change",()=>{
     if(expired)return;
     const controller=$("global-wlc").value;
@@ -9862,8 +10196,24 @@ function showCollectorHealth(){
     kst(row.at)+" KST · 추정 공백 "+row.seconds.toLocaleString("ko-KR")+"초"))
     :[el("li","기록된 공백 없음")]));
 }
+function syncHeaderCollectionControl(){
+  const host=$("operator-collection-control");
+  if(!host||!window.AwqmV15Panels?.renderHeaderCollectionControl)return;
+  window.AwqmV15Panels.renderHeaderCollectionControl(host,{
+    view,
+    kioskActive,
+    expired,
+    isAdmin:$("role")?.textContent.trim()==="권한: admin",
+    headerControl:operatorLocal?.header_control||null,
+    onOpenDevices:()=>selectSettings("devices"),
+    onOpenCollection:()=>selectSettings("collection"),
+    onOpenServiceCollection:()=>selectSettings("collection"),
+    onNotify:msg=>notice(msg),
+  });
+}
 function showOperatorCollection(){
   showCollectorHealth();
+  syncHeaderCollectionControl();
   const badge=$("operator-collection-status"), banner=$("operator-collection-alert");
   if(!badge||!banner||!unified)return;
   const status=expired?{caption:"수집 상태 미확인",tone:"",issues:[]}
@@ -10291,7 +10641,7 @@ function applyOperatorContrast(enabled){
   else delete document.documentElement.dataset.contrast;
 }
 function applyRowDensity(value){
-  document.documentElement.dataset.rowDensity=value==="compact"?"compact":"roomy";
+  document.documentElement.dataset.rowDensity=value==="roomy"?"roomy":"compact";
 }
 function applyFontScale(size){
   const scale=["sm","md","lg"].includes(size)?size:"md";
@@ -10611,6 +10961,31 @@ trendHours=uiViewPrefs.hours??1;
 obsHubState.radioSort=uiViewPrefs.sort??"severity";
 obsHubState.areaGrouped=uiViewPrefs.areaGrouped===true;
 applyCollapse(readLocal(menuKey)==="true");
+if(window.AwqmV15Panels?.mountDisplaySettingsPopover && $("operator-display-settings-btn")){
+  operatorDisplayPopover=window.AwqmV15Panels.mountDisplaySettingsPopover($("operator-display-settings-btn"),{
+    getState:()=>({
+      theme:themeMode,
+      font:uiViewPrefs.font||"md",
+      density:uiViewPrefs.density||"compact",
+      highContrast:uiViewPrefs.highContrast===true,
+      shortcuts:uiViewPrefs.shortcuts!==false,
+    }),
+    onTheme:val=>{if(!expired)chooseTheme(val);},
+    onFont:val=>{if(!expired){applyFontScale(val);saveViewPreference({font:val});}},
+    onDensity:val=>{if(!expired&&!document.body.dataset.sessionPending){applyRowDensity(val);saveViewPreference({density:val});}},
+    onContrast:checked=>{if(!expired&&!document.body.dataset.sessionPending){applyOperatorContrast(checked);saveViewPreference({highContrast:checked});}},
+    onShortcuts:checked=>{if(!expired)saveViewPreference({shortcuts:checked});},
+    onShortcutHelp:()=>openOperatorShortcutHelp(),
+    onResetScope:scope=>{
+      if(scope==="columns"){
+        dom.resetColumns().then(()=>{if(!expired)notice("기본 열 순서를 복원했습니다.");})
+          .catch(()=>{if(!expired)notice("열 설정을 저장할 수 없습니다.");});
+      }else if(scope==="display"){
+        confirmOperatorDisplayReset($("operator-display-settings-btn"));
+      }
+    },
+  });
+}
 if(desktopHost&&window.awqmDisplayPreferences){
   window.awqmDisplayPreferences.read().then(prefs=>{
     if(expired)return;

@@ -139,38 +139,49 @@ def rollback(installed,state_root,bundle,ident,guard,program_protect=None,state_
         raise ValueError("explicit association-history authorization required")
     _config_unchanged(root,m,state_protect)
     layout=_layout(installed,new,old,m,program_protect)
-    if not tx.exists():
-        if layout!="candidate_installed":raise RuntimeError("verified candidate installation required")
-        from .hang_store import backup_before_hang_rollback
-        guard()
-        backup_before_hang_rollback(root/"data", state_protect)
-        j=_prepare(tx,root,bundle,m,guard,state_protect,include_association)
-    else:
-        if layout not in ("candidate_installed","switch_interrupted","previous_installed_candidate_staged"):
-            raise RuntimeError("unrecognized program switch layout")
-        j=_load(tx,bundle,state_protect,include_association)
-    # Validate every tree before making any more changes.
-    phases={name:_phase(root,tx,name,m,j,state_protect) for name in DIRS}
-    if layout!="candidate_installed" and any(p!="restored" for p in phases.values()):
-        raise RuntimeError("program reversal preceded data recovery")
-    for name in DIRS:
-        live=root/name;staged=tx/"staged"/name;saved=tx/"displaced"/name
-        guard();_config_unchanged(root,m,state_protect)
-        phase=_phase(root,tx,name,m,j,state_protect)
-        if phase=="ready":
-            rename(live,saved)
-            phase=_phase(root,tx,name,m,j,state_protect)
-        if phase=="displaced":
+    from .control_ledger import CONTROL_DIR, ControlLedger
+    control_ledger = ControlLedger(root) if (root / CONTROL_DIR).is_dir() else None
+    if control_ledger is not None:
+        control_ledger.begin_restore_fence(actor="data_rollback", reason="program_data_rollback")
+    rollback_outcome = "failed"
+    try:
+        if not tx.exists():
+            if layout!="candidate_installed":raise RuntimeError("verified candidate installation required")
+            from .hang_store import backup_before_hang_rollback
             guard()
-            rename(staged,live)
-        if _phase(root,tx,name,m,j,state_protect)!="restored":
-            raise RuntimeError("rollback state not restored")
-    guard()
-    # The existing reversal validates the complete previous operational
-    # state and program manifests. It also handles interrupted reversal.
-    result=reverse(installed,root,bundle,ident,guard,program_protect,state_protect,rename=rename)
-    for name in DIRS:
-        if _phase(root,tx,name,m,j,state_protect)!="restored":raise RuntimeError("rollback verification failed")
-    return {"status":"previous_program_and_data_restored_service_not_started",
-        "program_status":result["status"],"newer_data_preserved":True,"config_secrets_unchanged":True,
-        "service_start_performed":False,"requires_operator_review":True}
+            backup_before_hang_rollback(root/"data", state_protect)
+            j=_prepare(tx,root,bundle,m,guard,state_protect,include_association)
+        else:
+            if layout not in ("candidate_installed","switch_interrupted","previous_installed_candidate_staged"):
+                raise RuntimeError("unrecognized program switch layout")
+            j=_load(tx,bundle,state_protect,include_association)
+        # Validate every tree before making any more changes.
+        phases={name:_phase(root,tx,name,m,j,state_protect) for name in DIRS}
+        if layout!="candidate_installed" and any(p!="restored" for p in phases.values()):
+            raise RuntimeError("program reversal preceded data recovery")
+        for name in DIRS:
+            live=root/name;staged=tx/"staged"/name;saved=tx/"displaced"/name
+            guard();_config_unchanged(root,m,state_protect)
+            phase=_phase(root,tx,name,m,j,state_protect)
+            if phase=="ready":
+                rename(live,saved)
+                phase=_phase(root,tx,name,m,j,state_protect)
+            if phase=="displaced":
+                guard()
+                rename(staged,live)
+            if _phase(root,tx,name,m,j,state_protect)!="restored":
+                raise RuntimeError("rollback state not restored")
+        guard()
+        # The existing reversal validates the complete previous operational
+        # state and program manifests. It also handles interrupted reversal.
+        result=reverse(installed,root,bundle,ident,guard,program_protect,state_protect,rename=rename)
+        for name in DIRS:
+            if _phase(root,tx,name,m,j,state_protect)!="restored":raise RuntimeError("rollback verification failed")
+        rollback_outcome = "completed"
+        return {"status":"previous_program_and_data_restored_service_not_started",
+            "program_status":result["status"],"newer_data_preserved":True,"config_secrets_unchanged":True,
+            "control_ledger_preserved":control_ledger is not None,
+            "service_start_performed":False,"requires_operator_review":True}
+    finally:
+        if control_ledger is not None:
+            control_ledger.end_restore_fence(actor="data_rollback", outcome=rollback_outcome)

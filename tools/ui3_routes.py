@@ -2,11 +2,9 @@
 
 
 def expand_advanced_settings(page):
-    panel = page.locator("#settings-advanced")
-    if not panel.is_visible():
+    if not page.locator("#settings-tabs").is_visible():
         page.locator("#nav [data-view=settings]").click()
-    if panel.get_attribute("open") is None:
-        panel.locator("summary").click()
+    page.locator('[data-settings-tab="collection"]').click()
 
 
 def open_secondary(page, view):
@@ -16,6 +14,6 @@ def open_secondary(page, view):
         page.locator("#quality-incidents").click()
     elif view == "diagnostics":
         expand_advanced_settings(page)
-        page.locator("#advanced-diagnostics").click()
+        page.get_by_role("button", name="수집 진단 화면 열기", exact=True).click()
     else:
         raise ValueError("unknown secondary view")

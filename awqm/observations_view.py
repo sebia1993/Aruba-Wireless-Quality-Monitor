@@ -250,7 +250,10 @@ def summarize_wlcs(view, overview_fn, *, source="service", role="operator", quer
             "timing": node.get("timing"),
             "last_success_at": node.get("last_success_at"),
             "collection_success": node.get("collection_success"),
+            "collection_schedule_summary": node.get("collection_schedule_summary"),
+            "collection_schedule_bins": node.get("collection_schedule_bins"),
             "planned_maintenance_seconds": node.get("planned_maintenance_seconds"),
+            "maintenance_status": node.get("maintenance_status"),
             "collection_failures": node.get("collection_failures"),
             "next_due_at": node.get("next_due_at"),
             "recent_error": node.get("recent_error"),
@@ -1547,7 +1550,16 @@ def area_client_trend(view, area_id, *, slots, lookup, maintenance="", weekly=Fa
             view, now, available=available, pub_state=state, ctrl_map=controllers,
             include_client_surge=True)
         classified = [(ap_area(view,row),row) for row in rows]
-        cohort = [(group,row) for group,row in classified if group[0]==area_id]
+        def _matches_area(group, row):
+            token, lbl, sl = group
+            if token == area_id:
+                return True
+            if sl and lbl:
+                site = (row.get("physical_id") or "").partition(":")[0]
+                if site and view.token("operator-area\0" + site + "\0" + sl + "\0" + lbl) == area_id:
+                    return True
+            return False
+        cohort = [(group,row) for group,row in classified if _matches_area(group, row)]
         if not cohort:
             return None
         _, label, owner = cohort[0][0]

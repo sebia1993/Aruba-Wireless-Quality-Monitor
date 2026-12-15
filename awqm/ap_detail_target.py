@@ -50,9 +50,10 @@ def current_ap_binding(worker, target, now):
             or worker.session is None or worker.blocked
             or worker.maintenance_requested or worker.schedule.paused):
         return None
+    limits = worker._freshness_limits(now) if hasattr(worker, "_freshness_limits") else {"active": 150, "inventory": 660}
     readings = []
-    for command, max_age in (("show ap active details", 150),
-                             ("show ap database long", 660)):
+    for command, max_age in (("show ap active details", limits["active"]),
+                             ("show ap database long", limits["inventory"])):
         rd = worker.latest.get(command)
         outcome = worker.outcomes.get(command)
         if (rd is None or outcome is not rd or rd.status != "success"

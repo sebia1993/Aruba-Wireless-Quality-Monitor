@@ -19,11 +19,11 @@ class RollupTests(unittest.TestCase):
         def sample(date_time, value):
             return row("utilization",value,ts(date_time))
 
-        points = [sample("11T08:59:59",99), sample("11T09:00:00",10),
-                  sample("11T09:01:00",20), sample("11T17:59:59",80),
-                  sample("11T18:00:00",100), sample("12T10:00:00",94),
-                  sample("13T10:00:00",95), sample("14T09:00:00",50)]
-        start, end = ts("11T08:00:00"), ts("14T10:00:00")
+        points = [sample("11T07:59:59",99), sample("11T08:00:00",10),
+                  sample("11T08:01:00",20), sample("11T16:59:59",80),
+                  sample("11T17:00:00",100), sample("12T10:00:00",94),
+                  sample("13T10:00:00",95), sample("14T08:00:00",50)]
+        start, end = ts("11T07:00:00"), ts("14T09:00:00")
         with closing(sqlite3.connect(":memory:")) as db, db:
             raw = RawHistory(db)
             roll = Rollups(raw)
@@ -36,10 +36,10 @@ class RollupTests(unittest.TestCase):
             self.assertEqual(metric["utilization"]["count"],4)
             self.assertEqual(metric["utilization"]["mean"],40)
             self.assertEqual(metric["utilization"]["p95"],80)
-            self.assertEqual(metric["utilization"]["peak"]["at"],ts("11T17:59:59"))
+            self.assertEqual(metric["utilization"]["peak"]["at"],ts("11T16:59:59"))
             self.assertEqual(metric["observed_seconds"],60)
-            for t in ("11T08:00:00","11T09:00:00","11T17:00:00","11T18:00:00",
-                      "12T10:00:00","13T10:00:00","14T09:00:00"):
+            for t in ("11T07:00:00","11T08:00:00","11T16:00:00","11T17:00:00",
+                      "12T10:00:00","13T10:00:00","14T08:00:00"):
                 roll.build(group="A",band="5GHz",bucket=ts(t),step=3600,watermark=end)
             self.assertEqual(rank(max_step=86400)["utilization"],observed["utilization"])
             weekend=roll.rank(group="A",band="5GHz",start=ts("12T00:00:00"),

@@ -1434,20 +1434,24 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             # S07 + S09 remove duplicate main menus (radios, clients, rf, workbench, history)
             for removed_view in ("radios", "clients", "rf", "workbench", "history"):
                 self.assertNotIn(f'data-view="{removed_view}"', html)
-            for removed_label in ("AP 품질 관측", "사용자 분석", "RF 분석", "장애 분석", "장애 및 이력"):
+            for removed_label in ("AP 품질 관측", "사용자 분석", "RF 분석", ">장애 분석<", "장애 및 이력"):
                 self.assertNotIn(removed_label, html)
             # Top-level navigation is intentionally limited to three menus.
             nav = html.split('<nav id="nav"',1)[1].split("</nav>",1)[0]
             self.assertEqual(re.findall(r'data-view="([^"]+)"', nav), ["overview","observations","settings"])
             self.assertIn('id="noc-mode" data-view="noc"', html)
             quality = html.split('<nav id="quality-pages"',1)[1].split("</nav>",1)[0]
-            self.assertIn('id="quality-observations"', quality)
-            self.assertIn('id="quality-incidents">장애 관리', quality)
+            self.assertIn('id="quality-ap"', quality)
+            self.assertIn('id="quality-client"', quality)
+            self.assertIn('id="quality-incidents"', quality)
+            self.assertIn('>장애 관리</button>', quality)
             self.assertIn('data-settings-tab="collection" data-view="operations"', html)
-            advanced = html.split('<details id="settings-advanced" hidden>',1)[1].split("</details>",1)[0]
-            self.assertIn('id="advanced-diagnostics"', advanced)
-            for tab in ("data","advanced"):
-                self.assertIn(f'data-settings-tab="{tab}"', advanced)
+            self.assertNotIn('<details id="settings-advanced"', html)
+            settings_tabs = html.split('<div id="settings-tabs"', 1)[1].split("</div>", 1)[0]
+            self.assertEqual(
+                re.findall(r'data-settings-tab="([^"]+)"', settings_tabs),
+                ["devices", "groups", "collection", "quality", "data"],
+            )
 
         # All legacy API paths and S06 observation endpoints remain intact
         for route in (

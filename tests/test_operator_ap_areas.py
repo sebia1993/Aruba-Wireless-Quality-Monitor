@@ -50,12 +50,13 @@ class OperatorAreaTests(unittest.TestCase):
         self.assertEqual(data["areas"]["matched_total"], 5)
         groups=data["areas"]["groups"]
         first=groups[0]
-        self.assertEqual((first["label"],first["total"],first["attention"]),("AP-3F",2,2))
+        # V141-05: East AP-3F on C1 and C2 share one site-scoped area (3 APs), while West stays separate.
+        self.assertEqual((first["label"],first["total"],first["attention"]),("AP-3F",3,2))
         self.assertEqual(len(data["rows"]),1)
-        self.assertEqual(data["total"],2)
+        self.assertEqual(data["total"],3)
         self.assertEqual(self.ap(areas=True,area=first["id"],page=2)["rows"][0]["ap_name"],"AP-3F-02")
-        self.assertEqual(len({g["id"] for g in groups if g["label"]=="AP-3F"}),3)
-        self.assertEqual(groups[-1]["label"],"기타 구역")
+        self.assertEqual(len({g["id"] for g in groups if g["label"]=="AP-3F"}),2)
+        self.assertEqual(groups[-1]["label"],"구역 미확인")
         self.assertNotIn("East", str(groups))
         self.assertEqual(self.ap(areas=True,controller="C2")["areas"]["matched_total"],1)
 
@@ -75,10 +76,10 @@ class OperatorAreaTests(unittest.TestCase):
         self.assertEqual(len(flat["rows"]), 1)
         self.assertEqual(flat["area_chips"]["eligible_total"], 1)
         chip, = flat["area_chips"]["items"]
-        self.assertEqual((chip["label"],chip["controller"],chip["total"]), ("AP-3F","C1",2))
+        self.assertEqual((chip["label"],chip["total"]), ("AP-3F",3))
         self.assertNotIn("East", str(chip))
         selected = self.ap(area_chips=True,chip=chip["id"],page=2)
-        self.assertEqual(selected["total"], 2)
+        self.assertEqual(selected["total"], 3)
         self.assertEqual(selected["rows"][0]["ap_name"], "AP-3F-02")
         self.assertEqual(selected["area_chips"]["selected"], chip["id"])
         self.assertNotIn("unidentified", selected)
@@ -88,7 +89,7 @@ class OperatorAreaTests(unittest.TestCase):
         self.assertTrue(broadened["area_chips"]["selection_unavailable"])
         route = local_path("/api/observations/aps?area_chips=1&chip=" + chip["id"] + "&size=1")
         code, routed = read_query(route, self.view, None)
-        self.assertEqual((code, routed["total"]), (200, 2))
+        self.assertEqual((code, routed["total"]), (200, 3))
         with self.assertRaises(ValueError):
             read_query(local_path("/api/observations/aps?area_chips=0"), self.view, None)
         for args in ({"chip":chip["id"]},{"area_chips":True,"areas":True},
@@ -145,7 +146,7 @@ class OperatorAreaTests(unittest.TestCase):
             ("AP-3F-02","East","C1","5GHz",36,90,True,2),
         ])
         disguised=self.ap(query="AP-4F-01")["rows"][0]
-        self.assertEqual(self.ap(areas=True,query="AP-4F-01")["areas"]["groups"][0]["label"],"기타 구역")
+        self.assertEqual(self.ap(areas=True,query="AP-4F-01")["areas"]["groups"][0]["label"],"구역 미확인")
         self.assertIsNone(ap_detail(self.view,disguised["id"],source="service",role="operator",
                                    area_reference=True).get("cochannel_reference"))
 
@@ -168,14 +169,15 @@ class OperatorAreaTests(unittest.TestCase):
             return ap_detail(self.view,src["id"],source="service",role="operator",**kwargs).get("area_neighbors", [])
         self.assertEqual(neighbors(),[])
         result=neighbors(area_reference=True)
+        # V141-05: AP-3F-07 in East on C2 is in the same site-scoped AP-3F area (no WLC demotion).
         self.assertEqual([(x["ap_name"],x["level"]) for x in result],
-                         [("AP-3F-04","danger"),("AP-3F-03","watch"),("AP-3F-02","normal_reference")])
+                         [("AP-3F-04","danger"),("AP-3F-07","danger"),("AP-3F-03","watch")])
         self.assertTrue(all(set(x)=={"ap_name","level","id"} for x in result))
         self.assertNotIn("East",str(result))
         self.assertNotIn(hidden,str(result))
         self.assertEqual([x["ap_name"] for x in neighbors(area_reference=True,maintenance=hidden)],
-                         ["AP-3F-03","AP-3F-02","AP-3F-05"])
-        self.assertIsNone(neighbors(area_reference=True,maintenance=hidden)[-1]["level"])
+                         ["AP-3F-07","AP-3F-03","AP-3F-02"])
+        self.assertEqual(neighbors(area_reference=True,maintenance=hidden)[-1]["level"], "normal_reference")
         self.now+=21
         self.assertEqual(neighbors(area_reference=True),[])
 

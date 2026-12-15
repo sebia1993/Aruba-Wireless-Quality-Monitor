@@ -120,7 +120,7 @@ def diagnostics(p, devices):
         before = list(monitor.requests)
         p.evaluate("window.awqmRefreshDevices()")
         loc('.controller-card[data-controller="WLC-1"]').click()
-        loc("#detailBody").get_by_role("button", name="최근 CLI 원문 보기").click()
+        loc("#detailBody").get_by_role("button", name="CLI 원문 보기").click()
         expect(loc("#capture-stages")).to_be_visible()
         p.keyboard.press("Escape")
         loc("#close").click()
@@ -189,7 +189,7 @@ def missing_capture_editor(browser, url):
         with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/capture-editor.js")):
             page.goto(url)
         loc("#nav [data-view=observations]").click()
-        expect(loc("#heading")).to_have_text("실시간 RF 관측")
+        expect(loc("#heading")).to_have_text("AP 장애 분석")
         loc("#nav [data-view=overview]").click()
         expect(loc("#current-location")).to_have_text("종합 현황")
         expect(loc("#heading")).to_have_text("종합 현황")

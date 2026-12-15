@@ -11,8 +11,8 @@
 
 </nav></div>
 <div class="session-tools"><p id="role">권한: {{ROLE}}</p><p id="ws-status" role="status" aria-live="polite">갱신 대기</p><form class="service-signout" action="/auth/logout" method="post"><input type="hidden" name="csrf" value="{{CSRF}}"><button>로그아웃</button></form></div></aside>
-<main id="workspace" tabindex="-1"><header class="topbar"><button type="button" id="menu-toggle" aria-label="메뉴 접기" aria-controls="nav" aria-expanded="true">☰</button><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 다크</button><div id="operator-font-scale" role="group" aria-label="글자 크기"><button type="button" data-scale="sm" aria-label="글자 작게" aria-pressed="false">가−</button><button type="button" data-scale="md" aria-label="글자 보통" aria-pressed="true">가</button><button type="button" data-scale="lg" aria-label="글자 크게" aria-pressed="false">가+</button></div><button id="operator-palette-open" type="button" aria-label="빠른 이동" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">빠른 이동</button><button id="operator-tour-open" type="button" aria-label="화면 안내" aria-haspopup="dialog">?</button></header>
-<div class="workspace-body"><div id="operator-print-header" hidden><h1 id="operator-print-title"></h1><p id="operator-print-time"></p></div><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><span id="operator-collection-status" class="operator-collection-status">수집 상태 미확인</span><span id="awqm-runtime-version" class="app-runtime-version">AWQM {{APP_VERSION}}</span><button type="button" id="operator-display-freeze" aria-pressed="false" hidden>화면 고정</button><button type="button" id="operator-apply-update" hidden>새 데이터 도착 · 지금 반영</button><button type="button" id="noc-detail-mode" aria-pressed="false" hidden>관제 상세</button><button type="button" id="noc-mode" data-view="noc">NOC 전체화면</button><button id="operator-notification-toggle" type="button" aria-label="RF 위험 알림" aria-pressed="false" hidden>🔕</button><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
+<main id="workspace" tabindex="-1"><header class="topbar"><button type="button" id="menu-toggle" aria-label="메뉴 접기" aria-controls="nav" aria-expanded="true">☰</button><div class="breadcrumb"><strong>AWQM</strong><span aria-hidden="true"> / </span><span id="current-location">종합 현황</span></div><button id="theme-toggle" type="button" aria-label="화면 테마 전환">테마: 다크</button><div id="operator-font-scale" role="group" aria-label="글자 크기"><button type="button" data-scale="sm" aria-label="글자 작게" aria-pressed="false">가−</button><button type="button" data-scale="md" aria-label="글자 보통" aria-pressed="true">가</button><button type="button" data-scale="lg" aria-label="글자 크게" aria-pressed="false">가+</button></div><button id="operator-display-settings-btn" type="button" aria-haspopup="dialog" aria-expanded="false">화면 설정</button><button id="operator-palette-open" type="button" aria-label="빠른 이동" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">빠른 이동</button><button id="operator-tour-open" type="button" aria-label="화면 안내" aria-haspopup="dialog">?</button></header>
+<div class="workspace-body"><div id="operator-print-header" hidden><h1 id="operator-print-title"></h1><p id="operator-print-time"></p></div><div class="workspace-heading"><h2 id="heading">종합 현황</h2><span id="last-published"></span><span id="operator-collection-status" class="operator-collection-status">수집 상태 미확인</span><span id="operator-collection-control" class="v15-header-ctrl"></span><span id="awqm-runtime-version" class="app-runtime-version">AWQM {{APP_VERSION}}</span><button type="button" id="operator-display-freeze" aria-pressed="false" hidden>화면 고정</button><button type="button" id="operator-apply-update" hidden>새 데이터 도착 · 지금 반영</button><button type="button" id="noc-detail-mode" aria-pressed="false" hidden>관제 상세</button><button type="button" id="noc-mode" data-view="noc">NOC 전체화면</button><button id="operator-notification-toggle" type="button" aria-label="RF 위험 알림" aria-pressed="false" hidden>🔕</button><button id="restore-target" type="button" hidden>이전 선택 열기</button><button type="button" id="refresh">새로 고침</button></div>
 <div id="kiosk-rotation-controls" class="kiosk-rotation-controls" hidden>
   <label>키오스크 화면 순환 <select id="kiosk-slide-period"><option value="0">끄기</option><option value="30">30초</option><option value="60">60초</option></select></label>
   <button id="kiosk-slide-next" type="button">다음 키오스크 화면</button>
@@ -47,28 +47,20 @@
 <div id="operator-return-summary" class="operator-return-summary" hidden><span role="status"></span><button type="button" id="operator-return-history">이 구간 위험 이력 보기</button><button type="button" id="operator-return-dismiss">닫기</button></div>
 <label id="list-filter"><span>현재 목록 필터</span> <input id="search" type="search" maxlength="128" autocomplete="off"></label>
 <nav id="quality-pages" aria-label="품질 및 장애 화면" hidden>
-<button type="button" id="quality-observations">실시간 RF 관측</button>
-<button type="button" id="quality-incidents">장애 관리</button>
+<button type="button" id="quality-ap" data-quality-target="ap">AP 장애 분석</button>
+<button type="button" id="quality-client" data-quality-target="client">단말 장애 분석</button>
+<button type="button" id="quality-incidents" data-quality-target="incidents">장애 관리</button>
 </nav>
 <div id="settings-tabs" role="tablist" aria-label="환경 설정 분류" hidden>
-<button type="button" role="tab" data-settings-tab="devices">장비 관리</button>
-<button type="button" role="tab" data-settings-tab="groups">그룹 관리</button>
-<button type="button" role="tab" data-settings-tab="account">계정 관리</button>
-<button type="button" role="tab" data-settings-tab="collection" data-view="operations">수집 설정</button>
-<button type="button" role="tab" data-settings-tab="display">화면 설정</button>
-<button type="button" role="tab" data-settings-tab="hang">AP 행 관찰</button>
+<button type="button" role="tab" data-settings-tab="devices">장비 및 계정</button>
+<button type="button" role="tab" data-settings-tab="groups">그룹·구역 관리</button>
+<button type="button" role="tab" data-settings-tab="collection" data-view="operations">수집 관리</button>
+<button type="button" role="tab" data-settings-tab="quality">품질 판단 설정</button>
+<button type="button" role="tab" data-settings-tab="data">데이터 관리</button>
 </div>
-<details id="settings-advanced" hidden>
-<summary>고급 진단 및 관리</summary>
-<div class="advanced-settings-actions">
-<button type="button" id="advanced-diagnostics">수집 진단</button>
-<button type="button" data-settings-tab="data">데이터 관리</button>
-<button type="button" data-settings-tab="advanced" data-view="admin">고급 설정</button>
-</div>
-</details>
 <div id="content"></div>
 <button id="operator-scroll-top" type="button" aria-label="맨 위로" title="맨 위로" hidden>↑</button>
 {{DEVICE_WORKSPACE}}
 <p id="awqm-settings-version" class="app-runtime-version" hidden>현재 AWQM 버전: {{APP_VERSION}}</p>
 <section id="detail" hidden aria-label="상세 관측"><div id="operator-drawer-resize" tabindex="0" role="separator" aria-label="상세 패널 너비" aria-orientation="vertical" aria-controls="detail" aria-valuemin="340" aria-valuemax="680" aria-valuenow="420" title="드래그 또는 방향키로 너비 조절 · 두 번 클릭하면 기본 너비"></div><div class="drawer-heading"><h3>상세 관측 (KST)</h3><button type="button" id="expand-detail" hidden>전체 분석 열기</button><button type="button" id="close">닫기</button></div><div id="detailBody"></div></section>
-</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script><script src="/portable-backup.js" defer></script><script src="/hang-panel.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>
+</div></main><script src="/cli-structure.js" defer></script><script src="/unified.js" defer></script><script src="/diagnostic-dom.js" defer></script><script src="/diagnostic-charts.js" defer></script><script src="/diagnostic-panels.js" defer></script><script src="/portable-backup.js" defer></script><script src="/hang-panel.js" defer></script><script src="/v15-panels.js" defer></script>{{DEVICE_SCRIPTS}}<script src="/diagnostic.js" {{DIAGNOSTIC_SCRIPT_TYPE}} defer></script></body></html>

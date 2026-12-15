@@ -197,11 +197,11 @@ async def login(context, url, number, signal, report):
     }""")
     await page.locator('#nav [data-view="observations"]').click()
     tabs = page.locator('#obs-hub [role="tab"]')
-    await tabs.nth(5).wait_for()
+    await tabs.nth(2).wait_for()
     require(await tabs.all_text_contents() ==
-            ["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"], "observation tabs missing")
+            ["목록 보기", "전체 Radio 비교", "SSID·BSSID"], "observation tabs missing")
     await page.locator('#obs-hub button[data-obs-tab="radios"]').click()
-    require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "Radio",
+    require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "전체 Radio 비교",
             "radio tab not active")
     report["login_stage"] = "radio_table_dom"
     # MATCHES checks the fixture's AP name order across successive publications.

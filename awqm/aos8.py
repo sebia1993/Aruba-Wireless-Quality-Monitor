@@ -265,6 +265,43 @@ def inventory(text, *, context: ParseContext | None = None):
     return schema_records(parsed.rows, parsed.diagnostics, _inventory_record)
 
 
+_UPTIME_PART = re.compile(r"(\d+)\s*([dhms])", re.I)
+
+
+def parse_uptime_seconds(raw) -> int | None:
+    """Parse ArubaOS 8 AP uptime strings (e.g. 'Up 12d:3h:4m:5s', '5m:12s', 'Up 45s') into integer seconds.
+
+    Returns None when status is Down, missing, or lacks a duration (backward-compatible with
+    fixtures and firmware that do not report Uptime; never raises ParseError).
+    """
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or missing(s):
+        return None
+    low = s.lower()
+    if low.startswith("down"):
+        return None
+    if low.startswith("up"):
+        s = s[2:].strip()
+        if not s:
+            return None
+    # Allow compact colon/space-separated d/h/m/s segments only (reject arbitrary prose)
+    compact = re.sub(r"[\s:]+", "", s)
+    if not re.fullmatch(r"(?:\d+[dhms])+", compact, re.I):
+        return None
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    total = 0
+    seen = set()
+    for val_s, unit in _UPTIME_PART.findall(compact):
+        u = unit.lower()
+        if u in seen:
+            return None
+        seen.add(u)
+        total += int(val_s) * units[u]
+    return total
+
+
 def _inventory_record(row, optional):
     address = row["ip address"]
     wired = row.get("wired mac address")
@@ -273,7 +310,7 @@ def _inventory_record(row, optional):
     return dict(name=required(row["name"]), group=optional.text(row.get("group")), model=optional(row.get("ap type")),
                 ip=optional(address, ip), mac=optional(wired, mac), status=row["status"], flags=row.get("flags"),
                 switch_ip=optional(row.get("switch ip"), ip), standby_ip=optional(row.get("standby ip"), ip),
-                serial=optional(row.get("serial #")))
+                serial=optional(row.get("serial #")), uptime_seconds=parse_uptime_seconds(row.get("status")))
 
 
 def _legacy_active_bands(row, optional):
@@ -359,7 +396,8 @@ def _active_record(row, optional):
                            clients=clients))
     return dict(name=required(row["name"]), ip=ip(required(row["ip address"])),
                 roles=sorted(roles), radios=radios, group=optional.text(row.get("group")), flags=row.get("flags"),
-                outer_ip=optional(row.get("outer ip"), ip), band_radios=_legacy_active_bands(row, optional))
+                outer_ip=optional(row.get("outer ip"), ip), band_radios=_legacy_active_bands(row, optional),
+                uptime_seconds=parse_uptime_seconds(row.get("uptime")))
 
 
 def associations(text, *, context: ParseContext | None = None):
@@ -458,6 +496,9 @@ class ControllerSnapshot:
     field_until: int | None = None
     field_connection: str = ""
     field_profile: str = "safe"
+    radio_interval: int = 60
+    assoc_interval: int = 120
+    bss_interval: int = 300
 
 def merge_radios(snapshots, site="default", max_skew=45, *, identity_only=()):
     """Only map physical radios with unique AP MAC, AAC and matching physical Radio ID.
