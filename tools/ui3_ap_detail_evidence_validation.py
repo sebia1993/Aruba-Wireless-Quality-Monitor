@@ -248,6 +248,9 @@ def main():
         config=devices.profiles.root/"config"
         config.mkdir(exist_ok=True)
         (config/"ap-focus.json").write_text('{"version":1,"enabled":false}',encoding="utf-8")
+        # The staged association/BSS deadlines assume a steady 60s fixture clock.
+        devices.dispatch({"action": "quiet_collection", "enabled": False})
+        assert devices.collection_cadence()["effective_seconds"] == devices.interval == 60
         devices.dispatch({"action":"start_all"})
         began=time.monotonic()
         wait_for_desktop_collection(devices,began,first_limit=55)
