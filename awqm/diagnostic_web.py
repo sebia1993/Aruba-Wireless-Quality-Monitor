@@ -110,6 +110,9 @@ class RestrictedTLS(ThreadingHTTPServer):
             if dispatcher is not None:
                 dispatcher.close()
             self.report_jobs.close()
+            close_v15 = getattr(self.RequestHandlerClass, "_close_v15", None)
+            if callable(close_v15):
+                close_v15()
     def verify_request(self,request,address):
         try:addr=ipaddress.IPv4Address(address[0])
         except ValueError:return False
@@ -152,9 +155,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 state_root = Path(service_config.root) if service_config is not None else data_dir.parent
                 _v15_holder[0] = V15Services(state_root, data_dir, owner="service", clock=getattr(view, "clock", time.time))
             return _v15_holder[0]
+    def _release_v15():
+        with _v15_lock:
+            if _v15_holder[0] is not None:
+                _v15_holder[0].close()
+                _v15_holder[0] = None
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.0"
         uses_wsgi_dispatch = True
+        _close_v15 = staticmethod(_release_v15)
         def setup(self):
             super().setup()
             self.http_deadline=ConnectionDeadline(self.connection,http_deadline)
