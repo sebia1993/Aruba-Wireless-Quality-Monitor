@@ -334,6 +334,7 @@ class LocalDiagnostics:
                 with ExitStack() as setup:
                     runtime = build_diagnostic_runtime(cfg,setup,_no_connection,self._stop,store_factory=_LocalStore,
                                                        rf_proof_provider=_desktop_proof,core_only=self.core_only)
+                    runtime.engine.stability_runtime.publish = getattr(self, "stability_publish", None)
                     for worker in runtime.engine.workers.values():
                         # DeviceMonitor owns the base polls and the per-WLC memory opt-out.
                         worker.schedule.polls = {k:p for k,p in worker.schedule.polls.items() if k not in DIAGNOSTIC_COMMANDS and k != MEMORY}

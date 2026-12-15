@@ -1,0 +1,689 @@
+"""Committed AP availability projection and writes for the two authenticated hosts.
+
+Only opaque handles cross the HTTP boundary. Neither a query nor an export can
+start a collection. Every write resolves the handle again under the writer lock.
+"""
+
+import csv
+import hashlib
+import hmac
+import io
+import json
+import re
+import secrets
+import sqlite3
+
+from .operations_queries import query_fields
+from .reporting import cell, timestamp
+
+
+ROUTE = "/api/ap-availability"
+FIELDS = {
+    "view",
+    "filter",
+    "scope",
+    "controller",
+    "ref",
+    "window",
+    "page",
+    "size",
+    "format",
+    "snapshot",
+}
+WINDOWS = {"15m": 900, "30m": 1800, "60m": 3600, "24h": 86400, "7d": 604800, "30d": 2592000}
+FILTERS = (
+    "UP",
+    "DOWN",
+    "UNKNOWN",
+    "urgent",
+    "stale",
+    "queue",
+    "repeat",
+    "common",
+    "maintenance",
+    "excluded",
+    "unclassified",
+    "active",
+)
+PLANNED = {"MAINTENANCE_MODE", "PLANNED_UPGRADE", "ADMIN_INITIATED_REBOOT"}
+CLOSED = {"done", "exception"}
+_HANDLE_KEY = secrets.token_bytes(32)
+
+
+def _digest(value):
+    raw = json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode()
+    return hmac.digest(_HANDLE_KEY, raw, "sha256").hex()[:32]
+
+
+def _ref(uid):
+    return hmac.digest(_HANDLE_KEY, uid.encode(), "sha256").hex()[:32]
+
+
+def _text(value, length=256, *, required=True):
+    if (
+        not isinstance(value, str)
+        or len(value) > length
+        or (required and not value.strip())
+        or any(not c.isprintable() for c in value)
+        or re.search(
+            r"(?:password|passwd|token|community|secret|비밀번호|암호|private.key)\s*[:= ]",
+            value,
+            re.I,
+        )
+    ):
+        raise ValueError("invalid field")
+    return value.strip()
+
+
+def _pick(row, keys):
+    return {k: row[k] for k in keys.split() if k in row}
+
+
+def _int(value, high):
+    if not re.fullmatch("[1-9][0-9]{0,5}", str(value)) or int(value) > high:
+        raise ValueError("invalid page")
+    return int(value)
+
+
+def _resolve(tx, ref):
+    if isinstance(ref, str) and re.fullmatch("[0-9a-f]{32}", ref):
+        for item in tx.rows("watermarks"):
+            if hmac.compare_digest(_ref(item["uid"]), ref):
+                return item
+    raise ValueError("unknown target")
+
+
+def _inspection(tx, row):
+    return tx.get("inspections", row["inspection"], {}) if row.get("inspection") else {}
+
+
+def _revision(row, inspection, version):
+    return _digest([row, inspection, version])
+
+
+def _current(row, now, settings):
+    # A stopped collector cannot promote an old DOWN, even before the next writer tick.
+    deadline = row.get("deadline")
+    if row["state"] != "UNKNOWN" and (
+        not settings["enabled"]
+        or row["at"] < settings.get("analysis_since", 0)
+        or now < row["at"]
+        or deadline is not None
+        and now > deadline
+    ):
+        return dict(
+            row,
+            state="UNKNOWN",
+            severity="normal",
+            reason="STALE",
+            last_state=row["state"],
+            exclusion="POLL_INCOMPLETE",
+        )
+    return row
+
+
+def _groups(row, inspection):
+    groups = set()
+    if inspection and inspection["state"] not in CLOSED:
+        groups.add("queue")
+    if row.get("common") or row.get("common_candidate"):
+        groups.add("common")
+    if row.get("exclusion") in PLANNED:
+        return groups | {"maintenance"}
+    if row.get("unclassified"):
+        return groups | {"unclassified"}
+    if row.get("excluded"):
+        return groups | {"excluded"}
+    groups.add(row["state"])
+    if row["state"] == "DOWN":
+        groups.add(row["severity"])
+    if row.get("incident") and not row.get("recovered_at"):
+        groups.add("active")
+    if row["severity"] != "stale" and (
+        row["risk"] in ("R1", "R2") or row.get("repeat") or row.get("mandatory")
+    ):
+        groups.add("repeat")
+    return groups
+
+
+def _sort(row, queue=False):
+    urgency = {"urgent": 0, "warning": 1, "watch": 2}.get(row["severity"], 3)
+    score = row["metrics"].get("24h", {}).get("occurrences", 0)
+    return (
+        0 if queue else urgency,
+        bool(row.get("common")),
+        {"R2": 0, "R1": 1}.get(row["risk"], 2),
+        -score,
+        -row["at"],
+        row["uid"],
+    )
+
+
+def _scope(name, admin):
+    if not admin and re.search(
+        r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}|(?:[a-fA-F0-9]{2}-){5}[a-fA-F0-9]{2}", name
+    ):
+        return "범위-" + _ref(name)[:8]
+    return name
+
+
+def _project(row, task, version, admin, token=None, rf_pairs=()):
+    item = _pick(
+        row,
+        "at scope state severity risk reason first_down last_down first_up last_valid "
+        "continuous_since started_at recovered_at recurrence kind mandatory repeat exclusion "
+        "metrics controller watching rapid risk_reasons db_flags active_flags uptime uptime_source moved last_state",
+    )
+    item["ref"] = _ref(row["uid"])
+    item["name"] = (row.get("name") if admin else None) or "AP-" + item["ref"][:8]
+    item["scope"] = _scope(row["scope"], admin)
+    if token:
+        matched = (row["uid"], row.get("controller")) in rf_pairs
+        item["ap_token"] = token("obs-ap\0" + row["uid"]) if matched else None
+    item["revision"] = _revision(row, task, version)
+    item["has_incident"] = bool(row.get("incident"))
+    item["common"] = _ref(row["common"]) if row.get("common") else ""
+    item["candidate"] = _ref(row["common_candidate"]) if row.get("common_candidate") else ""
+    item["task"] = _pick(task, "state at closed_at snooze_until snooze_kind")
+    if admin:
+        item["task"].update(_pick(task, "actor reason note assignee result"))
+    return item
+
+
+def _job(row):
+    item = _pick(row, "state at mode trigger reason next_at evidence_expired")
+    item["summary"] = [
+        _pick(s, "code category fact next confidence missing") for s in row.get("summary", [])
+    ]
+    item["results"] = [_pick(r, "command state reason duration_ms") for r in row.get("results", [])]
+    if row.get("uid"):
+        item["ref"] = _ref(row["uid"])
+    return item
+
+
+def _configured_target(settings, row):
+    return any(
+        scope["site"] == row.get("site")
+        and scope["scope"] == row["scope"]
+        and row["controller"] in scope["controllers"]
+        for scope in settings["scopes"]
+    )
+
+
+def _detail(tx, params, version, now, admin, token, rf_pairs):
+    from .ap_stability_cli import causes
+
+    row = _current(_resolve(tx, params.get("ref")), now, tx.settings())
+    uid = row["uid"]
+    since = now - WINDOWS[params.get("window", "7d")] + 1
+
+    def recent(table, n):
+        return tx.rows(table, uid=uid, since=since, until=now, limit=n, reverse=True)
+
+    events = recent("events", 201)
+    evidence = recent("evidence", 10)
+    jobs = recent("jobs", 10)
+    matching = [e for e in evidence if e.get("incident") == row.get("incident")]
+    latest = next(
+        (j for j in jobs if j.get("incident") == row.get("incident") and j.get("summary")), None
+    )
+    hints = causes(row, matching[0] if matching else None)
+    if latest and (latest.get("evidence_expired") or not matching):
+        hints = _job(latest)["summary"]
+    result = {
+        "item": _project(row, _inspection(tx, row), version, admin, token, rf_pairs),
+        "configured": _configured_target(tx.settings(), row),
+        "timeline": [
+            _pick(
+                event,
+                "at kind state severity risk exclusion controller weight "
+                "previous_at first_down last_down first_up recovered_at"
+                + (" reason" if admin or event["kind"] == "GAP" else ""),
+            )
+            for event in events[:200]
+        ],
+        "truncated": len(events) > 200,
+        "jobs": [_job(job) for job in jobs],
+        "evidence": [
+            _pick(
+                e,
+                "at kind command state reboots bootstraps crash hard soft power temperature "
+                "speed_mbps port_status lldp_present port_change link_errors requested supplied signature",
+            )
+            for e in evidence
+        ],
+        "causes": hints,
+        "maintenance": [
+            _pick(m, "kind start end" + (" actor reason" if admin else ""))
+            for m in tx.rows("maintenance", uid=uid, limit=10, reverse=True)
+        ],
+        "tasks": [
+            _pick(
+                task,
+                "at state closed_at snooze_until" + (" assignee note result actor" if admin else ""),
+            )
+            for task in recent("inspections", 20)
+        ],
+    }
+    parent = row.get("common") or row.get("common_candidate")
+    if parent:
+        group = tx.get("incidents", parent, {})
+        result["group"] = {
+            "state": group.get("state"),
+            "causes": group.get("causes", []) if admin else [],
+            "members": [_ref(i) for i in group.get("members", [])[:200]],
+        }
+    return result
+
+
+def _export(rows, window, at, fmt):
+    from .ap_stability_cli import causes
+
+    report = [
+        [
+            "기준 시각(KST)",
+            "기간",
+            "범위",
+            "AP",
+            "상태",
+            "위험",
+            "전이(회)",
+            "주기(회)",
+            "유효 발생(건)",
+            "마지막 확인(KST)",
+            "누락·보류",
+            "원인 후보",
+            "확인자",
+            "다음 조치",
+        ]
+    ]
+    for row in rows:
+        metric = row["metrics"].get(window, {})
+        hints = causes(row)
+        report.append(
+            [
+                timestamp(at),
+                window,
+                row.get("scope"),
+                row["name"],
+                row["state"],
+                row["risk"],
+                metric.get("transitions"),
+                metric.get("cycles"),
+                metric.get("occurrences"),
+                timestamp(row["last_valid"]) if row.get("last_valid") else "미확인",
+                row.get("reason"),
+                ", ".join(h["category"] for h in hints),
+                row["task"].get("actor"),
+                ", ".join(h["next"] for h in hints),
+            ]
+        )
+    if fmt == "csv":
+        f = io.StringIO(newline="")
+        csv.writer(f).writerows([[cell(value) for value in row] for row in report])
+        return "\ufeff" + f.getvalue()
+    if fmt != "markdown":
+        raise ValueError("unsupported format")
+
+    def escape(value):
+        return re.sub(
+            r"[^가-힣a-zA-Z0-9 ]",
+            lambda m: f"&#{ord(m[0])};",
+            str(value if value is not None else ""),
+        )
+
+    lines = ["| " + " | ".join(map(escape, row)) + " |" for row in report]
+    lines.insert(1, "|" + "---|" * len(report[0]))
+    return "\n".join(lines) + "\n"
+
+
+def _listing(tx, params, settings, admin, token, now):
+    selected = params.get("filter", "all")
+    if selected not in (*FILTERS, "all"):
+        raise ValueError("invalid filter")
+    version = settings["version"]
+    rows = [_current(r, now, settings) for r in tx.rows("watermarks", scope=params.get("scope") or None)]
+    if params.get("controller"):
+        rows = [r for r in rows if r.get("controller") == params["controller"]]
+    counts = dict.fromkeys(FILTERS, 0)
+    counts["all"] = len(rows)
+    selected_rows, top, revisions = [], {}, []
+    tasks = {}
+    at = settings.get("updated_at", 0)
+    for row in sorted(rows, key=lambda r: _sort(r, True)):
+        task = {}
+        if row.get("inspection"):
+            key = row["inspection"]
+            if key not in tasks:
+                tasks[key] = _inspection(tx, row)
+            task = tasks[key]
+        groups = _groups(row, task)
+        for group in groups & counts.keys():
+            counts[group] += 1
+        if selected == "all" or selected in groups:
+            selected_rows.append((row, task))
+        if not groups.intersection({"stale", "maintenance", "excluded", "unclassified"}):
+            cluster = top.setdefault(_scope(row["scope"], admin), [])
+            if len(cluster) < 5:
+                cluster.append(_pick(_project(row, task, version, admin), "name ref risk state"))
+        revisions.append((row, task))
+        at = max(at, row["at"], task.get("at", 0))
+    snapshot = _digest([version, revisions])
+    if params.get("snapshot") and params["snapshot"] != snapshot:
+        raise RuntimeError("snapshot changed")
+    result = dict(counts=counts, top=top, snapshot=snapshot, at=at, total=len(selected_rows))
+    if params.get("view") == "overview":
+        alerts = tx.rows(
+            "notifications",
+            until=now,
+            controller=params.get("controller") or None,
+            scope=params.get("scope") or None,
+            reverse=True,
+            limit=1,
+        )
+        if alerts:
+            result["alert"] = _pick(alerts[0], "at state" + (" text" if admin else ""))
+        return result
+    page = _int(params.get("page", 1), 100000)
+    size = _int(params.get("size", 25), 200)
+    selected_rows.sort(key=lambda pair: _sort(pair[0], selected in ("repeat", "queue")))
+    projected = [
+        _project(r, t, version, admin, token) for r, t in selected_rows[(page - 1) * size : page * size]
+    ]
+    if "format" in params:
+        if not params.get("snapshot"):
+            raise ValueError("snapshot required")
+        return {"content": _export(projected, params.get("window", "24h"), at, params["format"])}
+    return {**result, "rows": projected, "page": page, "size": size}
+
+
+def query(stability, params, *, admin, now, token=None, rf_pairs=()):
+    if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
+        raise ValueError("invalid availability request")
+    view = params.get("view", "list")
+    with stability.read() as tx:
+        settings = tx.settings()
+        base = {
+            "enabled": settings["enabled"],
+            "admin": admin,
+            "version": settings["version"],
+            "deep": settings["deep"],
+            "auto": settings["auto"],
+            "problem": stability.problem,
+        }
+        if view == "settings":
+            base["settings"] = _pick(
+                settings,
+                "enabled deep auto shadow history_days evidence_days "
+                "retention tray updated_at version" + (" scopes" if admin else ""),
+            )
+            if admin:
+                base["changes"] = []
+                for event in tx.rows("audit", limit=10, reverse=True):
+                    before, after = event.get("before", {}), event.get("after", {})
+                    values = [
+                        {"field": k, "before": before[k], "after": after[k]}
+                        for k in base["settings"]
+                        if k not in ("updated_at", "version")
+                        and k in before
+                        and k in after
+                        and before[k] != after[k]
+                    ]
+                    base["changes"].append(dict(_pick(event, "at actor kind reason"), values=values))
+        elif view == "diagnostics":
+            owner = params.get("controller") or None
+            scope = params.get("scope") or None
+            return {
+                **base,
+                "coverage": [
+                    dict(
+                        _pick(c, "controller command at interval role state reason next_due"),
+                        scope=_scope(c.get("scope") or "", admin),
+                    )
+                    for c in tx.rows("coverage", controller=owner, scope=scope, limit=80, reverse=True)
+                ],
+                "jobs": [
+                    _job(j)
+                    for j in tx.rows("jobs", controller=owner, scope=scope, limit=40, reverse=True)
+                ],
+            }
+        elif view == "detail":
+            return {**base, **_detail(tx, params, settings["version"], now, admin, token, rf_pairs)}
+        elif view in ("list", "overview"):
+            if view == "overview" and not settings["enabled"]:
+                return base
+            return {**base, **_listing(tx, params, settings, admin, token, now)}
+        else:
+            raise ValueError("invalid view")
+    if admin:
+        base["preview"] = stability.preview(now)
+    return base
+
+
+def overview(view, filters, *, admin):
+    """A feature storage fault never makes the RF dashboard unavailable."""
+    try:
+        info = query(
+            view.store.stability,
+            {"view": "overview", "controller": filters.get("controller", "")},
+            admin=admin,
+            now=int(view.clock()),
+        )
+        if info["enabled"] or info["problem"]:
+            return {"ap_availability": info}
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, AttributeError):
+        return {"ap_availability": {"problem": "storage_unavailable"}}
+    return {}
+
+
+def _change(tx, row, data, action, actor, reason, now, key, admin):
+    uid = row["uid"]
+    task = _inspection(tx, row)
+    settings = tx.settings()
+    if data.get("revision") != _revision(row, task, settings["version"]):
+        raise RuntimeError("target changed")
+    if action == "confirm":
+        from .ap_stability_detector import confirm_common
+
+        candidate = row.get("common_candidate")
+        if not candidate or data.get("candidate") != _ref(candidate):
+            raise RuntimeError("candidate changed")
+        confirm_common(tx, candidate, now, actor, reason)
+    elif action == "diagnose":
+        from .ap_stability_actions import request
+
+        if not settings["enabled"] or not settings["deep"]:
+            raise PermissionError("diagnostics disabled")
+        if (
+            row["state"] != "UP"
+            or row.get("common")
+            or row.get("common_candidate")
+            or row.get("exclusion")
+        ):
+            raise RuntimeError("unavailable target")
+        return _job(request(tx, uid, now, actor, key))
+    elif action == "maintenance":
+        kind = data.get("kind")
+        start, end = data.get("start"), data.get("end")
+        if (
+            kind not in PLANNED
+            or type(start) is not int
+            or type(end) is not int
+            or not now <= start < end <= 253402300799
+        ):
+            raise ValueError("invalid maintenance")
+        tx.add(
+            "maintenance",
+            key,
+            dict(
+                uid=uid,
+                at=now,
+                kind=kind,
+                start=start,
+                end=end,
+                reason=reason,
+                actor=actor,
+                approved_by=actor,
+            ),
+        )
+    elif action in ("inspection", "snooze"):
+        if not task or task["state"] in CLOSED:
+            raise RuntimeError("inspection unavailable")
+        update = dict(task, at=now, reason=reason, actor=actor)
+        if action == "snooze":
+            hours = data.get("hours")
+            kind = data.get("snooze_kind", "all")
+            if (
+                type(hours) is not int
+                or hours not in (2, 8, 24, 168)
+                or kind not in ("STATE_DOWN", "UPTIME_RESET", "all")
+            ):
+                raise ValueError("invalid snooze")
+            update.update(snooze_until=now + hours * 3600, snooze_kind=kind)
+        else:
+            state = data.get("state")
+            if state not in ("ack", "working", "done", "exception"):
+                raise ValueError("invalid inspection")
+            if state == "exception" and not admin:
+                raise PermissionError("admin required")
+            update.update(state=state, note=reason)
+            if "assignee" in data:
+                update["assignee"] = _text(data["assignee"], 64, required=False)
+            if state in CLOSED:
+                update.update(closed_at=now, result=reason)
+        tx.put("inspections", row["inspection"], update)
+        tx.add(
+            "events",
+            key,
+            {
+                "at": now,
+                "uid": uid,
+                "incident": row.get("incident"),
+                "kind": action.upper(),
+                **_pick(update, "state actor assignee reason snooze_until"),
+            },
+        )
+    else:
+        raise ValueError("invalid action")
+    return {"ok": True}
+
+
+def mutate(stability, data, *, admin, actor, now, controllers=None):
+    if not isinstance(data, dict) or not isinstance(actor, str) or not actor.strip():
+        raise ValueError("invalid payload")
+    action = data.get("action")
+    if action not in ("inspection", "snooze") and not admin:
+        raise PermissionError("admin required")
+    if action in ("settings", "preview"):
+        changes = data.get("changes")
+        if not isinstance(changes, dict):
+            raise ValueError("invalid settings")
+        if "scopes" in changes:
+            if not isinstance(changes["scopes"], list):
+                raise ValueError("invalid scopes")
+            for scope in changes["scopes"]:
+                if (
+                    not isinstance(scope, dict)
+                    or not isinstance(scope.get("controllers"), list)
+                    or not all(isinstance(item, str) for item in scope["controllers"])
+                    or controllers is not None
+                    and not set(scope["controllers"]) <= set(controllers)
+                ):
+                    raise ValueError("unregistered controller")
+        if action == "preview":
+            return stability.preview(now, changes)
+    reason = _text(data.get("reason"))
+    ident = data.get("request_id")
+    if not isinstance(ident, str) or not re.fullmatch("[a-zA-Z0-9_-]{16,64}", ident):
+        raise ValueError("invalid request id")
+    if action == "settings":
+        version = data.get("version")
+        if type(version) is not int:
+            raise ValueError("invalid version")
+        return stability.configure(
+            changes,
+            version=version,
+            now=now,
+            actor=actor,
+            reason=reason,
+            preview_token=data.get("preview_token", ""),
+            request_id=ident,
+        )
+    key = "http-" + hashlib.sha256((actor + "\0" + ident).encode()).hexdigest()[:32]
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    with stability.write() as tx:
+        receipt = tx.get("receipts", key)
+        if receipt:
+            if receipt.get("digest") != digest:
+                raise RuntimeError("request changed")
+            return receipt["result"]
+        row = _current(_resolve(tx, data.get("ref")), now, tx.settings())
+        if action in ("diagnose", "maintenance", "confirm") and (
+            not _configured_target(tx.settings(), row)
+            or controllers is not None
+            and row.get("controller") not in controllers
+        ):
+            raise RuntimeError("owner changed")
+        result = _change(tx, row, data, action, actor, reason, now, key, admin)
+        tx.add("audit", key, dict(at=now, uid=row["uid"], kind=action, actor=actor, reason=reason))
+        tx.add("receipts", key, dict(at=now, uid=row["uid"], digest=digest, result=result))
+        return result
+
+
+def route(
+    stability,
+    path,
+    payload,
+    *,
+    admin,
+    actor,
+    now,
+    audit,
+    controllers,
+    rf_view=None,
+    writable=True,
+    tray_consent=None,
+):
+    try:
+        if payload is None:
+            params = query_fields(path, (), FIELDS)
+            if "format" in params:
+                audit("ap_availability_export")
+            elif params.get("view") == "detail":
+                audit("ap_availability_detail")
+            pairs = set()
+            if rf_view and params.get("view") == "detail":
+                # Site, wired MAC and owner all have to agree in one current RF publication.
+                # Acquire this snapshot before opening a read transaction.
+                with rf_view.lock:
+                    pairs = {
+                        (rf_view.ap_index[r["id"]], r["controller"])
+                        for r in rf_view.rows
+                        if r.get("freshness") == "observed" and r["id"] in rf_view.ap_index
+                    }
+            result = query(
+                stability,
+                params,
+                admin=admin,
+                now=now,
+                token=rf_view.token if pairs else None,
+                rf_pairs=pairs,
+            )
+            if params.get("view") == "settings":
+                result["tray_consent"] = tray_consent
+                if admin:
+                    result["controllers"] = list(controllers)
+            return 200, {**result, "writable": writable}
+        if path.query or not isinstance(payload, str) or len(payload.encode()) > 8192:
+            raise ValueError("invalid payload")
+        body = json.loads(payload)
+        if not writable:
+            return 409, {"error": "active_writer_required"}
+        audit("ap_availability_request")
+        return 200, mutate(stability, body, admin=admin, actor=actor, now=now, controllers=controllers)
+    except PermissionError:
+        return 403, {"error": "access_denied"}
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        return 400, {"error": "invalid_request"}
+    except RuntimeError:
+        return 409, {"error": "revision_changed"}

@@ -37,7 +37,7 @@ from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
 from .ap_alias_backup import decode_alias_backup, encode_alias_backup
 from . import ap_pin_backup
-from . import hang_web
+from . import hang_web, ap_stability_api
 from .service_config import load_hang_policy, set_hang_pilot
 
 STATIC = Path(__file__).with_name("static")
@@ -307,10 +307,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                 elif self.path in ("/unified.css", "/unified.js"):
                     mime = "text/css" if self.path.endswith(".css") else "text/javascript"
                     self._send(200, (STATIC/self.path[1:]).read_bytes(), mime + "; charset=utf-8")
-                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/portable-backup.js", "/hang-panel.js", "/v15-panels.js"):
+                elif self.path in ("/diagnostic.js", "/diagnostic-dom.js", "/diagnostic-charts.js", "/diagnostic-panels.js", "/portable-backup.js", "/hang-panel.js", "/v15-panels.js", "/ap-availability.js"):
                     self._send(200,(STATIC/self.path[1:]).read_bytes(),"text/javascript; charset=utf-8")
                 elif self.path=="/cli-structure.js":
                     self._send(200,(STATIC/"cli-structure.js").read_bytes(),"text/javascript; charset=utf-8")
+                elif path.path == ap_stability_api.ROUTE:
+                    if not expected or s.role not in ("operator", "admin"):
+                        self._json(403, {"error":"access_denied"})
+                        return
+                    self._json(*ap_stability_api.route(
+                        view.store.stability, path, None, admin=s.role=="admin", actor=s.username, now=int(view.clock()),
+                        audit=lambda event:audit.record(s.username,event), rf_view=view,
+                        controllers=tuple(t.id for t in service_targets or ())))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):
                         self._json(401,{"error":"authentication_required"});return
@@ -524,6 +532,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
                                          ap_note_ref=ap_note_ref)
+                        if expected and s.role in ("operator", "admin"):
+                            result.update(ap_stability_api.overview(active_view, filters, admin=s.role=="admin"))
                         if service_config is not None and s.role in ("operator", "admin"):
                             result.update(hang_web.overview(active_view, service_config.root, service_config.hang_detection))
                         return result
@@ -986,6 +996,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         res=interests.remove(s.username,d["id"],view)
                         audit.record(s.username,"interest_remove",d["id"])
                     self._json(200,res)
+                elif self.path == ap_stability_api.ROUTE:
+                    expected = self._view_id()
+                    s = auth.session(self._token(), view_id=expected)
+                    d = self._form({"csrf","payload"})
+                    if (not expected or s.role not in ("operator", "admin") or not d["csrf"].isascii()
+                            or not hmac.compare_digest(d["csrf"], s.csrf)):
+                        self._json(403, {"error":"access_denied"})
+                        return
+                    self._json(*ap_stability_api.route(
+                        view.store.stability, urlsplit(self.path), d["payload"], admin=s.role=="admin",
+                        actor=s.username, now=int(view.clock()), audit=lambda event:audit.record(s.username,event),
+                        controllers=tuple(t.id for t in service_targets or ())))
                 elif self.path.startswith("/api/v15/"):
                     s=auth.session(self._token(),view_id=self._view_id())
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")

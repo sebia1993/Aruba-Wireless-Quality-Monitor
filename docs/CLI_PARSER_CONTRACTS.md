@@ -111,3 +111,7 @@
 - AP별 단말 표의 열과 단위. [HPE show ap debug client-table](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-dbg-clt-tab.htm)
 - 구형·6 GHz ARM 이웃 표와 마지막 업데이트의 의미. [HPE show ap arm neighbors](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-arm-neighb.htm)
 - 8.10.0.0에서 도입·변경된 명령 목록. [HPE What's New in AOS 8.10.0.0](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/whats-new/8.10.htm)
+
+## AP 가용성 v2.1
+
+Database long의 status와 db_flags, Active details의 roles와 active_flags를 분리합니다. 가동시간은 출처별 초 단위로 보관하며 미측정은 null입니다. Active 누락은 DOWN을 뜻하지 않습니다. [설정과 현장 인수](AP_AVAILABILITY.md)

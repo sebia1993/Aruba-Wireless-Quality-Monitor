@@ -542,6 +542,13 @@ class Maintenance:
                 self.state["status"]="pending_writes";return dict(self.state)
             if level in ("limited","critical"):
                 self.state["status"]="disk_protection";return dict(self.state)
+            if (isinstance(self.store, Store) and self.store.stability.enabled
+                    and now-self.state.get("ap_cleanup_at",-10**12)>=86400
+                    and not self.stop_requested.is_set()):
+                result = self.store.stability.cleanup(now, refresh=True)
+                self.state["ap_cleanup"] = result
+                if result["state"] != "disabled":
+                    self.state["ap_cleanup_at"] = now
             if self.core_only:
                 self.state.update(status="ok",retention="disabled_core_only",archive_retention="disabled")
                 days = self.raw_history_choice.get() if self.raw_history_choice is not None else None

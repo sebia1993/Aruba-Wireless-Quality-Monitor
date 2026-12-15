@@ -202,6 +202,14 @@ class Store:
                 self.recover()
 
     @property
+    def stability(self):
+        from .ap_stability_store import StabilityStore
+        with self.lock:
+            if not hasattr(self, "_stability_store"):
+                self._stability_store = StabilityStore(self)
+            return self._stability_store
+
+    @property
     def hang(self):
         """The single AP-hang repository owned by this running writer."""
         from .hang_store import HangStore

@@ -1,3 +1,28 @@
+# AP 가용성·반복 단절 v2.1 · AWQM 1.0.43 · 2026-12-15
+
+작업 브랜치는 `feature/ap-stability-v21`입니다. 승인 범위는 별도 PR, 후보 및 병합본의 검증, 정식 릴리스와 링크 통지입니다. [설계 차이와 회귀 기록](AP_STABILITY_V21_RECOVERY.md), [운영·복구와 현장 인수표](../AP_AVAILABILITY.md), [릴리스 노트](../releases/v1.0.43.md)를 함께 확인합니다.
+
+| 체크포인트 | 재현할 내용 |
+|---|---|
+| 9bb9b1a1e6a2caf7b3eb3fc760b6427d28e2a73c → 4e6b7b504fa4c62c5c44b299aac99eee8bcd0a08 | T00–01 기준과 파서, Git tree 45ac0c5ff2d9fad504771fa7094c79832c39aa26 |
+| 8460323222ba520bfcf7f7b16e47da00cd9d93df → 7fb5111b216e2a79db84875c356de9778dc2af6a | 별도 작업 트리에서 v1.0.42의 후속 수정까지 통합 |
+| e515ea5e5cfa0c32a4cea05e1679054f889c1ebb → ca812fa953bf85e5ba66370747c3eb9c09a896ba | T02 보존·백업과 독립 검토 후 참조 보호 보강 |
+| 68a137bcd3bcb62befa4bfe3ca3c514183bc94f8 | T03–07 동일 입력, 시계·소유권·공통 사건·단계 완화, 읽기 전용 진단 계약과 알림 |
+| 9088d266bb7985f20bec527cf0ffb26a40db4067 | T08–09 권한과 출력, 브라우저, 대시보드 자산 검사 |
+
+**T10 재현**. 버전 파일만 먼저 올린 시험에서 런처 버전 대조가 실패해 모듈 버전과 일치시켰습니다. 이후 런처 시험과 통합 시험 96건이 통과했습니다. 대시보드 통합 후 브라우저와 API·런타임 88건을 다시 확인했습니다. 최종 결과는 PR의 정확한 HEAD와 Windows 전체 실행으로 식별합니다. 각 실행의 여섯 작업과 두 스트레스 단계, 설치 파일, candidate.json의 SHA를 모두 대조합니다. 검증 전 문서만으로 통과 판정하지 않습니다.
+
+| 인수 ID | 합성 검증 위치 |
+|---|---|
+| A01–13, C01 | test_ap_stability_detector에서 전이, 기간 경계, 초기화 의심과 재발·완화 |
+| A14–17, B01–02, B08–09 | test_aos8, test_service_ap_scope, test_ap_stability_runtime, test_ap_stability_detector에서 4+2 WLC, 2,000 AP, 재생·상충과 양쪽 Engine 입구 |
+| A18–20 | test_ap_stability_detector에서 LLDP 분모와 시각 정밀도, 공통 사건 정정, 계획 작업 |
+| B03–05, C02–05 | test_ap_stability_actions, test_ap_stability_runtime에서 2,000개 중 독립 승격 3개, 예산·CPU·권한·중지, 7일 알림 재생과 캐시 |
+| B06, B10, C06–10 | test_ap_stability_store, test_data_rollback, test_maintenance에서 만료 경계·참조·검증 실패·중단·재시작과 복원 |
+| B07, B09, C09 | test_ap_availability_api, tools.ap_availability_validation에서 HTTPS와 로컬 UI, 권한, 지연 응답, 내보내기, 설정 저장 |
+
+실행 명령은 `python -m unittest discover -s tests -v`, `python -m tools.ap_availability_validation` 및 [기존 Windows 전체 워크플로](../../.github/workflows/windows-build.yml)입니다. 첫 설치·업데이트와 서비스 검증은 Windows 러너에서만 판정합니다. 실장비·신규 상세 명령의 현장 지원·장기 관찰은 FIELD_UNVERIFIED, 실제 Windows 11 트레이·배율은 WINDOWS_TRAY_UNVERIFIED입니다. 본 문서 아래는 이전 작업의 역사적 기록입니다.
+
 # AWQM UI·운영 기능 통합 v1.5 후보 · 2026-12-14 (`feature/ui-001-022-v1.5`)
 
 - **기준(Base) SHA**: `befa7e75b5a345561d59ee961311bf2d9567b49f` (`v1.0.41`, `main` 무변경)

@@ -43,6 +43,7 @@ _ROUTES = {
     "/portable-backup.js": ("portable-backup.js", "text/javascript"),
     "/hang-panel.js": ("hang-panel.js", "text/javascript"),
     "/v15-panels.js": ("v15-panels.js", "text/javascript"),
+    "/ap-availability.js": ("ap-availability.js", "text/javascript"),
     "/diagnostic.js": ("diagnostic.js", "text/javascript"),
     "/unified.css": ("unified.css", "text/css"),
     "/unified.js": ("unified.js", "text/javascript"),

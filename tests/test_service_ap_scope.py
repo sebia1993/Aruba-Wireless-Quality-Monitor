@@ -61,6 +61,17 @@ class ServiceApScopeTests(unittest.TestCase):
         self.assertEqual([r["mode"] for r in all_am.radios], ["Monitor", "AM"])
         self.assertEqual([r["mode"] for r in mixed.radios], ["AP", "AM:6"])
 
+    def test_unknown_radios_do_not_assert_service_or_monitor_mode(self):
+        from awqm.service_ap_scope import is_service_radio
+
+        unknown = snapshot("w1", 1000, model="535", bands=("Unknown", "Off"))
+        for row in unknown.radios:
+            self.assertFalse(is_service_radio(row))
+            self.assertFalse(is_monitor_radio(row))
+        self.assertEqual(merge_radios([unknown])[0], [])
+        self.assertEqual(len(unknown.inventory), 1)
+        self.assertEqual(len(unknown.radios), 2)
+
     def test_engine_persists_and_evaluates_service_only_and_keeps_prior_data(self):
         now = 1000
         clock = lambda: now

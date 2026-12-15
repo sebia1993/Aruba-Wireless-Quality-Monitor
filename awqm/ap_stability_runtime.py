@@ -1,0 +1,556 @@
+"""One passive source adapter for the desktop and service coordinator.
+
+The acquisition layer owns every SSH session. This reader consumes completed
+command attempts only. Never run a command to resolve an uncertain identity.
+"""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+
+from .ap_detail_target import binding_from_physical_id
+from .ap_stability_detector import evaluate
+from .ap_stability_store import digest
+from .collector import MAC
+from .hang_roles import confirmed_md_strict
+from .radio_observation_status import (
+    ACTIVE_COMMAND as ACTIVE,
+    INVENTORY_COMMAND as DB,
+    RADIO_COMMAND as RADIO,
+)
+from .service_ap_scope import is_service_radio, is_monitor_radio, is_wips_model
+from .storage import Store
+
+
+@dataclass(frozen=True)
+class Attempt:
+    controller: str
+    command: str
+    generation: str
+    key: str
+    at: int
+    interval: int
+    due: int
+    state: str
+    role: str
+    host: str
+    epoch: str
+    rows: tuple
+
+    def valid(self, now):
+        return self.state == "success" and self.at <= now <= self.due + 60
+
+    def record(self, scope, now):
+        return dict(
+            controller=self.controller,
+            command=self.command,
+            generation=self.generation,
+            at=self.at,
+            scope=scope,
+            interval=self.interval,
+            next_due=self.due,
+            state=self.state,
+            role=self.role,
+            ingested_at=now,
+            parser_version="aos8-v2.1",
+            completeness=self.state == "success",
+            reason="" if self.state == "success" else self.state,
+        )
+
+
+def _observe(worker, cached, now):
+    """Worker locks also protect SSH. A busy worker cannot advance the deadline."""
+    if not worker.lock.acquire(blocking=False):
+        return cached
+    try:
+        proof = confirmed_md_strict(worker.session)
+        usable = proof and not (worker.blocked or worker.maintenance_requested or worker.schedule.paused)
+        role = (
+            "WLC_VERIFIED"
+            if proof
+            else ("MM_BLOCKED" if worker.blocked == "MM_EXCLUDED" else "ROLE_UNKNOWN")
+        )
+        epoch = digest(list(proof)) if proof else ""
+        generation = f"{worker.instance_id}:{worker.generation}"
+        result = {}
+        for cmd in (DB, ACTIVE, RADIO):
+            reading = worker.outcomes.get(cmd)
+            if not reading or reading.generation != worker.generation:
+                continue
+            at, state = reading.observed_at, reading.status
+            info = (worker.radio_pipeline_snapshot or {}).get("commands", {}).get(cmd, {})
+            skipped = worker.protection_skips.get(cmd)
+            if skipped and skipped[2] == worker.generation and skipped[0] >= at:
+                at, state = skipped[:2]
+            if not usable:
+                state = role if not proof else "blocked"
+            if state == "success" and worker.latest.get(cmd) is not reading:
+                state = "POLL_INCOMPLETE"
+            if state == "success" and not isinstance(reading.data, (list, tuple)):
+                state = "parse_error"
+            key = digest([worker.controller, cmd, generation, reading.run_id, at, state, epoch])
+            previous = cached.get(cmd)
+            if previous and previous.key == key:
+                result[cmd] = previous
+                continue
+            interval = int(info.get("scheduled_interval") or worker.schedule.nominal_interval(cmd, at))
+            due = int(info.get("next_due_at") or at + interval)
+            if due <= at:
+                due = at + interval
+            result[cmd] = Attempt(
+                worker.controller,
+                cmd,
+                generation,
+                key,
+                at,
+                interval,
+                due,
+                state,
+                role,
+                proof[0] if proof else "",
+                epoch,
+                tuple(reading.data) if state == "success" else (),
+            )
+        return result
+    finally:
+        worker.lock.release()
+
+
+def _gap(rows, reason, now):
+    for old in rows:
+        if old["state"] != "UNKNOWN" or old["reason"] != reason:
+            yield dict(
+                uid=old["uid"],
+                site=old["site"],
+                scope=old["scope"],
+                controller=old["controller"],
+                at=max(now, old["at"]),
+                interval=old["interval"],
+                invalidate=True,
+                ingested_at=now,
+                state="UNKNOWN",
+                reason=reason,
+                deadline=now,
+                exclusion="POLL_INCOMPLETE",
+            )
+
+
+def _assemble(tx, scope, sources, now, old_rows, conflicts):
+    """Resolve physical membership once per new inventory, independent of stars."""
+    previous = {r["uid"]: r for r in old_rows}
+    inventory = defaultdict(list)
+    unresolved_names, unresolved_ips = set(), set()
+    known_serials = defaultdict(list)
+    for prior in old_rows:
+        if prior.get("serial") and prior.get("last_valid"):
+            known_serials[prior["serial"]].append(prior["uid"])
+    names, addresses = defaultdict(set), defaultdict(set)
+    modes = defaultdict(set)
+    anchors = defaultdict(list)
+    positive_names, positive_ips = set(), set()
+    serials = defaultdict(set)
+    site = scope["site"]
+    complete = True
+    for controller, frame in sources.items():
+        db = frame[DB]
+        for row in db.rows:
+            mac = row.get("mac") or ""
+            if not MAC.fullmatch(mac) or mac == "00:00:00:00:00:00" or int(mac[:2], 16) & 1:
+                complete = False
+                # No target can be built from a serial or a display name.
+                unresolved_names.add(row.get("name"))
+                if row.get("ip"):
+                    unresolved_ips.add(row["ip"])
+                matches = known_serials.get(row.get("serial"), [])
+                key = digest([db.key, row.get("serial"), row.get("name"), row.get("ip")])
+                tx.add(
+                    "observations",
+                    key,
+                    dict(
+                        scope=scope["scope"],
+                        at=db.at,
+                        controller=controller,
+                        state="UNKNOWN",
+                        reason="IDENTITY_UNRESOLVED",
+                        serial=row.get("serial"),
+                        uid=matches[0] if len(matches) == 1 else None,
+                        name=row.get("name"),
+                        coverage_id=db.key,
+                    ),
+                )
+                continue
+            uid = site + ":" + mac.lower()
+            inventory[uid].append((db, row))
+            names[row["name"]].add(uid)
+            if row.get("ip"):
+                addresses[row["ip"]].add(uid)
+            if row.get("serial"):
+                serials[row["serial"]].add(uid)
+        for row in frame[ACTIVE].rows:
+            roles = row["roles"]
+            if roles == "A" or isinstance(roles, (list, tuple, set, frozenset)) and "A" in roles:
+                anchors[row["name"]].append((controller, row))
+            if row.get("radios") or row.get("band_radios") or "A" in (roles or ()):
+                positive_names.add(row["name"])
+                positive_ips.add(row["ip"])
+        radio = frame.get(RADIO)
+        if radio and radio.valid(now):
+            for row in radio.rows:
+                if is_service_radio(row):
+                    modes[(row["name"], row["ip"])].add("service")
+                elif is_monitor_radio(row):
+                    modes[(row["name"], row["ip"])].add("excluded")
+    samples = []
+    for uid, claims in inventory.items():
+        prior = previous.get(uid, {})
+        observed = max(x.at for x, _ in claims)
+        db, row = max(claims, key=lambda item: item[0].at)
+        name, ip = row["name"], row.get("ip")
+        owners = anchors[name]
+        active = {}
+        reason = ""
+        move = False
+        if (
+            name in unresolved_names
+            or ip in unresolved_ips
+            or len({(r["name"], r.get("ip")) for _, r in claims}) > 1
+            or len({r.get("serial") for _, r in claims if r.get("serial")}) > 1
+            or len({x.controller for x, _ in claims}) != len(claims)
+            or len(names[name]) != 1
+            or len(addresses[ip]) > 1
+            or len(serials[row.get("serial")]) > 1
+            or (row.get("serial") and prior.get("serial") and prior["serial"] != row["serial"])
+            or any("N" in (r.get("db_flags") or "") for _, r in claims)
+        ):
+            reason = "IDENTITY_UNRESOLVED"
+        elif len(owners) > 1 or (owners and owners[0][1]["ip"] != ip):
+            reason = "OWNER_CONFLICT"
+        elif not owners and (name in positive_names or ip in positive_ips):
+            reason = "ACTIVE_CONFLICT"
+        elif owners:
+            owner, active = owners[0]
+            claim = next(((d, r) for d, r in claims if d.controller == owner), None)
+            if not claim or claim[1]["state_normalized"] != "UP":
+                reason = "ACTIVE_CONFLICT"
+            else:
+                db, row = claim
+                move = bool(prior and prior["controller"] != owner)
+                if any(
+                    r["state_normalized"] == "DOWN"
+                    and (not move or d.at > db.at or d.controller != prior.get("controller"))
+                    for d, r in claims
+                ):
+                    reason = "OWNER_CONFLICT"
+        else:
+            owner = prior.get("controller")
+            candidates = [
+                (d, r)
+                for d, r in claims
+                if d.controller == owner
+                or (not owner and r.get("switch_ip") and r.get("switch_ip") == d.host)
+            ]
+            if len(candidates) != 1 or any(r["state_normalized"] != "DOWN" for _, r in claims):
+                reason = "OWNER_UNCONFIRMED"
+            else:
+                db, row = candidates[0]
+                if row.get("switch_ip") and row["switch_ip"] != db.host:
+                    reason = "OWNER_CONFLICT"
+        if (
+            row.get("switch_ip")
+            and row["switch_ip"] != db.host
+            and any(f[DB].host == row["switch_ip"] for f in sources.values())
+        ):
+            reason = "OWNER_CONFLICT"
+        flags = row.get("db_flags") or ""
+        peer_flags = set().union(*(r.get("db_flags") or "" for _, r in claims))
+        if "X" in peer_flags:
+            reason = "MAINTENANCE_MODE"
+        classes = modes[(name, ip)]
+        if any(is_wips_model(r.get("model")) for _, r in claims):
+            service = "excluded"
+        elif "service" in classes or active.get("radios") or active.get("band_radios"):
+            service = "service"
+        elif "excluded" in classes:
+            service = "excluded"
+        elif (
+            prior.get("service") == "service"
+            and (
+                now - prior.get("service_at", 0) <= 7 * 86400
+                # A disconnected AP has no new radio rows. Only carry an
+                # uninterrupted, independently confirmed DOWN over day seven.
+                or (
+                    prior.get("state") == row["state_normalized"] == "DOWN"
+                    and observed <= prior["deadline"]
+                    and prior.get("epoch") == db.epoch
+                    and prior.get("controller") == db.controller
+                    and prior.get("model") == row.get("model")
+                )
+            )
+        ):
+            service = "service"
+        else:
+            service = "unclassified"
+        if service != "service" or peer_flags.intersection("DUL") or "S" in flags:
+            reason = reason or ("SERVICE_UNVERIFIED" if service != "excluded" else "OUT_OF_SCOPE")
+        if reason and service != "excluded":
+            complete = False
+        if uid in conflicts:
+            reason = "SCOPE_CONFLICT"
+            complete = False
+        if not prior:
+            other = tx.get("watermarks", uid)
+            if other and other["scope"] != scope["scope"]:
+                reason = "SCOPE_CONFLICT"
+        sample = dict(
+            uid=uid,
+            site=site,
+            scope=scope["scope"],
+            at=observed,
+            observed_at=db.at,
+            ingested_at=now,
+            state="UNKNOWN" if reason else row["state_normalized"],
+            name=name,
+            ip=ip,
+            group=row.get("group"),
+            serial=row.get("serial") or prior.get("serial"),
+            model=row.get("model"),
+            controller=db.controller,
+            generation=db.generation,
+            uptime=row.get("uptime_seconds"),
+            uptime_source=row.get("uptime_source"),
+            uptime_verified=scope["uptime_verified"],
+            db_flags=flags,
+            active_flags=active.get("active_flags") or "",
+            epoch=db.epoch,
+            service=service,
+            service_at=observed if classes or active.get("radios") else prior.get("service_at", 0),
+            trusted=not reason,
+            break_continuity=bool(prior and prior.get("epoch") != db.epoch and not move),
+            moved=move,
+            reason=reason,
+            interval=db.interval,
+            deadline=db.due + 60,
+            coverage_id=db.key,
+            exclusion="MAINTENANCE_MODE" if "X" in peer_flags else "",
+        )
+        samples.append(sample)
+    missing = [r for uid, r in previous.items() if uid not in inventory]
+    if complete and not missing:
+        eligible = [s for s in samples if s["service"] == "service"]
+        counts = Counter(s["controller"] for s in eligible)
+        groups = Counter(s["group"] for s in eligible if s["group"])
+        for s in eligible:
+            s.update(controller_total=counts[s["controller"]], group_total=groups.get(s["group"]))
+    else:
+        for s in samples:
+            s.update(controller_total=None, group_total=None)
+    samples.extend(_gap(missing, "INVENTORY_MISSING", now))
+    return samples
+
+
+class StabilityRuntime:
+    def __init__(self, store):
+        self.store = store
+        self.cache = {}
+        self.last = {}
+        self.next_dispatch = 0
+        self.membership = None
+        self.inventory_signature = None
+        self.conflicts = set()
+        self.publish = None
+
+    def _scope(self, tx, scope, sources, now, problem):
+        name = scope["scope"]
+        for frame in sources.values():
+            for cmd in (DB, ACTIVE):
+                attempt = frame.get(cmd)
+                if attempt:
+                    tx.add("coverage", attempt.key, attempt.record(name, now))
+        old = tx.get("peers", name, {})
+        if problem:
+            if old.get("state") != problem:
+                evaluate(tx, _gap(tx.rows("watermarks", scope=name), problem, now), now)
+                tx.put("peers", name, dict(at=now, state=problem, scope=name))
+            return
+        stamps = [frame[DB].at for frame in sources.values()]
+        snapshot = digest([frame[DB].key for frame in sources.values()])
+        if old.get("snapshot") == snapshot:
+            # Active refreshes cannot confirm or extend DOWN. A new positive
+            # claim can invalidate it without inventing a recovery.
+            positives = [
+                r
+                for f in sources.values()
+                for r in f[ACTIVE].rows
+                if r.get("radios") or r.get("band_radios") or "A" in (r.get("roles") or ())
+            ]
+            names, ips = {r["name"] for r in positives}, {r["ip"] for r in positives}
+            down = tx.rows("watermarks", scope=name, state="DOWN")
+            evaluate(
+                tx,
+                _gap((r for r in down if r["name"] in names or r["ip"] in ips), "ACTIVE_CONFLICT", now),
+                now,
+            )
+            if self.conflicts:
+                evaluate(
+                    tx,
+                    _gap(
+                        (r for r in tx.rows("watermarks", scope=name) if r["uid"] in self.conflicts),
+                        "SCOPE_CONFLICT",
+                        now,
+                    ),
+                    now,
+                )
+            return
+        if max(stamps) - min(stamps) > scope["skew"]:
+            # Allow the next peer its scheduled slot. A late peer cannot
+            # silently extend its own original deadline.
+            if now <= max(stamps) + scope["skew"]:
+                return
+            evaluate(tx, _gap(tx.rows("watermarks", scope=name), "PEER_SKEW", now), now)
+            tx.put("peers", name, dict(at=now, state="PEER_SKEW", scope=name))
+            return
+        if min(stamps) < old.get("at", 0):
+            if max(stamps) < old["at"] and old.get("state") == "success":
+                evaluate(tx, _gap(tx.rows("watermarks", scope=name), "CLOCK_REVERSED", now), now)
+                tx.put("peers", name, dict(at=now, state="CLOCK_REVERSED", scope=name))
+            return
+        batch = _assemble(tx, scope, sources, now, tx.rows("watermarks", scope=name), self.conflicts)
+        if (
+            old and old.get("at", 0) < tx.settings().get("analysis_since", 0)
+        ) or self.store.stability.problem:
+            for sample in batch:
+                sample["break_continuity"] = True
+        evaluate(tx, batch, now)
+        tx.put("peers", name, dict(at=max(stamps), scope=name, snapshot=snapshot, state="success"))
+
+    def port_lookup(self, uid, now):
+        binding = binding_from_physical_id(uid)
+        for worker in self.workers.values():
+            if not worker.ap_ports or not confirmed_md_strict(worker.session):
+                continue
+            frame = worker.validated_detail_frame(now, blocking=False)
+            for (_, key), item in (frame or {}).get("d07", {}).items():
+                if key == binding:
+                    return dict(
+                        uid=uid,
+                        at=item["received_at"],
+                        controller=worker.controller,
+                        approved=True,
+                        verified=True,
+                        port_change=any(
+                            p.get("counter_boundary_hint") == "reported_port_context_changed"
+                            for p in item["ports"]
+                        ),
+                    )
+        return None
+
+    def tick(self, workers, now):
+        if not isinstance(self.store, Store) or not self.store.stability.enabled:
+            self.last.clear()
+            return
+        self.workers = workers
+        ledger = self.store.stability
+        if not self.store.observation_writes_allowed():
+            ledger.problem = "DISK_PROTECTION"
+            self.last.clear()
+            return
+        if ledger.problem:
+            self.last.clear()
+        with ledger.read() as tx:
+            policy = tx.settings()
+        groups = []
+        for scope in policy["scopes"]:
+            sources = {}
+            issue = ""
+            for name in scope["controllers"]:
+                frame = _observe(workers[name], self.cache.get(name, {}), now) if name in workers else {}
+                self.cache[name] = sources[name] = frame
+                for cmd in (DB, ACTIVE):
+                    item = frame.get(cmd)
+                    if item and item.at < policy.get("analysis_since", 0):
+                        issue = "AWAITING_NEW_ATTEMPT"
+                    elif not item or not item.valid(now):
+                        issue = (
+                            item.state
+                            if item and item.state != "success"
+                            else "STALE"
+                            if item
+                            else "PEER_MISSING"
+                        )
+            db_times = [f[DB].at for f in sources.values() if DB in f]
+            skew_late = bool(
+                db_times
+                and now > max(db_times) + scope["skew"]
+                and max(db_times) - min(db_times) > scope["skew"]
+            )
+            signature = (
+                policy["version"],
+                issue,
+                skew_late,
+                tuple(f[c].key for f in sources.values() for c in (DB, ACTIVE) if c in f),
+            )
+            groups.append((scope, sources, issue, signature))
+        # Resolve site-wide claims before the first per-cluster transaction.
+        # Refresh the index only on receipt, expiry or a scope change.
+        index_key = (
+            policy["version"],
+            tuple(
+                (n, f[DB].key)
+                for _, src, _, _ in groups
+                for n, f in src.items()
+                if DB in f and f[DB].valid(now)
+            ),
+        )
+        if index_key != self.inventory_signature:
+            seen = {}
+            conflicts = set()
+            for scope, sources, _, _ in groups:
+                for frame in sources.values():
+                    if DB not in frame or not frame[DB].valid(now):
+                        continue
+                    for r in frame[DB].rows:
+                        if r.get("mac"):
+                            uid = scope["site"] + ":" + r["mac"].lower()
+                            if seen.setdefault(uid, scope["scope"]) != scope["scope"]:
+                                conflicts.add(uid)
+            if conflicts != self.conflicts:
+                self.last.clear()
+            self.inventory_signature = index_key
+            self.conflicts = conflicts
+        if self.membership != policy["scopes"]:
+            membership = {(s["site"], s["scope"], c) for s in policy["scopes"] for c in s["controllers"]}
+            with ledger.write() as tx:
+                if tx.settings() != policy:
+                    return
+                withdrawn = (
+                    r
+                    for r in tx.rows("watermarks")
+                    if (r["site"], r["scope"], r["controller"]) not in membership
+                )
+                evaluate(
+                    tx, (dict(g, service="excluded") for g in _gap(withdrawn, "SCOPE_REMOVED", now)), now
+                )
+            self.membership = policy["scopes"]
+        for scope, sources, issue, signature in groups:
+            if signature == self.last.get(scope["scope"]):
+                continue
+            with ledger.write() as tx:
+                if tx.settings() != policy:
+                    return
+                if ledger.problem:
+                    # Invalidate the last assessment before examining the cache.
+                    # A new sample from this pulse can still set a fresh baseline.
+                    marks = tx.rows("watermarks", scope=scope["scope"])
+                    gaps = (
+                        dict(gap, at=mark["at"])
+                        for mark in marks
+                        for gap in _gap([mark], "STORAGE_GAP", now)
+                    )
+                    evaluate(tx, gaps, now)
+                self._scope(tx, scope, sources, now, issue)
+            self.last[scope["scope"]] = signature
+        if now >= self.next_dispatch:
+            from .ap_stability_actions import dispatch
+
+            dispatch(ledger, now, publish=self.publish, port_lookup=self.port_lookup)
+            self.next_dispatch = now + 10
+        ledger.problem = ""

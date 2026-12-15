@@ -930,6 +930,9 @@ class DesktopWindow:
             self.tray_icon.show_alert(payload["title"], payload["text"], timeout_ms=10000, info_flags=2)
             return
         self._last_balloon_fragment = None
+        if event.get("kind") == "ap_stability":
+            self.tray_icon.show_alert("AWQM AP 가용성", event["status"], timeout_ms=10000, info_flags=2)
+            return
         text = event["id"] + " · " + event["status"] + " (수집 상태)"
         self.tray_icon.show_alert("AWQM 수집 알림", text, timeout_ms=10000, info_flags=2)
 

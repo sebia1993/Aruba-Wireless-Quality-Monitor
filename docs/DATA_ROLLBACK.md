@@ -60,3 +60,7 @@ Hosted regression tests simulate rename failures and use synthetic data;
 actual Windows SCM/account, NTFS behavior, and full-scale recovery timing
 remain unqualified. A full config/secrets rollback is deliberately not
 automatic. No actual site rollback is executed in CI.
+
+## AP 가용성 v2.1
+
+AP 전용 원장은 core.db의 일부입니다. 서비스 복원 전에 최신 기록을 별도 보전하고 격리 사본에서 기능 버전, 이력과 참조를 대조합니다. AP 정리 백업만으로 프로그램과 서비스 전체를 복원할 수 없습니다. [설정과 현장 인수](AP_AVAILABILITY.md)

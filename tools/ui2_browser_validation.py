@@ -103,7 +103,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.locator('#obs-hub .obs-tabs button[role="tab"]')).to_have_text(["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
             if view == "incidents":
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 행 사건", "공통 원인 분석", "수동 조사"])
+                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 가용성", "AP 행 사건", "공통 원인 분석", "수동 조사"])
                 expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
                 expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)

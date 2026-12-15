@@ -604,6 +604,79 @@
       "expected_count": null,
       "expected_reason": "TABLE_ROW_COUNT_MISMATCH",
       "expected_warnings": []
+    },
+    {
+      "id": "db_stability_evidence_01",
+      "file": "db_stability_evidence_01.txt",
+      "command": "show ap database long",
+      "format_family": "aos8_database_long",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm",
+        "https://arubanetworking.hpe.com/techdocs/VSG/docs/035-campus-migrate/esp-campus-migrate-072-aos8to10-discovery/"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Invented AP identifiers and command-specific flags; no production capture",
+        "Blank optional cells and conflicting flag legends deliberately retained"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": [],
+      "expected_evidence": [
+        {
+          "name": "LAB-AP-14",
+          "mac": null,
+          "state_normalized": "UP",
+          "uptime_seconds": 45,
+          "uptime_source": "database_status",
+          "db_flags": "r,p,T,t,D,U,1+"
+        },
+        {
+          "name": "LAB-AP-15",
+          "state_normalized": "DOWN",
+          "uptime_seconds": null,
+          "uptime_source": null,
+          "db_flags": ""
+        }
+      ]
+    },
+    {
+      "id": "active_stability_evidence_01",
+      "file": "active_stability_evidence_01.txt",
+      "command": "show ap active details",
+      "format_family": "aos8_active_6ghz_related_filter",
+      "source_urls": [
+        "https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-active-details.htm",
+        "https://arubanetworking.hpe.com/techdocs/ArubaOS/oxygen/AOS-8%20Command%20Line%20Interface%20Guide/s/show-ap-active-6ghz.html"
+      ],
+      "fixture_kind": "synthetic_transport",
+      "transformations": [
+        "Invented AP identifiers and command-specific flags; no production capture",
+        "Blank optional cells and conflicting flag legends deliberately retained"
+      ],
+      "expected_status": "parsed",
+      "expected_count": 2,
+      "expected_reason": null,
+      "expected_warnings": [],
+      "expected_evidence": [
+        {
+          "name": "LAB-AP-14",
+          "roles": [
+            "U"
+          ],
+          "uptime_seconds": 879,
+          "uptime_source": "active_uptime",
+          "active_flags": "r,p,T,t,D,1+"
+        },
+        {
+          "name": "LAB-AP-15",
+          "roles": [],
+          "uptime_seconds": null,
+          "uptime_source": null,
+          "active_flags": ""
+        }
+      ]
     }
   ]
 }

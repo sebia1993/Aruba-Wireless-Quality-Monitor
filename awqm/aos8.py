@@ -265,7 +265,11 @@ def inventory(text, *, context: ParseContext | None = None):
     return schema_records(parsed.rows, parsed.diagnostics, _inventory_record)
 
 
-_UPTIME_PART = re.compile(r"(\d+)\s*([dhms])", re.I)
+_UPTIME_PART = re.compile(r"([0-9]{1,12})\s*([dhms])", re.I)
+_UPTIME_TEXT = re.compile(
+    r"[0-9]{1,12}\s*[dhms](?:(?:\s*:\s*|\s*)[0-9]{1,12}\s*[dhms]){0,3}", re.I
+)
+_AP_DB_STATE = re.compile(r"^(up|down)(?:\s|$)", re.I)
 
 
 def parse_uptime_seconds(raw) -> int | None:
@@ -277,23 +281,19 @@ def parse_uptime_seconds(raw) -> int | None:
     if not isinstance(raw, str):
         return None
     s = raw.strip()
-    if not s or missing(s):
+    if not s or len(s) > 128 or missing(s):
         return None
-    low = s.lower()
-    if low.startswith("down"):
-        return None
-    if low.startswith("up"):
-        s = s[2:].strip()
-        if not s:
+    state = _AP_DB_STATE.match(s)
+    if state:
+        if state[1].lower() == "down":
             return None
-    # Allow compact colon/space-separated d/h/m/s segments only (reject arbitrary prose)
-    compact = re.sub(r"[\s:]+", "", s)
-    if not re.fullmatch(r"(?:\d+[dhms])+", compact, re.I):
+        s = s[state.end():].strip()
+    if not _UPTIME_TEXT.fullmatch(s):
         return None
     units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
     total = 0
     seen = set()
-    for val_s, unit in _UPTIME_PART.findall(compact):
+    for val_s, unit in _UPTIME_PART.findall(s):
         u = unit.lower()
         if u in seen:
             return None
@@ -307,10 +307,16 @@ def _inventory_record(row, optional):
     wired = row.get("wired mac address")
     if missing(row["status"]) and row["status"].lower() != "down":
         raise ParseError("AP status empty", drop_reason="REQUIRED_FIELD_EMPTY")
+    status = row["status"]
+    state = _AP_DB_STATE.match(status)
+    state_normalized = state[1].upper() if state else "UNKNOWN"
+    uptime = parse_uptime_seconds(status) if state_normalized == "UP" else None
     return dict(name=required(row["name"]), group=optional.text(row.get("group")), model=optional(row.get("ap type")),
                 ip=optional(address, ip), mac=optional(wired, mac), status=row["status"], flags=row.get("flags"),
                 switch_ip=optional(row.get("switch ip"), ip), standby_ip=optional(row.get("standby ip"), ip),
-                serial=optional(row.get("serial #")), uptime_seconds=parse_uptime_seconds(row.get("status")))
+                serial=optional(row.get("serial #")), state_normalized=state_normalized,
+                db_flags=row.get("flags"), uptime_seconds=uptime,
+                uptime_source="database_status" if uptime is not None else None)
 
 
 def _legacy_active_bands(row, optional):
@@ -394,10 +400,12 @@ def _active_record(row, optional):
         channel, width = channel_info(raw_channel)
         radios.append(dict(radio_id=int(slot[1]), band=band(match[1]), channel=channel, width=width,
                            clients=clients))
+    uptime = parse_uptime_seconds(row.get("uptime"))
     return dict(name=required(row["name"]), ip=ip(required(row["ip address"])),
                 roles=sorted(roles), radios=radios, group=optional.text(row.get("group")), flags=row.get("flags"),
                 outer_ip=optional(row.get("outer ip"), ip), band_radios=_legacy_active_bands(row, optional),
-                uptime_seconds=parse_uptime_seconds(row.get("uptime")))
+                active_flags=row.get("flags"), uptime_seconds=uptime,
+                uptime_source="active_uptime" if uptime is not None else None)
 
 
 def associations(text, *, context: ParseContext | None = None):

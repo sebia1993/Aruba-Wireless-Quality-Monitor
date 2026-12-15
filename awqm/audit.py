@@ -31,7 +31,7 @@ EVENTS = EVENTS | {
     "hang_role_recheck", "hang_connection_probe", "hang_host_trust",
     "rf_policy_changed", "area_updated", "ap_reboot_requested", "ap_reboot_executed",
     "ap_reboot_resolved", "control_account_updated", "collection_policy_changed",
-    "comparison_export",
+    "comparison_export", "ap_availability_detail", "ap_availability_export", "ap_availability_request",
 }
 
 class AuditLog:

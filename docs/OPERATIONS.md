@@ -59,3 +59,7 @@ If configured scope changes or the DB is lost, stop service and use an
 authorized configuration reconciliation/restore procedure; do not bypass it
 by deleting both files. Actual Windows ACL/SCM and WLC field operation remain
 unverified by hosted CI. Tests use invented controllers and local HTTPS.
+
+## AP 가용성 v2.1
+
+AP 이력은 90일, 상세 자료는 30일이 기본입니다. 자동 정리와 RF 보존 정책은 각자 승인합니다. [설정과 현장 인수](AP_AVAILABILITY.md)
