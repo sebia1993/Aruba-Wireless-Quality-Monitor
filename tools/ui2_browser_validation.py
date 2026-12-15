@@ -83,7 +83,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.locator("#diag-wlc-filter")).to_be_visible()
             if view == "settings":
                 expect(page.locator("#settings-tabs button[data-settings-tab]")).to_have_text([
-                    "장비 및 계정", "그룹·구역 관리", "수집 관리", "품질 판단 설정", "데이터 관리"])
+                    "장비 및 계정", "수집 관리", "품질 판단 설정", "데이터 관리"])
             expect(page.locator("#nav button[aria-current=page]")).to_have_attribute("data-view", {"noc": "overview", "operations": "settings", "incidents": "observations", "diagnostics": "settings"}.get(view, view))
             if view == "overview":
                 expect(page.locator("#content .ui-kpi")).to_have_count(5)
@@ -92,7 +92,7 @@ def check_layout(browser, url, output, size, scale, theme):
                 # cards and controls remain available in explicit detail mode.
                 expect(page.locator("#content .operator-noc-signal")).to_be_visible()
                 expect(page.locator("#content .ui-kpi")).to_have_count(0)
-                assert page.locator("#content .operator-noc-card").count() <= 8
+                assert page.locator("#content .operator-noc-card").count() <= 12
                 expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "false")
                 page.locator("#noc-detail-mode").click()
                 expect(page.locator("#noc-detail-mode")).to_have_attribute("aria-pressed", "true")

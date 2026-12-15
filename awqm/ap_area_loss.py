@@ -30,7 +30,6 @@ class APAreaLoss:
     MAX_DISPLAY = 660
     INTERMITTENT_WINDOW = 24 * 60 * 60
     INTERMITTENT_THRESHOLD = 2
-    INTERMITTENT_HISTORY_CAP = 64
     WARNING_HISTORY_CAPACITY = 128
 
     def __init__(self):
@@ -142,8 +141,9 @@ class APAreaLoss:
 
     def _record_transitions(self, prior, current, stamp, coherent, consecutive):
         previous, self._transitions = self._transitions, {}
-        if not coherent:
+        if not consecutive:
             self._warning_history.clear()
+        if not coherent:
             return
         if self._warning_history:
             names = current[3]
@@ -156,9 +156,16 @@ class APAreaLoss:
             before = prior[2].get(mac)
             if before is None or prior[3].get(mac) != current[3][mac]:
                 continue
-            stamps = tuple(t for t in previous.get(mac, ()) if stamp - t <= self.INTERMITTENT_WINDOW)
+            # One transition per distinct observation second. Keep the entire
+            # rolling day, including its boundary, even for heavily flapping APs.
+            stamps = previous.get(mac)
+            if stamps:
+                while stamps and stamp - stamps[0] > self.INTERMITTENT_WINDOW:
+                    stamps.popleft()
             if consecutive and before[1] != up:
-                stamps = (*stamps, stamp)[-self.INTERMITTENT_HISTORY_CAP:]
+                if stamps is None:
+                    stamps = deque()
+                stamps.append(stamp)
                 name = current[3].get(mac)
                 if len(stamps) >= self.INTERMITTENT_THRESHOLD and safe_ap_loss_name(name):
                     self._warning_history.append((mac, name, stamp))
@@ -170,9 +177,11 @@ class APAreaLoss:
         with self._lock:
             if type(now) is not int or self._last is None or not 0 <= now - self._last <= self.MAX_GAP:
                 return None
-            stamps = tuple(t for t in self._transitions.get(mac, ()) if now - t <= self.INTERMITTENT_WINDOW)
-            if len(stamps) >= self.INTERMITTENT_THRESHOLD:
-                return len(stamps), stamps[-1]
+            stamps = self._transitions.get(mac)
+            if stamps:
+                count = sum(now - t <= self.INTERMITTENT_WINDOW for t in stamps)
+                if count >= self.INTERMITTENT_THRESHOLD:
+                    return count, stamps[-1]
             return None
 
     def has_recent_intermittent(self, now):

@@ -788,6 +788,7 @@ class Profiles:
                 db.execute("DELETE FROM memory_collection_off WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM wan_slow_links WHERE host NOT IN (SELECT host FROM profiles)")
                 db.execute("DELETE FROM paused_collection WHERE host NOT IN (SELECT host FROM profiles)")
+                db.execute("DELETE FROM device_roles WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, username, replace=True)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)
@@ -918,6 +919,7 @@ class Profiles:
                         revision=excluded.revision, credential=excluded.credential""",
                     (profile.id, profile.host, profile.username, profile.fingerprint, profile.known_hosts,
                      revision, encrypted))
+                db.execute("DELETE FROM device_roles WHERE host NOT IN (SELECT host FROM profiles)")
                 _store_default_account(db, profile.username)
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)
@@ -962,6 +964,7 @@ class Profiles:
                 db.execute("DELETE FROM wlc_account_exceptions WHERE id=?", (id,))
                 db.execute("DELETE FROM wan_slow_links WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM paused_collection WHERE host IN (SELECT host FROM profiles WHERE id=?)",(id,))
+                db.execute("DELETE FROM device_roles WHERE host IN (SELECT host FROM profiles WHERE id=?)", (id,))
                 db.execute("DELETE FROM profiles WHERE id=?", (id,))
                 display_settings.discard_changed_groups(db)
                 display_settings.discard_changed_wlc_sites(db)

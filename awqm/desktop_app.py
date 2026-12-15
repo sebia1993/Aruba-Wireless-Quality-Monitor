@@ -211,7 +211,7 @@ def hide_own_console():
     kernel = ctypes.windll.kernel32
     processes = (wintypes.DWORD * 4)()
     count = kernel.GetConsoleProcessList(processes, len(processes))
-    if count < 1 or count > 2 or os.getpid() not in tuple(processes[:count]):
+    if count != 1 or processes[0] != os.getpid():
         return
     kernel.GetConsoleWindow.restype = wintypes.HWND
     hwnd = kernel.GetConsoleWindow()

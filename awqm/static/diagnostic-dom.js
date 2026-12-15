@@ -82,9 +82,13 @@ window.AwqmDiagnosticDom = (() => {
       const tokens = observationColumns[key].split(" ");
       const ids = tokens.map(token => token.replace(/^[+-]/, ""));
       const optional = tokens.filter(token => !token.startsWith("+")).map(token => token.replace(/^-/, ""));
+      // Accept complete pre-removal AP backups, then project onto today's columns.
+      const legacyMetrics = key === "obs-ap" && spec.order.includes("metrics");
+      if (legacyMetrics) {ids.push("metrics"); optional.push("metrics");}
       if (spec.order.length !== ids.length || !spec.order.every(id => ids.includes(id)) ||
           !spec.hidden.every(id => optional.includes(id))) return null;
-      result[key] = {version: 1, order: [...spec.order], hidden: [...spec.hidden]};
+      const keep = id => !legacyMetrics || id !== "metrics";
+      result[key] = {version: 1, order: spec.order.filter(keep), hidden: spec.hidden.filter(keep)};
     }
     return result;
   }
@@ -306,7 +310,8 @@ window.AwqmDiagnosticDom = (() => {
       editor = null;
       const current = opener.isConnected ? opener :
         [...document.querySelectorAll(".column-settings")].find(b => b.dataset.schema === key && b.getClientRects().length);
-      current?.focus({preventScroll: true});
+      // The close event can run after the operator has focused another control.
+      if (document.activeElement === document.body) current?.focus({preventScroll: true});
     };
     draw();
     actions.append(reset, cancel, save);

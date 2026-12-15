@@ -249,18 +249,20 @@ class UiUxImprovementsTests(unittest.TestCase):
         self.assertNotIn("최대 사용률 / 간섭률 / NF", diagnostic_js)
         # Additional #3: remove unidentified raw observation box
         self.assertNotIn("물리 식별 미확정 · 출처별 원본 관측", diagnostic_js)
-        # Additional #4: --noconsole Windows builds
+        # Hide the GUI console early while retaining redirected CLI output and terminal input.
         portable_yml = (REPO_ROOT / ".github/workflows/windows-portable.yml").read_text(encoding="utf-8")
         build_yml = (REPO_ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
-        self.assertIn("--noconsole --onefile", portable_yml)
-        self.assertIn("--noconsole --hidden-import", build_yml)
+        self.assertIn("--hide-console hide-early --onefile", portable_yml)
+        self.assertIn("--hide-console hide-early --hidden-import", build_yml)
         # Additional #5: Down AP 전체 & 업다운 반복 filter
         self.assertIn("Down AP 전체", diagnostic_js)
         self.assertIn("업다운 반복", diagnostic_js)
         # Additional #6: cluster alignment tolerances & 2-node cluster preservation
         from awqm import cluster
-        self.assertEqual(cluster.PEER_ALIGNMENT, 180)
-        self.assertEqual(cluster.MEMBERSHIP_MAX_AGE, 300)
+        self.assertEqual(cluster.PEER_ALIGNMENT, 30)
+        self.assertEqual(cluster.MEMBERSHIP_MAX_AGE, 120)
+        self.assertGreater(cluster.PEER_DISPLAY_ALIGNMENT, cluster.PEER_ALIGNMENT)
+        self.assertGreater(cluster.MEMBERSHIP_DISPLAY_GRACE, cluster.MEMBERSHIP_MAX_AGE)
 
     def test_ap_area_loss_initial_down_excluded_and_flapping_counted(self):
         from awqm.ap_area_loss import APAreaLoss

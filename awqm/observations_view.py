@@ -1225,9 +1225,18 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             continue
         if quick == "high_utilization" and (reading["utilization"] is None or reading["utilization"] < UTILIZATION_DANGER):
             continue
-        if quick == "intermittent" and not ap.get("intermittent_reference"):
-            continue
+        # A quick filter needs evidence before ordering, totals and pagination.
+        # Other views still resolve it lazily, only for displayed rows.
+        intermittent = None
+        if quick == "intermittent":
+            if not intermittent_enabled or ap_display_id in paused_aps:
+                continue
+            intermittent = _ap_intermittent_reference(ap, ap_intermittent, now)
+            if intermittent is None:
+                continue
         item = {k: v for k, v in ap.items() if not k.startswith("_") and k != "physical_id"}
+        if intermittent is not None:
+            item["intermittent_reference"] = intermittent
         if ap["_wlc_move_reference"] and ap_display_id not in paused_aps:
             item["wlc_move_reference"] = ap["_wlc_move_reference"]
         item["operator_reading"] = reading
@@ -1347,7 +1356,8 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                     reference = _ap_loss_reference(ap, ap_loss, now)
                     if reference is not None:
                         row["loss_reference"] = reference
-                if intermittent_enabled and (reference := _ap_intermittent_reference(ap, ap_intermittent, now)):
+                if (intermittent_enabled and quick != "intermittent"
+                        and (reference := _ap_intermittent_reference(ap, ap_intermittent, now))):
                     row["intermittent_reference"] = reference
     if callable(ap_note_ref):
         for row in displayed:

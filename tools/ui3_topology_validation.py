@@ -57,12 +57,13 @@ def validate(page, sizes):
           items.every(el => [...el.children].every(line => line.scrollWidth <= line.clientWidth + 1 &&
             line.getBoundingClientRect().right <= el.getBoundingClientRect().right &&
             line.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom) &&
-            el.children.length === 3 && el.querySelector('.wlc-line strong').clientWidth > 8 &&
+            el.querySelector('.wlc-host-line strong').clientWidth > 8 &&
+            el.querySelectorAll(':scope > .cmd-status-bar[role=button]').length === 1 &&
             el.querySelector('.wlc-values').textContent.includes('MEM 미수집') &&
             el.querySelectorAll(':scope > .wlc-card-summary').length === 1),
         documentFits:document.documentElement.scrollWidth <= innerWidth+1,
         geometry:items.map(el=>({scope:el.dataset.controller, width:el.getBoundingClientRect().width,
-            hostnameWidth:el.querySelector('.wlc-line strong').clientWidth,
+            hostnameWidth:el.querySelector('.wlc-host-line strong').clientWidth,
             values:el.querySelector('.wlc-values').textContent,
             children:[...el.children].map(line=>({name:line.className,
                 overflow:line.scrollWidth-line.clientWidth,
@@ -84,7 +85,7 @@ def validate(page, sizes):
         if group["type"] == "cluster":
             assert group["role"] == "Leader" and group["columns"] == 2, result
         if group["type"] == "ha":
-            assert group["role"] == "설정 Active" and group["columns"] == 1, result
+            assert group["role"] == "Active" and group["columns"] == 1, result
     if 4 in sizes and 2 in sizes:
         widths = {g["type"]: g["width"] for g in result["layout"]}
         assert abs(widths["cluster"] - 2 * widths["ha"] - 12) < 1, result
@@ -93,6 +94,53 @@ def validate(page, sizes):
     expect(page.locator("#evidence")).to_contain_text("논리 멤버십")
     if sizes[0] == 4:
         expect(page.locator("#evidence tbody tr")).to_have_count(3)
+
+
+def verify_cluster_rename(page):
+    data = fixture((3, 2))
+    # A legacy HA group can own the generated cluster ID, even with different case.
+    existing = {"id": "CL-WLC-01", "type": "ha", "name": "HA",
+                "members": [{"controller": "WLC-04", "role": "Active"},
+                            {"controller": "WLC-05", "role": "Standby"}]}
+    request = page.evaluate("""async ([data, existing]) => {
+        let write;
+        window.awqmDeviceApi = async req => {
+            if (req.action === "display_groups") return {groups:[existing],revision:"original"};
+            write = req;
+        };
+        const prompt = window.prompt;
+        try {
+            window.prompt = () => "Renamed";
+            const panel = AwqmUnified.controllers(data,()=>{});
+            await panel.querySelector('.cluster-rename-btn').onclick();
+            return write;
+        } finally {
+            window.prompt = prompt;
+            delete window.awqmDeviceApi;
+        }
+    }""", [data, existing])
+    assert request["action"] == "set_display_groups" and request["revision"] == "original"
+    preserved, renamed = request["groups"]
+    assert preserved == existing and renamed["id"].lower() != existing["id"].lower()
+    assert renamed["name"] == "Renamed" and renamed["type"] == "cluster"
+    assert sorted(m["controller"] for m in renamed["members"]) == ["WLC-01", "WLC-02", "WLC-03"]
+
+
+def verify_mm_scope(page):
+    # A stale edge can still point to a device recently reclassified as MM.
+    data = fixture((3,))
+    data["controllers"][0]["device_role"] = "mm"
+    page.evaluate("""data => document.getElementById('content').replaceChildren(
+        AwqmUnified.controllers(data,()=>{}))""", data)
+    expect(page.locator('.wlc-group[data-type=mm] .controller-card')).to_have_count(1)
+    expect(page.locator('.wlc-group[data-type=cluster] .controller-card')).to_have_count(2)
+    expect(page.locator('.wlc-group[data-type=cluster] .wlc-summary')).to_contain_text("피어 확인 1/1")
+    for row in data["controllers"]:
+        row["device_role"] = "mm"
+    page.evaluate("""data => document.getElementById('content').replaceChildren(
+        AwqmUnified.controllers(data,()=>{}))""", data)
+    expect(page.locator('.wlc-group[data-type=mm] .controller-card')).to_have_count(3)
+    expect(page.locator('.wlc-group[data-type=cluster]')).to_have_count(0)
 
 
 def verify_peer_evidence(page):
@@ -156,6 +204,8 @@ def verify(output):
                     expect(target).to_contain_text(re.compile(r"CPU [0-9.,]+% \(갱신 지연\)"))
                     expect(target).to_contain_text("<img src=x")
                     verify_peer_evidence(page)
+                    verify_mm_scope(page)
+                    verify_cluster_rename(page)
                     page.close()
         browser.close()
     assert not errors and not requests, (errors, requests)

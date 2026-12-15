@@ -15,8 +15,9 @@ CLIENT_LOAD="show lc-cluster load distribution client"
 LOAD_COMMANDS=(AP_LOAD,CLIENT_LOAD)
 CLUSTER_COMMANDS=(MEMBERSHIP,AP_LOAD,CLIENT_LOAD)
 CPU_MAX_AGE = 90
-MEMBERSHIP_MAX_AGE = 300
-PEER_ALIGNMENT = 180
+# Shared evidence limits also govern RF membership and concurrent client peaks.
+MEMBERSHIP_MAX_AGE = 120
+PEER_ALIGNMENT = 30
 # Display continuity only; these never select collection representatives or confirm a link.
 MEMBERSHIP_DISPLAY_GRACE = 360
 PEER_DISPLAY_ALIGNMENT = 90

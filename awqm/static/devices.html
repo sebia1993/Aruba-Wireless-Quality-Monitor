@@ -85,8 +85,8 @@
     <button id="wlc-exception-diag" type="button" disabled>수집 진단에서 확인</button>
   </details>
   </div>
-  <div id="group-panel" hidden>
-    <h3>WLC 그룹 관리</h3>
+  <details id="group-panel" hidden>
+    <summary>WLC 그룹과 지점 표시 설정</summary>
     <p>이 Windows 사용자에게만 적용됩니다. 설정 역할은 실제 역할이나 전환 상태를 나타내지 않습니다. 피어가 확인된 클러스터 관측이 우선합니다.</p>
     <div class="actions">
       <label>편집할 그룹<select id="group-choice" disabled></select></label>
@@ -133,7 +133,7 @@
       <button id="wlc-site-reload" type="button">표시명 새로 불러오기</button>
       <p id="wlc-site-status" role="status"></p>
     </details>
-  </div>
+  </details>
 </section>
 <section id="observations" hidden><h3>실제 관측 결과</h3><form id="observation-search" class="actions"><label>전체 WLC 관측 검색<input type="search" id="observation-query" maxlength="128" autocomplete="off" placeholder="AP 이름/IP · SSID/BSSID · WLC"></label><button type="submit">전체 WLC 검색</button><button type="button" id="clear-search">검색 해제</button></form><p>AP, Radio 또는 SSID / BSSID 항목에서 이미 수집된 관측만 검색합니다. 중복 출처는 통합하지 않으며 실제 장비를 추가 조회하지 않습니다.</p><div class="actions"><label>장비<select id="observed-slot"></select></label><label>조회 항목<select id="table"><option>장비</option><option>AP</option><option>Radio</option><option>SSID / BSSID</option><option>명령 결과</option></select></label><button type="button" id="previous">이전</button><button type="button" id="next">다음</button><span id="page"></span></div>
 <fieldset id="observation-filters" class="config-group">

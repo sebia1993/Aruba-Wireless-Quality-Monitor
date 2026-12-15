@@ -492,8 +492,8 @@ class ObservationsHubUnitTests(unittest.TestCase):
         self.assertEqual(in_scope[0], {"controller": "WLC-1", "ap_name": "DOWN-ONLY", "elapsed_seconds": 86400})
         self.assertNotIn("DOWN-OTHER", json.dumps(data))
         for args, total, names in (
-            ("&controller=WLC-1&size=1&page=2", 2, ["DOWN-LONG"]),
-            ("&controller=WLC-1&q=short", 0, []),
+            ("&controller=WLC-1&size=1&page=2", 3, ["DOWN-LONG"]),
+            ("&controller=WLC-1&q=short", 1, ["DOWN-SHORT"]),
             ("&controller=WLC-2", 1, ["DOWN-OTHER"]),
             ("&controller=WLC-1&band=5GHz", 0, []),
         ):
@@ -611,9 +611,17 @@ class ObservationsHubUnitTests(unittest.TestCase):
         route = "/api/observations/aps?controller=WLC-1"
         _, aps = self.ops.dispatch({"source": route})
         row = aps["rows"][0]
-        expected = {"minimum_transitions": 3, "window_hours": 24,
+        expected = {"transitions": 3, "minimum_transitions": 3, "window_hours": 24,
                     "observed_at": self.now - 40, "reference_only": True}
         self.assertEqual(row.get("intermittent_reference"), expected)
+        quick = route + "&quick=intermittent"
+        for args in ("", "&sort=severity&area_chips=1&model_chips=1"):
+            status, filtered = self.ops.dispatch({"source": quick + args})
+            self.assertEqual((status, filtered["total"], filtered["rows"][0]["id"]), (200, 1, row["id"]))
+            self.assertEqual(filtered["rows"][0]["intermittent_reference"], expected)
+        for suffix in ("&band=5GHz", "&maintenance="+row["maintenance_id"]):
+            _, filtered = self.ops.dispatch({"source": quick + suffix})
+            self.assertEqual(filtered["total"], 0)
         detail = "/api/observations/ap?id="+row["id"]
         _, ap = self.ops.dispatch({"source": detail})
         self.assertEqual(ap.get("intermittent_reference"), expected)
@@ -630,6 +638,8 @@ class ObservationsHubUnitTests(unittest.TestCase):
             self.view.rows.append(alias)
         _, conflicted = self.ops.dispatch({"source": route})
         self.assertNotIn("intermittent_reference", conflicted["rows"][0])
+        _, filtered = self.ops.dispatch({"source": quick})
+        self.assertEqual(filtered["total"], 0)
 
     def test_ap_inventory_intermittent_is_separate_and_private_without_radio(self):
         mac = "02:00:00:00:09:78"
@@ -1372,7 +1382,7 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
                 loss_expected = {"clients": 0, "measured_aps": 1, "affected_aps": 1,
                                  "observed_at": now-5, "prior_age_seconds": 20, "reference_only": True}
                 self.assertEqual(aps["rows"][0]["loss_reference"], loss_expected)
-                intermittent_expected = {"minimum_transitions": 3, "window_hours": 24,
+                intermittent_expected = {"transitions": 3, "minimum_transitions": 3, "window_hours": 24,
                                          "observed_at": now-40, "reference_only": True}
                 self.assertEqual(aps["rows"][0]["intermittent_reference"], intermittent_expected)
                 self.assertEqual(aps["ap_inventory_intermittent"], [
@@ -1450,7 +1460,7 @@ class ObservationsHubServiceHTTPTests(unittest.TestCase):
             settings_tabs = html.split('<div id="settings-tabs"', 1)[1].split("</div>", 1)[0]
             self.assertEqual(
                 re.findall(r'data-settings-tab="([^"]+)"', settings_tabs),
-                ["devices", "groups", "collection", "quality", "data"],
+                ["devices", "collection", "quality", "data"],
             )
 
         # All legacy API paths and S06 observation endpoints remain intact

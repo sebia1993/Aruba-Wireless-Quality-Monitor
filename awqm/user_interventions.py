@@ -7,6 +7,7 @@ views and RF gap tables can label them accurately.
 
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -41,13 +42,16 @@ class UserInterventionStore:
         self._lock = threading.Lock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextmanager
+    def _connect(self):
+        # A sqlite Connection context commits/rolls back, but does not close the handle.
+        with closing(sqlite3.connect(str(self.path), timeout=0.25)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS user_interventions (
@@ -55,6 +59,7 @@ class UserInterventionStore:
                     kind TEXT NOT NULL,
                     target TEXT NOT NULL,
                     targets_json TEXT NOT NULL DEFAULT '[]',
+                    resumed_json TEXT NOT NULL DEFAULT '{}',
                     started_at REAL NOT NULL,
                     ended_at REAL,
                     interrupted_commands_json TEXT NOT NULL DEFAULT '[]',
@@ -63,6 +68,8 @@ class UserInterventionStore:
                 )
                 """
             )
+            if "resumed_json" not in {r["name"] for r in conn.execute("PRAGMA table_info(user_interventions)")}:
+                conn.execute("ALTER TABLE user_interventions ADD COLUMN resumed_json TEXT NOT NULL DEFAULT '{}'")
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_ui_started
@@ -123,7 +130,7 @@ class UserInterventionStore:
     ) -> int:
         now = float(ended_at if ended_at is not None else time.time())
         clauses = ["ended_at IS NULL"]
-        params: list[Any] = [now]
+        params: list[Any] = []
         if target and target != "ALL":
             clauses.append("(target = ? OR target = 'ALL')")
             params.append(str(target))
@@ -131,10 +138,51 @@ class UserInterventionStore:
             placeholders = ",".join("?" for _ in kinds)
             clauses.append(f"kind IN ({placeholders})")
             params.extend(str(k) for k in kinds)
-        sql = f"UPDATE user_interventions SET ended_at = ? WHERE {' AND '.join(clauses)}"
+        where = " AND ".join(clauses)
         with self._lock, self._connect() as conn:
-            cur = conn.execute(sql, params)
-            return int(cur.rowcount or 0)
+            if not target or target == "ALL":
+                cur = conn.execute(f"UPDATE user_interventions SET ended_at = ? WHERE {where}", [now, *params])
+                return cur.rowcount
+
+            # Keep one stop-all event. Its per-controller windows may end at different times.
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                f"SELECT id, targets_json, resumed_json FROM user_interventions WHERE {where}", params
+            ).fetchall()
+            changed = 0
+            for row in rows:
+                members, resumed = self._scope(row)
+                if (members and target not in members) or target in resumed:
+                    continue
+                resumed[target] = now
+                end = now if all(m in resumed for m in members) else None
+                conn.execute(
+                    "UPDATE user_interventions SET ended_at = ?, resumed_json = ? WHERE id = ?",
+                    (end, json.dumps(resumed), row["id"]),
+                )
+                changed += 1
+            return changed
+
+    @staticmethod
+    def _scope(row):
+        targets = json.loads(row["targets_json"])
+        resumed = json.loads(row["resumed_json"])
+        if (not isinstance(targets, list) or not all(isinstance(t, str) for t in targets)
+                or not isinstance(resumed, dict) or not all(type(t) in (int, float) for t in resumed.values())):
+            raise ValueError("Invalid intervention scope")
+        return targets, resumed
+
+    @classmethod
+    def _window(cls, row, controllers):
+        """Return scope and end time for the selected members, or None outside this event."""
+        targets, resumed = cls._scope(row)
+        if not controllers or not targets:
+            return targets, row["ended_at"]
+        matched = [t for t in targets if t.lower() in controllers]
+        if not matched:
+            return None
+        ends = [resumed.get(t, row["ended_at"]) for t in matched]
+        return targets, None if None in ends else max(ends)
 
     def list_events(
         self,
@@ -149,9 +197,16 @@ class UserInterventionStore:
         if kind and kind != "all":
             clauses.append("kind = ?")
             params.append(str(kind))
+        ctrl_filter = (controller or "").strip().lower()
+        controllers = {ctrl_filter} if ctrl_filter and ctrl_filter != "all" else set()
+        if controllers:
+            # Apply the controller filter before the page limit, including group events.
+            clauses.append("(json_array_length(targets_json) = 0 OR "
+                           "EXISTS (SELECT 1 FROM json_each(targets_json) WHERE lower(value) = ?))")
+            params.append(ctrl_filter)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
-            SELECT id, kind, target, targets_json, started_at, ended_at,
+            SELECT id, kind, target, targets_json, resumed_json, started_at, ended_at,
                    interrupted_commands_json, detail
             FROM user_interventions
             {where}
@@ -162,28 +217,18 @@ class UserInterventionStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         now = time.time()
-        ctrl_filter = (controller or "").strip().lower()
         items: list[dict[str, Any]] = []
         for row in rows:
-            try:
-                targets = json.loads(row["targets_json"] or "[]")
-            except (TypeError, ValueError):
-                targets = []
+            window = self._window(row, controllers)
+            if window is None:
+                continue
+            targets, ended_at = window
             try:
                 commands = json.loads(row["interrupted_commands_json"] or "[]")
             except (TypeError, ValueError):
                 commands = []
             target = str(row["target"] or "ALL")
-            if ctrl_filter and ctrl_filter != "all":
-                matched = (
-                    target == "ALL"
-                    or target.lower() == ctrl_filter
-                    or any(str(t).lower() == ctrl_filter for t in targets)
-                )
-                if not matched:
-                    continue
             started_at = float(row["started_at"])
-            ended_at = float(row["ended_at"]) if row["ended_at"] is not None else None
             duration_s = round(max(0.0, (ended_at if ended_at is not None else now) - started_at), 1)
             k = str(row["kind"])
             items.append(
@@ -218,7 +263,7 @@ class UserInterventionStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, kind, target, targets_json, started_at, ended_at, detail
+                SELECT id, kind, target, targets_json, resumed_json, started_at, ended_at, detail
                 FROM user_interventions
                 WHERE kind IN ('stop_all', 'stop_wlc', 'pause_wlc', 'pause_all', 'config_change')
                 ORDER BY started_at DESC
@@ -230,21 +275,11 @@ class UserInterventionStore:
         now = time.time()
         windows: list[dict[str, Any]] = []
         for row in rows:
-            target = str(row["target"] or "ALL")
-            try:
-                targets = json.loads(row["targets_json"] or "[]")
-            except (TypeError, ValueError):
-                targets = []
-            if ctrl_set:
-                applies = (
-                    target == "ALL"
-                    or target.lower() in ctrl_set
-                    or any(str(t).lower() in ctrl_set for t in targets)
-                )
-                if not applies:
-                    continue
+            window = self._window(row, ctrl_set)
+            if window is None:
+                continue
             start_ts = float(row["started_at"])
-            end_ts = float(row["ended_at"]) if row["ended_at"] is not None else now
+            end_ts = float(window[1]) if window[1] is not None else now
             windows.append(
                 {
                     "kind": str(row["kind"]),

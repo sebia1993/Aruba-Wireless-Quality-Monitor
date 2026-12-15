@@ -288,8 +288,9 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
     expect(page.locator(".operator-noc")).to_be_visible()
     expect(page.locator("#refresh")).to_be_hidden()
     expect(page.locator(".operator-noc-card").first).to_be_visible()
-    assert page.locator(".operator-noc-card").count() <= 8
+    expect(page.locator(".operator-noc-card")).to_have_count(12)
     page.locator("#noc-detail-mode").click()
+    expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
     expect(page.locator("#content .ui-kpi strong").nth(2)).to_have_text("4,000")
     pause = page.locator('[data-focus-key="pause"]')
     pause.click()

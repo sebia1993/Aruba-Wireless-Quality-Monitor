@@ -1523,19 +1523,29 @@ window.AwqmUnified = (() => {
         const cur = await window.awqmDeviceApi({action:"display_groups"});
         const memberIds = g.rows.map(r => r.id);
         const memberSet = new Set(memberIds);
-        const existingId = g.displayGroup?.id || ("cl-" + g.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "cluster");
-        const others = (cur.groups || []).filter(item => {
-          if (item.id === existingId) return false;
-          const ids = (item.members || []).map(m => m.controller);
-          return !(item.type === "cluster" && ids.length === memberIds.length && ids.every(id => memberSet.has(id)));
-        });
-        others.push({
-          id: existingId,
-          type: "cluster",
-          name: trimmed,
-          members: memberIds.map(controller => ({controller, role:""})),
-        });
-        await window.awqmDeviceApi({action:"set_display_groups", groups:others, revision:cur.revision});
+        const groups = cur.groups.slice();
+        const matched = groups.findIndex(item =>
+          item.type === "cluster" && item.members.length === memberSet.size &&
+          item.members.every(m => memberSet.has(m.controller)));
+        if (g.displayGroup && (groups[matched]?.id !== g.displayGroup.id ||
+            groups[matched]?.name !== g.displayGroup.name)) {
+          throw Error("그룹 구성이 변경되었습니다. 화면을 새로 고친 뒤 다시 시도하세요.");
+        }
+        if (matched >= 0) {
+          groups[matched] = {...groups[matched], name:trimmed};
+        } else {
+          if (groups.some(item => item.members.some(m => memberSet.has(m.controller)))) {
+            throw Error("다른 표시 그룹에 등록된 장비가 있습니다. 그룹 구성을 확인하세요.");
+          }
+          // IDs are case-insensitive in the display settings store.
+          const used = new Set(groups.map(item => item.id.toLowerCase()));
+          const stem = "cl-" + g.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+          let id = stem;
+          for (let suffix = 1; used.has(id.toLowerCase()); suffix++) id = stem + "-" + suffix;
+          groups.push({id, type:"cluster", name:trimmed,
+            members:memberIds.map(controller => ({controller, role:""}))});
+        }
+        await window.awqmDeviceApi({action:"set_display_groups", groups, revision:cur.revision});
         window.awqmRefreshOverview?.();
       } catch (err) {
         alert(err?.message || "클러스터 이름을 변경하지 못했습니다.");
@@ -1634,7 +1644,11 @@ window.AwqmUnified = (() => {
       mmSec.append(mmHeading, mmSummary, mmBody);
       grid.append(mmSec);
     }
-    const wlcIndex = {rows: new Map(Array.from(index.rows.entries()).filter(([,r]) => r.device_role !== "mm")), id: index.id, name: index.name};
+    const wlcRows = new Map([...index.rows].filter(([,row]) => row.device_role !== "mm"));
+    const wlcIndex = {
+      rows:wlcRows,
+      edges:index.edges.filter(edge => wlcRows.has(edge.from) && wlcRows.has(edge.to)),
+    };
     for (const g of controllerGroups(data,wlcIndex)) {
       const group = node("div",null,"wlc-group"), nodes = node("div",null,"wlc-nodes");
       group.dataset.type = g.type;
@@ -1645,7 +1659,7 @@ window.AwqmUnified = (() => {
       summary.title = summary.textContent;
       heading.append(name,node("small",g.rows.length + "대" + (g.type === "ha" ? " HA" : "")));
       // #4: Inline rename button on confirmed cluster cards only
-      if (g.type === "cluster" && window.awqmDeviceApi) {
+      if (g.type === "cluster" && g.confirmed > 0 && !g.retained?.size && window.awqmDeviceApi) {
         const renameBtn = button("이름 변경", () => renameConfirmedCluster(g), "cluster-rename-" + g.id);
         renameBtn.className = "cluster-rename-btn";
         heading.append(renameBtn);

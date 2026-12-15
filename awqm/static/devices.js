@@ -150,14 +150,14 @@ function showDevicePanel(name, tab = "devices") {
   const legacy = name === "operations";
   $("settings").hidden = !settings || !["devices", "account"].includes(tab);
   $("device-configuration").hidden = false;
-  $("group-panel").hidden = true;
+  $("group-panel").hidden = !(settings && tab === "devices" && snapshot?.slots.length);
   syncSettingsVisibility(tab);
   $("operations").hidden = !legacy && !(settings && ["collection", "advanced", "data"].includes(tab));
   // UI-010: collection tab hosts both collection-settings and advanced-settings (Windows Service advanced).
   $("collection-settings").hidden = !legacy && tab !== "collection";
   $("advanced-settings").hidden = !legacy && tab !== "collection" && tab !== "advanced";
   $("data-settings").hidden = !legacy && tab !== "data";
-  if (settings && tab === "groups") groupEditor.sync();
+  if (settings && tab === "devices") groupEditor.sync();
   siteEditor.sync();
   if (!unifiedShell) $("heading").textContent=headings[name];
   if (!unifiedShell) for(const b of $("device-nav").querySelectorAll("[data-view]")) {
@@ -1278,7 +1278,9 @@ const groupEditor = (() => {
   }
   function sync() {
     if (scope !== null && scope !== scopeKey) reset();
-    if ($("group-panel").hidden || $("settings").hidden || !snapshot) return;
+    if (!snapshot || $("settings").hidden) return;
+    $("group-panel").hidden = currentTab !== "devices" || !snapshot.slots.length;
+    if ($("group-panel").hidden || !$("group-panel").open) return;
     if (!data && !pending && !$("group-status").textContent) load();
     controls();
     if (snapshot.handoff_pending) notify("운영 서비스 전환 중에는 로컬 그룹을 편집할 수 없습니다.");
@@ -1343,7 +1345,7 @@ const siteEditor = (() => {
   const note=$("wlc-site-status"), save=$("wlc-site-save"), clear=$("wlc-site-clear");
   const reload=$("wlc-site-reload");
   let state=null, roster=null, selected="", working=false, saving=false, sequence=0;
-  const open=()=>panel.open && view==="settings" && currentTab==="groups" && !$("settings").hidden;
+  const open=()=>panel.open && view==="settings" && currentTab==="devices" && $("group-panel").open && !$("settings").hidden;
   const committed=()=>state && Object.hasOwn(state.group_names,selected) ? state.group_names[selected] : "";
   const dirty=()=>Boolean(state && selected && field.value.trim()!==committed());
   const say=(message,success=false)=>{note.textContent=message;note.dataset.success=String(success);};
@@ -1476,6 +1478,7 @@ if (unifiedShell) {
   };
 }
 
+$("group-panel").addEventListener("toggle", () => {groupEditor.sync(); siteEditor.sync();});
 $("collection-slot").addEventListener("change",()=>select($("collection-slot").value));
 $("collection-start").addEventListener("click",()=>toggleCollection(false));
 $("collection-stop").addEventListener("click",()=>$("stop").click());

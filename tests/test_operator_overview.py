@@ -89,16 +89,18 @@ for(const board of [{...currentBoard,paused:true},{...currentBoard,available:fal
 assert.equal(crowd({...currentRadio,clients:60},currentBoard,false,121),null);
 assert.match(crowd({...currentRadio,clients:60},currentBoard,false,101).text,/과밀/);
 const headroom=ctx.window.AwqmUnified.apClientHeadroom;
-assert.match(headroom({clients:24,observed_at:95},currentBoard,false,101).text,/24\/40대 · 주의까지 16대/);
-assert.match(headroom({clients:0,observed_at:95},currentBoard,false,101).text,/0\/40대/);
-assert.match(headroom({clients:40,observed_at:95},currentBoard,false,101).text,/40\/60대 · 과밀까지 20대/);
-assert.match(headroom({clients:60,observed_at:95},currentBoard,false,101).text,/60\/60대 · 과밀 기준 도달/);
-assert.match(headroom({clients:65,observed_at:95},currentBoard,false,101).text,/65\/60대 · 과밀 기준 5대 초과/);
+for(const clients of [0,24,39])assert.equal(headroom({clients,observed_at:95},currentBoard,false,101),null);
+for(const clients of [40,59,60,65]){
+  const alert=headroom({clients,observed_at:95},currentBoard,false,101);
+  assert.equal(alert.text,clients<60?"주의 참고":"과밀 참고");
+  assert.equal(alert.tone,clients<60?"warn":"bad");
+  assert.equal(alert.expires,120);
+}
 for(const v of [null,-1,40.3,"40",NaN])assert.equal(headroom({clients:v,observed_at:95},currentBoard,false,101),null);
-assert.equal(headroom({clients:24,observed_at:95},currentBoard,false,121),null);
-assert.equal(headroom({clients:24,observed_at:95},currentBoard,true,101),null);
-assert.equal(headroom({clients:24,observed_at:105},currentBoard,false,101),null);
-assert.equal(headroom({clients:24,observed_at:95},{...currentBoard,paused:true},false,101),null);
+assert.equal(headroom({clients:65,observed_at:95},currentBoard,false,121),null);
+assert.equal(headroom({clients:65,observed_at:95},currentBoard,true,101),null);
+assert.equal(headroom({clients:65,observed_at:105},currentBoard,false,101),null);
+assert.equal(headroom({clients:65,observed_at:95},{...currentBoard,paused:true},false,101),null);
 const collection = ctx.window.AwqmUnified.operatorCollectionStatus;
 const device={id:"WLC-1",running:true,connection:"연결 성공",next_poll_at:132,observed_at:91};
 const local={slots:[device],seenAt:98};

@@ -30,6 +30,7 @@ from . import hang_web, ap_stability_api
 from .service_config import load_hang_policy, set_hang_pilot
 from .user_interests import UserInterests
 from .user_interventions import UserInterventionStore
+from .internal_diagnostics import record_suppressed_exception
 
 
 class DesktopOperations:
@@ -796,12 +797,17 @@ class DesktopOperations:
         if path.path == "/api/user-interventions":
             q = query_fields(path, (), ("controller", "kind", "limit"))
             limit = int(q["limit"]) if "limit" in q and q["limit"].isdigit() else 200
-            events = self.interventions.list_events(
-                controller=q.get("controller"),
-                kind=q.get("kind"),
-                limit=limit,
-            )
-            return 200, {"ok": True, "events": events}
+            try:
+                events = self.interventions.list_events(
+                    controller=q.get("controller"),
+                    kind=q.get("kind"),
+                    limit=limit,
+                )
+            except (OSError, RuntimeError, ValueError, SqliteError) as exc:
+                record_suppressed_exception("desktop_operations.list_interventions", exc)
+                return 503, {"error": "intervention_history_unavailable"}
+            return 200, {"ok": True, "events": events,
+                         "history_incomplete": bool(getattr(self.devices, "intervention_history_incomplete", False))}
         if path.path == "/api/controller-planned-maintenance":
             q = query_fields(path, {"id"})
             return self._planned_maintenance(q["id"])
@@ -1004,7 +1010,11 @@ class DesktopOperations:
                 for slot_id in (data.get("member_slots") or ()):
                     if slot_id and slot_id not in ctrls:
                         ctrls.append(slot_id)
-                data["gaps"] = self.interventions.annotate_rf_gaps(data["gaps"], controllers=ctrls or None)
+                try:
+                    data["gaps"] = self.interventions.annotate_rf_gaps(data["gaps"], controllers=ctrls or None)
+                except (OSError, RuntimeError, ValueError, SqliteError) as exc:
+                    record_suppressed_exception("desktop_operations.annotate_rf_gaps", exc)
+                    data["history_incomplete"] = True
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()
                 if active:
