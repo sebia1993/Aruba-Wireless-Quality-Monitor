@@ -402,17 +402,17 @@ _PREFLIGHT_STATUS = frozenset(("parsed","partial","parse_error","permission_deni
                                "transport_error","cpu_protection","budget_deferred","not_run"))
 
 
-def _preflight_checks(session, stopped):
+def _preflight_checks(session, stopped, *, wireless=False):
     """On-demand CPU-gated core permission evidence, without storage or capture."""
     paging = getattr(session,"no_paging_status","unknown")
-    values, _, outcomes = collect_readings(session, commands=COMMANDS[:3], budget=25,
+    values, _, outcomes = collect_readings(session, commands=COMMANDS[:3] if wireless else COMMANDS[:1], budget=25,
                                            continue_on_denied=True, stopped=stopped)
     found = {entry["command"]:entry["status"] for entry in outcomes}
     cpu = values.get(CPU)
     gated = (cpu is None or cpu >= 70) and "transport_error" not in found.values()
     checks = {}
     for label,cmd in (("cpu",CPU),("radio",RADIO),("active",ACTIVE)):
-        status = found.get(cmd, "cpu_protection" if cmd != CPU and gated else "not_run")
+        status = found.get(cmd, "cpu_protection" if wireless and cmd != CPU and gated else "not_run")
         checks[label] = status if status in _PREFLIGHT_STATUS else "not_run"
     return {"paging":paging if isinstance(paging,str) and paging in _PREFLIGHT_PAGING else "unknown",**checks}
 
@@ -538,6 +538,7 @@ class DeviceMonitor:
         diagnostics=None,
         memory_policy=None,
         wan_policy=None,
+        role_policy=None,
         role_gate=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
@@ -555,6 +556,7 @@ class DeviceMonitor:
         self.diagnostics = diagnostics
         self._memory_policy = memory_policy
         self._wan_policy = wan_policy
+        self._role_policy = role_policy
         self.role_gate = role_gate
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
@@ -2013,7 +2015,7 @@ class DeviceMonitor:
                     result = "success"
                     final = dict(status="연결 성공", connection="SSH 인증 성공 · 연결 종료", cli="수집 대기")
                     if preflight:
-                        checks = _preflight_checks(session, stopped)
+                        checks = _preflight_checks(session, stopped, wireless=self._wlc_commands_enabled(profile))
                         final["preflight"] = checks
                         if "transport_error" in (checks["cpu"],checks["radio"],checks["active"]):
                             result = "failed"
@@ -2133,6 +2135,16 @@ class DeviceMonitor:
         if not login.done():
             login.set_result("cancelled")
 
+    def _wlc_commands_enabled(self, profile):
+        """Without a verified role read, limit the round to resource checks."""
+        if self._role_policy is None:
+            return True
+        try:
+            return self._role_policy(profile) == "wlc"
+        except (OSError, RuntimeError, ValueError) as exc:
+            record_suppressed_exception("device_monitor.role_policy", exc)
+            return False
+
     def _poll(self, profile, session, stopped, once, history=None, *, capture=None, detail=None,
               identity_epoch=None, request_token=None):
         if history is None:
@@ -2209,22 +2221,28 @@ class DeviceMonitor:
             if not once and not history.heavy_due:
                 history.heavy_due.update(
                     (name, now + index*interval) for index,name in enumerate(_HEAVY_ORDER))
-            eligible = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
-                now >= command_due(entry[0]) and
-                outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
-            commands = eligible
-            if extra_focus:
-                radio_ready = (now >= history.isolation.until(RADIO) and
-                               now >= history.last_regular_start.get(RADIO,float("-inf")) + focus_interval and
-                               outcomes.get(RADIO,{}).get("status") not in ("permission_denied","unsupported"))
-                commands = COMMANDS[:2] if radio_ready else COMMANDS[:1]
-            elif not once:
-                # Keep oldest due rather than favoring a short-interval command
-                # over a long-waiting one after a busy or protected round.
-                heavy = sorted((e[0] for e in eligible if e[0] in _HEAVY_COMMANDS),
-                               key=history.heavy_due.__getitem__)
-                selected_heavy = set(heavy[:MAX_HEAVY_PER_ROUND])
-                commands = tuple(e for e in eligible if e[0] not in _HEAVY_COMMANDS or e[0] in selected_heavy)
+            wireless = self._wlc_commands_enabled(profile)
+            if not wireless:
+                # MM(Mobility Master): run only connectivity/hostname/CPU(+memory) checks;
+                # exclude WLC AP/Radio/client/cluster commands.
+                commands = COMMANDS[:1]
+            else:
+                eligible = tuple(entry for entry in COMMANDS if entry[0] == CPU or (
+                    now >= command_due(entry[0]) and
+                    outcomes.get(entry[0], {}).get("status") not in ("permission_denied", "unsupported")))
+                commands = eligible
+                if extra_focus:
+                    radio_ready = (now >= history.isolation.until(RADIO) and
+                                   now >= history.last_regular_start.get(RADIO,float("-inf")) + focus_interval and
+                                   outcomes.get(RADIO,{}).get("status") not in ("permission_denied","unsupported"))
+                    commands = COMMANDS[:2] if radio_ready else COMMANDS[:1]
+                elif not once:
+                    # Keep oldest due rather than favoring a short-interval command
+                    # over a long-waiting one after a busy or protected round.
+                    heavy = sorted((e[0] for e in eligible if e[0] in _HEAVY_COMMANDS),
+                                   key=history.heavy_due.__getitem__)
+                    selected_heavy = set(heavy[:MAX_HEAVY_PER_ROUND])
+                    commands = tuple(e for e in eligible if e[0] not in _HEAVY_COMMANDS or e[0] in selected_heavy)
             memory_policy_error = False
             try:
                 memory_enabled = self._memory_policy is None or self._memory_policy(profile) is True
@@ -2280,7 +2298,7 @@ class DeviceMonitor:
                 readings, at, attempted = collect_readings(
                     session, commands=commands, continue_on_denied=True,
                     stopped=stopped, on_command_start=command_started,
-                    capture=round_capture, detail=detail,
+                    capture=round_capture, detail=detail if wireless else None,
                     **({"wan_slow_link": True} if slow_link else {}),
                 )
             except BaseException:
@@ -2479,8 +2497,8 @@ class DeviceMonitor:
             observed_at = max((at for cmd,at in times.items() if cmd!=MEMORY), default=None)
             tables, row_filter_keys = _tables(profile, history, visible_outcomes)
             sources = []
-            labels = {**SOURCE_LABELS,MEMORY:"메모리"}
-            if detail is not None:
+            labels = {**SOURCE_LABELS, MEMORY: "메모리"} if wireless else {CPU: "CPU", MEMORY: "메모리"}
+            if wireless and detail is not None:
                 labels[detail[0]] = "단말 상세" if detail[0] == "show ap debug client-table" else "RF 이웃"
             for cmd, label in labels.items():
                 outcome = visible_outcomes.get(cmd, {})
@@ -2545,7 +2563,7 @@ class DeviceMonitor:
             round_baseline = regular_due if extra_focus else now + interval
             pre_deadline = max(quiet_from + min(MIN_ROUND_COOLDOWN, interval), round_baseline)
             command_schedule = {}
-            for cmd in PERIODS:
+            for cmd in (PERIODS if wireless else (CPU,)):
                 if outcomes.get(cmd, {}).get("status") not in ("permission_denied", "unsupported"):
                     cmd_due = max(pre_deadline, command_due(cmd))
                     next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
@@ -2558,12 +2576,13 @@ class DeviceMonitor:
                 try:
                     lost, last_reply = self.diagnostics.accept(
                         profile.id, session, diagnostic_readings, at, attempted, sources, self.captures,
-                        identity_epoch, started=now, stopped=stopped, supplemental=not (once or extra_focus or failed_transport or gated),
+                        identity_epoch, started=now, stopped=stopped,
+                        supplemental=wireless and not (once or extra_focus or failed_transport or gated),
                         schedule=command_schedule, attempts=dict(history.attempts), visible_outcomes=visible_outcomes)
                     if last_reply is not None:
                         quiet_from = max(quiet_from, last_reply)
                     evidence=getattr(self.diagnostics,"desktop_observed_version",None)
-                    if not (once or lost or gated or stopped.is_set()) and callable(evidence):
+                    if wireless and not (once or lost or gated or stopped.is_set()) and callable(evidence):
                         if history.firmware.observe(evidence(profile.id,session)):
                             history.isolation.reset_parser_only()
                             if getattr(session, "host_key_fingerprint", None):
@@ -2741,8 +2760,9 @@ class DeviceMonitor:
                 slot = self._slots.get(profile.id)
                 managed = slot is not None and slot.stopped is stopped
                 if managed:
-                    good_round = (not gated and CPU in at and RADIO in at and
-                                  all(outcomes[command]["status"] == "parsed" for command in (CPU, RADIO)))
+                    required = (CPU, RADIO) if wireless else (CPU,)
+                    good_round = not gated and all(
+                        cmd in at and outcomes[cmd]["status"] == "parsed" for cmd in required)
                     slot.observe_recovery(good_round, time.monotonic(), self._interval)
                     slot.poll_inflight=False
                     while not stopped.is_set() and not self._poll_retry_pending(profile.id, stopped):
@@ -2760,12 +2780,31 @@ class DeviceMonitor:
                             if abs(wall_deadline - (current.get("next_poll_at") or 0)) > .2:
                                 self._states[profile.id] = dict(current, next_poll_at=wall_deadline)
                         slot.scheduled_until = planned
+                        wall_before = time.time()
                         self._changed.wait(timeout=remaining)
+                        wall_jump = (time.time() - wall_before) - max(remaining, 0.0)
+                        if not stopped.is_set() and wall_jump >= 30.0:
+                            slot.scheduled_until = 0
+                            return {
+                                "retryable_disconnect": True,
+                                "status": "절전 복귀 재연결",
+                                "connection": "세션 재초기화",
+                                "cli": "PC 절전·잠금 복귀 감지 · SSH 재접속 중",
+                            }
                     slot.scheduled_until = 0
                     if slot.poll_progress is not None:
                         slot.poll_progress = time.monotonic()
             if not managed:
+                wall_before = time.time()
                 stopped.wait(remaining)
+                wall_jump = (time.time() - wall_before) - max(remaining, 0.0)
+                if not stopped.is_set() and wall_jump >= 30.0:
+                    return {
+                        "retryable_disconnect": True,
+                        "status": "절전 복귀 재연결",
+                        "connection": "세션 재초기화",
+                        "cli": "PC 절전·잠금 복귀 감지 · SSH 재접속 중",
+                    }
             # A regular deadline can cross into KST quiet hours. Re-evaluate
             # before collecting so a queued manual refresh cannot undo it.
             if not once and self._collection_factor() == 2:

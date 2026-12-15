@@ -36,11 +36,11 @@ def _radio(rid: str, wlc: str, ts: int) -> Radio:
 
 
 class Stage4Tests(unittest.TestCase):
-    def test_t010_t011_five_settings_tabs_and_static_invariants(self):
+    def test_t010_t011_consolidated_settings_tabs_and_static_invariants(self):
         for desktop in (True, False):
             html = operations_shell(desktop=desktop, role="admin", csrf="csrf-token").decode("utf-8")
             tabs = re.findall(r'data-settings-tab="([^"]+)"', html)
-            self.assertEqual(tabs, ["devices", "groups", "collection", "quality", "data"])
+            self.assertEqual(tabs, ["devices", "collection", "quality", "data"])
             self.assertNotIn('data-settings-tab="display"', html)
             self.assertNotIn('data-settings-tab="hang"', html)
             self.assertNotIn('id="settings-advanced"', html)

@@ -107,7 +107,7 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             self.assertIn('data-settings-tab="collection" data-view="operations"', html)
             self.assertEqual(
                 re.findall(r'data-settings-tab="([^"]+)"', html),
-                ["devices", "groups", "collection", "quality", "data"],
+                ["devices", "collection", "quality", "data"],
             )
             self.assertIn('id="noc-mode" data-view="noc"', html)
             self.assertIn('id="quality-incidents"', html)

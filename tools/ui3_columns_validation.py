@@ -193,7 +193,7 @@ def check_new_defaults(browser):
         page.set_content('<body data-host="service"></body>')
         page.add_script_tag(path=Path(__file__).resolve().parents[1] / "awqm/static/diagnostic-dom.js")
         defaults = {
-            "obs-wlc": (10, [6, 7]), "obs-ap": (12, [0, 2, 3, 4, 5, 6]),
+            "obs-wlc": (10, [6, 7]), "obs-ap": (11, [0, 2, 3, 4, 5, 6]),
             "obs-ssids": (9, [5, 7]), "obs-client": (15, [4, 5, 6, 9]),
             "obs-radios": (14, [0, 2, 4, 5, 7, 8]),
         }

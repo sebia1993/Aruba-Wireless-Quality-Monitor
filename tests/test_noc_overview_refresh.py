@@ -14,7 +14,7 @@ assert(start !== -1 && end > start);
 const requests = [], publications = [], noticeFrames = [];
 const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
-  view:"noc", busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
+  view:"noc", nocDetailed:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},
   operatorNotificationEpoch:0, operatorNotificationsReady:()=>false,
@@ -33,7 +33,9 @@ vm.runInContext(source.slice(start,end),page);
   page.boardFilters={controller:"fixture-wlc"};
   const scoped=page.refresh(true);
   assert.strictEqual(requests.length,2,"a different scope must issue a new request");
-  assert(requests[1].key.endsWith("controller=fixture-wlc"));
+  const query=new URL(requests[1].key,"https://example.invalid").searchParams;
+  assert.strictEqual(query.get("controller"),"fixture-wlc");
+  assert.strictEqual(query.get("rf_summary"),"omit");
   requests[1].resolve({available:true,published_at:200});
   await scoped;
   requests[0].resolve({available:true,published_at:100});
@@ -72,6 +74,14 @@ vm.runInContext(source.slice(start,end),page);
   assert.deepStrictEqual(publications,[200,300,400,500,700,800]);
   assert.deepStrictEqual(noticeFrames,[200,300,400,500,700],
     "an in-flight frame may update the board but cannot alert after mute or scope reset");
+  for(const mode of ["kiosk","detail"]){
+    page.kioskActive=mode==="kiosk";
+    page.nocDetailed=mode==="detail";
+    const updated=page.refresh(true);
+    assert(!requests.at(-1).key.includes("rf_summary=omit"),mode+" needs RF cluster data");
+    requests.at(-1).resolve({available:true,published_at:900});
+    await updated;
+  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
 

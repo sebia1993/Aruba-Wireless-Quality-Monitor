@@ -45,7 +45,7 @@ const fs=require("node:fs"), vm=require("node:vm"), assert=require("node:assert/
 const timers=new Map(), cleared=[];
 let id=0;
 const ctx={window:{}, document:{body:{dataset:{}}}, location:{hash:""}, URLSearchParams, AbortController,
-  setTimeout(fn, delay){assert.equal(delay,10000); timers.set(++id,fn); return id;},
+  setTimeout(fn, delay){assert.equal(delay,20000); timers.set(++id,fn); return id;},
   clearTimeout(i){cleared.push(i); timers.delete(i);}};
 vm.runInNewContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
 const {guardRead}=ctx.window.AwqmUnified;

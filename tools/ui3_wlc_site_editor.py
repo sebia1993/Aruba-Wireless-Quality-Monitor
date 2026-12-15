@@ -20,7 +20,8 @@ def main():
             page.on("request", lambda r: requests.append(r.post_data_json.get("action")) if
                     r.url.endswith("/api/desktop/devices") and r.method=="POST" else None)
             page.goto(base+"devices#settings="+token)
-            page.locator("[data-settings-tab=groups]").click()
+            page.locator("[data-settings-tab=devices]").click()
+            page.locator("#group-panel > summary").click()
             editor = page.locator("#wlc-site-editor")
             expect(editor.locator("summary")).to_be_visible()
             assert "wlc_sites" not in requests and "set_wlc_sites" not in requests

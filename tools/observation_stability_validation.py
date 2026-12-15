@@ -17,6 +17,7 @@ from awqm.user_interests import UserInterests
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
+from tools.ui3_routes import open_secondary
 
 
 def verify_name_search(query, names):
@@ -187,8 +188,14 @@ def exercise(pw, root, desktop):
         page.locator("#noc-mode").click()
         root_noc = board.locator(".operator-noc")
         expect(root_noc).to_be_visible()
-        cycle = root_noc.locator("[data-focus-key=noc-cycle]")
+        cycle = root_noc.locator("[data-focus-key=noc-auto-turn]")
+        expect(cycle).to_have_attribute("aria-pressed", "false")
+        expect(root_noc.locator(".operator-noc-card")).to_have_count(12)
+        root_noc.locator("[data-focus-key=noc-next]").click()
+        expect(root_noc.locator(".operator-noc-card")).to_have_count(4)
+        root_noc.locator("[data-focus-key=noc-prev]").click()
         cycle.click()
+        expect(cycle).to_have_attribute("aria-pressed", "true")
         cycle.focus()
         page.evaluate("window.fixtureNoc=document.querySelector('.operator-noc')")
         for tick in range(1, 6):
@@ -196,6 +203,7 @@ def exercise(pw, root, desktop):
             expect(cycle).to_be_focused()
             assert page.evaluate("fixtureNoc.isConnected")
         page.locator("#noc-detail-mode").click()
+        expect(board).to_have_attribute("aria-busy", "false")
         detail_btn = board.locator('[data-focus-key="open-rf-candidates"]')
         expect(detail_btn).to_be_visible()
         page.evaluate("""() => {
@@ -318,6 +326,26 @@ def exercise(pw, root, desktop):
         page.locator("#nav [data-view=observations]").evaluate("b=>b.click()")
         expect(size).to_have_value("100")
         expect(names).to_have_count(100)
+        # An AP-only quick filter must not leak into the Radio query.
+        page.locator('[data-radio-quick="intermittent"]').click()
+        page.locator("#obs-tab-radios").click()
+        expect(page.locator('table[data-column-schema="obs-radios"] tbody tr')).to_have_count(50)
+        if desktop:
+            devices.operations.interventions.record_intervention(
+                kind="stop_wlc", target="WLC-1", detail="fixture-stop")
+            devices.operations.interventions.record_intervention(
+                kind="pause_wlc", target="WLC-2", detail="fixture-pause")
+            open_secondary(page, "diagnostics")
+            log = page.locator("#diag-user-interventions")
+            expect(log).to_contain_text("fixture-pause")
+            log.get_by_label("개입 이력 장비 필터").select_option("WLC-1")
+            expect(log).not_to_contain_text("fixture-pause")
+            expect(log).to_contain_text("fixture-stop")
+            log.get_by_label("개입 유형 필터").select_option("pause_wlc")
+            expect(log).to_contain_text("기록된 사용자 개입 미수집 이력이 없습니다.")
+            log.get_by_label("개입 이력 장비 필터").select_option("all")
+            expect(log).to_contain_text("fixture-pause")
+            expect(log).not_to_contain_text("fixture-stop")
         assert not errors, errors
 
 

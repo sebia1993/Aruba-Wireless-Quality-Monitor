@@ -17,7 +17,7 @@ _OVERVIEW_KEYS = frozenset({"rf", "history", "radio", "client"})
 # sync with diagnostic-dom.js; the round-trip test covers each live schema.
 _COLUMN_SCHEMA = {
     "obs-wlc": "+wlc name +role +ssh resources -membership apload clients +radio -schedule",
-    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -metrics -approval -model -time",
+    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -approval -model -time",
     "obs-radios": "+ap -wlc band -channel utilization interference -noise clients +status -reference -approval -risk -time -location",
     "obs-ssids": "+ssid +bssid +ap +wlc band channel bss association -time",
     "obs-client": "+client +ap +wlc band health snr phy -quality -tx retry -window -airtime -candidate -comparison +time",
@@ -75,7 +75,18 @@ def validate_backup_columns(value):
         tokens = _COLUMN_SCHEMA[table].split()
         ids = {token.lstrip("+-") for token in tokens}
         hideable = {token.lstrip("-") for token in tokens if not token.startswith("+")}
-        result[table] = _layout(spec, {"version", "order", "hidden"}, ids, hideable, column=True)
+        # Validate the complete legacy v1 layout before removing the retired
+        # AP metrics column. Unknown, partial and duplicate columns still fail.
+        legacy = (table == "obs-ap" and type(spec) is dict
+                  and type(spec.get("order")) is list and "metrics" in spec["order"])
+        if legacy:
+            ids.add("metrics")
+            hideable.add("metrics")
+        layout = _layout(spec, {"version", "order", "hidden"}, ids, hideable, column=True)
+        if legacy:
+            for key in ("order", "hidden"):
+                layout[key] = [item for item in layout[key] if item != "metrics"]
+        result[table] = layout
     return result
 
 

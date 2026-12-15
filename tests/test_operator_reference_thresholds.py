@@ -42,7 +42,9 @@ const row={clients:30,display_fresh:true,observation_status:"observed",observed_
 assert.equal(ui.radioClientCrowding(row,board,false,101,configured).tone,"bad");
 assert.equal(ui.radioClientCrowding(row,board,true,101,configured),null);
 assert.equal(ui.radioClientCrowding(row,board,false,121,configured),null);
-assert.match(ui.apClientHeadroom({...row,clients:22},board,false,101,configured).text,/22\/30대/);
+assert.equal(ui.apClientHeadroom({...row,clients:19},board,false,101,configured),null);
+assert.equal(ui.apClientHeadroom({...row,clients:22},board,false,101,configured).tone,"warn");
+assert.equal(ui.apClientHeadroom(row,board,false,101,configured).tone,"bad");
 """
 
 

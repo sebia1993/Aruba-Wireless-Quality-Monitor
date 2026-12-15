@@ -13,7 +13,7 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(re.findall('data-view="([^"]+)"', nav),
                              ['overview', 'observations', 'settings'])
             self.assertEqual(re.findall('data-settings-tab="([^"]+)"', page),
-                             ['devices', 'groups', 'collection', 'quality', 'data'])
+                             ['devices', 'collection', 'quality', 'data'])
             self.assertNotIn('data-settings-tab="display"', page)
             self.assertNotIn('data-settings-tab="hang"', page)
             self.assertNotIn('<details id="settings-advanced"', page)

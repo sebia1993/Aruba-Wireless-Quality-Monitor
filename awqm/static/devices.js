@@ -13,6 +13,7 @@ const searchSources = {
 const searchable = Object.keys(searchSources);
 const headings = {overview:"종합 현황",settings:"장비 설정",observations:"실시간 관측",operations:"운영 설정"};
 let edited = false, displayedConfig = "", pollTimer, auditIncomplete=false;
+let togglePending = null;
 let firstSetup = false, wizardStep = 1, wizardProbed = false;
 function wizardVisible() {
   return firstSetup && view === "settings" && currentTab === "devices";
@@ -147,16 +148,16 @@ function showDevicePanel(name, tab = "devices") {
   for(const key of Object.keys(headings)) $(key).hidden=key!==name;
   const settings = name === "settings";
   const legacy = name === "operations";
-  $("settings").hidden = !settings || !["devices", "account", "groups"].includes(tab);
-  $("device-configuration").hidden = tab === "groups";
-  $("group-panel").hidden = !settings || tab !== "groups";
+  $("settings").hidden = !settings || !["devices", "account"].includes(tab);
+  $("device-configuration").hidden = false;
+  $("group-panel").hidden = !(settings && tab === "devices" && snapshot?.slots.length);
   syncSettingsVisibility(tab);
   $("operations").hidden = !legacy && !(settings && ["collection", "advanced", "data"].includes(tab));
   // UI-010: collection tab hosts both collection-settings and advanced-settings (Windows Service advanced).
   $("collection-settings").hidden = !legacy && tab !== "collection";
   $("advanced-settings").hidden = !legacy && tab !== "collection" && tab !== "advanced";
   $("data-settings").hidden = !legacy && tab !== "data";
-  if (settings && tab === "groups") groupEditor.sync();
+  if (settings && tab === "devices") groupEditor.sync();
   siteEditor.sync();
   if (!unifiedShell) $("heading").textContent=headings[name];
   if (!unifiedShell) for(const b of $("device-nav").querySelectorAll("[data-view]")) {
@@ -272,6 +273,9 @@ function confirmDiscardSettings() {
   discardSettingsDraft();
   return true;
 }
+function isCollectionRunning() {
+  return Boolean(snapshot && (snapshot.testing || snapshot.slots.some(s => s.running)));
+}
 function renderControls() {
   window.localCapture?.update();
   const blocked = !snapshot || busy || snapshot.handoff_pending;
@@ -283,14 +287,43 @@ function renderControls() {
     (!edited&&(!snapshot.account.has_password&&!snapshot.slots.some(slot=>slot.account_exception?.has_password)))||
     (!edited&&snapshot.slots.every(slot=>slot.running));
   const newSettings = edited || !snapshot?.slots.length;
-  $("start").textContent = newSettings ? "저장하고 점검 시작" : "점검 시작";
+  const running = isCollectionRunning();
   const ready = !!snapshot && snapshot.slots.some(s => s.can_start);
-  $("start").disabled = blocked || snapshot.testing || (newSettings ? !hostLines().length : !ready);
-  $("overview-start").disabled = blocked || edited || snapshot.testing || !ready;
+  const applyToggle = (btn, allowSaveStart) => {
+    if (!btn) return;
+    if (togglePending === "starting") {
+      btn.textContent = "시작 중...";
+      btn.disabled = true;
+      btn.classList.remove("is-stop");
+      btn.dataset.toggleState = "starting";
+    } else if (togglePending === "stopping") {
+      btn.textContent = "중지 중...";
+      btn.disabled = true;
+      btn.classList.add("is-stop");
+      btn.dataset.toggleState = "stopping";
+    } else if (running && !(allowSaveStart && edited)) {
+      btn.textContent = "점검 중지";
+      btn.disabled = !snapshot || busy || snapshot.handoff_pending;
+      btn.classList.add("is-stop");
+      btn.dataset.toggleState = "running";
+    } else {
+      btn.textContent = (allowSaveStart && newSettings) ? "저장하고 점검 시작" : "점검 시작";
+      btn.disabled = blocked || snapshot.testing || (allowSaveStart && newSettings ? !hostLines().length : !ready || (!allowSaveStart && edited));
+      btn.classList.remove("is-stop");
+      btn.dataset.toggleState = "idle";
+    }
+  };
+  applyToggle($("start"), true);
+  applyToggle($("overview-start"), false);
+  applyToggle($("collection-start"), false);
   $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || !active().can_start;
   renderExceptionControls(blocked);
   $("stop").disabled = !active()?.running || busy;
   const slot=active(), pause=$("pause-wlc"), paused=slot?.collection_paused===true;
+  if ($("device-role")) {
+    $("device-role").value = slot?.device_role === "mm" ? "mm" : "wlc";
+    $("device-role").disabled = blocked || edited || !slot?.profile;
+  }
   pause.textContent=paused?"선택 WLC 수집 재개":"선택 WLC 수집 일시정지";
   pause.disabled=blocked||edited||!slot?.profile||(paused&&snapshot.testing);
   const refreshButton=$("manual-wlc-refresh"), statusNode=$("manual-wlc-refresh-status");
@@ -321,7 +354,6 @@ function renderControls() {
   if(focusStatus.textContent!==focusText)focusStatus.textContent=focusText;
   $("remove").disabled = !active()?.profile || busy || !!snapshot?.testing || edited;
   $("configuration-draft").hidden = !edited;
-  $("collection-start").disabled = $("overview-start").disabled;
   $("collection-stop").disabled = $("stop").disabled;
   groupEditor.controls();
   siteEditor.controls();
@@ -1062,10 +1094,40 @@ function openObservations() {
   resetSearch();
   show("observations");
 }
+async function stopAllCollection() {
+  if (busy || !snapshot) return;
+  togglePending = "stopping";
+  renderControls();
+  try {
+    await act(async () => {
+      let res = await api({action:"stop_all"});
+      if (res && res.requires_reboot_confirmation) {
+        if (!confirm(res.warning || "현재 수동 재부팅 관찰이 진행 중입니다. 정말 전체 점검을 중지할까요?")) {
+          throw Error("전체 점검 중지를 취소했습니다.");
+        }
+        res = await api({action:"stop_all", confirm_reboot_observation:true});
+      }
+    }, "전체 WLC 점검을 중지했습니다. 마지막 확인 화면은 그대로 유지됩니다.");
+  } finally {
+    togglePending = null;
+    renderControls();
+  }
+}
+function toggleCollection(allowSaveStart) {
+  if (busy || !snapshot) return;
+  if (isCollectionRunning() && !(allowSaveStart && edited)) {
+    stopAllCollection();
+    return;
+  }
+  configure(true);
+}
 function configure(start, after = null) {
   if (busy || !snapshot) return;
   if (start && !edited && snapshot.slots.length) {
-    act({action:"start_all"}, "등록된 WLC 점검을 시작했습니다.", openObservations);
+    togglePending = "starting";
+    renderControls();
+    act({action:"start_all"}, "등록된 WLC 점검을 시작했습니다.", openObservations)
+      .finally(() => { togglePending = null; renderControls(); });
     return;
   }
   try {
@@ -1090,9 +1152,14 @@ function configure(start, after = null) {
       // Summarize the edit without rendering addresses, account names or credentials.
       if(!confirm(diff.join(" · ")+"\n"+action))return;
     }
-    if (start) data.action = "configure_start";
+    if (start) {
+      data.action = "configure_start";
+      togglePending = "starting";
+      renderControls();
+    }
     act(data, start ? "설정을 저장하고 WLC 점검을 시작했습니다." : "공통 계정과 WLC 목록을 저장했습니다.",
-      start ? openObservations : after);
+      start ? openObservations : after)
+      .finally(() => { if (start) { togglePending = null; renderControls(); } });
   } catch (error) { status(error.message); }
 }
 /* Display groups stay local to this Windows profile. Opening this editor never
@@ -1211,7 +1278,9 @@ const groupEditor = (() => {
   }
   function sync() {
     if (scope !== null && scope !== scopeKey) reset();
-    if ($("group-panel").hidden || $("settings").hidden || !snapshot) return;
+    if (!snapshot || $("settings").hidden) return;
+    $("group-panel").hidden = currentTab !== "devices" || !snapshot.slots.length;
+    if ($("group-panel").hidden || !$("group-panel").open) return;
     if (!data && !pending && !$("group-status").textContent) load();
     controls();
     if (snapshot.handoff_pending) notify("운영 서비스 전환 중에는 로컬 그룹을 편집할 수 없습니다.");
@@ -1276,7 +1345,7 @@ const siteEditor = (() => {
   const note=$("wlc-site-status"), save=$("wlc-site-save"), clear=$("wlc-site-clear");
   const reload=$("wlc-site-reload");
   let state=null, roster=null, selected="", working=false, saving=false, sequence=0;
-  const open=()=>panel.open && view==="settings" && currentTab==="groups" && !$("settings").hidden;
+  const open=()=>panel.open && view==="settings" && currentTab==="devices" && $("group-panel").open && !$("settings").hidden;
   const committed=()=>state && Object.hasOwn(state.group_names,selected) ? state.group_names[selected] : "";
   const dirty=()=>Boolean(state && selected && field.value.trim()!==committed());
   const say=(message,success=false)=>{note.textContent=message;note.dataset.success=String(success);};
@@ -1409,10 +1478,17 @@ if (unifiedShell) {
   };
 }
 
+$("group-panel").addEventListener("toggle", () => {groupEditor.sync(); siteEditor.sync();});
 $("collection-slot").addEventListener("change",()=>select($("collection-slot").value));
-$("collection-start").addEventListener("click",()=>configure(true));
+$("collection-start").addEventListener("click",()=>toggleCollection(false));
 $("collection-stop").addEventListener("click",()=>$("stop").click());
 $("slot").addEventListener("change",()=>select($("slot").value));
+if ($("device-role")) $("device-role").addEventListener("change",()=>{
+  const slot=active();
+  if(!slot?.profile)return;
+  const role=$("device-role").value==="mm"?"mm":"wlc";
+  act({action:"device_role",id:slot.id,role}, role==="mm"?"선택 장비를 MM(상위 관리)으로 지정했습니다.":"선택 장비를 WLC(기본)로 지정했습니다.");
+});
 if ($("wlc-exception-slot")) $("wlc-exception-slot").addEventListener("change",()=>select($("wlc-exception-slot").value));
 $("observed-slot").addEventListener("change",()=>select($("observed-slot").value));
 $("table").addEventListener("change",()=>{bssOwner=null;if(!searchable.includes($("table").value))resetSearch();page=0;refresh();});
@@ -1433,8 +1509,8 @@ $("enable-local").addEventListener("click",()=>act({action:"enable_local"},"로�
 $("open-service-dashboard").addEventListener("click",openServiceDashboard);
 $("check-service-setup").addEventListener("click",checkServiceSetup);
 $("save").addEventListener("click", () => configure(false));
-$("start").addEventListener("click", () => configure(true));
-$("overview-start").addEventListener("click", () => configure(true));
+$("start").addEventListener("click", () => toggleCollection(true));
+$("overview-start").addEventListener("click", () => toggleCollection(false));
 $("retry").addEventListener("click", () => act({action:"test_one",id:selected}, "선택한 WLC의 연결 진단을 요청했습니다."));
 $("manual-wlc-refresh").addEventListener("click",()=>{
   const slot=active();

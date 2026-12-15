@@ -46,15 +46,30 @@ class APAreaLossTests(unittest.TestCase):
         for stamp, down in ((100, False), (400, True), (10900, True), (11200, False),
                             (22000, False), (22300, True)):
             self.step(tracker, self.rows(down), stamp)
-            if stamp < 22300:
-                self.assertIsNone(getattr(tracker, "intermittent_reference", lambda *_: None)(mac, stamp))
+            if stamp < 11200:
+                self.assertIsNone(tracker.intermittent_reference(mac, stamp))
+            elif stamp < 22300:
+                self.assertEqual(tracker.intermittent_reference(mac, stamp), (2, 11200))
         lookup = getattr(tracker, "intermittent_reference", lambda *_: None)
         self.assertEqual(lookup(mac, 22300), (3, 22300))
         # Refresh with an identical event: no extra edge, inclusive 24h boundary.
         self.step(tracker, self.rows(True), 86800)
         self.assertEqual(lookup(mac, 86800), (3, 22300))
         self.step(tracker, self.rows(True), 86801)
-        self.assertIsNone(lookup(mac, 86801))
+        self.assertEqual(lookup(mac, 86801), (2, 22300))
+        self.step(tracker, self.rows(True), 97601)
+        self.assertIsNone(lookup(mac, 97601))
+
+    def test_entire_day_counts_transitions_beyond_previous_64_event_cap(self):
+        tracker = APAreaLoss()
+        mac = self.rows()[0]["mac"]
+        for n in range(71):
+            stamp = 100 + n * 60
+            self.step(tracker, self.rows(n % 2 == 1), stamp)
+        self.assertEqual(tracker.intermittent_reference(mac, stamp), (70, stamp))
+        self.assertEqual(tracker.recent_intermittent(stamp)[0][2], (70, stamp))
+        self.step(tracker, self.rows(), 86400 + 161)
+        self.assertEqual(tracker.intermittent_reference(mac, 86400 + 161), (69, stamp))
 
     def test_24h_signal_never_counts_gaps_or_crosses_identities(self):
         tracker = APAreaLoss()
@@ -62,19 +77,19 @@ class APAreaLossTests(unittest.TestCase):
         lookup = getattr(tracker, "intermittent_reference", lambda *_: None)
         for stamp, down in ((100, False), (400, True), (1200, False), (1700, True)):
             self.step(tracker, self.rows(down), stamp)
-        self.assertIsNone(lookup(mac, 1700))  # Only two proved transitions.
+        self.assertEqual(lookup(mac, 1700), (2, 1700))  # The gap itself is not a transition.
         self.step(tracker, self.rows(), 1810)
         self.assertEqual(lookup(mac, 1810), (3, 1810))
         self.step(tracker, self.rows(True)[1:], 1910)
         self.assertIsNone(lookup(mac, 1910))
         for stamp, down in ((2010, True), (2110, False), (2210, True)):
             self.step(tracker, self.rows(down), stamp)
-            self.assertIsNone(lookup(mac, stamp))
+            self.assertEqual(lookup(mac, stamp), (2, 2210) if stamp == 2210 else None)
         self.step(tracker, self.rows(), 2310, context=("fixture-slot", 2))
         self.assertIsNone(lookup(mac, 2310))
         self.step(tracker, self.rows(True), 2410, context=("fixture-slot", 2))
         self.step(tracker, self.rows(), 2510, context=("fixture-slot", 2))
-        self.assertIsNone(lookup(mac, 2510))
+        self.assertEqual(lookup(mac, 2510), (2, 2510))
 
     def test_timeline_keeps_each_new_qualified_transition_but_not_repeated_poll(self):
         tracker=APAreaLoss()
@@ -83,8 +98,8 @@ class APAreaLossTests(unittest.TestCase):
             frame=self.rows()
             frame[0]["status"]="Down" if down else "Up 1d"
             self.step(tracker,frame,stamp)
-        self.assertEqual(tracker.recent_intermittent(550),((mac,name,(3,500)),))
-        self.assertEqual(tracker.recent_warning_events(550),((mac,name,(3,500)),(mac,name,(3,400))))
+        self.assertEqual(tracker.recent_intermittent(550),((mac,name,(4,500)),))
+        self.assertEqual(tracker.recent_warning_events(550),((mac,name,(2,500)),(mac,name,(2,400)),(mac,name,(2,300))))
 
     def test_timeline_drops_untrustworthy_sequence_on_gap_missing_or_owner_change(self):
         for change in ("gap","rename","absent","scope","same-time-conflict"):
@@ -92,7 +107,7 @@ class APAreaLossTests(unittest.TestCase):
                 tracker=APAreaLoss()
                 for stamp,down in ((100,False),(200,True),(300,False),(400,True)):
                     self.step(tracker,self.rows(down),stamp)
-                self.assertEqual(len(tracker.recent_warning_events(400)),3)
+                self.assertEqual(len(tracker.recent_warning_events(400)),6)
                 new=self.rows()
                 args,when={},500
                 if change=="gap":
@@ -331,7 +346,7 @@ class APAreaLossTests(unittest.TestCase):
                     e.pulse()
                 mac = self.rows()[0]["mac"]
                 lookup = getattr(e, "ap_intermittent_reference", lambda *_: None)
-                self.assertEqual(lookup("WLC-A", mac), (3, 700))  # Last three of four transitions.
+                self.assertEqual(lookup("WLC-A", mac), (4, 700))
                 self.assertIsNone(lookup("WLC-B", mac))
                 workers[1].set_planned_maintenance("1h")
                 self.assertIsNone(lookup("WLC-A", mac))
@@ -400,7 +415,7 @@ class APAreaLossTests(unittest.TestCase):
             monitor._states[profile.id].update(observed_at=10702, _ap_area_loss_publication=publication)
             mac = self.rows()[0]["mac"]
             lookup = getattr(monitor, "ap_intermittent_reference", lambda *_: None)
-            self.assertEqual(lookup(profile.id, mac), (3, 10700))
+            self.assertEqual(lookup(profile.id, mac), (4, 10700))
             self.assertIsNone(monitor.ap_loss_reference(profile.id, mac))
             monitor._states[profile.id]["host_key_fingerprint"] = "changed"
             self.assertIsNone(lookup(profile.id, mac))

@@ -1,7 +1,7 @@
 """Capability-scoped current-user device settings and observations for the local browser."""
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, wait as wait_futures
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import hmac
 import json
@@ -18,6 +18,7 @@ from .collection_owner import CollectionBusy
 from .device_monitor import DeviceMonitor, local_period_plan, projected_row_count, _PREFLIGHT_PAGING, _PREFLIGHT_STATUS
 from .desktop_endpoint import dashboard_url
 from .device_profiles import Profiles
+from .internal_diagnostics import record_suppressed_exception
 from .retention import RawHistoryChoice
 from .local_observation_filters import (all_filters, filter_capabilities, row_items, select_observation_rows,
                                         validate_observation_filters)
@@ -103,12 +104,15 @@ class DeviceWeb:
             self.captures = CaptureStore()
             self.monitor = DeviceMonitor(captures=self.captures, diagnostics=diagnostics,
                                          memory_policy=getattr(self.profiles, "memory_enabled", None),
-                                         wan_policy=getattr(self.profiles, "wan_slow_link", None))
+                                         wan_policy=getattr(self.profiles, "wan_slow_link", None),
+                                         role_policy=getattr(self.profiles, "device_role", None))
             from .service_config import load_hang_policy
             if load_hang_policy(self.profiles.root).enabled:
                 self.monitor.role_gate = self.make_role_gate()
         else:
             self.monitor = monitor
+            if isinstance(monitor, DeviceMonitor) and getattr(monitor, "_role_policy", None) is None:
+                monitor._role_policy = getattr(self.profiles, "device_role", None)
             existing = getattr(monitor, "captures", None)
             self.captures = existing if isinstance(existing, CaptureStore) else CaptureStore()
         self._ap_detail = ap_detail
@@ -173,6 +177,7 @@ class DeviceWeb:
             self.raw_history_days = "unavailable"
         self.alerts_enabled = self.profiles.alerts_enabled()
         self.monitored = set()
+        self.intervention_history_incomplete = False
         self._paused_targets = ()
         self.alert_conditions = {}
         self.alert_history = deque(maxlen=50)
@@ -319,6 +324,45 @@ class DeviceWeb:
         owner_state = getattr(self.monitor, "ownership_state", None)
         return owner_state() if owner_state else "unknown"
 
+    def _running_commands_for(self, ids):
+        cmds = []
+        for dev_id in ids:
+            st = self.monitor.state(dev_id) or {}
+            cur = st.get("current_command")
+            if cur and cur not in cmds:
+                cmds.append(cur)
+        return cmds
+
+    def _record_intervention(self, kind, *, target="ALL", targets=None, interrupted_commands=None, detail="", instant=False):
+        try:
+            store = getattr(self.operations, "interventions", None)
+            if store is None:
+                return
+            store.record_intervention(
+                kind=kind,
+                target=target,
+                targets=targets,
+                interrupted_commands=interrupted_commands,
+                detail=detail,
+                instant=instant,
+            )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            self.intervention_history_incomplete = True
+            record_suppressed_exception("device_web.record_intervention", exc)
+
+    def _close_interventions(self, target, *, removed=False):
+        try:
+            store = getattr(self.operations, "interventions", None)
+            if store is None:
+                return
+            if removed:
+                store.close_open(target=target, note=f"{target} 등록 해제로 종료")
+            else:
+                store.close_open(target=target)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            self.intervention_history_incomplete = True
+            record_suppressed_exception("device_web.close_interventions", exc)
+
     def toggle_collection_pause(self):
         """Remember only the operator's continuous targets, never one-shot probes or new devices."""
         with self.lock:
@@ -341,6 +385,7 @@ class DeviceWeb:
             targets = tuple(p for p in saved.values() if p.id in ids)
             if not targets:
                 raise ValueError("대시보드에서 연속 수집을 먼저 시작하세요.")
+            interrupted = self._running_commands_for(p.id for p in targets)
             self._paused_targets = targets
             self._cancel_batch()
             self._cancel_exception_probe()
@@ -348,6 +393,13 @@ class DeviceWeb:
             self._oneshot_kinds.clear()
             self.alert_conditions.clear()
             self.monitor.stop_all()
+            self._record_intervention(
+                "pause_all",
+                target="ALL",
+                targets=[p.id for p in targets],
+                interrupted_commands=interrupted,
+                detail="트레이 전체 수집 일시정지",
+            )
 
     def tray_snapshot(self, *, blocking=True):
         """Read lightweight in-memory monitoring intent and metadata without SQLite or SSH."""
@@ -502,6 +554,7 @@ class DeviceWeb:
                     preflight[name]=value if isinstance(value,str) and value in _PREFLIGHT_STATUS else "not_run"
             entries.append({
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
+                "device_role": getattr(self.profiles, "device_role", lambda _: "wlc")(p),
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),
@@ -633,11 +686,21 @@ class DeviceWeb:
             if self.closed or self.handoff_pending or id not in self.monitored:
                 return
             state = self.monitor.state(id)
-            if self._saved().get(id) != state.get("profile") or state.get("status") == "중지됨":
+            profile = self._saved().get(id)
+            if profile is None or state.get("status") == "중지됨":
+                return
+            # The exception account is scoped to the current registered endpoint.
+            # Match the same binding as the initial login without reading its password.
+            override = getattr(self.profiles, "exception_metadata", lambda: {})().get(id)
+            if override:
+                profile = replace(profile, username=override["username"])
+            if profile != state.get("profile"):
                 return
             self.checks[id] = result
             self.unsaved_names.discard(id)
             self._save_identity(id, result)
+            if result == "success":
+                self._close_interventions(id)
 
     def _cancel_batch(self):
         batch, self.batch = self.batch, None
@@ -704,6 +767,8 @@ class DeviceWeb:
                     result = fut.result()
                     self._save_identity(dev_id, result)
                     self.checks[dev_id] = result if result != "cancelled" else "untested"
+                    if result == "success" and not batch.probe and dev_id in self.monitored:
+                        self._close_interventions(dev_id)
                     if result == "success" and dev_id not in batch.exception_ids:
                         if not batch.verified and batch.start_offsets:
                             # A slow first authentication must not consume every
@@ -858,6 +923,15 @@ class DeviceWeb:
         if account_changed or before != after:
             self._cancel_exception_probe()
             self.observation_scope_revision += 1
+            changed_ids = sorted({i for i in set(before) | set(after) if account_changed or before.get(i) != after.get(i)})
+            self._record_intervention(
+                "config_change",
+                target="ALL" if account_changed or len(changed_ids) != 1 else changed_ids[0],
+                targets=changed_ids,
+                interrupted_commands=self._running_commands_for(changed_ids),
+                detail="공통 계정 변경" if account_changed else "등록 장비 목록 변경",
+                instant=True,
+            )
         if account_changed:
             self._cancel_batch()
             if not before_exceptions:
@@ -873,6 +947,9 @@ class DeviceWeb:
                     self.captures.invalidate_owner(id)
         for id, old in before.items():
             current = after.get(id)
+            if current is None or current.host != old.host:
+                self._close_interventions(id, removed=True)
+                self._paused_targets = tuple(p for p in self._paused_targets if p.id != id)
             if (current is not None and id in before_exceptions and id in after_exceptions and
                     all(getattr(current,k)==getattr(old,k) for k in ("host","fingerprint","known_hosts"))):
                 continue
@@ -1243,6 +1320,12 @@ class DeviceWeb:
                         "blocking_reboot_count": len(blocking),
                         "warning": "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 지금 수집을 중지하면 자동 복구 확인이 결과 미확인(전역 재부팅 잠금 유지)으로 남을 수 있습니다.",
                     }
+                active = set(self.monitored)
+                active.update(p.id for p in self._paused_targets)
+                if self.batch is not None and not self.batch.probe:
+                    active.update(p.id for p in self.batch.remaining)
+                active_ids = sorted(active)
+                interrupted = self._running_commands_for(active_ids)
                 self._paused_targets = ()
                 self._cancel_batch()
                 self._cancel_exception_probe()
@@ -1250,8 +1333,15 @@ class DeviceWeb:
                 self.monitored.clear()
                 self._oneshot_kinds.clear()
                 self.alert_conditions.clear()
-                self.captures.clear()
                 self.monitor.stop_all()
+                if active_ids:
+                    self._record_intervention(
+                        "stop_all",
+                        target="ALL",
+                        targets=active_ids,
+                        interrupted_commands=interrupted,
+                        detail="사용자 전체 점검 중지",
+                    )
                 self.operations.record("desktop_collection_stopped", "all")
                 return {"ok": True, "stopped": True}
             if action in ("stop", "remove"):
@@ -1263,6 +1353,7 @@ class DeviceWeb:
                     self.batch.remaining = deque(p for p in self.batch.remaining if p.id != id)
                     if self.checks.get(id) == "pending":
                         self.checks.pop(id, None)
+                interrupted = self._running_commands_for((id,)) if action == "stop" else []
                 self.monitored.discard(id)
                 self._paused_targets = tuple(p for p in self._paused_targets if p.id != id)
                 self._oneshot_kinds.pop(id, None)
@@ -1270,6 +1361,14 @@ class DeviceWeb:
                 if action == "stop":
                     self.captures.stop_device(id)
                     self.monitor.stop(id)
+                    if not getattr(self, "_suppress_stop_intervention", False):
+                        self._record_intervention(
+                            "stop_wlc",
+                            target=id,
+                            targets=[id],
+                            interrupted_commands=interrupted,
+                            detail="사용자 개별 장비 점검 중지",
+                        )
                 else:
                     self.captures.invalidate_owner(id)
                     self.checks.pop(id, None)
@@ -1279,6 +1378,7 @@ class DeviceWeb:
                     if callable(forget_rf):
                         forget_rf(id)
                     self.profiles.remove(id)
+                    self._close_interventions(id, removed=True)
                     self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)
                 return {"ok": True}
@@ -1346,10 +1446,22 @@ class DeviceWeb:
                             "blocking_reboot_count": len(blocking),
                             "warning": "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 이 WLC의 수집을 중지하면 자동 복구 확인이 결과 미확인(전역 재부팅 잠금 유지)으로 남을 수 있습니다.",
                         }
+                    interrupted = self._running_commands_for((id,))
                     if not paused:
                         self.operations.record("wlc_pause_requested",id)
                         self.profiles.set_collection_paused(profile,True)
-                    return self.dispatch({"action":"stop","id":id})
+                        self._record_intervention(
+                            "pause_wlc",
+                            target=id,
+                            targets=[id],
+                            interrupted_commands=interrupted,
+                            detail="사용자 장비 수집 일시정지",
+                        )
+                    self._suppress_stop_intervention = True
+                    try:
+                        return self.dispatch({"action":"stop","id":id})
+                    finally:
+                        self._suppress_stop_intervention = False
                 if not paused:
                     return {"ok":True}
                 if self.batch is not None:
@@ -1387,6 +1499,16 @@ class DeviceWeb:
                     raise ValueError("현재 등록된 WLC를 확인하세요.")
                 self.profiles.set_wan_slow_link(profile, data["enabled"])
                 return {"ok": True}
+            if action == "device_role":
+                role = data.get("role")
+                if set(data) != {"action", "id", "role"} or type(id) is not str or role not in ("wlc", "mm"):
+                    raise ValueError("장비 역할 설정 요청을 확인하세요.")
+                profile = self._saved().get(id)
+                if profile is None:
+                    raise ValueError("현재 등록된 장비를 확인하세요.")
+                self.profiles.set_device_role(profile, role)
+                self.operations.record("desktop_device_role_changed", f"{id}:{role}")
+                return {"ok": True, "id": id, "role": role}
             if action == "memory_collection":
                 if set(data)!={"action","id","enabled"} or type(data["enabled"]) is not bool:
                     raise ValueError("메모리 수집 요청을 확인하세요.")

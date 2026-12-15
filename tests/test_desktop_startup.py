@@ -12,6 +12,26 @@ from awqm.desktop_app import Dashboard, desktop_smoke, verify_manager
 
 
 class DesktopStartupTests(unittest.TestCase):
+    def test_gui_detaches_only_a_console_owned_exclusively_by_this_process(self):
+        import ctypes
+        import os
+        from unittest.mock import MagicMock
+        from awqm.desktop_app import hide_own_console
+
+        for count in (0, 1, 2):
+            def processes(pids, size):
+                pids[0] = os.getpid()
+                return count
+
+            dll = MagicMock()
+            dll.kernel32.GetConsoleProcessList.side_effect = processes
+            dll.kernel32.GetConsoleWindow.return_value = 123
+            with self.subTest(count=count), patch.object(sys, "frozen", True, create=True), \
+                    patch.object(ctypes, "windll", dll, create=True):
+                hide_own_console()
+                self.assertEqual(dll.user32.ShowWindow.call_count, int(count == 1))
+                self.assertEqual(dll.kernel32.FreeConsole.call_count, int(count == 1))
+
     def test_user_writable_manager_tree_cannot_be_launched_for_elevation(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

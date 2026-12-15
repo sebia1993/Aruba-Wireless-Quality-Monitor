@@ -57,7 +57,13 @@ const reject = /^Error: Invalid settings backup$/;
                     "columns": {"obs-ap": {"version": 1, "order": [
                         "ap", "wlc", "bands", "utilization", "interference", "clients", "status",
                         "radios", "metrics", "approval", "model", "time"], "hidden": ["model", "wlc"]}}}
-        raw = encode_backup(incoming)
+        # Simulate a real legacy backup before the new encoder normalizes it.
+        incoming["columns"]["obs-ap"]["hidden"].append("metrics")
+        raw = json.dumps({"version": 1, "settings": incoming}).encode()
+        normalized = json.loads(encode_backup(incoming))["settings"]["columns"]["obs-ap"]
+        self.assertEqual(normalized["hidden"], ["model", "wlc"])
+        self.assertEqual(normalized["order"], [name for name in incoming["columns"]["obs-ap"]["order"]
+                                               if name != "metrics"])
         fixtures = json.dumps([current, raw.decode(), [preview_backup_restore(current, raw, mode)
                                                        for mode in ("merge", "replace")]])
         program = r"""
@@ -76,6 +82,14 @@ const plain = value=>JSON.parse(JSON.stringify(value));
   const document = await readFile(new Blob([raw]));
   for (const [i, mode] of ["merge","replace"].entries())
     assert.deepEqual(plain(preview(current,document,mode)),expected[i]);
+  const column = document.settings.columns["obs-ap"];
+  const project = ctx.window.AwqmDiagnosticDom.portableColumnSettings;
+  const normalized = project(document.settings.columns)["obs-ap"];
+  assert.deepEqual(plain(normalized.hidden), ["model","wlc"]);
+  assert.equal(normalized.order.includes("metrics"), false);
+  assert.deepEqual(plain(project({"obs-ap":normalized})["obs-ap"]), plain(normalized));
+  assert.equal(project({"obs-ap":{...column,order:[...column.order,"metrics"]}}), null);
+  assert.equal(project({"obs-ap":{...column,order:column.order.slice(1)}}), null);
   const clean = {version:1,settings:{}};
   for (const value of [
     {...clean,extra:"SYNTHETIC"}, {...clean,version:true},

@@ -29,6 +29,8 @@ from .operations_queries import (
 from . import hang_web, ap_stability_api
 from .service_config import load_hang_policy, set_hang_pilot
 from .user_interests import UserInterests
+from .user_interventions import UserInterventionStore
+from .internal_diagnostics import record_suppressed_exception
 
 
 class DesktopOperations:
@@ -40,6 +42,7 @@ class DesktopOperations:
         self.capacity = Capacity(self.root / "data")
         self._audit = None
         self._interests = None
+        self._interventions = None
         self._focus = None
         self._focus_lock = RLock()
         self._focus_handles = {}
@@ -75,6 +78,14 @@ class DesktopOperations:
             if self._interests is None:
                 self._interests = UserInterests(path)
             return self._interests
+
+    @property
+    def interventions(self):
+        with self._lock:
+            path = self._metadata_path("data/user-interventions.db")
+            if self._interventions is None:
+                self._interventions = UserInterventionStore(path)
+            return self._interventions
 
     def ap_note_ref(self, physical):
         try:
@@ -344,6 +355,7 @@ class DesktopOperations:
         configured = read_cadence() if callable(read_cadence) else None
         if isinstance(configured, dict) and type(configured.get("effective_seconds")) is int:
             cadence = configured["effective_seconds"]
+        captures = getattr(self.devices, "captures", None)
         for slot in ordered_ids:
             item = indexed.get(slot, {})
             prof = profiles_by_id.get(slot)
@@ -351,8 +363,36 @@ class DesktopOperations:
             successes = [s["last_success_at"] for s in sources if s.get("last_success_at") is not None]
             failures = [s for s in sources if s.get("reason_code") and s.get("last_attempt_at") is not None]
             latest_error = max(failures, key=lambda s: s["last_attempt_at"], default={})
+            safe_sources = []
+            for src in sources:
+                if not isinstance(src, dict):
+                    continue
+                s_item = {
+                    k: src.get(k) for k in (
+                        "command", "label", "status", "rows", "reason_code",
+                        "last_success_at", "last_attempt_at", "next_due_at", "run_id",
+                    )
+                }
+                s_item["stale"] = bool(src.get("stale"))
+                if captures is not None and hasattr(captures, "source_sidecar") and s_item.get("command"):
+                    try:
+                        s_item["capture"] = captures.source_sidecar(
+                            slot, s_item["command"],
+                            source_run_id=s_item.get("run_id"),
+                            source_status=s_item.get("status"),
+                            current_command=item.get("current_command"),
+                        )
+                    except Exception:
+                        s_item["capture"] = None
+                safe_sources.append(s_item)
+            device_role = (
+                self.devices.profiles.device_role(prof)
+                if prof is not None and hasattr(self.devices.profiles, "device_role")
+                else "wlc"
+            )
             status.append({
                 "id": slot,
+                "device_role": device_role,
                 "status": item.get("status"),
                 "connection": item.get("connection"),
                 "running": bool(item.get("running", False)),
@@ -372,6 +412,8 @@ class DesktopOperations:
                 "collection_schedule_summary": item.get("collection_schedule_summary"),
                 "collection_schedule_bins": item.get("collection_schedule_bins"),
                 "collection_failures": item.get("collection_failures"),
+                "sources": safe_sources,
+                "current_command": item.get("current_command"),
                 "planned_maintenance_seconds": reported_remaining_seconds(planned(prof))
                 if prof is not None and callable(planned) else None,
                 "maintenance_status": (
@@ -752,6 +794,20 @@ class DesktopOperations:
             if path.query:
                 raise ValueError("Settings audit is a fixed projection")
             return 200, {"events": self.audit_log().recent_settings()}
+        if path.path == "/api/user-interventions":
+            q = query_fields(path, (), ("controller", "kind", "limit"))
+            limit = int(q["limit"]) if "limit" in q and q["limit"].isdigit() else 200
+            try:
+                events = self.interventions.list_events(
+                    controller=q.get("controller"),
+                    kind=q.get("kind"),
+                    limit=limit,
+                )
+            except (OSError, RuntimeError, ValueError, SqliteError) as exc:
+                record_suppressed_exception("desktop_operations.list_interventions", exc)
+                return 503, {"error": "intervention_history_unavailable"}
+            return 200, {"ok": True, "events": events,
+                         "history_incomplete": bool(getattr(self.devices, "intervention_history_incomplete", False))}
         if path.path == "/api/controller-planned-maintenance":
             q = query_fields(path, {"id"})
             return self._planned_maintenance(q["id"])
@@ -947,6 +1003,18 @@ class DesktopOperations:
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
+            if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):
+                ctrls = []
+                if data.get("last_controller"):
+                    ctrls.append(data["last_controller"])
+                for slot_id in (data.get("member_slots") or ()):
+                    if slot_id and slot_id not in ctrls:
+                        ctrls.append(slot_id)
+                try:
+                    data["gaps"] = self.interventions.annotate_rf_gaps(data["gaps"], controllers=ctrls or None)
+                except (OSError, RuntimeError, ValueError, SqliteError) as exc:
+                    record_suppressed_exception("desktop_operations.annotate_rf_gaps", exc)
+                    data["history_incomplete"] = True
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()
                 if active:

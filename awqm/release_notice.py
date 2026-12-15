@@ -4,9 +4,9 @@ from . import __version__
 # The last release before the dashboard kept version receipts.
 LEGACY_VERSION = "1.0.39"
 CHANGES = (
-    "실시간 RF 관측에서 AP 표시 개수를 고르고, 수치가 바뀌어도 같은 행을 계속 볼 수 있습니다.",
-    "Windows 트레이에서 수집을 멈추거나 재개하고 미니 위젯으로 상태를 확인할 수 있습니다.",
-    "데이터 관리에서 로컬 Radio 원시 이력 보관 기간을 7일, 14일 또는 30일로 설정할 수 있습니다.",
+    "AP 장애 분석에서 현재 Down인 AP와 최근 24시간 동안 상태가 반복 전환된 AP를 따로 볼 수 있습니다.",
+    "장비 및 계정에서 그룹·지점 표시와 AP 구역 설정을 관리할 수 있습니다.",
+    "로컬 수집 진단에서 장비별 점검 중단 이력과 재개 시각을 확인할 수 있습니다.",
 )
 
 

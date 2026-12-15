@@ -43,7 +43,7 @@ window.AwqmDiagnosticDom = (() => {
   // IDs when a heading is reworded. "+" is required, "-" is optional/off.
   const observationColumns = {
     "obs-wlc": "+wlc name +role +ssh resources -membership apload clients +radio -schedule",
-    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -metrics -approval -model -time",
+    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -approval -model -time",
     "obs-radios": "+ap -wlc band -channel utilization interference -noise clients +status -reference -approval -risk -time -location",
     "obs-ssids": "+ssid +bssid +ap +wlc band channel bss association -time",
     "obs-client": "+client +ap +wlc band health snr phy -quality -tx retry -window -airtime -candidate -comparison +time"
@@ -82,9 +82,13 @@ window.AwqmDiagnosticDom = (() => {
       const tokens = observationColumns[key].split(" ");
       const ids = tokens.map(token => token.replace(/^[+-]/, ""));
       const optional = tokens.filter(token => !token.startsWith("+")).map(token => token.replace(/^-/, ""));
+      // Accept complete pre-removal AP backups, then project onto today's columns.
+      const legacyMetrics = key === "obs-ap" && spec.order.includes("metrics");
+      if (legacyMetrics) {ids.push("metrics"); optional.push("metrics");}
       if (spec.order.length !== ids.length || !spec.order.every(id => ids.includes(id)) ||
           !spec.hidden.every(id => optional.includes(id))) return null;
-      result[key] = {version: 1, order: [...spec.order], hidden: [...spec.hidden]};
+      const keep = id => !legacyMetrics || id !== "metrics";
+      result[key] = {version: 1, order: spec.order.filter(keep), hidden: spec.hidden.filter(keep)};
     }
     return result;
   }
@@ -306,7 +310,8 @@ window.AwqmDiagnosticDom = (() => {
       editor = null;
       const current = opener.isConnected ? opener :
         [...document.querySelectorAll(".column-settings")].find(b => b.dataset.schema === key && b.getClientRects().length);
-      current?.focus({preventScroll: true});
+      // The close event can run after the operator has focused another control.
+      if (document.activeElement === document.body) current?.focus({preventScroll: true});
     };
     draw();
     actions.append(reset, cancel, save);

@@ -109,14 +109,10 @@ def check_desktop(browser, root, view):
         tab("ap")
         # Start can open the default AP view before this synthetic cache update.
         refresh()
-        panel = page.locator(".obs-unidentified-box .table-wrap").filter(has_text="활성 목록")
-        panel.locator(".column-settings").click()
-        expect(page.locator(".column-editor").get_by_role(
-            "checkbox", name="보고 AP명", exact=True)).to_be_disabled()
-        page.keyboard.press("Escape")
-        panel.locator("tbody tr").first.locator("td").first.click()
-        refresh()
-        expect(panel.locator(".row-selected")).to_contain_text("LAB-AP-X")
+        # Unidentified cache entries stay out of the verified physical AP list.
+        expect(page.locator('table[data-column-schema="obs-ap"]')).not_to_contain_text("LAB-AP-X")
+        expect(page.locator('table[data-column-schema="obs-ap"]')).not_to_contain_text("LAB-AP-Y")
+        expect(page.locator(".obs-unidentified-box .table-wrap").filter(has_text="활성 목록")).to_have_count(0)
         tab("radios")
         radio = page.locator('table[data-column-schema="obs-radios"] tbody tr')
         query = page.locator("#obs-hub-query")
@@ -147,7 +143,7 @@ def check_desktop(browser, root, view):
         other.locator('[data-obs-tab="ap"]').click()
         expect(other.locator('.column-settings[data-schema="obs-ap"]')).to_be_enabled()
         change_column(page, "obs-radios", "NF dBm")
-        change_column(other, "obs-ap", "최대 사용률 / 간섭률 / NF")
+        change_column(other, "obs-ap", "모델 / 그룹")
         assert set(devices.profiles.display_preferences()["columns"]) == {"obs-ap", "obs-radios"}
         other.close()
         count(103)

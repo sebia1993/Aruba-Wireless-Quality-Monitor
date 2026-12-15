@@ -201,6 +201,17 @@ def verify_capture(browser):
         previous = page.evaluate("""() => snapshot?.slots[0]?.sources.find(
             s => s.command === 'show ap radio-summary')?.run_id || null""")
         page.locator("#device-nav [data-view=settings]").click()
+        # With a second WLC still running the unified action stops the group
+        # first. Verify the stop and the transition back to Start explicitly.
+        toggle = page.locator("#start")
+        expect(toggle).to_be_enabled()
+        if toggle.get_attribute("data-toggle-state") == "running":
+            expect(toggle).to_have_text("점검 중지")
+            with page.expect_response(lambda r: action_response(r, "/api/desktop/devices", "stop_all")) as stop:
+                toggle.click()
+            assert stop.value.status == 200 and stop.value.json().get("stopped") is True
+        expect(toggle).to_have_attribute("data-toggle-state", "idle")
+        expect(toggle).to_have_text("점검 시작")
         with page.expect_response(lambda r: action_response(r, "/api/desktop/devices", "start_all")) as pending:
             page.locator("#start").click()
         assert pending.value.status == 200

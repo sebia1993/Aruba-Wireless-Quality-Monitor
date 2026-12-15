@@ -257,10 +257,18 @@ def operator_noc_candidates(records, *, available, now):
         oldest = at if oldest is None else min(oldest, at)
         if status not in ("danger", "watch") or not evidence.get("candidate"):
             continue
+        triggers = evidence.get("triggers")
+        if isinstance(triggers, list) and triggers:
+            non_noise = [t for t in triggers if isinstance(t, dict) and t.get("metric") != "noise"]
+            if not non_noise:
+                continue
+            status = "danger" if any(t.get("level") == "danger" for t in non_noise) else "watch"
         values = {}
-        for field, low, high in (("utilization", 0, 100), ("interference", 0, 100), ("noise", -130, 0)):
+        for field, low, high in (("utilization", 0, 100), ("interference", 0, 100)):
             value = row.get(field)
             values[field] = value if type(value) in (int, float) and low <= value <= high else None
+        raw_clients = row.get("clients")
+        values["clients"] = raw_clients if type(raw_clients) is int and raw_clients >= 0 else None
         card = {"ap_name": str(row.get("ap_name") or "이름 미확인")[:128],
                 "band": row.get("band") or "", "channel": row.get("channel"),
                 "observed_at": row["observed_at"], "status": status, **values}
@@ -270,7 +278,7 @@ def operator_noc_candidates(records, *, available, now):
     danger = sum(card["status"] == "danger" for _, card in best.values())
     return {"candidate_total": len(best), "danger_count": danger, "watch_count": len(best) - danger,
             "clear_observed_at": oldest if covered else None,
-            "items": [card for _, card in nsmallest(48, best.values(), key=lambda value: value[0])]}
+            "items": [card for _, card in sorted(best.values(), key=lambda value: value[0])]}
 
 
 def _wlc_site_summaries(roster, registered, scope, *, inventory, now, eligible,
@@ -337,8 +345,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
 
     # Reuse the registered display configuration, never a coincidental name,
     # SSH response, AP configuration group, or observed peer link.
+    mm_slots = {item["id"] for item in controller_status if item.get("device_role") == "mm"}
     groups = {}
     for item in controller_status:
+        if item["id"] in mm_slots:
+            continue
         label = item.get("display_group")
         if isinstance(label, dict) and not item.get("display_group_error") and label.get("type") == "cluster":
             key = label["id"]
@@ -362,7 +373,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         view_registered, last_cluster_links, last_cluster_timing = view.cluster_continuity()
         last_cluster_load, active_ap_fallback = view.cluster_load_context(now)
         registered_site_slots = set(registered_controllers if registered_controllers is not None
-                                    else (view_registered or ()))
+                                    else (view_registered or ())) - mm_slots
         site_names = {}
         if 0 < len(registered_site_slots) <= 100:
             site_names = {item["id"]: item["group_name"] for item in controller_status
@@ -382,6 +393,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         current_ap_owners = {}
         ap_preview_rows = {}
         for row in view.rows:
+            if row["controller"] in mm_slots:
+                continue
             physical = view.ap_index.get(row["id"])
             if preview_ready and physical and row["freshness"] == "observed":
                 # Check before filters: WLC/group/band/name cannot mask a
@@ -508,7 +521,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         # Use the exact registered population and one locked snapshot. Global
         # text/metric filters and candidate review are not threshold baselines.
         slot_population = set(registered_controllers if registered_controllers is not None
-                              else (view_registered or ctrl_map))
+                              else (view_registered or ctrl_map)) - mm_slots
         if group_id:
             slot_population &= group_members
         if controller:
@@ -664,6 +677,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         nodes.append({
             "id": slot,
             "controller": slot,
+            "device_role": raw_timing.get("device_role") or "wlc",
             "registered": True,
             **({"group_name": raw_timing["group_name"]} if raw_timing.get("group_name") else {}),
             **({"group_name_error": True} if raw_timing.get("group_name_error") else {}),
@@ -682,6 +696,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "collection_schedule_summary": raw_timing.get("collection_schedule_summary"),
             "collection_schedule_bins": raw_timing.get("collection_schedule_bins") if available and not paused_view and not raw_timing.get("paused") else None,
             "collection_failures": raw_timing.get("collection_failures"),
+            "sources": raw_timing.get("sources") or [],
+            "current_command": raw_timing.get("current_command"),
             "planned_maintenance_seconds": raw_timing.get("planned_maintenance_seconds"),
             "maintenance_status": raw_timing.get("maintenance_status"),
             "card_timing": compact_timing,
@@ -727,10 +743,13 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "radio_db_status": rc.get("db_status"),
             "radio_last_db_commit_at": rc.get("last_db_commit_at"),
         })
+    # MM cards remain visible, but cannot contribute to wireless coverage or topology.
+    wlc_nodes_only = [n for n in nodes if n["id"] not in mm_slots]
     if available and not paused_view:
-        _current_peer_evidence(cluster, nodes, now)
-    visible_slots = {n["id"] for n in nodes}
-    radio_ctrl_scope_ids = [slot for slot in ids if slot in matching_ids] if limited else ids
+        _current_peer_evidence(cluster, wlc_nodes_only, now)
+    wlc_ids = [slot for slot in ids if slot not in mm_slots]
+    visible_slots = {n["id"] for n in wlc_nodes_only}
+    radio_ctrl_scope_ids = [slot for slot in wlc_ids if slot in matching_ids] if limited else wlc_ids
     if radio_obs and isinstance(radio_obs.get("controllers"), dict):
         pub_status = (radio_obs.get("publication") or {}).get("status", "ok")
         pub_reason = (radio_obs.get("publication") or {}).get("reason", "ok")
@@ -784,8 +803,8 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         available=available, pub_reason=pub_state.get("reason", "ok"), paused=paused_view,
     )
     expected = meta.get("expected_controllers")
-    if expected is None and registered_controllers is not None:
-        expected = len(ids)
+    if mm_slots or (expected is None and registered_controllers is not None):
+        expected = len(wlc_ids)
     counted = available and bool(meta.get("coherent_controllers")) and meta.get("mapped_radios") is not None
     if group_id:
         # Unavailable group collection is not a confirmed zero, even if a
@@ -851,14 +870,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
     if filters.get("rf_summary") != "omit":
         try:
             from .rf_service import list_rf_groups
-            dgroups = {n["id"]: n["display_group"] for n in nodes if n.get("display_group")}
-            dgroup_err = any(n.get("display_group_error") for n in nodes)
+            dgroups = {n["id"]: n["display_group"] for n in wlc_nodes_only if n.get("display_group")}
+            dgroup_err = any(n.get("display_group_error") for n in wlc_nodes_only)
             rf_clusters = list_rf_groups(
                 view,
                 display_groups=dgroups,
                 display_group_error=dgroup_err,
-                controller_status=nodes,
-                registered_controllers=ids,
+                controller_status=wlc_nodes_only,
+                registered_controllers=wlc_ids,
                 band=rf_band,
                 current_enabled=available and not paused_view,
             )
@@ -875,14 +894,14 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 ]
         except Exception:
             rf_clusters = {
-                "groups": [], "group_count": 0, "registered_controllers": len(ids),
+                "groups": [], "group_count": 0, "registered_controllers": len(wlc_ids),
                 "unconfirmed_controllers": [], "display_group_error": False,
                 "published_at": meta.get("published_at"), "timezone": "Asia/Seoul",
                 "location_filter_available": False, "field_validated": False,
             }
     return {"source": source, "available": available, "published_at": meta.get("published_at"),
             "storage": storage or {}, "field_validated": False, "total": total, "paused": paused_view,
-            "kpis": {"wlcs": len(matching_ids) if limited else (len(ids) if (registered_controllers is not None or expected is None and ids) else expected),
+            "kpis": {"wlcs": len(radio_ctrl_scope_ids) if limited or registered_controllers is not None or (expected is None and ids) else expected,
                      "aps": len(aps) if counted else None, "radios": current_count if counted else None,
                      "clients": kpi_clients,
                      "attention": len(attention) if assessed_count else None,

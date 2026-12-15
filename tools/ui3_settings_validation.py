@@ -20,14 +20,18 @@ def run():
                 page.goto(base + "devices#settings=" + token)
 
                 def show(tab):
-                    mapped = {"account": "devices", "advanced": "collection"}.get(tab, tab)
+                    mapped = {"account": "devices", "advanced": "collection", "groups": "devices"}.get(tab, tab)
                     page.locator(f"[data-settings-tab={mapped}]").click()
+                    if tab == "groups":
+                        panel = page.locator("#group-panel")
+                        if not panel.evaluate("(element) => element.open"):
+                            panel.locator(":scope > summary").click()
 
                 expect(page.locator("#hosts")).to_be_editable()
                 expect(page.locator("#username")).to_be_editable()
                 page.locator("#username").fill("operator-draft")
                 page.once("dialog", lambda dialog: dialog.dismiss())
-                show("groups")
+                show("collection")
                 expect(page.locator('[data-settings-tab="devices"]')).to_have_attribute("aria-selected", "true")
                 expect(page.locator("#username")).to_have_value("operator-draft")
                 page.locator("#username").fill("fixture")
