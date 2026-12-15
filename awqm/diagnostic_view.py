@@ -121,6 +121,7 @@ class DiagnosticView:
         self.operator_rf_episodes=OperatorRFEpisodes();self.operator_rf_continuity=OperatorRFContinuity()
         self.operator_radio_duration=OperatorRadioDuration()
         self.publication_revision=0;self.ap_index={};self.inventory_filters={}
+        self._radio_scores = {}
         self._ap_owner_refs={}
         self.overview_inventory = OverviewInventory()
         self._ap_area_loss_refs=()
@@ -152,6 +153,7 @@ class DiagnosticView:
         now=int(self.clock())
         with self.lock:
             self.inventory_filters={}
+            self._radio_scores.clear()
             self.pending_writes_blocked=False
             if available:
                 snapshot=self.store.snapshot()
@@ -685,7 +687,7 @@ class DiagnosticView:
                         return False
                     location=location_lookup(self.ap_index.get(r["id"]))
                     return bool(location and query in location.casefold())
-                rows=[r for r in self.rows if text_matches(r)]
+                rows=[r for r in self.rows if text_matches(r)] if query else self.rows
             else:
                 rows=[r for r in self.rows if r["id"]==token]
             rows=[r for r in rows if matches(r,controller,band)]
@@ -729,10 +731,16 @@ class DiagnosticView:
                 visible_danger = visible_watch = 0
                 for row, state in zip(rows, all_classifications):
                     eligible = not stale and bool(state["display_fresh"])
-                    ref = evaluate_radio_observation_attention(
-                        row, eligible=eligible, unavailable_reason=state.get("observation_reason"))
+                    # Eligibility is time-sensitive. Share only the scalar score for
+                    # the same published Radio, never response rows or user filters.
+                    ref = self._radio_scores.get(row["id"]) if eligible else None
+                    if ref is None:
+                        ref = evaluate_radio_observation_attention(
+                            row, eligible=eligible, unavailable_reason=state.get("observation_reason"))
+                        if eligible:
+                            self._radio_scores[row["id"]] = {k:ref[k] for k in ("status","candidate","evaluated")}
                     measured += ref["evaluated"]
-                    utilization = number(row.get("utilization"), 0, 100) if eligible else None
+                    utilization = number(row.get("utilization"), 0, 100) if eligible and quick=="high_utilization" else None
                     hidden = row["id"] in hidden_ids
                     if hidden and quick:
                         continue
@@ -741,7 +749,8 @@ class DiagnosticView:
                     if quick == "high_utilization" and (utilization is None or utilization < UTILIZATION_DANGER):
                         continue
                     pairs.append((row, state))
-                    reference_by_id[row["id"]] = ref
+                    if sort == "severity":
+                        reference_by_id[row["id"]] = ref
                     visible_danger += not hidden and ref["status"] == "danger"
                     visible_watch += not hidden and ref["status"] == "watch"
                 rows, all_classifications = zip(*pairs) if pairs else ([], [])
@@ -816,7 +825,7 @@ class DiagnosticView:
                         x["operator_prior_normal"] = prior_normal
                 if not x["display_fresh"]:
                     x["clients"] = None
-                x["observation_attention"]=reference_by_id.get(r["id"]) or evaluate_radio_observation_attention(
+                x["observation_attention"]=evaluate_radio_observation_attention(
                     x,
                     eligible=not stale and bool(row_cls.get("display_fresh")),
                     unavailable_reason=row_cls.get("observation_reason"),

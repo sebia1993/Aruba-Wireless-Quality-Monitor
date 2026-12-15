@@ -97,8 +97,9 @@ class Phase1SSHHardeningTests(unittest.TestCase):
                     "remember": False,
                 })
                 _until(
-                    lambda: not web.dispatch({"action": "read", "id": "WLC-2", "table": "AP", "page": 0})["testing"]
-                    and all(monitor.state(f"WLC-{i}")["observed_at"] is not None for i in range(2, 9)),
+                    # Poll in-memory readiness before taking the login lock for a full SQLite-backed snapshot.
+                    lambda: all(monitor.state(f"WLC-{i}")["observed_at"] is not None for i in range(2, 9))
+                    and not web.dispatch({"action": "read", "id": "WLC-2", "table": "AP", "page": 0})["testing"],
                     timeout=5.0,
                 )
                 elapsed = time.monotonic() - started
