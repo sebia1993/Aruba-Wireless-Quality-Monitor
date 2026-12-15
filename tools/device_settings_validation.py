@@ -423,6 +423,8 @@ def verify(entry, report, wait_for_refresh=False):
                      lambda: slot(call)["test_status"] == "auth_failed" and slot(call, "WLC-2")["test_status"] == "skipped")
             if len(sessions) != 1 or sessions[0].attempts != [USER] or any(device[0] for device in devices[1:]):
                 raise RuntimeError("Failed common credential was used more than once")
+            if wait_for_refresh:
+                call({"action": "quiet_collection", "enabled": False})
             configure(call, PASSWORD, start=True)
             def identified():
                 state = read(call)

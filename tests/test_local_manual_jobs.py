@@ -220,6 +220,8 @@ class LocalManualJobsTests(unittest.TestCase):
                         break
                     engine.pulse(external_frames={profile.id:engine.observation_frame(worker, reading)})
                     self.assertFalse(engine.error)
+                if engine.live_client_views:
+                    break
         self.assertEqual(sum(cmd == COMMAND for cmd, _ in self.shell.calls), 1)
         self.assertTrue(engine.live_client_views)
         self.assertEqual({v["scope"] for v in engine.live_client_views}, {"aos8_observed_client_table"})

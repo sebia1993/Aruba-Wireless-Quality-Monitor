@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time
+from time import sleep, time
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -157,7 +157,18 @@ def exercise(pw, root, desktop):
         def board_publication(tick):
             before = page.locator("#last-published").text_content()
             publish({"LAB-AP-001": 80 + tick}, step=10)
-            page.clock.fast_forward(10500)
+            if desktop:
+                page.clock.fast_forward(10500)
+            else:
+                stepped = 0
+                for _ in range(20):
+                    if page.locator("#last-published").text_content() != before:
+                        break
+                    page.clock.fast_forward(500)
+                    stepped += 500
+                    sleep(0.03)
+                if stepped < 10500:
+                    page.clock.fast_forward(10500 - stepped)
             page.wait_for_function("before=>document.querySelector('#last-published').textContent!==before", arg=before)
         for tick in range(1, 6):
             board_publication(tick)
@@ -185,11 +196,11 @@ def exercise(pw, root, desktop):
             expect(cycle).to_be_focused()
             assert page.evaluate("fixtureNoc.isConnected")
         page.locator("#noc-detail-mode").click()
-        disclosure = board.locator(".ui-collapsible-panel").first
-        disclosure.locator("summary").click()
+        detail_btn = board.locator('[data-focus-key="open-rf-candidates"]')
+        expect(detail_btn).to_be_visible()
         page.evaluate("""() => {
-          window.fixtureDetail=document.querySelector('.ui-collapsible-panel[open]');
-          fixtureDetail.querySelector('summary').focus({preventScroll:true});
+          window.fixtureDetail=document.querySelector('[data-focus-key="open-rf-candidates"]');
+          fixtureDetail.focus({preventScroll:true});
           window.fixtureNocScroll=document.fullscreenElement||document.scrollingElement;
           fixtureNocScroll.scrollTop=175;
         }""")
@@ -209,9 +220,9 @@ def exercise(pw, root, desktop):
             if tick == 3:
                 expect(page.locator("#notice")).to_have_css("margin-bottom", "52px")
             page.clock.run_for(100)
-            detail_state=page.evaluate("""() => [fixtureDetail.isConnected,fixtureDetail.open,
-                document.activeElement===fixtureDetail.querySelector('summary'),fixtureNocScroll.scrollTop]""")
-            assert detail_state == [True,True,True,175], (tick,detail_state)
+            detail_state=page.evaluate("""() => [fixtureDetail.isConnected,
+                document.activeElement===fixtureDetail,fixtureNocScroll.scrollTop]""")
+            assert detail_state == [True,True,175], (tick,detail_state)
         page.locator("#noc-mode").click()
         publish({f"LAB-AP-{n:03d}": 40 for n in range(1, 17)})
         page.locator("#nav [data-view=observations]").click()
@@ -255,7 +266,19 @@ def exercise(pw, root, desktop):
         }"""))
         for tick in range(1, 6):
             publish({"LAB-AP-001": 40 + tick, "LAB-AP-205": 99}, step=10)
-            page.clock.fast_forward(10500)
+            if desktop:
+                page.clock.fast_forward(10500)
+            else:
+                target_pct = str(40 + tick) + "%"
+                stepped = 0
+                for _ in range(20):
+                    if target_pct in (first_row.text_content() or ""):
+                        break
+                    page.clock.fast_forward(500)
+                    stepped += 500
+                    sleep(0.03)
+                if stepped < 10500:
+                    page.clock.fast_forward(10500 - stepped)
             expect(first_row).to_contain_text(str(40 + tick) + "%")
             expect(query).to_be_focused()
             expect(details).to_have_attribute("open", "")

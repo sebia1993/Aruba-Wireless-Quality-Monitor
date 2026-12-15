@@ -2815,6 +2815,7 @@ window.AwqmUnified = (() => {
     state.populate=()=>{
       const line=node("p","열었을 때의 이력입니다. 새로 조회하려면 접었다 다시 여세요.","obs-note");
       state.body.replaceChildren(line);
+      if(actions.hourly)state.body.append(actions.hourly());
       if(window.AwqmV15Panels?.hourlyRfPanel){
         state.body.append(window.AwqmV15Panels.hourlyRfPanel({
           controller: actions.controllerFilter || "",
@@ -2829,7 +2830,6 @@ window.AwqmUnified = (() => {
           onOpenComparison: actions.openComparison,
         }));
       }
-      if(actions.hourly)state.body.append(actions.hourly());
       state.body.append(boardTrendGrid(data,actions,true));
       if(actions.rfClusterPanel){
         const clusterSec=node("section",null,"panel v15-cluster-rf-section");

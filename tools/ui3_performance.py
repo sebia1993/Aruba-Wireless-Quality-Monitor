@@ -324,6 +324,7 @@ def run(cycles, soak_seconds):
         diagnostics = devices.operations.diagnostics
         if mock_disk:
             diagnostics._usage = lambda _: SimpleNamespace(total=500 * 2**30, free=100 * 2**30)
+        devices.dispatch({"action": "quiet_collection", "enabled": False})
         started = time.monotonic()
         devices.dispatch({"action": "start_all"})
         done = wait_for_desktop_collection(devices,started,first_limit=55)

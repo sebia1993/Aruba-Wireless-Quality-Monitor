@@ -65,7 +65,7 @@ const desktopDetail = desktopHost ? new URLSearchParams(location.hash.slice(1)).
 const rawDetailHash = desktopDetail || location.hash.slice(1);
 const detailRoute=/^(radio|incident|client)\/([0-9a-f]{32})$/.exec(rawDetailHash)
   || /^(rf-radio)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{32})$/i.exec(rawDetailHash);
-let nocRfGroupId="";
+let nocRfGroupId="", pendingOpenOverviewHistory=false;
 let nocDetailed=false,nocPaused=false,nocPage=0,nocClock=null,nocNext=0,nocScope=null,kioskActive=false;
 const kioskSlides=["risk","wlc","rf"], kioskSlideLabels=["현재 RF 확인 후보","WLC 수집 현황","클러스터 RF 요약"];
 let kioskSlide=0,kioskSlidePeriod=0,kioskSlideDue=0;
@@ -4261,12 +4261,9 @@ async function renderObservationsHub(parent){
   }
   if(obsHubState.tab==="rf-cluster"){
     obsHubState.tab="ap";obsHubState.apSubView="physical";
+    pendingOpenOverviewHistory=true;
     notice("클러스터 RF 분석은 종합 현황 → RF 이력·분포 보기에서 확인합니다.");
     navigate("overview");
-    requestAnimationFrame(()=>{
-      const deck=$("operator-overview-history");
-      if(deck){deck.open=true;deck.scrollIntoView({block:"start"});}
-    });
     return;
   }
   clearTimeout(obsHubState.debounceTimer);
@@ -6056,7 +6053,11 @@ async function renderObservationsHub(parent){
     out.push(el("p",(desktopHost?"설치 위치는 물리 AP 상세에서 등록합니다. ":"")+"전체 Radio 비교입니다. 각 Radio를 선택하면 시계열 이력(원본·5분·1시간·CSV/HTML)·동일 물리 AP·RF Neighbor·수동 정밀 예약으로 이동합니다.","obs-legacy-note"));
     const goCluster=el("button","RF 클러스터 분석 탭 열기");
     goCluster.type="button";
-    goCluster.onclick=()=>$("obs-tab-rf-cluster")?.click();
+    goCluster.onclick=()=>{
+      obsHubState.tab="rf-cluster";
+      clearDetail();
+      renderObservationsHub($("content"));
+    };
     out[0].append(" ",goCluster);
     if(desktopHost){
       const searchSsids=el("button","SSID·BSSID 탭에서 검색");
@@ -9145,7 +9146,21 @@ function renderBoard(c,patching=false,stateRoot=c) {
     ])):el("p","확인된 MD에서 유효한 AP 관측을 기다립니다."));
     (c.querySelector('[data-overview-region="summary"]')||c).append(section);
   }
-  if(!patching&&view==="overview"){syncOperatorPins();void loadOperatorPins();}
+  if(!patching&&view==="overview"){
+    syncOperatorPins();void loadOperatorPins();
+    if(pendingOpenOverviewHistory){
+      const deck=c.querySelector("#operator-overview-history");
+      if(deck){
+        pendingOpenOverviewHistory=false;
+        if(!deck.open)deck.open=true;
+        else{
+          const existing=deck.querySelector("#rf-cluster-panel");
+          if(existing&&typeof existing.refreshData==="function")void existing.refreshData();
+        }
+        (deck.querySelector("#overview-rf-cluster-section")||deck).scrollIntoView?.({block:"start"});
+      }
+    }
+  }
 }
 function render(){
   const focusKey=document.activeElement?.dataset.focusKey;

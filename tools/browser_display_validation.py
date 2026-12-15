@@ -37,10 +37,10 @@ def check_page(page, views, width, height, dpi, zoom, theme):
             menu.click()
         expect(menu).to_have_attribute("aria-current", "page")
         if view == "settings":
-            expand_advanced_settings(page)
-            advanced = page.locator('[data-settings-tab="advanced"]')
-            advanced.click()
-            expect(advanced).to_have_attribute("aria-pressed", "true")
+            data_tab = page.locator('[data-settings-tab="data"]')
+            data_tab.click()
+            expect(data_tab).to_have_attribute("aria-pressed", "true")
+            page.get_by_role("button", name="관리자 상태 화면 열기", exact=True).click()
             expect(page.get_by_role("button", name="관리자 상태 조회", exact=True)).to_be_visible()
         expect(page.locator(marker).first).to_be_visible()
         # Vertical scrolling and horizontal scrolling inside tables are expected.
@@ -122,7 +122,7 @@ def check_page(page, views, width, height, dpi, zoom, theme):
 def display_matrix(playwright, channels, root, url, spki, cookies):
     views = {"overview":"#content .kpis", "observations":"#obs-hub .obs-hub-body .table-wrap tbody tr",
              "incidents":"#incidents-hub .inc-tabs", "diagnostics":"#diag-wlc-filter",
-             "settings":'[data-settings-tab="advanced"]'}
+             "settings":'[data-settings-tab="data"]'}
     results = {}
     for channel in channels:
         results[channel] = {"cases":[]}

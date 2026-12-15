@@ -38,6 +38,7 @@ def verify():
         fixture = os.environ.get("AWQM_BENCH_FIXTURE_DISK") == "1"
         if fixture:
             devices.operations.diagnostics._usage = lambda _: SimpleNamespace(total=500*2**30, free=100*2**30)
+        devices.dispatch({"action": "quiet_collection", "enabled": False})
         started = time.monotonic()
         devices.dispatch({"action": "start_all"})
         wait_for_desktop_collection(devices,started,first_limit=45)
@@ -67,7 +68,8 @@ def verify():
                 expect(cards).to_have_count(4)
                 page.locator('[data-controller="WLC-1"].controller-card').click()
                 expect(page.locator("#detailBody")).to_contain_text("논리 멤버십")
-                page.get_by_role("button", name="이 WLC의 Radio 보기", exact=True).click()
+                page.get_by_role("button", name="AP 보기", exact=True).click()
+                page.locator("#obs-tab-radios").click()
                 expect(page.locator("#obs-hub-wlc")).to_have_value("WLC-1")
                 page.locator('[data-operator-band="5GHz"]').click()
                 query = page.locator("#obs-hub-query")

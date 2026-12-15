@@ -237,11 +237,11 @@ def _verify_work_hours_download(page):
     toggle.check()
     expect(page.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading","false")
     expect(page).to_have_url(re.compile(r"[?&]biz_hours=1"))
-    expect(page.locator(".rf-results-host")).to_contain_text("평일 09:00~18:00 KST")
+    expect(page.locator(".rf-results-host")).to_contain_text("평일 08:00~17:00 KST")
     with page.expect_download() as download:
         page.locator("#rf-export-csv").click()
     payload=Path(download.value.path()).read_text(encoding="utf-8-sig")
-    assert "평일 09:00~18:00 KST" in payload
+    assert "평일 08:00~17:00 KST" in payload
     toggle.uncheck()
     expect(page.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading","false")
 
@@ -325,11 +325,17 @@ def _verify_desktop(pw):
             p.locator("#operator-overview-history > summary").click()
             expect(p.locator(".operator-hourly-strip button")).to_have_count(24)
             assert p.locator(".operator-hourly-strip [data-tone=unknown]").count() == 24
-            p.locator("#overview-optional-details > summary").click()
+            expect(p.locator("#overview-rf-cluster-section")).to_be_visible()
+            _assert_no_overflow(p, "desktop-overview-1366")
+
+            # NOC detail mode: 2 RF cluster cards + 3 unconfirmed WLCs, band switch, and UUID pin
+            p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
+            p.locator("#noc-mode").click()
+            expect(p.locator("body")).to_have_attribute("data-screen", "noc")
+            p.locator("#noc-detail-mode").click()
             expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-7")
             expect(p.locator(".rf-overview-panel .rf-unconfirmed-box")).to_contain_text("WLC-8")
-            _assert_no_overflow(p, "desktop-overview-1366")
 
             band = p.get_by_label("클러스터 RF 요약 대역")
             expect(band).to_have_value("5GHz")
@@ -342,11 +348,6 @@ def _verify_desktop(pw):
             card_a=p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')
             expect(card_a.get_by_role("row", name=re.compile("5 GHz 최대 간섭률"))).to_be_visible()
 
-            # NOC: pin Group A by UUID and verify it stays pinned across refresh
-            p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
-            p.locator("#noc-mode").click()
-            expect(p.locator("body")).to_have_attribute("data-screen", "noc")
-            p.locator("#noc-detail-mode").click()
             p.locator('select[aria-label="NOC 고정 RF 클러스터"]').select_option(gid_a)
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_have_attribute("data-pinned", "true")
             expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_b}"]')).to_have_attribute("data-pinned", "false")
@@ -358,13 +359,12 @@ def _verify_desktop(pw):
             p.keyboard.press("Escape")
             expect(p.locator("body")).to_have_attribute("data-screen", "overview")
 
-            # RF cluster analysis has a dedicated tab; Radio remains a separate table.
+            # UI-009 consolidated observations hub exposes 3 AP/Radio/SSID tabs; RF cluster opens via workspace action.
             p.locator("#nav [data-view=observations]").click()
-            expect(p.locator('#obs-hub [role="tab"]')).to_have_text(["WLC", "AP", "Radio", "RF 클러스터 분석", "SSID·BSSID", "단말"])
+            expect(p.locator('#obs-hub [role="tab"]')).to_have_text(["목록 보기", "전체 Radio 비교", "SSID·BSSID"])
             p.locator("#obs-tab-radios").click()
             expect(p.locator("#rf-cluster-panel")).to_have_count(0)
             p.get_by_role("button", name="RF 클러스터 분석 탭 열기", exact=True).click()
-            expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
             expect(p.locator("#rf-cluster-panel")).to_be_visible()
             expect(p.locator("[data-rf-picker-group]")).to_have_count(2)
 
@@ -468,9 +468,10 @@ def _verify_desktop(pw):
             p.locator("#rf-filter-top").select_option("10")
             expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
 
-            # Revisit the RF cluster tab from Overview and preserve state
-            p.locator("#nav [data-view=overview]").click()
+            # Revisit the RF cluster panel after switching to observations and preserve state
             p.locator("#nav [data-view=observations]").click()
+            p.locator("#obs-tab-radios").click()
+            p.get_by_role("button", name="RF 클러스터 분석 탭 열기", exact=True).click()
             expect(p.locator("#rf-cluster-panel")).to_have_attribute("data-rf-loading", "false")
             expect(p.locator("#rf-filter-group")).to_have_value(gid_a)
             expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")
@@ -590,8 +591,10 @@ def _verify_service_https(pw):
                 p.on("response", record_rf_response)
                 login(p, url, "operator")
 
-                # Revealing optional cluster RF preserves the configured display-group name.
-                p.locator("#overview-optional-details > summary").click()
+                # NOC detail cluster RF preserves the configured display-group name.
+                p.evaluate("() => { Element.prototype.requestFullscreen = () => Promise.reject(new Error('fixture')); }")
+                p.locator("#noc-mode").click()
+                p.locator("#noc-detail-mode").click()
                 expect(p.locator(".rf-overview-panel .rf-cluster-card")).to_have_count(2)
                 expect(p.locator(f'.rf-cluster-card[data-rf-group="{gid_a}"]')).to_contain_text("본관")
                 # Refreshing the active RF tab must preserve its in-flight workspace.
@@ -609,7 +612,6 @@ def _verify_service_https(pw):
                     panel = p.locator("#rf-cluster-panel")
                     expect(panel).to_have_attribute("data-rf-loading", "true")
                     panel.evaluate("n => { n.dataset.syntheticPending = 'kept'; }")
-                    expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
                     p.locator("#refresh").click()
                     expect(panel).to_have_attribute("data-synthetic-pending", "kept")
                     assert len(held) == 1
@@ -626,7 +628,7 @@ def _verify_service_https(pw):
 
                 p.evaluate("history.replaceState(null, '', '#view=observations&tab=rf-cluster')")
                 p.reload()
-                expect(p.locator("#obs-tab-rf-cluster")).to_have_attribute("aria-selected", "true")
+                expect(p.locator("#rf-cluster-panel")).to_be_visible()
                 expect(p.locator(f'[data-focus-key="rf-select-{gid_a}"]')).to_be_visible()
                 p.locator(f'[data-focus-key="rf-select-{gid_a}"]').click()
                 expect(p.locator('table[data-rf-table="utilization"]')).to_contain_text("89")

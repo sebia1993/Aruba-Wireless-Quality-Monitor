@@ -276,11 +276,11 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
   grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px;
 }
 .wlc-cluster-panel .controller-card {
-  position:relative; display:grid; align-content:center; width:100%; gap:3px; padding:6px 10px;
+  position:relative; display:grid; grid-template-columns:minmax(0,1fr); align-content:center; width:100%; gap:3px; padding:6px 10px;
   text-align:left; color:var(--fg); background:var(--panel); opacity:1;
 }
 .wlc-cluster-panel .controller-card:hover { border-color:var(--accent); background:var(--accent-tint); }
-.wlc-line,.wlc-values { display:flex; align-items:center; gap:7px; white-space:nowrap; }
+.wlc-line,.wlc-values { display:flex; align-items:center; gap:7px; white-space:nowrap; min-width:0; overflow:hidden; }
 .wlc-line strong { margin-right:auto; font-size:.9rem; }
 .wlc-line .observation-state { font-size:.76rem; }
 .wlc-line .observation-state::before { flex:none; }

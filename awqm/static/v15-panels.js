@@ -64,7 +64,7 @@ window.AwqmV15Panels = (() => {
       const res = await fetch("/api/desktop/analysis", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-AWQM-Settings": token },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ source: path }),
       });
       if (!res.ok) throw new Error("v15_get_" + res.status);
       return await res.json();
@@ -81,7 +81,7 @@ window.AwqmV15Panels = (() => {
       const res = await fetch("/api/desktop/analysis", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-AWQM-Settings": token },
-        body: JSON.stringify({ path, json: payload }),
+        body: JSON.stringify({ source: path, fields: { payload: JSON.stringify(payload) } }),
       });
       if (!res.ok) throw new Error("v15_post_" + res.status);
       return await res.json();
@@ -106,7 +106,7 @@ window.AwqmV15Panels = (() => {
       res = await fetch("/api/desktop/analysis", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-AWQM-Settings": token },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ source: path }),
       });
     } else {
       res = await fetch(path, { headers: sessionHeaders(), credentials: "same-origin" });
