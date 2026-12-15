@@ -30,3 +30,7 @@ The recovered 4e6b7b504fa4c62c5c44b299aac99eee8bcd0a08 tree passed 92/94 focused
 | Collection | v1.0.42 has 60/120s cadence changes. Both modes already maintain per-command results. | Require verified MD and explicit peer scope and skew. Expire evidence against the actual schedule. Do not infer support for uptime semantics. |
 
 T-02 / FR-05 / B06 B10 C06–10 storage checkpoint. Six tests first failed on missing Store.stability. Added the leased ledger and explicit retention policy. A seventh case covers storage failure and interruption. On macOS, PYTHONPATH=tests:. python -m unittest -v test_ap_stability_store test_retention test_maintenance test_data_rollback test_db_integrity_startup passed all 38 using synthetic data. The role-authorized UI path and OFF cancellation of downstream jobs are checked at integration. Field data untouched.
+
+### Independent storage review
+
+On e515ea5e5cfa0c32a4cea05e1679054f889c1ebb, a separate reviewer reproduced deletion of expired parents referenced by newer evidence, a held event, a recurrence family or a watermark. A split job batch also stopped on its own expiry marker. Retention now propagates references before pruning, checks for new references between batches and verifies the exact original receipt behind a marker. Synthetic one-row batches completed 4/4 and the held families and sources survived. The unit cases are in test_ap_stability_store. The feature's activation timestamp also prevents joining measurements across OFF.
