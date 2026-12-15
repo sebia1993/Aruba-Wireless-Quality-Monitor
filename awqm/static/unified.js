@@ -392,7 +392,7 @@ window.AwqmUnified = (() => {
     if (pending) return pending;
     if (readRequests.size >= 32) return Promise.reject(Error("조회가 많습니다. 잠시 후 다시 시도하세요."));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+    const timer = setTimeout(() => controller.abort(), 20000);
     const result = Promise.resolve().then(() => read(controller.signal)).finally(() => {
       clearTimeout(timer);
       readRequests.delete(key);
@@ -979,6 +979,26 @@ window.AwqmUnified = (() => {
         g.rows.push(rows.get(id)); g.rows.sort(byId);
         (g.retained ||= new Map()).set(id,label);
         assigned.set(id,g);
+      }
+      // Preserve 2+ node clusters when all members are temporarily held only by
+      // collection timing skew (time_unaligned / unidirectional_only) with no conflict.
+      for (const adjacent of graph.values()) adjacent.length = 0;
+      for (const edge of edges) {
+        if (edge.kind === "current" || assigned.has(edge.from) || assigned.has(edge.to)) continue;
+        if (bad.has(edge.from) || bad.has(edge.to)) continue;
+        if (!["time_unaligned","unidirectional_only","membership_stale_or_unconfirmed"].includes(edge.reason)) continue;
+        if (!edge.retain_display_membership && edge.kind !== "previous" && edge.reason !== "time_unaligned") continue;
+        const rA = rows.get(edge.from), rB = rows.get(edge.to);
+        if (["peer_disagreement","self_issue_observed","peer_issue_observed"].includes(rA?.membership?.state)) continue;
+        if (["peer_disagreement","self_issue_observed","peer_issue_observed"].includes(rB?.membership?.state)) continue;
+        graph.get(edge.from).push(edge.to);
+        graph.get(edge.to).push(edge.from);
+      }
+      for (const [id, adjacent] of graph) {
+        if (!adjacent.length || assigned.has(id)) continue;
+        const ids = new Set([id]);
+        for (const member of ids) for (const peer of graph.get(member)) ids.add(peer);
+        if (ids.size >= 2) group("cluster", [...ids].map(key => rows.get(key)));
       }
     }
     for (const members of configs.values()) {
@@ -2532,11 +2552,13 @@ window.AwqmUnified = (() => {
     const clients=currentClientReference(reference,data,hidden,now);
     if(clients===null)return null;
     const {clientWatch,clientDanger}=operatorReferenceThresholds(values);
-    const threshold=clients<clientWatch?clientWatch:clientDanger;
-    const remaining=threshold-clients;
-    const state=remaining>0?(threshold===clientWatch?"주의까지 ":"과밀까지 ")+remaining+"대":
-      remaining===0?"과밀 기준 도달":"과밀 기준 "+(-remaining)+"대 초과";
-    return {text:clients+"/"+threshold+"대 · "+state, expires:data.published_at+CLIENT_REFERENCE_TTL};
+    if(clients<clientWatch)return null;
+    const danger=clients>=clientDanger;
+    return {
+      text: danger ? "과밀 참고" : "주의 참고",
+      tone: danger ? "bad" : "warn",
+      expires: data.published_at + CLIENT_REFERENCE_TTL,
+    };
   }
   function radioMetricTone(value, kind, current, values) {
     if (!current || !Number.isFinite(value) || value < 0 || value > 100) return "";

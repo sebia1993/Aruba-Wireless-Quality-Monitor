@@ -1217,6 +1217,12 @@ class _DeviceSSH(PinnedSSH):
                            timeout=self.connect_timeout, banner_timeout=SSH_BANNER_TIMEOUT,
                            auth_timeout=SSH_AUTH_TIMEOUT, channel_timeout=SSH_CHANNEL_TIMEOUT,
                            auth_strategy=Password(username, verified_password))
+            transport = client.get_transport()
+            if transport is not None:
+                try:
+                    transport.set_keepalive(30)
+                except Exception:
+                    pass
         except BaseException:
             if sock is not None:
                 sock.close()

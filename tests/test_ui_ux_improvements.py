@@ -239,6 +239,72 @@ class UiUxImprovementsTests(unittest.TestCase):
         self.assertIn('.wlc-role[data-role-badge="leader"]', unified_css)
         self.assertIn('.wlc-role[data-role-badge="standalone"]', unified_css)
 
+        # Additional #1: sleep/resume recovery & NOC rf_summary omit & 20s timeout
+        self.assertIn("controller.abort(), 20000", unified_js)
+        self.assertIn('view==="noc"&&!nocDetailed', diagnostic_js)
+        self.assertIn("browserLink.reset()", diagnostic_js)
+        # Additional #2: remove 0/40대 headroom & %p 합계 & duplicate metrics column
+        self.assertNotIn("주의까지 ", unified_js)
+        self.assertIn("ap-stats-grid", diagnostic_js)
+        self.assertNotIn("최대 사용률 / 간섭률 / NF", diagnostic_js)
+        # Additional #3: remove unidentified raw observation box
+        self.assertNotIn("물리 식별 미확정 · 출처별 원본 관측", diagnostic_js)
+        # Additional #4: --noconsole Windows builds
+        portable_yml = (REPO_ROOT / ".github/workflows/windows-portable.yml").read_text(encoding="utf-8")
+        build_yml = (REPO_ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        self.assertIn("--noconsole --onefile", portable_yml)
+        self.assertIn("--noconsole --hidden-import", build_yml)
+        # Additional #5: Down AP 전체 & 업다운 반복 filter
+        self.assertIn("Down AP 전체", diagnostic_js)
+        self.assertIn("업다운 반복", diagnostic_js)
+        # Additional #6: cluster alignment tolerances & 2-node cluster preservation
+        from awqm import cluster
+        self.assertEqual(cluster.PEER_ALIGNMENT, 180)
+        self.assertEqual(cluster.MEMBERSHIP_MAX_AGE, 300)
+
+    def test_ap_area_loss_initial_down_excluded_and_flapping_counted(self):
+        from awqm.ap_area_loss import APAreaLoss
+
+        tracker = APAreaLoss()
+        owner = "10.0.0.1"
+        ctx = ("wlc-1", owner, "fp-1")
+        diag = {
+            "parser_contract": "aos8_database_long_v2",
+            "primary_footer_count": 1,
+            "declared_row_count": 2,
+            "structure": {
+                "stage2": {
+                    "batch_complete": True,
+                    "parsed_record_count": 2,
+                    "dropped_row_count": 0,
+                }
+            },
+        }
+        mac_down = "aa:bb:cc:dd:ee:01"
+        mac_flap = "aa:bb:cc:dd:ee:02"
+
+        def frame(down_status, flap_status, stamp):
+            rows = [
+                {"name": "AP-INIT-DOWN", "mac": mac_down, "model": "535", "switch_ip": owner, "status": down_status},
+                {"name": "AP-FLAP", "mac": mac_flap, "model": "535", "switch_ip": owner, "status": flap_status},
+            ]
+            service_macs = frozenset(r["mac"] for r in rows if r["status"].startswith("Up"))
+            tracker.observe(rows, diag, stamp, ctx, owner, service_macs)
+
+        # Initial observation: AP-INIT-DOWN is already Down, AP-FLAP is Up
+        frame("Down", "Up 1d:00h", 1000)
+        # AP-INIT-DOWN stays Down; AP-FLAP goes Down (1st transition)
+        frame("Down", "Down", 1060)
+        self.assertIsNone(tracker.intermittent_reference(mac_down, 1060))
+        self.assertIsNone(tracker.intermittent_reference(mac_flap, 1060))
+        # AP-FLAP comes back Up (2nd transition -> threshold met!)
+        frame("Down", "Up 0h:01m", 1120)
+        self.assertIsNone(tracker.intermittent_reference(mac_down, 1120))
+        self.assertEqual(tracker.intermittent_reference(mac_flap, 1120), (2, 1120))
+        # AP-FLAP goes Down again (3rd transition -> actual count = 3!)
+        frame("Down", "Down", 1180)
+        self.assertEqual(tracker.intermittent_reference(mac_flap, 1180), (3, 1180))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -203,6 +203,20 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
 @media screen and (min-width:821px) { .obs-hub-body table[data-column-schema="obs-ap"][data-wide-columns] { min-width:44rem; } }
 .obs-unidentified-box,.obs-capability-card,.obs-detail-section { margin:.85rem 0; padding:.7rem .85rem; border:1px solid var(--line); border-radius:7px; background:var(--field); min-width:0; }
 .obs-unidentified-box { border-style:dashed; }
+.ap-stats-box { border-style:solid; background:var(--panel); }
+.ap-stats-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem .75rem; margin-bottom:.6rem; }
+.ap-stats-head h4 { margin:0; font-size:.95rem; }
+.ap-stats-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
+.ap-stats-actions button { min-height:30px; padding:.22rem .65rem; font-size:.82rem; border-radius:6px; }
+.ap-stats-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11.5rem),1fr)); gap:.55rem; margin-bottom:.45rem; }
+.ap-stats-card { display:flex; flex-direction:column; gap:.15rem; padding:.55rem .7rem; border:1px solid var(--line); border-radius:8px; background:var(--field); min-width:0; }
+.ap-stats-card small { font-size:.74rem; color:var(--muted); }
+.ap-stats-card strong { font-size:.96rem; font-variant-numeric:tabular-nums; color:var(--fg); }
+.ap-stats-card span { font-size:.73rem; color:var(--muted); }
+.ap-client-cell { display:inline-flex; flex-wrap:wrap; align-items:center; gap:.35rem; }
+.ap-client-alert-badge { display:inline-flex; align-items:center; padding:.06rem .42rem; border-radius:999px; font-size:.72rem; font-weight:700; border:1px solid var(--line); }
+.ap-client-alert-badge[data-tone="warn"] { background:#fef3c7; border-color:#f59e0b; color:#92400e; }
+.ap-client-alert-badge[data-tone="bad"] { background:#fee2e2; border-color:#ef4444; color:#991b1b; }
 .obs-ap-area-loss { border-style:solid; border-inline-start:4px solid var(--warn); }
 .obs-ap-area-loss h4 { color:var(--warn); }
 .obs-unidentified-box h4,.obs-capability-card h4,.obs-detail-section h4 { margin:0 0 .4rem; font-size:.92rem; }

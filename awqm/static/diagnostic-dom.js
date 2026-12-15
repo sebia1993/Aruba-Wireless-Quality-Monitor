@@ -43,7 +43,7 @@ window.AwqmDiagnosticDom = (() => {
   // IDs when a heading is reworded. "+" is required, "-" is optional/off.
   const observationColumns = {
     "obs-wlc": "+wlc name +role +ssh resources -membership apload clients +radio -schedule",
-    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -metrics -approval -model -time",
+    "obs-ap": "+ap -wlc bands utilization interference clients +status -radios -approval -model -time",
     "obs-radios": "+ap -wlc band -channel utilization interference -noise clients +status -reference -approval -risk -time -location",
     "obs-ssids": "+ssid +bssid +ap +wlc band channel bss association -time",
     "obs-client": "+client +ap +wlc band health snr phy -quality -tx retry -window -airtime -candidate -comparison +time"

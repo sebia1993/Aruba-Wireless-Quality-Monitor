@@ -203,7 +203,7 @@ def prepared_service():
 
 
 def hide_own_console():
-    """Explorer creates a console for the dual-purpose EXE; preserve an existing terminal."""
+    """Hide or detach a console created for the packaged EXE while preserving a user terminal."""
     if not getattr(sys, "frozen", False):
         return
     import ctypes
@@ -211,12 +211,16 @@ def hide_own_console():
     kernel = ctypes.windll.kernel32
     processes = (wintypes.DWORD * 4)()
     count = kernel.GetConsoleProcessList(processes, len(processes))
-    if count != 1 or processes[0] != os.getpid():
+    if count < 1 or count > 2 or os.getpid() not in tuple(processes[:count]):
         return
     kernel.GetConsoleWindow.restype = wintypes.HWND
     hwnd = kernel.GetConsoleWindow()
     if hwnd:
         ctypes.windll.user32.ShowWindow(wintypes.HWND(hwnd), 0)
+    try:
+        kernel.FreeConsole()
+    except Exception:
+        pass
 
 
 class _ShutdownCoordinator:

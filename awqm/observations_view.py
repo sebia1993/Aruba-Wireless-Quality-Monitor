@@ -788,11 +788,11 @@ def _ap_loss_reference(ap, lookup, now):
 
 def _intermittent_projection(value, now):
     if (not isinstance(value, tuple) or len(value) != 2
-            or type(value[0]) is not int or value[0] != APAreaLoss.INTERMITTENT_THRESHOLD
+            or type(value[0]) is not int or value[0] < APAreaLoss.INTERMITTENT_THRESHOLD
             or type(value[1]) is not int or not 0 < value[1] <= now
             or now - value[1] > APAreaLoss.INTERMITTENT_WINDOW):
         return None
-    return {"minimum_transitions": value[0], "window_hours": 24,
+    return {"transitions": value[0], "minimum_transitions": value[0], "window_hours": 24,
             "observed_at": value[1], "reference_only": True}
 
 
@@ -1063,7 +1063,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         raise ValueError("invalid freshness filter")
     if risk_status and risk_status not in _POLICY_STATES:
         raise ValueError("invalid risk_status filter")
-    if quick not in ("", "attention", "high_utilization", "factory_name", "long_down") or sort not in ("", "name", "severity", "recent_change", *OBSERVATION_METRIC_SORTS):
+    if quick not in ("", "attention", "high_utilization", "factory_name", "long_down", "intermittent") or sort not in ("", "name", "severity", "recent_change", *OBSERVATION_METRIC_SORTS):
         raise ValueError("invalid AP quick filter or ordering")
     if (not isinstance(pins, (tuple, list)) or len(pins) > 20 or
             any(not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{32}", pin) for pin in pins)
@@ -1087,7 +1087,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
     down_panel = _inventory_ap_panel(
         effective_cache, lookup_key="ap_down_reports", controller=controller, query=q.casefold(),
         size=size if long_down else 10, page=page if long_down else 1,
-        threshold=3600 if long_down else 0,
+        threshold=0,
         compatible=(not band or band == "unknown") and not (risk_status or freshness or area or channel),
     ) if (not quick or long_down) and not (chip or model) else None
     if long_down:
@@ -1225,6 +1225,8 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             continue
         if quick == "high_utilization" and (reading["utilization"] is None or reading["utilization"] < UTILIZATION_DANGER):
             continue
+        if quick == "intermittent" and not ap.get("intermittent_reference"):
+            continue
         item = {k: v for k, v in ap.items() if not k.startswith("_") and k != "physical_id"}
         if ap["_wlc_move_reference"] and ap_display_id not in paused_aps:
             item["wlc_move_reference"] = ap["_wlc_move_reference"]
@@ -1239,6 +1241,13 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             item.update(max_utilization=reading["utilization"],max_interference=reading["interference"],
                         worst_noise=max(notes, default=None),radio_count=len(scoped),fresh_radio_count=len(scoped))
         matched.append(item)
+
+    if quick == "intermittent" and not sort:
+        matched.sort(key=lambda ap: (
+            -((ap.get("intermittent_reference") or {}).get("transitions") or 0),
+            -((ap.get("intermittent_reference") or {}).get("observed_at") or 0),
+            ap["ap_name"].casefold(), ap["id"],
+        ))
 
     metric = {"utilization":"utilization", "interference":"interference", "clients":"concurrent_clients"}.get(
         sort.removesuffix("_asc"))

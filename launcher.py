@@ -1,9 +1,31 @@
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from awqm import __version__
 from awqm.fs_safe import configure_utf8_output
+
+
+def _prepare_windows_cli_stdio():
+    """Keep CLI flags usable when AWQM.exe is built with --noconsole."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    gui_launch = sys.argv[1:] in ([], ["--start-in-tray"], ["--show-log"])
+    if not gui_launch and (sys.stdout is None or sys.stderr is None):
+        try:
+            import ctypes
+            if ctypes.windll.kernel32.AttachConsole(-1):
+                if sys.stdout is None:
+                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+                if sys.stderr is None:
+                    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
 
 
 COMMAND_HELP = """Commands with their own --help
@@ -30,6 +52,7 @@ def portable_runtime():
     return unpacked not in (exe_dir,(exe_dir/"_internal").resolve())
 
 def main():
+    _prepare_windows_cli_stdio()
     configure_utf8_output(sys.stdout, sys.stderr)
     if sys.argv[1:] == ["--version"]:
         print(__version__)

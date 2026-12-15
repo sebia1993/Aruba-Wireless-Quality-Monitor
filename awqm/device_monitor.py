@@ -2774,12 +2774,31 @@ class DeviceMonitor:
                             if abs(wall_deadline - (current.get("next_poll_at") or 0)) > .2:
                                 self._states[profile.id] = dict(current, next_poll_at=wall_deadline)
                         slot.scheduled_until = planned
+                        wall_before = time.time()
                         self._changed.wait(timeout=remaining)
+                        wall_jump = (time.time() - wall_before) - max(remaining, 0.0)
+                        if not stopped.is_set() and wall_jump >= 30.0:
+                            slot.scheduled_until = 0
+                            return {
+                                "retryable_disconnect": True,
+                                "status": "절전 복귀 재연결",
+                                "connection": "세션 재초기화",
+                                "cli": "PC 절전·잠금 복귀 감지 · SSH 재접속 중",
+                            }
                     slot.scheduled_until = 0
                     if slot.poll_progress is not None:
                         slot.poll_progress = time.monotonic()
             if not managed:
+                wall_before = time.time()
                 stopped.wait(remaining)
+                wall_jump = (time.time() - wall_before) - max(remaining, 0.0)
+                if not stopped.is_set() and wall_jump >= 30.0:
+                    return {
+                        "retryable_disconnect": True,
+                        "status": "절전 복귀 재연결",
+                        "connection": "세션 재초기화",
+                        "cli": "PC 절전·잠금 복귀 감지 · SSH 재접속 중",
+                    }
             # A regular deadline can cross into KST quiet hours. Re-evaluate
             # before collecting so a queued manual refresh cannot undo it.
             if not once and self._collection_factor() == 2:
