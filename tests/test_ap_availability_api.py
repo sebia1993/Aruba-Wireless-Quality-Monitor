@@ -48,7 +48,11 @@ class AvailabilityTests(unittest.TestCase):
                     ),
                 )
             tx.put("incidents", "incident", dict(at=NOW, uid=UID, incident="incident", state="open"))
-            tx.put("inspections", "inspection", dict(at=NOW, uid=UID, incident="incident", state="open"))
+            tx.put(
+                "inspections",
+                "inspection",
+                dict(at=NOW, uid=UID, incident="incident", state="open"),
+            )
             tx.add(
                 "events",
                 "event",
@@ -406,7 +410,11 @@ class AvailabilityTests(unittest.TestCase):
             changes={
                 "scopes": [
                     dict(
-                        controllers=[profile.id], site="lab", scope="lab", skew=15, uptime_verified=False
+                        controllers=[profile.id],
+                        site="lab",
+                        scope="lab",
+                        skew=15,
+                        uptime_verified=False,
                     )
                 ],
                 "history_days": 111,
@@ -455,3 +463,67 @@ class AvailabilityTests(unittest.TestCase):
         self.s.configure({"scopes": []}, version=2, actor="admin", reason="removed", now=NOW + 1)
         with self.assertRaises(RuntimeError):
             self.write({**self.action(), "action": "diagnose", "request_id": "g" * 32})
+
+    def test_selected_owner_precedes_limits_and_operator_scope_is_masked(self):
+        scope = "East-192.0.2.9"
+        with self.s.write() as tx:
+            tx.put("watermarks", UID, dict(tx.get("watermarks", UID), scope=scope))
+            for i in range(82):
+                owner = "other" if i else "ctrl"
+                for table in ("coverage", "jobs", "notifications"):
+                    tx.add(
+                        table,
+                        str(i),
+                        {
+                            "at": NOW - 82 + i,
+                            "scope": scope,
+                            "uid": "other" if i else UID,
+                            "controller": owner,
+                            "text": owner,
+                            "state": "sent",
+                        },
+                    )
+        self.assertEqual(self.read(view="overview", controller="ctrl")["alert"]["text"], "ctrl")
+        self.assertNotIn("alert", self.read(view="overview", controller="missing"))
+        diag = self.read(False, view="diagnostics", controller="ctrl")
+        self.assertEqual([len(diag[k]) for k in ("coverage", "jobs")], [1, 1])
+        rows = self.read(False, filter="repeat")
+        detail = self.read(False, view="detail", ref=rows["rows"][0]["ref"])
+        output = self.read(False, format="csv", snapshot=rows["snapshot"])
+        self.assertNotIn("192.0.2.9", json.dumps([diag, rows, detail, output]))
+        self.assertIn(scope, self.read(format="csv", snapshot=rows["snapshot"])["content"])
+
+    def test_focus_requires_current_site_and_owner(self):
+        from awqm.diagnostic_view import DiagnosticView
+
+        view = DiagnosticView(self.store, lambda: NOW)
+        view.rows = [{"id": "radio", "controller": "ctrl", "freshness": "observed"}]
+        view.ap_index = {"radio": UID.replace("site:", "other:")}
+        ref = self.read(filter="repeat")["rows"][0]["ref"]
+
+        def shortcut():
+            status, result = api.route(
+                self.s,
+                urlsplit(api.ROUTE + "?view=detail&ref=" + ref),
+                None,
+                admin=True,
+                actor="admin",
+                now=NOW,
+                audit=lambda *a: None,
+                controllers=("ctrl",),
+                rf_view=view,
+            )
+            self.assertEqual(status, 200)
+            return result["item"].get("ap_token")
+
+        self.assertIsNone(shortcut())
+        for row in view.rows:
+            view.ap_index[row["id"]] = UID
+            row["controller"] = "other"
+        self.assertIsNone(shortcut())
+        for row in view.rows:
+            row["controller"] = "ctrl"
+        self.assertEqual(shortcut(), view.token("obs-ap\0" + UID))
+        for row in view.rows:
+            row["freshness"] = "stale_or_unconfirmed"
+        self.assertIsNone(shortcut())

@@ -95,6 +95,7 @@ class Transaction:
         until=None,
         state=None,
         scope=None,
+        controller=None,
         limit=None,
         reverse=False,
     ):
@@ -108,6 +109,7 @@ class Transaction:
             ("at<=", until),
             ("state=", state),
             ("scope=", scope),
+            ("json_extract(payload, '$.controller')=", controller),
         ):
             if val is not None:
                 clauses.append(expr + "?")

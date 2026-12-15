@@ -14,13 +14,13 @@ from tools.ui3_hang_validation import service_server
 from tools.ui3_routes import open_secondary
 
 
-def populate(root):
+def populate(root, site="fixture"):
     root.mkdir()
     view = fixture(root)
     stability = view.store.stability
     now = int(time())
     stability.configure({"enabled": True}, version=0, actor="fixture", reason="synthetic", now=now)
-    uid = "fixture:02:00:00:00:00:01"
+    uid = site + ":02:00:00:00:00:01"
     with stability.write() as tx:
         tx.put(
             "watermarks",
@@ -88,6 +88,12 @@ def exercise(page, role):
     area.locator("tbody button").first.click()
     details = page.locator("#availability-detail")
     expect(details).to_contain_text("STATE_UP")
+    focus = details.get_by_role("button", name="AP 전체 분석·집중 관측")
+    if role == "desktop":
+        expect(focus).to_have_count(0)
+        expect(details).to_contain_text("사이트·AP·담당 WLC")
+    else:
+        expect(focus).to_be_visible()
     if role == "operator":
         details.get_by_label("점검 메모·사유").fill("확인했습니다")
         details.get_by_role("button", name="확인 기록").click()
@@ -127,7 +133,7 @@ def exercise(page, role):
 def run():
     with ExitStack() as resources:
         root = Path(resources.enter_context(tempfile.TemporaryDirectory()))
-        desktop = populate(root / "desktop")
+        desktop = populate(root / "desktop", site="different-site")
         view = populate(root / "service")
         resources.callback(view.store.close)
         resources.callback(desktop.store.close)

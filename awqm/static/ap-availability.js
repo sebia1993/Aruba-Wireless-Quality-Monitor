@@ -191,7 +191,8 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       if(!valid(box))return;
       status.textContent="";
       box.append(tools(el("strong",r.name+" · "+r.state+" · "+r.risk),button("닫기",()=>host.replaceChildren()),
-        button("AP 전체 분석·집중 관측",()=>openAp(r.ap_token,0,r.controller||""))),
+        r.ap_token?button("AP 전체 분석·집중 관측",()=>openAp(r.ap_token,0,r.controller)):
+          el("span","현재 RF 관측과 사이트·AP·담당 WLC가 일치할 때 전체 분석을 열 수 있습니다.")),
         help("관측 시작 "+stamp(r.started_at)+" · 최근 유효 확인 "+stamp(r.last_valid)+" · 담당 "+(r.controller||"미확인")+
           " · 복구 확정 "+stamp(r.recovered_at)+" · "+(r.exclusion||r.reason||r.kind||"일반 감시")),
         help("DB "+(r.db_flags||"—")+" · Active "+(r.active_flags||"—")+" · 가동시간 "+(r.uptime??"미측정")+

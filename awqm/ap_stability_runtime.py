@@ -272,7 +272,19 @@ def _assemble(tx, scope, sources, now, old_rows, conflicts):
         elif "excluded" in classes:
             service = "excluded"
         elif (
-            prior and prior.get("service") == "service" and now - prior.get("service_at", 0) <= 7 * 86400
+            prior.get("service") == "service"
+            and (
+                now - prior.get("service_at", 0) <= 7 * 86400
+                # A disconnected AP has no new radio rows. Only carry an
+                # uninterrupted, independently confirmed DOWN over day seven.
+                or (
+                    prior.get("state") == row["state_normalized"] == "DOWN"
+                    and observed <= prior["deadline"]
+                    and prior.get("epoch") == db.epoch
+                    and prior.get("controller") == db.controller
+                    and prior.get("model") == row.get("model")
+                )
+            )
         ):
             service = "service"
         else:
@@ -441,6 +453,8 @@ class StabilityRuntime:
             ledger.problem = "DISK_PROTECTION"
             self.last.clear()
             return
+        if ledger.problem:
+            self.last.clear()
         with ledger.read() as tx:
             policy = tx.settings()
         groups = []
@@ -522,6 +536,16 @@ class StabilityRuntime:
             with ledger.write() as tx:
                 if tx.settings() != policy:
                     return
+                if ledger.problem:
+                    # Invalidate the last assessment before examining the cache.
+                    # A new sample from this pulse can still set a fresh baseline.
+                    marks = tx.rows("watermarks", scope=scope["scope"])
+                    gaps = (
+                        dict(gap, at=mark["at"])
+                        for mark in marks
+                        for gap in _gap([mark], "STORAGE_GAP", now)
+                    )
+                    evaluate(tx, gaps, now)
                 self._scope(tx, scope, sources, now, issue)
             self.last[scope["scope"]] = signature
         if now >= self.next_dispatch:

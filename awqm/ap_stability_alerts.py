@@ -93,6 +93,7 @@ def enqueue(tx, previous, current, now):
             uid=uid,
             site=current["site"],
             scope=current["scope"],
+            controller=current.get("controller"),
             incident=incident,
             family=common or current.get("family") or incident,
             event_type=current.get("kind"),

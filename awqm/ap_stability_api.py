@@ -18,7 +18,18 @@ from .reporting import cell, timestamp
 
 
 ROUTE = "/api/ap-availability"
-FIELDS = {"view", "filter", "scope", "controller", "ref", "window", "page", "size", "format", "snapshot"}
+FIELDS = {
+    "view",
+    "filter",
+    "scope",
+    "controller",
+    "ref",
+    "window",
+    "page",
+    "size",
+    "format",
+    "snapshot",
+}
 WINDOWS = {"15m": 900, "30m": 1800, "60m": 3600, "24h": 86400, "7d": 604800, "30d": 2592000}
 FILTERS = (
     "UP",
@@ -55,7 +66,9 @@ def _text(value, length=256, *, required=True):
         or (required and not value.strip())
         or any(not c.isprintable() for c in value)
         or re.search(
-            r"(?:password|passwd|token|community|secret|비밀번호|암호|private.key)\s*[:= ]", value, re.I
+            r"(?:password|passwd|token|community|secret|비밀번호|암호|private.key)\s*[:= ]",
+            value,
+            re.I,
         )
     ):
         raise ValueError("invalid field")
@@ -146,7 +159,15 @@ def _sort(row, queue=False):
     )
 
 
-def _project(row, task, version, admin, token=None):
+def _scope(name, admin):
+    if not admin and re.search(
+        r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}|(?:[a-fA-F0-9]{2}-){5}[a-fA-F0-9]{2}", name
+    ):
+        return "범위-" + _ref(name)[:8]
+    return name
+
+
+def _project(row, task, version, admin, token=None, rf_pairs=()):
     item = _pick(
         row,
         "at scope state severity risk reason first_down last_down first_up last_valid "
@@ -155,8 +176,10 @@ def _project(row, task, version, admin, token=None):
     )
     item["ref"] = _ref(row["uid"])
     item["name"] = (row.get("name") if admin else None) or "AP-" + item["ref"][:8]
+    item["scope"] = _scope(row["scope"], admin)
     if token:
-        item["ap_token"] = token("obs-ap\0" + row["uid"])
+        matched = (row["uid"], row.get("controller")) in rf_pairs
+        item["ap_token"] = token("obs-ap\0" + row["uid"]) if matched else None
     item["revision"] = _revision(row, task, version)
     item["has_incident"] = bool(row.get("incident"))
     item["common"] = _ref(row["common"]) if row.get("common") else ""
@@ -187,7 +210,7 @@ def _configured_target(settings, row):
     )
 
 
-def _detail(tx, params, version, now, admin, token):
+def _detail(tx, params, version, now, admin, token, rf_pairs):
     from .ap_stability_cli import causes
 
     row = _current(_resolve(tx, params.get("ref")), now, tx.settings())
@@ -208,7 +231,7 @@ def _detail(tx, params, version, now, admin, token):
     if latest and (latest.get("evidence_expired") or not matching):
         hints = _job(latest)["summary"]
     result = {
-        "item": _project(row, _inspection(tx, row), version, admin, token),
+        "item": _project(row, _inspection(tx, row), version, admin, token, rf_pairs),
         "configured": _configured_target(tx.settings(), row),
         "timeline": [
             _pick(
@@ -304,7 +327,9 @@ def _export(rows, window, at, fmt):
 
     def escape(value):
         return re.sub(
-            r"[^가-힣a-zA-Z0-9 ]", lambda m: f"&#{ord(m[0])};", str(value if value is not None else "")
+            r"[^가-힣a-zA-Z0-9 ]",
+            lambda m: f"&#{ord(m[0])};",
+            str(value if value is not None else ""),
         )
 
     lines = ["| " + " | ".join(map(escape, row)) + " |" for row in report]
@@ -338,7 +363,7 @@ def _listing(tx, params, settings, admin, token, now):
         if selected == "all" or selected in groups:
             selected_rows.append((row, task))
         if not groups.intersection({"stale", "maintenance", "excluded", "unclassified"}):
-            cluster = top.setdefault(row["scope"], [])
+            cluster = top.setdefault(_scope(row["scope"], admin), [])
             if len(cluster) < 5:
                 cluster.append(_pick(_project(row, task, version, admin), "name ref risk state"))
         revisions.append((row, task))
@@ -348,7 +373,14 @@ def _listing(tx, params, settings, admin, token, now):
         raise RuntimeError("snapshot changed")
     result = dict(counts=counts, top=top, snapshot=snapshot, at=at, total=len(selected_rows))
     if params.get("view") == "overview":
-        alerts = tx.rows("notifications", until=now, reverse=True, limit=1)
+        alerts = tx.rows(
+            "notifications",
+            until=now,
+            controller=params.get("controller") or None,
+            scope=params.get("scope") or None,
+            reverse=True,
+            limit=1,
+        )
         if alerts:
             result["alert"] = _pick(alerts[0], "at state" + (" text" if admin else ""))
         return result
@@ -365,7 +397,7 @@ def _listing(tx, params, settings, admin, token, now):
     return {**result, "rows": projected, "page": page, "size": size}
 
 
-def query(stability, params, *, admin, now, token=None):
+def query(stability, params, *, admin, now, token=None, rf_pairs=()):
     if set(params) - FIELDS or params.get("window", "7d") not in WINDOWS:
         raise ValueError("invalid availability request")
     view = params.get("view", "list")
@@ -399,22 +431,24 @@ def query(stability, params, *, admin, now, token=None):
                     ]
                     base["changes"].append(dict(_pick(event, "at actor kind reason"), values=values))
         elif view == "diagnostics":
-            owner = params.get("controller")
+            owner = params.get("controller") or None
+            scope = params.get("scope") or None
             return {
                 **base,
                 "coverage": [
-                    _pick(c, "controller scope command at interval role state reason next_due")
-                    for c in tx.rows("coverage", limit=80, reverse=True)
-                    if not owner or c.get("controller") == owner
+                    dict(
+                        _pick(c, "controller command at interval role state reason next_due"),
+                        scope=_scope(c.get("scope") or "", admin),
+                    )
+                    for c in tx.rows("coverage", controller=owner, scope=scope, limit=80, reverse=True)
                 ],
                 "jobs": [
                     _job(j)
-                    for j in tx.rows("jobs", limit=40, reverse=True)
-                    if not owner or j.get("controller") == owner
+                    for j in tx.rows("jobs", controller=owner, scope=scope, limit=40, reverse=True)
                 ],
             }
         elif view == "detail":
-            return {**base, **_detail(tx, params, settings["version"], now, admin, token)}
+            return {**base, **_detail(tx, params, settings["version"], now, admin, token, rf_pairs)}
         elif view in ("list", "overview"):
             if view == "overview" and not settings["enabled"]:
                 return base
@@ -606,7 +640,7 @@ def route(
     now,
     audit,
     controllers,
-    token=None,
+    rf_view=None,
     writable=True,
     tray_consent=None,
 ):
@@ -617,7 +651,24 @@ def route(
                 audit("ap_availability_export")
             elif params.get("view") == "detail":
                 audit("ap_availability_detail")
-            result = query(stability, params, admin=admin, now=now, token=token)
+            pairs = set()
+            if rf_view and params.get("view") == "detail":
+                # Site, wired MAC and owner all have to agree in one current RF publication.
+                # Acquire this snapshot before opening a read transaction.
+                with rf_view.lock:
+                    pairs = {
+                        (rf_view.ap_index[r["id"]], r["controller"])
+                        for r in rf_view.rows
+                        if r.get("freshness") == "observed" and r["id"] in rf_view.ap_index
+                    }
+            result = query(
+                stability,
+                params,
+                admin=admin,
+                now=now,
+                token=rf_view.token if pairs else None,
+                rf_pairs=pairs,
+            )
             if params.get("view") == "settings":
                 result["tray_consent"] = tray_consent
                 if admin:

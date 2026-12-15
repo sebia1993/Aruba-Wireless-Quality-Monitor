@@ -692,7 +692,7 @@ class DesktopOperations:
             view = self.diagnostics.view()
             options = dict(admin=True, actor="desktop-user", audit=self.record,
                            controllers=tuple(p.id for p in self.devices.profiles.list()),
-                           token=view.token, now=int(view.clock()))
+                           rf_view=view, now=int(view.clock()))
             if "fields" not in request:
                 return ap_stability_api.route(view.store.stability, path, None,
                     writable=self.diagnostics.status()["writer_active"],

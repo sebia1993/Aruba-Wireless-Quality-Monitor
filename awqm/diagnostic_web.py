@@ -317,7 +317,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         return
                     self._json(*ap_stability_api.route(
                         view.store.stability, path, None, admin=s.role=="admin", actor=s.username, now=int(view.clock()),
-                        audit=lambda event:audit.record(s.username,event), token=view.token,
+                        audit=lambda event:audit.record(s.username,event), rf_view=view,
                         controllers=tuple(t.id for t in service_targets or ())))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):

@@ -83,6 +83,28 @@ class RuntimeTests(unittest.TestCase):
         with self.store.stability.read() as tx:
             return tx.get("watermarks", UID)
 
+    def test_a06_continuous_verified_down_outlasts_radio_cache(self):
+        self.enable(self.store)
+        self.tick(0)
+        for when in range(600, 7 * 86400 + 601, 600):
+            mark = self.tick(when, state="DOWN")
+        self.assertEqual((mark["state"], mark["severity"]), ("DOWN", "stale"))
+        self.assertEqual(mark["first_down"], T + 600)
+        # A gap must not renew an expired service classification.
+        mark = self.tick(when + 1200, state="DOWN")
+        self.assertEqual(mark["state"], "UNKNOWN")
+
+    def test_b06_disk_guard_recovery_with_cached_snapshot_breaks_continuity(self):
+        self.enable(self.store)
+        self.tick(0)
+        with patch.object(self.store, "observation_writes_allowed", return_value=False):
+            self.runtime.tick(self.workers, T + 50)
+        self.runtime.tick(self.workers, T + 100)
+        with self.store.stability.read() as tx:
+            self.assertEqual(tx.get("watermarks", UID)["state"], "UNKNOWN")
+        mark = self.tick(600, state="DOWN")
+        self.assertEqual(mark["metrics"]["60m"]["transitions"], 0)
+
     def test_a14_a15_b02_peer_gap_transfer_and_replay(self):
         self.enable(self.store)
         self.assertEqual(self.tick(0)["state"], "UP")
