@@ -209,6 +209,36 @@ class RadioAttentionTests(unittest.TestCase):
         self.assertIsNone(page(4)["items"][0]["clients"])
         self.assertFalse(page(4)["has_next"])
 
+    def test_radio_scores_keep_live_eligibility_rows_and_maintenance_independent(self):
+        clock = Clock(2000)
+        view = DiagnosticView(self.store, clock.now, key=b"published-radio-scope")
+        def publish(util):
+            rows = [_radio(1, util=util, observed_at=clock.t),
+                    _radio(2, util=80, observed_at=clock.t)]
+            self.store.save_batch(rows)
+            view.publish({"coherent_controllers": 1, "expected_controllers": 1},
+                         current=[(r.radio_id, clock.t) for r in rows])
+            return view.token("maintenance-ap\0" + rows[0].ap_id)
+
+        hidden = publish(85)
+        def page(**kw):
+            return view.page(sort="severity", operator_summary=True, **kw)
+
+        first = page()
+        self.assertEqual(first["operator_summary"]["danger"], 2)
+        first["rows"][0]["observation_attention"]["triggers"].clear()
+        self.assertEqual(page(maintenance=hidden)["operator_summary"]["danger"], 1)
+        self.assertTrue(page(query="AP-001")["rows"][0]["observation_attention"]["triggers"])
+        self.assertEqual(page()["operator_summary"]["danger"], 2)
+        clock.t += 100
+        self.assertEqual(page(quick="attention")["total"], 0)
+        self.assertIsNone(page()["operator_summary"]["danger"])
+        publish(10)
+        result = page()
+        self.assertEqual(result["operator_summary"]["danger"], 1)
+        self.assertEqual([r["ap_name"] for r in result["rows"]], ["AP-002", "AP-001"])
+        self.assertEqual(result["rows"][1]["observation_attention"]["observed_at"], clock.t)
+
     def test_quick_radio_filter_applies_to_population_before_pagination(self):
         clock = Clock(2000)
         view = DiagnosticView(self.store, clock.now, key=b"quick-radio-population",

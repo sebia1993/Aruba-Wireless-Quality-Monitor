@@ -272,3 +272,7 @@ python -m tools.tray_validation --output <증거폴더>/native.json
 - 검증은 `tests/test_{desktop_alerts,device_monitor,local_capture,local_observation_filters,local_observation_search,private_bss_totals}.py`, `tools/{aos810_replay_validation,browser_bss_totals,browser_device_validation,browser_observation_filters,capture_presentation_validation,device_settings_validation,tray_validation}.py`를 변경했다.
 - 운영 문서는 `AGENTS.md`, `README.md`, `docs/{CLI_PARSER_CONTRACTS,DIAGNOSTIC}.md`, `docs/agent-harness/{COMPATIBILITY,DECISIONS,FEATURE_MAP,HANDOFF,HANDOFF_ROUTINE_RAW_VIEWER,IMPACT_MATRIX}.md`, `.agents/skills/awqm-debug/SKILL.md`, `.agents/skills/awqm-verify/{SKILL.md,references/features/local-diagnostics.md}`, `status/index.html`를 변경했다.
 - 소유자 현장 인수는 사내 WLC·AAA, 현장 Windows 11 프로필의 설치·실제 모니터 배율과 트레이 표시, 장시간 수집·72시간 연속 운영이다. `FIELD_UNVERIFIED`.
+
+## 1.0.43 병합 후 재검증
+
+PR #18의 병합본 1c56dcdc5271db60272cc5a89fb59fe9ec708d32에서 동시 10세션 표시 지연과 별도 회귀 시험의 대기 순서 문제로 배포를 보류했습니다. 후속 브랜치 fix/ap-stability-qualification에서 라디오 목록의 반복 계산과 시험 대기 순서를 수정했습니다. [T10 재현 근거](AP_STABILITY_V21_RECOVERY.md)를 확인하세요. 후속 후보와 병합본 모두 같은 실행·시도에서 필수 6개 작업과 장시간 갱신·동시 10세션을 확인해야 합니다. 초기 PR의 검증 결과나 설치 파일을 대신 사용하지 않습니다.

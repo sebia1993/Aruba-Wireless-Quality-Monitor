@@ -255,7 +255,8 @@ def verify_capture(browser):
             page.locator("#source-diagnostics-panel > summary").click()
             expect(page.locator("#source-diagnostics-panel")).to_have_attribute("open", "")
 
-            opener = page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"] .raw-open')
+            source_row = page.locator('#source-results tr[data-slot="WLC-1"][data-command="show ap radio-summary"]')
+            opener = source_row.locator(".raw-open")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("일반 점검에서 수집한 원문")
             expect(page.locator("#capture-data pre.cli-raw-output")).to_have_count(1)
@@ -370,8 +371,11 @@ def verify_capture(browser):
             second.locator("#device-nav [data-view=settings]").click()
             second.locator("#slot").select_option("WLC-1")
             second.locator("#stop").click()
+            # Busy also disables Stop. Wait for both tabs to render the stopped slot before opening its snapshot.
+            expect(second.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
             expect(second.locator("#stop")).to_be_disabled()
             page.locator("#refresh").click()
+            expect(page.locator('#test-results tr[data-id="WLC-1"]')).to_contain_text("점검 중지 · 이전 값")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("점검 중지 · 마지막 수집 원문")
             expect(page.locator("#capture-data pre").first).to_contain_text("ROUTINE-WLC-1-RADIO-V2")
@@ -380,6 +384,7 @@ def verify_capture(browser):
             # Situational notices: CPU gate (previous_attempt), parse_error with previous good observation, evicted, not_collected.
             devices.monitor.states["WLC-1"]["sources"][0]["status"] = "cpu_protection"
             page.locator("#refresh").click()
+            expect(source_row).to_contain_text("CPU 보호로 보류")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("이번 주기 미실행 · 아래 원문은 이전 실행")
             page.locator("#capture-close").click()
@@ -396,6 +401,7 @@ def verify_capture(browser):
                 status="parse_error", run_id=err_run, diagnostics=err_diag, last_success_at=1700000000,
             )
             page.locator("#refresh").click()
+            expect(source_row).to_contain_text("응답 해석 실패")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("최근 시도는 파싱 실패 · 관측 표는 마지막 정상값을 표시 중")
             expect(page.locator("#capture-notice")).to_contain_text("①·②는 수신 응답의 앞부분만 표시합니다.")
