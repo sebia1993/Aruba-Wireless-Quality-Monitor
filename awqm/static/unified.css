@@ -831,6 +831,7 @@ dialog.operator-tour {
 /* At high browser zoom the effective viewport can be shorter than a wrapped
    sticky header plus a row. Let the header scroll away rather than cover links. */
 @media screen and (max-height: 420px) {
+  .topbar { position: static; }
   body:is([data-screen="observations"],[data-screen="incidents"]) #content .table-wrap thead th {
     position: static;
     inset-block-start: auto;

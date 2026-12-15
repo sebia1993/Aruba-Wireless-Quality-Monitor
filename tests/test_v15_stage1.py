@@ -1,4 +1,5 @@
 """Stage 1 v1.5 verification tests: UI-001, UI-013, UI-014A, UI-017, UI-021, FIX-02, FIX-05."""
+from contextlib import closing
 from datetime import datetime
 import json
 from pathlib import Path
@@ -260,7 +261,7 @@ class Stage1HangPolicyAndRoleIsolationTests(unittest.TestCase):
             self.assertEqual(ctx.exception.role, UNTRUSTED)
             self.assertEqual(ctx.exception.reason, "key_changed")
 
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 conn.execute("UPDATE controller_role SET role=?, reason='verified' WHERE slot='WLC-1'", (MM,))
                 conn.commit()
             with self.assertRaises(RoleHeld) as ctx2:
@@ -336,7 +337,7 @@ class Stage1ControlLedgerAndFix02Tests(unittest.TestCase):
         harness.store.save(Radio("r:0", "r", "DEMO", "w1", "5GHz", 44, 2000, 30, 5, -94, source="aos8-cli-unvalidated"))
 
         ledger = ControlLedger(harness.state)
-        self.assertEqual(ledger.db_path, harness.state / "control" / "control-ledger.db")
+        self.assertEqual(ledger.db_path.resolve(), (harness.state / "control" / "control-ledger.db").resolve())
 
         act = ledger.record_action(
             request_id="req-1",

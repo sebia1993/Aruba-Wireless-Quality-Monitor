@@ -1,6 +1,7 @@
 """Stage 4 verification tests: UI-010, UI-011, UI-012 + FIX-02, UI-021, UI-022."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import re
@@ -292,7 +293,7 @@ class Stage4Tests(unittest.TestCase):
                 self.assertEqual(snap2["header_control"]["running_count"], 2)
 
                 # Verify audit recorded desktop_collection_started and NEVER contains password
-                with sqlite3.connect(web.operations._audit.path) as ac:
+                with closing(sqlite3.connect(web.operations._audit.path)) as ac:
                     audit_rows = ac.execute("SELECT event, target FROM audit").fetchall()
                 self.assertIn(("desktop_collection_started", "session_password"), audit_rows)
                 self.assertNotIn(sentinel_pw, json.dumps(audit_rows))
@@ -329,7 +330,7 @@ class Stage4Tests(unittest.TestCase):
                 until(lambda: all(not mon.state(i)["running"] for i in ("WLC-1", "WLC-2")))
                 snap3 = web.dispatch({"action": "read", "id": "WLC-1", "table": "장비", "page": 0})
                 self.assertEqual(snap3["header_control"]["state"], "stopped")
-                with sqlite3.connect(web.operations._audit.path) as ac:
+                with closing(sqlite3.connect(web.operations._audit.path)) as ac:
                     events_only = [r[0] for r in ac.execute("SELECT event FROM audit")]
                 self.assertIn("desktop_collection_stopped", events_only)
 

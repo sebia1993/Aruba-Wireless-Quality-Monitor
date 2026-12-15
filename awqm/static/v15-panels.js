@@ -373,7 +373,9 @@ window.AwqmV15Panels = (() => {
         })));
       }
       actions.append(btn("닫기", () => { drill.hidden = true; }));
-      drill.replaceChildren(el("h5", title), tbl, actions);
+      const wrap = el("div", null, "table-wrap");
+      wrap.append(tbl);
+      drill.replaceChildren(el("h5", title), wrap, actions);
     }
 
     async function load() {
@@ -485,7 +487,9 @@ window.AwqmV15Panels = (() => {
           td.addEventListener("click", () => void loadApHeatmap(a.area_id, a.label || "구역 미확인", c.start));
         }
       }
-      areaHost.append(tbl);
+      const wrap = el("div", null, "table-wrap");
+      wrap.append(tbl);
+      areaHost.append(wrap);
       const totalPages = Math.max(1, Math.ceil((data.total_areas || 0) / (data.size || 25)));
       if (totalPages > 1) {
         const prev = btn("이전", () => { if (curPage > 1) { curPage--; void loadAreas(); } });
@@ -1232,7 +1236,9 @@ window.AwqmV15Panels = (() => {
             void loadList();
           }));
         }
-        listHost.replaceChildren(tbl);
+        const wrap = el("div", null, "table-wrap");
+        wrap.append(tbl);
+        listHost.replaceChildren(wrap);
       } catch { status.textContent = "AP 구역 목록을 불러오지 못했습니다."; }
     }
 
@@ -1279,9 +1285,11 @@ window.AwqmV15Panels = (() => {
           const th = el("th", k); th.scope = "row";
           tr.append(th, el("td", v));
         }
+        const wrap = el("div", null, "table-wrap");
+        wrap.append(tbl);
         body.replaceChildren(
           el("p", "로컬 계측 정보입니다. 조회만으로 삭제·압축·서비스 재시작·추가 SSH를 수행하지 않습니다.", "obs-note"),
-          tbl
+          wrap
         );
       } catch {
         body.replaceChildren(el("p", "AWQM 자체 상태를 불러오지 못했습니다.", "warn"));
