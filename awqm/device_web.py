@@ -125,11 +125,20 @@ class DeviceWeb:
         self.observation_scope_revision = 0
         self.service_endpoint = service_endpoint
         self.service_status = service_status
-        self.interval = self.profiles.poll_interval()
+        sqlite_interval = self.profiles.poll_interval()
+        self.interval = sqlite_interval
         from .collection_policy import CollectionPolicy, POLICY_FILE, load_collection_policy, save_collection_policy
         self._collection_policy_file = self.profiles.root / POLICY_FILE
         if self._collection_policy_file.exists():
-            self.collection_policy = load_collection_policy(self.profiles.root)
+            loaded = load_collection_policy(self.profiles.root)
+            if sqlite_interval != loaded.business_interval:
+                # Preserve poll_interval edits made by an older release during a rollback/re-upgrade.
+                from dataclasses import replace as _replace
+                ratio = loaded.offhours_ratio
+                off = min(1200, max(sqlite_interval, int(round(sqlite_interval * ratio))))
+                loaded = _replace(loaded, business_interval=sqlite_interval, offhours_interval=off, updated_at=int(time.time()))
+                save_collection_policy(self.profiles.root, loaded)
+            self.collection_policy = loaded
             self.interval = self.collection_policy.business_interval
         elif monitor is None:
             # New or upgraded Desktop runtime defaults to unified KST 08-17 60s/120s cadence,

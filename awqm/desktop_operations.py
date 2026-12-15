@@ -1136,6 +1136,15 @@ class DesktopOperations:
             mode = str(body.get("mode") or "merge")
             sel = body.get("selected_sections")
             res = self.v15.apply_policy_bundle(raw_json, mode=mode, selected_sections=sel, actor="desktop-user")
+            if "collection_policy" in (res.get("applied") or ()):
+                cpol = self.v15.collection_policy()
+                with self.devices.lock:
+                    self.devices.collection_policy = cpol
+                    self.devices.interval = cpol.business_interval
+                    self.devices.profiles.set_poll_interval(cpol.business_interval)
+                    self.devices.profiles.set_quiet_collection(cpol.differentiated)
+                    if hasattr(self.devices.monitor, "configure_collection_policy"):
+                        self.devices.monitor.configure_collection_policy(cpol)
             self.record("desktop_backup_restored", "device_policy")
             return 200, res
         if route == "/api/v15/self-diagnostics" and body is None:
