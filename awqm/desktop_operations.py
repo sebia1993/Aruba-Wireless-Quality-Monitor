@@ -54,6 +54,12 @@ class DesktopOperations:
                 self._v15 = V15Services(self.root, self.root / "data", owner="desktop")
             return self._v15
 
+    def close(self):
+        with self._lock:
+            if self._v15 is not None:
+                self._v15.close()
+                self._v15 = None
+
     def _metadata_path(self, name):
         root = _safe_user_root(self.root / "data").parent
         path = safe_path(root, name)

@@ -226,7 +226,10 @@ class DeviceWeb:
         try:
             return self.monitor.close()
         finally:
-            self.profiles.forget_session()
+            try:
+                self.operations.close()
+            finally:
+                self.profiles.forget_session()
 
     def _poll_ap_background(self):
         # Start independently of browser reads and leave Windows GUI responsive.
