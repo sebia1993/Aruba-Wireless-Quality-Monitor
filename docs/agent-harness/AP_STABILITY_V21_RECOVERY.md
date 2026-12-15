@@ -12,3 +12,8 @@
 - Verified parent `932bccf`; two synthetic tests first failed for absent source-specific fields. Additive parser fields keep database status and flags distinct from Active roles, flags, and comparative uptime. Unmeasured durations stay null and malformed split digits are rejected. Existing counted-table and identity checks are unchanged.
 - Focused Linux suite: 92 total, 90 pass and 2 Windows-only skips. No runtime collection, live payload, remote write, or Windows validation.
 - T-01 remains open: finish fixture-manifest and multiple-legend/command-count evidence, plus A17 scope separation; A07/A08 transition decisions belong to the later detector wiring.
+
+## T-01 parser gate verified
+- Command manifest fixtures exercise Database-long and Active-details with separate, deliberately overlapping flag tokens, multiple legend sections, blank fields, and distinct counted footers. Missing/mismatched totals cannot produce a complete batch. Existing layout and mandatory-column tests remain enabled.
+- Synthetic AP scope checks cover known AP-505 inventory, AM-only, mixed service/AM and unknown observations. Unknown cannot serve as a positive service or AM indication. Duration-to-incident inference for A07/A08 and final AP monitoring scope remain downstream, not claimed here.
+- Linux targeted: 94 run, 92 passed, 2 Windows-only skipped, no failures; exact test command and evidence in the recovery checkpoint. No real response capture, Windows CI or remote write.

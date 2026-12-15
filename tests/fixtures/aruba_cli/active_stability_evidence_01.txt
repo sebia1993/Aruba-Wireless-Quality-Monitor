@@ -1,0 +1,10 @@
+Active AP Table
+---------------
+Name        IP Address   Cluster Role   Uptime    Flags
+---------   ----------   ------------   -------   ------------
+LAB-AP-14   192.0.2.14   U              14m:39s   r,p,T,t,D,1+
+LAB-AP-15   192.0.2.15
+Flags: r = 802.11r; p = PoE Restricted; T = Flex Radio
+       t = Tri-Radio; U = Flex 5GHz; 1+ = EST
+Cluster Role: U = UAC, A = AAC, SU = Standby UAC, SA = Standby AAC
+Num APs:2

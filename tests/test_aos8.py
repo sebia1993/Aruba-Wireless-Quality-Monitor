@@ -246,6 +246,16 @@ class ParserTests(unittest.TestCase):
                         self.assertEqual(result, entry["expected_cpu_percent"])
                     else:
                         self.assertEqual(len(result), entry["expected_count"])
+                    if "expected_evidence" in entry:
+                        self.assertTrue(ctx.diagnostics.batch_complete)
+                        self.assertEqual(ctx.diagnostics.declared_row_count, len(result))
+                        for row, expected in zip(result, entry["expected_evidence"], strict=True):
+                            self.assertEqual({key: row[key] for key in expected}, expected)
+                            if entry["command"] == "show ap active details":
+                                self.assertNotIn("state_normalized", row)
+                                self.assertNotIn("db_flags", row)
+                            else:
+                                self.assertNotIn("active_flags", row)
                     self.assertEqual(list(ctx.diagnostics.warning_codes), entry.get("expected_warnings", []))
                     self.assertIs(ctx.diagnostics.field_validated, False)
                 else:
@@ -254,6 +264,26 @@ class ParserTests(unittest.TestCase):
                     self.assertEqual(err.exception.code, entry["expected_reason"])
                     self.assertIsNotNone(err.exception.diagnostics)
                     self.assertEqual(err.exception.diagnostics.reason_code, entry["expected_reason"])
+
+    def test_stability_counted_replies_do_not_paint_partial_rows_as_valid(self):
+        from pathlib import Path
+        from awqm.cli_response import offline_context
+
+        root = Path(__file__).resolve().parent / "fixtures" / "aruba_cli"
+        for command, parser, file, footer in (
+            ("show ap database long", inventory, "db_stability_evidence_01.txt", "Total APs:"),
+            ("show ap active details", active_details, "active_stability_evidence_01.txt", "Num APs:"),
+        ):
+            raw = (root / file).read_text(encoding="utf-8")
+            for malformed, expected in (
+                (raw.replace(footer + "2", footer + "3"), "TABLE_ROW_COUNT_MISMATCH"),
+                (raw.replace(footer + "2", ""), "TABLE_FOOTER_MISSING"),
+            ):
+                ctx = offline_context(command)
+                with self.subTest(command=command, error=expected), self.assertRaises(ParseError) as err:
+                    parser(malformed, context=ctx)
+                self.assertEqual(err.exception.code, expected)
+                self.assertFalse(ctx.diagnostics.batch_complete)
 
     def test_command_specific_blank_columns_case_and_footer_semantics(self):
         from pathlib import Path
