@@ -176,6 +176,9 @@ class DeviceWeb:
         self._paused_targets = ()
         self.alert_conditions = {}
         self.alert_history = deque(maxlen=50)
+        self._stability_notices = deque(maxlen=32)
+        if isinstance(diagnostics, LocalDiagnostics):
+            diagnostics.stability_publish = self._accept_stability_notice
         self.batch = None
         self.checks = {}
         self._exception_probe = None
@@ -252,6 +255,20 @@ class DeviceWeb:
         if host is not None:
             host.tick()
 
+    def _accept_stability_notice(self, text):
+        """Never wait on the UI lock from the collection coordinator."""
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if (self.closed or self.handoff_pending or not self.alerts_enabled
+                    or len(self._stability_notices) >= self._stability_notices.maxlen):
+                return False
+            self._stability_notices.append({"kind":"ap_stability", "id":"AP",
+                                            "status":text, "at":int(time.time())})
+            return True
+        finally:
+            self.lock.release()
+
     def poll_alerts(self):
         """Called by the desktop timer independently of browser activity.
         
@@ -262,6 +279,8 @@ class DeviceWeb:
             if self.closed or not self.alerts_enabled:
                 return []
             events = []
+            if self._stability_notices:
+                events.append(self._stability_notices.popleft())
             for id in sorted(self.monitored):
                 state = self.monitor.state(id)
                 status = state.get("status")
@@ -1199,6 +1218,8 @@ class DeviceWeb:
                 if changed:
                     self.profiles.set_alerts_enabled(data["enabled"])
                     self.alerts_enabled = data["enabled"]
+                    if not self.alerts_enabled:
+                        self._stability_notices.clear()
                     self.alert_conditions.clear()
                 return self._saved_settings_result("desktop_alerts_changed",changed)
             id = data.get("id")
