@@ -17,3 +17,16 @@
 - Command manifest fixtures exercise Database-long and Active-details with separate, deliberately overlapping flag tokens, multiple legend sections, blank fields, and distinct counted footers. Missing/mismatched totals cannot produce a complete batch. Existing layout and mandatory-column tests remain enabled.
 - Synthetic AP scope checks cover known AP-505 inventory, AM-only, mixed service/AM and unknown observations. Unknown cannot serve as a positive service or AM indication. Duration-to-incident inference for A07/A08 and final AP monitoring scope remain downstream, not claimed here.
 - Linux targeted: 94 run, 92 passed, 2 Windows-only skipped, no failures; exact test command and evidence in the recovery checkpoint. No real response capture, Windows CI or remote write.
+
+## T-02 design delta before migration
+
+The recovered 4e6b7b504fa4c62c5c44b299aac99eee8bcd0a08 tree passed 92/94 focused macOS tests (two Windows skips). Nine rollback errors on the first attempt came from the macOS temporary directory symlink. Re-running with a real directory as TMPDIR passed without changing the reparse-point guard. Integrated 8460323222ba520bfcf7f7b16e47da00cd9d93df (v1.0.42 release request, including shutdown and legacy interval fixes) at 7fb5111b216e2a79db84875c356de9778dc2af6a.
+
+| Boundary | Existing behavior | v2.1 decision |
+|---|---|---|
+| Writer | Store serializes core.db, user_version 1. Desktop has separate _ReadStore and leased _LocalStore. | Use the leased writer, independent metadata version and indexed AP ledgers. A read never migrates. Check a SQLite copy before migration. |
+| Backup | verified_backup includes core.db. restore_new checks manifest, integrity and RF relationships. | Verify the manifest and exact protected snapshot rows before each AP purge. Use synthetic copies for migration and restore tests. |
+| Retention | RF, raw history, archives and CL02 have distinct permissions. | Independent default-off 90/30 day policy, admin preview and consent, bounded transactions with an interruption journal. Never reuse RF authorization. |
+| Collection | v1.0.42 has 60/120s cadence changes. Both modes already maintain per-command results. | Require verified MD and explicit peer scope and skew. Expire evidence against the actual schedule. Do not infer support for uptime semantics. |
+
+T-02 / FR-05 / B06 B10 C06–10 storage checkpoint. Six tests first failed on missing Store.stability. Added the leased ledger and explicit retention policy. A seventh case covers storage failure and interruption. On macOS, PYTHONPATH=tests:. python -m unittest -v test_ap_stability_store test_retention test_maintenance test_data_rollback test_db_integrity_startup passed all 38 using synthetic data. The role-authorized UI path and OFF cancellation of downstream jobs are checked at integration. Field data untouched.
