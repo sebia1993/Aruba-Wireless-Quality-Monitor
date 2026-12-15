@@ -2,6 +2,7 @@
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -124,6 +125,71 @@ class InterventionTests(unittest.TestCase):
         web.dispatch({"action": "start_all"})
         until(lambda: web.batch is None)
         self.assertFalse(store.list_events()[0]["ongoing"])
+
+    def test_exception_account_retry_ends_pause_only_after_success(self):
+        profiles = Profiles(self.root)
+        profiles.configure_shared("fixture", "fixture", False, ["192.0.2.1"])
+        profile, = profiles.list()
+        candidate, revision = profiles.exception_candidate(profile, "alternate", "fixture")
+        profiles.save_verified_exception(profile, candidate, "fixture", False, revision)
+        attempts = []
+        release_retry = Event()
+
+        def connect(target, *args, **kwargs):
+            attempts.append(target)
+            if len(attempts) == 1:
+                raise ConnectionRefusedError()
+            if not release_retry.wait(5):
+                raise TimeoutError()
+            return FixtureSession(1)
+
+        monitor = DeviceMonitor(connect)
+        web = DeviceWeb(profiles, monitor)
+        self.addCleanup(web.close)
+        self.addCleanup(release_retry.set)
+        history = web.operations.interventions
+        with patch("awqm.device_monitor.BACKOFF", (.02,)):
+            web.dispatch({"action": "pause_wlc", "id": profile.id})
+            web.dispatch({"action": "resume_wlc", "id": profile.id})
+            until(lambda: web.batch is None)
+            self.assertEqual(web.checks[profile.id], "unreachable")
+            self.assertTrue(history.list_events(controller=profile.id)[0]["ongoing"])
+            release_retry.set()
+            until(lambda: monitor.state(profile.id).get("observed_at"))
+            self.assertEqual(attempts, [candidate, candidate])
+            self.assertFalse(history.list_events(controller=profile.id)[0]["ongoing"])
+            self.assertEqual(web.checks[profile.id], "success")
+
+    def assert_retired_slot_closed(self, request):
+        web = self.desktop()
+        history = web.operations.interventions
+        web.dispatch({"action": "start_all"})
+        until(lambda: web.batch is None)
+        web.dispatch({"action": "stop_all"})
+        until(lambda: web.monitor.ownership_state() == "idle")
+        self.assertTrue(web.dispatch(request)["ok"])
+        removed, = history.list_events(kind="stop_all", controller="WLC-2")
+        self.assertFalse(removed["ongoing"])
+        self.assertIn("WLC-2 등록 해제로 종료", removed["detail"])
+        self.assertNotIn("192.0.2.", removed["detail"])
+        self.assertTrue(history.list_events(kind="stop_all", controller="WLC-1")[0]["ongoing"])
+        web.dispatch({"action": "retry_collection", "id": "WLC-1"})
+        until(lambda: web.batch is None)
+        event, = history.list_events(kind="stop_all")
+        self.assertFalse(event["ongoing"])
+        self.assertIn("WLC-2 등록 해제로 종료", event["detail"])
+
+    def test_remove_ends_only_retired_slot_in_group_stop(self):
+        self.assert_retired_slot_closed({"action": "remove", "id": "WLC-2"})
+
+    def test_configure_ends_only_removed_slot_in_group_stop(self):
+        self.assert_retired_slot_closed({"action": "configure", "username": "fixture",
+                                        "password": "fixture", "remember": False, "hosts": ["192.0.2.1"]})
+
+    def test_configure_ends_old_slot_before_reuse_at_new_address(self):
+        self.assert_retired_slot_closed({"action": "configure", "username": "fixture",
+                                        "password": "fixture", "remember": False,
+                                        "hosts": ["192.0.2.1", "192.0.2.3"]})
 
     def test_rf_annotations_use_controller_resume_time(self):
         store = UserInterventionStore(self.db)

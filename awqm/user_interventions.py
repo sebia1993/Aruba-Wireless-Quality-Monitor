@@ -127,6 +127,7 @@ class UserInterventionStore:
         target: str | None = None,
         kinds: list[str] | tuple[str, ...] | None = None,
         ended_at: float | None = None,
+        note: str = "",
     ) -> int:
         now = float(ended_at if ended_at is not None else time.time())
         clauses = ["ended_at IS NULL"]
@@ -147,7 +148,7 @@ class UserInterventionStore:
             # Keep one stop-all event. Its per-controller windows may end at different times.
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                f"SELECT id, targets_json, resumed_json FROM user_interventions WHERE {where}", params
+                f"SELECT id, targets_json, resumed_json, detail FROM user_interventions WHERE {where}", params
             ).fetchall()
             changed = 0
             for row in rows:
@@ -156,9 +157,11 @@ class UserInterventionStore:
                     continue
                 resumed[target] = now
                 end = now if all(m in resumed for m in members) else None
+                # A removed controller ends its gap without a successful reconnect.
+                detail = " · ".join(filter(None, (row["detail"], note)))
                 conn.execute(
-                    "UPDATE user_interventions SET ended_at = ?, resumed_json = ? WHERE id = ?",
-                    (end, json.dumps(resumed), row["id"]),
+                    "UPDATE user_interventions SET ended_at = ?, resumed_json = ?, detail = ? WHERE id = ?",
+                    (end, json.dumps(resumed), detail, row["id"]),
                 )
                 changed += 1
             return changed

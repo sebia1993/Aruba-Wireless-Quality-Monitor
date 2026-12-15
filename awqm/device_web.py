@@ -1,7 +1,7 @@
 """Capability-scoped current-user device settings and observations for the local browser."""
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, wait as wait_futures
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import hmac
 import json
@@ -350,12 +350,15 @@ class DeviceWeb:
             self.intervention_history_incomplete = True
             record_suppressed_exception("device_web.record_intervention", exc)
 
-    def _close_interventions(self, target):
+    def _close_interventions(self, target, *, removed=False):
         try:
             store = getattr(self.operations, "interventions", None)
             if store is None:
                 return
-            store.close_open(target=target)
+            if removed:
+                store.close_open(target=target, note=f"{target} 등록 해제로 종료")
+            else:
+                store.close_open(target=target)
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             self.intervention_history_incomplete = True
             record_suppressed_exception("device_web.close_interventions", exc)
@@ -683,7 +686,15 @@ class DeviceWeb:
             if self.closed or self.handoff_pending or id not in self.monitored:
                 return
             state = self.monitor.state(id)
-            if self._saved().get(id) != state.get("profile") or state.get("status") == "중지됨":
+            profile = self._saved().get(id)
+            if profile is None or state.get("status") == "중지됨":
+                return
+            # The exception account is scoped to the current registered endpoint.
+            # Match the same binding as the initial login without reading its password.
+            override = getattr(self.profiles, "exception_metadata", lambda: {})().get(id)
+            if override:
+                profile = replace(profile, username=override["username"])
+            if profile != state.get("profile"):
                 return
             self.checks[id] = result
             self.unsaved_names.discard(id)
@@ -936,6 +947,9 @@ class DeviceWeb:
                     self.captures.invalidate_owner(id)
         for id, old in before.items():
             current = after.get(id)
+            if current is None or current.host != old.host:
+                self._close_interventions(id, removed=True)
+                self._paused_targets = tuple(p for p in self._paused_targets if p.id != id)
             if (current is not None and id in before_exceptions and id in after_exceptions and
                     all(getattr(current,k)==getattr(old,k) for k in ("host","fingerprint","known_hosts"))):
                 continue
@@ -1364,6 +1378,7 @@ class DeviceWeb:
                     if callable(forget_rf):
                         forget_rf(id)
                     self.profiles.remove(id)
+                    self._close_interventions(id, removed=True)
                     self.observation_scope_revision += 1
                     self._registered_ids = tuple(item for item in self._registered_ids if item != id)
                 return {"ok": True}
