@@ -62,6 +62,8 @@ def exercise(page, role):
     area = page.locator("#availability-list")
     expect(area.locator("tbody tr")).to_have_count(1)
     expect(area.locator("select").first).to_have_value("repeat")
+    first_ap = area.locator("tbody button").first
+    expect(first_ap).to_be_in_viewport(ratio=0.95)
     if role == "operator":
         expect(area).not_to_contain_text("B07-test")
         # Leave DOWN in flight, finish the later UP request first, then release DOWN.
@@ -85,7 +87,7 @@ def exercise(page, role):
         assert "02:00:00" not in data and "R2" in data and "전이" in data
         if role == "operator":
             assert "B07-test" not in data
-    area.locator("tbody button").first.click()
+    first_ap.click()
     details = page.locator("#availability-detail")
     expect(details).to_contain_text("STATE_UP")
     focus = details.get_by_role("button", name="AP 전체 분석·집중 관측")

@@ -145,11 +145,12 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
         if(!current())return;
         snapshot=d.snapshot;
         const pages=Math.max(1,Math.ceil(d.total/d.size));
-        if(jump){box.scrollIntoView({block:"start"});jump=false;}
         status.textContent=stamp(d.at)+" KST · "+d.total+"대 · "+page+" / "+pages+"쪽";
         body.append(policy(d));
         const open=ref=>showDetail(detail,ref,first,windowSize.value);
-        if(!d.rows.length){body.append(help("해당 조건의 AP가 없습니다."));return;}
+        // Scroll only once the final table height is available on a compact screen.
+        const reveal=()=>{if(jump){box.scrollIntoView({block:"start"});jump=false;}};
+        if(!d.rows.length){body.append(help("해당 조건의 AP가 없습니다."));reveal();return;}
         const items=d.rows.map(r=>{
           const metric=r.metrics[params.window]||{};
           return [button(r.name,()=>open(r.ref)),r.scope,r.controller,
@@ -175,6 +176,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
           button("Markdown",()=>download("markdown"))),
           table(["AP","범위","WLC","현재","위험","점검","전이(회)","완료 주기(회)","발생(건)","60분(건)","24시간(건)",
             "관측 (KST)","마지막 DOWN","첫 UP","공통·보류"],items));
+        reveal();
         if(initial?.ref){open(initial.ref);initial.ref="";}
       }catch(e){if(current())status.textContent=error(e);}
     }
