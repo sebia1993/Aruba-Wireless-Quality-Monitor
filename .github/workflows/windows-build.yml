@@ -561,6 +561,8 @@ jobs:
         run: python -m tools.observation_stability_validation
       - name: Verify saved cadence, raw retention and the upgrade notice
         run: python -m tools.ui3_settings_draft
+      - name: Verify AP availability settings, permissions, workflow and exports
+        run: python -m tools.ap_availability_validation --output browser-unified/ap-availability.json
       - name: Exercise scheduled collection across both live observation and NOC screens
         run: |
           python -m tools.ui3_performance --cycles 120 --soak-seconds 130 | Tee-Object -FilePath browser-unified/soak.json

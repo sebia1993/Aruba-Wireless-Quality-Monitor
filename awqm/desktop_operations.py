@@ -26,7 +26,7 @@ from .operations_queries import (
     AP_AS_OF, AP_WEEKDAY_CLIENTS, AP_CAPACITY, AP_STABILITY, CLIENT_ANALYSIS_PATHS, FLOOR_CLIENT_WEEK, OPERATOR_EVENT_TIMELINE, PREVIOUS_RF, READ_PATHS, WEEKLY_RF_PATHS, WLC_DAILY_COLLECTION, local_path, note_identity_payload, previous_rf_query, query_fields, read_query,
     target_id, ap_capacity_response, ap_stability_response, floor_client_response, ap_asof_response, ap_weekday_response, operator_timeline_response, weekly_rf_response, wlc_daily_collection_scope, wlc_pin_identity_payload,
 )
-from . import hang_web
+from . import hang_web, ap_stability_api
 from .service_config import load_hang_policy, set_hang_pilot
 from .user_interests import UserInterests
 
@@ -413,6 +413,7 @@ class DesktopOperations:
                 result["hang_summary_unavailable"] = True
         elif state in ("stopped", "missing") and not getattr(self.devices, "handoff_pending", False):
             result.update(hang_web.overview(view, self.root))
+            result.update(ap_stability_api.overview(view, filters, admin=True))
         return result
 
     def cluster_sources(self, slot):
@@ -685,6 +686,26 @@ class DesktopOperations:
         path = local_path(request["source"])
         if self.devices.closed:
             raise RuntimeError("Local session closed")
+        if path.path == ap_stability_api.ROUTE:
+            if self._service_state() not in ("missing", "stopped") or self.devices.handoff_pending:
+                return 503, {"error":"service_owner_required"}
+            view = self.diagnostics.view()
+            options = dict(admin=True, actor="desktop-user", audit=self.record,
+                           controllers=tuple(p.id for p in self.devices.profiles.list()),
+                           token=view.token, now=int(view.clock()))
+            if "fields" not in request:
+                return ap_stability_api.route(view.store.stability, path, None,
+                    writable=self.diagnostics.status()["writer_active"],
+                    tray_consent=self.devices.alerts_enabled, **options)
+            fields = request["fields"]
+            if not isinstance(fields, dict) or set(fields) != {"payload"} or not isinstance(fields["payload"], str):
+                raise ValueError("invalid availability operation")
+            with self.diagnostics._lock:
+                if not self.diagnostics._runtime or self.devices.handoff_pending:
+                    return 409, {"error":"active_writer_required"}
+                self.diagnostics.check_ready()
+                return ap_stability_api.route(self.diagnostics._runtime.engine.store.stability, path,
+                                              fields["payload"], **options)
         if path.path.startswith("/api/hang/"):
             return self._hang(path, request)
         if path.path.startswith("/api/admin/") or path.path in ("/api/association-history", "/api/association-history/search"):

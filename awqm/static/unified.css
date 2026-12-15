@@ -1048,3 +1048,23 @@ body[data-screen="noc"] #operator-palette-open,.detail-page #operator-palette-op
 .v15-backup-card { display:flex; flex-direction:column; gap:.5rem; }
 
 
+
+/* AP availability shares the existing operator palette and column controls. */
+.ap-availability {min-width:0; max-width:100%; margin-block:.75rem; overflow-wrap:anywhere}
+.ap-availability fieldset {min-inline-size:0; margin:0; padding:.75rem; border:1px solid var(--line); border-radius:.5rem}
+.ap-availability summary {cursor:pointer; font-weight:600}
+.ap-availability h3, .ap-availability h4 {margin-block:.2rem .6rem}
+.ap-availability .table-wrap {overflow:auto; max-width:100%; margin-block:.5rem}
+.ap-availability .table-wrap td {max-width:26rem; white-space:normal; overflow-wrap:anywhere}
+.ap-availability label {display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; color:var(--muted)}
+.ap-availability input, .ap-availability select {max-width:100%; min-width:0}
+.ap-availability input[type=number] {width:7rem}
+.availability-tools {display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .8rem; margin-block:.65rem}
+.availability-switches, .availability-kpi {display:grid; gap:.5rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); margin-block:.5rem}
+.availability-switches {grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
+.availability-switches label {justify-content:space-between; flex-wrap:nowrap; padding:.5rem; border:1px solid var(--line); border-radius:.4rem}
+.availability-kpi button {display:flex; justify-content:space-between; align-items:center; gap:.5rem; background:var(--field); color:var(--fg)}
+.availability-kpi button strong {font-size:1.12rem; color:var(--accent)}
+#availability-detail {border-inline-start:.2rem solid var(--accent); scroll-margin-top:5rem}
+#availability-list, #availability-settings {scroll-margin-top:5rem}
+.ap-availability :is(input,select,button):disabled {opacity:.7}
