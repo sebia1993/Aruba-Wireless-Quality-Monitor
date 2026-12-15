@@ -93,3 +93,7 @@ expected speed comes only from the local
 approval. Site validation covers the AP model, port numbering, physical
 uplinks and power policy on the deployed firmware.
 [HPE AOS-8 port-status command](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-port-stat.htm).
+
+## AP 가용성 v2.1
+
+AP 가용성 진단은 D07에서 허용된 기존 선택 대상의 최신 검증 결과만 재사용합니다. 대상 추가와 주기 변경은 수행하지 않습니다. [설정과 현장 인수](AP_AVAILABILITY.md)

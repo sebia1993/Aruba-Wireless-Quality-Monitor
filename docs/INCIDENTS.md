@@ -56,3 +56,7 @@ The incident last observation time can advance without a new reviewable evidence
 ## Atomic common-incident retention retirement and bounded automatic grouping
 
 Under the explicitly authorized local retention policy (`config/retention.json`), aged common incident cohorts whose complete member ledgers match a verified backup and have no retained raw days or external incident references are retired atomically inside a SQLite `SAVEPOINT`. Internal reciprocal neighbor references between members of the same cohort do not deadlock retirement, while any external reference, unparsed evidence, or failed `validate_links` post-check rolls back the savepoint without partial deletion. `CommonIncidents` enforces a bounded parent capacity (`MAX_PARENTS = 5000`), and `Engine` enables bounded automatic initial parent capture (`auto_common_incidents=retention_enabled`) only in diagnostic service mode when the authorized retention lifecycle is active.
+
+## AP 가용성 v2.1
+
+AP 가용성 사건은 RF 사건과 독립적입니다. 현재 DOWN, 반복 위험, 복구 확인, 재발 계열과 점검 업무를 구분합니다. [설정과 현장 인수](AP_AVAILABILITY.md)
