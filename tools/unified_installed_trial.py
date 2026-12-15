@@ -51,6 +51,12 @@ def verify(app, validate, desktop_api, wait_for, manifest, progress, *, rollback
         if not restarted:
             progress("registering synthetic controller in installed candidate")
             devices({"action":"interval", "seconds":60})
+            # The attested Radio sample must follow the fixture's version observation.
+            # Keep the installed trial on its requested cadence even after 17:00 KST.
+            devices({"action":"quiet_collection", "enabled":False})
+            state = devices({"action":"read", "id":None, "table":"Radio", "page":0})
+            if state["quiet_collection"]["effective_seconds"] != 60:
+                raise RuntimeError("Expected a 60-second synthetic collection interval")
             devices({"action":"configure_start", "username":"fixture-operator", "password":"fixture-only",
                      "remember":True, "hosts":["127.0.0.22"]})
         else:
