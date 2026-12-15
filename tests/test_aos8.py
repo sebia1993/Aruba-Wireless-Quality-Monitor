@@ -23,6 +23,41 @@ def sample():
     return inv,act,rf,assoc
 
 class ParserTests(unittest.TestCase):
+    def test_ap_stability_database_exposes_explicit_state_and_duration(self):
+        fields = ["Name", "IP Address", "Status", "Wired MAC Address", "Flags"]
+        for status, state, seconds in (
+            ("Up 10d:8h:8m:6s", "UP", 893286), ("Up 1h:35m:9s", "UP", 5709),
+            ("Up 14m:39s", "UP", 879), ("Up 45s", "UP", 45),
+            ("Up", "UP", None), ("Up 1 2s", "UP", None),
+            ("Down", "DOWN", None), ("Upgrading", "UNKNOWN", None),
+            ("Rebooting", "UNKNOWN", None), ("Denied", "UNKNOWN", None),
+        ):
+            with self.subTest(status=status):
+                row = inventory(table("AP Database", fields,
+                    [["AP", "192.0.2.10", status, "", "r,p,T,t,D,U,XY"]], "Total APs:1"))[0]
+                self.assertEqual(row["status"], status)
+                self.assertEqual(row["state_normalized"], state)
+                self.assertEqual(row["uptime_seconds"], seconds)
+                self.assertEqual(row["uptime_source"], "database_status" if seconds is not None else None)
+                self.assertIsNone(row["mac"])
+                self.assertEqual(row["flags"], row["db_flags"])
+                self.assertEqual(row["db_flags"], "r,p,T,t,D,U,XY")
+                self.assertNotIn("active_flags", row)
+
+    def test_ap_stability_active_exposes_comparative_duration_and_separate_role(self):
+        fields = ["Name", "IP Address", "Cluster Role", "Uptime", "Flags"]
+        reply = table("Active AP Table", fields,
+                      [["AP", "192.0.2.10", "U", "5m:12s", "r,p,T,t,D,XY"]], "Num APs:1")
+        row = active_details(reply)[0]
+        self.assertEqual(row["roles"], ["U"])
+        self.assertEqual(row["flags"], row["active_flags"])
+        self.assertEqual(row["active_flags"], "r,p,T,t,D,XY")
+        self.assertNotIn("db_flags", row)
+        self.assertNotIn("state_normalized", row)
+        self.assertEqual((row["uptime_seconds"], row["uptime_source"]), (312, "active_uptime"))
+        empty = table("Active AP Table", fields, [], "Num APs:0")
+        self.assertEqual(active_details(empty), [])
+
     def test_radio_mode_without_channel_and_documented_eirp_header(self):
         cols=["Name","Group","AP Type","IP Address","Band","Mode","EIRP/Max EIRP","NF/U/I","TD","TM","TC"]
         row=["AP","group","535","192.0.2.10","5 GHz","AP","18/24","-95/10/0","0","0","0"]

@@ -7,3 +7,8 @@
 - T-01 starts with `aos8.py` and `cli_tables.py`: verify DB and Active separately using synthetic fixtures; protect blank columns, source command identity and partial counts. Do not change runtime consumers until their typed boundary is validated.
 - T-02: review the supported schema and write-owner hooks in `storage.py` and preserve the current company's rollback contract. T-03: compare both Desktop and Service; protect verified owner/peer transitions and treat missing, stale, conflicted or CPU-protected input as unknown. Leave physical time precision provisional without independent evidence. Use only approved existing read-only collection contracts; no real device work.
 - Synthetic Linux baseline: 90 tests ran, 88 passed and two skipped with no failures. Modules: test_aos8, test_cli_tables, test_aos810_observation, test_ap_stability, test_service_ap_scope, test_counter_epoch, test_ap_owner_transition, test_hang_roles, test_hang_role_scope, test_collection_owner, test_data_rollback. Windows full qualification for this v2.1 work has not run.
+
+## T-01 partial: source-specific AP status and uptime
+- Verified parent `932bccf`; two synthetic tests first failed for absent source-specific fields. Additive parser fields keep database status and flags distinct from Active roles, flags, and comparative uptime. Unmeasured durations stay null and malformed split digits are rejected. Existing counted-table and identity checks are unchanged.
+- Focused Linux suite: 92 total, 90 pass and 2 Windows-only skips. No runtime collection, live payload, remote write, or Windows validation.
+- T-01 remains open: finish fixture-manifest and multiple-legend/command-count evidence, plus A17 scope separation; A07/A08 transition decisions belong to the later detector wiring.
