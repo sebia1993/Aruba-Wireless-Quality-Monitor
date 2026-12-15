@@ -5,7 +5,6 @@ from pathlib import Path
 import argparse
 import json
 import tempfile
-from time import time
 
 from playwright.sync_api import expect, sync_playwright
 from tools.browser_device_validation import server
@@ -18,7 +17,9 @@ def populate(root, site="fixture"):
     root.mkdir()
     view = fixture(root)
     stability = view.store.stability
-    now = int(time())
+    # The synthetic RF view freezes time before creating its database.
+    # A slow host must not put this observation in the view's future.
+    now = int(view.clock())
     stability.configure({"enabled": True}, version=0, actor="fixture", reason="synthetic", now=now)
     uid = site + ":02:00:00:00:00:01"
     with stability.write() as tx:
@@ -62,6 +63,7 @@ def exercise(page, role):
     area = page.locator("#availability-list")
     expect(area.locator("tbody tr")).to_have_count(1)
     expect(area.locator("select").first).to_have_value("repeat")
+    expect(area.locator("tbody tr").first.locator("td").nth(3)).to_contain_text("UP")
     first_ap = area.locator("tbody button").first
     expect(first_ap).to_be_in_viewport(ratio=0.95)
     if role == "operator":
@@ -72,12 +74,18 @@ def exercise(page, role):
         page.route(pattern, lambda route: pending.append(route))
         with page.expect_request(pattern):
             area.locator("select").first.select_option("DOWN")
-        area.locator("select").first.select_option("UP")
+        with page.expect_response("**/api/ap-availability?*filter=UP*") as current:
+            area.locator("select").first.select_option("UP")
+        assert current.value.ok and current.value.json()["total"] == 1
         expect(area.locator("tbody tr")).to_have_count(1)
         assert len(pending) == 1
-        with page.expect_response(pattern):
+        with page.expect_response(pattern) as late:
             pending[0].continue_()
+        assert late.value.ok and late.value.json()["total"] == 0
         page.unroute(pattern)
+        page.evaluate(
+            "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))"
+        )
         expect(area.locator("select").first).to_have_value("UP")
         expect(area.locator("tbody tr")).to_have_count(1)
     for fmt in ("CSV", "Markdown"):
