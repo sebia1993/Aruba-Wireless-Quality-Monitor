@@ -1128,3 +1128,9 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 #availability-detail {border-inline-start:.2rem solid var(--accent); scroll-margin-top:5rem}
 #availability-list, #availability-settings {scroll-margin-top:5rem}
 .ap-availability :is(input,select,button):disabled {opacity:.7}
+
+.rf-history-tabs { display:flex; flex-wrap:wrap; gap:.45rem; margin-block:.8rem; }
+.rf-history-tabs [aria-selected="true"] { background:var(--accent-tint); border-color:var(--accent); color:var(--accent); font-weight:700; }
+#rf-history-content { min-width:0; }
+#rf-history-content caption { text-align:left; padding:.7rem 0; }
+#rf-history-content svg[aria-hidden="true"] { color:var(--accent); }

@@ -328,6 +328,7 @@ def _verify_desktop(pw):
             p.locator("#operator-overview-history > summary").click()
             expect(p.locator(".operator-hourly-strip button")).to_have_count(24)
             assert p.locator(".operator-hourly-strip [data-tone=unknown]").count() == 24
+            p.locator("#rf-tab-weekly").click()
             expect(p.locator("#overview-rf-cluster-section")).to_be_visible()
             _assert_no_overflow(p, "desktop-overview-1366")
 

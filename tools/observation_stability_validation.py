@@ -95,6 +95,7 @@ def exercise(pw, root, desktop):
         for label in ("RF 품질 추세", "채널별 Radio 분포", "대역별 Radio 분포"):
             expect(board.get_by_role("heading",name=label)).to_have_count(0)
         history.locator(":scope > summary").click()
+        page.locator("#rf-tab-distribution").click()
         expect(board.get_by_role("heading",name="대역별 Radio 분포")).to_have_count(1)
         history.locator(":scope > summary").click()
         # Older embedded browsers only implement insertBefore for a live row move.

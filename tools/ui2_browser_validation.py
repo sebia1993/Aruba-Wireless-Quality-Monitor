@@ -35,6 +35,7 @@ def overview_distribution(page, *, measured=True):
         expect(board.get_by_role("heading",name=title,exact=True)).to_have_count(0)
     disclosure.press("Enter")
     expect(panel).to_have_attribute("open","")
+    page.locator("#rf-tab-distribution").click()
     grid = panel.locator(".ui-panels")
     expect(grid.get_by_role("heading")).to_have_text(titles)
     if measured:

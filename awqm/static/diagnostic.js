@@ -9288,7 +9288,7 @@ function jumpObservation(kind,controller=boardFilters.controller||""){
     navigate("overview");
     requestAnimationFrame(()=>{
       const deck=$("operator-overview-history");
-      if(deck){deck.open=true;deck.scrollIntoView({block:"start"});}
+      if(deck){deck.selectHistory("weekly");deck.scrollIntoView({block:"start"});}
     });
     return;
   }
@@ -9495,7 +9495,9 @@ function renderBoard(c,patching=false,stateRoot=c) {
       boardTrendElement=host;
       void drawTrend(target,hours,host);
     },
-    hourly:()=>{const host=operatorHourlyPanel();return patching?dom.retainedSlot(host):host;},
+    hourly:operatorHourlyPanel,
+    clearHourly:()=>{operatorHourlyRequest=null;},
+    clearWeekly:()=>{rfViewState.seq++;rfViewState.inFlightGroups=null;},
     apNote:radioId=>operatorApNoteBadge(overviewData?.operator_stable_ap_note_ids?.[radioId],overviewData?.operator_ap_note_ids?.[radioId]),
     rfEpisode:id=>openApDetail(id,24),
     rfAck:(row,tone,panel)=>rfAcknowledgment(row,overviewData?.published_at,tone,panel),
@@ -9569,7 +9571,7 @@ function renderBoard(c,patching=false,stateRoot=c) {
       const deck=c.querySelector("#operator-overview-history");
       if(deck){
         pendingOpenOverviewHistory=false;
-        if(!deck.open)deck.open=true;
+        if(deck.selectHistory)deck.selectHistory("weekly");
         else{
           const existing=deck.querySelector("#rf-cluster-panel");
           if(existing&&typeof existing.refreshData==="function")void existing.refreshData();

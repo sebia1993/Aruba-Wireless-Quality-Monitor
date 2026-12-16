@@ -378,7 +378,10 @@ window.AwqmV15Panels = (() => {
       drill.replaceChildren(el("h5", title), wrap, actions);
     }
 
+    let hourlyEpoch=0;
     async function load() {
+      const ticket=++hourlyEpoch;
+      grid.replaceChildren();drill.hidden=true;lastData=null;
       status.textContent = "시간대별 RF 집계를 조회하는 중…";
       const qs = new URLSearchParams({ band: bandSel.value });
       const ds = kstDayStartFromDateInput(dateInput.value);
@@ -389,8 +392,9 @@ window.AwqmV15Panels = (() => {
       if (opts.physicalApId) qs.set("physical_ap_id", opts.physicalApId);
       try {
         const data = await v15Get("/api/v15/hourly-rf?" + qs);
-        renderGrid(data);
+        if(ticket===hourlyEpoch&&box.isConnected)renderGrid(data);
       } catch {
+        if(ticket!==hourlyEpoch||!box.isConnected)return;
         status.textContent = "시간대별 RF 집계를 조회하지 못했습니다.";
       }
     }
@@ -436,7 +440,17 @@ window.AwqmV15Panels = (() => {
 
     let curPage = 1;
 
+    function activateCell(td){
+      td.tabIndex=0;
+      td.setAttribute("aria-label",td.title);
+      td.onkeydown=event=>{
+        if(event.key==="Enter"||event.key===" "){event.preventDefault();td.click();}
+      };
+    }
+    let areaEpoch=0, apEpoch=0;
     async function loadAreas() {
+      const ticket=++areaEpoch;
+      apEpoch++; apHost.replaceChildren();areaHost.replaceChildren();pager.replaceChildren();
       status.textContent = "구역 히트맵 조회 중…";
       const qs = new URLSearchParams({
         band: bandSel.value,
@@ -450,8 +464,9 @@ window.AwqmV15Panels = (() => {
       if (opts.controller) qs.set("controller", opts.controller);
       try {
         const data = await v15Get("/api/v15/area-heatmap?" + qs);
-        renderAreas(data);
+        if(ticket===areaEpoch&&box.isConnected)renderAreas(data);
       } catch {
+        if(ticket!==areaEpoch||!box.isConnected)return;
         status.textContent = "구역 히트맵을 조회하지 못했습니다.";
       }
     }
@@ -484,6 +499,7 @@ window.AwqmV15Panels = (() => {
           const z = c.zone || {};
           td.textContent = c.state === "danger" ? `${z.danger_pct ?? ""}%` : c.state === "watch" ? "주" : c.state === "normal" ? "양" : c.state === "withheld" ? "보" : c.state === "maintenance" ? "점" : "";
           td.title = `${a.label} ${String(c.hour).padStart(2, "0")}시 · 상태 ${c.state} · 대상 ${z.total_aps ?? 0} / 유효 ${z.valid_aps ?? 0} / 위험 ${z.danger_aps ?? 0}`;
+          activateCell(td);
           td.addEventListener("click", () => void loadApHeatmap(a.area_id, a.label || "구역 미확인", c.start));
         }
       }
@@ -500,15 +516,17 @@ window.AwqmV15Panels = (() => {
       }
     }
 
-    async function loadApHeatmap(areaId, areaLabel, anchorUtc) {
+    async function loadApHeatmap(areaId, areaLabel, anchorUtc, page=1) {
+      const ticket=++apEpoch;
       apHost.replaceChildren(el("p", `${areaLabel} AP×24시간 히트맵 조회 중…`, "obs-note"));
-      const qs = new URLSearchParams({ area_id: areaId, band: bandSel.value, page: "1", size: "100" });
+      const qs = new URLSearchParams({ area_id: areaId, band: bandSel.value, page: String(page), size: "100" });
       const ds = kstDayStartFromDateInput(dateInput.value);
       if (ds != null) qs.set("day_start", String(ds));
       if (bizCheck.checked) qs.set("business_hours", "1");
       if (opts.controller) qs.set("controller", opts.controller);
       try {
         const data = await v15Get("/api/v15/ap-heatmap?" + qs);
+        if(ticket!==apEpoch||!box.isConnected)return;
         const header = el("div", null, "panel-tools");
         header.append(el("h5", `${areaLabel} · AP×24시간 (${data.total_aps || 0}대)`));
         if (opts.onOpenComparison) {
@@ -521,7 +539,14 @@ window.AwqmV15Panels = (() => {
             t_utc: anchorUtc || Math.floor(Date.now() / 1000) - 600,
           })));
         }
-        header.append(btn("닫기", () => apHost.replaceChildren()));
+        const pages=Math.ceil((data.total_aps||0)/(data.size||100));
+        if(pages>1){
+          const select=n=>loadApHeatmap(areaId,areaLabel,anchorUtc,n);
+          const prev=btn("이전 AP",()=>select(page-1)),next=btn("다음 AP",()=>select(page+1));
+          prev.disabled=page<=1;next.disabled=page>=pages;
+          header.append(prev,el("span",page+" / "+pages),next);
+        }
+        header.append(btn("닫기", () => {apEpoch++;apHost.replaceChildren();}));
         const wrap = el("div", null, "table-wrap");
         const tbl = el("table", null, "v15-heatmap-table");
         const hr = tbl.createTHead().insertRow();
@@ -539,6 +564,7 @@ window.AwqmV15Panels = (() => {
             td.textContent = c.state === "danger" ? "위" : c.state === "watch" ? "주" : c.state === "normal" ? "양" : c.state === "withheld" ? "보" : "";
             td.title = `${ap.ap_name} ${String(c.hour).padStart(2, "0")}시 · ${c.state}`;
             if (opts.onOpenComparison && c.start) {
+              activateCell(td);
               td.addEventListener("click", () => opts.onOpenComparison({
                 scope: "ap",
                 physical_ap_id: ap.physical_ap_id,
@@ -552,6 +578,7 @@ window.AwqmV15Panels = (() => {
         wrap.append(tbl);
         apHost.replaceChildren(header, wrap);
       } catch {
+        if(ticket!==apEpoch||!box.isConnected)return;
         apHost.replaceChildren(el("p", "AP×24시간 히트맵을 조회하지 못했습니다.", "obs-note"));
       }
     }

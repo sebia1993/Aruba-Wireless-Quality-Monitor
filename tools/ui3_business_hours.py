@@ -25,16 +25,16 @@ def business(req, enabled):
 def exercise(page):
     page.set_default_timeout(6000)
     ctl=page.locator("#operator-overview-history > summary")
-    box=page.get_by_label("업무시간만 (평일 09:00~18:00 KST)")
+    box=page.locator("[data-hourly-choice]").get_by_label("업무시간만 (평일 08:00~17:00 KST)")
     with page.expect_response(lambda x:business(x.request,False)):
         ctl.click()
     expect(box).not_to_be_checked()
     with page.expect_response(lambda x:business(x.request,True)):
         box.click()
     expect(box).to_be_checked()
-    outside=page.get_by_role("button",name="08시: 업무시간 집계 제외",exact=True)
+    outside=page.get_by_role("button",name="07시: 업무시간 집계 제외",exact=True)
     expect(outside).to_be_disabled()
-    expect(outside).to_have_attribute("aria-label","08시: 업무시간 집계 제외")
+    expect(outside).to_have_attribute("aria-label","07시: 업무시간 집계 제외")
     assert parse_qs(urlsplit(page.url).query)["biz_hours"]==["1"]
     page.reload()
     with page.expect_response(lambda x:business(x.request,True)):
