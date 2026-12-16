@@ -921,6 +921,9 @@ window.AwqmUnified = (() => {
   }
   function controllerGroups(data, index=topologyIndex(data)) {
     const {rows, edges} = index, groups = [], assigned = new Map(), configs = new Map();
+    // Configuration order is stable across refreshes. Keep the lexical group
+    // identifier for links, independent of the placement of its first card.
+    const position = new Map([...rows.keys()].map((id, i) => [id, i]));
     const graph = new Map([...rows.keys()].map(id => [id, []]));
     for (const row of rows.values()) {
       const cfg = row.display_group;
@@ -965,7 +968,7 @@ window.AwqmUnified = (() => {
           const a = row.display_group, b = target.display_group;
           const configured = a?.type === "cluster" && b?.type === "cluster" && a.id === b.id;
           if ((a || b) && !configured) continue;
-          if (!edge.retain_display_membership && !(configured && edge.kind === "held")) continue;
+          if (!edge.retain_display_membership) continue;
           if (["peer_disagreement","self_issue_observed","peer_issue_observed"].includes(row.membership?.state)) continue;
           const entries = choices.get(id) || new Map();
           const label = edge.reason === "time_unaligned" ? "시각 재정렬 중" : "교차 확인 대기";
@@ -987,7 +990,7 @@ window.AwqmUnified = (() => {
         if (edge.kind === "current" || assigned.has(edge.from) || assigned.has(edge.to)) continue;
         if (bad.has(edge.from) || bad.has(edge.to)) continue;
         if (!["time_unaligned","unidirectional_only","membership_stale_or_unconfirmed"].includes(edge.reason)) continue;
-        if (!edge.retain_display_membership && edge.kind !== "previous" && edge.reason !== "time_unaligned") continue;
+        if (!edge.retain_display_membership) continue;
         const rA = rows.get(edge.from), rB = rows.get(edge.to);
         if (["peer_disagreement","self_issue_observed","peer_issue_observed"].includes(rA?.membership?.state)) continue;
         if (["peer_disagreement","self_issue_observed","peer_issue_observed"].includes(rB?.membership?.state)) continue;
@@ -998,7 +1001,10 @@ window.AwqmUnified = (() => {
         if (!adjacent.length || assigned.has(id)) continue;
         const ids = new Set([id]);
         for (const member of ids) for (const peer of graph.get(member)) ids.add(peer);
-        if (ids.size >= 2) group("cluster", [...ids].map(key => rows.get(key)));
+        if (ids.size >= 2) {
+          group("cluster", [...ids].map(key => rows.get(key)));
+          assigned.get(id).retained = new Map([...ids].map(key => [key, "교차 확인 대기"]));
+        }
       }
     }
     for (const members of configs.values()) {
@@ -1032,7 +1038,6 @@ window.AwqmUnified = (() => {
       if (ha) {
         const roles = members.map(r => r.display_group.role);
         if (n !== 2 || !roles.includes("Active") || !roles.includes("Standby")) g.configIssue = true;
-        if (!g.configIssue) members.sort((a,b) => Number(b.display_group.role === "Active") - Number(a.display_group.role === "Active"));
       }
       const conflicting = members.some(r => r.membership?.role_conflicts?.length);
       if (conflicting) g.roleIssue = "역할 상충";
@@ -1041,26 +1046,34 @@ window.AwqmUnified = (() => {
         g.multipleLeaders = leaders.length > 1;
         if (g.multipleLeaders) g.roleIssue = "역할 상충";
         else if (!conflicting) g.roleIssue = leaders.length !== 1 || members.some(r => !roleOf(r)) ? "역할 미확인" : "";
-        if (leaders.length === 1 && !leaders[0].membership?.role_conflicts?.length)
-          members.sort((a,b) => Number(b === leaders[0]) - Number(a === leaders[0]));
       }
       g.review = Boolean(g.configIssue || g.roleIssue || g.missing || g.held || g.conflicts ||
         members.some(r => r.recent_error || r.membership?.unknown_peer_count || cardState(r,data).tone === "warn"));
-      g.rank = g.review ? 0 : cluster ? 1 : ha ? 2 : 3;
+      members.sort((a,b) => position.get(a.id) - position.get(b.id));
     }
-    return groups.sort((a,b) => a.rank - b.rank || byId(a,b));
+    return groups.sort((a,b) => position.get(a.rows[0].id) - position.get(b.rows[0].id));
   }
   function cardState(row, data) {
     const ssh = row.ssh_connection?.status;
-    if (data.paused || ssh === "paused") return {text:"일시 중지",tone:"warn"};
+    if (data.paused || ssh === "paused") return {text:"일시 중지",tone:""};
+    const summary = row.command_summary || {};
+    if (summary.stopped) return {text:"수집 중지",tone:""};
     if (ssh === "auth_blocked") return {text:"인증 보류",tone:"warn"};
     if (ssh === "reconnecting") return {text:"재연결 중",tone:"warn"};
     if (ssh === "disconnected") return {text:"SSH 중단",tone:"warn"};
     if (row.radio_db_status === "commit_failed") return {text:"저장 실패",tone:"warn"};
-    if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:"warn"};
+    if (row.collection_role === "unknown") return {text:"역할 미확인",tone:"warn"};
+    if (summary.failed) return {text:"일부 수집 실패",tone:"warn"};
+    if (summary.clock) return {text:"시각 확인 필요",tone:"warn"};
+    if (summary.held) return {text:"수집 보류",tone:"warn"};
+    if (summary.delayed) return {text:"수집 지연",tone:"warn"};
+    if (data.available === false) return {text:data.published_at ? "게시 지연" : "수집 대기",tone:data.published_at ? "warn" : ""};
     if (row.resource_collection?.cpu_status === "stale" || row.resource_collection?.memory_status === "stale")
       return {text:"자원 지연",tone:"warn"};
     if (row.membership?.state === "peer_disagreement") return {text:"피어 상충",tone:"warn"};
+    if (summary.unknown) return {text:"예정 미확인",tone:""};
+    if (summary.scheduled) return {text:"수집 예정",tone:""};
+    if (summary.active && summary.ok === summary.active) return {text:"정상 관측",tone:"good"};
     if (row.status === "조회 완료") return {text:"조회 완료",tone:"good"};
     if (row.status === "일부 조회 · 명령 결과 확인") return {text:"일부 조회",tone:"warn"};
     if (row.status === "조회 완료 · 관측 행 없음") return {text:"관측 없음",tone:""};
@@ -1384,20 +1397,44 @@ window.AwqmUnified = (() => {
       if (r.includes("member") || r.includes("standby")) return "muted";
       return "muted";
     }
-    function classifyCommandItem(src, row, data) {
-      const st = src?.status || "not_run";
-      if (st === "parsed") return {bucket:"ok", label:"정상", detail:src.rows != null ? src.rows + "건 확인" : "조회 성공"};
-      const inputMissing = new Set(["not_run", "cpu_protection", "budget_deferred", "disabled"]);
-      if (inputMissing.has(st)) {
-        const reasons = {not_run:"미실행", cpu_protection:"CPU 보호로 보류", budget_deferred:"시간 한도로 보류", disabled:"수집 비활성화"};
-        return {bucket:"input_missing", label:"입력 안 됨", detail:reasons[st] || st};
-      }
-      const outputReasons = {
-        parse_error:"응답 해석 실패", partial:"일부 응답만 수신", permission_denied:"권한 부족",
-        unsupported:"명령 미지원", transport_error:"CLI 응답 미수신·통신 실패", configuration_unavailable:"설정 확인 불가"
-      };
-      const detail = (outputReasons[st] || st) + (src.reason_code ? " (" + src.reason_code + ")" : "");
-      return {bucket:"output_missing", label:"출력 안 됨", detail};
+    function classifyCommandItem(src) {
+      // Counts, card and modal use the same server projection. Do not infer
+      // failures from a missing observation or a prior execution's result.
+      const state = src.display_state || "unknown";
+      const label = {ok:"정상", scheduled:"수집 예정", delayed:"수집 지연", held:"수집 보류",
+        failed:"수집 실패", disabled:"비활성화", unknown:"예정 미확인", clock:"시각 확인 필요"}[state];
+      const causes = {cpu_protection:"CPU 보호", budget_deferred:"시간 예산 소진", withheld:"수집 정책에 따른 보류",
+        disabled:"설정에서 수집을 끔", parse_error:"출력 안 됨 · 응답 해석 실패",
+        partial:"일부 응답만 수신 · 누락 "+(src.omitted_rows == null ? "범위 미확인" : src.omitted_rows+"행"),
+        permission_denied:"권한 부족", unsupported:"명령 미지원", transport_error:"CLI 통신 실패",
+        configuration_unavailable:"설정 확인 불가", target_unverified:"대상 확인 필요"};
+      const parts = [];
+      if (src.blocked_by_transport) parts.push("입력 안 됨 · 앞선 명령의 통신 실패");
+      else if (Object.hasOwn(causes, src.status)) parts.push(causes[src.status]);
+      else if (state === "ok") parts.push(src.rows == null ? "조회 성공" : src.rows+"건 확인");
+      else if (state === "delayed") parts.push("유효한 갱신 없이 기한 경과");
+      else if (!src.attempted_in_run) parts.push("이번 실행에서 아직 시도하지 않음");
+      if (src.reason_code) parts.push(src.reason_code);
+      if (src.stale) parts.push("오래됨");
+      if (src.clock_unverified) parts.push("시각 확인 필요");
+      if (src.last_success_at != null && !src.success_in_run) parts.push("이전 실행의 성공 기록");
+      if (Number.isFinite(src.scheduled_at) && src.scheduled_at !== src.next_due_at && state !== "disabled")
+        parts.push("기준 기한 "+time(src.scheduled_at));
+      const bucket = ({ok:"ok", failed:"output_missing", delayed:"input_missing", held:"input_missing", clock:"input_missing"})[state] || "neutral";
+      return {bucket, label, detail:parts.join(" · ")};
+    }
+    function matchingSource(row, src) {
+      // A newer snapshot of the same command cannot serve as evidence for this row.
+      if (!desktop || !src.run_id || !src.capture?.snapshot_id || !window.localCapture?.openDiagnosticCapture) return null;
+      const snap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
+      if (!snap || snap.handoff_pending) return null;
+      const slot = snap.slots.find(s => s.id === row.id);
+      const current = slot?.sources?.find(s => s.command === src.command && s.run_id === src.run_id);
+      const cap = current?.capture;
+      return cap?.availability === "available" && cap.relation === "same_attempt" &&
+        src.capture.availability === "available" && src.capture.relation === "same_attempt" &&
+        src.capture.run_id === src.run_id &&
+        cap.run_id === src.run_id && cap.snapshot_id === src.capture.snapshot_id ? {slot, current} : null;
     }
     function openCommandDiagModal(row, data) {
       let dlg = document.getElementById("awqm-cmd-diag-modal");
@@ -1409,36 +1446,40 @@ window.AwqmUnified = (() => {
       }
       const host = row.hostname && (!row.hostname_status || row.hostname_status === "confirmed") ? row.hostname : row.id;
       const isMm = row.device_role === "mm";
-      const liveSnap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
-      const liveSlot = liveSnap?.slots?.find(s => s.id === row.id);
-      const sources = (row.sources && row.sources.length) ? row.sources : (liveSlot?.sources || []);
-      const expected = isMm ? sources.filter(s => s.command === "show cpuload" || s.command === "show memory") : sources;
-      const items = expected.length ? expected : sources;
+      const items = row.sources || [];
       const head = node("div", null, "cmd-diag-head");
       head.append(node("h3", host + (isMm ? " (MM)" : "") + " · 명령 수집 진단"));
       const closeBtn = button("닫기", () => dlg.close());
       head.append(closeBtn);
-      const sub = node("p", "장비에 추가 SSH 명령을 보내지 않고 마지막 수집 결과를 기준으로 정상 / 입력 안 됨 / 출력 안 됨을 분류합니다.", "obs-note");
+      const sub = node("p", "표시된 수집 시점의 명령별 결과입니다. 원문은 해당 회차의 자료가 남아 있을 때만 열 수 있습니다.", "obs-note");
       const body = node("div", null, "cmd-diag-body");
       if (!items.length) {
         body.append(node("p", "아직 수집된 명령 이력이 없습니다. 점검을 시작하면 명령별 상태가 표시됩니다.", "obs-note"));
       } else {
         const tbl = document.createElement("table");
         const thead = document.createElement("thead"), hr = document.createElement("tr");
-        for (const h of ["항목", "명령", "분류", "상세 사유", "마지막 성공", "원문"]) hr.append(node("th", h));
+        for (const h of ["항목", "명령", "분류", "상세 사유", "최근 시도", "마지막 성공", "다음 예정", "원문"]) hr.append(node("th", h));
         thead.append(hr);
         const tbody = document.createElement("tbody");
         for (const src of items) {
-          const cls = classifyCommandItem(src, row, data);
+          const cls = classifyCommandItem(src);
           const tr = document.createElement("tr");
+          tr.dataset.command = src.command;
           const badge = node("span", cls.label, "cmd-diag-pill");
           badge.dataset.bucket = cls.bucket;
           const tdCls = document.createElement("td");
           tdCls.append(badge);
           const tdRaw = document.createElement("td");
-          if (window.localCapture?.open && liveSlot) {
-            const liveSrc = (liveSlot.sources || []).find(s => s.command === src.command) || src;
-            const rawBtn = button("원문 보기", () => { dlg.close(); window.localCapture.open(liveSlot, liveSrc); });
+          if (matchingSource(row, src)) {
+            const rawBtn = button("원문 보기", () => {
+              const match = matchingSource(row, src);
+              if (!match) {
+                tdRaw.textContent = "해당 회차 원문 만료";
+                return;
+              }
+              dlg.close();
+              window.localCapture.openDiagnosticCapture(match.slot.id, src.command, src);
+            });
             rawBtn.className = "cmd-diag-raw";
             tdRaw.append(rawBtn);
           } else {
@@ -1449,7 +1490,9 @@ window.AwqmUnified = (() => {
             node("td", src.command || "—"),
             tdCls,
             node("td", cls.detail),
-            node("td", src.last_success_at ? time(src.last_success_at) : "—"),
+            node("td", Number.isFinite(src.last_attempt_at) ? time(src.last_attempt_at) : "—"),
+            node("td", Number.isFinite(src.last_success_at) ? time(src.last_success_at) : "—"),
+            node("td", Number.isFinite(src.next_due_at) ? time(src.next_due_at) : "—"),
             tdRaw
           );
           tbody.append(tr);
@@ -1462,42 +1505,26 @@ window.AwqmUnified = (() => {
       else dlg.setAttribute("open", "");
     }
     function buildCommandStatusBar(row, data) {
-      const isMm = row.device_role === "mm";
-      const liveSnap = window.awqmDiagnosticsHelpers?.getSnapshot?.();
-      const liveSlot = liveSnap?.slots?.find(s => s.id === row.id);
-      const rawSources = (row.sources && row.sources.length) ? row.sources : (liveSlot?.sources || []);
-      const list = isMm ? rawSources.filter(s => s.command === "show cpuload" || s.command === "show memory") : rawSources;
-      const ssh = row.ssh_connection?.status;
-      const stopped = Boolean(data.paused || ssh === "paused" || row.status === "중지됨" || (!list.length && !row.last_success_at));
+      const counts = row.command_summary || {};
       const bar = node("span", null, "cmd-status-bar");
       bar.setAttribute("role", "button");
+      bar.setAttribute("aria-haspopup", "dialog");
+      bar.dataset.focusKey = "wlc-commands-"+row.id;
       bar.tabIndex = 0;
-      let tone = "idle", text = "수집 대기";
-      if (stopped && !list.some(s => s.status === "parsed")) {
-        tone = "idle";
-        text = (data.paused || ssh === "paused" || row.status === "중지됨") ? "수집 중지" : "수집 대기";
-      } else if (list.length) {
-        const totalCmd = list.length;
-        const okCount = list.filter(s => s.status === "parsed").length;
-        const issueCount = totalCmd - okCount;
-        if (issueCount === 0) {
-          tone = "ok";
-          text = "정상 " + okCount + "/" + totalCmd;
-        } else {
-          tone = "issue";
-          text = "이상 " + issueCount + "/" + totalCmd;
-        }
-      } else if (row.last_success_at && !row.recent_error) {
-        tone = "ok";
-        text = "정상";
-      } else if (row.recent_error) {
-        tone = "issue";
-        text = "이상 확인 필요";
-      }
-      bar.dataset.tone = tone;
-      bar.title = "클릭하여 명령별 입력/출력 상태 진단 보기";
+      const stopped = counts.stopped || data.paused || row.ssh_connection?.status === "paused" || row.status === "중지됨";
+      const labels = [];
+      for (const [key,label] of [["failed","실패"],["held","보류"],["delayed","지연"],["clock","시각 확인 필요"],
+                                  ["scheduled","예정"],["unknown","예정 미확인"]])
+        if (counts[key]) labels.push(label+" "+counts[key]);
+      const progress = counts.active ? "정상 "+counts.ok+"/"+counts.active : "수집 대기";
+      const text = stopped ? "수집 중지" : [progress,...labels].join(" · ");
+      bar.dataset.tone = stopped ? "idle" : counts.failed ? "issue" :
+        counts.held || counts.delayed || counts.clock ? "warn" : labels.length || !counts.active ? "idle" : "ok";
+      bar.title = text+" · 명령별 수집 진단 보기";
+      bar.setAttribute("aria-label", bar.title);
       const track = node("span", null, "cmd-status-track");
       const fill = node("span", null, "cmd-status-fill");
+      fill.style.width = (stopped || !counts.active ? 0 : 100*counts.ok/counts.active)+"%";
       track.append(fill);
       bar.append(track, node("span", text, "cmd-status-label"));
       const openDiag = e => {
@@ -1505,8 +1532,15 @@ window.AwqmUnified = (() => {
         e.stopPropagation();
         openCommandDiagModal(row, data);
       };
-      bar.addEventListener("click", openDiag);
-      bar.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") openDiag(e); });
+      bar.onclick = openDiag;
+      bar.awqmRefreshAction = true;
+      bar.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget.click();
+        }
+      });
       return bar;
     }
     async function renameConfirmedCluster(g) {
@@ -1585,20 +1619,32 @@ window.AwqmUnified = (() => {
         metaLine.append(window.AwqmV15Panels.maintenanceStatusBadge(row.maintenance_status, row));
       }
       if(g.retained?.has(row.id))metaLine.append(node("span",g.retained.get(row.id),"card-scope-badge"));
+      if (!isMm && (row.membership?.state === "stale" || g.retained?.has(row.id) ||
+          (row.membership?.last_success_at && !row.membership.observed_at))) {
+        const prior = node("span", "클러스터 상태 미확인", "card-scope-badge");
+        prior.title = "최근 확인 "+time(row.membership?.last_success_at);
+        metaLine.append(prior);
+      }
       const resources = row.resource_collection || {};
       const staleCpu = resources.cpu_status === "stale" && Number.isFinite(row.cpu);
       const [cpuLabel,cpuHint] = wlcResourceAvailability(data.available && !data.paused || staleCpu ? row.cpu : null,resources.cpu_status);
       const [memoryLabel,memoryHint] = wlcResourceAvailability(
         data.available && !data.paused && resources.memory_status === "observed" ? row.memory : null, resources.memory_status);
       const compactMemory = {disabled:"OFF",cpu_protection:"보류",budget_deferred:"보류"};
-      const second = node("span", "CPU " + cpuLabel + " · MEM " +
-        (Object.hasOwn(compactMemory,resources.memory_status) ? compactMemory[resources.memory_status] : memoryLabel),"wlc-values");
+      let memoryText = Object.hasOwn(compactMemory,resources.memory_status) ? compactMemory[resources.memory_status] : memoryLabel;
+      if (resources.memory_status !== "disabled") {
+        if (resources.memory_expired || resources.memory_status === "stale") memoryText = "오래됨";
+        else if (["held", "delayed", "scheduled"].includes(resources.memory_display)) memoryText = "메모리 갱신 대기";
+      }
+      const second = node("span", "CPU " + cpuLabel + (staleCpu ? " · 오래됨" : "") + " · MEM " + memoryText,"wlc-values");
       const resourceHints = [];
       if (staleCpu && Number.isFinite(resources.cpu_observed_at))
         resourceHints.push("CPU 마지막 측정 "+time(resources.cpu_observed_at));
       else if (cpuHint && resources.cpu_status !== "unavailable") resourceHints.push("CPU: "+cpuHint);
       if (memoryHint && !["unavailable",undefined].includes(resources.memory_status))
         resourceHints.push(resources.memory_status === "disabled" ? "메모리: 수집 OFF" : "메모리: "+memoryHint);
+      if (resources.memory_status !== "disabled" && resources.memory_observed_at != null)
+        resourceHints.push("메모리 마지막 측정 "+time(resources.memory_observed_at));
       if (resourceHints.length) second.title = resourceHints.join(" · ");
       if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
       card.title = [host,role,state.text,second.textContent,...resourceHints,summaryText].filter(Boolean).join(" · ");

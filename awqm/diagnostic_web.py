@@ -507,8 +507,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                 planned_st = getattr(w, "planned_maintenance_status", None)
                                 cpu_display = getattr(w, "cpu_display_snapshot", None)
                                 peak, routine_cpu = cpu_display() if callable(cpu_display) else (None, None)
+                                command_sources = getattr(w, "collection_sources", ())
+                                if not isinstance(command_sources, tuple):
+                                    command_sources = ()
+                                cpu_period = next((item.get("period_seconds") for item in command_sources
+                                                   if item.get("command") == "show cpuload"), None)
                                 svc_status.append({
                                     "id": target.id,
+                                    "sources": command_sources,
+                                    "cpu_interval_seconds": int(cpu_period) if cpu_period else None,
                                     "collection_success": rate() if callable(rate) else None,
                                     "collection_timeline": timeline() if callable(timeline) else None,
                                     "collection_schedule_summary": sched_sum() if callable(sched_sum) else None,

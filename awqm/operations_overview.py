@@ -3,6 +3,7 @@ from collections import Counter
 from heapq import nsmallest
 
 from .cluster import MEMBERSHIP_DISPLAY_GRACE, MEMBERSHIP_MAX_AGE, PEER_ALIGNMENT, PEER_DISPLAY_ALIGNMENT, cpu_display_max_age
+from .command_status import command_summary
 from .cluster_load import build_overview_load
 from .daily_cpu_peak import project_daily_cpu
 from .diagnostic_view import _quality_visible
@@ -637,13 +638,18 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             raw_timing.get("routine_cpu") if not paused_view else None,
             now, max_age=90 if source == "service" else cpu_display_max_age(raw_timing.get("cpu_interval_seconds")),
         )
+        command_sources = raw_timing.get("sources") or ()
+        stopped = bool(paused_view or raw_timing.get("paused") or
+                       raw_timing.get("status") in ("점검 중지", "중지됨", "점검 중지됨", "일시 중지"))
         local_memory=raw_timing.get("desktop_memory") if source=="desktop" else None
         if local_memory is not None:
             mem = local_memory
             mem_val = (mem.get("data") or {}).get("percent")
             memory_status = mem.get("status","not_run")
             if memory_status == "parsed":
-                memory_status = "observed" if _fresh(mem.get("observed_at"),now,360) and not paused_view else "stale"
+                # 360 seconds remains the strict display limit, even if a quiet
+                # period or an operator override delays the next refresh.
+                memory_status = "observed" if _fresh(mem.get("observed_at"),now,360) and not stopped else "stale"
         else:
             mem_val = (mem.get("data") or {}).get("reported_used_percent")
             if mem.get("status") == "stale" or (mem_val is not None and paused_view):
@@ -652,6 +658,28 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 memory_status = "observed"
             else:
                 memory_status = "not_collected" if source == "desktop" else "unavailable"
+        # Individual metrics expire independently of the latest Radio and
+        # dashboard publication timestamps. Do not rewrite raw wire statuses.
+        metric_sources = []
+        for src in command_sources:
+            if src.get("command") == "show memory":
+                if memory_status == "disabled":
+                    src = {**src, "status": "disabled"}
+                elif memory_status == "stale" or (src.get("last_success_at") is not None and
+                        not _fresh(src["last_success_at"], now, 360)):
+                    src = {**src, "stale": True}
+                elif source == "service" and src.get("status") == "parsed" and memory_status != "observed":
+                    src = {**src, "status": "withheld"}
+            elif src.get("command") == "show cpuload" and cpu_stale and cpu_at is not None:
+                src = {**src, "stale": True}
+            metric_sources.append(src)
+        sources, counts = command_summary(metric_sources, now, stopped=stopped)
+        memory_source = next((s for s in sources if s.get("command") == "show memory"), {})
+        cpu_source_state = next((s for s in sources if s.get("command") == "show cpuload"), {})
+        if cpu_source_state.get("clock_unverified"):
+            cpu_stale = True
+        if memory_source.get("clock_unverified") and memory_status == "observed":
+            memory_status = "stale"
         ssh_state = _ssh_connection_state(raw_timing, source_node, rc, paused=paused_view)
         compact_timing = {}
         if available and not paused_view and not raw_timing.get("paused") and ssh_state["status"] == "connected":
@@ -696,7 +724,9 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "collection_schedule_summary": raw_timing.get("collection_schedule_summary"),
             "collection_schedule_bins": raw_timing.get("collection_schedule_bins") if available and not paused_view and not raw_timing.get("paused") else None,
             "collection_failures": raw_timing.get("collection_failures"),
-            "sources": raw_timing.get("sources") or [],
+            "sources": sources,
+            "collection_role": raw_timing.get("collection_role"),
+            "command_summary": counts,
             "current_command": raw_timing.get("current_command"),
             "planned_maintenance_seconds": raw_timing.get("planned_maintenance_seconds"),
             "maintenance_status": raw_timing.get("maintenance_status"),
@@ -713,6 +743,11 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 **({"daily_cpu": daily_cpu} if daily_cpu is not None else {}),
                 "memory_status": memory_status,
                 "memory_observed_at": mem.get("observed_at"),
+                "cpu_interval_seconds": raw_timing.get("cpu_interval_seconds"),
+                "memory_period_seconds": memory_source.get("period_seconds"),
+                "memory_next_due_at": memory_source.get("next_due_at"),
+                "memory_display": memory_source.get("display_state"),
+                "memory_expired": bool(memory_source.get("stale")),
             },
             "membership": {
                 "state": mem_state,

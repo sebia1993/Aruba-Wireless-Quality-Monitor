@@ -309,7 +309,12 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
 .cluster-rename-btn { margin-left:auto; font-size:.78rem; padding:.2rem .55rem; min-height:auto; }
 .cmd-status-bar { display:flex; align-items:center; gap:.5rem; margin-top:.35rem; padding:.25rem .48rem; border-radius:.45rem; border:1px solid var(--line); background:var(--field,var(--panel)); cursor:pointer; font-size:.78rem; font-weight:600; width:100%; box-sizing:border-box; }
 .cmd-status-bar:hover { filter:brightness(.97); }
-.cmd-status-track { flex:1 1 auto; height:.45rem; border-radius:999px; background:#e2e8f0; overflow:hidden; display:block; }
+.cmd-status-bar:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.cmd-status-label { min-width:0; overflow-wrap:anywhere; white-space:normal; text-align:end; }
+.cmd-status-bar[data-tone="warn"] .cmd-status-label { color:var(--warn); }
+.cmd-status-bar[data-tone="warn"] .cmd-status-fill { background:#b7791f; }
+.cmd-diag-pill[data-bucket="neutral"] { background:var(--field); color:var(--muted); }
+.cmd-status-track { flex:1 0 12%; height:.45rem; border-radius:999px; background:#e2e8f0; overflow:hidden; display:block; }
 .cmd-status-fill { display:block; height:100%; width:100%; border-radius:999px; background:#94a3b8; }
 .cmd-status-bar[data-tone="ok"] .cmd-status-fill { background:#16a34a; }
 .cmd-status-bar[data-tone="ok"] .cmd-status-label { color:#15803d; }
