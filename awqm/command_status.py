@@ -46,6 +46,16 @@ def _classify(item, now):
     return {**item, "display_state": state, "stale": bool(old), "clock_unverified": bad_clock}
 
 
+def policy_display_due(item, previous_poll, policy_due):
+    """Only move a valid, unmissed deadline when cadence postpones the poll."""
+    due = item.get("scheduled_at")
+    # Judge at the original poll, before timer wake-up jitter. A hold, failure
+    # or previously overdue assignment must retain its original deadline.
+    if _number(due) and _classify(item, previous_poll)["display_state"] in ("ok", "scheduled"):
+        return max(due, policy_due)
+    return due
+
+
 def command_summary(sources, now, *, stopped=False):
     """Keep wire outcomes intact. Compute the modal and counts at one instant."""
     items = [_classify(src, now) for src in sources]

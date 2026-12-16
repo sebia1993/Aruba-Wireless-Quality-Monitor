@@ -30,7 +30,7 @@ from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_d
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
 from .mm_collection import MMCollection, TIMEOUT as MM_TIMEOUT
-from .command_status import TIMING_FIELDS, command_summary
+from .command_status import TIMING_FIELDS, command_summary, policy_display_due
 from .collection_owner import CollectionBusy, local_collection_lease
 from .collection_policy import (
     CollectionPolicy,
@@ -2385,6 +2385,9 @@ class DeviceMonitor:
         def period(command):
             return factor * local_period_seconds(command, self._interval)
 
+        def reported_period(command):
+            return period(command) * (2 if paging_hint and command in _HEAVY_COMMANDS else 1)
+
         def command_due(command):
             degraded_until = 0
             if paging_hint and command in history.last_heavy_attempt:
@@ -2398,6 +2401,24 @@ class DeviceMonitor:
             if factor == 2 and command in history.last_regular_start:
                 quiet_until = history.last_regular_start[command] + period(command)
             return max(due.get(command, 0), history.isolation.until(command), degraded_until, heavy_until, quiet_until)
+
+        def display_slots(first_poll):
+            # Eligibility is decided once, before the CPU check. A minimum
+            # interval ending mid-round cannot be serviced until the next poll.
+            # Keep the real due times untouched, including oldest-heavy priority.
+            slots = {CPU: first_poll}
+            for name in (*PERIODS, MEMORY):
+                if name != CPU:
+                    gap = max(0, command_due(name) - first_poll)
+                    slots[name] = first_poll + math.ceil(gap / interval) * interval
+            reserved = Counter()
+            for name in sorted(_HEAVY_ORDER, key=history.heavy_due.__getitem__):
+                if outcomes.get(name, {}).get("status") in ("permission_denied", "unsupported"):
+                    continue
+                while reserved[slots[name]] >= MAX_HEAVY_PER_ROUND:
+                    slots[name] += interval
+                reserved[slots[name]] += 1
+            return slots
 
         def command_started(command):
             wall = time.time()
@@ -2780,8 +2801,7 @@ class DeviceMonitor:
                                     clock_regressed=cmd in history.display_clock_errors,
                                     blocked_by_transport=failed_transport and status == "not_run",
                                     omitted_rows=omitted if type(omitted) is int else None,
-                                    period_seconds=(period(cmd) * (2 if paging_hint and cmd in _HEAVY_COMMANDS else 1)
-                                                    if cmd in PERIODS or cmd == MEMORY else None),
+                                    period_seconds=reported_period(cmd) if cmd in PERIODS or cmd == MEMORY else None,
                                     run_id=outcome.get("run_id"),
                                     reason_code=reason_code, diagnostics=diag,
                                     last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
@@ -2824,7 +2844,7 @@ class DeviceMonitor:
                     next_at = int(pre_wall + max(0.0, cmd_due - quiet_from)) if not terminal else None
                 else:
                     next_at = None
-                command_schedule[cmd] = {"interval": period(cmd) * (2 if paging_hint and cmd in _HEAVY_COMMANDS else 1),
+                command_schedule[cmd] = {"interval": reported_period(cmd),
                                          "next_due_at": next_at}
             storage_failed = lost = False
             if self.diagnostics is not None:
@@ -2868,10 +2888,11 @@ class DeviceMonitor:
                 wire_quiet = quiet_from + min(MIN_ROUND_COOLDOWN, interval)
                 deadline = max(published_at, wire_quiet, regular_due)
                 next_poll = wall + (deadline - published_at)
+                slots = display_slots(deadline)
                 for source in sources:
                     command = source["command"]
                     if visible_outcomes.get(command, {}).get("status") not in ("disabled","configuration_unavailable","permission_denied","unsupported"):
-                        source["next_due_at"] = wall + (max(deadline, command_due(command)) - published_at)
+                        source["next_due_at"] = wall + (slots.get(command, deadline) - published_at)
             if not once:
                 for source in sources:
                     name = source["command"]
@@ -3085,9 +3106,27 @@ class DeviceMonitor:
                 quiet_deadline = now + 2 * self._interval
                 delay = quiet_deadline - time.monotonic()
                 if delay > 0 and not stopped.is_set():
-                    wall_at = time.time()
-                    self._publish(profile.id, stopped, next_poll_at=wall_at + delay,
-                                  sources=[dict(src, next_due_at=max(src["next_due_at"], wall_at+delay))
-                                           if src.get("next_due_at") is not None else src for src in sources])
+                    quiet_poll = time.time() + delay
+                    # Reproject existing assignments at the new cadence.
+                    factor, interval = 2, 2 * self._interval
+                    slots = display_slots(quiet_deadline)
+                    projected = []
+                    for src in sources:
+                        name = src["command"]
+                        updated = dict(src)
+                        projected.append(updated)
+                        if src.get("next_due_at") is None:
+                            continue
+                        next_at = max(src["next_due_at"], quiet_poll)
+                        if name in PERIODS or name == MEMORY:
+                            updated["period_seconds"] = reported_period(name)
+                            next_at = max(next_at, quiet_poll + (slots[name] - quiet_deadline))
+                        scheduled = policy_display_due(src, next_poll, next_at)
+                        updated.update(next_due_at=next_at, scheduled_at=scheduled)
+                        if name in history.mm.records:
+                            history.mm.records[name].update(next_due_at=next_at, scheduled_at=scheduled)
+                        elif name in history.display_due:
+                            history.display_due[name] = scheduled
+                    self._publish(profile.id, stopped, next_poll_at=quiet_poll, sources=projected)
                     stopped.wait(delay)
         return {}

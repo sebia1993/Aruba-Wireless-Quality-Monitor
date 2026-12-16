@@ -65,7 +65,7 @@ class DisplayStatusTests(unittest.TestCase):
 
 class DesktopCommandTests(unittest.TestCase):
     def run_rounds(self, rounds=1, *, role=None, memory=True, cpu=None, memory_reply=MEM,
-                   radio=None, start=1000, policy=None):
+                   radio=None, start=1000, policy=None, history=None, cpu_seconds=0, budget=90):
         profile = DeviceProfile("WLC-1", "192.0.2.1", "fixture")
         clock = Mock()
         clock.now = start
@@ -85,14 +85,16 @@ class DesktopCommandTests(unittest.TestCase):
                 calls.append((len(reports), command))
                 if command == dm.MEMORY:
                     return memory_reply
-                if command == dm.CPU and cpu is not None:
-                    return cpu
+                if command == dm.CPU:
+                    clock.now += cpu_seconds
+                    if cpu is not None:
+                        return cpu
                 if command == dm.RADIO and radio is not None:
                     return radio
                 return super().run(command, **kwargs)
 
         def read(*a, **kw):
-            return collect_readings(*a, clock=clock.monotonic, wall=clock.time, **kw)
+            return collect_readings(*a, clock=clock.monotonic, wall=clock.time, budget=budget, **kw)
 
         monitor = dm.DeviceMonitor(role_policy=role, memory_policy=lambda _: memory)
         self.addCleanup(monitor.close)
@@ -100,7 +102,7 @@ class DesktopCommandTests(unittest.TestCase):
         if policy:
             monitor.configure_collection_policy(policy)
         with patch.object(dm, "time", clock), patch.object(dm, "collect_readings", read):
-            monitor._poll(profile, Session(1), Stop(), False)
+            monitor._poll(profile, Session(1), Stop(), False, history)
         return reports, calls
 
     def test_three_real_sequential_rounds_and_active_denominator(self):
@@ -153,6 +155,90 @@ class DesktopCommandTests(unittest.TestCase):
             service = {s["command"]: s for s in worker.collection_sources}
             self.assertEqual(service[dm.CPU]["period_seconds"], 30)
             self.assertEqual(service[dm.RADIO]["period_seconds"], 60 * factor)
+
+    def test_kst_quiet_transition_updates_display_and_staggered_assignments_without_polling(self):
+        start = int(datetime(2026, 12, 16, 16, 59, tzinfo=KST).timestamp())
+        history = dm._ObservationHistory()
+        reports, calls = self.run_rounds(2, start=start, policy=CollectionPolicy(), history=history)
+        self.assertEqual([t - start for t, _ in reports], [0, 60])
+        self.assertEqual(calls, [(0, cmd) for cmd in (dm.CPU, dm.RADIO, dm.MEMORY, dm.ACTIVE, dm.INVENTORY)])
+        self.assertEqual(reports[0][1]["next_poll_at"], start + 60)
+        state = reports[1][1]
+        self.assertEqual(state["next_poll_at"], start + 120)
+        deadlines = {dm.CPU: 120, dm.RADIO: 120, dm.ACTIVE: 240, dm.INVENTORY: 1200,
+                     dm.ASSOCIATION: 120, dm.BSS: 240, dm.MEMORY: 360}
+        for src in state["sources"]:
+            cmd = src["command"]
+            with self.subTest(command=cmd):
+                self.assertEqual(src["period_seconds"], 2 * dm.local_period_seconds(cmd, 60))
+                self.assertEqual((src["scheduled_at"], src["next_due_at"], history.display_due[cmd]),
+                                 (start + deadlines[cmd],) * 3)
+        _, counts = command_summary(state["sources"], start + 119)
+        self.assertEqual((counts["ok"], counts["scheduled"], counts["delayed"]), (5, 2, 0))
+        _, counts = command_summary(state["sources"], start + 121)
+        self.assertEqual(counts["delayed"], 3)  # missed CPU, Radio and first association
+
+    def test_kst_quiet_transition_retains_long_periods_across_subsequent_rounds(self):
+        policy = CollectionPolicy(holidays=("2026-12-17",))
+        for day, offsets in ((16, [0, 60, 120, 240, 360, 480, 600, 720]),
+                             (17, [0, 120, 240, 360, 480, 600, 720])):
+            start = int(datetime(2026, 12, day, 16, 59, tzinfo=KST).timestamp())
+            reports, calls = self.run_rounds(len(offsets), start=start, policy=policy)
+            self.assertEqual([t - start for t, _ in reports], offsets)
+            self.assertEqual([offsets[i] for i, cmd in calls if cmd == dm.CPU], list(range(0, 721, 120)))
+            self.assertEqual([offsets[i] for i, cmd in calls if cmd == dm.MEMORY], [0, 360, 720])
+            for i, (now, state) in enumerate(reports):
+                with self.subTest(day=day, offset=now-start):
+                    self.assertLessEqual(sum(cmd in dm._HEAVY_COMMANDS for n, cmd in calls if n == i), 1)
+                    self.assertEqual(command_summary(state["sources"], state["next_poll_at"] - 1)[1]["delayed"], 0)
+                    if now >= start + 240:
+                        self.assertEqual(_evaluate_device(state, now=now, interval=60, pending=False)[0], "ok")
+
+    def test_quiet_schedule_uses_poll_slots_for_pre_cpu_eligibility_and_heavy_collisions(self):
+        for minute, cpu_seconds in ((59, .2), (58, 0), (57, .2)):
+            start = int(datetime(2026, 12, 16, 16, minute, tzinfo=KST).timestamp())
+            reports, calls = self.run_rounds(24, start=start, policy=CollectionPolicy(), cpu_seconds=cpu_seconds)
+            quiet = (60 - minute) * 60
+            # The scheduler checks eligibility before the CPU command. Even
+            # 200 ms can put a Radio's minimum interval between regular rounds.
+            with self.subTest(minute=minute):
+                self.assertEqual([i for i, cmd in calls if cmd == dm.CPU],
+                                 [i for i in range(len(reports)) if i != 60 - minute])
+                if minute == 59:
+                    self.assertEqual([i for i, cmd in calls if cmd == dm.RADIO][:3], [0, 3, 5])
+                late = []
+                for i, (now, state) in enumerate(reports):
+                    if now < start + quiet:
+                        continue
+                    poll = state["next_poll_at"]
+                    rows, _ = command_summary(state["sources"], poll - .01)
+                    late.extend((i, row["command"], row["scheduled_at"]-start, poll-start)
+                                for row in rows if row["display_state"] == "delayed")
+                    self.assertLessEqual(sum(cmd in dm._HEAVY_COMMANDS for n, cmd in calls if n == i), 1)
+                self.assertEqual(late, [])
+                for i, (now, state) in enumerate(reports[:-1]):
+                    if now < start + quiet:
+                        continue
+                    # A missed assigned slot must still be reported immediately.
+                    due = state["next_poll_at"]
+                    rows, _ = command_summary(state["sources"], due + .01)
+                    self.assertEqual({r["command"] for r in rows if r["display_state"] == "delayed"},
+                                     {cmd for n, cmd in calls if n == i+1})
+
+    def test_kst_quiet_transition_leaves_holds_failures_and_missed_deadlines_pinned(self):
+        start = int(datetime(2026, 12, 16, 16, 59, tzinfo=KST).timestamp())
+        for options, name, result, due in (
+            ({"cpu": "user 70%, system 10%, idle 20%"}, dm.RADIO, "held", start),
+            ({"cpu_seconds": 3, "budget": 3}, dm.RADIO, "held", start),
+            ({"radio": "invalid"}, dm.RADIO, "failed", start),
+            ({"history": dm._ObservationHistory(display_due={dm.ASSOCIATION: start-1})},
+             dm.ASSOCIATION, "delayed", start-1),
+        ):
+            with self.subTest(case=next(iter(options))):
+                reports, _ = self.run_rounds(2, start=start, policy=CollectionPolicy(), **options)
+                source = next(s for s in reports[-1][1]["sources"] if s["command"] == name)
+                self.assertEqual((source["scheduled_at"], source["display_state"]), (due, result))
+                self.assertGreater(source["next_due_at"], due)
 
     def test_service_denied_is_not_disabled_or_a_new_run_success(self):
         clock, session, worker = setup()
