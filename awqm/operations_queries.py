@@ -43,7 +43,7 @@ READ_PATHS = frozenset({
     "/api/publication", "/api/operations/command-periods", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
-    "/api/incidents/manual-investigation",
+    "/api/incidents/manual-investigation", "/api/incidents/cases", "/api/incidents/targets",
     "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
     "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
     "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly",
@@ -214,7 +214,7 @@ def read_query(path, view, record, **options):
     return status, data
 
 
-def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
+def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None, incident_context=None,
                source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, ap_locations=None, ap_location_search=None, service_ap_alias_search=None, wlc_note_ids=None, ap_note_ref=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
@@ -431,6 +431,25 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         record("history", ident)
         return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"),
                                  controller=q.get("controller", ""))
+    if route in ("/api/incidents/targets", "/api/incidents/cases"):
+        from .incident_workspace import target_page, cases
+        if role not in ("operator", "admin"):
+            return 403, {"error":"access_denied"}
+        context = incident_context or {}
+        if route == "/api/incidents/targets":
+            q = query_fields(path, {"kind", "page"}, ("size", "q", "wanted", "controller"))
+            return 200, target_page(view, kind=q["kind"], query=q.get("q",""), page=int(q["page"]),
+                                    size=int(q.get("size", 50)), wanted=q.get("wanted",""),
+                                    controller=q.get("controller",""), aliases=context.get("aliases"),
+                                    registered=context.get("registered", ()))
+        q = query_fields(path, {"section", "start", "end", "page"},
+                         ("size", "kind", "q", "controller", "notes", "focus"))
+        if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
+            raise ValueError("invalid incident filters")
+        return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
+                          kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
+                          page=int(q["page"]), size=int(q.get("size", 25)),
+                          notes="notes" in q, focus="focus" in q)
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":

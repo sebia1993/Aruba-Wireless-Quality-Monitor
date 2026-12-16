@@ -1140,3 +1140,13 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 .client-match {justify-content:space-between;align-items:center;}
 .client-selected {display:block;font-weight:700;border-inline-start:4px solid currentColor;}
 .client-diagnostic {margin-top:.9rem;padding-top:.7rem;border-top:1px solid var(--line);}
+/* Keep the two primary incident sections stable as the case work surface changes. */
+.incident-index form, .incident-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+.incident-index label { display:flex; gap:.35rem; align-items:center; flex-wrap:wrap; max-width:100%; }
+.incident-index [role="status"] { line-height:1.6; }
+.incident-index strong { color:var(--text); }
+.incident-actions button[aria-pressed="true"] { color:var(--accent); background:var(--accent-tint); }
+.incident-index summary { white-space:nowrap; cursor:pointer; }
+.incident-index details p { max-width:19rem; overflow-wrap:anywhere; white-space:normal; }
+#manual-target-select, #manual-target-query { max-width:min(100%,32rem); }
+#incident-page, .manual-inv-form > * { min-width:0; max-width:100%; }

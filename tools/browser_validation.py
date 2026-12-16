@@ -698,7 +698,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                                "RF 확인 후보 전체", "정식 장애 이력", "AP 가용성", "AP 행 사건", "공통 원인 분석", "수동 조사"])
+                                "현재 장애", "지난 장애 · 이력 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.

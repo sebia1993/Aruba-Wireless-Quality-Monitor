@@ -1,0 +1,175 @@
+"""Synthetic incident projection. No commands, current snapshots and retained history only."""
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from awqm.ap_focus_history import APFocusHistory
+from awqm.diagnostic_view import DiagnosticView
+from awqm.hang_investigation import HangInvestigationManager
+from awqm.incident_workspace import cases, target_page
+from awqm.incidents import Incidents
+from awqm.manual_investigation import run_manual_investigation
+from awqm.model import Radio
+from awqm.operations_queries import read_query
+from awqm.storage import Store
+
+
+def synthetic_inventory(root, now, count):
+    store = Store(root/"data", mode="diagnostic")
+    rows = []
+    for i in range(1, count+1):
+        ident = f"site:02:00:00:00:{i//256:02x}:{i%256:02x}"
+        rows.append(Radio(ident+":0", ident, f"TEST-AP-{i:04}", "WLC-1", "5GHz", 44, now-5, 58,
+                          2, -95, 7, source="aos8-cli-unvalidated"))
+    for i in range(0,count,1000):
+        store.save_batch(rows[i:i+1000])
+    view = DiagnosticView(store, lambda: now, incidents=Incidents(store))
+    view.publish({"registered_controllers":["WLC-1","WLC-2"]},
+                 [(r.radio_id, r.observed_at) for r in rows[:-1]])
+    return view
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.now = 1735788840
+        self.view = synthetic_inventory(self.root, self.now, 3)
+        self.addCleanup(self.view.store.close)
+        self.context = {"root":self.root, "owner":True, "admin":True}
+        self.pid = self.view.ap_index[self.view.rows[0]["id"]]
+
+    def read(self, **kwargs):
+        return cases(self.view, self.context, start=self.now-3600, end=self.now+2, page=1,
+                     **{"section":"current", **kwargs})
+
+    def test_retained_ap_paging_and_investigation_beyond_wlc_analysis_limit(self):
+        folder = self.root/"large"
+        view = synthetic_inventory(folder, self.now, 2000)
+        self.addCleanup(view.store.close)
+        for page, name, retained in [(2,"TEST-AP-0051",False),(40,"TEST-AP-2000",True)]:
+            result = target_page(view, kind="ap", page=page)
+            self.assertEqual((result["total"],len(result["rows"])), (2000,50))
+            row = result["rows"][0 if page==2 else -1]
+            self.assertIn(name,row["label"])
+            self.assertIs(row["retained"],retained)
+            self.assertNotIn("02:00:",json.dumps(result))
+            match = target_page(view, kind="ap", page=1, query=name)
+            self.assertEqual(match["rows"],[row])
+            self.assertEqual(target_page(view, kind="ap", page=1, wanted=row["id"])["page"], page)
+            report = run_manual_investigation(view, target_kind="ap", target_id=row["id"],
+                                              start=self.now-3600, end=self.now)
+            self.assertEqual(report["coverage"]["total_samples"],1)
+        report = run_manual_investigation(view, target_kind="wlc", target_id="WLC-1",
+                                          start=self.now-3600, end=self.now)
+        self.assertEqual(report["coverage"]["radios_in_scope"],2000)
+        self.assertEqual(report["coverage"]["radios_analyzed"],50)
+        self.assertEqual(target_page(view, kind="ap",page=1,controller="WLC-2")["total"],0)
+
+    def test_role_scope_expired_client_and_filter_validation(self):
+        for url in ("/api/incidents/cases?section=current&page=1&start=1&end=3",
+                    "/api/incidents/targets?kind=ap&page=1"):
+            self.assertEqual(read_query(urlsplit(url),self.view,None,role="guest")[0],403)
+        self.assertFalse(target_page(self.view, kind="client", page=1, wanted="f"*32)["rows"])
+        self.assertFalse(target_page(self.view, kind="client", page=1)["rows"])
+        with self.assertRaises(ValueError):
+            read_query(urlsplit("/api/incidents/targets?kind=ap&page=0"),self.view,None)
+        with self.assertRaises(ValueError):
+            read_query(urlsplit("/api/incidents/cases?section=current&page=1&start=1&end=3&focus=true"),self.view,None)
+
+    def test_voc_is_not_confirmed_and_recovery_retains_original_identity(self):
+        manager = HangInvestigationManager(self.root,clock=lambda:self.now)
+        created = manager.register_manual_report(
+            physical_ap_id=self.pid, ap_name="TEST-AP-0001", owner_wlc_id="WLC-1",note="private")
+        ident = created["incident_id"]
+        item = self.read(notes=True)
+        self.assertEqual(item["failed"],[])
+        self.assertEqual((item["reported"],item["confirmed"],item["suspected"]),(1,0,0))
+        self.assertEqual(item["rows"][0]["id"],ident)
+        self.assertNotIn("private",json.dumps(item))
+        self.assertNotIn(self.pid,json.dumps(item))
+        manager.record_recovery(ident,source="observed")
+        self.assertEqual(self.read()["rows"][0]["observed_recovery"],self.now)
+        manager.record_recovery(ident,source="operator_confirmed")
+        self.assertEqual(self.read()["total"],0)
+        archived = self.read(section="history")["rows"][0]
+        self.assertEqual((archived["id"],archived["ended"],archived["state"]),
+                         (ident,self.now,"RECOVERED_CONFIRMED"))
+        self.assertEqual(manager.get_incident(ident)["note"],"private")
+
+    def test_source_join_paging_scope_and_partial_failure(self):
+        row = {"id":"H1","physical":self.pid,"controller":"WLC-1","started":self.now-35,
+               "updated":self.now-5,"state":"INVESTIGATING","impact":True}
+        self.enterContext(patch("awqm.incident_workspace._hang",return_value=[dict(row)]))
+        self.enterContext(patch("awqm.incident_workspace._v15",return_value=[dict(row,updated=self.now-3)]))
+        self.enterContext(patch("awqm.incident_workspace._availability",return_value=[
+            dict(row, id="D1", impact=False, updated=self.now, state="open",suspected=True)]))
+        result = self.read(size=1)
+        self.assertEqual((result["targets"],result["total"],result["confirmed"],result["suspected"]),(1,2,1,1))
+        self.assertEqual(result["rows"][0]["id"],"D1")
+        self.assertEqual(len(self.read()["rows"][1]["sources"]),2)
+        self.assertEqual(self.read(controller="WLC-2")["total"],0)
+        with patch("awqm.incident_workspace._v15",side_effect=sqlite3.OperationalError("fixture")):
+            result = self.read()
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["failed"],["hang_v15"])
+            self.assertEqual(result["total"],2)
+        with patch("awqm.incident_workspace._v15",return_value=[dict(row, started=self.now-66)]):
+            self.assertEqual(self.read()["total"],3)
+
+    def test_note_only_and_focus_only_never_add_incidents(self):
+        store = APFocusHistory(self.root/"notes.db",lambda:self.now)
+        item = store.track("a"*64,"TEST-AP-0001","room","5GHz",controller="WLC-1")
+        self.assertFalse(store.list(notes=True)["rows"])
+        self.assertEqual(len(store.list()["rows"]),1)
+        store.note(item["id"],"fixture")
+        self.assertEqual(store.incident_flags(),({"a"*64},{"a"*64}))
+        self.assertEqual(len(store.list(notes=True)["rows"]),1)
+        self.context["focus"]=lambda _:({self.pid},{self.pid})
+        self.assertEqual(self.read(focus=True,notes=True)["total"],0)
+        store.finish(item["id"])
+        self.assertEqual(store.incident_flags(),(set(),{"a"*64}))
+        self.assertEqual(len(store.list(ended=True,start=self.now,end=self.now+1)["rows"]),1)
+        self.assertFalse(store.list(ended=True,end=self.now)["rows"])
+
+    def test_real_hang_store_and_sent_action_remain_distinct_from_availability(self):
+        from awqm.ap_stability_detector import evaluate
+        from awqm.hang_store import HangStore
+
+        legacy = HangStore(self.view.store, clock=lambda:self.now)
+        legacy.record_observation(dict(
+            ap_key=self.pid, owner_wlc_ip="192.0.2.10", observation_quality="OBSERVED",
+            entry_reason="H03_CLIENT_ANOMALY", stage="SUSPECTED",source_cmd="association",
+            run_id="synthetic-01", observed_utc=self.now-10))
+        self.context["owners"] = {"192.0.2.10":"WLC-1"}
+        with self.view.store.stability.write() as tx:
+            for stamp,state in [(self.now-90,"UP"),(self.now-30,"DOWN")]:
+                evaluate(tx, [dict(uid=self.pid, at=stamp, site="site", scope="A",state=state,
+                    name="TEST-AP-0001",controller="WLC-1",group="A",deadline=stamp+90,interval=60,
+                    db_flags="",active_flags="",uptime_source="database",uptime_verified=True,uptime=None)],stamp)
+        result = self.read()
+        self.assertEqual(result["failed"],[])
+        self.assertEqual((result["targets"],result["total"],result["confirmed"]),(1,2,0))
+        self.assertEqual(result["counts"]["availability"],1)
+        self.assertEqual(result["counts"]["hang"],1)
+        self.assertNotIn("192.0.2.10",json.dumps(result))
+        self.assertEqual(self.read(controller="WLC-1")["total"],2)
+        with closing(sqlite3.connect(self._action_fixture())) as db, db:
+            db.execute("CREATE TABLE control_actions(request_id,owner_wlc_id,ap_name,state,sent_at,resolved_at)")
+            db.executemany("INSERT INTO control_actions VALUES (?,?,?,?,?,?)",
+                (("approved","WLC-1","TEST-AP-0001","APPROVED",None,None),
+                 ("sent","WLC-1","TEST-AP-0001","OUTCOME_UNCONFIRMED",self.now-10,None)))
+        history = self.read(section="history")
+        self.assertEqual(history["counts"]["reboot"],1)
+        self.assertEqual([r["id"] for r in history["rows"] if r["source"]=="reboot"],["sent"])
+        self.context["admin"] = False
+        self.assertNotIn("reboot",self.read(section="history")["counts"])
+
+    def _action_fixture(self):
+        root = self.root/"control"
+        root.mkdir(exist_ok=True)
+        return root/"control-ledger.db"

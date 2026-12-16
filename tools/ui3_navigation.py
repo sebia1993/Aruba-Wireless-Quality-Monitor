@@ -32,7 +32,8 @@ def verify_kpi_scope(p):
     for key in ("band", "freshness", "risk"):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
     open_secondary(p, "incidents")
-    p.locator("[data-inc-tab=manual]").click()
+    p.locator("[data-inc-tab=history]").click()
+    p.locator("[data-inc-panel=manual]").click()
     overview.click()
     p.locator('[data-focus-key="kpi-incidents"]').click()
     expect(p.locator("[data-inc-tab=current]")).to_have_attribute("aria-selected", "true")

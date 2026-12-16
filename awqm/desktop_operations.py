@@ -208,12 +208,14 @@ class DesktopOperations:
         fields=request.get("fields")
         if "fields" not in request:
             if route=="/api/ap-focus":
-                q=query_fields(path,(),("state","q","impact","controller","page"))
+                q=query_fields(path,(),("state","q","impact","controller","page","notes","start","end"))
                 state=q.get("state","active")
-                if state not in {"active","ended"}:
+                if state not in {"active","ended"} or q.get("notes","1")!="1":
                     raise ValueError("invalid focus status")
                 return 200,self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
-                                           controller=q.get("controller",""),page=int(q.get("page","1")))
+                                           controller=q.get("controller",""),page=int(q.get("page","1")),
+                                           notes="notes" in q,start=int(q.get("start","0")),
+                                           end=int(q.get("end",str(2**62))))
             if route=="/api/ap-focus/location":
                 q=query_fields(path,{"anchor"})
                 fingerprint,_=self._focus_target(view,q["anchor"])
@@ -666,6 +668,18 @@ class DesktopOperations:
         status = getattr(self.devices, "service_status", None)
         return status() if status else "missing"
 
+    def _incident_context(self):
+        profiles = tuple(self.devices.profiles.list())
+        def focus(physical_ids):
+            active, noted = self.focus.incident_flags()
+            keys = {self.interests.ap_fingerprint(pid): pid for pid in physical_ids}
+            return ({keys[key] for key in active if key in keys},
+                    {keys[key] for key in noted if key in keys})
+        return {"root": self.root, "admin": True, "aliases": self._search_ap_locations,
+                "registered": tuple(p.id for p in profiles), "owners": {p.host: p.id for p in profiles},
+                "owner": self._service_state() in ("missing", "stopped") and not self.devices.handoff_pending,
+                "focus": focus}
+
     def _hang(self, path, request):
         route = path.path
         fields = request.get("fields")
@@ -997,6 +1011,8 @@ class DesktopOperations:
                             if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
+                incident_context=self._incident_context() if path.path in
+                ("/api/incidents/targets", "/api/incidents/cases") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",

@@ -494,6 +494,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             roles.append(hang_web.node_status(service_config.root, target.id, target.ip, gate, policy))
                     self._json(200, {"enabled": policy.enabled, "mode": "shadow", "path": "PATH_C_PASSIVE_ONLY", "roles": roles})
                 elif path.path in READ_PATHS:
+                    if path.path in ("/api/incidents/cases", "/api/incidents/targets") and (
+                            not expected or s.role not in ("operator", "admin")):
+                        self._json(403, {"error":"access_denied"}); return
                     def ap_note_ref(physical):
                         return interests.ap_note_id(s.username, physical) if interests else None
                     def overview(active_view, filters):
@@ -593,6 +596,13 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             return None  # Keep ordinary AP name search available.
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview,
+                                              incident_context={
+                                                  "root": service_config.root if service_config else view.store.root.parent,
+                                                  "admin": s.role == "admin", "owner": True,
+                                                  "registered": tuple(surge_targets),
+                                                  "aliases": private_ap_alias_search if interests else None,
+                                                  "owners": {t.ip:t.id for t in service_config.targets} if service_config else {}
+                                              } if path.path in ("/api/incidents/cases","/api/incidents/targets") else None,
                                               source="service", role=s.role, desktop_cache=None, wlc_note_ids=wlc_note_ids, ap_note_ref=ap_note_ref,
                                               service_ap_alias_search=private_ap_alias_search if
                                               path.path=="/api/observations/aps" and expected and interests is not None

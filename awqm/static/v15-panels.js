@@ -1721,7 +1721,7 @@ window.AwqmV15Panels = (() => {
         } else {
           const tbl = el("table");
           const hr = tbl.createTHead().insertRow();
-          for (const h of ["증상군", "공통 범위", "우선 확인 후보", "영향 AP", "최초·최근 시각", "근거 · 한계", "연계"]) hr.append(el("th", h));
+          for (const h of ["증상군", "공통 범위", "우선 확인 후보", "대상 AP", "최초·최근 시각", "근거 · 한계", "연계"]) hr.append(el("th", h));
           const tb = tbl.createTBody();
           for (const cl of clusters) {
             const tr = tb.insertRow();
@@ -1742,6 +1742,14 @@ window.AwqmV15Panels = (() => {
               el("td", notes),
             );
             const actTd = tr.insertCell();
+            if (opts.onOpenIncident && cl.incident_ids?.length) {
+              const links = el("details");
+              links.append(el("summary", "개별 사건 "+cl.incident_ids.length+"건"));
+              for (const id of cl.incident_ids) {
+                links.append(btn(String(id), () => opts.onOpenIncident(id)));
+              }
+              actTd.append(links);
+            }
             if (opts.onOpenComparison && cl.comparison_anchor_utc) {
               actTd.append(btn("전후 비교 열기", () => opts.onOpenComparison({
                 scope: cl.dimension === "same_area" ? "zone" : "ap",
