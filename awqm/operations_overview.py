@@ -318,6 +318,10 @@ def _wlc_site_summaries(roster, registered, scope, *, inventory, now, eligible,
 
 def summarize(view, filters, *, source, storage=None, controller_status=(), capacity=None, show_path=True,
               registered_controllers=None, capture_lookup=None, ap_note_ref=None):
+    scope = getattr(view, "observation_scope", None)
+    if scope is not None:
+        registered_controllers = view.registered_controllers
+        controller_status = [row for row in controller_status if row["id"] in scope.slots]
     query = filters.get("q", "").casefold()
     ap_matches = ap_name_matcher(query)
 

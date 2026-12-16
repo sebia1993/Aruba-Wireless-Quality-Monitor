@@ -897,7 +897,7 @@ class Store:
                         rows.append(row)
         return rows, False
 
-    def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller=""):
+    def history(self,radio_id,start,end,resolution="raw",limit=1000,*,controller="",windows=None):
         if not 1<=limit<=10000 or end<=start or end-start>366*86400:
             raise ValueError("invalid history bounds")
         rows=[]
@@ -908,6 +908,11 @@ class Store:
                 if controller:
                     query += " AND json_extract(payload, '$.controller')=?"
                     args += (controller,)
+                if windows is not None:
+                    query += """ AND EXISTS (SELECT 1 FROM json_each(?) w
+                        WHERE json_extract(w.value,'$[0]')=json_extract(payload,'$.controller')
+                        AND observed_at>=json_extract(w.value,'$[1]') AND observed_at<json_extract(w.value,'$[2]'))"""
+                    args += (json.dumps(windows),)
                 query += " ORDER BY observed_at LIMIT ?"
                 for path in sorted(self.root.glob("radio_*.db")):
                     m=DAY.fullmatch(path.name)

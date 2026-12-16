@@ -37,6 +37,7 @@ def _diagnostic_history_metadata(report):
         "last_returned_at_kst":timestamp(coverage["last_at"]) if coverage["last_at"] is not None else None,
         "complete_days_only":coverage["complete_days_only"],
         "coverage_scope":"returned_rows_only",
+        **({"history_basis":report["history_basis"]} if "history_basis" in report else {}),
         "service_impact":"unverified",
     }
 
@@ -70,7 +71,7 @@ def html_report(report):
         "row_limit":"최대 반환 행 수", "returned_observed_samples":"반환된 관측 표본 수",
         "returned_valid_samples":"반환된 유효 표본 수",
         "first_returned_at_kst":"최초 반환 시각(KST)", "last_returned_at_kst":"최종 반환 시각(KST)",
-        "complete_days_only":"완료된 집계 날짜만 조회", "coverage_scope":"집계 범위",
+        "complete_days_only":"완료된 집계 날짜만 조회", "coverage_scope":"집계 범위", "history_basis":"당시 소속 근거",
         "service_impact":"서비스 영향",
     }
     coverage_html="<h2>조회 결과의 관측 범위</h2><p>반환된 행만 집계합니다. 전체 기간의 수집 성공률이 아닙니다. 빈 결과 및 미관측 구간은 정상화 또는 장애의 증거가 아닙니다.</p><table border='1'>"

@@ -450,6 +450,9 @@ class DesktopOperations:
         health=getattr(self.diagnostics,"collector_health",None)
         if callable(health):
             result["collector_health"] = health()
+        if getattr(view, "observation_scope", None) is not None:
+            # The legacy Hang/availability summaries have no multi-controller scope.
+            return result
         state = self._service_state()
         if state == "running":
             from .hang_local_client import LocalServiceUnavailable, service_request
@@ -597,6 +600,8 @@ class DesktopOperations:
             result["ap_stability_evidence"] = lookup
         if include_ap_down and callable(lookup_down := getattr(monitor, "ap_down_reports", None)):
             result["ap_down_reports"] = lookup_down
+        if include_ap_down and callable(lookup_identified := getattr(monitor, "down_inventory", None)):
+            result["down_inventory"] = lookup_identified
         if include_ap_idle and callable(lookup_idle := getattr(monitor, "ap_idle_reports", None)):
             result["ap_idle_reports"] = lookup_idle
         if include_ap_area_loss and callable(lookup_area := getattr(monitor, "ap_area_loss_reports", None)):
@@ -645,11 +650,13 @@ class DesktopOperations:
                     groups = index_groups(self.devices.profiles.display_groups()["groups"], {p.id for p in profiles_list})
                 except Exception:
                     group_error = True
+            roles = self.devices.profiles.device_roles() if profiles_list and hasattr(self.devices.profiles, "device_roles") else {}
         registered = tuple(p.id for p in profiles_list) if profiles_list else slots
         return {
+            "device_roles": {p.id: roles.get(p.host, "wlc") for p in profiles_list},
             "display_groups": groups,
             "display_group_error": group_error,
-            "registered_controllers": registered,
+            "registered_controllers": registered or None,
         }
 
     def _service_state(self):
@@ -1003,7 +1010,7 @@ class DesktopOperations:
                 ap_intermittent_events=(getattr(self.devices.monitor, "ap_intermittent_events", None)
                                         if path.path == "/api/observations/aps" else None),
                 manual_available=manual_enabled,
-                rf_context=self.rf_context if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
@@ -1041,7 +1048,7 @@ class DesktopOperations:
             event, target, render = prepare_export(
                 request["source"], "operator", view, query_fields,
                 host_source="desktop", manual_available=manual_enabled,
-                rf_context=self.rf_context if path.path.startswith("/api/rf/") else None,
+                rf_context=self.rf_context,
             )
             self.record(event, target)
             return 200, render()

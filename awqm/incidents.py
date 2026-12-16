@@ -557,7 +557,7 @@ class Incidents:
         row=c.execute("""SELECT incident_id FROM rf_incidents WHERE radio_id=? AND context=? AND ended_at IS NULL""",
             (radio_id,context)).fetchone()
         return row[0] if row else None
-    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band="",new_only=False):
+    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band="",new_only=False,windows=None):
         validate_filters(controller,band)
         if type(page) is not int or not 1<=page<=10000 or not 1<=size<=100 or status not in ("all","open","closed"):
             raise ValueError("invalid incident filter")
@@ -571,6 +571,11 @@ class Incidents:
             raise ValueError("invalid new incident window")
         clause="first_at>=? AND first_at<?" if new_only else "last_at>=? AND first_at<?"
         params = [start, end]
+        if windows is not None:
+            clause += """ AND EXISTS (SELECT 1 FROM json_each(?) w
+                WHERE controller=json_extract(w.value,'$[0]')
+                AND first_at>=json_extract(w.value,'$[1]') AND first_at<json_extract(w.value,'$[2]'))"""
+            params.append(json.dumps(windows))
         if controller:
             clause += " AND controller=?"
             params.append(controller)
@@ -620,7 +625,7 @@ class Incidents:
                 result.append(item)
         return {"rows":result,"total":total,"page":page,"size":size,"scope":"radio_quality_observations","service_impact":"unverified"}
 
-    def list_as_of(self, at, page=1, status="all", size=50, *, controller=""):
+    def list_as_of(self, at, page=1, status="all", size=50, *, controller="", windows=None):
         """Return retained incident revisions recorded through the inclusive cutoff.
 
         last_at is the selected event time. An unchanged sample has no event.
@@ -648,6 +653,9 @@ class Incidents:
                 FROM rf_incident_events e
                 JOIN rf_incidents i ON i.incident_id=e.incident_id
                 WHERE i.first_at<=:at AND (:controller='' OR i.controller=:controller)
+                  AND (:windows IS NULL OR EXISTS (SELECT 1 FROM json_each(:windows) w
+                       WHERE i.controller=json_extract(w.value,'$[0]')
+                       AND i.first_at>=json_extract(w.value,'$[1]') AND i.first_at<json_extract(w.value,'$[2]')))
                 WINDOW timeline AS (
                     PARTITION BY e.incident_id ORDER BY e.revision
                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
@@ -683,7 +691,7 @@ class Incidents:
         """
         fields = ("incident_id", "ap_name", "controller", "band", "first_at", "last_at",
                   "persistent_at", "ended_at", "state", "revision", "evidence")
-        params = {"at": at, "status": status, "size": size, "offset": (page - 1) * size, "controller": controller}
+        params = {"at": at, "status": status, "windows": json.dumps(windows) if windows is not None else None, "size": size, "offset": (page - 1) * size, "controller": controller}
         result = []
         # A single WAL-aware read sees one committed snapshot throughout the
         # statement. Historical work must not occupy the telemetry writer lock.

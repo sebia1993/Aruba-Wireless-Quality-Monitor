@@ -143,6 +143,13 @@ class RestrictedTLS(AWQMHTTPServer):
             finally:self.capacity.release()
 
 def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_deadline=30,maintenance_status=None,interests=None,service_targets=None,workers=None,display_groups=None,display_group_error=False,ap_loss=None,ap_group_loss=None,ap_loss_events=None,ap_intermittent=None,ap_intermittent_events=None,wlc_site_names=None,wlc_site_error=False,wlc_note_proofs=None,command_timeline=None,ap_flap_timeline=None,service_config=None):
+    def excluded_managers():
+        # Existing role evidence is local. Never ask a worker to run a probe on a read.
+        from .hang_roles import MM
+        return {t.id for t in service_targets or ()
+                if (gate := getattr((workers or {}).get(t.id), "role_gate", None)) is not None
+                and gate.status(t.id, t.ip).get("role") == MM}
+
     notifications=Notifications(view,auth,cfg,stop)
     capacity = Capacity(view.store.root) if getattr(view, "store", None) is not None else None
     _v15_lock = threading.RLock()
@@ -539,6 +546,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                          controller_status=svc_status, registered_controllers=reg_ids,
                                          capacity=capacity if s.role == "admin" else None, show_path=s.role == "admin",
                                          ap_note_ref=ap_note_ref)
+                        if getattr(active_view, "observation_scope", None) is not None:
+                            return result
                         if expected and s.role in ("operator", "admin"):
                             result.update(ap_stability_api.overview(active_view, filters, admin=s.role=="admin"))
                         if service_config is not None and s.role in ("operator", "admin"):
@@ -551,6 +560,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             outputs.append({"id": target.id, "schedule": plan() if callable(plan) else None})
                         return {"source": "service", "controllers": outputs}
                     rf_ctx = {
+                        "excluded_managers": excluded_managers,
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
@@ -584,7 +594,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               path.path=="/api/observations/aps" and expected and interests is not None
                                               and s.role in ("operator","admin") else None,
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                                              rf_context=rf_ctx if path.path.startswith("/api/rf/") or path.path=="/api/radios" else None,
+                                              rf_context=rf_ctx,
                                               command_periods=command_periods,
                                               ap_client_surge=ap_client_surge if path.path in (
                                                   "/api/observations/aps", "/api/observations/ap",
@@ -623,6 +633,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                     "/api/incidents/manual-investigation.html","/api/admin/cl02-history.csv","/api/admin/cl02-history.html",
                                     "/api/rf/export.xlsx","/api/rf/export.html","/api/rf/export.csv"):
                     rf_ctx = {
+                        "excluded_managers": excluded_managers,
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
@@ -630,7 +641,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     event,target,render=prepare_export(
                         self.path,s.role,view,self._query,
                         host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                        rf_context=rf_ctx if path.path.startswith("/api/rf/") else None,
+                        rf_context=rf_ctx,
                     )
                     audit.record(s.username,event,target)
                     self._attachment(render())
@@ -783,6 +794,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if not hmac.compare_digest(d["csrf"],s.csrf):
                         self._json(403,{"error":"invalid_request"});return
                     rf_ctx = {
+                        "excluded_managers": excluded_managers,
                         "display_groups": display_groups or {},
                         "display_group_error": bool(display_group_error),
                         "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
@@ -790,7 +802,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     event,target,render=prepare_export(
                         d["source"],s.role,view,self._query,
                         host_source="service",manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
-                        rf_context=rf_ctx if d["source"].startswith("/api/rf/") else None,
+                        rf_context=rf_ctx,
                     )
                     audit.record(s.username,event,target)
                     job_id=self.server.report_jobs.submit(self._report_owner(s),render)

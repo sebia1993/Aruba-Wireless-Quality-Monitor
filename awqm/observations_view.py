@@ -464,7 +464,8 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         bss_vals = [b["bss_clients"] for b in ap_bsses if isinstance(b.get("bss_clients"), int)]
 
         move = owner_refs.get(physical)
-        current_owners = reference_owners.get(physical)
+        conflict = physical in getattr(view, "outside_owner_conflicts", ())
+        current_owners = None if conflict else reference_owners.get(physical)
         move_ref = (
             {"from": move[0], "to": move[1], "observed_at": move[2], "reference_only": True}
             if move and current_owners == {move[1]} and controller == move[1]
@@ -472,7 +473,7 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         )
         physical_records.append({
             "_wlc_move_reference": move_ref,
-            "_loss_owner": controller if loss_owners.get(physical) == {controller} else None,
+            "_loss_owner": controller if not conflict and loss_owners.get(physical) == {controller} else None,
             "_client_surge_owner": controller if (include_client_surge and current_owners == {controller}
                                                     and freshest["freshness"] == "observed") else None,
             "physical_id": physical,
@@ -701,6 +702,49 @@ def _filtered_ap_statistics(rows):
                 "average":totals[field]/counts[field] if counts[field] else None, "max":maximums[field]}
         for field in _AP_STATS_METRICS
     }}
+
+
+def down_inventory(cache, *, source, controller="", query="", page=1, size=50, mode="current"):
+    """Count physical devices separately from reports. Opaque keys stay on this side of HTTP."""
+    validate_filters(controller, "")
+    page, size = _parse_page_args(page, size, limit=200)
+    if mode not in ("current", "hour"):
+        raise ValueError("invalid Down inventory interval")
+    threshold = 3600 if mode == "hour" else 0
+    text = _validate_query(query).strip().casefold()
+    lookup = (cache or {}).get("down_inventory") if source == "desktop" else None
+    slots = [s for s in (cache or {}).get("slots", {}) if not controller or s == controller]
+    by_ap, missing, observed = {}, [], {}
+    count = 0
+    for slot in slots:
+        try:
+            snapshot = lookup(slot) if callable(lookup) else None
+        except (OSError, RuntimeError, ValueError):
+            snapshot = None
+        if snapshot is None:
+            missing.append(slot)
+            continue
+        rows, stamp = snapshot
+        observed[slot] = stamp
+        for identity, name, elapsed in rows:
+            if elapsed < threshold or (text and text not in name.casefold() and text not in slot.casefold()):
+                continue
+            by_ap.setdefault(identity, []).append((elapsed, name, slot, stamp))
+            count += 1
+    visible = []
+    for reports in by_ap.values():
+        elapsed, name, slot, stamp = max(reports)
+        visible.append({"ap_name": name, "controller": slot, "elapsed_seconds": elapsed,
+                        "observed_at": stamp, "controllers": sorted({r[2] for r in reports}),
+                        "report_count": len(reports)})
+    visible.sort(key=lambda r: (-r["elapsed_seconds"], r["ap_name"].casefold(), r["controller"]))
+    offset = (page - 1) * size
+    status = ("unsupported" if not callable(lookup) else "unavailable" if not observed
+              else "partial" if missing else "complete")
+    return {"source": source, "available": bool(observed), "status": status, "missing": missing,
+            "observed_at": observed, "minimum_seconds": threshold, "page": page, "size": size,
+            "total": len(visible) if observed else None, "report_count": count if observed else None,
+            "rows": visible[offset:offset + size], "field_validated": False}
 
 
 def _inventory_ap_panel(cache, *, lookup_key, controller, query, size, page, threshold, compatible):
