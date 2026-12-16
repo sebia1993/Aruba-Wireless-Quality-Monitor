@@ -179,20 +179,37 @@ class DesktopCommandTests(unittest.TestCase):
         self.assertEqual(counts["delayed"], 3)  # missed CPU, Radio and first association
 
     def test_kst_quiet_transition_retains_long_periods_across_subsequent_rounds(self):
-        policy = CollectionPolicy(holidays=("2026-12-17",))
-        for day, offsets in ((16, [0, 60, 120, 240, 360, 480, 600, 720]),
-                             (17, [0, 120, 240, 360, 480, 600, 720])):
-            start = int(datetime(2026, 12, day, 16, 59, tzinfo=KST).timestamp())
-            reports, calls = self.run_rounds(len(offsets), start=start, policy=policy)
-            self.assertEqual([t - start for t, _ in reports], offsets)
-            self.assertEqual([offsets[i] for i, cmd in calls if cmd == dm.CPU], list(range(0, 721, 120)))
-            self.assertEqual([offsets[i] for i, cmd in calls if cmd == dm.MEMORY], [0, 360, 720])
-            for i, (now, state) in enumerate(reports):
-                with self.subTest(day=day, offset=now-start):
-                    self.assertLessEqual(sum(cmd in dm._HEAVY_COMMANDS for n, cmd in calls if n == i), 1)
-                    self.assertEqual(command_summary(state["sources"], state["next_poll_at"] - 1)[1]["delayed"], 0)
-                    if now >= start + 240:
-                        self.assertEqual(_evaluate_device(state, now=now, interval=60, pending=False)[0], "ok")
+        for step in (60, 90, 120, 180):
+            policy = CollectionPolicy(holidays=("2026-12-17",), offhours_interval=step)
+            for day in (16, 17):
+                with self.subTest(day=day, step=step):
+                    start = int(datetime(2026, 12, day, 16, 59, tzinfo=KST).timestamp())
+                    offsets = list(range(0, 11 * step, step))
+                    if day == 16 and step > 60:
+                        offsets.insert(1, 60)  # Policy changes here, without a CLI round.
+                    reports, calls = self.run_rounds(len(offsets), start=start, policy=policy)
+                    self.assertEqual([t - start for t, _ in reports], offsets)
+                    for name, first, period in ((dm.CPU, 0, 1), (dm.RADIO, 0, 1), (dm.ACTIVE, 0, 2),
+                                                (dm.MEMORY, 0, 3), (dm.INVENTORY, 0, 10),
+                                                (dm.ASSOCIATION, 1, 5), (dm.BSS, 2, 5)):
+                        self.assertEqual([offsets[i] for i, cmd in calls if cmd == name],
+                                         [n * step for n in range(first, 11, period)], name)
+                    for i, (now, state) in enumerate(reports):
+                        self.assertLessEqual(sum(cmd in dm._HEAVY_COMMANDS for n, cmd in calls if n == i), 1)
+                        self.assertEqual(command_summary(state["sources"], state["next_poll_at"] - 1)[1]["delayed"], 0)
+                        if now >= start + 2 * step:
+                            self.assertEqual(_evaluate_device(state, now=now, interval=60, pending=False)[0], "ok")
+
+    def test_custom_quiet_cadence_does_not_admit_an_early_refresh(self):
+        at = datetime(2026, 12, 16, 17, 0, tzinfo=KST).timestamp()
+        for seconds in (60, 90, 120, 180):
+            with self.subTest(seconds=seconds), patch.object(dm.time, "time", return_value=at):
+                monitor = dm.DeviceMonitor(collection_policy=CollectionPolicy(offhours_interval=seconds))
+                self.addCleanup(monitor.close)
+                slot = dm._Slot()
+                slot.session = object()
+                mode = monitor._manual_refresh_state_locked(slot, {"running": True})["state"]
+                self.assertEqual(mode, "quiet_schedule" if seconds > 60 else "ready")
 
     def test_quiet_schedule_uses_poll_slots_for_pre_cpu_eligibility_and_heavy_collisions(self):
         for minute, cpu_seconds in ((59, .2), (58, 0), (57, .2)):

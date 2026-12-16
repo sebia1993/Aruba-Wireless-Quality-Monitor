@@ -1543,7 +1543,7 @@ class DeviceMonitor:
         elif slot.session is None or slot.poll_inflight or state.get("current_command") is not None:
             mode="collecting"
         else:
-            mode="quiet_schedule" if self._collection_factor() == 2 else ("cooldown" if left else "ready")
+            mode="quiet_schedule" if self._collection_factor() > 1 else ("cooldown" if left else "ready")
         return {"state":mode,"cooldown_seconds":left}
 
     def request_poll(self, id):
@@ -2398,7 +2398,7 @@ class DeviceMonitor:
                 if history.last_heavy_round is not None:
                     heavy_until = max(heavy_until, history.last_heavy_round + interval)
             quiet_until = 0
-            if factor == 2 and command in history.last_regular_start:
+            if factor > 1 and command in history.last_regular_start:
                 quiet_until = history.last_regular_start[command] + period(command)
             return max(due.get(command, 0), history.isolation.until(command), degraded_until, heavy_until, quiet_until)
 
@@ -3102,13 +3102,14 @@ class DeviceMonitor:
                     }
             # A regular deadline can cross into KST quiet hours. Re-evaluate
             # before collecting so a queued manual refresh cannot undo it.
-            if not once and self._collection_factor() == 2:
-                quiet_deadline = now + 2 * self._interval
+            if not once and (quiet_factor := self._collection_factor()) > 1:
+                quiet_interval = quiet_factor * self._interval
+                quiet_deadline = now + quiet_interval
                 delay = quiet_deadline - time.monotonic()
                 if delay > 0 and not stopped.is_set():
                     quiet_poll = time.time() + delay
                     # Reproject existing assignments at the new cadence.
-                    factor, interval = 2, 2 * self._interval
+                    factor, interval = quiet_factor, quiet_interval
                     slots = display_slots(quiet_deadline)
                     projected = []
                     for src in sources:
