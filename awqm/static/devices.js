@@ -1773,7 +1773,11 @@ $("wizard-manual").addEventListener("click", () => {
 });
 $("stop").addEventListener("click",()=>act({action:"stop",id:selected},"조회 중지를 요청했습니다."));
 $("remove").addEventListener("click",()=>{
-  if(active() && confirm(deviceName(active())+" 장비 등록을 삭제할까요?")) act({action:"remove",id:selected},"장비 등록을 삭제했습니다.");
+  const slot=active(), revision=snapshot?.observation_scope_revision;
+  if(!slot?.profile || !Number.isSafeInteger(revision))return;
+  const {id,host}=slot.profile;
+  if(confirm(deviceName(slot)+" ("+host+") 장비 등록을 삭제할까요?"))
+    act({action:"remove",id,host,revision},"장비 등록을 삭제했습니다.");
 });
 $("append-devices").addEventListener("click",()=>{
   if(!snapshot||busy||edited||snapshot.handoff_pending||!snapshot.slots.length)return;

@@ -1386,7 +1386,14 @@ class DeviceWeb:
                 self.operations.record("desktop_collection_stopped", "all")
                 return {"ok": True, "stopped": True}
             if action in ("stop", "remove"):
-                if not isinstance(id, str) or id not in self._saved() or set(data) != {"action", "id"}:
+                profile = self._saved().get(id) if type(id) is str else None
+                if profile is None:
+                    raise ValueError("장비 요청을 확인하세요.")
+                if action == "remove" and set(data) == {"action", "id", "host", "revision"}:
+                    if (type(data["revision"]) is not int or data["revision"] != self.observation_scope_revision
+                            or data["host"] != profile.host or self.handoff_pending):
+                        raise ValueError("등록 장비가 바뀌었습니다. 최신 목록에서 삭제할 장비를 다시 선택하세요.")
+                elif set(data) != {"action", "id"}:
                     raise ValueError("장비 요청을 확인하세요.")
                 if self._exception_probe is not None and self._exception_probe[0]==id:
                     self._cancel_exception_probe()
