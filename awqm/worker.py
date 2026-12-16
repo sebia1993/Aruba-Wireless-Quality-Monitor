@@ -69,7 +69,7 @@ from .selected_history import capture as capture_selected_history, Receipt
 from .radio_observation_status import RADIO_COMMAND, RADIO_PIPELINE_COMMANDS
 from .client_count_aggregation import ASSOCIATION_COMMAND
 
-TRACKED_PIPELINE_COMMANDS = RADIO_PIPELINE_COMMANDS + (ASSOCIATION_COMMAND,) + CLUSTER_COMMANDS
+TRACKED_PIPELINE_COMMANDS = RADIO_PIPELINE_COMMANDS + (ASSOCIATION_COMMAND, "show ap bss-table", MEMORY) + CLUSTER_COMMANDS
 _AP_SURGE_INVENTORY = "show ap database long"
 _AP_SURGE_ACTIVE = "show ap active details"
 _AP_SURGE_TRACKED = frozenset(("show cpuload", _AP_SURGE_INVENTORY, _AP_SURGE_ACTIVE, ASSOCIATION_COMMAND))
@@ -225,6 +225,8 @@ class ControllerWorker:
         self.command_attempts={}
         self.protection_skips={}
         self.desktop_schedule={}
+        self._first_command_due = {}
+        self._command_time_errors = set()
         self.radio_sample_interval=None
         self.radio_previous_success_at=None
         self.radio_pipeline_snapshot=self._build_radio_pipeline_locked()
@@ -316,10 +318,50 @@ class ControllerWorker:
             self.blocked = None
             self.next_connect = self.clock()
         return self.role_gate.status(self.controller,self.role_ip)
+    def _command_sources_locked(self, mono, wall):
+        """Redacted lock-free projection. Only configured base commands are counted."""
+        labels = {"show cpuload": "CPU", RADIO_COMMAND: "Radio", "show ap active details": "활성 AP",
+                  "show ap database long": "AP 목록", ASSOCIATION_COMMAND: "단말",
+                  "show ap bss-table": "SSID / BSSID", MEMORY: "메모리"}
+        connected = self.session is not None and not self.blocked and not self.schedule.paused
+        for cmd, label in labels.items():
+            poll = self.schedule.polls.get(cmd)
+            if poll is None:
+                yield {"command": cmd, "label": label, "status": "disabled"}
+                continue
+            out, good = self.outcomes.get(cmd), self.latest.get(cmd)
+            current = out is not None and out.generation == self.generation
+            last_ok = good is not None and good.generation == self.generation
+            status = out.status if current or (cmd in self.disabled and out is not None) else "not_run"
+            if status == "success":
+                status = "parsed"
+            skip = self.protection_skips.get(cmd)
+            if (skip and skip[2] == self.generation and status in ("not_run", "parsed")
+                    and skip[1] in ("cpu_protection", "budget_deferred")):
+                status = skip[1]
+            attempt = self.command_attempts.get(cmd)
+            period = self.schedule.interval(poll, mono)
+            due = self.schedule.due.get(cmd)
+            due = wall + due - mono if connected and due is not None and isfinite(due) else None
+            # Service initially assigns every command to the same tick. A first
+            # slot has one effective period to complete serially. Do not roll it
+            # forward when a protection or budget rule defers the assignment.
+            deadline = due if last_ok else self._first_command_due.get(cmd)
+            reason = (out.diagnostics or {}).get("reason_code") if current else None
+            yield {"command": cmd, "label": label, "status": status,
+                   "reason_code": reason if reason in PARSE_REASON_LABELS else None,
+                   "last_attempt_at": attempt[0] if attempt else None,
+                   "last_success_at": good.observed_at if good else None,
+                   "attempted_in_run": bool(attempt and attempt[1] == self.generation),
+                   "success_in_run": last_ok, "clock_regressed": cmd in self._command_time_errors,
+                   "next_due_at": due, "scheduled_at": deadline, "period_seconds": period,
+                   "blocked_by_transport": not connected and bool(self.failures)}
+
     def _build_radio_pipeline_locked(self):
         """Build an immutable snapshot of Radio pipeline tracking for lock-free engine reads."""
         now_mono=self.clock()
         now_wall=int(self.wall())
+        self.collection_sources = tuple(self._command_sources_locked(now_mono, now_wall))
         commands={}
         for cmd in RADIO_PIPELINE_COMMANDS:
             outcome=self.outcomes.get(cmd)
@@ -514,6 +556,12 @@ class ControllerWorker:
                 and not (skipped and skipped[2] == r.generation and skipped[0] >= prior.observed_at)
                 else None
             )
+        prior = self.outcomes.get(name)
+        if name in TRACKED_PIPELINE_COMMANDS:
+            if prior is not None and prior.observed_at > wall_now:
+                self._command_time_errors.add(name)
+            else:
+                self._command_time_errors.discard(name)
         self.outcomes[name]=r
         self.cluster_capture_runs.pop(name, None)
         if name in TRACKED_PIPELINE_COMMANDS:
@@ -862,6 +910,11 @@ class ControllerWorker:
                     self._daily_cpu_key=key
                 self.generation+=1
                 self.schedule.reconnect(self.clock())
+                connected_at = int(self.wall())
+                self._first_command_due = {
+                    command: connected_at + self.schedule.interval(poll, self.schedule.due[command])
+                    for command, poll in self.schedule.polls.items() if command not in self.disabled
+                }
                 for k in self.disabled:self.schedule.due[k]=float("inf")
             if self.enable_cluster:
                 # Only the coordinator-selected representative may execute

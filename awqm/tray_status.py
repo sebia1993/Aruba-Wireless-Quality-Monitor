@@ -216,6 +216,28 @@ def _evaluate_device(
     if not sources:
         return ("starting", "awaiting_first_observation", "첫 관측 대기", None)
 
+    if dev.get("collection_role") == "unknown":
+        return ("warning", "role_unknown", "역할 미확인", None)
+    counts = dev.get("command_summary")
+    if dev.get("collection_role") in ("wlc", "mm") and now is not None and counts:
+        required = (CPU,) if dev["collection_role"] == "mm" else BASIC_COMMANDS
+        base = [src for src in sources if isinstance(src, dict) and src.get("command") in (*required, "show memory")]
+        if not set(required).issubset(src["command"] for src in base):
+            return ("warning", "metadata_incomplete", "상태 미확인", None)
+        if counts["failed"]:
+            failure = next(s for s in sources if s["display_state"] == "failed")
+            return ("warning", failure["status"], "일부 수집 실패", None)
+        if counts["clock"]:
+            return ("warning", "clock_unverified", "시각 확인 필요", None)
+        if counts["held"]:
+            return ("warning", "collection_held", "수집 보류", None)
+        if counts["delayed"] or dev.get("stale"):
+            return ("warning", "command_stale", "갱신 지연", None)
+        if counts["scheduled"] or counts["unknown"]:
+            return ("starting", "awaiting_first_observation", "첫 관측 대기", None)
+        latest = max((s["last_success_at"] for s in base if s["display_state"] == "ok"), default=None)
+        if latest is not None:
+            return ("ok", "healthy", "수집 정상", latest)
     source_by_cmd: dict[str, dict[str, Any]] = {}
     for item in sources:
         if isinstance(item, dict):

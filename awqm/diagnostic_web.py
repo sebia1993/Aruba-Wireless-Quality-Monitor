@@ -10,7 +10,7 @@ from email.message import Message
 from http import HTTPStatus
 from io import BytesIO
 from types import SimpleNamespace
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from http.cookies import SimpleCookie,CookieError
 from urllib.parse import urlsplit,parse_qs,quote
 from .auth import Auth,AuthBusy,AuthDenied,ArubaVerifier,ReauthenticationDenied
@@ -32,7 +32,7 @@ from .operations import OperationConflict,OperationRejected
 from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .notifications import Notifications,Busy as NotificationBusy
 from wsproto.utilities import LocalProtocolError,RemoteProtocolError
-from .http_bounds import BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
+from .http_bounds import AWQMHTTPServer,BoundedWSGIDispatcher,ConnectionDeadline,HeaderBudget
 from .internal_diagnostics import record_suppressed_exception
 from .user_interests import UserInterests,InterestRejected
 from .ap_alias_backup import decode_alias_backup, encode_alias_backup
@@ -85,7 +85,7 @@ class CoordinatedVerifier:
             finally:self.gate.lock.release()
         finally:w.lock.release()
 
-class RestrictedTLS(ThreadingHTTPServer):
+class RestrictedTLS(AWQMHTTPServer):
     daemon_threads=False
     block_on_close=True
     request_queue_size=32
@@ -507,8 +507,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                 planned_st = getattr(w, "planned_maintenance_status", None)
                                 cpu_display = getattr(w, "cpu_display_snapshot", None)
                                 peak, routine_cpu = cpu_display() if callable(cpu_display) else (None, None)
+                                command_sources = getattr(w, "collection_sources", ())
+                                if not isinstance(command_sources, tuple):
+                                    command_sources = ()
+                                cpu_period = next((item.get("period_seconds") for item in command_sources
+                                                   if item.get("command") == "show cpuload"), None)
                                 svc_status.append({
                                     "id": target.id,
+                                    "sources": command_sources,
+                                    "cpu_interval_seconds": int(cpu_period) if cpu_period else None,
                                     "collection_success": rate() if callable(rate) else None,
                                     "collection_timeline": timeline() if callable(timeline) else None,
                                     "collection_schedule_summary": sched_sum() if callable(sched_sum) else None,

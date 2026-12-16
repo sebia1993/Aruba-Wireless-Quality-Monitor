@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import math
 import secrets
+from sqlite3 import Error as SqliteError
 import logging
 from collections import deque
 from types import MappingProxyType
@@ -28,6 +29,7 @@ from .ap_stability import (
 from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_diagnostics
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
+from .command_status import TIMING_FIELDS, command_summary
 from .collection_owner import CollectionBusy, local_collection_lease
 from .collection_policy import (
     CollectionPolicy,
@@ -391,6 +393,12 @@ class _ObservationHistory:
     last_regular_start: dict = field(default_factory=dict)
     last_heavy_attempt: dict = field(default_factory=dict)
     heavy_due: dict = field(default_factory=dict)
+    # Independent of retained observations and load protection. These fields
+    # describe only the current execution, not a previous run with the same key.
+    display_due: dict = field(default_factory=dict)
+    display_attempts: set = field(default_factory=set)
+    display_successes: set = field(default_factory=set)
+    display_clock_errors: set = field(default_factory=set)
     last_heavy_round: float | None = None
     partial: set = field(default_factory=set)
     inventory_at_active: set = field(default_factory=set)
@@ -417,9 +425,21 @@ def _preflight_checks(session, stopped, *, wireless=False):
     return {"paging":paging if isinstance(paging,str) and paging in _PREFLIGHT_PAGING else "unknown",**checks}
 
 
-def _observation_status(outcomes, cpu, transport_failed):
+def _observation_status(outcomes, cpu, transport_failed, role="wlc"):
     if transport_failed:
         return "관측 중단 · CLI 통신 실패"
+    if role == "unknown":
+        return "역할 미확인 · 무선 관측 보류"
+    if role == "mm":
+        primary = outcomes.get(CPU, {}).get("status")
+        if primary != "parsed" or cpu is None:
+            return "부분 관측 · CPU " + OUTCOMES.get(primary, "미확인")
+        if cpu >= 70:
+            return "관측 보류 · CPU 보호"
+        memory = outcomes.get(MEMORY, {}).get("status", "not_run")
+        if memory not in ("disabled", "parsed"):
+            return "부분 관측 · 메모리 " + OUTCOMES.get(memory, "미확인")
+        return "정상 관측"
     if cpu is None or cpu >= 70:
         return "무선 관측 보류 · CPU 보호"
     wireless = [outcomes.get(cmd, {}).get("status") for cmd in SOURCE_LABELS if cmd != CPU]
@@ -885,6 +905,8 @@ class DeviceMonitor:
                     "last_success_at": src.get("last_success_at"),
                     "last_attempt_at": src.get("last_attempt_at"),
                     "next_due_at": src.get("next_due_at"),
+                    "run_id": src.get("run_id"),
+                    **{k: src.get(k) for k in TIMING_FIELDS},
                 }
                 for src in raw_sources
                 if isinstance(src, dict)
@@ -902,6 +924,7 @@ class DeviceMonitor:
                 "connection": state.get("connection", "미연결"),
                 "cli": state.get("cli", "미실행"),
                 "observation": state.get("observation", "첫 관측 대기"),
+                "collection_role": state.get("collection_role"),
                 "observed_at": state.get("observed_at"),
                 "current_command": state.get("current_command"),
                 "retry_at": state.get("retry_at"),
@@ -980,8 +1003,15 @@ class DeviceMonitor:
         if not self._lock.acquire(blocking=blocking):
             return None
         try:
+            devices = self._tray_metadata_locked(tuple(ids))
+            now = time.time()
+            for row in devices:
+                if row.get("collection_role"):
+                    for source in row["sources"]:
+                        source.pop("run_id", None)
+                    row["sources"], row["command_summary"] = command_summary(row["sources"], now)
             return {
-                "devices": self._tray_metadata_locked(tuple(ids)),
+                "devices": devices,
                 "ownership": self._ownership_state_locked(),
                 "interval": self._interval,
                 "closed": self._closed,
@@ -1997,6 +2027,10 @@ class DeviceMonitor:
                                 identity_changed = True
                             history = _ObservationHistory()
                             self._histories[id] = (identity, history)
+                        history.display_attempts.clear()
+                        history.display_successes.clear()
+                        history.display_due.clear()
+                        history.display_clock_errors.clear()
                 if identity_changed and self.captures is not None:
                     self.captures.invalidate_owner(id)
                 verified_key = key
@@ -2136,14 +2170,18 @@ class DeviceMonitor:
             login.set_result("cancelled")
 
     def _wlc_commands_enabled(self, profile):
-        """Without a verified role read, limit the round to resource checks."""
+        return self._collection_role(profile) == "wlc"
+
+    def _collection_role(self, profile):
+        """Never infer a confirmed MM from a failed role lookup."""
         if self._role_policy is None:
-            return True
+            return "wlc"
         try:
-            return self._role_policy(profile) == "wlc"
-        except (OSError, RuntimeError, ValueError) as exc:
+            role = self._role_policy(profile)
+            return role if role in ("wlc", "mm") else "unknown"
+        except (OSError, RuntimeError, SqliteError, ValueError) as exc:
             record_suppressed_exception("device_monitor.role_policy", exc)
-            return False
+            return "unknown"
 
     def _poll(self, profile, session, stopped, once, history=None, *, capture=None, detail=None,
               identity_epoch=None, request_token=None):
@@ -2186,7 +2224,13 @@ class DeviceMonitor:
             return max(due.get(command, 0), history.isolation.until(command), degraded_until, heavy_until, quiet_until)
 
         def command_started(command):
-            history.attempts[command] = time.time()
+            wall = time.time()
+            if wall < history.attempts.get(command, 0):
+                history.display_clock_errors.add(command)
+            else:
+                history.display_clock_errors.discard(command)
+            history.attempts[command] = wall
+            history.display_attempts.add(command)
             with self._lock:
                 started_mono[command] = time.monotonic()
                 if not once and (command in PERIODS or command == MEMORY):
@@ -2221,7 +2265,8 @@ class DeviceMonitor:
             if not once and not history.heavy_due:
                 history.heavy_due.update(
                     (name, now + index*interval) for index,name in enumerate(_HEAVY_ORDER))
-            wireless = self._wlc_commands_enabled(profile)
+            role = self._collection_role(profile)
+            wireless = role == "wlc"
             if not wireless:
                 # MM(Mobility Master): run only connectivity/hostname/CPU(+memory) checks;
                 # exclude WLC AP/Radio/client/cluster commands.
@@ -2252,6 +2297,9 @@ class DeviceMonitor:
             if memory_enabled and was_memory_enabled is False:
                 due.pop(MEMORY,None)
                 outcomes.pop(MEMORY,None)
+                history.display_attempts.discard(MEMORY)
+                history.display_successes.discard(MEMORY)
+                history.display_due.pop(MEMORY, None)
             was_memory_enabled = memory_enabled
             try:
                 slow_link = self._wan_policy is not None and self._wan_policy(profile) is True
@@ -2265,6 +2313,13 @@ class DeviceMonitor:
                 # resource query ahead of commands that can use the rest of the round.
                 index = 2 if len(commands) > 1 and commands[1][0] == RADIO else 1
                 commands = (*commands[:index], LOCAL_MEMORY_POLL, *commands[index:])
+            # Pin first assignments before executing anything. A busy round or
+            # an early refresh must not slide the deadline forward indefinitely.
+            if not once:
+                wall_start = time.time()
+                for name in (*PERIODS, MEMORY):
+                    if (wireless or name in (CPU, MEMORY)) and not (name == MEMORY and not memory_enabled):
+                        history.display_due.setdefault(name, wall_start + max(0, command_due(name) - now))
             recent_run = None
             round_capture = capture
             if round_capture is None and self.captures is not None:
@@ -2373,6 +2428,9 @@ class DeviceMonitor:
                     continue
                 if result["status"] == "parsed":
                     history.partial.discard(name)
+                    if at[name] < history.complete_times.get(name, 0):
+                        history.display_clock_errors.add(name)
+                    history.display_successes.add(name)
                     history.complete_times[name] = at[name]
                     values[name] = readings[name]
                     times[name] = at[name]
@@ -2526,7 +2584,15 @@ class DeviceMonitor:
                                 record_suppressed_exception("device_monitor.finalize_diagnostics", exc)
                         else:
                             round_capture.finalize_diagnostics(cmd, diag)
+                omitted = (((diag or {}).get("structure") or {}).get("stage2") or {}).get("dropped_row_count")
                 sources.append(dict(command=cmd, label=label, status=status, rows=outcome.get("rows"),
+                                    attempted_in_run=cmd in history.display_attempts,
+                                    success_in_run=cmd in history.display_successes,
+                                    clock_regressed=cmd in history.display_clock_errors,
+                                    blocked_by_transport=failed_transport and status == "not_run",
+                                    omitted_rows=omitted if type(omitted) is int else None,
+                                    period_seconds=(period(cmd) * (2 if paging_hint and cmd in _HEAVY_COMMANDS else 1)
+                                                    if cmd in PERIODS or cmd == MEMORY else None),
                                     run_id=outcome.get("run_id"),
                                     reason_code=reason_code, diagnostics=diag,
                                     last_success_at=history.complete_times.get(cmd), last_attempt_at=history.attempts.get(cmd),
@@ -2618,6 +2684,11 @@ class DeviceMonitor:
                     if visible_outcomes.get(command, {}).get("status") not in ("disabled","configuration_unavailable","permission_denied","unsupported"):
                         source["next_due_at"] = wall + (max(deadline, command_due(command)) - published_at)
             if not once:
+                for source in sources:
+                    name = source["command"]
+                    if name in started_mono and source["status"] == "parsed":
+                        history.display_due[name] = source["next_due_at"]
+                    source["scheduled_at"] = history.display_due.get(name)
                 finish_wall = time.time()
                 source_next = {s["command"]: s.get("next_due_at") for s in sources if isinstance(s, dict)}
                 pol_ver = self._collection_policy.policy_version if self._collection_policy is not None else ""
@@ -2652,14 +2723,15 @@ class DeviceMonitor:
                         publish_reason="storage_error" if storage_failed else "",
                     )
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
-                           _observation_status(visible_outcomes, cpu, failed_transport))
+                           _observation_status(visible_outcomes, cpu, failed_transport, role))
             fields = dict(status=cli, cli=f"{cli} · {paging_hint}" if paging_hint else cli,
                           paging_status=paging_status if paging_hint else None, observed_at=observed_at,
                           cpu=cpu if (cpu is not None and not failed_transport) else None,
                           _routine_cpu=routine_cpu if not terminal else None,
                           memory=memory_state,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
-                          observation=observation, current_command=None, next_poll_at=next_poll, sources=sources,
+                          observation=observation, collection_role=role,
+                          current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)
             if not once:
                 key = getattr(session, "host_key_fingerprint", None)

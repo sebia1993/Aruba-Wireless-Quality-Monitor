@@ -145,7 +145,7 @@ function showDevicePanel(name, tab = "devices") {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   currentTab=tab;
-  for(const key of Object.keys(headings)) $(key).hidden=key!==name;
+  for(const key of Object.keys(headings)) $(key).hidden=key!==name || (unifiedShell && key==="overview");
   const settings = name === "settings";
   const legacy = name === "operations";
   $("settings").hidden = !settings || !["devices", "account"].includes(tab);
@@ -314,7 +314,7 @@ function renderControls() {
     }
   };
   applyToggle($("start"), true);
-  applyToggle($("overview-start"), false);
+  if (!unifiedShell) applyToggle($("overview-start"), false);
   applyToggle($("collection-start"), false);
   $("retry").disabled = blocked || edited || snapshot.testing || !active()?.profile || !active().can_start;
   renderExceptionControls(blocked);
@@ -809,13 +809,15 @@ function render() {
   groupEditor.sync();
   siteEditor.sync();
   renderTestResults();
-  const cards=$("cards");cards.replaceChildren();
-  if (!snapshot.slots.length) cards.append(el("p", "등록된 WLC가 없습니다."));
-  for(const s of snapshot.slots) {
-    const card=el("div");card.className="kpi";
-    card.append(el("strong",deviceName(s)),el("p",identityStatus(s)),el("p",connectionText(s)),el("p",observationText(s)));
-    const b=el("button","관측 보기");b.type="button";b.addEventListener("click",()=>{select(s.id);show("observations");});card.append(b);
-    cards.append(card);
+  if (!unifiedShell) {
+    const cards=$("cards");cards.replaceChildren();
+    if (!snapshot.slots.length) cards.append(el("p", "등록된 WLC가 없습니다."));
+    for(const s of snapshot.slots) {
+      const card=el("div");card.className="kpi";
+      card.append(el("strong",deviceName(s)),el("p",identityStatus(s)),el("p",connectionText(s)),el("p",observationText(s)));
+      const b=el("button","관측 보기");b.type="button";b.addEventListener("click",()=>{select(s.id);show("observations");});card.append(b);
+      cards.append(card);
+    }
   }
   syncDeviceMenus();
   const retentionField = $("raw-history-days");
@@ -926,6 +928,21 @@ function readRequest(table) {
   const common = {table, page, filters:observationFilters.effective(table)};
   return searchQuery ? {action:"search", query:searchQuery, ...common} : {action:"read", id:selected, ...common};
 }
+function headerState(data) {
+  const hc=data.header_control;
+  if (!hc || !["no_devices","stopped","running","handoff"].includes(hc.state)
+      || !Array.isArray(hc.controllers) || hc.device_count!==data.slots.length
+      || hc.controllers.length!==data.slots.length
+      || hc.controllers.some((c,i)=>c.id!==data.slots[i].id)
+      || (hc.state!=="handoff" && (hc.state==="no_devices")!==(data.slots.length===0))
+      || typeof hc.has_password!=="boolean" || !Number.isSafeInteger(data.observation_scope_revision)) return null;
+  return {
+    state:hc.state, revision:data.observation_scope_revision, has_password:hc.has_password,
+    remember:hc.remember, tray_paused:hc.tray_paused,
+    reboot_observation_active:hc.reboot_observation_active,
+    controllers:hc.controllers.map(({id,hostname,running,paused})=>({id,hostname,running,paused})),
+  };
+}
 async function refresh() {
   const table=$("table").value, order=++sequence;
   const request = readRequest(table);
@@ -962,6 +979,7 @@ async function refresh() {
     if (initial) firstSetup = !data.slots.length;
     window.awqmOperatorLocalCollection?.({
       seenAt:Date.now()/1000, interval:data.interval,
+      header_control:headerState(data),
       handoff:data.handoff_pending === true,
       testing:data.testing === true,
       slots:data.slots.map(({id,running,stale,connection,observed_at,current_command,retry_at,next_poll_at,can_start,isolated,last_transport_failure_at})=>({
@@ -1441,7 +1459,13 @@ if (!unifiedShell) $("device-nav").addEventListener("click", e => {
 if (unifiedShell) {
   window.awqmConfirmDiscardDeviceEdits = confirmDiscardSettings;
   window.awqmHasUnsavedDeviceDraft = () => Boolean(edited);
-  window.awqmDeviceApi = typeof api === "function" ? api : null;
+  window.awqmDeviceApi = async data => {
+    try { return await api(data); }
+    catch (error) {
+      if (error.sessionClosed) discardSession();
+      throw error;
+    }
+  };
   window.awqmRefreshDevices = typeof refresh === "function" ? (() => refresh()) : null;
   window.awqmDiagnosticsHelpers = {
     sourceStateText,
@@ -1510,7 +1534,8 @@ $("open-service-dashboard").addEventListener("click",openServiceDashboard);
 $("check-service-setup").addEventListener("click",checkServiceSetup);
 $("save").addEventListener("click", () => configure(false));
 $("start").addEventListener("click", () => toggleCollection(true));
-$("overview-start").addEventListener("click", () => toggleCollection(false));
+if (unifiedShell) $("overview-start").hidden=true;
+else $("overview-start").addEventListener("click", () => toggleCollection(false));
 $("retry").addEventListener("click", () => act({action:"test_one",id:selected}, "선택한 WLC의 연결 진단을 요청했습니다."));
 $("manual-wlc-refresh").addEventListener("click",()=>{
   const slot=active();

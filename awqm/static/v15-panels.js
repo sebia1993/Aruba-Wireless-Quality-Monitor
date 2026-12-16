@@ -869,39 +869,48 @@ window.AwqmV15Panels = (() => {
     if (focusEl && focusEl.isConnected) focusEl.focus({ preventScroll: true });
   }
 
+  const controlKeys = new WeakMap();
+  let headerPending = false;
+  async function sendHeaderAction(hc, data) {
+    if (headerPending) throw Error("요청 처리 중입니다.");
+    headerPending = true;
+    try {
+      return await window.awqmDeviceApi({...data, header_revision:hc.revision});
+    } finally {
+      try { await window.awqmRefreshDevices(); }
+      finally { headerPending = false; }
+    }
+  }
+
   function renderHeaderCollectionControl(host, opts = {}) {
     if (!host) return;
-    // Hide in NOC/kiosk mode or expired session.
-    if (opts.hidden || opts.view === "noc" || opts.kioskActive || opts.expired) {
+    if (opts.hidden || opts.view === "noc" || opts.kioskActive || opts.expired || (!desktopHost && !opts.isAdmin)) {
       host.hidden = true;
-      host.replaceChildren();
+      controlKeys.delete(host);
+      if (host.firstChild) host.replaceChildren();
       closeHeaderPopover();
       return;
     }
-
-    // Service mode: hide for operator; admin gets pause/resume popover via /api/admin/collection (never kills SCM).
+    const hc = opts.headerControl;
+    const state = hc?.state;
+    const key = desktopHost ? JSON.stringify(hc) : "service-admin";
+    host.hidden = false;
+    if (controlKeys.get(host) === key && host.firstElementChild) return;
+    closeHeaderPopover();
+    controlKeys.set(host, key);
     if (!desktopHost) {
-      if (!opts.isAdmin) {
-        host.hidden = true;
-        host.replaceChildren();
-        return;
-      }
-      host.hidden = false;
-      const key = "service-admin";
-      if (host.dataset.ctrlKey === key) return;
-      host.dataset.ctrlKey = key;
-      const b = btn("수집 제어 ▾", () => opts.onOpenServiceCollection?.(), "v15-header-btn");
-      b.id = "header-collection-action";
-      host.replaceChildren(b);
+      const control = btn("수집 제어 ▾", opts.onOpenServiceCollection, "v15-header-btn");
+      control.id = "header-collection-action";
+      host.replaceChildren(control);
       return;
     }
-
-    const hc = opts.headerControl || null;
-    const state = hc?.state || "stopped";
-    const renderKey = JSON.stringify([state, hc?.device_count || 0, hc?.running_count || 0, hc?.handoff_pending || false, hc?.has_password || false, hc?.reboot_observation_active || false]);
-    host.hidden = false;
-    if (host.dataset.ctrlKey === renderKey && host.firstElementChild) return;
-    host.dataset.ctrlKey = renderKey;
+    if (!hc) {
+      const wait = btn("상태 확인 중", null, "v15-header-btn");
+      wait.id = "header-collection-action";
+      wait.disabled = true;
+      host.replaceChildren(wait);
+      return;
+    }
 
     if (state === "no_devices") {
       const regBtn = btn("장비 등록", () => opts.onOpenDevices?.(), "v15-header-btn primary");
@@ -929,6 +938,7 @@ window.AwqmV15Panels = (() => {
 
     // Stopped / paused -> [▶ 점검 시작]
     const startBtn = btn("▶ 점검 시작", async () => {
+      if (headerPending) return;
       if (window.awqmHasUnsavedDeviceDraft?.()) {
         opts.onNotify?.("장비 및 계정 탭에 저장하지 않은 편집 초안이 있습니다. 먼저 저장하거나 취소한 뒤 점검을 시작하세요.");
         opts.onOpenDevices?.();
@@ -937,9 +947,8 @@ window.AwqmV15Panels = (() => {
       if (hc?.has_password || hc?.tray_paused) {
         startBtn.disabled = true;
         try {
-          await window.awqmDeviceApi?.({ action: "header_start" });
+          await sendHeaderAction(hc, { action: "header_start" });
           opts.onNotify?.("WLC 순차 점검을 시작했습니다.");
-          await window.awqmRefreshDevices?.();
         } catch (err) {
           opts.onNotify?.(err?.message || "점검 시작에 실패했습니다.");
         } finally {
@@ -961,7 +970,7 @@ window.AwqmV15Panels = (() => {
     pop.setAttribute("aria-label", "세션 비밀번호 입력 후 점검 시작");
 
     const form = el("form");
-    const userRow = el("p", `공통 조회 계정: ${hc?.username || "미등록"}`, "obs-note");
+    const userRow = el("p", "등록된 공통 조회 계정으로 점검합니다.", "obs-note");
     const pwLbl = el("label", "비밀번호 ");
     const pwInput = el("input");
     pwInput.type = "password";
@@ -987,12 +996,17 @@ window.AwqmV15Panels = (() => {
     form.append(el("h4", "세션 비밀번호 입력"), userRow, pwLbl, remLbl, status, btnRow);
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      if (headerPending || submit.disabled) return;
+      if (window.awqmHasUnsavedDeviceDraft?.()) {
+        status.textContent = "먼저 장비 설정을 저장하거나 취소하세요.";
+        return;
+      }
       const pw = pwInput.value;
       if (!pw) { status.textContent = "비밀번호를 입력하세요."; return; }
       submit.disabled = true;
       status.textContent = "순차 점검을 시작하는 중…";
       try {
-        await window.awqmDeviceApi?.({
+        await sendHeaderAction(hc, {
           action: "start_with_session_password",
           password: pw,
           remember: remInput.checked,
@@ -1000,7 +1014,6 @@ window.AwqmV15Panels = (() => {
         pwInput.value = "";
         closeHeaderPopover(anchorBtn);
         opts.onNotify?.("세션 비밀번호로 WLC 점검을 시작했습니다.");
-        await window.awqmRefreshDevices?.();
       } catch (err) {
         status.textContent = err?.message || "점검을 시작하지 못했습니다.";
         submit.disabled = false;
@@ -1049,7 +1062,7 @@ window.AwqmV15Panels = (() => {
       warn.append(el("p", "현재 수동 재부팅 AP의 복구 관찰이 진행 중입니다. 지금 수집을 중지하면 자동 복구 확인이 '결과 미확인'(전역 재부팅 잠금 유지)으로 남을 수 있습니다."));
       rebootConfirm = el("input");
       rebootConfirm.type = "checkbox";
-      const lbl = el("label", " 위 경고를 확인했으며 그래도 전체 점검을 중지합니다.");
+      const lbl = el("label", " 복구 관찰이 중단될 수 있음을 확인했습니다.");
       lbl.prepend(rebootConfirm);
       warn.append(lbl);
       pop.append(warn);
@@ -1063,7 +1076,7 @@ window.AwqmV15Panels = (() => {
       }
       stopAllBtn.disabled = true;
       try {
-        const res = await window.awqmDeviceApi?.({
+        const res = await sendHeaderAction(hc, {
           action: "stop_all",
           confirm_reboot_observation: Boolean(rebootConfirm?.checked),
         });
@@ -1074,7 +1087,6 @@ window.AwqmV15Panels = (() => {
         }
         closeHeaderPopover(anchorBtn);
         opts.onNotify?.("전체 WLC 점검을 중지하고 예약된 재시도를 취소했습니다.");
-        await window.awqmRefreshDevices?.();
       } catch (err) {
         status.textContent = err?.message || "점검 중지에 실패했습니다.";
         stopAllBtn.disabled = false;
@@ -1096,29 +1108,53 @@ window.AwqmV15Panels = (() => {
           const payload = c.paused
             ? { action: "resume_wlc", id: c.id }
             : { action: "pause_wlc", id: c.id, confirm_reboot_observation: Boolean(rebootConfirm?.checked) };
-          const res = await window.awqmDeviceApi?.(payload);
+          const res = await sendHeaderAction(hc, payload);
           if (res?.requires_reboot_confirmation) {
             status.textContent = res.warning || "재부팅 관찰 확인이 필요합니다.";
             actBtn.disabled = false;
             return;
           }
           closeHeaderPopover(anchorBtn);
-          await window.awqmRefreshDevices?.();
         } catch (err) {
           status.textContent = err?.message || "개별 WLC 제어에 실패했습니다.";
           actBtn.disabled = false;
         }
       });
+      li.dataset.controller = c.id;
       li.append(actBtn);
+      if (c.running) {
+        const stop = btn("점검 중지", async () => {
+          if (rebootConfirm && !rebootConfirm.checked) {
+            status.textContent = "재부팅 관찰 경고 확인란에 체크하세요.";
+            return;
+          }
+          stop.disabled = true;
+          try {
+            const result = await sendHeaderAction(hc, {
+              action:"header_stop_one", id:c.id, confirm_reboot_observation:Boolean(rebootConfirm?.checked)
+            });
+            if (result.requires_reboot_confirmation) {
+              status.textContent = "복구 관찰 경고를 확인해 주세요.";
+              return;
+            }
+            closeHeaderPopover(anchorBtn);
+            opts.onNotify?.(c.id + " 점검을 중지했습니다.");
+          } catch (err) {
+            status.textContent = err.message || "점검 중지에 실패했습니다.";
+          } finally { stop.disabled = false; }
+        }, "v15-header-btn warn");
+        stop.setAttribute("aria-label", c.id + " 점검 중지");
+        li.append(stop);
+      }
       ctrlList.append(li);
     }
 
     const footer = el("div", null, "panel-tools");
     footer.append(stopAllBtn, btn("닫기", () => closeHeaderPopover(anchorBtn)));
-    pop.append(status, footer, el("h5", "개별 WLC 일시 중지 / 재개"), ctrlList);
+    pop.append(status, footer, el("h5", "개별 WLC 중지 및 일시 중지 / 재개"), ctrlList);
 
     const rect = anchorBtn.getBoundingClientRect();
-    pop.style.top = Math.min(window.innerHeight - 260, rect.bottom + 6) + "px";
+    pop.style.top = Math.max(12, Math.min(window.innerHeight - 420, rect.bottom + 6)) + "px";
     pop.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - 360)) + "px";
     document.body.appendChild(pop);
     headerPop = pop;

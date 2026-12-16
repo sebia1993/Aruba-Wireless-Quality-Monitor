@@ -96,7 +96,16 @@ def verify(browser, server):
             assert not devices.monitor.requests
             # Starting/stopping routine collection is explicit and keeps the chosen filters.
             page.locator("[data-view=overview]").click()
-            page.locator("#overview-start").click()
+            expect(page.locator("#overview-start")).to_be_hidden()
+            action = page.locator("#header-collection-action")
+            expect(action).to_contain_text("점검 시작")
+            starts = []
+            page.on("request", lambda r: starts.append(1) if r.url.endswith("/api/desktop/devices")
+                    and r.post_data_json.get("action") == "header_start" else None)
+            action.evaluate("button => {button.click(); button.click();}")
+            expect(action).to_contain_text("점검 중지")
+            assert len(starts) == 1, starts
+            page.locator("#nav [data-view=observations]").click()
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
             expected_starts = [("WLC-1", False), ("WLC-2", False)]
             assert devices.monitor.requests == expected_starts

@@ -627,10 +627,10 @@ class DeviceWeb:
             blocking_reboots = 0
         running_count = sum(1 for e in entries if e.get("running"))
         paused_count = sum(1 for e in entries if e.get("collection_paused"))
-        if not entries:
-            hstate = "no_devices"
-        elif self.handoff_pending:
+        if self.handoff_pending:
             hstate = "handoff"
+        elif not entries:
+            hstate = "no_devices"
         elif running_count > 0 or self.batch is not None:
             hstate = "running"
         else:
@@ -1095,6 +1095,23 @@ class DeviceWeb:
         with self.lock:
             if self.closed:
                 raise RuntimeError("장비 모니터가 종료되었습니다.")
+            if "header_revision" in data and action in {
+                    "header_start", "start_with_session_password", "pause_wlc", "resume_wlc",
+                    "header_stop_one", "stop_all"}:
+                revision = data["header_revision"]
+                if type(revision) is not int or revision != self.observation_scope_revision or self.handoff_pending:
+                    raise ValueError("장비 구성이 변경되었습니다. 새 목록에서 다시 선택하세요.")
+                data = {k: v for k, v in data.items() if k != "header_revision"}
+                if action == "header_stop_one":
+                    profile = self._saved().get(data.get("id")) if type(data.get("id")) is str else None
+                    if not profile or set(data) != {"action", "id", "confirm_reboot_observation"}:
+                        raise ValueError("중지할 장비를 다시 선택하세요.")
+                    if data["confirm_reboot_observation"] is not True and any(
+                            not event.get("owner_wlc_id") or event["owner_wlc_id"] in (profile.id, profile.host)
+                            for event in self.operations.v15.control_ledger.blocking_actions()):
+                        return {"ok": False, "requires_reboot_confirmation": True}
+                    action = "stop"
+                    data = {"action": action, "id": profile.id}
             if self._paused_targets and action in ("configure_start", "start_all", "test_all", "test_one",
                                                    "test_wlc_exception", "retry_collection"):
                 raise ValueError("트레이에서 수집을 재개한 뒤 다시 시도하세요.")

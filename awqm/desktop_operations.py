@@ -17,6 +17,7 @@ from .ap_detail_host import READ as AP_DETAIL_READ, DESIGNATE as AP_DETAIL_DESIG
 from .display_settings import index_groups
 from .controller_maintenance import AUDIT_EVENTS, UNDO_AUDIT_EVENT, reported_remaining_seconds
 from .cli_response import sanitize_diagnostics
+from .command_status import TIMING_FIELDS
 from .diagnostic_exports import ExportDenied, prepare_export
 from .local_diagnostics import CPU, _safe_user_root
 from .service_config import safe_path
@@ -370,7 +371,7 @@ class DesktopOperations:
                 s_item = {
                     k: src.get(k) for k in (
                         "command", "label", "status", "rows", "reason_code",
-                        "last_success_at", "last_attempt_at", "next_due_at", "run_id",
+                        "last_success_at", "last_attempt_at", "next_due_at", "run_id", *TIMING_FIELDS,
                     )
                 }
                 s_item["stale"] = bool(src.get("stale"))
@@ -385,14 +386,18 @@ class DesktopOperations:
                     except Exception:
                         s_item["capture"] = None
                 safe_sources.append(s_item)
-            device_role = (
-                self.devices.profiles.device_role(prof)
-                if prof is not None and hasattr(self.devices.profiles, "device_role")
-                else "wlc"
-            )
+            try:
+                device_role = (
+                    self.devices.profiles.device_role(prof)
+                    if prof is not None and hasattr(self.devices.profiles, "device_role")
+                    else "wlc"
+                )
+            except (OSError, RuntimeError, SqliteError, ValueError):
+                device_role = "unknown"
             status.append({
                 "id": slot,
                 "device_role": device_role,
+                "collection_role": "unknown" if device_role == "unknown" else item.get("collection_role"),
                 "status": item.get("status"),
                 "connection": item.get("connection"),
                 "running": bool(item.get("running", False)),

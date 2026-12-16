@@ -9973,7 +9973,10 @@ if(unified){
     if(view==="noc")return leaveNoc();
     navigate("noc");
     const target=document.querySelector(".workspace-body");
-    target.requestFullscreen?.().catch(()=>{if(view==="noc")notice("전체 화면 권한이 없어 창 안에서 NOC 모드를 사용합니다.");});
+    target.requestFullscreen?.().then(()=>{
+      // Escape can navigate back while the browser is still entering fullscreen.
+      if ((expired || view!=="noc") && document.fullscreenElement===target) return document.exitFullscreen();
+    }).catch(()=>{if(view==="noc")notice("전체 화면 권한이 없어 창 안에서 NOC 모드를 사용합니다.");});
   };
   document.addEventListener("keydown",e=>{
     if(e.defaultPrevented||document.querySelector("dialog[open]")||detailRoute)return;
