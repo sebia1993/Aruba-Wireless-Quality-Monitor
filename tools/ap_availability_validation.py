@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from pathlib import Path
+import os
 import argparse
 import json
 import tempfile
@@ -118,27 +119,34 @@ def exercise(page, role):
     page.locator("#nav [data-view=settings]").click()
     page.locator("[data-settings-tab=quality]").click()
     settings = page.locator("#availability-settings")
-    expect(settings.get_by_label("장애 이력 보존일")).to_have_value("90")
+    expect(settings.get_by_label("장애 이력 보존일")).to_have_count(0)
     if role == "admin":
-        settings.get_by_label("장애 이력 보존일").fill("100")
         settings.get_by_label("관리자 상세 조회 허용").check()
         settings.get_by_label("의심 AP 자동 상세 진단").check()
-        settings.get_by_label("장애 데이터 자동 정리").check()
         settings.get_by_label("변경 사유").fill("합성 검증")
-        settings.get_by_role("button", name="정리 미리보기").click()
-        expect(settings).to_contain_text("미리보기 완료")
         settings.get_by_role("button", name="AP 설정 저장").click()
         expect(settings).to_contain_text("저장 완료")
+        expect(settings.get_by_label("의심 AP 자동 상세 진단")).to_be_checked()
+    elif role == "desktop":
+        expect(settings).to_contain_text("데스크톱 전체 알림")
+    page.locator("[data-settings-tab=data]").click()
+    retention = page.locator("#availability-retention")
+    expect(retention.get_by_label("장애 이력 보존일")).to_have_value("90")
+    if role == "admin":
+        retention.get_by_label("장애 이력 보존일").fill("100")
+        retention.get_by_label("장애 데이터 자동 정리").check()
+        retention.get_by_label("변경 사유").fill("독립 보관 정책 합성 검증")
+        retention.get_by_role("button", name="정리 미리보기").click()
+        expect(retention).to_contain_text("미리보기 완료")
+        retention.get_by_role("button", name="AP 보관 정책 저장").click()
+        expect(retention).to_contain_text("AP 보관 정책 저장 확인")
         page.reload()
         page.locator("#nav [data-view=settings]").click()
-        page.locator("[data-settings-tab=quality]").click()
-        expect(settings.get_by_label("장애 이력 보존일")).to_have_value("100")
-        expect(settings.get_by_label("의심 AP 자동 상세 진단")).to_be_checked()
-        expect(settings.get_by_label("장애 데이터 자동 정리")).to_be_checked()
+        page.locator("[data-settings-tab=data]").click()
+        expect(retention.get_by_label("장애 이력 보존일")).to_have_value("100")
+        expect(retention.get_by_label("장애 데이터 자동 정리")).to_be_checked()
     else:
-        expect(settings.get_by_label("장애 이력 보존일")).to_be_disabled()
-        if role == "desktop":
-            expect(settings).to_contain_text("데스크톱 전체 알림")
+        expect(retention.get_by_label("장애 이력 보존일")).to_be_disabled()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
 
 
@@ -155,7 +163,7 @@ def run():
         targets = (SimpleNamespace(id="WLC-1", ip="192.0.2.1"),)
         url, key = resources.enter_context(service_server(root / "service", view, service_targets=targets))
         pw = resources.enter_context(sync_playwright())
-        browser = pw.chromium.launch(args=["--ignore-certificate-errors-spki-list=" + key])
+        browser = pw.chromium.launch(executable_path=os.environ.get("AWQM_TEST_CHROMIUM"),args=["--ignore-certificate-errors-spki-list=" + key])
         resources.callback(browser.close)
         errors = []
         for role, width, height, mode in [

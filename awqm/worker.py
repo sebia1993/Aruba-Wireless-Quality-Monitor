@@ -675,6 +675,24 @@ class ControllerWorker:
     def collection_success(self):
         return self._collection_success.snapshot(self.clock())
 
+    def service_cadence_readback(self, *, slot, host, saved_version, saved_at, now):
+        """Read current Service schedule and one recent routine Radio completion only."""
+        if self.controller != slot or self._ap_surge_host != host or not self.lock.acquire(blocking=False):
+            return None
+        try:
+            policy = self.schedule.policy
+            if policy is None:
+                return None
+            matching = policy.policy_version == saved_version
+            checked, completed = False, None
+            if matching and self.session is not None and not self.blocked and not self.maintenance_requested and not self.schedule.paused:
+                checked, completed = self._scheduled_collection.latest_routine_policy_run(
+                    owner=self.controller, generation=self.generation, command="show ap radio-summary",
+                    version=saved_version, since=saved_at, now=now)
+            return matching, checked, completed
+        finally:
+            self.lock.release()
+
     def collection_schedule_summary(self):
         return self._scheduled_collection.summary(self.wall())
 

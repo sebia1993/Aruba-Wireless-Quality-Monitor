@@ -311,6 +311,23 @@ def policy_summary(epoch, policy: CollectionPolicy = DEFAULT_POLICY) -> dict:
     }
 
 
+def read_saved_collection_policy(root):
+    """Read back actual persisted bytes, never the default or an in-memory forecast."""
+    try:
+        path=safe_path(root,POLICY_FILE)
+        with path.open("rb") as file:
+            raw=file.read(MAX_POLICY_BYTES+1)
+        if not 1<=len(raw)<=MAX_POLICY_BYTES:
+            return None
+        data=json.loads(raw.decode("utf-8"))
+        policy=CollectionPolicy.from_dict(data)
+        if data!=policy.to_dict():
+            return None
+        return policy
+    except (OSError,ValueError,TypeError,RecursionError):
+        return None
+
+
 def load_collection_policy(root, *, fallback_business_interval=None, fallback_differentiated=None) -> CollectionPolicy:
     """Load persisted collection policy from <root>/config/collection-policy.json."""
     try:
@@ -354,3 +371,30 @@ def save_collection_policy(root, policy: CollectionPolicy, *, now: int | None = 
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     atomic_write_text(path, json.dumps(stamped.to_dict(), ensure_ascii=False, indent=2) + "\n")
     return stamped
+
+
+def service_cadence_receipt(workers, registry, saved, now):
+    """Summarize existing Service worker memory without exposing any identity or running a poll."""
+    if (not isinstance(workers, dict) or not isinstance(registry, dict) or len(registry) > 64
+            or not isinstance(saved, CollectionPolicy) or type(saved.updated_at) is not int
+            or type(now) is not int or not 0 <= saved.updated_at <= now):
+        return None
+    checked = matching_loaded = execution_checked = matching_executed = 0
+    last_execution = None
+    for slot, host in registry.items():
+        read = getattr(workers.get(slot), "service_cadence_readback", None)
+        receipt = read(slot=slot, host=host, saved_version=saved.policy_version,
+                       saved_at=saved.updated_at, now=now) if callable(read) else None
+        if receipt is None:
+            continue
+        matches, has_execution_read, latest = receipt
+        checked += 1
+        matching_loaded += int(matches)
+        execution_checked += int(has_execution_read)
+        if type(latest) is int:
+            matching_executed += 1
+            last_execution = max(last_execution or latest, latest)
+    return {"registered": len(registry), "checked": checked, "matching_loaded": matching_loaded,
+            "other_loaded": checked-matching_loaded, "execution_checked": execution_checked,
+            "matching_executed": matching_executed if execution_checked else None,
+            "last_execution_at": last_execution}

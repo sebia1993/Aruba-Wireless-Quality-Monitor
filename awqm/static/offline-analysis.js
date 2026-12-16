@@ -113,7 +113,9 @@
       if(Object.hasOwn(found.manifest.items,"wlc"))picker.value="wlc";
       showFacets();
       const meta=found.manifest;
-      summary.textContent=meta.actual_start+" ~ "+meta.actual_end+" · 기준 "+meta.cutoff+
+      const clipped=Date.parse(meta.requested_end)>Date.parse(meta.cutoff);
+      summary.textContent=(clipped?"요청 종료 "+meta.requested_end+" · 기준 시각까지만 포함 (종료 제외) · ":"")+
+        "실제 관측 "+meta.actual_start+" ~ "+meta.actual_end+" · 기준 "+meta.cutoff+
         " · 파일 시간대 "+meta.timezone+" · WLC "+found.wlc_count+"대 · AP "+found.ap_count+"대 · "+(meta.masked?"주소 마스킹":"주소 마스킹 없음");
       controls.hidden=false;error.textContent="기록 파일을 열었습니다.";
       rows.replaceChildren();await query();
@@ -340,11 +342,23 @@
       const preset=make("select");
       const durations={recent24h:86400,recent7d:7*86400};
       preset.append(new Option("최근 24시간","recent24h"),new Option("최근 7일","recent7d"),
-        new Option("사용자 지정 (KST)","custom"),new Option("최근 30일 (미지원)","recent30d"),
+        new Option("사용자 지정 시각 (KST)","custom"),new Option("사용자 지정 날짜 (KST)","dates"),
+        new Option("최근 30일 (미지원)","recent30d"),
         new Option("전체 보유 기간 (미지원)","all"));
-      preset.options[3].disabled=preset.options[4].disabled=true;
+      preset.options[4].disabled=preset.options[5].disabled=true;
+      const beginLabel=make("span"),untilLabel=make("span"),beginField=make("label"),untilField=make("label");
+      beginField.append(beginLabel," ",begin);untilField.append(untilLabel," ",until);
       function usePreset(){
-        if(!Object.hasOwn(durations,preset.value))return;
+        const dates=preset.value==="dates";
+        const prior=[begin.value,until.value];
+        begin.type=until.type=dates?"date":"datetime-local";
+        beginLabel.textContent=dates?"내보내기 시작 날짜 (KST, 포함)":"내보내기 시작 시각 (KST, 포함)";
+        untilLabel.textContent=dates?"내보내기 종료 날짜 (KST, 포함)":"내보내기 종료 시각 (KST, 제외)";
+        if(!Object.hasOwn(durations,preset.value)){
+          for(const [input,value] of [[begin,prior[0]],[until,prior[1]]])
+            input.value=dates?value.slice(0,10):value.length===10?value+"T00:00":value;
+          return;
+        }
         const reference=Math.floor(Date.now()/1000);
         begin.value=kst(reference-durations[preset.value]);until.value=kst(reference);
       }
@@ -402,10 +416,11 @@
         invalidatePreview();
         const tokens=Array.from(selected.keys());
         if(!tokens.length){status.textContent="최근 관측 Radio 상세에서 대상을 추가하세요.";return;}
-        const from=Date.parse(begin.value+"+09:00")/1000,to=Date.parse(until.value+"+09:00")/1000;
-        if((preset.value!=="custom"&&!Object.hasOwn(durations,preset.value))||
-            !Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>=to||to>Math.floor(Date.now()/1000)||to-from>7*86400){
-          status.textContent="시작을 포함하고 종료를 제외하는 7일 이내의 과거 기간을 선택하세요.";return;
+        const dates=preset.value==="dates",suffix=dates?"T00:00+09:00":"+09:00";
+        const from=Date.parse(begin.value+suffix)/1000,to=Date.parse(until.value+suffix)/1000+(dates?86400:0);
+        if((!dates&&preset.value!=="custom"&&!Object.hasOwn(durations,preset.value))||
+            !Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>=to||to-from>7*86400){
+          status.textContent="시작을 포함하고 종료를 제외하는 7일 이내의 기간을 선택하세요.";return;
         }
         lock(true);
         const fields={tokens,start:from,end:to,encrypt:true,mask_addresses:true};
@@ -424,8 +439,10 @@
             groups.append(make("li",(labels[key]||key)+": "+item.count+"건 · "+state+" · 단위: "+item.unit));
           }
           const showTime=value=>kst(Date.parse(value)/1000).replace("T"," ");
+          const clamped=Date.parse(data.requested_end)>Date.parse(data.cutoff);
           coverage.replaceChildren(make("p","요청 기간 (KST) "+showTime(data.requested_start)+" ~ "+showTime(data.requested_end)+" (종료 제외)"),
             make("p","고정된 UTC 요청 기간: "+data.requested_start+" ~ "+data.requested_end+" (종료 제외)"),
+            ...(clamped?[make("p","요청 종료가 미래이므로 서버 기준 시각 (KST) "+showTime(data.cutoff)+"까지만 포함합니다 (종료 제외).")]:[]),
             make("p","실제 자료 시각 (KST) "+showTime(data.actual_start)+" ~ "+showTime(data.actual_end)+" · 기준 "+showTime(data.cutoff)),
             make("p","포함 WLC "+data.wlc_count+"대 · 고유 AP "+data.ap_count+"대"),
             make("p","확인된 원시 자료만 포함합니다. 시간대별 누락 여부와 보관 만료 원인은 확인할 수 없습니다."),
@@ -463,15 +480,15 @@
         }finally{if(modal.open)lock(false);}
       });
       preset.addEventListener("change",()=>{usePreset();invalidatePreview();});
-      const editRange=()=>{preset.value="custom";invalidatePreview();};
+      const editRange=()=>{if(preset.value!=="dates")preset.value="custom";invalidatePreview();};
       begin.addEventListener("input",editRange);until.addEventListener("input",editRange);
       lock(false);
       modal.append(make("h2","수집 데이터 내보내기"),
         selection,
         make("p","최대 7일의 확인된 Radio 측정, 단말 수와 원시 사용률의 시간별 요약을 포함합니다. 암호화와 주소 마스킹을 적용합니다."),
         wrap("내보내기 기간 선택",preset),
-        make("p","프리셋은 선택 순간을 기준으로 고정합니다. 직접 바꾸는 시각은 한국 표준시(UTC+09:00)이며 시작을 포함하고 종료를 제외합니다. 최근 30일과 전체 기간은 지원하지 않습니다. 7일을 넘겨 입력해도 자동으로 잘라 내보내지 않습니다."),
-        wrap("내보내기 시작 시각 (KST, 포함)",begin),wrap("내보내기 종료 시각 (KST, 제외)",until),
+        make("p","프리셋은 선택 순간을 기준으로 고정합니다. 사용자 지정 날짜는 한국 표준시 기준으로 시작일 00시부터 종료일 다음 날 00시 전까지입니다. 사용자 지정 시각은 시작 포함, 종료 제외입니다. 미래는 서버 기준 시각에서 제한합니다. 최근 30일과 전체 기간은 지원하지 않습니다. 7일을 넘겨 입력해도 자동으로 잘라 내보내지 않습니다."),
+        beginField,untilField,
         preview,coverage,wrap("새 분석 파일 암호",secret),save,button("닫기",cancel),status);
       modal.addEventListener("close",finish,{once:true});
       modal.addEventListener("cancel",e=>{e.preventDefault();cancel();});

@@ -13,6 +13,7 @@ Strict guarantees:
 """
 import base64
 from contextlib import closing
+from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -46,6 +47,8 @@ from .incident_comparison import (
     export_comparison_xlsx,
 )
 from .rf_quality_policy import (
+    DEFAULT_RF_POLICY,
+    MAX_POLICY_BYTES as MAX_RF_POLICY_BYTES,
     RFQualityPolicy,
     RF_POLICY_FILE,
     load_rf_quality_policy,
@@ -238,7 +241,78 @@ class V15Services:
     def rf_policy(self) -> RFQualityPolicy:
         return load_rf_quality_policy(self.root)
 
+    _RF_ORDINARY_FIELDS = frozenset({
+        "util_watch", "util_danger", "interf_watch", "interf_danger", "noise_watch", "noise_danger",
+    })
+
+    _RF_ADVANCED_FIELDS = frozenset({
+        "zone_watch_pct", "zone_danger_pct", "zone_combined_watch_pct", "ap_min_valid_pct", "zone_min_valid_pct",
+    })
+
+    @classmethod
+    def _rf_snapshot(cls, policy: RFQualityPolicy) -> dict:
+        values = policy.to_dict()
+        revision = sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return {"ok": True, "policy": values, "revision": revision,
+                "standard_thresholds": {key: getattr(DEFAULT_RF_POLICY, key)
+                                        for key in sorted(cls._RF_ORDINARY_FIELDS)}}
+
+    def ap_rf_list_reference(self) -> tuple[RFQualityPolicy | None, str]:
+        """One bounded snapshot for an AP list read; invalid data never means standard."""
+        def unique(pairs):
+            doc = dict(pairs)
+            if len(doc) != len(pairs):
+                raise ValueError("duplicate RF policy field")
+            return doc
+
+        with self._policy_restore_lock:
+            try:
+                path = safe_path(self.root, RF_POLICY_FILE)
+                with path.open("rb") as source:
+                    raw = source.read(MAX_RF_POLICY_BYTES + 1)
+                if len(raw) > MAX_RF_POLICY_BYTES:
+                    return None, "unverified"
+                data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+                if not isinstance(data, dict) or not (self._RF_ORDINARY_FIELDS | {"version"}) <= data.keys():
+                    return None, "unverified"
+                saved = RFQualityPolicy.from_dict(data)
+                if data.get("policy_version") != saved.policy_version:
+                    return None, "unverified"
+                return saved, "saved"
+            except FileNotFoundError:
+                return DEFAULT_RF_POLICY, "standard"
+            except (OSError, ValueError, RecursionError):
+                return None, "unverified"
+
+    def rf_policy_snapshot(self) -> dict:
+        with self._policy_restore_lock:
+            return self._rf_snapshot(self.rf_policy())
+
     def update_rf_policy(self, payload: dict, *, actor: str = "operator") -> dict:
+        if {"threshold_changes", "expected_revision"} & payload.keys():
+            changes = payload.get("threshold_changes")
+            revision = payload.get("expected_revision")
+            if (set(payload) != {"expected_revision", "threshold_changes"}
+                    or not isinstance(changes, dict) or not changes
+                    or changes.keys() - (self._RF_ORDINARY_FIELDS | self._RF_ADVANCED_FIELDS)
+                    or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)):
+                raise ValueError("invalid ordinary RF policy edit")
+            with self._policy_restore_lock:
+                current = self.rf_policy()
+                snapshot = self._rf_snapshot(current)
+                if revision != snapshot["revision"]:
+                    return {"ok": False, "error": "stale_rf_policy"}
+                candidate = replace(current, **changes)
+                if candidate == current:
+                    return snapshot
+                saved = save_rf_quality_policy(self.root, candidate, actor=actor, now=int(self.clock()))
+                try:
+                    confirmed = self.rf_policy()
+                except (OSError, ValueError):
+                    return {"ok": False, "error": "rf_policy_readback_unconfirmed"}
+                if confirmed != saved or any(getattr(confirmed, key) != value for key, value in changes.items()):
+                    return {"ok": False, "error": "rf_policy_readback_unconfirmed"}
+                return self._rf_snapshot(confirmed)
         pol = RFQualityPolicy.from_dict(payload)
         with self._policy_restore_lock:
             saved = save_rf_quality_policy(self.root, pol, actor=actor, now=int(self.clock()))

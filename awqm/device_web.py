@@ -842,10 +842,13 @@ class DeviceWeb:
         paused_hosts=self._paused_hosts()
         if single and saved[id].host in paused_hosts:
             raise ValueError("일시정지한 WLC는 수집을 재개한 뒤 조회하세요.")
+        paused_count=sum(p.host in paused_hosts for p in targets)
         targets=[p for p in targets if p.host not in paused_hosts]
         preflight = action in ("preflight_all","preflight_one")
         probe = preflight or action in ("test_all", "test_one")
-        targets = [p for p in targets if not self.monitor.state(p.id).get("running")]
+        eligible = [p for p in targets if not self.monitor.state(p.id).get("running")]
+        running_count=len(targets)-len(eligible)
+        targets=eligible
         if not targets:
             if saved and action == "start_all":
                 return {"ok": True}
@@ -872,6 +875,8 @@ class DeviceWeb:
         except RuntimeError:
             self._cancel_batch()
             raise
+        if action in ("test_all","preflight_all"):
+            return {"ok":True,"check_scope":{"scheduled":len(targets),"paused":paused_count,"running":running_count}}
         return {"ok": True}
 
     def _cancel_exception_probe(self):

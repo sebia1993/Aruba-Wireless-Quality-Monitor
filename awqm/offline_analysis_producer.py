@@ -25,13 +25,18 @@ def _iso(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
 
 
-def project_radio_package(store, authorized_owners, start, end, *, cutoff, bindings=None, salt=None):
+def project_radio_package(store, authorized_owners, start, end, *, cutoff, bindings=None, salt=None, requested_end=None):
     if (type(cutoff) is not int or type(end) is not int or not 0 < end <= cutoff or
             type(authorized_owners) is not dict or not 1 <= len(authorized_owners) <= 20 or
             any(type(key) is not str or not 1 <= len(key) <= 192 or
                 type(owner) is not str or not 1 <= len(owner) <= 64
                 for key,owner in authorized_owners.items())):
         raise PackageError("Invalid authorized offline selection")
+    requested_end=end if requested_end is None else requested_end
+    if (type(start) is not int or type(requested_end) is not int or
+            not 0 <= start < end == min(cutoff,requested_end) or requested_end-start > 7*86400 or
+            requested_end > 253402300799):
+        raise PackageError("Invalid requested offline period")
     salt = token_bytes(32) if salt is None else salt
     def alias(kind, *parts):
         # Stable only within this file. Controller scope is used unless a
@@ -91,7 +96,7 @@ def project_radio_package(store, authorized_owners, start, end, *, cutoff, bindi
     items["client_totals"]={"unit":"observed clients per Radio",
                             "status":"unavailable" if not counts else "raw" if len(counts)==len(radios) else "partial_raw"}
     manifest=dict(app_version=__version__, created_at=_iso(cutoff), cutoff=_iso(cutoff),
-                  timezone="UTC", requested_start=_iso(start), requested_end=_iso(end),
+                  timezone="UTC", requested_start=_iso(start), requested_end=_iso(requested_end),
                   actual_start=_iso(min(observed)), actual_end=_iso(max(observed)),
                   policy_source="historical policy unverified",group_source="historical group unverified",items=items)
     sections={"radio":radios}

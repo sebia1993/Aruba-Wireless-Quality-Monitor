@@ -1373,6 +1373,13 @@ window.AwqmV15Panels = (() => {
   }
 
   // UI-013: Collection Policy Editor + UI-021 Self-Diagnostics + Diagnostics shortcut (for 수집 관리).
+  // Keep only these five non-secret form values in the current document.
+  let collectionDraft=null, abandonCollectionPanel=null;
+  function clearCollectionDraft(){
+    collectionDraft=null;
+    abandonCollectionPanel?.();
+    abandonCollectionPanel=null;
+  }
   function collectionPolicyPanel(opts = {}) {
     const box = el("section", null, "panel v15-collection-policy-panel");
     box.id = "v15-collection-policy-panel";
@@ -1381,6 +1388,7 @@ window.AwqmV15Panels = (() => {
       el("p", "기본값: 평일 08:00~17:00 KST 60초 / 비업무·주말·등록 휴무일 120초 (장주기 명령 2배 연동, show cpuload 보호 주기 유지).", "obs-note")
     );
     const status = el("p", "수집 정책을 불러오는 중…", "obs-note");
+    status.setAttribute("role","status");
     const form = el("form", null, "v15-controls");
     const startSel = el("select");
     const endSel = el("select");
@@ -1396,52 +1404,239 @@ window.AwqmV15Panels = (() => {
     holidaysIn.placeholder = "공휴일·휴무일 (YYYY-MM-DD 쉼표 구분)";
     holidaysIn.size = 32;
     const saveBtn = el("button", "수집 정책 저장"); saveBtn.type = "submit";
-    if (!opts.canEdit) saveBtn.disabled = true;
+    saveBtn.disabled=true;
 
     const l1 = el("label", "업무 시작 "); l1.append(startSel);
     const l2 = el("label", "업무 종료 "); l2.append(endSel);
     const l3 = el("label", "업무 주기 "); l3.append(bizInt);
     const l4 = el("label", "비업무 주기 "); l4.append(offInt);
     const l5 = el("label", "휴무일 "); l5.append(holidaysIn);
+    for(const [field,label] of [[startSel,"업무 시작"],[endSel,"업무 종료"],[bizInt,"업무 주기"],
+      [offInt,"비업무 주기"],[holidaysIn,"휴무일"]])field.setAttribute("aria-label",label);
     form.append(l1, l2, l3, l4, l5, saveBtn);
-
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const holidays = holidaysIn.value.split(",").map(s => s.trim()).filter(Boolean);
-      try {
-        await v15Post("/api/v15/collection-policy", {
-          business_start_hour: Number(startSel.value),
-          business_end_hour: Number(endSel.value),
-          business_interval: Number(bizInt.value),
-          offhours_interval: Number(offInt.value),
-          holidays,
-        });
-        status.textContent = "수집 정책을 저장했습니다.";
-        void load();
-      } catch {
-        status.textContent = "수집 정책 저장에 실패했습니다. 입력값과 권한을 확인하세요.";
+    const presets=[
+      {label:"표준 (권장)", business:60, offhours:120, hint:"등록된 업무시간과 휴무일을 기준으로 나눕니다."},
+      {label:"빠르게", business:60, offhours:60, hint:"표준의 업무 속도로 야간·주말에도 목표 60초입니다."},
+      {label:"가볍게", business:180, offhours:180, hint:"상시 목표 180초입니다."},
+    ];
+    const presetBar=el("div",null,"panel-tools");
+    const persisted=el("p",null,"obs-note");
+    persisted.dataset.cadencePersisted="true";
+    const plan=el("div",null,"obs-note");
+    plan.dataset.cadencePreview="true";
+    plan.hidden=true;
+    const projection=el("p");
+    let pendingPreset=null, previewOpener=null;
+    function closePreview(focus=false){
+      plan.hidden=true;
+      pendingPreset=null;
+      saveBtn.disabled=pending||!opts.canEdit||!ready||conflicted;
+      if(focus)previewOpener?.focus();
+    }
+    const applyPreview=btn("입력에 반영",()=>{
+      if(!pendingPreset||!interactive()||!opts.canEdit||!ready||pending)return;
+      bizInt.value=String(pendingPreset.business);
+      offInt.value=String(pendingPreset.offhours);
+      closePreview();
+      rememberDraft();
+      status.textContent="주기를 입력에만 반영했습니다. 수집 정책 저장 전에는 저장 값이나 수집기가 바뀌지 않습니다.";
+      saveBtn.focus();
+    });
+    const cancelPreview=btn("미리보기 취소",()=>closePreview(true));
+    plan.append(projection,applyPreview,cancelPreview);
+    const presetButtons=presets.map(preset=>{
+      const button=btn(preset.label,()=>{
+        if(!interactive()||!opts.canEdit||!ready||pending||conflicted)return;
+        pendingPreset=preset;
+        previewOpener=button;
+        const days=canonicalDays(holidaysIn.value.split(",").map(s=>s.trim()).filter(Boolean));
+        projection.textContent=`미리보기 · 업무/비업무 목표 ${preset.business}초 / ${preset.offhours}초 · ${preset.hint} 업무 ${startSel.selectedOptions[0].textContent}~${endSel.selectedOptions[0].textContent} KST · 휴무일 ${days?days.split(",").length:0}일. 수집기 적용이나 장애 탐지 시간은 보장하지 않습니다.`;
+        if(ready.policy.differentiated===false)
+          projection.textContent+=` 시간대별 주기 구분이 꺼져 있어 저장 후 예상 기본 주기는 상시 ${preset.business}초입니다.`;
+        plan.hidden=false;
+        saveBtn.disabled=true;
+        applyPreview.focus();
+      });
+      presetBar.append(button);
+      return button;
+    });
+    const draftNote=el("p",null,"obs-note");
+    draftNote.dataset.cadenceDraft="true";
+    draftNote.setAttribute("aria-live","polite");
+    const discardDraft=btn("수집 정책 입력 버리기",()=>{
+      if(!interactive()||pending||!ready)return;
+      closePreview();
+      collectionDraft=null;
+      conflicted=false;
+      loadInputs(ready.policy);
+      draftNote.textContent="저장하지 않은 입력을 버렸습니다.";
+      discardDraft.hidden=true;
+      lock(false);
+    });
+    discardDraft.hidden=true;
+    const trackDraft=()=>{closePreview();rememberDraft();};
+    form.addEventListener("change",trackDraft);
+    form.addEventListener("input",trackDraft);
+    const inputs=[startSel,endSel,bizInt,offInt,holidaysIn];
+    const path="/api/v15/collection-policy";
+    const scope=()=>desktopHost?desktopToken():document.body?.dataset?.sessionView;
+    const panelScope=scope();
+    const callerGeneration=opts.cadenceOwner?.();
+    const ownerMatches=()=>Boolean(panelScope)&&panelScope===scope()&&callerGeneration!=null&&
+      opts.cadenceOwner?.()===callerGeneration;
+    const active=()=>box.isConnected&&ownerMatches();
+    const interactive=()=>active()&&!document.body?.dataset?.sessionPending;
+    let ready=null,pending=false,conflicted=false;
+    const readForm=()=>inputs.map(field=>field.value);
+    let loadedForm=[];
+    const binding=d=>d&&fileAndPrefs(d)&&Number.isSafeInteger(d.readback.file_updated_at)?
+      JSON.stringify([d.policy.policy_version,d.readback.file_version,d.readback.file_updated_at]):null;
+    const currentDraft=()=>Boolean(collectionDraft&&collectionDraft.scope===panelScope&&collectionDraft.generation===callerGeneration);
+    function rememberDraft(){
+      if(!interactive()||!opts.canEdit||pending||!ready||conflicted)return;
+      const values=readForm();
+      const dirty=values.some((value,index)=>loadedForm[index]!==value);
+      const basis=binding(ready);
+      collectionDraft=dirty&&basis&&values[4].length<=44000?
+        {scope:panelScope,generation:callerGeneration,basis,values}:null;
+      draftNote.textContent=dirty?(collectionDraft?
+        "저장하지 않은 입력 · 같은 탭에서만 유지됩니다.":"저장하지 않은 입력 · 이 화면에서만 편집할 수 있습니다."):"";
+      discardDraft.hidden=!dirty;
+    }
+    function restoreDraft(d){
+      if(!opts.canEdit||!currentDraft()) { collectionDraft=null;return; }
+      discardDraft.hidden=false;
+      if(collectionDraft.basis!==binding(d)){
+        conflicted=true;
+        draftNote.textContent="다른 화면에서 저장한 정책이 바뀌어 이전 입력을 적용하지 않았습니다. 이전 입력을 버린 뒤 새 값으로 편집하세요.";
+        return;
       }
+      inputs.forEach((field,index)=>{field.value=collectionDraft.values[index];});
+      draftNote.textContent="저장하지 않은 입력 · 이 탭의 임시 입력을 복원했습니다.";
+    }
+    abandonCollectionPanel=()=>{
+      if(!box.isConnected)return;
+      if(ready)loadInputs(ready.policy);
+      ready=null;conflicted=false;closePreview();lock(true);
+      discardDraft.hidden=true;
+      draftNote.textContent="인증 또는 수집 소유권이 바뀌어 임시 입력을 지웠습니다. 화면을 다시 열어 확인하세요.";
+    };
+    const lock=value=>{
+      for(const element of inputs)element.disabled=value||!opts.canEdit||!ready||conflicted;
+      saveBtn.disabled=value||!opts.canEdit||!ready||conflicted;
+      for(const element of presetButtons)element.disabled=saveBtn.disabled;
+    };
+    function seconds(value){return Number.isSafeInteger(value)&&value>0?value:null;}
+    function cadenceText(d){
+      const c=d.cadence||{};
+      const effective=seconds(c.effective_seconds)||seconds(c.effective_base_seconds);
+      const transition=d.policy?.business_interval===d.policy?.offhours_interval?null:seconds(c.next_transition_at);
+      const receipt=d.worker_receipt;
+      let evidence=" · 실행 중 수집기 적용은 확인되지 않았습니다.";
+      if(receipt&&receipt.checked>0){
+        evidence=` · Service 일정에 읽힌 저장 버전 일치 ${receipt.matching_loaded}/${receipt.registered}대`+
+          ` · 다른 버전 ${receipt.other_loaded}대 · 일정 미확인 ${receipt.registered-receipt.checked}대`;
+        evidence+=receipt.execution_checked>0?
+          ` · 저장 이후 최근 1시간 정기 Radio 성공 기록 ${receipt.matching_executed}/${receipt.execution_checked}대`+
+            (receipt.last_execution_at?" · 최근 성공 "+kstTime(receipt.last_execution_at):""):
+          " · 저장 이후 정기 Radio 실행 기록 미확인";
+        if(receipt.execution_checked>0&&receipt.matching_loaded>receipt.execution_checked)
+          evidence+=` · 실행 증거 미확인 ${receipt.matching_loaded-receipt.execution_checked}대`;
+      }
+      return (effective?" · 이 응답의 예상 기본 주기 "+effective+"초":" · 예상 주기 확인 불가")+
+        (transition?" · 다음 전환 "+kstTime(transition):"")+evidence;
+    }
+    function loadInputs(p){
+      startSel.value=String(p.business_start_hour);
+      endSel.value=String(p.business_end_hour);
+      for(const [control,value,max] of [[bizInt,p.business_interval,600],[offInt,p.offhours_interval,1200]]){
+        if(Number.isSafeInteger(value)&&value>=60&&value<=max&&!Array.from(control.options).some(o=>o.value===String(value)))
+          control.append(new Option(value+"초",String(value)));
+        control.value=String(value);
+      }
+      holidaysIn.value=(p.holidays||[]).join(", ");
+      loadedForm=readForm();
+      const label=presets.find(preset=>preset.business===p.business_interval&&preset.offhours===p.offhours_interval)?.label||"사용자 지정";
+      persisted.textContent=`읽어온 주기 조합: ${label} · ${p.business_interval}초 / ${p.offhours_interval}초`+
+        (p.differentiated===false?" · 시간대별 주기 구분 꺼짐":"");
+    }
+    const canonicalDays=value=>Array.from(new Set(value||[])).sort().join(",");
+    const sameEdit=(policy,draft)=>["business_start_hour","business_end_hour","business_interval","offhours_interval",
+      "differentiated","cadence_profile"].every(key=>policy?.[key]===draft[key])&&
+      canonicalDays(policy?.holidays)===canonicalDays(draft.holidays);
+    function fileAndPrefs(d){
+      return d.readback?.file_version===d.policy?.policy_version&&(!desktopHost||d.readback?.preferences_match===true);
+    }
+
+
+    form.addEventListener("submit", async ev=>{
+      ev.preventDefault();
+      if(!interactive()||!opts.canEdit||pending||!ready||pendingPreset||conflicted)return;
+      const draft={
+        business_start_hour:Number(startSel.value),business_end_hour:Number(endSel.value),
+        business_interval:Number(bizInt.value),offhours_interval:Number(offInt.value),
+        holidays:holidaysIn.value.split(",").map(s=>s.trim()).filter(Boolean),
+        differentiated:ready.policy.differentiated,cadence_profile:ready.policy.cadence_profile,
+      };
+      pending=true;lock(true);status.textContent="저장 상태를 확인하는 중입니다.";
+      try{
+        const fresh=await v15Get(path);
+        if(!active())return;
+        if(fresh.policy?.policy_version!==ready.policy.policy_version||
+           fresh.readback?.file_version!==ready.readback?.file_version||
+           fresh.readback?.file_updated_at!==ready.readback?.file_updated_at){
+          ready=fresh;
+          loadInputs(ready.policy);
+          if(currentDraft())restoreDraft(ready);
+          else{
+            conflicted=true;
+            discardDraft.hidden=false;
+            draftNote.textContent="다른 화면에서 저장한 정책이 바뀌어 이전 입력을 적용하지 않았습니다.";
+          }
+          status.textContent="다른 화면에서 수집 정책이 바뀌었습니다. 새 값을 확인하세요.";
+          return;
+        }
+        if(!interactive())return;
+        let reply=null;
+        try{reply=await v15Post(path,draft);}catch{/* Partial writes must be read back independently. */}
+        if(!active())return;
+        const checked=await v15Get(path);
+        if(!active())return;
+        const fileMatch=checked.readback?.file_version===checked.policy?.policy_version;
+        const receipt=reply?.ok===true&&reply.policy?.policy_version===checked.policy?.policy_version;
+        if(receipt&&sameEdit(checked.policy,draft)&&fileAndPrefs(checked)){
+          ready=checked;loadInputs(checked.policy);
+          collectionDraft=null;discardDraft.hidden=true;draftNote.textContent="";
+          status.textContent="수집 정책 저장 확인"+cadenceText(checked);
+        }else{
+          ready=null;
+          const display=fileMatch&&desktopHost&&checked.readback?.preferences_match===false?
+            "정책 파일은 확인했지만 Desktop 설정 저장소와 값이 다릅니다.":"저장 결과를 확정할 수 없습니다.";
+          status.textContent=display+" 화면을 다시 열어 확인하세요."+cadenceText(checked);
+        }
+      }catch{
+        if(active()){ready=null;status.textContent="저장 결과를 다시 확인하지 못했습니다. 실행 중 수집기 적용도 확인되지 않았습니다.";}
+      }finally{pending=false;if(active())lock(false);}
     });
 
-    async function load() {
-      try {
-        const d = await v15Get("/api/v15/collection-policy");
-        const p = d.policy || {};
-        startSel.value = String(p.business_start_hour ?? 8);
-        endSel.value = String(p.business_end_hour ?? 17);
-        bizInt.value = String(p.business_interval ?? 60);
-        offInt.value = String(p.offhours_interval ?? 120);
-        holidaysIn.value = (p.holidays || []).join(", ");
-        const label = d.active_label || (d.is_business_hours ? "표준 업무시간" : "비업무시간");
-        status.textContent = `현재 적용: ${label} · 기본 주기 ${d.effective_base_seconds || p.business_interval || 60}초 · 다음 전환 ${kstTime(d.next_transition_at)}`;
-      } catch {
-        status.textContent = "수집 정책을 불러오지 못했습니다.";
-      }
+    async function load(){
+      lock(true);
+      try{
+        const incoming=await v15Get(path);
+        if(!active())return;
+        if(!incoming.policy||!incoming.policy.policy_version)throw Error("missing_policy");
+        ready=incoming;loadInputs(ready.policy);restoreDraft(ready);
+        const label=fileAndPrefs(ready)?"저장된 수집 정책":ready.readback?.file_version?
+          "일부 저장 상태만 확인":"저장 파일 확인 전";
+        status.textContent=label+cadenceText(ready);
+      }catch{
+        if(active())status.textContent="수집 정책을 불러오지 못했습니다.";
+      }finally{if(active())lock(false);}
     }
 
     const diagTools = el("div", null, "panel-tools");
     if (opts.onOpenDiagnostics) diagTools.append(btn("수집 진단 화면 열기", () => opts.onOpenDiagnostics()));
-    box.append(status, form, diagTools, selfDiagnosticsPanel());
+    box.append(status, persisted, draftNote, discardDraft, presetBar, plan, form, diagTools, selfDiagnosticsPanel());
     void load();
     return box;
   }
@@ -1451,56 +1646,131 @@ window.AwqmV15Panels = (() => {
     const box = el("section", null, "panel v15-quality-policy-panel");
     box.id = "v15-quality-policy-panel";
     box.append(
-      el("h3", "AP·구역 RF 품질 평가 정책 (UI-008)"),
-      el("p", "1시간 유효 평균 기준 AP·구역 품질 평가 임계치입니다. Aruba 공식 SLA나 장비 장애 확정이 아닌 운영 참고 정책이며 변경 이력을 버전별로 보존합니다.", "obs-note")
+      el("h3", "공통 품질 기준"),
+      el("p", "AP·구역의 1시간 유효 평균에 적용합니다. 현재 관측값과 1시간 등급은 다를 수 있으며, 장비 장애를 확정하지 않습니다.", "obs-note"),
     );
     const status = el("p", "품질 평가 정책을 불러오는 중…", "obs-note");
+    status.setAttribute("role", "status");
     const form = el("form", null, "v15-controls");
+    const advanced = el("details");
+    advanced.append(el("summary", "구역 기준 및 최소 유효율"));
     const fields = {};
-    for (const [key, label] of [
-      ["util_watch", "사용률 주의(%)"], ["util_danger", "사용률 위험(%)"],
-      ["interf_watch", "간섭률 주의(%)"], ["interf_danger", "간섭률 위험(%)"],
-      ["noise_watch", "NF 주의(dBm 초과)"], ["noise_danger", "NF 위험(dBm 초과)"],
-      ["zone_watch_pct", "구역 위험비율 주의(%)"], ["zone_danger_pct", "구역 위험비율 위험(%)"],
-      ["zone_combined_watch_pct", "구역 주의+위험 합계(%)"],
-      ["ap_min_valid_pct", "AP 최소 유효율(%)"], ["zone_min_valid_pct", "구역 최소 유효율(%)"],
+    for (const [key, label, container, min, max] of [
+      ["util_watch", "채널 사용률 주의(% 이상)", form, 0, 100],
+      ["util_danger", "채널 사용률 위험(% 이상)", form, 0, 100],
+      ["interf_watch", "간섭률 주의(% 이상)", form, 0, 100],
+      ["interf_danger", "간섭률 위험(% 이상)", form, 0, 100],
+      ["noise_watch", "NF 주의(dBm 초과)", form, -130, 0],
+      ["noise_danger", "NF 위험(dBm 초과)", form, -130, 0],
+      ["zone_watch_pct", "구역 위험비율 주의(%)", advanced, 0, 100],
+      ["zone_danger_pct", "구역 위험비율 위험(%)", advanced, 0, 100],
+      ["zone_combined_watch_pct", "구역 주의+위험 합계(%)", advanced, 0, 100],
+      ["ap_min_valid_pct", "AP 최소 유효율(%)", advanced, 0, 100],
+      ["zone_min_valid_pct", "구역 최소 유효율(%)", advanced, 0, 100],
     ]) {
       const inp = el("input");
       inp.type = "number";
+      inp.name = key;
+      inp.min = String(min);
+      inp.max = String(max);
       inp.step = "any";
+      inp.required = true;
+      inp.disabled = true;
       inp.style.width = "5.5rem";
       fields[key] = inp;
       const lbl = el("label", label + " ");
       lbl.append(inp);
-      form.append(lbl);
+      container.append(lbl);
     }
+    form.append(advanced);
+    let state = null, busy = false;
     const saveBtn = el("button", "품질 평가 정책 저장"); saveBtn.type = "submit";
-    if (!opts.canEdit) saveBtn.disabled = true;
-    form.append(saveBtn);
-
+    const preview = el("section", null, "obs-note");
+    preview.hidden = true;
+    const values = el("ul");
+    const resetBtn = btn("공통 기본값 미리보기", () => {
+      values.replaceChildren();
+      for (const [key, value] of Object.entries(state.standard_thresholds)) {
+        const input = fields[key];
+        values.append(el("li", input.parentNode.firstChild.textContent + input.value + " → " + value));
+      }
+      preview.hidden = false;
+      stage.focus();
+    });
+    const stage = btn("입력에만 반영", () => {
+      for (const [key, value] of Object.entries(state.standard_thresholds)) fields[key].value = String(value);
+      preview.hidden = true;
+      status.textContent = "공통 기본값을 입력에만 반영했습니다. 저장 전에는 운영 기준이 바뀌지 않습니다.";
+      saveBtn.focus();
+    });
+    const cancel = btn("기본값 미리보기 취소", () => { preview.hidden = true; resetBtn.focus(); });
+    preview.append(el("h4", "공통 품질 기준만 변경"), el("p", "구역 및 지속·반복 기준은 그대로 유지합니다."), values, stage, cancel);
+    const reloadBtn = btn("저장된 정책 다시 읽기", () => load());
+    reloadBtn.hidden = true;
+    form.append(resetBtn, preview, saveBtn, reloadBtn);
+    form.addEventListener("input", () => { preview.hidden = true; });
+    function toggle() {
+      const disabled = !opts.canEdit || busy || !state;
+      for (const input of Object.values(fields)) input.disabled = disabled;
+      saveBtn.disabled = resetBtn.disabled = disabled;
+    }
+    toggle();
+    function accept(d, label) {
+      state = d;
+      for (const [key, input] of Object.entries(fields)) input.value = String(d.policy[key]);
+      const standard = Object.entries(d.standard_thresholds).every(([key, value]) => d.policy[key] === value);
+      status.textContent = label + (standard ? "표준" : "사용자 지정") +
+        " · 정책 버전 " + d.policy.policy_version + " · 변경 이력 " + d.policy.history.length + "건";
+    }
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const payload = {};
-      for (const [k, inp] of Object.entries(fields)) payload[k] = Number(inp.value);
-      try {
-        const res = await v15Post("/api/v15/rf-policy", payload);
-        status.textContent = `품질 평가 정책을 저장했습니다. (버전 ${res.policy?.policy_version || ""})`;
-      } catch {
-        status.textContent = "정책 검증에 실패했습니다. (주의 < 위험 및 범위 0~100 / NF -120~-40 확인)";
+      if (!state || busy || !opts.canEdit || !preview.hidden) return;
+      const changes = {};
+      for (const [key, input] of Object.entries(fields)) {
+        if (!input.value || !Number.isFinite(input.valueAsNumber)) return;
+        if (state.policy[key] !== input.valueAsNumber) changes[key] = input.valueAsNumber;
       }
+      if (!Object.keys(changes).length) { status.textContent = "저장할 변경 사항이 없습니다."; return; }
+      const scope = desktopHost ? desktopToken() : document.body?.dataset?.sessionView;
+      const current = () => box.isConnected && scope === (desktopHost ? desktopToken() : document.body?.dataset?.sessionView);
+      busy = true;
+      toggle();
+      try {
+        const res = await v15Post("/api/v15/rf-policy", {expected_revision:state.revision, threshold_changes:changes});
+        if (!current()) return;
+        if (!res.ok) {
+          state = null;
+          reloadBtn.hidden = false;
+          status.textContent = res.error === "stale_rf_policy" ?
+            "다른 화면에서 품질 기준이 변경되었습니다. 저장하지 않았습니다." :
+            "저장 결과를 확인하지 못했습니다. 저장된 정책을 다시 읽어주세요.";
+          return;
+        }
+        const verified = await v15Get("/api/v15/rf-policy");
+        if (!current()) return;
+        if (verified.revision !== res.revision || !Object.entries(changes).every(([key,value]) => verified.policy[key] === value)) {
+          state = null;
+          reloadBtn.hidden = false;
+          status.textContent = "저장 결과가 다시 읽은 정책과 다릅니다. 저장된 정책을 다시 읽어주세요.";
+          return;
+        }
+        accept(verified, "품질 기준 저장 확인 · ");
+      } catch {
+        if (current()) status.textContent = "저장을 확인하지 못했습니다. 주의 < 위험 및 범위 0~100 / NF −130~0을 확인하세요.";
+      } finally { busy = false; toggle(); }
     });
 
     async function load() {
-      try {
-        const d = await v15Get("/api/v15/rf-policy");
-        const p = d.policy || {};
-        for (const [k, inp] of Object.entries(fields)) {
-          if (p[k] != null) inp.value = String(p[k]);
-        }
-        status.textContent = `현재 정책 버전: ${p.policy_version || "v1"} · 변경 이력 ${(p.history || []).length}건`;
-      } catch {
+      reloadBtn.hidden = true;
+      preview.hidden = true;
+      busy = true;
+      toggle();
+      try { accept(await v15Get("/api/v15/rf-policy"), "저장된 공통 기준 · "); }
+      catch {
         status.textContent = "품질 평가 정책을 불러오지 못했습니다.";
-      }
+        state = null;
+        reloadBtn.hidden = false;
+      } finally { busy = false; toggle(); }
     }
     box.append(status, form);
     void load();
@@ -2029,7 +2299,7 @@ window.AwqmV15Panels = (() => {
     renderHeaderCollectionControl,
     areaManagementPanel,
     selfDiagnosticsPanel,
-    collectionPolicyPanel,
+    collectionPolicyPanel, clearCollectionDraft,
     qualityPolicyPanel,
     unifiedDataBackupPanel,
     manualHangReportPanel,

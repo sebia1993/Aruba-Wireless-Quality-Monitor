@@ -783,13 +783,15 @@ class DesktopOperations:
             if self._service_state() not in ("missing", "stopped") or self.devices.handoff_pending:
                 return 503, {"error":"service_owner_required"}
             view = self.diagnostics.view()
+            registry = {p.id: p.host for p in self.devices.profiles.list()}
             options = dict(admin=True, actor="desktop-user", audit=self.record,
-                           controllers=tuple(p.id for p in self.devices.profiles.list()),
+                           controllers=tuple(registry),
                            rf_view=view, now=int(view.clock()))
             if "fields" not in request:
                 return ap_stability_api.route(view.store.stability, path, None,
                     writable=self.diagnostics.status()["writer_active"],
-                    tray_consent=self.devices.alerts_enabled, rf_context=self.rf_context, **options)
+                    tray_consent=self.devices.alerts_enabled, rf_context=self.rf_context,
+                    watch_registry=registry, watch_workers=self.diagnostics.ap_watch_workers, **options)
             fields = request["fields"]
             if not isinstance(fields, dict) or set(fields) != {"payload"} or not isinstance(fields["payload"], str):
                 raise ValueError("invalid availability operation")
@@ -1056,6 +1058,7 @@ class DesktopOperations:
                 rf_context=self.rf_context,
                 radio_location=self._radio_location() if path.path=="/api/radios" else None,
                 ap_locations=self._preview_ap_locations if path.path=="/api/observations/aps" else None,
+                ap_rf_list_reference=self.v15.ap_rf_list_reference if path.path=="/api/observations/aps" else None,
                 ap_location_search=self._search_ap_locations if path.path=="/api/observations/aps" else None,
             )
             if status == 200 and path.path == "/api/rf/radio" and isinstance(data, dict) and data.get("gaps"):
@@ -1269,6 +1272,11 @@ class DesktopOperations:
             if monotonic()>=deadline or saved_scope!=scope:
                 raise OfflinePreviewChanged("Offline preview no longer matches")
 
+        # Freeze the intersection with the server clock, not the browser's.
+        # The original user range remains bound to the receipt and file.
+        effective_end=min(fields["end"],cutoff)
+        if effective_end<=fields["start"]:
+            raise PackageError("No elapsed portion of the requested period")
         selection=proof()
         owners,bindings={},{}
         for rid,physical,owner,stamp,_profile in selection.values():
@@ -1282,8 +1290,9 @@ class DesktopOperations:
         identity=[(token,*selection[token][:4],selection[token][4].host,bindings[selection[token][0]])
                   for token in tokens]
         def project():
-            manifest,sections=project_radio_package(view.store,owners,fields["start"],fields["end"],
-                                                  cutoff=cutoff,bindings=bindings,salt=salt)
+            manifest,sections=project_radio_package(view.store,owners,fields["start"],effective_end,
+                                                  cutoff=cutoff,bindings=bindings,salt=salt,
+                                                  requested_end=fields["end"])
             evidence=sha256(dumps((id(view),identity,manifest,sections),sort_keys=True,
                 ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")).digest()
             return manifest,sections,evidence
@@ -1377,13 +1386,25 @@ class DesktopOperations:
             return 200, self.v15.read_rf(path, self.diagnostics.view, self.rf_context)
         if route == "/api/v15/rf-policy":
             if body is None:
-                return 200, {"ok": True, "policy": self.v15.rf_policy().to_dict()}
+                return 200, self.v15.rf_policy_snapshot()
             res = self.v15.update_rf_policy(body, actor="desktop-user")
-            self.record("desktop_rf_policy_changed", res["policy"]["policy_version"])
+            if res["ok"]:
+                self.record("desktop_rf_policy_changed", res["policy"]["policy_version"])
             return 200, res
         if route == "/api/v15/collection-policy":
             if body is None:
-                return 200, {"ok": True, "policy": self.devices.collection_policy.to_dict(), "cadence": self.devices.collection_cadence()}
+                from .collection_policy import read_saved_collection_policy
+                with self.devices.lock:
+                    policy=self.devices.collection_policy
+                    saved=read_saved_collection_policy(self.devices.profiles.root)
+                    rows=self.devices.profiles.collection_preference_rows()
+                    readback={
+                        "file_version": saved.policy_version if saved else None,
+                        "file_updated_at": saved.updated_at if saved else None,
+                        "preferences_match": rows==(policy.business_interval,int(policy.differentiated)),
+                    }
+                    return 200, {"ok":True,"policy":policy.to_dict(),"cadence":self.devices.collection_cadence(),
+                                 "readback":readback}
             return 200, self.devices.dispatch({"action": "collection_policy", "policy": body})
         if route == "/api/v15/areas" and body is None:
             return 200, {"ok": True, "assignments": self.v15.area_store.list_assignments()}

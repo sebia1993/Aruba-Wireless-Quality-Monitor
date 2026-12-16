@@ -194,6 +194,7 @@ function invalidate(){
   if(expired)return;
   expired=true;
   window.AwqmResetOfflineCreate?.();
+  window.AwqmV15Panels?.clearCollectionDraft?.();
   resetOperatorReturnScope();
   closeOperatorTour(false);
   $("operator-shortcut-help")?.close();
@@ -5128,7 +5129,7 @@ async function renderObservationsHub(parent){
     sWrap.append(ssidSel,ssidStatus);
     filterForm.append(sWrap);
   }
-  let pageOrder="", orderSource="";
+  let pageOrder="", orderSource="", pageRfBasis="";
   const reorder=details?el("button","순서 다시 정렬"):null;
   if(reorder){
     reorder.type="button";
@@ -5844,7 +5845,10 @@ async function renderObservationsHub(parent){
       }
       retainedObservationFrame=null;
     }
-    if(details&&orderSource===source&&pageOrder)params.set("observed_order",pageOrder);
+    if(details&&orderSource===source&&pageOrder){
+      params.set("observed_order",pageOrder);
+      if(endpoint==="/api/observations/aps"&&pageRfBasis)params.set("rf_basis",pageRfBasis);
+    }
     const first=!!body.querySelector(".operator-initial-wait");
     const stopSkeleton=first?operatorSkeleton(body,()=>!expired&&reqId===obsHubState.serial&&hub.isConnected):()=>{};
     body.setAttribute("aria-busy","true");
@@ -5910,6 +5914,7 @@ async function renderObservationsHub(parent){
       }
       if(details){
         orderSource=source;
+        pageRfBasis=endpoint==="/api/observations/aps"?data.rf_reference?.basis||"":"";
         const ids=(data.rows||[]).map(row=>row.id);
         pageOrder=ids.length&&ids.every(id=>/^[a-f0-9]{32}$/.test(id))?
           btoa(ids.map(id=>String.fromCharCode(...id.match(/../g).map(pair=>parseInt(pair,16)))).join(""))
@@ -6534,6 +6539,16 @@ async function renderObservationsHub(parent){
     const models=renderApModelChips(data.model_chips,data.source);
     if(models)out.push(models);
     out.push(el("p","Wired MAC·AAC 기반으로 물리 식별이 확인된 AP 목록입니다. 이름·IP만으로 임의 병합하지 않습니다.","obs-legacy-note"));
+    const reference=data.rf_reference;
+    if(reference){
+      const t=reference.thresholds;
+      const label=reference.state==="unverified"||!t
+        ? "공통 품질 기준 미확인 · 현재 관측값은 표시하되 주의·위험 평가를 보류합니다."
+        : `${reference.state==="standard"?"표준":"저장된"} 공통 기준 · 현재 Radio 관측 · 사용률 ${t.utilization.watch}/${t.utilization.danger}% 이상 · 간섭률 ${t.interference.watch}/${t.interference.danger}% 이상 · NF ${t.noise.watch}/${t.noise.danger} dBm 초과. 1시간 평균과 화면의 참고 색상은 별도입니다.`;
+      const note=el("p",label+(!data.available||data.paused?" · 현재 관측 자료를 확인하지 못해 평가를 보류합니다.":""),"obs-note");
+      note.dataset.apRfReference=reference.state;
+      out.push(note);
+    }
     const rows=data.rows||[];
     const availableIds=new Set(rows.map(row=>row.id));
     for(const id of apSelection)if(!availableIds.has(id))apSelection.delete(id);
@@ -6555,7 +6570,8 @@ async function renderObservationsHub(parent){
           b.setAttribute("aria-expanded","false");b.setAttribute("aria-controls","detail");
           b.addEventListener("click",()=>activatePhysicalApRow(b));
           const obsLbl=unified?.radioObsLabels?.[ap.observation_status]||ap.observation_status||"미확인";
-          const attLbl=(ap.attention_count>0?"참고 후보 "+ap.attention_count+"건":"참고 기준선 이내/미측정")+" · "+
+          const candidates=ap.operator_reading?.reference_candidate_count??ap.attention_count;
+          const attLbl=(reference?.state==="unverified"?"공통 평가 보류":candidates>0?"참고 후보 "+candidates+"건":"참고 기준선 이내/미측정")+" · "+
             (unified?.radioAttestationText?.(ap)||"현장 미검증") +
             (ap.risk_status&&ap.risk_status!=="UNKNOWN"?" ("+(radioPolicyLabels[ap.risk_status]||ap.risk_status)+")":"");
           const metaTxt=(ap.model||"—")+" / "+(ap.ap_group||"—");
@@ -9975,6 +9991,7 @@ function showSettings(c){
     if(window.AwqmV15Panels?.collectionPolicyPanel){
       c.append(window.AwqmV15Panels.collectionPolicyPanel({
         canEdit:desktopHost||admin,
+        cadenceOwner:()=>expired||(desktopHost&&operatorLocal?.handoff)?null:sessionGeneration,
         onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
       }));
     }
@@ -9993,6 +10010,7 @@ function showSettings(c){
   }
 
   if(tab==="data"){
+    if(availability?.retentionSettings)c.append(availability.retentionSettings());
     if(desktopHost&&window.AwqmOfflineAnalysisEntry){
       c.append(window.AwqmOfflineAnalysisEntry(),window.AwqmOfflineCreateDataEntry(),
         el("p","최근 관측 Radio 상세에서 대상을 추가한 뒤 여기에서 함께 내보냅니다. 한 Radio만 저장하려면 상세에서 바로 만들 수 있습니다.","obs-note"));
@@ -10007,7 +10025,7 @@ function showSettings(c){
       const showStorage=info=>{
         if(view!=="settings"||settingsTab!=="data"||expired||generation!==sessionGeneration)return;
         unified.storage(info);
-        $("storage-policy").replaceChildren(maintenancePanel(info,true),settingsAudit);
+        $("storage-policy").replaceChildren(maintenancePanel(info,true,true),settingsAudit);
       };
       showStorage(null);
       request("/api/operations/overview").then(d=>showStorage(d.storage)).catch(()=>showStorage(null));
@@ -10024,7 +10042,7 @@ function showSettings(c){
           read.disabled=true;
           try{
             const d=await request("/api/admin/status");
-            if(!expired&&box.isConnected)box.replaceChildren(maintenancePanel(d.maintenance),selectedHistoryCapacityPanel(d.selected_history_capacity));
+            if(!expired&&box.isConnected)box.replaceChildren(maintenancePanel(d.maintenance,false,true),selectedHistoryCapacityPanel(d.selected_history_capacity));
           }catch{if(!expired)box.textContent="관리자 상태 조회 불가";}
           finally{read.disabled=false;}
         });
@@ -10642,6 +10660,7 @@ function renderContent(){
     if(window.AwqmV15Panels?.collectionPolicyPanel){
       c.append(window.AwqmV15Panels.collectionPolicyPanel({
         canEdit:admin,
+        cadenceOwner:()=>expired?null:sessionGeneration,
         onOpenDiagnostics:()=>openDiagnostics(boardFilters.controller||""),
       }));
     }
@@ -10934,6 +10953,7 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   if(closed){invalidate();return;}
   browserLink.reset();showBrowserLink();
   window.AwqmResetOfflineCreate?.();
+  window.AwqmV15Panels?.clearCollectionDraft?.();
   overviewWlcCatalog=[];deviceWlcCatalog=[];registeredWlcCatalog=[];
   $("global-wlc").replaceChildren(new Option("전체 WLC",""));
   clearObservationContext();resetRfViewState();diagScope="";diagCache=null;diagStatusFilter="all";analysisTarget=null;sessionGeneration++;interestSyncSeq++;interestTargets.clear();knownServerUnloaded=0;
@@ -10950,7 +10970,7 @@ if(desktopHost)window.awqmDeviceScopeChanged=closed=>{
   if(!deviceSection(view)){render();if(boardView(view))refresh(true);}
 };
 $("nav").addEventListener("click",e=>{const v=e.target.closest?.("button[data-view]")?.dataset.view || e.target.dataset.view;if(v==="diagnostics")openDiagnostics($("global-wlc").value);else if(v)navigate(v);});
-window.addEventListener("pagehide",()=>{clearPrivateClients();interestTargets.clear();});
+window.addEventListener("pagehide",()=>{clearPrivateClients();interestTargets.clear();window.AwqmV15Panels?.clearCollectionDraft?.();});
 window.addEventListener("pageshow",event=>{if(event.persisted)location.reload();});
 if($("role").textContent.trim()==="권한: admin"){
   for(const [id,title,limit] of [["inventory-ip","AP 관리 IP (정확히)",45],["inventory-group","AP 그룹 (정확히)",128]]){
@@ -11637,6 +11657,7 @@ function showOperatorCollection(){
 if(desktopHost)window.awqmOperatorLocalCollection=value=>{
   const activeSet=v=>(v?.header_control?.controllers||[]).filter(row=>row.running&&!row.paused).map(row=>row.id).sort().join(",");
   if(operatorLocal&&(activeSet(value)!==activeSet(operatorLocal)||!value||value.handoff))clearPrivateClients();
+  if(value?.handoff&&!operatorLocal?.handoff)window.AwqmV15Panels?.clearCollectionDraft?.();
   operatorLocal=value;showOperatorCollection();
 };
 setInterval(()=>{

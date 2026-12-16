@@ -241,6 +241,15 @@ class LocalDiagnostics:
                  "controllers":[{"id":slot,**plan[p.name]} for slot,plan in sorted(plans.items()) if p.name in plan]}
                 for p in CLUSTER_PERIOD_POLLS]
 
+    def ap_watch_workers(self):
+        """Do not wait for a writer or create a worker to describe AP watch readiness."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return dict(self._runtime.engine.workers) if self._runtime is not None and not self._error else None
+        finally:
+            self._lock.release()
+
     def status(self):
         with self._lock:
             return {**self._last_status, "root":str(self.root), "disk_level":self._level,

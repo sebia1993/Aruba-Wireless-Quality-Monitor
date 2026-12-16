@@ -128,6 +128,42 @@ async function api(data, client=false) {
   return ["read", "search"].includes(data.action) ?
     window.AwqmUnified.guardRead("devices:" + body, send) : send();
 }
+const apPopupLabels={
+  windows_disabled:"이 PC의 AWQM 알림 꺼짐",
+  monitor_disabled:"AP 가용성 감시 꺼짐",
+  silent_observation:"무알림 관찰 켜짐",
+  ap_consent_missing:"AP 트레이 수신 동의 없음",
+  scope_unconfirmed:"현재 등록 장비와 일치하는 승인 범위 미확인",
+  monitor_inactive:"현재 로컬 관측 실행은 확인되지 않음",
+  settings_ready:"수신 설정 조건 충족 · 실제 Windows 팝업 표시는 미확인",
+  unverified:"AP 알림 설정을 확인하지 못함",
+};
+let apPopupRead=null, apPopupSerial=0;
+function renderApPopupReadiness(){
+  const output=$("ap-popup-readiness");
+  if(!output||output.closest("[hidden]")||document.hidden)return;
+  const show=label=>{const value="AP 가용성 팝업 · "+label;if(output.textContent!==value)output.textContent=value;};
+  if(!token||!snapshot){show("저장된 설정 확인 전");return;}
+  const key=`${snapshot.observation_scope_revision}|${snapshot.alerts_enabled}|${snapshot.handoff_pending}`;
+  if(apPopupRead?.key!==key){apPopupRead=null;++apPopupSerial;}
+  if(snapshot.alerts_enabled===false){show(apPopupLabels.windows_disabled);return;}
+  if(snapshot.handoff_pending){show("로컬 수집 소유권 이관 중 · 설정 확인 불가");return;}
+  if(apPopupRead?.pending)return;
+  if(apPopupRead&&performance.now()-apPopupRead.at<20000)return;
+  const serial=++apPopupSerial;
+  apPopupRead={key,pending:true};
+  show("저장된 설정 확인 중");
+  fetch("/api/desktop/analysis",{method:"POST",cache:"no-store",
+    headers:{"Content-Type":"application/json","X-AWQM-Settings":token},
+    body:JSON.stringify({source:"/api/ap-availability?view=popup_readiness"}),
+  }).then(res=>{if(!res.ok)throw Error("popup_read");return res.json();}).then(data=>{
+    if(serial===apPopupSerial)show(Object.hasOwn(apPopupLabels,data.popup_readiness)?apPopupLabels[data.popup_readiness]:apPopupLabels.unverified);
+  }).catch(()=>{
+    if(serial===apPopupSerial)show(apPopupLabels.unverified);
+  }).finally(()=>{
+    if(serial===apPopupSerial)apPopupRead={key,at:performance.now()};
+  });
+}
 function active() {return snapshot?.slots.find(s=>s.id===selected);}
 function show(name) {
   if (unifiedShell && window.awqmNavigate) { window.awqmNavigate(name); return; }
@@ -154,6 +190,7 @@ function setCommandBrowser(open) {
 }
 $("command-browser").addEventListener("click",()=>setCommandBrowser($("observations").hidden));
 function showDevicePanel(name, tab = "devices") {
+  const popupVisibleBefore=Boolean($("ap-popup-readiness")&&!$("ap-popup-readiness").closest("[hidden]"));
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   currentTab=tab;
@@ -184,6 +221,9 @@ function showDevicePanel(name, tab = "devices") {
   if(name==="settings" && snapshot && !snapshot.slots.length)status("공통 조회 계정과 WLC 관리 IP를 입력하세요.");
   renderSettingsDraft();
   if(name==="observations" && !busy)refresh();
+  const popupVisibleNow=Boolean($("ap-popup-readiness")&&!$("ap-popup-readiness").closest("[hidden]"));
+  if(popupVisibleBefore!==popupVisibleNow){++apPopupSerial;apPopupRead=null;}
+  renderApPopupReadiness();
 }
 function hostLines() {
   return $("hosts").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -299,11 +339,17 @@ function renderControls() {
   const blocked = !snapshot || busy || snapshot.handoff_pending;
   for (const id of ["account-inputs", "host-inputs"]) $(id).disabled = blocked;
   $("save").disabled = blocked || !edited;
-  const preflight=$("preflight");
-  preflight.textContent=edited?"저장하고 사전 점검":"연결·조회 권한 사전 점검";
-  preflight.disabled=blocked||snapshot.testing||!hostLines().length||
-    (!edited&&(!snapshot.account.has_password&&!snapshot.slots.some(slot=>slot.account_exception?.has_password)))||
-    (!edited&&snapshot.slots.every(slot=>slot.running));
+  const savedCheckNote=$("saved-check-scope");
+  const checkable=!blocked&&!edited&&!snapshot.testing&&snapshot.slots.some(slot=>slot.profile&&!slot.running&&!slot.collection_paused)
+    &&(snapshot.account.has_password||snapshot.slots.some(slot=>slot.account_exception?.has_password));
+  $("test-all-saved").disabled=$("preflight").disabled=!checkable;
+  if(edited){
+    savedCheckNote.textContent="저장하지 않은 변경이 있습니다. 먼저 저장한 후 전체 점검을 선택하세요.";
+    savedCheckNote.dataset.draft="true";
+  }else if(savedCheckNote.dataset.draft){
+    savedCheckNote.textContent="";
+    delete savedCheckNote.dataset.draft;
+  }
   const newSettings = edited || !snapshot?.slots.length;
   const running = isCollectionRunning();
   const ready = !!snapshot && snapshot.slots.some(s => s.can_start);
@@ -869,6 +915,7 @@ function render() {
   if(!intervalEdited)$("interval").value=snapshot.interval;
   renderLocalPeriods();
   if(!alertsEdited)$("alerts-enabled").checked=!!snapshot.alerts_enabled;
+  renderApPopupReadiness();
   const cadence=snapshot.quiet_collection;
   if(!quietEdited)$("quiet-collection").checked=cadence?.enabled===true;
   $("save-quiet-collection").disabled=busy||!quietEdited;
@@ -948,6 +995,7 @@ function resetObservationScope() {
   observationPending("관측 결과 조회 중");
 }
 function discardSession() {
+  ++apPopupSerial;apPopupRead=null;
   window.awqmDeviceScopeChanged?.(true);
   resetObservationScope();
   scopeKey = null;
@@ -1643,7 +1691,20 @@ function preflightDevices(wizard=false){
   if(edited||!snapshot.slots.length)configure(false,probe);
   else act(probe,"연결과 기본 조회 권한을 확인하고 있습니다.");
 }
-$("preflight").addEventListener("click",()=>preflightDevices());
+function runSavedCheck(action){
+  const login=action==="test_all", button=$(login?"test-all-saved":"preflight");
+  if(button.disabled||edited||busy||!snapshot)return;
+  act(async()=>{
+    const result=await api({action});
+    const scope=result?.check_scope;
+    $("saved-check-scope").textContent=scope?
+      "마지막 요청: "+scope.scheduled+"대 · 건너뜀: 수집 중 "+scope.running+"대 · 일시정지 "+scope.paused+"대":
+      "저장된 장비의 점검을 요청했습니다. 장비별 상태에서 결과를 확인하세요.";
+  },login?"저장된 장비의 SSH 로그인 확인을 요청했습니다. 정기 수집은 시작하지 않습니다.":
+          "저장된 장비의 기본 조회 권한을 확인합니다. 정기 수집은 시작하지 않습니다.");
+}
+$("test-all-saved").addEventListener("click",()=>runSavedCheck("test_all"));
+$("preflight").addEventListener("click",()=>runSavedCheck("preflight_all"));
 $("wizard-test").addEventListener("click", () => {
   if (!wizardVisible() || $("wizard-test").disabled) return;
   wizardProbed = false;
@@ -1715,7 +1776,7 @@ $("settings-draft-save").addEventListener("click",()=>{
     }
   },"수집 설정을 저장했습니다.");
 });
-$("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"수집 오류 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
+$("save-alerts").addEventListener("click",()=>act({action:"alerts",enabled:$("alerts-enabled").checked},"이 PC의 AWQM 알림 설정을 저장했습니다.",()=>{alertsEdited=false;}));
 $("save-interval").addEventListener("click",()=>act({action:"interval",seconds:Number($("interval").value)},"수집 주기를 저장했습니다.",()=>{intervalEdited=false;}));
 $("raw-history-days").addEventListener("change", event => {
   event.target.dataset.edited = "1";

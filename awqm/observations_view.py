@@ -18,6 +18,7 @@ from .model import number
 from .operator_ap_areas import AREA_ID, AREA_LIMIT, ap_area, area_filter_chips, area_groups, area_prefix, cochannel_reference, current_channel_rows
 from .operator_ap_weekly_stability import AP_STABILITY_AP_LIMIT, rank_weekly_stability
 from .operator_event_timeline import TimelineEvent, TimelineSource, operator_event_timeline
+from .rf_quality_policy import DEFAULT_RF_POLICY
 from .radio_attention import evaluate_radio_observation_attention, reference_severity_rank, UTILIZATION_DANGER
 from .radio_observation_status import classify_radio_row
 from .search_filters import ap_name_matcher, maintenance_id, maintenance_ids, band_matches, matches, validate_filters, query_channel
@@ -342,7 +343,7 @@ def _is_factory_ap_name(display_name, physical):
 
 
 def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desktop_cache=None, controller_filter="",
-                              include_client_surge=False, include_loss=False):
+                              include_client_surge=False, include_loss=False, rf_reference=DEFAULT_RF_POLICY):
     """Group stored view.rows strictly by verified physical AP identity (site:wired_mac).
 
     Never groups rows lacking a verified physical AP ID; those are returned
@@ -378,8 +379,9 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
         )
         obs_att = evaluate_radio_observation_attention(
             row,
-            eligible=available and bool(row_cls.get("display_fresh")),
-            unavailable_reason=row_cls.get("observation_reason"),
+            eligible=rf_reference is not None and available and bool(row_cls.get("display_fresh")),
+            unavailable_reason="rf_policy_unverified" if rf_reference is None else row_cls.get("observation_reason"),
+            policy=rf_reference,
         )
         enriched = {
             **row,
@@ -392,7 +394,8 @@ def _build_physical_ap_groups(view, now, *, available, pub_state, ctrl_map, desk
             "observation_attention": obs_att,
             "_operator_new_issue": view.operator_radio_duration.new_issue(
                 row["controller"], row["id"], row["observed_at"], obs_att["status"], now,
-            ) if row_cls.get("display_fresh") else None,
+            ) if row_cls.get("display_fresh") and rf_reference is not None
+                and rf_reference.policy_version == DEFAULT_RF_POLICY.policy_version else None,
             "_operator_baseline": view._operator_rf_baseline(row, bool(row_cls.get("display_fresh"))),
             "_operator_trend_basis": view._operator_rf_trend_basis(row, bool(row_cls.get("display_fresh"))),
         }
@@ -623,6 +626,7 @@ def _ap_operator_reading(ap, band):
     if recent_change_at is not None:
         reading["recent_change_at"] = recent_change_at
     reading["rf_grade"] = _ap_rf_grade(reading["level"], attention, len(fresh), len(rows))
+    reading["reference_candidate_count"] = sum(status in ("watch", "danger") for status in statuses)
     # A partial cohort could be missing its busiest Radio. Do not report
     # headroom unless the selected cohort is complete and comparable.
     if (fresh and len(fresh) == len(rows)
@@ -1102,8 +1106,13 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
                   areas=False, area="", channel=None, channel_at=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, pins=(), pins_only=False,
                   area_chips=False, chip="", model_chips=False, model="", ap_locations=None, ap_location_search=None,
                   service_ap_alias_search=None,
-                  ap_note_ref=None, observed_order=""):
+                  ap_note_ref=None, observed_order="",
+                  rf_list_reference=(DEFAULT_RF_POLICY, "standard"), observed_rf_basis=""):
     """Physical AP-centric list strictly separated from unidentified source-attributed observations."""
+    rf_policy, rf_state = rf_list_reference
+    rf_basis = rf_policy.policy_version if rf_policy is not None else "unverified"
+    rf_display = {"state": rf_state, "basis": rf_basis, "sample": "current_radio_observation",
+                  "thresholds": rf_policy.thresholds_dict() if rf_policy is not None else None}
     validate_filters(controller, band)
     terms, macs = ap_search_terms(query)
     q = query.strip()
@@ -1119,6 +1128,10 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         raise ValueError("invalid AP pins")
     pin_rank = {pin: index for index, pin in enumerate(pins)}
     page, size = _parse_page_args(page, size, limit=200)
+    if observed_rf_basis and observed_rf_basis != rf_basis:
+        # Check input validity before dropping a previously displayed policy's order.
+        observed_page([], (), page, size, observed_order)
+        observed_order = ""
     paused_aps = maintenance_ids(maintenance)
     if (area and (not areas or not AREA_ID.fullmatch(area))) or (
             channel is not None and (not areas or not area or not controller
@@ -1175,6 +1188,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
         records, unid_stored, unid_desktop = _build_physical_ap_groups(
             view, now, available=available, pub_state=pub_state, ctrl_map=ctrl_map, desktop_cache=effective_cache,
             controller_filter=controller, include_client_surge=surge_enabled, include_loss=loss_enabled or intermittent_enabled,
+            rf_reference=rf_policy,
         )
 
     # Opaque pins only narrow already-authorized physical records. Apply
@@ -1262,6 +1276,10 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             reading.pop("prior_normal", None)
             reading.pop("new_issue", None)
             reading.pop("client_reference", None)  # A channel slice may omit other Radios.
+        if rf_policy is None or rf_basis != DEFAULT_RF_POLICY.policy_version:
+            # Transition context was created using the independent baseline.
+            for key in ("new_issue", "prior_normal", "recent_change_at"):
+                reading.pop(key, None)
         if scoped is not None or not available or meta.get("paused") or ap_display_id in paused_aps:
             reading.pop("recent_change_at", None)
         if not available or meta.get("paused"):
@@ -1436,6 +1454,7 @@ def summarize_aps(view, *, source, query="", controller="", band="", freshness="
             {key: item[key] for key in ("last_radio_success_at", "scheduled_radio_interval")}
             for item in ctrl_items
         ]}},
+        "rf_reference": rf_display,
         "registered_controllers": registered_controllers,
         "total": total,
         "page": page,

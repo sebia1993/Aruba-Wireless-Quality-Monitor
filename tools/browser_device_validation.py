@@ -1,6 +1,6 @@
 """Actual Chromium exercise of the localhost settings UI with a deterministic collector."""
 from tools.command_browser import open_command_browser
-from tools.desktop_http_fixture import server
+from tools.desktop_http_fixture import Monitor, server
 from tools.ui3_routes import expand_advanced_settings
 import json
 import re

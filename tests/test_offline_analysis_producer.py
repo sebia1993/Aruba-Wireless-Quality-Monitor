@@ -3,10 +3,11 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from datetime import datetime
 
 from awqm.model import Radio
-from awqm.offline_analysis_package import PackageError, decode_package
-from awqm.offline_analysis_producer import build_radio_package
+from awqm.offline_analysis_package import PackageError, decode_package, encode_package
+from awqm.offline_analysis_producer import build_radio_package, project_radio_package
 from awqm.storage import Store
 
 
@@ -43,6 +44,24 @@ class OfflineAnalysisProducerTests(unittest.TestCase):
             with self.assertRaises(PackageError):
                 build_radio_package(store,{"raw-radio":"unused"},base,base+4,cutoff=base+10,password="fixture")
             self.assertEqual(store.history("raw-radio",base,base+5)[0]["ap_name"],"secret AP name")
+
+    def test_future_cutoff_is_exclusive_and_original_request_survives_encoding(self):
+        base=1797422400
+        with TemporaryDirectory() as folder, Store(Path(folder),mode="diagnostic") as store:
+            source=Radio("raw-radio","physical-ap","AP","wlc-first","5GHz",44,base,
+                         0,2,-91,0,source="aos8-cli-unvalidated")
+            store.save_batch([source,replace(source,observed_at=base+1,clients=None),
+                              replace(source,observed_at=base+2,clients=98),
+                              replace(source,observed_at=base+3,clients=99)])
+            args=(store,{"raw-radio":"wlc-first"},base)
+            manifest,sections=project_radio_package(*args,base+2,cutoff=base+2,requested_end=base+5)
+            parsed=decode_package(encode_package(manifest,sections,password="fixture"),password="fixture")
+            self.assertEqual(len(parsed["sections"]["radio"]),2)
+            self.assertEqual([row["count"] for row in parsed["sections"]["client_totals"]],[0])
+            for field,seconds in (("requested_end",base+5),("cutoff",base+2),("actual_end",base+1)):
+                self.assertEqual(int(datetime.fromisoformat(parsed["manifest"][field]).timestamp()),seconds)
+            with self.assertRaises(PackageError):
+                project_radio_package(*args,base+3,cutoff=base+2,requested_end=base+5)
 
     def test_hourly_utilization_from_committed_bound_raw_only(self):
         base = 1797422400

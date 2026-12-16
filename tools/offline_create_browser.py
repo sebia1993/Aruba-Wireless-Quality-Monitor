@@ -106,6 +106,41 @@ def main():
                 assert parsed["sections"]["client_totals"][0]["count"]==0
                 assert physical not in str(parsed)
                 page.clock.set_fixed_time(datetime.now(timezone.utc))
+                presets.select_option("dates")
+                date_start=dialog.get_by_label("내보내기 시작 날짜")
+                date_end=dialog.get_by_label("내보내기 종료 날짜")
+                korea=timezone(timedelta(hours=9))
+                today=datetime.now(korea).date()
+                first=today-timedelta(days=1)
+                date_start.fill(first.isoformat())
+                date_end.fill(today.isoformat())
+                with page.expect_response(lambda r:r.url.endswith("/offline-observations/preview")) as date_response:
+                    preview.click()
+                assert date_response.value.status==200
+                date_body=date_response.value.json()
+                posted=json.loads(date_response.value.request.post_data)
+                def midnight(date):
+                    return int(datetime.fromisoformat(date.isoformat()+"T00:00:00+09:00").timestamp())
+                assert (posted["start"],posted["end"])==(midnight(first),midnight(today+timedelta(days=1)))
+                assert date_body["requested_end"]>date_body["cutoff"]
+                expect(scope).to_contain_text("요청 종료가 미래이므로")
+                expect(scope).to_contain_text("실제 자료 시각")
+                password.fill("날짜 합성 암호")
+                with page.expect_download() as clamped_download:
+                    save.click()
+                clamped=decode_package(clamped_download.value.path().read_bytes(),password="날짜 합성 암호")
+                for field in ("requested_start","requested_end","cutoff","actual_start","actual_end"):
+                    assert clamped["manifest"][field]==date_body[field]
+                assert clamped["manifest"]["actual_end"]<clamped["manifest"]["cutoff"]
+                assert clamped["sections"]["client_totals"][0]["count"]==0
+                date_start.fill((today+timedelta(days=1)).isoformat())
+                date_end.fill((today+timedelta(days=1)).isoformat())
+                with page.expect_response(lambda r:r.url.endswith("/offline-observations/preview")) as rejected_future:
+                    preview.click()
+                assert rejected_future.value.status==400
+                expect(save).not_to_be_enabled()
+                presets.select_option("recent7d")
+                begin=dialog.get_by_label("내보내기 시작 시각")
                 preview.click()
                 expect(save).to_be_enabled()
                 password.fill("합성 분석 암호")
@@ -123,6 +158,53 @@ def main():
                 expect(password).to_have_value("")
                 page.unroute(route_pattern,wrong_size)
                 page.remove_listener("download",remember_download)
+                # Hold delivery of a real successful save at the browser boundary.
+                # Closing the dialog must abort before publishing it as a download.
+                original_bytes=file.read_bytes()
+                preview.click()
+                expect(save).to_be_enabled()
+                password.fill("취소할 합성 암호")
+                cancelled_downloads=[]
+                def track_cancelled_download(download):
+                    cancelled_downloads.append(download)
+                page.on("download",track_cancelled_download)
+                page.evaluate("""() => {
+                    const original=window.fetch.bind(window);
+                    window.__offlineCancelObserved=false;
+                    window.fetch=(resource, options) => {
+                        if(String(resource).endsWith("/api/desktop/offline-observations"))
+                            options.signal.addEventListener("abort",()=>window.__offlineCancelObserved=true,
+                                {once:true});
+                        return original(resource,options);
+                    };
+                }""")
+                held=[]
+                def cancel_before_delivery(route):
+                    result=route.fetch()
+                    held.append((result.status,result.body()))
+                    dialog.get_by_role("button",name="닫기").click()
+                    # Chromium has already aborted the fetch. Do not deliver bytes
+                    # into the canceled request; they came from the real server.
+                    route.abort()
+                page.route(route_pattern,cancel_before_delivery,times=1)
+                save.click()
+                expect(dialog).to_have_count(0)
+                assert page.evaluate("window.__offlineCancelObserved")
+                assert len(held)==1 and held[0][0]==200
+                assert decode_package(held[0][1],password="취소할 합성 암호")["sections"]["radio"]
+                assert not cancelled_downloads and file.read_bytes()==original_bytes
+                page.remove_listener("download",track_cancelled_download)
+
+                page.get_by_role("button",name="이 Radio 분석 파일 만들기").click()
+                expect(password).to_have_value("")
+                expect(save).not_to_be_enabled()
+                preview.click()
+                expect(save).to_be_enabled()
+                password.fill("재시도 합성 암호")
+                with page.expect_download() as retried:
+                    save.click()
+                assert decode_package(retried.value.path().read_bytes(),password="재시도 합성 암호")["sections"]["radio"]
+                assert file.read_bytes()==original_bytes
                 dialog.get_by_role("button",name="닫기").click()
                 page.goto(url+"#settings="+key+"&view=overview")
                 page.locator(".workspace-heading [data-open-offline-analysis]").click()

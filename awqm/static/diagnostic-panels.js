@@ -1101,13 +1101,41 @@ window.AwqmDiagnosticPanels = (() => {
       return root;
     }
 
-    function maintenancePanel(value, local = false) {
+    function maintenancePanel(value, local = false, showManualExport = false) {
       const root = el("div");
       root.append(el("h3", "DB 백업 및 데이터 보존"));
+      function backupLine(kind,label,summary){
+        const line=el("p",label+" · "+summary);
+        line.dataset.backupStatus=kind;
+        root.append(line);
+      }
+      const manual=()=>{if(showManualExport)backupLine("manual","설정 파일 내보내기",
+        "사용자가 실행하는 별도 작업입니다. 이 화면은 파일이 실제로 저장됐는지 확인하지 않습니다.");};
       if (!value?.available) {
         root.append(el("p", "유지보수 상태를 확인할 수 없습니다."));
+        backupLine("core","핵심 DB 정기 백업","확인 불가");
+        backupLine("aggregate","집계 DB 정기 백업","확인 불가");
+        backupLine("protection","Radio 정리 전 보호 백업","확인 불가");
+        manual();
         return root;
       }
+      const priorSuccess=t=>Number.isSafeInteger(t)&&t>0 ? "기록된 최근 성공 "+kst(t) : "성공 기록 없음";
+      const scheduled=(time,days)=>Number.isSafeInteger(days)&&days>0 ? priorSuccess(time)+" · "+days+"일 목표" :
+        (value.core_only===true?"현재 모드에서 정기 실행 안 함":"주기 확인 불가")+" · "+priorSuccess(time);
+      backupLine("core","핵심 DB 정기 백업",scheduled(value.last_core_backup,value.core_backup_interval_days));
+      backupLine("aggregate","집계 DB 정기 백업",scheduled(value.last_aggregate_backup,value.aggregate_backup_interval_days));
+      const protection={
+        conditional:"원시 이력 정리 조건을 충족할 때만 수행 · 핵심 DB와 집계 포함",
+        disabled:"현재 원시 이력 선택 정리 사용 안 함",
+        disk_hold:"디스크 보호로 처리 보류",
+        unsupported:"현재 모드에서 별도 지원 안 함",
+        unknown:"실행 조건 확인 불가",
+      };
+      backupLine("protection","Radio 정리 전 보호 백업",
+        (Object.hasOwn(protection,value.protection_backup_status)?protection[value.protection_backup_status]:protection.unknown)+
+        " · "+priorSuccess(value.last_protection_backup));
+      manual();
+      root.append(el("p","자동 DB 백업에는 일별 Radio 원시 이력과 메모리의 CLI 원문이 포함되지 않습니다.","obs-note"));
       const statuses = {
         ok: "정상",
         running: "처리 중",
@@ -1123,7 +1151,6 @@ window.AwqmDiagnosticPanels = (() => {
       const days = value.retention_days || {};
       const mib = n => Number.isSafeInteger(n) && n >= 0 ? (n / 1048576).toFixed(1) + " MiB" : "미확인";
       root.append(el("p", "유지보수 상태: " + (statuses[value.status] || "미확인") + " · 최근 시도 " + kst(value.last_attempt)),
-        el("p", value.core_only ? (days.raw ? "만료된 Radio 원시 이력은 집계와 백업을 확인한 뒤 정리합니다." : "자동 백업과 장기 집계는 꺼져 있습니다. 기존 데이터와 백업은 유지됩니다.") : "핵심 DB 백업: " + kst(value.last_core_backup) + " · 매일 / 집계 DB 백업: " + kst(value.last_aggregate_backup) + " · 매주"),
         el("p", "데이터 디스크: " + (levels[value.disk_level] || "미확인") + " · 백업 디스크: " + (levels[value.backup_disk_level] || "미확인")),
         el("p", "최근 점검 시점 SQLite 파일 합계 " + mib(value.database_bytes) + " · 데이터 여유 " + mib(value.data_free_bytes) + " · 백업 여유 " + mib(value.backup_free_bytes)),
         el("p", "데이터 보존: " + (value.retention_enabled ? "보호된 정책 승인됨" : "자동 삭제 비활성") + " · 최근 시도 " + kst(value.last_retention_attempt)),

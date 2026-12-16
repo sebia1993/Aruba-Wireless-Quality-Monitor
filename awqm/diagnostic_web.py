@@ -336,7 +336,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         rf_context={"excluded_managers":excluded_managers, "display_groups": display_groups or {},
                                     "display_group_error": bool(display_group_error),
                                     "registered_controllers":tuple(t.id for t in service_targets) if service_targets else None},
-                        controllers=tuple(t.id for t in service_targets or ())))
+                        controllers=tuple(t.id for t in service_targets or ()),
+                        watch_registry={t.id:t.ip for t in (service_targets or ())},
+                        watch_workers=lambda: workers))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):
                         self._json(401,{"error":"authentication_required"});return
@@ -622,6 +624,8 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                                               manual_available=bool(manual is not None and (not hasattr(manual, "stop") or not manual.stop.is_set())),
                                               rf_context=rf_ctx,
                                               command_periods=command_periods,
+                                              ap_rf_list_reference=(lambda: _v15().ap_rf_list_reference())
+                                              if path.path == "/api/observations/aps" else None,
                                               ap_client_surge=ap_client_surge if path.path in (
                                                   "/api/observations/aps", "/api/observations/ap",
                                               ) else None,
@@ -752,11 +756,17 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         else:
                             self._json(200, svc.read_rf(path, view, rf_ctx))
                     elif route == "/api/v15/rf-policy":
-                        self._json(200, {"ok": True, "policy": svc.rf_policy().to_dict()})
+                        self._json(200, svc.rf_policy_snapshot())
                     elif route == "/api/v15/collection-policy":
-                        from .collection_policy import policy_summary
-                        pol = svc.collection_policy()
-                        self._json(200, {"ok": True, "policy": pol.to_dict(), "cadence": policy_summary(int(time.time()), pol)})
+                        from .collection_policy import policy_summary, read_saved_collection_policy, service_cadence_receipt
+                        saved=read_saved_collection_policy(svc.root)
+                        pol=saved or svc.collection_policy()
+                        now=int(time.time())
+                        worker_receipt=service_cadence_receipt(workers,{t.id:t.ip for t in (service_targets or ())},saved,now)
+                        self._json(200, {"ok":True,"policy":pol.to_dict(),"cadence":policy_summary(now,pol),
+                                         "worker_receipt":worker_receipt,
+                                         "readback":{"file_version":saved.policy_version if saved else None,
+                                                     "file_updated_at":saved.updated_at if saved else None}})
                     elif route == "/api/v15/areas":
                         self._json(200, {"ok": True, "assignments": svc.area_store.list_assignments()})
                     elif route == "/api/v15/areas/export.csv":
@@ -1138,7 +1148,7 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     if self.path=="/api/v15/rf-policy":
                         if s.role!="admin":self._json(403,{"error":"access_denied"});return
                         res=svc.update_rf_policy(body,actor=s.username)
-                        audit.record(s.username,"rf_policy_changed",res["policy"]["policy_version"])
+                        if res["ok"]: audit.record(s.username,"rf_policy_changed",res["policy"]["policy_version"])
                         self._json(200,res)
                     elif self.path=="/api/v15/collection-policy":
                         if s.role!="admin":self._json(403,{"error":"access_denied"});return

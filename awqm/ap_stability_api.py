@@ -646,6 +646,107 @@ def mutate(stability, data, *, admin, actor, now, controllers=None):
         return result
 
 
+def _watch_readiness(stability, now, registry, read_workers, writable):
+    """Return aggregates only; neither saved membership nor pending frames prove observation."""
+    from dataclasses import replace
+
+    from .ap_stability_runtime import ACTIVE, DB, _observe
+    from .ap_stability_store import digest
+
+    summary = dict(state="unverified", registered=len(registry), approved=None,
+                   verified=None, observed=None, shadow=None)
+    try:
+        with stability.read() as tx:
+            policy = tx.settings()
+        enabled, shadow, scopes = (policy.get(key) for key in ("enabled", "shadow", "scopes"))
+        if (type(enabled) is not bool or type(shadow) is not bool or not isinstance(scopes, list)
+                or len(scopes) > 64
+                or not all(isinstance(scope, dict) and isinstance(scope.get("scope"), str)
+                           and isinstance(scope.get("controllers"), list) and len(scope["controllers"]) <= 64
+                           and all(isinstance(slot, str) for slot in scope["controllers"]) for scope in scopes)):
+            return summary
+        approved = registry.keys() & {slot for scope in scopes for slot in scope["controllers"]}
+        summary.update(approved=len(approved), shadow=shadow)
+        if not enabled:
+            return {**summary, "state": "disabled"}
+        if not approved:
+            return {**summary, "state": "approval_required"}
+        if stability.problem or not writable or not callable(read_workers) or len(approved) > 64:
+            return summary
+        workers = read_workers()
+        if workers is None:
+            return summary
+        frames = {}
+        since = policy.get("analysis_since", 0)
+        if type(since) is not int:
+            return summary
+        for slot in approved:
+            worker = workers.get(slot)
+            if worker is None:
+                continue
+            frames[slot] = {cmd: replace(item, rows=()) for cmd, item in _observe(worker, {}, now).items()
+                            if cmd in (DB, ACTIVE) and item.controller == slot
+                            and item.role == "WLC_VERIFIED" and item.host == registry[slot]
+                            and bool(item.epoch) and item.at > since and item.valid(now)}
+        verified = sum(bool(frame) for frame in frames.values())
+        observed = set()
+        with stability.read() as tx:
+            if stability.problem or tx.settings() != policy:
+                return {**summary, "approved": None}
+            for scope in scopes:
+                name = scope["scope"]
+                slots = scope["controllers"]
+                matches = [frames.get(slot, {}) for slot in slots]
+                if not matches or not all(DB in f and ACTIVE in f and
+                        (f[DB].generation, f[DB].epoch) == (f[ACTIVE].generation, f[ACTIVE].epoch) for f in matches):
+                    continue
+                peer = tx.get("peers", name, {})
+                if peer.get("state") != "success" or peer.get("snapshot") != digest([f[DB].key for f in matches]):
+                    continue
+                def covered(item):
+                    row = tx.get("coverage", item.key, {})
+                    return (row.get("scope"), row.get("controller"), row.get("command"), row.get("generation"),
+                            row.get("at"), row.get("state"), row.get("role"), row.get("completeness")) == (
+                            name, item.controller, item.command, item.generation, item.at, "success", "WLC_VERIFIED", True)
+                if all(covered(frame[cmd]) for frame in matches for cmd in (DB, ACTIVE)):
+                    observed.update(slots)
+        return {**summary, "state": "observed" if observed == approved else "partial" if observed else "pending",
+                "verified": verified, "observed": len(observed)}
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, RuntimeError):
+        return summary
+
+
+def _popup_readiness(stability, tray_consent, writable, controllers):
+    if tray_consent is None:
+        return "service_unsupported"
+    if tray_consent is not True:
+        return "windows_disabled"
+    if stability.problem:
+        return "unverified"
+    try:
+        with stability.read() as tx:
+            settings = tx.settings()
+    except (OSError, sqlite3.Error, ValueError):
+        return "unverified"
+    if not all(type(settings.get(key)) is bool for key in ("enabled", "shadow", "tray")):
+        return "unverified"
+    if not settings["enabled"]:
+        return "monitor_disabled"
+    if settings["shadow"]:
+        return "silent_observation"
+    if not settings["tray"]:
+        return "ap_consent_missing"
+    scopes = settings.get("scopes")
+    active = set(controllers)
+    if not isinstance(scopes, list) or not all(isinstance(scope, dict) and
+            isinstance(scope.get("controllers"), list) and
+            all(isinstance(item, str) for item in scope["controllers"]) for scope in scopes):
+        return "unverified"
+    if not any(active.intersection(scope["controllers"]) for scope in scopes):
+        return "scope_unconfirmed"
+    return "settings_ready" if writable is True else "monitor_inactive"
+
+
 def route(
     stability,
     path,
@@ -660,6 +761,8 @@ def route(
     rf_context=None,
     writable=True,
     tray_consent=None,
+    watch_registry=None,
+    watch_workers=None,
 ):
     try:
         if payload is None:
@@ -668,6 +771,15 @@ def route(
             if scope and scope.problem:
                 raise ValueError("availability scope unavailable")
             params = query_fields(path, (), FIELDS)
+            if params.get("view") == "watch_readiness":
+                if set(params) != {"view"} or scope is not None:
+                    raise ValueError("invalid watch readiness scope")
+                registry = watch_registry if isinstance(watch_registry, dict) else {}
+                return 200, _watch_readiness(stability, now, registry, watch_workers, writable)
+            if params.get("view") == "popup_readiness":
+                if set(params) != {"view"}:
+                    raise ValueError("invalid popup settings scope")
+                return 200, {"popup_readiness": _popup_readiness(stability, tray_consent, writable, controllers)}
             if "format" in params:
                 audit("ap_availability_export")
             elif params.get("view") == "detail":
