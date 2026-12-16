@@ -11,9 +11,11 @@ from awqm import device_monitor as dm
 from awqm.cli_command_keys import MM_QUERY, ROLE_PROBE
 from awqm.cli_response import CliReply, ReceiveEvidence
 from awqm.collector import command
-from awqm.device_profiles import DeviceProfile
+from awqm.device_profiles import DeviceProfile, Profiles
+from awqm.device_web import DeviceWeb
 from awqm.hang_roles import MD, MM, RoleHeld, RoleGate
 from awqm.mm_collection import SWITCHES, VRRP, MMCollection, approved
+from awqm.tray_status import _evaluate_device
 from test_hang_roles import IP, KEY, OTHER, SLOT, Shell
 from test_mm_collection import _OneRound
 
@@ -98,6 +100,7 @@ class OptionalMM(unittest.TestCase):
         self.save()
         self.monitor._poll(self.profile, self.session, _OneRound(), False, self.history)
         self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, SWITCHES])
+        self.assertEqual(self.monitor.state(SLOT)["observation"], "관측 대기 · VRRP 수집 예정")
         self.tick()
         self.tick()
         self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, SWITCHES, VRRP])
@@ -115,6 +118,43 @@ class OptionalMM(unittest.TestCase):
         self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, VRRP])
         result = self.monitor.tray_state([SLOT])["devices"][0]
         self.assertEqual((result["command_summary"]["active"], result["command_summary"]["ok"]), (3, 3))
+        self.assertEqual(result["observation"], "정상 관측")
+
+    def test_registered_mm_needs_role_evidence_even_when_both_resource_commands_succeed(self):
+        self.save()
+        self.gate.allow_passive_unmapped = True
+        self.gate.probe = None
+        session = self.gate.admit(self.wire, self.gate.prepare(SLOT, IP, resource_only=True))
+        profiles = Profiles(self.root)
+        profiles.configure_shared("fixture", "fixture-only", False, [IP])
+        profiles.set_device_role(self.profile, "mm")
+        web = DeviceWeb(profiles, self.monitor)
+        self.addCleanup(web.close)
+        self.monitor._poll(self.profile, session, _OneRound(), False)
+        slot = web._snapshot(SLOT, "장비", 0)["slots"][0]
+        self.assertEqual((slot["device_role"], slot["mm_config"]), ("mm", "unverified"))
+        self.assertIn("역할 미확인", slot["observation"])
+        tray = self.monitor.tray_state([SLOT])["devices"][0]
+        self.assertEqual(tray["command_summary"]["ok"], 2)
+        self.assertEqual(_evaluate_device(tray, now=time.time(), interval=60, pending=False)[1], "role_unknown")
+        self.assertEqual(self.monitor.overview_metadata([SLOT])[0]["collection_role"], "unknown")
+        self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY])
+
+    def test_optional_failures_have_a_reason_in_the_registration_status_without_extra_wire_reads(self):
+        self.save(commands={SWITCHES: self.row["commands"][SWITCHES]})
+        for response, reason in (("Permission denied", "권한 부족"), ("% Invalid input", "명령 미지원"),
+                                 ("unmapped", "응답 형식 미확인"), (TimeoutError("fixture"), "시간 초과"),
+                                 ("IP Address Status\n192.0.2.2 UP", "일부 항목 미확인")):
+            with self.subTest(reason=reason):
+                self.wire.calls.clear()
+                self.wire.bodies[SWITCHES] = response
+                self.monitor._poll(self.profile, self.session, _OneRound(), False)
+                state = self.monitor.state(SLOT)
+                self.assertEqual(state["observation"], "부분 관측 · 관리 WLC "+reason)
+                tray = self.monitor.tray_state([SLOT])["devices"][0]
+                self.assertEqual(tray["command_summary"]["failed"], 1)
+                self.assertEqual(tray["observation"], state["observation"])
+                self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, SWITCHES])
 
     def test_failures_latched_per_command_never_convert_absent_members_to_down(self):
         self.save()

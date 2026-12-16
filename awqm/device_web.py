@@ -559,7 +559,8 @@ class DeviceWeb:
                 "id": slot, "profile": {"id": p.id, "host": p.host, "username": p.username},
                 "device_role": getattr(self.profiles, "device_role", lambda _: "wlc")(p),
                 "role_check": state.get("role_check") if observed and observed.host == p.host else None,
-                "mm_config": state.get("mm_config") if state.get("collection_role") == "mm" else None,
+                "mm_config": state.get("mm_config") if observed and observed.host == p.host and (
+                    state.get("collection_role") == "mm" or state.get("mm_config") == "unverified") else None,
                 "hostname": hostname, "hostname_checked_at": checked_at,
                 "hostname_status": name_status or ("cached" if hostname else "unknown"),
                 "test_status": self.checks.get(slot, "untested"),

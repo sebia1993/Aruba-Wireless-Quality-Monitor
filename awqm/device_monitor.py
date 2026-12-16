@@ -458,6 +458,30 @@ def _observation_status(outcomes, cpu, transport_failed, role="wlc"):
     return summary
 
 
+def _mm_observation(sources, cpu, role, now):
+    """Keep registration status aligned with the card and tray for this publication."""
+    outcomes = {s["command"]: s for s in sources}
+    base = _observation_status(outcomes, cpu, False, role)
+    if base != "정상 관측":
+        return base
+    items, _ = command_summary(sources, now)
+    for state in ("failed", "clock", "held", "delayed", "scheduled", "unknown"):
+        item = next((s for s in items if s["display_state"] == state), None)
+        if item is None:
+            continue
+        label = item["label"]
+        if state == "failed":
+            reason = {"partial": "일부 항목 미확인", "timeout": "시간 초과"}.get(item["status"])
+            return f"부분 관측 · {label} {reason or OUTCOMES.get(item['status'], '미확인')}"
+        if state == "held":
+            return f"관측 보류 · {label} {OUTCOMES.get(item['status'], '보류')}"
+        if state == "scheduled":
+            return f"관측 대기 · {label} 수집 예정"
+        reason = {"clock": "시각 확인 필요", "delayed": "갱신 지연"}.get(state, "미확인")
+        return f"부분 관측 · {label} {reason}"
+    return base
+
+
 def _login_failure(exc):
     if isinstance(exc, (HostKeyMismatch, paramiko.BadHostKeyException)):
         return "SSH 키 불일치", "키 불일치 · 비밀번호 전송 전 중단. 장비 교체 여부를 확인하세요.", "미실행"
@@ -2282,6 +2306,14 @@ class DeviceMonitor:
         mm = history.mm
         config = mm.configure(self._mm_root, session, time.time(),
                               cadence=self._interval * self._collection_factor())
+
+        def publish(current=None):
+            projected = [*sources, *(dict(src) for src in mm.records.values())]
+            role = "unknown" if config == "unverified" or getattr(session, "_passive_only", False) is True else "mm"
+            self._publish(profile.id, stopped, current_command=current, sources=projected,
+                          mm_config=config, mm_details=dict(mm.details), collection_role=role,
+                          observation=_mm_observation(projected, cpu, role, time.time()))
+
         now = time.monotonic()
         due = mm.due(now)
         lost = False
@@ -2303,7 +2335,7 @@ class DeviceMonitor:
                     try:
                         if (not stopped.is_set() and self._collection_role(profile) == "mm"
                                 and time.time() < due.expires):
-                            self._publish(profile.id, stopped, current_command=due.command)
+                            publish(due.command)
                             lost = mm.run(due, session)
                     finally:
                         self._release_poll_slot()
@@ -2313,9 +2345,7 @@ class DeviceMonitor:
             return False
         # A changed approval or closed capability cannot expose an in-flight reply.
         config = mm.configure(self._mm_root, session, time.time()) if due and not lost else config
-        projected = [*sources, *(dict(src) for src in mm.records.values())]
-        self._publish(profile.id, stopped, current_command=None, sources=projected,
-                      mm_config=config, mm_details=dict(mm.details))
+        publish()
         return lost
 
     def _collection_role(self, profile):
@@ -2881,15 +2911,18 @@ class DeviceMonitor:
                         publish_status=pub_status,
                         publish_reason="storage_error" if storage_failed else "",
                     )
+            display_role = "unknown" if role == "mm" and getattr(session, "_passive_only", False) is True else role
             observation = ("진단 저장 실패 · 메모리 관측" if storage_failed else
-                           _observation_status(visible_outcomes, cpu, failed_transport, role))
+                           _observation_status(visible_outcomes, cpu, failed_transport, display_role))
+            if role == "mm" and not terminal and self._mm_root and observation == "정상 관측":
+                observation = "기본 관측 완료 · 선택 항목 확인 중"
             fields = dict(status=cli, cli=f"{cli} · {paging_hint}" if paging_hint else cli,
                           paging_status=paging_status if paging_hint else None, observed_at=observed_at,
                           cpu=cpu if (cpu is not None and not failed_transport) else None,
                           _routine_cpu=routine_cpu if not terminal else None,
                           memory=memory_state,
                           stale=(storage_failed or failed_transport or not at) and observed_at is not None,
-                          observation=observation, collection_role=role,
+                          observation=observation, collection_role=display_role,
                           current_command=None, next_poll_at=next_poll, sources=sources,
                           tables=tables, row_filter_keys=row_filter_keys)
             if not once:
