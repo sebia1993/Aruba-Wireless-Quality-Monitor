@@ -43,7 +43,10 @@ def verify_name_search(query, names):
 
 def exercise(pw, root, desktop):
     store = Store(root / "records", mode="diagnostic")
-    now = int(time()) - 5
+    # A Service event can arrive before fast_forward(). Keep the next 10 s
+    # publication in the past even after the initial one-second pin update.
+    # Future samples correctly clear NOC candidates and disable pagination.
+    now = int(time()) - 15
     records = []
     for number in range(1, 206):
         physical = f"fixture:02:00:00:00:00:{number:02x}"
@@ -167,6 +170,7 @@ def exercise(pw, root, desktop):
         assert overview_scroll>0, overview_scroll
         def board_publication(tick):
             before = page.locator("#last-published").text_content()
+            assert now + 10 <= page.evaluate("Date.now()/1000"), "future board fixture"
             publish({"LAB-AP-001": 80 + tick}, step=10)
             if desktop:
                 page.clock.fast_forward(10500)
