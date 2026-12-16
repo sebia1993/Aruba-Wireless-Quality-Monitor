@@ -205,16 +205,20 @@ def context_and_scope(browser, url, devices):
             page.locator("#refresh").evaluate("button => button.click()")
         expect(page.locator("#content")).to_have_attribute("aria-busy","false")
         expect(card).to_be_focused()
+        # The heading now scrolls away. A mouse click scrolls the page to
+        # the button first. Use keyboard activation at the actual saved offset.
+        page.locator("#noc-mode").focus()
         page.evaluate("window.scrollTo(0,900)")
         original=page.evaluate("window.scrollY")
         assert original>300
-        page.locator('#noc-mode').click()
+        page.keyboard.press("Enter")
         expect(page.locator("#content .operator-noc-signal")).to_be_visible()
         page.locator("#noc-detail-mode").click()
         expect(page.get_by_role("heading", name="대역별 Radio 분포", exact=True)).to_be_visible()
         page.locator('#noc-mode').click()
         page.wait_for_function("y => Math.abs(window.scrollY-y)<=1",arg=original)
-        page.locator('#noc-mode').click()
+        page.locator("#noc-mode").evaluate("b=>b.focus({preventScroll:true})")
+        page.keyboard.press("Enter")
         page.locator("#noc-detail-mode").click()
         expect(page.get_by_role("heading", name="채널별 Radio 분포", exact=True)).to_be_visible()
         page.locator('#noc-mode').click()
