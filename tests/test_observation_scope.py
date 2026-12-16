@@ -185,6 +185,8 @@ class ObservationScopeTests(unittest.TestCase):
         hourly = self.read(query.replace("current","hour"))
         self.assertEqual((hourly["total"], hourly["report_count"]), (10,10))
         self.assertEqual(self.read(query+"&q=item-01")["report_count"],2)
+        self.assertEqual(self.read(query+"&q=item-01,item-02")["total"],2)
+        self.assertEqual(self.read(query+"&q=0200.0000.0001")["report_count"],2)
         self.assertEqual(self.read(query+"&controller=A2")["total"],1)
         self.assertEqual(self.read(query,"service")["status"],"unsupported")
         second.reset()

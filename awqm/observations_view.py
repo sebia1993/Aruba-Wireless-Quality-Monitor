@@ -10,6 +10,7 @@ import sqlite3
 
 from .aos8 import MAC
 from .ap_area_loss import APAreaLoss, safe_ap_loss_name
+from .ap_stability import down_identity
 from .ap_client_surge import APClientSurgeHistory, AP_MODEL
 from .diagnostic_view import OBSERVATION_METRIC_SORTS, _BAND_ORDER, _quality_visible, operator_rf_delta, operator_rf_prior_normal, operator_rf_trend
 from .observation_list import ap_search_terms, matches_ap, observed_page
@@ -711,7 +712,9 @@ def down_inventory(cache, *, source, controller="", query="", page=1, size=50, m
     if mode not in ("current", "hour"):
         raise ValueError("invalid Down inventory interval")
     threshold = 3600 if mode == "hour" else 0
-    text = _validate_query(query).strip().casefold()
+    terms, macs = ap_search_terms(query)
+    identities = {down_identity(mac) for mac in macs}
+    text = query.strip().casefold()
     lookup = (cache or {}).get("down_inventory") if source == "desktop" else None
     slots = [s for s in (cache or {}).get("slots", {}) if not controller or s == controller]
     by_ap, missing, observed = {}, [], {}
@@ -727,7 +730,8 @@ def down_inventory(cache, *, source, controller="", query="", page=1, size=50, m
         rows, stamp = snapshot
         observed[slot] = stamp
         for identity, name, elapsed in rows:
-            if elapsed < threshold or (text and text not in name.casefold() and text not in slot.casefold()):
+            if elapsed < threshold or (text and not terms.matches(name)
+                                       and identity not in identities and text not in slot.casefold()):
                 continue
             by_ap.setdefault(identity, []).append((elapsed, name, slot, stamp))
             count += 1

@@ -133,6 +133,11 @@ class APInventoryChanges:
         return result[0] if result is not None else None
 
 
+def down_identity(mac):
+    """Return a process-local lookup key, never a serializable public identity."""
+    return digest(_DOWN_KEY, mac.replace(":", "").encode("ascii"), sha256)
+
+
 class APDownDuration:
     """Measured span of explicit same-inventory Down observations, not downtime.
 
@@ -194,7 +199,7 @@ class APDownDuration:
             # including when a display name is ambiguous or looks like a MAC.
             visible = {name for name, _ in self._reports}
             self._identified = tuple(
-                (digest(_DOWN_KEY, row["mac"].encode("ascii"), sha256),
+                (down_identity(row["mac"]),
                  row["name"] if isinstance(row.get("name"), str) and row.get("name") in visible else "이름 미확인",
                  int(stamp - self._starts[row["mac"]]))
                 for row in rows if row["mac"] in self._starts
