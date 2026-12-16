@@ -1376,6 +1376,19 @@ function clientScore(row){
   const score=row.quality_score==null?"미확인":row.quality_score+" (부분)";
   return score+" · "+(unified?.clientQualityText?.(row)||"검증 상태 미확인");
 }
+function hasStationInterval(row){
+  const {station_start:start,station_end:end}=row;
+  return Number.isFinite(start)&&Number.isFinite(end)&&end-start>=30&&end-start<=180;
+}
+function stationInterval(row){
+  return hasStationInterval(row)?kst(row.station_start)+" ~ "+kst(row.station_end):"미확인";
+}
+function stationRatio(row,unit=""){
+  const ratio=row.station_retry;
+  if(!Number.isFinite(ratio)||ratio<0||ratio>100||!hasStationInterval(row))return "산출 불가";
+  if(ratio>0&&ratio<0.1)return "0.1"+unit+" 미만";
+  return ratio.toFixed(1)+unit;
+}
 function clientButton(row){
   const button=el("button",row.id.slice(0,16));
   button.addEventListener("click",()=>{openClient(row.id);$("detail").scrollIntoView({block:"start"});});
@@ -1399,8 +1412,8 @@ async function openClient(id){
       ["AP",row.ap_name],["WLC",row.controller],["대역",row.band],["관측 시각 KST",kst(row.observed_at)],
       ["Health",withUnit(row.health,"%")],["ACK SNR",withUnit(row.snr," dB")],
       ["최근 PHY 속도",withUnit(row.last_phy_rate," Mbps")],["부분 품질 점수",clientScore(row)],
-      ["성공 프레임 재시도율",row.station_retry==null?"산출 불가":withUnit(row.station_retry,"%")],["성공 Tx 관측",activity[row.station_tx_activity]],
-      ["Station Stats 구간 KST",row.station_start==null?"미확인":kst(row.station_start)+" ~ "+kst(row.station_end)],
+      ["성공 프레임 재시도율",stationRatio(row,"%")],["성공 Tx 관측",activity[row.station_tx_activity]],
+      ["Station Stats 구간 KST",stationInterval(row)],
       ["Airtime","미확인"],["원인 후보",candidateLabels[row.candidate]||"미확인"],
       ["비교 단말 중 저하",row.peer_comparable==null?"미확인":row.peer_degraded+" / "+row.peer_comparable]
     ];
@@ -1428,7 +1441,12 @@ async function openClient(id){
         "Health와 ACK SNR로 계산한 부분 점수입니다. 성공 프레임 재시도율은 유효한 Station Stats 구간에서 계산합니다.",noteOpen),
       table(["항목","관측값"],fields));
     if(Number.isFinite(row.refresh_after)&&row.refresh_after>0){
-      clientRefreshTimer=setTimeout(()=>{clientRefreshTimer=null;if(!expired&&!document.hidden&&selected===ticket)openClient(id);},row.refresh_after*1000);
+      clientRefreshTimer=setTimeout(()=>{
+        clientRefreshTimer=null;
+        if(expired||selected!==ticket)return;
+        if(document.hidden)out.replaceChildren(el("p","관측 만료 · 구간 재시도율 산출 불가"),reload);
+        else openClient(id);
+      },row.refresh_after*1000);
     }
   }catch(e){
     if(!expired&&selected===ticket)out.replaceChildren(el("p","현재 단말 관측을 조회할 수 없습니다."),reload,detailLink("client",id));
@@ -3780,6 +3798,7 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     const params=new URLSearchParams({id:apToken});
     if(!detailRoute&&!boardFilters.cluster_group){params.set("area_reference","1");applyMaintenanceScope(params);}
     if(controller)params.set("controller",controller);
+    const requestedAt=performance.now();
     const d=await request("/api/observations/ap?"+params);
     if(expired||selected!==ticket)return;
     const observed=Array.isArray(d.radios)?d.radios:[];
@@ -4011,10 +4030,22 @@ async function openApDetail(apToken,trendHours=0,controller=boardFilters.control
     }
     const attCl=d.clients?.attested_detail||{};
     if(attCl.rows?.length){
-      clSec.append(el("p","임시 단말 상세 ("+attCl.rows.length+"건 · Airtime 미수집 · DB 미저장)"),
-        table(["임시 단말 ID","대역","Health %","ACK SNR dB","PHY Mbps","부분 점수","재시도 %","관측 시각 KST"],
-          attCl.rows.map(c=>[clientButton(c),c.band,c.health??"미확인",c.snr??"미확인",c.last_phy_rate??"미확인",
-            clientScore(c),c.station_retry==null?"산출 불가":c.station_retry.toFixed(1),kst(c.observed_at)])));
+      const clients=el("div",null,"ap-client-evidence");
+      clients.dataset.privateClients="";
+      let timer;
+      clients.clearPrivate=()=>{
+        clearTimeout(timer);
+        clients.replaceChildren(el("p","관측 만료 · 구간 재시도율 산출 불가 · 상세 다시 조회로 확인하세요."));
+      };
+      const remaining=attCl.refresh_after*1000-(performance.now()-requestedAt);
+      if(Number.isFinite(remaining)&&remaining>0){
+        clients.append(el("p","임시 단말 상세 ("+attCl.rows.length+"건 · Airtime 미수집 · DB 미저장)"),
+          table(["임시 단말 ID","대역","Health %","ACK SNR dB","PHY Mbps","부분 점수","성공 프레임 재시도 %","Station Stats 구간 KST","단말 표 관측 시각 KST"],
+            attCl.rows.map(c=>[clientButton(c),c.band,c.health??"미확인",c.snr??"미확인",c.last_phy_rate??"미확인",
+              clientScore(c),stationRatio(c),stationInterval(c),kst(c.observed_at)])));
+        timer=setTimeout(clients.clearPrivate,remaining);
+      }else clients.clearPrivate();
+      clSec.append(clients);
     }else{
       clSec.append(el("p",attCl.enabled?"이 AP에 해당하는 최근 단말 상세 관측이 없습니다. 수집 조건이 맞으면 자동으로 조회합니다.":
         "단말 상세 수집 비활성"));
@@ -5853,7 +5884,9 @@ async function renderObservationsHub(parent){
         renderObsClientsBody(nextBody,data);
         const refreshAfter=data.attested_detail?.refresh_after;
         if(refreshAfter>0)obsHubState.clientTimer=setTimeout(()=>{
-          if(!expired&&!document.hidden&&hub.isConnected&&reqId===obsHubState.serial&&obsHubState.tab==="client")loadObsTab();
+          if(expired||!hub.isConnected||reqId!==obsHubState.serial||obsHubState.tab!=="client")return;
+          body.replaceChildren(el("p","관측 만료 · 구간 재시도율 산출 불가"));
+          if(!document.hidden)loadObsTab();
         },refreshAfter*1000);
       }
       if(nextBody!==body)dom.patchChildren(body,nextBody);
@@ -6830,8 +6863,7 @@ async function renderObservationsHub(parent){
           b.dataset.focusKey="obs-client-"+r.id;
           return [b,r.ap_name,r.controller,r.band,r.health??"미확인",r.snr??"미확인",r.last_phy_rate??"미확인",
           clientScore(r),txActivity[r.station_tx_activity]||"미확인",
-          r.station_retry==null?"산출 불가":r.station_retry.toFixed(1),
-          r.station_start==null?"미확인":kst(r.station_start)+" ~ "+kst(r.station_end),
+          stationRatio(r),stationInterval(r),
           "미확인 (미수집)",r.candidate==="RF03"?"RF03 · 낮은 신뢰도":"미확인",
           r.peer_comparable==null?"미확인":r.peer_degraded+" / "+r.peer_comparable,kst(r.observed_at)];
         }), "obs-client", att.rows.map(r=>r.id)

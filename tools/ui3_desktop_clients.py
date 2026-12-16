@@ -25,7 +25,11 @@ def exercise():
                       source="aos8-cli-unvalidated")
         store.save_batch([radio])
         view = DiagnosticView(store, lambda: now, selected_controllers=["WLC-1"])
-        view.publish({}, [(radio.radio_id, now)])
+        client_views = [dict(id=view.token(f"test-{i}"), ap_name=radio.ap_name, controller="WLC-1",
+                             band="5GHz", observed_at=now, valid_until=now+90, station_retry=ratio,
+                             station_start=now-65, station_end=now-5, station_until=now+3)
+                        for i, ratio in enumerate((15, 0, 0.01, None))]
+        view.publish({}, [(radio.radio_id, now)], client_enabled=True, client_views=client_views)
         row = dict(ap_name="LAB-AP", client_mac=CLIENT, ssid="DEMO", bssid="02:10:00:00:00:01",
                    active=True, authenticated=False, band="5GHz")
         index = AssociationIndex.build([row], now-182, 300, [row])
@@ -61,11 +65,19 @@ def exercise():
             page.locator(".client-match button").click()
             expect(page.locator(".client-selected")).to_contain_text("**:**:**:**:00:f9")
             expect(page.locator(".client-diagnostic")).to_contain_text("기본 수집 모드")
+            evidence = page.locator(".ap-client-evidence")
+            expect(evidence).to_contain_text("Station Stats 구간 KST")
+            for value in ("15.0", "0.0", "0.1 미만", "산출 불가"):
+                expect(evidence.get_by_role("cell", name=value, exact=True)).to_have_count(1)
+            interval = page.evaluate("""t=>window.AwqmDiagnosticDom.kst(t-65)+" ~ "+window.AwqmDiagnosticDom.kst(t-5)""", now)
+            expect(evidence).to_contain_text(interval)
             page.emulate_media(media="print")
-            for selector in ("#obs-client-find", ".client-selected", ".client-diagnostic"):
+            for selector in ("#obs-client-find", ".client-selected", ".client-diagnostic", ".ap-client-evidence"):
                 expect(page.locator(selector)).to_be_hidden()
             page.emulate_media(media="screen")
             expect(page.locator(".client-selected")).to_be_visible()
+            expect(evidence).to_contain_text("관측 만료")
+            expect(evidence.locator("table")).to_have_count(0)
             assert actions == ["lookup","status"], actions
             assert all(CLIENT not in s.lower() and CLIENT.replace(":", "%3a") not in s.lower() for s in urls)
             assert CLIENT not in page.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])").lower()
