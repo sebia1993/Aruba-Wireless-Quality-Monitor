@@ -184,7 +184,10 @@ def main():
             page.locator("#close").click()
             new_label="본관 회의실"
             check_alias_backup(page,alias,new_label)
-            open_ap(page).get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
+            rows=open_ap(page)
+            expect(page.locator("#obs-hub-query")).to_have_value(alias)
+            page.locator("#obs-hub-query").fill(new_label)
+            rows.get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
             detail.get_by_role("button",name="내 위치 별칭 편집").click()
             expect(field).to_have_value(new_label)
             field.fill("")
