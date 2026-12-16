@@ -1,4 +1,4 @@
-"""Synthetic Chromium acceptance of the optional overview layout."""
+"""Synthetic Chromium acceptance of the fixed overview layout."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,6 +11,7 @@ from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
 from tools.ui3_overview_history_lazy import path_of
+from tools.ui3_routes import open_display_options
 
 
 def is_overview(request, *, compact):
@@ -25,55 +26,36 @@ def is_overview(request, *, compact):
 def exercise(page, requests):
     page.set_default_timeout(7000)
     regions = page.locator("#content > [data-overview-region]")
-    sections = regions.nth(2).locator(":scope > [data-overview-section]")
-    def keys():
-        return sections.evaluate_all("(nodes)=>nodes.map(n=>n.dataset.overviewSection)")
-    def open_display():
-        page.locator('#nav [data-view="settings"]').click()
-        page.locator('[data-settings-tab="display"]').click()
-        settings = page.locator("#operator-overview-layout-settings")
-        expect(settings).to_be_visible()
-        # Service settings defaults to device inventory and initiates its own overview request.
-        requests.clear()
-        return settings
-    def overview():
-        page.locator('#nav [data-view="overview"]').click()
+    def stable_layout():
         expect(regions).to_have_count(3)
-        expect(regions.nth(2).get_by_role("heading",name="AP 최근 RF 관측")).to_be_visible()
-        assert regions.evaluate_all("(rs)=>rs.map(r=>r.dataset.overviewRegion)") == ["summary","wlc","ap"]
-    def no_deep_reads():
-        reads=[r.url for r in requests if is_overview(r,compact=False) or path_of(r) in {"/api/history","/api/rf/hourly"}]
+        assert regions.evaluate_all("(rs)=>rs.map(r=>r.dataset.overviewRegion)") == ["summary","wlc","history"]
+        expect(regions.first.locator(".ui-kpis > [data-focus-key]")).to_have_count(5)
+        expect(regions.nth(1).locator(".wlc-coverage")).to_be_visible()
+        expect(regions.nth(1).locator(".controller-card")).to_have_count(2)
+        expect(regions.last.locator("#operator-overview-history > summary")).to_be_visible()
+        expect(regions.last.locator("[role=tabpanel]")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+        reads=[path_of(r) for r in requests if is_overview(r,compact=False) or
+               path_of(r) in {"/api/history","/api/rf/hourly","/api/v15/hourly-rf","/api/v15/area-heatmap"}]
         assert not reads, reads
-    expect(sections).to_have_count(3)
-    assert keys()==["rf","history","radio"]
-    no_deep_reads()
-    form=open_display()
-    form.get_by_role("checkbox",name="클러스터 RF·위험 관측 표시").uncheck()
-    for _ in range(2):
-        form.get_by_role("button",name="Radio 검증 상태 위로",exact=True).click()
-    form.get_by_role("button",name="배치 저장").click()
-    expect(form.get_by_role("status")).to_contain_text("저장했습니다")
-    overview()
-    expect(sections).to_have_count(2)
-    assert keys()==["radio","history"]
-    no_deep_reads()
-    page.reload()
-    overview()
-    expect(sections).to_have_count(2)
-    assert keys()==["radio","history"]
-    with page.expect_response(lambda r:is_overview(r.request,compact=True)):
-        page.get_by_role("button",name="새로 고침",exact=True).click()
-    assert keys()==["radio","history"]
-    no_deep_reads()
-    form=open_display()
-    form.get_by_role("button",name="기본 배치 복원").click()
-    expect(form.get_by_role("status")).to_contain_text("기본 배치를 복원")
-    overview()
-    expect(sections).to_have_count(3)
-    assert keys()==["rf","history","radio"]
-    expect(regions.nth(2).locator(":scope > [data-overview-section][open]")).to_have_count(0)
-    no_deep_reads()
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+
+    # Layout order is fixed. Display changes, reload and the periodic refresh
+    # must keep the KPI and WLC regions mounted above a collapsed history.
+    stable_layout()
+    for density in ("roomy","compact"):
+        panel=open_display_options(page)
+        panel.get_by_label("표 행 간격").select_option(density)
+        # Service device settings also read overview. Only measure this return.
+        requests.clear()
+        page.locator("#display-return").click()
+        stable_layout()
+        page.reload()
+        expect(page.locator("html")).to_have_attribute("data-row-density",density)
+        stable_layout()
+        with page.expect_response(lambda r:is_overview(r.request,compact=True)):
+            page.clock.fast_forward(15000)
+        expect(page.locator("#content")).to_have_attribute("aria-busy","false")
+        stable_layout()
 
 
 def main():
@@ -85,19 +67,21 @@ def main():
                 page = browser.new_page(viewport={"width":390,"height":840})
                 requests=[]
                 page.on("request",lambda req: requests.append(req))
+                page.clock.install()
                 page.goto(url+"#settings="+token)
                 exercise(page,requests)
                 assert not devices.monitor.requests
-                print(f"Chromium {browser.version}: Desktop 390px optional overview layout",flush=True)
+                print(f"Chromium {browser.version}: Desktop 390px fixed overview layout",flush=True)
         with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(
             args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]
         ) as browser:
             page = browser.new_page(viewport={"width":1200,"height":850})
             requests=[]
             page.on("request",lambda req: requests.append(req))
+            page.clock.install()
             login(page,url,"operator")
             exercise(page,requests)
-            print("Authenticated Service wide optional overview layout",flush=True)
+            print("Authenticated Service wide fixed overview layout",flush=True)
 
 
 if __name__ == "__main__":

@@ -12,16 +12,16 @@ from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_wlc_scope_tabs import synthetic_view
+from tools.ui3_routes import open_secondary
 
 ROUTE = "/api/observations/wlc-daily-collection"
 
 
 def validate(page, desktop, snap):
     page.set_default_timeout(7000)
-    page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-wlc").click()
-    table = page.locator('table[data-column-schema="obs-wlc"]')
-    table.get_by_role("button", name="WLC-1", exact=True).click()
+    open_secondary(page, "diagnostics")
+    picker = page.locator("#diag-wlc-filter")
+    picker.select_option("WLC-1")
     panel = page.locator("#wlc-daily-collection")
     expect(panel.get_by_role("button", name="오늘 수집 집계 보기")).to_be_visible()
     assert not snap.called
@@ -46,8 +46,7 @@ def validate(page, desktop, snap):
     expect(trend.locator("tbody tr").last).to_contain_text("60 ms")
     assert snap.call_args.kwargs["days"]==7
     assert snap.call_count==2
-    page.keyboard.press("Escape")
-    table.get_by_role("button", name="WLC-2", exact=True).click()
+    picker.select_option("WLC-2")
     panel.get_by_role("button", name="오늘 수집 집계 보기").click()
     expect(panel).to_contain_text("오늘 수집 집계 자료 없음")
     expect(panel.locator("meter")).to_have_count(0)

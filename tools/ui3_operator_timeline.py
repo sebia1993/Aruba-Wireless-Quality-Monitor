@@ -1,5 +1,5 @@
 """Desktop/HTTPS browser acceptance for explicit operational timeline reads."""
-from tools.ui3_routes import open_ap_mode
+from tools.ui3_routes import open_ap_mode, open_secondary
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -66,10 +66,10 @@ def exercise(page, token, *, desktop):
         if urlsplit(source).path=="/api/history":
             history.append(parse_qs(urlsplit(source).query))
     page.on("request",record)
-    page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-wlc").click()
-    wlcs=page.locator('table[data-column-schema="obs-wlc"]')
-    wlcs.get_by_role("button",name=WLC,exact=True).click()
+    page.locator("#global-wlc").select_option(WLC)
+    open_secondary(page, "incidents")
+    page.locator("[data-inc-tab=history]").click()
+    page.locator("#incidents-wlc-tools > summary").click()
     panel=page.locator("#operator-event-timeline")
     trigger=panel.get_by_role("button",name="최근 24시간 타임라인 보기")
     expect(trigger).to_be_enabled()
@@ -99,7 +99,8 @@ def exercise(page, token, *, desktop):
     assert len(seen)==1
     assert AP not in panel.inner_text()
     assert panel.evaluate("(e)=>e.getBoundingClientRect().width <= window.innerWidth")
-    page.keyboard.press("Escape")
+    page.locator("#incidents-wlc-tools > summary").click()
+    page.locator("#nav [data-view=observations]").click()
     open_ap_mode(page, "ap")
     page.locator('table[data-column-schema="obs-ap"]').get_by_role("button",name="FixtureAP",exact=True).click()
     expect(panel.get_by_role("button",name="최근 24시간 타임라인 보기")).to_be_enabled()
