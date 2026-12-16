@@ -102,8 +102,10 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.get_by_role("heading",name="대역별 Radio 분포",exact=True)).to_be_visible()
                 expect(page.get_by_role("heading",name="채널별 Radio 분포",exact=True)).to_be_visible()
             if view == "observations":
+                expect(page.locator('table[data-column-schema="obs-ap"] tbody tr').first).to_be_visible()
                 expect(page.locator('#obs-hub .ap-mode-actions [data-ap-subview]')).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
             if view == "incidents":
+                expect(page.locator("#incident-index")).to_contain_text("관련 기록")
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
                     "현재 장애", "지난 장애 · 이력 조사"])
                 expect(page.locator('[data-inc-tab="current"]')).to_have_attribute("aria-selected", "true")

@@ -63,6 +63,17 @@ main#workspace { padding:0; min-width:0; }
 #wlc-quick-scope button{flex:0 0 auto;max-width:min(15rem,70vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #wlc-quick-scope button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:var(--accent-tint)}
 #scope-summary { font-weight:600; color:var(--fg); }
+/* Keep scope feedback alongside shortcuts and leave room for the AP list. */
+#notice:empty { padding:0; margin:0; border:0; }
+@media screen and (min-width: 960px) {
+  #global-search { flex-flow:row wrap; align-items:center; gap:.35rem .85rem; padding:.5rem .75rem; }
+  #global-search .global-search-advanced:not([open]) { border:0; padding:0; }
+  #global-search .global-search-advanced[open] { flex:1 0 100%; }
+  #global-search .global-search-advanced:not([open]) > summary { padding:.4rem .1rem; color:var(--accent); }
+  #scope-bar { flex:1 0 100%; min-width:0; border-top:1px solid var(--line); padding-top:.3rem; }
+  #scope-note:empty { display:none; }
+  #wlc-quick-scope { flex:1 1 16rem; padding-block:.1rem; }
+}
 #clear-global-wlc { font-size:.78rem; padding:.2rem .55rem; min-height:26px; }
 .obs-ssid-status { font-size:.76rem; color:var(--warn); margin-left:.25rem; }
 .diag-drawer-controls { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; margin:.5rem 0 .75rem; }
