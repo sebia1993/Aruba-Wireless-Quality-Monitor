@@ -15,6 +15,7 @@ from awqm.diagnostic_exports import prepare_export, ExportDenied
 from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from xml.etree import ElementTree
+from awqm.observation_scope import bind_scope
 from awqm.operations_queries import query_fields, read_query
 from awqm.operations_overview import summarize
 from awqm.rf_store import RFStore
@@ -207,6 +208,18 @@ class ObservationScopeTests(unittest.TestCase):
                 render(path.replace("cluster_group=A","cluster_group=B"))
         del self.ctx["display_groups"]["A4"]
         self.assertEqual(self.read("/api/history"+query)["history_basis"], "membership_unconfirmed")
+
+    def test_incident_workspaces_receive_pre_filtered_view_and_group_proof(self):
+        for route in ("/api/incidents/targets", "/api/incidents/cases"):
+            path, view, scope = bind_scope(urlsplit(route+"?cluster_group=A&controller=A2"), self.view, self.ctx)
+            self.assertEqual(path.query, "controller=A2")
+            self.assertEqual(view.registered_controllers, ("A2",))
+            self.assertEqual({s for s, _, _ in view.history_windows}, {"A2"})
+            self.assertEqual(scope.slots, {"A2"})
+            status, result = read_query(urlsplit(route+"?cluster_group=unknown"), self.view,
+                                        lambda *_: None, role="viewer", rf_context=self.ctx)
+            self.assertEqual(status, 403)
+            self.assertNotIn("observation_scope", result)
 
     def test_incident_membership_window_and_detail_filter(self):
         ledger = QualityLedger(self.view.store)

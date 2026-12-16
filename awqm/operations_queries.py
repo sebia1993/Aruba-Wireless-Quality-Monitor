@@ -187,6 +187,9 @@ def wlc_pin_identity_payload(note_ids):
 
 
 def read_query(path, view, record, **options):
+    if (path.path in ("/api/incidents/cases", "/api/incidents/targets")
+            and options.get("role", "operator") not in ("operator", "admin")):
+        return 403, {"error": "access_denied"}
     path, view, scope = bind_scope(path, view, options.get("rf_context"))
     if scope is not None:
         if scope.problem:

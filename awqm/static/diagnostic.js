@@ -298,6 +298,7 @@ const observationReads=new Set([
 ]);
 const linkedReads=new Set([
   "/api/operations/overview","/api/history","/api/incidents","/api/incidents/as-of",
+  "/api/incidents/targets","/api/incidents/cases",
   "/api/incidents/manual-investigation","/api/incident","/api/incident/summary","/api/incident/evidence",
   "/api/incident/report","/api/rf/groups","/api/rf/rankings","/api/rf/radio","/api/rf/hourly","/api/rf/export"
 ]);

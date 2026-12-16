@@ -214,6 +214,7 @@ SCOPED_PATHS = frozenset({
     "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
     "/api/operations/overview", "/api/neighbors", "/api/radios", "/api/radio", "/api/ap-radios", "/api/client", "/api/clients",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
+    "/api/incidents/targets", "/api/incidents/cases",
     "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
     "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly", "/api/rf/export",
 })
@@ -247,6 +248,7 @@ def bind_scope(path, view, context):
 
 
 HISTORY_ROUTES = {
+    "/api/incidents/targets", "/api/incidents/cases",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
     "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
     "/api/rf/hourly",
