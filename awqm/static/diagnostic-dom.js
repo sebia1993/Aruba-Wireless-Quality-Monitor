@@ -503,7 +503,20 @@ window.AwqmDiagnosticDom = (() => {
             }
             for (const name of sample.getAttributeNames()) {
               const value = sample.getAttribute(name);
-              if (name !== "open" && live.getAttribute(name) !== value) live.setAttribute(name, value);
+              if (name === "open" || live.getAttribute(name) === value) continue;
+              if (name === "style") {
+                // Preserve the renderer's CSSOM updates. Replaying a style
+                // attribute as text is blocked by the dashboard's CSP.
+                for (const property of [...live.style]) {
+                  if (!sample.style.getPropertyValue(property)) live.style.removeProperty(property);
+                }
+                for (const property of sample.style) {
+                  live.style.setProperty(property, sample.style.getPropertyValue(property),
+                                         sample.style.getPropertyPriority(property));
+                }
+              } else {
+                live.setAttribute(name, value);
+              }
             }
             if (selected) live.classList.add("row-selected");
             if (sample.awqmRefreshAction) live.onclick = sample.onclick;
