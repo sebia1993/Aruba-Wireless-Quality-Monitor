@@ -20,6 +20,7 @@ from .cluster import (
 )
 from .controller_resources import MEMORY
 from .diagnostic_view import DiagnosticView
+from .desktop_client_table import ClientTables
 from .field_validation import fingerprint
 from .fs_safe import cleanup_stale_temp_files
 from .health_metrics import CollectionGapHistory, HealthSampler, awake_monotonic
@@ -175,6 +176,7 @@ class LocalDiagnostics:
         self._runtime = self._resources = self._heartbeat = self._stop = None
         self._targets = {}
         self._manual = self._config = None
+        self._client_tables = ClientTables(self)
         self._reader = _ReadStore(self.root)
         self._view = DiagnosticView(self._reader, time.time, key=self._key)
         self._view.hang_storage_problem = lambda: bool(getattr(getattr(self._runtime, "engine", None), "hang_errors", ()))
@@ -204,6 +206,15 @@ class LocalDiagnostics:
 
     def view(self):
         return self._view
+
+    def client_table(self, action, ap_token, *, owner, valid):
+        """Authenticated Desktop actions never read a wire on the HTTP caller."""
+        with self._lock:
+            return self._client_tables.request(action, ap_token, owner=owner, valid=valid)
+
+    def clear_client_tables(self, owner):
+        with self._lock:
+            self._client_tables.clear(owner=owner)
 
     def supplemental_periods(self):
         """Read current policy without waiting on SSH or creating a worker."""
@@ -262,6 +273,7 @@ class LocalDiagnostics:
 
     def _fail(self, reason):
         self._error = reason
+        self._client_tables.clear()
         self._view.publish({"paused":True, "storage_error":reason}, available=False)
 
     def _check_disk(self):
@@ -299,6 +311,7 @@ class LocalDiagnostics:
             try:
                 self._check_disk()
                 # Rebuild grants for an actual registration change. Old identity frames are never reused.
+                self._client_tables.clear()
                 if self.focus_host is not None:
                     self.focus_host.close()
                     self.focus_host = None
@@ -376,6 +389,7 @@ class LocalDiagnostics:
     def _refresh(self, stop):
         while not stop.wait(5):
             with self._lock:
+                self._client_tables.prune()
                 if stop.is_set() or self._runtime is None or self._error not in (None, "disk_protection"):
                     continue
                 try:
@@ -418,6 +432,7 @@ class LocalDiagnostics:
             shell = worker.session
             focus = self.focus_host
             if shell is None or shell.source is not session:
+                self._client_tables.clear(controller=slot_id)
                 if focus is not None:
                     focus.disconnect(slot_id)
                 worker.quiesce_collection(False)
@@ -469,6 +484,12 @@ class LocalDiagnostics:
             if radio and RADIO in at and radio["status"] == "parsed":
                 self._bind(engine,slot_id,radio,captures,identity_epoch,at[RADIO],committed)
             if not supplemental or stopped.is_set() or not prot_ok or not cpu_ok or not budget_ok or not time_ok:
+                if stopped.is_set():
+                    self._client_tables.clear(controller=slot_id)
+                elif not cpu_ok or not prot_ok:
+                    self._client_tables.defer(slot_id, "cpu_protection")
+                elif not budget_ok or not time_ok:
+                    self._client_tables.defer(slot_id, "budget_deferred")
                 return False, None
             shell.deadline, shell.stopped, shell.last_reply_at = started + SUPPLEMENTAL_ROUND_BUDGET, stopped, None
             representative = (engine.cluster_monitor.is_representative(slot_id)
@@ -546,6 +567,8 @@ class LocalDiagnostics:
                         worker.record_cluster_deferred(due_loads, reason=defer_reason, next_due_at=next_round_due)
                     self._pulse({slot_id:engine.observation_frame(worker,None)})
                     break
+        if not lost and worker.session is shell and not stopped.is_set():
+            lost = self._client_tables.collect(worker, shell, readings, attempted)
         if not lost and focus is not None and worker.session is shell and not stopped.is_set():
             lost = focus.collect(worker, shell)
         return lost, shell.last_reply_at
@@ -683,6 +706,7 @@ class LocalDiagnostics:
             engine = self._runtime.engine
             worker = engine.workers.get(slot_id)
             if worker and worker.session and worker.session.source is session:
+                self._client_tables.clear(controller=slot_id)
                 if self.focus_host is not None:
                     self.focus_host.disconnect(slot_id)
                 try:
@@ -709,6 +733,7 @@ class LocalDiagnostics:
     def close_writer(self):
         """Stop publication, join maintenance, drain accepted receipts and close before lease release."""
         with self._lock:
+            self._client_tables.clear()
             if self.focus_host is not None:
                 self.focus_host.close()
                 self.focus_host = None

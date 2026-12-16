@@ -85,6 +85,12 @@ class DetailCycle:
             count=sum(not self._closed and job.expires_at>now for job in self._jobs.values())
             return {"active":count,"seconds":self._p.cadence if not self._closed else None}
 
+    def controller_active(self, controller):
+        with self._lock:
+            now = self._clock()
+            return not self._closed and any(j.controller == controller and j.expires_at > now
+                                            for j in self._jobs.values())
+
     def close(self):
         with self._lock:
             self._closed=True
