@@ -10,7 +10,7 @@
 |---|---|---|
 | 0 · b834be8 | 전체 | 기존 동작과 합성 재현 결과, 추정 원인을 분리했다. 실장비 원문과 인증 자료는 사용하지 않았다. |
 | 1 · 9b1723f | 01/01, 02/06, 05A/07, 07/08, 10/05 | devices.js에서 제어를 통합했다. command_status.py와 device_monitor.py에서 실행 구간과 주기를 적용한다. test_command_status, test_mm_collection, browser_device_validation의 7대 등록·표시명·실제 시작 횟수, ui3_navigation의 NOC 스크롤을 확인한다. |
-| 2 · 8a2aa4f | 11/11, 15/14, §6 | observation_scope.py, operations_queries.py, diagnostic_exports.py가 집계 전에 소속을 확인한다. test_observation_scope와 ui3_observation_scope에서 4+2대, 단독·미확인·MM, 동명·이동·만료, Down 0·3,599·3,600초, 페이지와 파일을 대조한다. |
+| 2 · d91e089 | 11/11, 15/14, §6 | observation_scope.py, operations_queries.py, diagnostic_exports.py가 집계 전에 소속을 확인한다. test_observation_scope와 ui3_observation_scope에서 4+2대, 단독·미확인·MM, 동명·이동·만료, Down 0·3,599·3,600초, 페이지와 파일을 대조한다. |
 | 3 · 9999adc | 03/02, 04/03, 06/04, 08/09, 09/10, 12/12, 13·14/13, 15/14 | diagnostic.js, unified.css, RF 저장·조회 경로를 조정했다. ui3_redesign_navigation, ui3_settings_validation, ui3_columns_validation, ui3_session_validation, ui3_overview_history_lazy, ui3_daily_report, ui3_weekly_rf, ui3_read_actions에서 설정·선택·이전 링크·분포·이력·원문·추가 SSH를 확인한다. |
 | 4 · 7873051 | 05B·C/07, 16A·B·C/15 | hang_roles.py와 mm_collection.py에서 등록 역할과 승인된 옵션을 분리했다. desktop_clients.py와 desktop_client_table.py는 검색과 예약 수명 및 권한을 분리한다. test_registered_roles, test_mm_optional, test_desktop_client*, test_station_validation, ui3_desktop_clients, ui3_registered_roles_validation에서 역할·다중 VRID·CPU·중복·취소·만료·전송량 경계를 확인한다. |
 | 5 · 통합 후보 | 17/16, 전체/17 | incident_workspace.py와 두 호스트의 읽기 API 및 화면이 원본별 사건, 물리 대상, 권한과 시점을 대조한다. test_incident_workspace와 ui3_incident_workspace에서 51·2,000번째 대상, 과거 전용 대상, VOC·집중 관측·중복·부분 실패·재시도를 검증한다. ui3_hang_validation, ap_availability_validation, ui3_incident_diagnostics에서 원래의 사건별 업무를 확인한다. |
@@ -19,7 +19,7 @@
 
 - 단위·통합은 `python -m unittest discover -s tests -v`로 실행한다. 브라우저 도구는 `python -m tools.<이름>`으로 실행한다. 결과 경로가 필요한 도구의 인자는 [.github/workflows/windows-build.yml](../../.github/workflows/windows-build.yml)을 따른다. browser_observation_filters는 browser_device_validation 내부에서 호출한다.
 - macOS의 Chromium에서 Desktop과 인증된 HTTPS Service를 시험한다. 360·768·1280 CSS px, DPR 1·1.5, NOC 요약·상세의 상·중·하 72조건에서 겹침과 가로 넘침은 0건이었다. 자동 넘김 15·30초와 수동 복귀도 확인했다. 실제 Windows 11 디스플레이 시험은 별도로 남는다.
-- `python -m tools.redesign_performance --samples 30 --output perf.json`은 AP 2,000대·Radio 4,000대에서 두 호스트별 중앙값, 95백분위, 최대값과 실패 수를 기록한다. 95백분위 기준은 종합 2초, WLC 0.5초, 검색 1초, 히트맵 3초다.
+- `python -m tools.redesign_performance --samples 30 --output perf.json`은 AP 2,000대·Radio 4,000대에서 두 호스트별 중앙값, 95백분위, 최대값과 실패 수를 기록한다. 95백분위 기준은 종합 2초, WLC 0.5초, 검색 1초, 히트맵 3초다. 연속 새로고침 시 세션당 알림 스트림 1개 제한에 걸린 횟수는 별도 집계한다. 추가로 `--mode service --separate-loads`를 지정해 이전 연결이 닫힌 상태에서 30회 모두 새 스트림이 열리는지 확인한다.
 - `python -m tools.redesign_soak --seconds 86400 --interval 60 --sessions 2 --output soak.json`은 두 브라우저의 화면 전환, 수집 연속성, 큐와 메모리, 디스크 보호와 재시작을 확인한다. 초기·예열·이후 표본은 soak.samples.jsonl에 쓴다. 하루 미만의 예행연습은 합격으로 처리하지 않는다.
 - [색인 상한 실측](../DESKTOP_CLIENT_INDEX.md)과 [승인형 단말 표](../DESKTOP_CLIENT_TABLE.md)의 결과를 분리한다. 검색과 거부는 추가 명령 0회, 승인된 표 조회는 최대 1회다. Station Stats 표본 수집을 자동으로 요청하지 않는다. 원시 단말 검색값과 상세 결과는 일반 로그·DB·보고서·공유 링크에 보존하지 않는다.
 - 실행 시점의 후보 SHA, 변경 상태, 환경, 명령, 종료 코드, 실제 결과와 실패·건너뜀은 로컬 시험 원장과 해당 Actions 실행에 보존한다. 정식 배포의 소스 SHA, 6개 작업의 동일 실행 근거와 단일 EXE 해시는 게시 절차가 [릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.45)에 추가한다. 이전 단계나 다른 커밋의 성공을 최종 판정에 합치지 않는다.
@@ -42,6 +42,7 @@
 | 3단계 [49713219294](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49713219294) | AP 목록 진입 후 이전 Radio 자동 요청을 기다렸다. 전체 Radio 비교로 이동한 뒤 SSE 중단 중 HTTP 대체 조회를 확인한다. |
 | 3단계 [49714151683](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49714151683) | 순환 시험에서 HTTP 오류 없이 콘솔 오류 2건을 기록했다. 9999adc에 합성 오류 분류를 더한 로컬 120회·각 화면 130초 대조에서는 재현되지 않았다. 원문 저장 없이 분류를 세분화하고 오류 0건 기준을 유지한다. |
 | 4단계 [49716463952](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49716463952) | 인증 직후 AP 목록 8행 대기 중 0행으로 실패했다. 대시보드와 현재 화면, 범위 선택기 준비를 단계별로 확인한 뒤 동일한 8행을 검증한다. |
+| 5단계 [49718351552](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49718351552) | 1280×720, 배율과 확대 각각 200%에서 프리셋 입력칸이 벗어났다. 부모 너비에 맞춰 줄을 바꾸고 접힌 상태와 열린 상태를 모두 확인한다. Service 부하 시험에서 계정 관심 저장소 누락으로 503이 발생해 임시 저장소를 연결했다. |
 | 통합 회귀 | 과거 기준 시각에 실시간 사건이 섞이던 문제와 동명 AP의 담당·메모 및 조사 이력 혼입, 관심 대상과 새로고침 시 범위 유실, 단말 표본 만료, MM 선택 항목 실패 표시를 보완했다. 당시 담당 근거가 없는 구형 VOC는 허용된 단일 WLC의 현재 AP가 확인될 때만 현재 장애에 표시한다. |
 
 최종 Windows 검증은 `gh workflow run windows-build.yml --ref <검증할-브랜치>`로 시작한다. windows, browser-ui, installed-app, standard-user-launch, service-lifecycle, dependency-audit의 동일 SHA·동일 시도 성공을 확인한다. main에 통합한 뒤에도 다시 판정한다. 정식 버전은 별도 게시 워크플로와 내려받은 EXE의 해시로 확인하며, 기존 발송 여부와 발송 후 보낸편지함도 별도로 확인한다. 작업 단계의 실행 내역은 게시 또는 통지 이행의 근거로 사용하지 않는다.

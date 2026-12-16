@@ -187,7 +187,9 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
 .obs-quick-presets summary { cursor:pointer; }
 .obs-quick-presets > :not(summary) { margin-block:.35rem; }
 .obs-quick-presets small { display:block; color:var(--muted); overflow-wrap:anywhere; }
-.obs-quick-presets input { max-width:100%; }
+.obs-quick-presets form, .obs-quick-presets form label { min-width:0; max-width:100%; }
+.obs-quick-presets form label { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; }
+.obs-quick-presets input { min-width:0; max-width:100%; width:12rem; }
 .obs-quick-presets button { max-width:100%; overflow-wrap:anywhere; }
 .obs-hub-top { display:flex; align-items:center; justify-content:space-between; gap:.55rem; flex-wrap:wrap; margin-bottom:.65rem; }
 .obs-hub-top h3 { margin:0; font-size:1.05rem; }
