@@ -1,12 +1,15 @@
 """Browser proof for two incident sections, partial retrieval and retained AP search."""
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 from time import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.hang_investigation import HangInvestigationManager
+from awqm.model import Radio
 from tests.test_incident_workspace import synthetic_inventory
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
@@ -14,7 +17,21 @@ from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_routes import open_secondary
 
 
-def exercise(page):
+def seed_rf(view, now):
+    # Resolve after both history cutoffs. Revision 1 was reviewed before revision 2.
+    ident = "site:02:00:00:00:00:02"
+    ledger = view.incidents
+    for offset, state in ((-600, "DETECTED"), (-360, "PERSISTENT"), (-60, "RESOLVED")):
+        radio = Radio(ident+":0", ident, "TEST-AP-0002", "WLC-1", "5GHz", 44,
+                      now+offset, 20 if state=="RESOLVED" else 90, 5, -94)
+        with ledger.transaction() as db:
+            case = ledger.observe(db, radio, "epoch", SimpleNamespace(status=state), 50)
+        if offset == -600:
+            with patch.object(ledger, "clock", return_value=now-540):
+                ledger.review(case, 1, "fixture", "operator", "supported", "radio_evidence", "RF04")
+
+
+def exercise(page, now):
     errors = []
     page.on("pageerror",lambda exc:errors.append(type(exc).__name__))
     page.set_default_timeout(7000)
@@ -49,6 +66,18 @@ def exercise(page):
     current.press("ArrowRight")
     expect(history).to_have_attribute("aria-selected","true")
     expect(history).to_be_focused()
+    panel.locator('[data-case-kind="rf"]').click()
+    end = panel.locator('input[type="datetime-local"]')
+    rf = panel.locator("tbody tr").filter(has_text="TEST-AP-0002")
+    for offset, verdict in ((-480, "근거 지지"), (-180, "근거 지지 · 이전 근거")):
+        end.fill(datetime.fromtimestamp(now+offset, timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"))
+        end.press("Tab")
+        expect(rf.locator("td").nth(4)).to_have_text(verdict)
+        expect(rf).not_to_contain_text("종료")
+        expect(panel).to_contain_text("RF 서비스 영향 확인 0건")
+    end.fill("")
+    end.press("Tab")
+    expect(rf).to_contain_text("종료")
     page.locator("[data-inc-panel=manual]").click()
     target = page.locator("#manual-target-select")
     kind = page.locator("#manual-target-kind")
@@ -76,6 +105,7 @@ def main():
         root = Path(tmp)
         now = int(time())
         view = synthetic_inventory(root, now, 2000)
+        seed_rf(view, now)
         manager = HangInvestigationManager(root,clock=lambda:now)
         manager.register_manual_report(physical_ap_id="site:02:00:00:00:00:01",
             ap_name="TEST-AP-0001",owner_wlc_id="WLC-1",note="private-test-note")
@@ -84,13 +114,13 @@ def main():
             with patch.object(devices.operations.diagnostics,"view",return_value=view):
                 page = browser.new_page(viewport={"width":1366,"height":768})
                 page.goto(base+"#settings="+token)
-                exercise(page)
+                exercise(page, now)
             assert not devices.monitor.requests
         with service_fixture(root/"service",view) as (url,cert), pw.chromium.launch(
                 args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
             page = browser.new_page(viewport={"width":390,"height":844})
             login(page,url,"operator")
-            exercise(page)
+            exercise(page, now)
         view.store.close()
     print("Two incident tabs, partial source recovery, AP #51 and archived AP #2000 PASS (Desktop + HTTPS Service)")
 

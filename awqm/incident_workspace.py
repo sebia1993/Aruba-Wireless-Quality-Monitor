@@ -94,19 +94,25 @@ def _read(view, path, sql, bindings):
 
 
 def _rf(view, context, start, end):
+    from .incidents import _OVERLAP, _window_rows
     if view.incidents is None:
         raise RuntimeError("RF ledger unavailable")
-    for row in _read(view, view.store.root / "core.db", """
-        SELECT i.incident_id AS id, radio_id, ap_name AS name, controller, band AS reason,
-               first_at AS started, COALESCE(ended_at,last_at) AS updated, ended_at AS ended, state,
-               persistent_at IS NOT NULL AS suspected,
-               (SELECT verdict FROM rf_incident_reviews r WHERE r.incident_id=i.incident_id
-                AND r.at < ? ORDER BY r.at DESC, r.rowid DESC LIMIT 1) AS action
-          FROM rf_incidents i WHERE first_at < ?
-               AND COALESCE(ended_at,last_at) >= ? AND COALESCE(ended_at,last_at) < ?""", (end, end, start, end)):
-        rid = row.pop("radio_id")
-        row["physical"] = _physical_ap({"ap_id": rid.rpartition(":")[0], "radio_id": rid})
-        yield row
+    with view.store._read_db(view.store.root / "core.db") as db:
+        total, rows = _window_rows(db, _OVERLAP, (start, end), end=end, limit=_MAX_CASES, index=True)
+        if total > _MAX_CASES:
+            raise RuntimeError("source capacity")
+        for item in rows:
+            rid = item["radio_id"]
+            review = item["review"]
+            yield {"id": item["incident_id"], "name": item["ap_name"], "controller": item["controller"],
+                   "physical": _physical_ap({"ap_id": rid.rpartition(":")[0], "radio_id": rid}),
+                   "reason": item["band"], "started": item["first_at"], "state": item["state"],
+                   "updated": item["ended_at"] if item["ended_at"] is not None else item["last_at"],
+                   "ended": item["ended_at"], "suspected": item["persistent_at"] is not None,
+                   "evidence_rev": item["revision"], "history_unavailable": item.get("history_unavailable", False),
+                   "review": review and {k: review[k] for k in ("verdict", "at", "revision")},
+                   "review_current": item["review_current"],
+                   "action": review["verdict"] if item["review_current"] else None}
 
 
 def _hang(view, context, start, end):

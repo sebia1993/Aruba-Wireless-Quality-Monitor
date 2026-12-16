@@ -685,7 +685,9 @@ class DesktopOperations:
         profiles = tuple(self.devices.profiles.list())
         def focus(physical_ids):
             active, noted = self.focus.incident_flags(by_controller=True)
-            keys = {self.interests.ap_fingerprint(pid): pid for pid in physical_ids}
+            # Resolve the validated store once per request, not once per AP.
+            fingerprint = self.interests.ap_fingerprint
+            keys = {fingerprint(pid): pid for pid in physical_ids}
             return ({(keys[key], slot) for key, slot in active if key in keys},
                     {(keys[key], slot) for key, slot in noted if key in keys})
         return {"root": self.root, "admin": True, "aliases": self._search_ap_locations,

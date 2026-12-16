@@ -608,6 +608,7 @@ function syncOperatorPageLink(){
   control.hidden=!eligible();
 }
 function incidentStateWithDuration(row){
+  if(row.history_unavailable)return "과거 근거 복원 불가";
   const status=incidentLabels[row.display_state]||"현재 확인 불가";
   const duration=unified?.incidentObservationDuration(row);
   if(!duration)return status;
@@ -899,6 +900,11 @@ const radioPolicyLabels={NORMAL:"정책 정상 범위",WATCH:"주의 관측",DET
 const incidentLabels={DETECTED:"최초 위험",PERSISTENT:"지속 위험",RECOVERING:"회복 관측 중",RESOLVED:"RF 정책 정상화",TRANSIENT:"일시 위험",UNCONFIRMED:"현재 확인 불가",CONTEXT_LOST:"설정 변경됨 · 정상화 아님"};
 const candidateLabels={RF01:"단말 과점유/고부하",RF02:"저속 단말 영향",RF03:"재시도·동시 저하 후보(과거 근거)",RF04:"무선 혼잡 (채널 사용률 높음)",RF05:"동일 채널 경합 후보",RF06:"중첩 채널 경합 후보",RF07:"외부 RF 간섭 의심",RF08:"관리 프레임 과다",AP01:"AP Radio 이상",AP02:"AP 업링크 이상",CL01:"컨트롤러 부하",CL02:"클러스터 전환 영향",UNKNOWN:"원인 미확인"};
 const verdictLabels={supported:"근거 지지",not_supported:"근거 불충분/반대",inconclusive:"판단 보류"};
+function incidentVerdict(row){
+  const review=row.review;
+  if(!review)return "미검증";
+  return (verdictLabels[review.verdict]||review.verdict)+(row.review_current?"":" · 이전 근거");
+}
 const reviewReasonLabels={insufficient_evidence:"자료 부족",radio_evidence:"Radio 관측 근거",other_evidence:"별도 운영자 확인",conflicting_evidence:"상충 자료"};
 let incidentPage=1,incidentFilter="all",incidentVersion=0,incidentPanel=null;
 let incidentCutoff=null;
@@ -964,19 +970,20 @@ async function loadIncidents(targetEl=null){
           const candidates=Array.isArray(evidence.candidates)?evidence.candidates.filter(c=>c&&typeof c==="object"):[];
           const reviewText=review?[kst(review.at),verdictLabels[review.verdict]||review.verdict,
             candidateLabels[review.candidate]||review.candidate,reviewReasonLabels[review.reason]||review.reason,
-            "근거 #"+review.revision].join(" · "):"검토 기록 없음";
+            "근거 #"+review.revision+(r.review_current?"":" · 이전 근거")].join(" · "):"검토 기록 없음";
           // A current-detail link would show evidence newer than the as-of cutoff.
           return [r.ap_name,r.controller,r.band,kst(r.first_at),kst(evidence.observed_at),incidentLabels[r.state]||r.state,
             r.revision,evidence.utilization,evidence.interference,evidence.noise,
             candidates.map(c=>candidateLabels[c.code]||c.code).join(" / ")||"미확인",reviewText];
         })));
     }else out.append(table(["AP","WLC","대역","최초 관측","마지막 관측","관측 상태","후보","검증"],data.rows.map(r=>{
-      const b=el("button",r.ap_name);b.addEventListener("click",()=>openIncident(r.incident_id));
+      const b=el("button",r.ap_name+(returned||incidentIndexState.history.end?" · 현재 원본 열기":""));
+      b.addEventListener("click",()=>openIncident(r.incident_id));
       const controls=el("span",null,"obs-detail-actions");controls.append(b);
       if(unified)controls.append(operatorCopyButton(incidentShareRow(r),{recorded:true}));
       return [controls,r.controller,r.band,kst(r.first_at),kst(r.last_at),incidentStateWithDuration(r),
-        r.evidence.candidates.map(x=>candidateLabels[x.code]||x.code).join(" / "),
-        r.review?(verdictLabels[r.review.verdict]||r.review.verdict)+(r.review_current?"":" · 이전 근거"):"미검증"];
+        (r.evidence?.candidates||[]).map(x=>candidateLabels[x.code]||x.code).join(" / "),
+        incidentVerdict(r)];
     })));
     const pager=el("div",null,"pager"),prev=el("button","이전"),next=el("button","다음");
     prev.disabled=incidentPage<=1;next.disabled=incidentPage*data.size>=data.total;
@@ -7616,7 +7623,11 @@ function incidentIndex(section,openPanel){
           if(r.observed_recovery)details.append(el("p","관측상 회복 "+kst(r.observed_recovery)+
             (r.service_recovery||r.ended?"":" · 서비스 복구 확인 대기")));
           if(r.service_recovery)details.append(el("p","서비스 복구 확인 "+kst(r.service_recovery)));
-          if(r.source==="rf")details.append(button("정책 근거 열기",()=>openIncident(r.id)));
+          if(r.source==="rf"){
+            if(r.evidence_rev)details.append(el("p","근거 #"+r.evidence_rev));
+            if(r.review)details.append(el("p","검토 근거 #"+r.review.revision+" · "+kst(r.review.at)+" KST"));
+            details.append(button(history&&state.end?"현재 원본 열기":"정책 근거 열기",()=>openIncident(r.id)));
+          }
           if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id)));
           if(r.source==="availability"&&r.ref&&r.controller&&!(history&&state.end))
             details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d",r.controller)));
@@ -7627,12 +7638,13 @@ function incidentIndex(section,openPanel){
           })));
           const basis=r.impact?"장애 확인":r.reported?"신고 · 영향 미확인":r.suspected?"장애 의심":"영향 미확인";
           const ended=r.ended?(r.state==="RECOVERED_CONFIRMED"?"복구 완료":"종료"):"";
-          const outcome=r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.working?"조치 중":"",basis,r.state,r.service_state].filter(Boolean).join(" · ");
+          const outcome=r.history_unavailable?"과거 근거 복원 불가":
+            r.source==="reboot"?"전송 기록 · "+r.state:[ended,r.working?"조치 중":"",basis,r.state,r.service_state].filter(Boolean).join(" · ");
           const reason=({STATE_DOWN:"Down",UPTIME_RESET:"재부팅 추정",MANUAL_SENT:"수동 재부팅 명령 전송",OPERATOR_REPORT:"운영자 신고"})[r.reason]||r.reason;
           const owner=r.owner_basis==="current_radio"?"현재 관측 "+r.controller+" (신고 당시 소속 미확인)":r.controller||"소속 미확인";
           return [kst(r.started),r.name+" · "+owner,
             [sources[r.source],reason,r.recurrence?"반복 단절":null,r.common?"공통 사건 연계":null].filter(Boolean).join(" · "),
-            outcome,[r.assignee,r.action,r.close,r.noted?"메모 있음":""].filter(Boolean).join(" · ")||"—",kst(r.updated),details];
+            outcome,[r.assignee,r.source==="rf"?incidentVerdict(r):r.action,r.close,r.noted?"메모 있음":""].filter(Boolean).join(" · ")||"—",kst(r.updated),details];
         })));
       if(data.page>1||data.total>data.size)nodes.push(renderObsPager(data.total,data.page,data.size,n=>{state.page=n;load();}));
       results.replaceChildren(...nodes);
@@ -7970,7 +7982,7 @@ async function renderIncidentsHub(parent){
                 return [b,r.controller,r.band,kst(r.first_at),kst(r.last_at),
                   incidentStateWithDuration(r),
                   (r.evidence?.candidates||[]).map(x=>candidateLabels[x.code]||x.code).join(" / ")||"원인 미확인",
-                  r.review?(verdictLabels[r.review.verdict]||r.review.verdict)+(r.review_current?"":" · 이전 근거"):"미검증",act];
+                  incidentVerdict(r),act];
               })));
           if(inc.total>inc.size||(incidentsHubState.formalPage||1)>1){
             openSec.append(renderObsPager(inc.total,inc.page,inc.size,p=>{incidentsHubState.formalPage=p;loadCurrent();}));

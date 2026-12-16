@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from awqm.ap_focus_history import APFocusHistory
 from awqm.diagnostic_view import DiagnosticView
+from awqm.desktop_operations import DesktopOperations
 from awqm.hang_investigation import HangInvestigationManager
 from awqm.incident_workspace import cases, common_causes, target_page
 from awqm.incidents import Incidents
@@ -35,6 +36,16 @@ def synthetic_inventory(root, now, count):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_focus_filter_validates_the_interest_store_once_per_read(self):
+        from types import SimpleNamespace
+        devices = SimpleNamespace(profiles=SimpleNamespace(root=self.root, list=lambda: []), handoff_pending=False)
+        desktop = DesktopOperations(devices, None)
+        self.addCleanup(desktop.close)
+        with patch.object(desktop, "_metadata_path", wraps=desktop._metadata_path) as paths:
+            flags = desktop._incident_context()["focus"]({"site:"+str(n) for n in range(2000)})
+        self.assertEqual(flags, (set(), set()))
+        self.assertEqual(sum(c.args == ("data/interests.db",) for c in paths.call_args_list), 1)
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.now = 1735788840

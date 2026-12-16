@@ -6,6 +6,7 @@ and tied to the exact evidence revision reviewed.
 """
 import json,re,sqlite3,uuid,time
 from dataclasses import asdict
+from itertools import chain
 from types import SimpleNamespace
 from contextlib import closing, contextmanager
 from .search_filters import validate_filters
@@ -20,6 +21,111 @@ REQUEST=re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
 USER=re.compile(r"^[A-Za-z0-9_.@\\-]{1,128}$")
 NORMALIZED_CANDIDATE_CODES=frozenset(("RF01","RF02","RF07","RF08","AP01","AP02"))
 SNAPSHOT_QUERY_SECONDS = 2.0
+
+# Context loss closes an incident without advancing its last Radio sample.
+_OVERLAP = "COALESCE(ended_at,last_at)>=? AND first_at<?"
+
+# Both interval and point-in-time reads use the same revision chain. Later
+# revisions may carry earlier evidence, including a future-dated predecessor.
+_HISTORY = """
+    history AS (
+        SELECT e.incident_id, e.revision, e.at, e.state,
+               MAX(e.at) OVER timeline AS available_at,
+               COUNT(*) OVER timeline AS recorded_count,
+               MIN(CASE WHEN e.state='PERSISTENT' THEN e.at END)
+                   OVER timeline AS persistent_at
+        FROM rf_incident_events e JOIN selected i ON i.incident_id=e.incident_id
+        WINDOW timeline AS (
+            PARTITION BY e.incident_id ORDER BY e.revision
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        )
+    ), latest AS (
+        SELECT incident_id, MAX(revision) AS revision FROM history
+        WHERE available_at<=(SELECT cutoff FROM bounds) AND recorded_count=revision GROUP BY incident_id
+    )
+"""
+
+_REVIEW = """
+    LEFT JOIN rf_incident_reviews r ON r.rowid=(
+        SELECT rv.rowid FROM rf_incident_reviews rv
+        JOIN history h ON h.incident_id=rv.incident_id AND h.revision=rv.evidence_rev
+        WHERE rv.incident_id=p.incident_id AND rv.evidence_rev<=p.revision
+              AND h.available_at<=rv.at AND rv.at<=(SELECT cutoff FROM bounds)
+        ORDER BY rv.at DESC, rv.rowid DESC LIMIT 1
+    )
+"""
+
+
+def _window_rows(db, clause, params, *, end, limit, offset=0, status="all", index=False):
+    """Project both RF tables at end-1, before ordering and pagination.
+
+    Keep the last actual sample when known. If it is newer than the window,
+    only a retained event can attest an earlier time. Missing revisions must
+    not cause a fallback to a newer state, verdict or evidence payload.
+    """
+    # The cross-source index needs private identity but no evidence payload.
+    # Only an unchanged, initial open header entirely within the cutoff may
+    # stand alone when the event log is absent.
+    projection = "i.radio_id" if index else """
+        CASE WHEN p.revision IS NOT NULL THEN COALESCE(e.evidence, i.evidence) END,
+        substr(i.context,1,5)='auto:',
+        i.last_at<=(SELECT cutoff FROM bounds) AND i.ended_at IS NULL AND i.evidence_rev=p.revision"""
+    sql = f"""
+        WITH bounds AS (SELECT ? AS cutoff, ? AS status), selected AS (
+            SELECT incident_id, first_at, last_at, ended_at, persistent_at, evidence_rev
+            FROM rf_incidents WHERE {clause}
+        ), {_HISTORY}, period AS (
+            SELECT s.incident_id,
+                   CASE WHEN s.last_at<=cutoff AND (h.revision=s.evidence_rev OR s.evidence_rev=1)
+                        THEN s.last_at ELSE COALESCE(h.at,s.first_at) END AS last_at,
+                   CASE WHEN h.state IN ('RESOLVED','TRANSIENT','CONTEXT_LOST') THEN h.at END AS ended_at,
+                   CASE WHEN h.revision IS NOT NULL THEN h.persistent_at
+                        WHEN s.persistent_at<=cutoff THEN s.persistent_at END AS persistent_at,
+                   CASE WHEN h.revision=s.evidence_rev OR EXISTS (
+                       SELECT 1 FROM rf_incident_events n WHERE n.incident_id=s.incident_id
+                          AND n.revision=h.revision+1 AND n.at>cutoff
+                   ) THEN h.revision
+                   WHEN s.evidence_rev=1 AND s.last_at<=cutoff AND s.ended_at IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM rf_incident_events e WHERE e.incident_id=s.incident_id)
+                   THEN 1 END AS revision
+            FROM selected s CROSS JOIN bounds LEFT JOIN latest l USING(incident_id)
+            LEFT JOIN history h ON h.incident_id=s.incident_id AND h.revision=l.revision
+        ), filtered AS (
+            SELECT period.* FROM period CROSS JOIN bounds
+            WHERE status='all' OR (ended_at IS NOT NULL)=(status='closed')
+        ), paged AS (
+            SELECT * FROM filtered ORDER BY COALESCE(ended_at,last_at) DESC,incident_id LIMIT ? OFFSET ?
+        )
+        SELECT total.n, i.incident_id, i.ap_name, i.controller, i.band, i.first_at, p.last_at,
+               CASE WHEN p.revision IS NOT NULL THEN p.persistent_at END,
+               p.ended_at, CASE WHEN p.revision IS NULL THEN 'UNCONFIRMED' ELSE COALESCE(e.state,i.state) END,
+               p.revision, {projection}, r.verdict, r.reason, r.candidate, r.at, r.evidence_rev
+        FROM (SELECT COUNT(*) AS n FROM filtered) total
+        LEFT JOIN paged p ON 1=1
+        LEFT JOIN rf_incidents i ON i.incident_id=p.incident_id
+        LEFT JOIN rf_incident_events e ON e.incident_id=p.incident_id AND e.revision=p.revision
+        {_REVIEW}
+        ORDER BY COALESCE(p.ended_at,p.last_at) DESC,p.incident_id
+    """
+    fields = ("incident_id", "ap_name", "controller", "band", "first_at", "last_at",
+              "persistent_at", "ended_at", "state", "revision")
+    fields += ("radio_id",) if index else ("evidence", "automatic", "live")
+    cursor = db.execute(sql, (end-1, status, *params, limit, offset))
+    first = cursor.fetchone()
+    if first[1] is None:  # Preserve totals for an empty or out-of-range page.
+        return first[0], ()
+    return first[0], (_window_item(fields, row) for row in chain((first,), cursor))
+
+
+def _window_item(fields, row):
+    item = dict(zip(fields, row[1:]))
+    if item["revision"] is None:
+        item["history_unavailable"] = True
+    review = row[-5:]
+    item["review"] = (dict(zip(("verdict", "reason", "candidate", "at", "revision"), review))
+                      if review[0] is not None else None)
+    item["review_current"] = bool(item["review"] and review[-1] == item["revision"])
+    return item
 
 def evidence_for(r,state,score):
     candidates=[]
@@ -569,7 +675,7 @@ class Incidents:
             raise ValueError("invalid incident search")
         if type(new_only) is not bool or (new_only and end-start>86400):
             raise ValueError("invalid new incident window")
-        clause="first_at>=? AND first_at<?" if new_only else "last_at>=? AND first_at<?"
+        clause="first_at>=? AND first_at<?" if new_only else _OVERLAP
         params = [start, end]
         if radio_ids is not None:
             # Private exact Radio identities from the selected target are
@@ -597,8 +703,6 @@ class Incidents:
             fields = ("ap_name", "controller", "band", "incident_id")
             clause += " AND (" + " OR ".join(f"instr(lower({field}),lower(?))>0" for field in fields) + ")"
             params.extend([query] * len(fields))
-        if status=="open":clause+=" AND ended_at IS NULL"
-        if status=="closed":clause+=" AND ended_at IS NOT NULL"
         # No internal MAC or context values leave this method.
         with self.transaction(wait=.5) as c:
             if parent_query:
@@ -611,22 +715,15 @@ class Incidents:
                     params.extend(ids)
                 else:
                     clause+=" AND 1=0"
-            total=c.execute("SELECT COUNT(*) FROM rf_incidents WHERE "+clause,params).fetchone()[0]
-            rows=c.execute("""SELECT incident_id,ap_name,controller,band,first_at,last_at,persistent_at,ended_at,state,evidence_rev,evidence,
-                       substr(context,1,5)='auto:'
-                FROM rf_incidents WHERE """+clause+" ORDER BY last_at DESC,incident_id LIMIT ? OFFSET ?",
-                (*params,size,(page-1)*size)).fetchall()
+            total, rows = _window_rows(c, clause, params, end=end, status=status,
+                                       limit=size, offset=(page-1)*size)
             result=[]
-            for row in rows:
-                item=dict(zip(("incident_id","ap_name","controller","band","first_at","last_at","persistent_at","ended_at","state","revision","evidence"),row))
-                item["evidence"]=json.loads(item["evidence"])
-                item["quality"] = "aos8_observed" if row[-1] else "local_operator_attested"
-                item["current_observation"]=item["incident_id"] in current and item["ended_at"] is None and item["state"]!="UNCONFIRMED"
-                item["display_state"]="UNCONFIRMED" if item["ended_at"] is None and not item["current_observation"] else item["state"]
-                review=c.execute("""SELECT verdict,reason,candidate,at,evidence_rev FROM rf_incident_reviews
-                    WHERE incident_id=? ORDER BY at DESC,rowid DESC LIMIT 1""",(item["incident_id"],)).fetchone()
-                item["review"]=dict(zip(("verdict","reason","candidate","at","revision"),review)) if review else None
-                item["review_current"]=bool(review and review[4]==item["revision"])
+            for item in rows:
+                item["evidence"]=json.loads(item["evidence"]) if item["evidence"] is not None else {"candidates":[]}
+                item["quality"] = "aos8_observed" if item.pop("automatic") else "local_operator_attested"
+                live=bool(item.pop("live"))
+                item["current_observation"]=live and item["incident_id"] in current and item["state"]!="UNCONFIRMED"
+                item["display_state"]="UNCONFIRMED" if live and not item["current_observation"] else item["state"]
                 result.append(item)
         return {"rows":result,"total":total,"page":page,"size":size,"scope":"radio_quality_observations","service_impact":"unverified"}
 
@@ -648,27 +745,14 @@ class Incidents:
 
         # Evidence can carry forward from earlier revisions. A gap or a
         # future-dated predecessor makes subsequent revisions unavailable.
-        query = """
-            WITH history AS (
-                SELECT e.incident_id, e.revision, e.at, e.state,
-                       MAX(e.at) OVER timeline AS available_at,
-                       COUNT(*) OVER timeline AS recorded_count,
-                       MIN(CASE WHEN e.state='PERSISTENT' THEN e.at END)
-                           OVER timeline AS persistent_at
-                FROM rf_incident_events e
-                JOIN rf_incidents i ON i.incident_id=e.incident_id
+        query = f"""
+            WITH bounds AS (SELECT :at AS cutoff), selected AS (
+                SELECT incident_id FROM rf_incidents i
                 WHERE i.first_at<=:at AND (:controller='' OR i.controller=:controller)
                   AND (:windows IS NULL OR EXISTS (SELECT 1 FROM json_each(:windows) w
                        WHERE i.controller=json_extract(w.value,'$[0]')
                        AND i.first_at>=json_extract(w.value,'$[1]') AND i.first_at<json_extract(w.value,'$[2]')))
-                WINDOW timeline AS (
-                    PARTITION BY e.incident_id ORDER BY e.revision
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                )
-            ), latest AS (
-                SELECT incident_id, MAX(revision) AS revision FROM history
-                WHERE available_at<=:at AND recorded_count=revision GROUP BY incident_id
-            ), snapshots AS (
+            ), {_HISTORY}, snapshots AS (
                 SELECT h.*, h.state IN ('RESOLVED','TRANSIENT','CONTEXT_LOST') AS closed
                 FROM history h JOIN latest USING (incident_id, revision)
             ), filtered AS (
@@ -685,13 +769,7 @@ class Incidents:
             LEFT JOIN paged p ON 1=1
             LEFT JOIN rf_incidents i ON i.incident_id=p.incident_id
             LEFT JOIN rf_incident_events e ON e.incident_id=p.incident_id AND e.revision=p.revision
-            LEFT JOIN rf_incident_reviews r ON r.rowid=(
-                SELECT rv.rowid FROM rf_incident_reviews rv
-                JOIN history h ON h.incident_id=rv.incident_id AND h.revision=rv.evidence_rev
-                WHERE rv.incident_id=p.incident_id AND rv.evidence_rev<=p.revision
-                      AND h.available_at<=rv.at AND rv.at<=:at
-                ORDER BY rv.at DESC, rv.rowid DESC LIMIT 1
-            )
+            {_REVIEW}
             ORDER BY p.at DESC, p.incident_id
         """
         fields = ("incident_id", "ap_name", "controller", "band", "first_at", "last_at",
