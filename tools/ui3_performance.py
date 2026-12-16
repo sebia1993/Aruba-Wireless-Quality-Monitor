@@ -144,7 +144,20 @@ def execute(page, evidence, wires, cycles, soak_seconds, url, token, trace):
             # Normalized HTTP statuses distinguish browser resource errors
             # from script errors. Keep the same zero-error release gate.
             match = re.search(r"status of ([45][0-9]{2})\b", msg.text)
-            errors.append("console_http_" + match[1] if match else "console_error")
+            network = re.search(r"\bnet::(ERR_[A-Z_]{1,64})\b", msg.text)
+            if match:
+                errors.append("console_http_" + match[1])
+            elif network:
+                errors.append("console_" + network[1])
+            else:
+                # Keep a fixed category only. Do not retain message text,
+                # console arguments, origins or profile-dependent paths.
+                kind = next((label for clue, label in (
+                    ("Content Security Policy", "csp"), ("attribute", "attribute"),
+                    ("ResizeObserver", "resize_observer"), ("permissions policy", "permissions"),
+                    ("Failed to load resource", "resource"), ("EventSource", "stream"),
+                ) if clue in msg.text), "other")
+                errors.append("console_error_" + kind)
     page.on("console", console_error)
     page.add_init_script(TIMERS)
     page.set_default_timeout(12000)
