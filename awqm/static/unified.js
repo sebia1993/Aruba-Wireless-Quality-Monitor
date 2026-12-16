@@ -1416,7 +1416,7 @@ window.AwqmUnified = (() => {
       const causes = {cpu_protection:"CPU 보호", budget_deferred:"시간 예산 소진", withheld:"수집 정책에 따른 보류",
         disabled:"설정에서 수집을 끔", parse_error:"출력 안 됨 · 응답 해석 실패",
         partial:"일부 응답만 수신 · 누락 "+(src.omitted_rows == null ? "범위 미확인" : src.omitted_rows+"행"),
-        permission_denied:"권한 부족", unsupported:"명령 미지원", transport_error:"CLI 통신 실패",
+        permission_denied:"권한 부족", unsupported:"명령 미지원", transport_error:"CLI 통신 실패", timeout:"시간 초과",
         configuration_unavailable:"설정 확인 불가", target_unverified:"대상 확인 필요"};
       const parts = [];
       if (src.blocked_by_transport) parts.push("입력 안 됨 · 앞선 명령의 통신 실패");
@@ -1509,6 +1509,19 @@ window.AwqmUnified = (() => {
         }
         tbl.append(thead, tbody);
         body.append(tbl);
+        if(isMm)for(const src of items){
+          const detail=row.mm_details?.[src.command];
+          if(!detail?.rows?.length || !Number.isFinite(detail.observed_at))continue;
+          const vrrp=src.command==="show vrrp";
+          const historical=src.display_state!=="ok"&&src.status!=="partial";
+          body.append(node("h4",(vrrp?"VRRP":"관리 WLC")+(historical?" · 이전 관측":"")+" · "+time(detail.observed_at)));
+          const list=node("ul",null,"mm-status-list");
+          for(const info of detail.rows){
+            const state=info.state==="UNKNOWN"?"미확인":info.state;
+            list.append(node("li",(vrrp?"VRID ":"")+info.member+" · "+state+(info.admin?" · 관리 상태 "+info.admin:"")));
+          }
+          body.append(list);
+        }
       }
       dlg.replaceChildren(head, sub, body);
       if (typeof dlg.showModal === "function") dlg.showModal();

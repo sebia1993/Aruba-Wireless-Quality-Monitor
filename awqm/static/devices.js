@@ -350,6 +350,11 @@ function renderControls() {
     if(evidence) evidence.textContent=!slot?.profile ? "" : !check ? "연결 시 역할 확인" : check.observed
       ? "신뢰된 SSH 키 · 확인 역할 "+check.observed.toUpperCase()+at+(check.mismatch?" · 등록 불일치로 수집 보류":"")
       : "역할 미확인 · "+(reasons[check.reason]||"신뢰 정보와 역할 설정 확인")+at;
+    if(evidence && slot?.device_role==="mm" && slot.mm_config){
+      const mm={unconfigured:"선택 명령 설정 없음",unverified:"역할 근거 부족으로 선택 명령 보류",
+        expired:"선택 명령 승인 만료",invalid:"선택 명령 설정 확인 필요",enabled:"승인된 선택 명령 사용"};
+      evidence.textContent+=" · "+(mm[slot.mm_config]||"선택 명령 미확인");
+    }
     if(change){
       change.hidden=!check?.mismatch;
       change.disabled=$("device-role").disabled || change.hidden;

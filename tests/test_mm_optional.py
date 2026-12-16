@@ -1,0 +1,175 @@
+"""Synthetic-only verified MM permissions, queue priority, isolation and projections."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+from types import SimpleNamespace
+import unittest
+
+from awqm import device_monitor as dm
+from awqm.cli_command_keys import MM_QUERY, ROLE_PROBE
+from awqm.cli_response import CliReply, ReceiveEvidence
+from awqm.collector import command
+from awqm.device_profiles import DeviceProfile
+from awqm.hang_roles import MD, MM, RoleHeld, RoleGate
+from awqm.mm_collection import SWITCHES, VRRP, MMCollection, approved
+from test_hang_roles import IP, KEY, OTHER, SLOT, Shell
+from test_mm_collection import _OneRound
+
+BUILD = "8.10.0.99"
+MANAGED = ["192.0.2.2", "192.0.2.3"]
+REPLIES = {
+    SWITCHES: "IP Address   Status\n----------   ------\n192.0.2.2   up\n192.0.2.3   down\nTotal Switches: 2",
+    VRRP: "VRID State Admin State\n1 MASTER enabled\n2 BACKUP up\n3 INIT disabled\nTotal VRIDs: 3",
+}
+
+
+class Probe:
+    scopes = {(IP, KEY): SimpleNamespace(build=BUILD)}
+    role = MM
+
+    def confirms_context(self, session, ip, key):
+        return (ip, key) in self.scopes
+
+    def __call__(self, shell, ip):
+        return self.role, "verified"
+
+
+class Wire(Shell):
+    def __init__(self):
+        super().__init__()
+        self.bodies = {**self.responses, **REPLIES}
+
+    def run_response(self, name, *, target=None, **kwargs):
+        self.calls.append(command(name, target))
+        text = self.bodies[name]
+        if isinstance(text, Exception):
+            raise text
+        return CliReply(text, ReceiveEvidence(name, source="ssh", sequence=len(self.calls),
+                                              received_bytes=len(text), prompt_status="matched",
+                                              echo_status="matched"))
+
+
+class OptionalMM(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root/"config").mkdir()
+        self.gate = RoleGate(self.root / "roles.db", trusted_keys=lambda *_: (KEY,), probe=Probe())
+        self.wire = Wire()
+        self.session = self.gate.admit(self.wire, self.gate.prepare(SLOT, IP, resource_only=True))
+        self.profile = DeviceProfile(SLOT, IP, "fixture")
+        self.monitor = dm.DeviceMonitor(role_policy=lambda _: "mm", mm_root=self.root)
+        self.monitor._states[SLOT] = dict(running=True, profile=self.profile, observed_at=None)
+        self.addCleanup(self.monitor.close)
+        self.history = dm._ObservationHistory()
+        self.row = dict(ip=IP, fingerprint=KEY, approved_build=BUILD, expires_at=int(time.time()) + 1000,
+                        commands={SWITCHES: {"seconds": 180, "members": MANAGED},
+                                  VRRP: {"seconds": 300, "members": [1, 2, 3]}})
+
+    def save(self, **replacements):
+        data = {"version": 1, "nodes": [{**self.row, **replacements}]}
+        (self.root / "config/mm-collection.json").write_text(json.dumps(data), encoding="utf8")
+
+    def tick(self, cpu=20, seconds=60, routine=True):
+        return self.monitor._mm_after_base(self.profile, self.session, Event(), self.history, [], cpu,
+                                           time.monotonic()+seconds, routine=routine)
+
+    def test_no_grant_no_probe_and_no_implicit_enablement_from_role_authority(self):
+        self.monitor._poll(self.profile, self.session, _OneRound(), False)
+        self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY])
+        self.assertEqual(self.monitor.state(SLOT)["mm_config"], "unconfigured")
+        for name in (SWITCHES, VRRP):
+            for target in (None, "mm", True, {}):
+                with self.assertRaises(ValueError):
+                    command(name, target)
+            self.assertEqual(command(name, MM_QUERY), name)
+            with self.assertRaises(RoleHeld):
+                self.session.run_response(name, target=ROLE_PROBE)
+        with self.assertRaises(ValueError):
+            command(VRRP, ROLE_PROBE)
+        with self.assertRaises(ValueError):
+            command("show roleinfo", MM_QUERY)
+        self.assertEqual(command(SWITCHES, ROLE_PROBE), SWITCHES)
+
+    def test_one_per_spare_round_availability_and_vrid_states(self):
+        self.save()
+        self.monitor._poll(self.profile, self.session, _OneRound(), False, self.history)
+        self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, SWITCHES])
+        self.tick()
+        self.tick()
+        self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, SWITCHES, VRRP])
+        result = self.monitor.overview_metadata([SLOT])[0]
+        self.assertEqual([r["state"] for r in result["mm_details"][SWITCHES]["rows"]], ["UP", "DOWN"])
+        self.assertEqual([r["state"] for r in result["mm_details"][VRRP]["rows"]], ["MASTER", "BACKUP", "INIT"])
+        self.assertEqual(result["mm_details"][VRRP]["rows"][2]["admin"], "DISABLED")
+        self.assertNotIn("mm_details", self.monitor.tray_metadata([SLOT])[0])
+        self.assertEqual(self.monitor.tray_state([SLOT])["devices"][0]["command_summary"]["ok"], 2)
+        self.assertEqual([self.history.mm.records[c]["period_seconds"] for c in (SWITCHES, VRRP)], [180, 300])
+
+    def test_only_selected_command_changes_denominator(self):
+        self.save(commands={VRRP:self.row["commands"][VRRP]})
+        self.monitor._poll(self.profile, self.session, _OneRound(), False)
+        self.assertEqual(self.wire.calls, [dm.CPU, dm.MEMORY, VRRP])
+        result = self.monitor.tray_state([SLOT])["devices"][0]
+        self.assertEqual((result["command_summary"]["active"], result["command_summary"]["ok"]), (3, 3))
+
+    def test_failures_latched_per_command_never_convert_absent_members_to_down(self):
+        self.save()
+        for text, status in (("Permission denied", "permission_denied"), ("% Invalid input", "unsupported"),
+                             ("unmapped", "parse_error"), (TimeoutError("fixture"), "timeout"),
+                             ("IP Address Status\n192.0.2.2 Up", "partial"),
+                             ("IP Address Status\n192.0.2.2 Up\n192.0.2.2 Down", "parse_error")):
+            with self.subTest(status=status):
+                self.history.mm = mm = MMCollection()
+                self.wire.calls.clear()
+                self.wire.bodies[SWITCHES] = text
+                self.assertEqual(self.tick(), status == "timeout")
+                self.assertEqual(mm.records[SWITCHES]["status"], status)
+                self.tick()
+                self.assertEqual(mm.records[VRRP]["status"], "parsed")
+                self.assertEqual(self.wire.calls, [SWITCHES, VRRP])
+                if status == "partial":
+                    self.assertEqual(mm.details[SWITCHES]["rows"][1]["state"], "UNKNOWN")
+                else:
+                    self.assertNotIn(SWITCHES, mm.details)
+                    self.assertIsNone(mm.records[SWITCHES]["next_due_at"])
+                    self.assertNotEqual(mm.due(time.monotonic() + 1000).command, SWITCHES)
+
+    def test_stale_approval_or_invalid_configuration_cannot_send(self):
+        for changes in ({"expires_at":1}, {"ip":"192.0.2.4"}, {"approved_build":"8.10.0.10"},
+                        {"fingerprint":OTHER}, {"commands":{"show roleinfo":{}}},
+                        {"commands":{VRRP:{"seconds":1, "members":[1]}}}):
+            self.save(**changes)
+            self.tick()
+            self.assertFalse(self.history.mm.records)
+        self.save()
+        self.gate.revoke_session(SLOT)
+        self.tick()
+        self.assertEqual(self.wire.calls, [])
+        self.assertEqual(approved(self.root, self.session, time.time()), ("unverified", ()))
+        self.gate.invalidate(SLOT, IP)
+        self.gate.probe.role = MD
+        session = self.gate.admit(self.wire, self.gate.prepare(SLOT, IP))
+        with self.assertRaises(RoleHeld):
+            session.run_response(SWITCHES, target=MM_QUERY)
+        self.assertEqual(approved(self.root, session, time.time()), ("unverified", ()))
+
+    def test_cpu_slack_and_slot_limits_are_checked_after_base_publication(self):
+        self.save()
+        for cpu in (None, 70, 99):
+            self.tick(cpu=cpu)
+            self.assertEqual(self.history.mm.records[SWITCHES]["status"], "cpu_protection")
+        self.tick(seconds=4)
+        self.tick(routine=False)
+        self.monitor._slots["peer"] = SimpleNamespace(waiting_for_capacity=True)
+        try:
+            self.tick()
+        finally:
+            self.monitor._slots.clear()
+        self.assertEqual(self.history.mm.records[SWITCHES]["status"], "budget_deferred")
+        self.assertEqual(self.wire.calls, [])
+        self.tick()
+        self.assertEqual(self.wire.calls, [SWITCHES])

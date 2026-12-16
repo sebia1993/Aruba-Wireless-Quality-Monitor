@@ -29,6 +29,7 @@ from .ap_stability import (
 from .cli_response import PARSE_REASON_LABELS, WARNING_REASON_LABELS, sanitize_diagnostics
 from .collector import HostKeyUnapproved
 from .controller_identity import lookup_hostname
+from .mm_collection import MMCollection, TIMEOUT as MM_TIMEOUT
 from .command_status import TIMING_FIELDS, command_summary
 from .collection_owner import CollectionBusy, local_collection_lease
 from .collection_policy import (
@@ -358,6 +359,7 @@ _DELAY_WARNING = "CLI_DELAY_EARLY_WARNING"
 
 @dataclass
 class _ObservationHistory:
+    mm: MMCollection = field(default_factory=MMCollection)
     values: dict = field(default_factory=dict)
     times: dict = field(default_factory=dict)
     complete_times: dict = field(default_factory=dict)
@@ -560,6 +562,7 @@ class DeviceMonitor:
         wan_policy=None,
         role_policy=None,
         role_gate=None,
+        mm_root=None,
         collection_policy=None,
         max_concurrent_logins=DEFAULT_MAX_CONCURRENT_LOGINS,
         max_concurrent_polls=DEFAULT_MAX_CONCURRENT_POLLS,
@@ -579,6 +582,7 @@ class DeviceMonitor:
         self._role_policy = role_policy
         self.role_gate = role_gate
         self.registration_gate = None
+        self._mm_root = mm_root
         self._role_recheck_lock = Lock()
         self._role_rechecks = {}
         self._continuous_requests = set()
@@ -853,7 +857,7 @@ class DeviceMonitor:
         with self._lock:
             return self._ownership_state_locked()
 
-    def _tray_metadata_locked(self, ids):
+    def _tray_metadata_locked(self, ids, *, include_mm=False):
         items = []
         for dev_id in ids:
             state = self._states.get(dev_id)
@@ -947,6 +951,8 @@ class DeviceMonitor:
                    if cpu_peak is not None else {}),
                 "cpu_reply_ms": cpu_reply_ms,
                 "cpu_reply_at": cpu_reply_at,
+                **({"mm_details": state.get("mm_details", {})} if include_mm
+                   and state.get("collection_role") == "mm" and state.get("running") else {}),
                 "sources": sources,
             })
         return tuple(items)
@@ -959,6 +965,11 @@ class DeviceMonitor:
             return self._tray_metadata_locked(tuple(ids))
         finally:
             self._lock.release()
+
+    def overview_metadata(self, ids):
+        """Copy only bounded, typed MM member rows alongside this exact observation."""
+        with self._lock:
+            return self._tray_metadata_locked(tuple(ids), include_mm=True)
 
     def daily_collection_snapshot(self, device_id, *, expected_profile=None, days=1):
         """Copy only an exact, currently admitted profile/host-key rollup."""
@@ -2040,6 +2051,7 @@ class DeviceMonitor:
                                 history.ap_surge_sources.clear()
                                 history.ap_surge_marker = None
                             if verified_key is None:
+                                history.mm = MMCollection()
                                 history.outcomes.clear()
                                 history.diagnostics.clear()
                                 if not once:
@@ -2203,6 +2215,47 @@ class DeviceMonitor:
 
     def _wlc_commands_enabled(self, profile):
         return self._collection_role(profile) == "wlc"
+
+    def _mm_after_base(self, profile, session, stopped, history, sources, cpu, deadline, *, routine):
+        """Never hold or queue for a regular slot. Publish base readings before extra I/O."""
+        mm = history.mm
+        config = mm.configure(self._mm_root, session, time.time(),
+                              cadence=self._interval * self._collection_factor())
+        now = time.monotonic()
+        due = mm.due(now)
+        lost = False
+        if due is not None:
+            reason = None
+            if cpu is None or not 0 <= cpu < 70:
+                reason = "cpu_protection"
+            elif not routine or deadline - now < MM_TIMEOUT + MIN_ROUND_COOLDOWN:
+                reason = "budget_deferred"
+            elif not stopped.is_set():
+                with self._changed:
+                    competing = any(slot.waiting_for_capacity or slot.retry_poll or
+                                    0 < slot.scheduled_until <= now + MM_TIMEOUT
+                                    for slot in self._slots.values())
+                    available = not competing and self._poll_semaphore.acquire(blocking=False)
+                if not available:
+                    reason = "budget_deferred"
+                else:
+                    try:
+                        if (not stopped.is_set() and self._collection_role(profile) == "mm"
+                                and time.time() < due.expires):
+                            self._publish(profile.id, stopped, current_command=due.command)
+                            lost = mm.run(due, session)
+                    finally:
+                        self._release_poll_slot()
+            if reason:
+                mm.records[due.command]["status"] = reason
+        if stopped.is_set():
+            return False
+        # A changed approval or closed capability cannot expose an in-flight reply.
+        config = mm.configure(self._mm_root, session, time.time()) if due and not lost else config
+        projected = [*sources, *(dict(src) for src in mm.records.values())]
+        self._publish(profile.id, stopped, current_command=None, sources=projected,
+                      mm_config=config, mm_details=dict(mm.details))
+        return lost
 
     def _collection_role(self, profile):
         """Never infer a confirmed MM from a failed role lookup."""
@@ -2861,6 +2914,12 @@ class DeviceMonitor:
                 fields["last_transport_failure_at"] = time.time() if transport_lost and not storage_failed and not once else None
                 return fields
             self._publish(profile.id, stopped, **fields)
+            if role == "mm" and not once:
+                if self._mm_after_base(profile, session, stopped, history, sources, cpu, deadline,
+                                       routine=not (extra_focus or retry_pending or slow_link)):
+                    return {"retryable_disconnect": True, "status": "MM 선택 조회 후 재연결",
+                            "connection": "연결 종료", "cli": "기본 조회 완료 · 선택 명령 통신 실패"}
+                sources = [*sources, *(dict(src) for src in history.mm.records.values())]
             remaining = max(0, deadline - time.monotonic())
             with self._changed:
                 slot = self._slots.get(profile.id)

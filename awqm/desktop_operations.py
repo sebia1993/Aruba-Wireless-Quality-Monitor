@@ -349,7 +349,9 @@ class DesktopOperations:
         monitor = self.devices.monitor
         planned = getattr(monitor, "planned_maintenance_remaining", None)
         planned_st = getattr(monitor, "planned_maintenance_status", None)
-        metadata = monitor.tray_metadata(ordered_ids) if (ordered_ids and hasattr(monitor, "tray_metadata")) else ()
+        read_metadata = (monitor.overview_metadata if hasattr(type(monitor), "overview_metadata")
+                         else getattr(monitor, "tray_metadata", None))
+        metadata = read_metadata(ordered_ids) if ordered_ids and read_metadata else ()
         indexed = {r["id"]: r for r in metadata or ()}
         cadence = getattr(self.devices, "interval", None)
         read_cadence = getattr(self.devices, "collection_cadence", None)
@@ -397,6 +399,7 @@ class DesktopOperations:
             status.append({
                 "id": slot,
                 "device_role": device_role,
+                "mm_details": item.get("mm_details", {}) if device_role == "mm" else {},
                 "collection_role": "unknown" if device_role == "unknown" else item.get("collection_role"),
                 "status": item.get("status"),
                 "connection": item.get("connection"),

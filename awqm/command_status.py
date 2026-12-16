@@ -7,7 +7,7 @@ TIMING_FIELDS = ("scheduled_at", "period_seconds", "attempted_in_run", "success_
                  "clock_regressed", "blocked_by_transport", "omitted_rows")
 HOLD = frozenset(("cpu_protection", "budget_deferred", "withheld"))
 FAILURE = frozenset(("transport_error", "partial", "parse_error", "permission_denied",
-                     "unsupported", "configuration_unavailable", "target_unverified", "failed"))
+                     "unsupported", "configuration_unavailable", "target_unverified", "timeout", "failed"))
 
 
 def _number(value):

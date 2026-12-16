@@ -11,6 +11,7 @@ import threading
 import time
 
 from .field_validation import fingerprint
+from .cli_command_keys import MM_COMMANDS, MM_QUERY
 from .service_config import safe_path
 
 PENDING = "ROLE_PENDING"
@@ -68,9 +69,12 @@ class _AdmittedSession:
         def guarded(*args, **kwargs):
             if not _active_identity(self):
                 raise RoleHeld(UNKNOWN, "approval_revoked")
-            if self._admission[1].resource_only:
-                command = args[0] if args else kwargs.get("name")
-                target = args[1] if len(args) > 1 else kwargs.get("target")
+            command = args[0] if args else kwargs.get("name")
+            target = args[1] if len(args) > 1 else kwargs.get("target")
+            if target is MM_QUERY:
+                if command not in MM_COMMANDS or not confirmed_mm(self):
+                    raise RoleHeld(UNKNOWN, "approval_revoked")
+            elif self._admission[1].resource_only:
                 if target is not None or command not in ("show hostname", "show cpuload", "show memory"):
                     raise RoleHeld(MM, "resource_only")
             return operation(*args, **kwargs)
@@ -99,6 +103,19 @@ def confirmed_mm(session):
     if (isinstance(session, _AdmittedSession) and session._admission[1].resource_only
             and not session._passive_only):
         return _active_identity(session)
+    return None
+
+
+def attested_mm_context(session):
+    """A separate approval must still bind the optional command to this build."""
+    pair = confirmed_mm(session)
+    if not pair:
+        return None
+    gate, ticket, key = session._admission
+    scope = getattr(gate.probe, "scopes", {}).get(pair)
+    if (scope and key in gate.trusted_keys(ticket.slot, ticket.ip)
+            and gate.probe.confirms_context(session, *pair)):
+        return (*pair, scope.build)
     return None
 
 

@@ -747,6 +747,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             "collection_failures": raw_timing.get("collection_failures"),
             "sources": sources,
             "collection_role": raw_timing.get("collection_role"),
+            **({"mm_details": raw_timing["mm_details"]} if raw_timing.get("mm_details") and not stopped else {}),
             "command_summary": counts,
             "current_command": raw_timing.get("current_command"),
             "planned_maintenance_seconds": raw_timing.get("planned_maintenance_seconds"),

@@ -176,6 +176,30 @@ def verify_mm_scope(page):
         AwqmUnified.controllers(data,()=>{}))""", data)
     expect(page.locator('.wlc-group[data-type=mm] .controller-card')).to_have_count(3)
     expect(page.locator('.wlc-group[data-type=cluster]')).to_have_count(0)
+    observed = 1800000000
+    mm = data["controllers"][0]
+    mm.update(collection_role="mm", command_summary={"active": 4, "ok": 3, "failed": 1},
+              sources=[{"command": name, "status": "parsed", "display_state": "ok",
+                        "last_success_at": observed, "success_in_run": True}
+                       for name in ("show cpuload", "show memory", "show vrrp")] +
+                      [{"command":"show switches", "status":"partial", "display_state":"failed",
+                        "omitted_rows":1}],
+              mm_details={"show vrrp": {"observed_at": observed,
+                                        "rows":[{"member":1, "state":"MASTER", "admin":"ENABLED"},
+                                                {"member":2, "state":"BACKUP", "admin":"ENABLED"}]},
+                          "show switches": {"observed_at": observed,
+                                            "rows":[{"member":"192.0.2.2", "state":"UP"},
+                                                    {"member":"192.0.2.3", "state":"UNKNOWN"}]}})
+    page.evaluate("""data => document.getElementById('content').replaceChildren(
+        AwqmUnified.controllers(data,()=>{}))""", data)
+    page.locator('.is-mm-card .cmd-status-bar').first.click()
+    dialog = page.locator("#awqm-cmd-diag-modal")
+    expect(dialog.locator("tbody tr")).to_have_count(4)
+    expect(dialog.locator('tr[data-command="show vrrp"]')).to_contain_text("정상")
+    expect(dialog).to_contain_text("VRID 2 · BACKUP")
+    expect(dialog).to_contain_text("192.0.2.3 · 미확인")
+    expect(dialog).not_to_contain_text("DOWN")
+    dialog.get_by_role("button", name="닫기").click()
 
 
 def verify_peer_evidence(page):
