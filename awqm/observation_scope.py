@@ -1,0 +1,282 @@
+"""Read-only, request-local controller scope for Desktop and Service.
+
+Display groups are registration metadata. RF groups are observed membership
+with their own identity and expiry. Never infer one from the other's name.
+"""
+from collections import Counter
+from copy import copy
+from dataclasses import dataclass
+import sqlite3
+from urllib.parse import parse_qsl, urlencode
+
+from .cluster import MEMBERSHIP_MAX_AGE
+from .rf_store import RFStore
+from .search_filters import validate_filters
+
+
+@dataclass(frozen=True)
+class Scope:
+    slots: frozenset
+    primary: tuple
+    groups: tuple
+    standalone: tuple
+    unconfirmed: tuple
+    problem: str | None
+    at: int
+    configured: str = ""
+    observed: str = ""
+    mode: str = "all"
+
+    def public(self):
+        return {
+            "controllers": [slot for slot in self.primary if slot in self.slots],
+            "choices": list(self.primary),
+            "service_scope": self.mode, "cluster_group": self.configured, "rf_group": self.observed,
+            "groups": list(self.groups), "standalone_count": len(self.standalone),
+            "unconfirmed_count": len(self.unconfirmed),
+            "unconfirmed_reasons": dict(Counter(reason for _, reason in self.unconfirmed)),
+            "problem": self.problem, "as_of": self.at,
+        }
+
+
+def resolve_scope(view, params, context):
+    """Resolve only server-owned registrations. Empty and invalid scopes stay empty."""
+    ctx = context() if callable(context) else (context or {})
+    controller = params.get("controller", "")
+    validate_filters(controller, "")
+    mode = params.get("service_scope", "all")
+    configured = params.get("cluster_group", "")
+    observed = params.get("rf_group", "")
+    if mode not in ("all", "standalone") or any(
+        not isinstance(value, str) or len(value) > 128 for value in (configured, observed)
+    ):
+        raise ValueError("invalid observation scope")
+    with view.lock:
+        now = int(view.clock())
+        reg = ctx.get("registered_controllers")
+        if reg is None:
+            # Record-only views have no registration service. Restrict these to
+            # the controllers actually published by the authenticated host.
+            reg = getattr(view, "registered_controllers", ()) or tuple(
+                row["controller"] for row in (*view.rows, *view.client_rows)
+            )
+        meta = getattr(view, "meta", {})
+        nodes = {r["controller"]: r for r in (meta.get("cluster") or {}).get("nodes", ())}
+        published = meta.get("published_at")
+        valid = (meta.get("available") and not meta.get("paused") and type(published) is int
+                 and 0 <= now - published <= 20)
+    roles = ctx.get("device_roles") or {}
+    excluded = ctx.get("excluded_managers")
+    managers = excluded() if callable(excluded) else frozenset()
+    labels = ctx.get("display_groups") or {}
+    registered = tuple(dict.fromkeys(reg))
+    usable, standalone, unknown = [], [], []
+    groups = {}
+    for slot in registered:
+        role = roles.get(slot, nodes.get(slot, {}).get("device_role", "wlc"))
+        if role == "mm" or slot in managers:
+            continue
+        if role not in ("wlc", "md"):
+            unknown.append((slot, "role_unconfirmed"))
+            continue
+        usable.append(slot)
+        label = labels.get(slot, {})
+        if not isinstance(label, dict):
+            label = {}
+        node = nodes.get(slot, {})
+        stamp = node.get("observed_at")
+        fresh = valid and type(stamp) in (int, float) and 0 <= now - stamp <= MEMBERSHIP_MAX_AGE
+        affiliation = node.get("membership_affiliation")
+        if ctx.get("display_group_error"):
+            unknown.append((slot, "configuration_invalid"))
+        elif label.get("type") == "cluster":
+            if fresh and affiliation == "standalone":
+                unknown.append((slot, "membership_conflict"))
+                continue
+            key = label["id"]
+            group = groups.setdefault(key, {"id": key, "name": label.get("name", key), "controllers": []})
+            group["controllers"].append(slot)
+        elif fresh and affiliation == "standalone" and not node.get("unknown_peer_count"):
+            standalone.append(slot)
+        elif not fresh or affiliation != "confirmed":
+            unknown.append((slot, "membership_stale" if stamp is not None and not fresh
+                            else affiliation or "membership_unknown"))
+    for key, group in list(groups.items()):
+        if len(group["controllers"]) < 2:
+            unknown.extend((slot, "incomplete_group") for slot in group["controllers"])
+            del groups[key]
+    primary = set(standalone if mode == "standalone" else usable)
+    problem = None
+    if ("cluster_group" in params and not configured) or ("rf_group" in params and not observed):
+        problem = "invalid_group"
+    if configured:
+        if configured not in groups:
+            problem = "configured_group_unavailable"
+        else:
+            primary.intersection_update(groups[configured]["controllers"])
+    if observed:
+        try:
+            details = RFStore(view.store).group_details(allowed_groups={observed})
+        except (OSError, sqlite3.Error, ValueError):
+            details = []
+        rf = next((r for r in details if r["group"] == observed and r["members"] >= 2), None)
+        if not rf or not 0 <= now - rf["last_at"] <= MEMBERSHIP_MAX_AGE:
+            problem = "rf_membership_stale"
+        elif configured and set(rf["member_slots"]).intersection(usable) != primary:
+            problem = "membership_conflict"
+        elif any(slot in standalone for slot in rf["member_slots"]):
+            problem = "membership_conflict"
+        else:
+            primary.intersection_update(rf["member_slots"])
+    if not primary and not problem:
+        problem = "empty_scope"
+    choices = tuple(s for s in usable if s in primary)
+    if controller and controller not in primary:
+        problem = "controller_outside_scope"
+    slots = frozenset() if problem else frozenset([controller] if controller else primary)
+    return Scope(slots, choices, tuple(groups.values()), tuple(standalone), tuple(unknown), problem,
+                 now, configured, observed, mode)
+
+
+def scoped_cache(cache, slots):
+    """Filter the source rows before joining BSS, physical AP, area and inventory metadata."""
+    if not isinstance(cache, dict):
+        return None
+    result = dict(cache)
+    for name in ("slots", "ap_model_identity"):
+        if name in cache:
+            result[name] = {k: v for k, v in cache[name].items() if k in slots}
+    for name in ("ap_rows", "bss_rows"):
+        result[name] = [r for r in cache.get(name, ()) if r["controller"] in slots]
+    return result
+
+
+def scoped_view(view, scope):
+    """Bind one publication to the request without changing the collector or another session."""
+    slots = scope.slots
+    with view.lock:
+        selected = copy(view)
+        selected.observation_scope = scope
+        selected.registered_controllers = tuple(s for s in scope.primary if s in slots)
+        selected.rows = [r for r in view.rows if r["controller"] in slots]
+        selected.client_rows = [r for r in view.client_rows if r["controller"] in slots]
+        keys = {r["id"] for r in selected.rows}
+        selected.ap_index = {k: v for k, v in view.ap_index.items() if k in keys}
+        selected.outside_owner_conflicts = {
+            view.ap_index[r["id"]] for r in view.rows if r["controller"] not in slots and r["id"] in view.ap_index
+        }.intersection(selected.ap_index.values())
+        selected.neighbor_views = {k: v for k, v in view.neighbor_views.items() if k in keys}
+        selected._ap_owner_refs = {k: v for k, v in view._ap_owner_refs.items()
+                                   if v[0] in slots and v[1] in slots}
+        selected._ap_area_loss_refs = tuple(r for r in view._ap_area_loss_refs if r[0] in slots)
+        if view.station_controllers is not None:
+            selected.station_controllers = view.station_controllers.intersection(slots)
+        if view.radio_observation:
+            raw = view.radio_observation
+            refs = raw.get("unidentified_reference") or {}
+            rows = [r for r in refs.get("rows", ()) if r["controller"] in slots]
+            selected.radio_observation = {
+                **raw, "controllers": {k: v for k, v in raw["controllers"].items() if k in slots},
+                "unidentified_reference": {**refs, "rows": rows, "count": len(rows)},
+            }
+        if view.client_count_state:
+            raw = view.client_count_state
+            by_slot = {k: v for k, v in raw.get("controllers", {}).items() if k in slots}
+            selected.client_count_state = {**raw, "expected_controllers": len(slots), "controllers": by_slot}
+            if set(raw.get("controllers", ())) != slots:
+                # Unique clients are not additive. Never reuse global totals under a narrower scope.
+                selected.client_count_state.update(cohort_controllers=[], last_full_success=None)
+        selected.meta = dict(view.meta)
+        if set(view.registered_controllers) != slots or len(selected.rows) != len(view.rows):
+            cluster = view.meta.get("cluster") or {}
+            fresh = {slot for slot, item in ((selected.radio_observation or {}).get("controllers") or {}).items()
+                     if item.get("strict_fresh")}
+            if view.meta.get("coherent_controllers") == len(view.registered_controllers):
+                fresh = slots.intersection(view.registered_controllers)
+            mapped = (sum(r["controller"] in fresh and r["id"] in selected.ap_index for r in selected.rows)
+                      if view.meta.get("mapped_radios") is not None and fresh else None)
+            selected.meta.update(
+                expected_controllers=len(slots), coherent_controllers=len(fresh), mapped_radios=mapped,
+                active_clients=None, unresolved_radios=None, client_conflicts=None, association_coverage=None,
+                cluster={"nodes": [r for r in cluster.get("nodes", ()) if r["controller"] in slots],
+                         "links": [r for r in cluster.get("links", ()) if r["from"] in slots and r["to"] in slots]},
+            )
+            selected.last_cluster_links = {k: v for k, v in view.last_cluster_links.items()
+                                           if v.get("from") in slots and v.get("to") in slots}
+            selected.last_cluster_timing = {s: t for s, t in view.last_cluster_timing.items() if s in slots}
+            selected.last_cluster_load = {"ap": None, "client": None}
+            selected.active_ap_fallback = None
+        return selected
+
+
+SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group"})
+SCOPED_PATHS = frozenset({
+    "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
+    "/api/operations/overview", "/api/neighbors", "/api/radios", "/api/radio", "/api/ap-radios", "/api/client", "/api/clients",
+    "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
+    "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
+    "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly", "/api/rf/export",
+})
+
+
+def bind_scope(path, view, context):
+    """Remove only the additional scope fields; retain endpoint-specific strict query validation."""
+    route = path.path.rsplit(".", 1)[0]
+    if route not in SCOPED_PATHS or not path.query:
+        return path, view, None
+    pairs = parse_qsl(path.query, strict_parsing=True, keep_blank_values=True, max_num_fields=32)
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate query field")
+    if not SCOPE_KEYS.intersection(fields):
+        return path, view, None
+    if route == "/api/radios" and not {"service_scope", "cluster_group"}.intersection(fields):
+        return path, view, None  # Preserve legacy full registration choices alongside a Radio-only RF filter.
+    if route in ("/api/operations/overview", "/api/rf/hourly") and not {"service_scope", "rf_group"}.intersection(fields):
+        return path, view, None  # Original toolbar / hourly API already validates cluster_group.
+    scope = resolve_scope(view, fields, context)
+    removable = SCOPE_KEYS
+    if route in ("/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
+                 "/api/incident/evidence", "/api/incident/report", "/api/rf/groups", "/api/rf/radio"):
+        removable = removable | {"controller"}
+    stripped = path._replace(query=urlencode([(k, v) for k, v in pairs if k not in removable]))
+    selected = scoped_view(view, scope)
+    if route in HISTORY_ROUTES:
+        selected.history_windows, selected.history_basis = _history_windows(view, scope)
+    return stripped, selected, scope
+
+
+HISTORY_ROUTES = {
+    "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
+    "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
+    "/api/rf/hourly",
+}
+
+
+def _history_windows(view, scope):
+    """Do not apply the latest display-group label retroactively to a former owner."""
+    if scope.mode == "standalone":
+        # A self-only membership snapshot proves no earlier standalone history.
+        return (), "membership_unconfirmed"
+    if not scope.configured and not scope.observed:
+        return tuple((slot, 0, scope.at + 1) for slot in scope.slots), "recorded_controller"
+    try:
+        store = RFStore(view.store)
+        group = scope.observed
+        if not group:
+            # Require one matching full member set, independent of the two groups' names/IDs.
+            matches = [row["group"] for row in store.group_details()
+                       if set(row["member_slots"]) == set(scope.primary)
+                       and 0 <= scope.at - row["last_at"] <= MEMBERSHIP_MAX_AGE]
+            if len(matches) != 1:
+                return (), "membership_unconfirmed"
+            group = matches[0]
+        windows = store.membership_windows(group, scope.slots, scope.at)
+        return windows, "confirmed_intervals" if windows else "membership_unconfirmed"
+    except (OSError, sqlite3.Error, ValueError):
+        return (), "membership_unconfirmed"
+
+
+def in_window(windows, slot, at):
+    return windows is None or any(slot == owner and lo <= at < hi for owner, lo, hi in windows)
+

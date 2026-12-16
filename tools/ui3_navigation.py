@@ -28,7 +28,7 @@ def verify_kpi_scope(p):
                           and r.post_data_json["source"].startswith("/api/radios?")) as request:
         radio.click()
     params = parse_qs(urlsplit(request.value.post_data_json["source"]).query)
-    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"], "sort": ["severity"]}, params
+    assert params == {"page": ["1"], "size": ["50"], "controller": ["WLC-1"], "sort": ["severity"], "service_scope": ["all"]}, params
     for key in ("band", "freshness", "risk"):
         expect(p.locator("#obs-hub-" + key)).to_have_value("")
     open_secondary(p, "incidents")

@@ -138,6 +138,9 @@ def server(root, *, core_only=True):
     devices = DeviceWeb(profiles, Monitor(profiles), core_only=core_only)
     token = "browser-test-" + "a" * 40
     with desktop_server(0, settings_token=token, devices=devices) as http:
+        # A closed browser can leave the last audit read in flight. Have the
+        # fixture server join handlers before Windows removes the profile.
+        http.daemon_threads = False
         worker = threading.Thread(target=http.serve_forever, daemon=True)
         worker.start()
         try:
@@ -145,6 +148,7 @@ def server(root, *, core_only=True):
         finally:
             http.shutdown()
             worker.join()
+            http.server_close()
             devices.close()
 
 
@@ -479,9 +483,19 @@ def verify_capture(browser):
             # After account change, old recent captures were revoked and diagnostics panel collapsed.
             page.locator("#refresh").click()
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
+            # The previous account revision also has a collapsed panel. Its replacement
+            # closes the disclosure again before rendering the revoked command row.
+            page.wait_for_function("""revision => {
+                const radio = snapshot?.slots.find(s => s.id === 'WLC-1')?.sources.find(
+                    s => s.command === 'show ap radio-summary');
+                return snapshot?.observation_scope_revision === revision &&
+                    radio?.capture?.availability === 'revoked' && !radio.capture.snapshot_id;
+            }""", arg=devices.observation_scope_revision, timeout=10000)
             page.locator("#source-diagnostics-panel > summary").click()
+            expect(page.locator("#source-diagnostics-panel")).to_have_attribute("open", "")
             opener.click()
             expect(page.locator("#capture-notice")).to_contain_text("폐기")
+            assert events.count("view") == reads
             page.locator("#capture-close").click()
 
             # Re-populate routine capture, hold an in-flight 'open' response, then change account in second tab.

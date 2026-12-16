@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit
 
 from .incident_reports import incident_csv, incident_html
+from .observation_scope import bind_scope
 from .manual_investigation import manual_investigation_csv, manual_investigation_html, run_manual_investigation
 from .reporting import cl02_page_report, csv_report, html_report
 from .rf_service import query_rf_rankings, render_rf_report
@@ -20,6 +21,9 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
         raise ValueError("Unknown export format")
     if route != "/api/rf/export" and fmt == "xlsx":
         raise ValueError("Unknown export format")
+    path, view, selection = bind_scope(path, view, rf_context)
+    if selection is not None and selection.problem:
+        raise ExportDenied("Observation scope unavailable")
     target = None
     if route == "/api/rf/export":
         q = parse_query(
@@ -32,6 +36,8 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
         if "scope" in q and scope not in ("filtered", "all"):
             raise ValueError("invalid RF export scope")
         ctx = rf_context() if callable(rf_context) else (rf_context or {})
+        if selection is not None:
+            ctx = {**ctx, "registered_controllers": view.registered_controllers}
         ranked = query_rf_rankings(
             view,
             group=q["group"],
@@ -59,14 +65,15 @@ def prepare_export(source, role, view, parse_query, *, host_source="service", ma
                 if fmt == "xlsx" else f"text/{fmt}; charset=utf-8")
         return event, None, lambda: (mime, filename, render_rf_report(ranked, fmt))
     if route == "/api/history":
-        query = parse_query(path, {"id", "start", "end"}, ("resolution",))
+        query = parse_query(path, {"id", "start", "end"}, ("resolution", "controller"))
         target = query["id"]
         start, end = int(query["start"]), int(query["end"])
         resolution = query.get("resolution", "raw")
         event, filename = "export_" + fmt, "awqm-diagnostic-history." + fmt
 
         def render():
-            report = view.history(target, start, end, resolution)
+            report = view.history(target, start, end, resolution,
+                                  **({"controller": query["controller"]} if "controller" in query else {}))
             return csv_report(report) if fmt == "csv" else html_report(report)
     elif route == "/api/incident/report":
         target = parse_query(path, {"id"})["id"]

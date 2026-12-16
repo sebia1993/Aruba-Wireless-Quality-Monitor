@@ -793,7 +793,8 @@ class DiagnosticView:
                 anchor=x.pop("ap_anchor",None)
                 if not stale and x["freshness"]=="observed" and anchor:
                     observations=[{k:v for k,v in a.items() if k!="valid_until"} for a in anchor["observations"]
-                        if now<a["valid_until"] and 0<=now-a["observed_at"]<=600]
+                        if now<a["valid_until"] and 0<=now-a["observed_at"]<=600
+                        and (not hasattr(self, "observation_scope") or a.get("source") in self.observation_scope.slots)]
                     x["ap_anchor"]={**anchor,"observations":observations} if observations else None
                 else:x["ap_anchor"]=None
                 if not _quality_visible(r,stale,now):
@@ -1197,6 +1198,9 @@ class DiagnosticView:
         # Covers a full ordinary 30-day/365-day series without unbounded
         # export. Multiple configuration epochs per bucket can hit the cap.
         limit=2000 if resolution=="raw" else 9000
+        windows=getattr(self, "history_windows", None)
+        # Legacy rollups have no controller column. An unprovable owner is not an empty time series.
+        missing_owner = windows is not None and resolution != "raw"
         # The desktop read-only Store and the scheduled writer use separate
         # locks. A reader can see the committed staging receipt before the
         # writer publishes raw/latest. Wait briefly for that receipt to clear;
@@ -1213,7 +1217,9 @@ class DiagnosticView:
             try:
                 pending = pending_raw(rid,start,end) if pending_raw else self.store.pending_count()
                 if not pending:
-                    samples=self.store.history(rid,start,end,resolution,limit+1,controller=controller)
+                    samples=[] if missing_owner else self.store.history(
+                        rid,start,end,resolution,limit+1,controller=controller,
+                        **({"windows":windows} if windows is not None else {}))
                     # The desktop writer may stage the requested Radio while we
                     # read the separate raw partition. Discard that result.
                     if not pending_raw or not pending_raw(rid,start,end):
@@ -1245,6 +1251,8 @@ class DiagnosticView:
             row["context_id"]=context_ids[epoch]
             rows.append(row)
         return {"mode":"diagnostic","field_validated":False,"radio_id":token,"start":start,"end":end,"resolution":resolution,
+                **({"history_basis":"membership_unconfirmed" if missing_owner else self.history_basis}
+                   if windows is not None else {}),
                 "count":len(rows),"limit":limit,"truncated":len(samples)>limit,"fields":list(fields),"rows":rows,
                 "coverage":{"first_at":rows[0][time_field] if rows else None,"last_at":rows[-1][time_field] if rows else None,
                             "observed_samples":len(rows) if resolution=="raw" else sum(r["observed"] for r in rows),
@@ -1268,7 +1276,8 @@ class DiagnosticView:
         if self.incidents is None:
             return {"rows":[],"total":0,"page":page,"size":size,"scope":"no_current_attestation","service_impact":"unverified"}
         return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query,
-                                   controller=controller,band=band,new_only=new_only)
+                                   controller=controller,band=band,new_only=new_only,
+                                   **({"windows":self.history_windows} if hasattr(self,"history_windows") else {}))
 
     def incidents_as_of(self,at,page,status,size=50,*,controller=""):
         validate_filters(controller,"")
@@ -1279,11 +1288,16 @@ class DiagnosticView:
         if self.incidents is None:
             return {"as_of":at,"rows":[],"total":0,"page":page,"size":size,
                     "scope":"ledger_unavailable","service_impact":"unverified"}
-        return self.incidents.list_as_of(at,page=page,status=status,size=size,controller=controller)
+        return self.incidents.list_as_of(at,page=page,status=status,size=size,controller=controller,
+                                         **({"windows":self.history_windows} if hasattr(self,"history_windows") else {}))
 
     def incident_detail(self,ident):
         if self.incidents is None:raise ValueError("incident ledger unavailable")
         detail=self.incidents.detail(ident)
+        if hasattr(self,"history_windows"):
+            from .observation_scope import in_window
+            if not in_window(self.history_windows,detail["controller"],detail["first_at"]):
+                raise ValueError("incident unavailable in selected scope")
         detail["current_observation"]=ident in self.current_incidents() and detail["ended_at"] is None
         detail["display_state"]="UNCONFIRMED" if detail["ended_at"] is None and not detail["current_observation"] else detail["state"]
         return detail

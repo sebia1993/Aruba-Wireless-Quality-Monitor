@@ -14,6 +14,7 @@ assert(start !== -1 && end > start);
 const requests = [], publications = [], noticeFrames = [];
 const el = {setAttribute(){},querySelector(){return null},querySelectorAll(){return []},toggleAttribute(){},removeAttribute(){}};
 const page = vm.createContext({
+  awaitBookmarkScope:()=>false, primaryScopeSelected:()=>false,
   view:"noc", nocDetailed:false, kioskActive:false, busy:false, expired:false, revision:0, boardFilters:{}, publicationPending:false,
   boardOverviewRequest:null, boardRfBand:"5GHz", overviewData:null, overviewError:"", snapshot:null,
   displayEpoch:0, noteRenderedEvidence(){}, applyMaintenanceScope(){}, showOperatorCollection(){},

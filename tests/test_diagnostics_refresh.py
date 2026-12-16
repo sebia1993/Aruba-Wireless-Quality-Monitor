@@ -28,6 +28,7 @@ const out = {
 };
 const document = {hidden:false, activeElement:outside};
 const page = vm.createContext({
+  awaitBookmarkScope:()=>false,
   expired:false,busy:false,view:"diagnostics",desktopHost:false,diagRequestSeq:0,
   sessionGeneration:1,diagCache:null,diagScope:"fixture",lastAutomatic:0,selected:null,detailRoute:null,
   document,Date,URLSearchParams,

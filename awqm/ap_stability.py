@@ -1,6 +1,9 @@
 """Bounded evidence from explicit AP inventory transitions on the same WLC."""
 from collections import Counter
 from math import isfinite
+from hashlib import sha256
+from hmac import digest
+from secrets import token_bytes
 import re
 from threading import Lock
 
@@ -8,6 +11,7 @@ from .aos8 import MAC, merge_association_tables
 from .service_ap_scope import is_wips_model
 
 
+_DOWN_KEY = token_bytes(32)
 _WINDOW = 30 * 60
 _CAPACITY = 4096
 _UP = re.compile(r"up(?:\s+[0-9][a-z0-9: ]*)?", re.I | re.ASCII)
@@ -129,6 +133,11 @@ class APInventoryChanges:
         return result[0] if result is not None else None
 
 
+def down_identity(mac):
+    """Return a process-local lookup key, never a serializable public identity."""
+    return digest(_DOWN_KEY, mac.replace(":", "").encode("ascii"), sha256)
+
+
 class APDownDuration:
     """Measured span of explicit same-inventory Down observations, not downtime.
 
@@ -142,11 +151,13 @@ class APDownDuration:
         self._last = None
         self._starts = None
         self._reports = ()
+        self._identified = ()
 
     def reset(self):
         with self._lock:
             self._starts = None
             self._reports = ()
+            self._identified = ()
 
     @staticmethod
     def _valid_stamp(stamp):
@@ -163,6 +174,7 @@ class APDownDuration:
             if _verified_inventory_membership(rows, diagnostics) is None:
                 self._starts = None
                 self._reports = ()
+                self._identified = ()
                 return
             previous = self._starts if self._starts and stamp - last <= _WINDOW else {}
             self._starts = {
@@ -182,6 +194,23 @@ class APDownDuration:
                 and 0 < len(name) <= 128 and names[name] == 1
                 and not re.fullmatch(r"[0-9a-f]{12}", re.sub(r"[:.\-]", "", name), re.I | re.ASCII)
             )
+
+            # One process-local identity per physical AP. Never serialize these keys,
+            # including when a display name is ambiguous or looks like a MAC.
+            visible = {name for name, _ in self._reports}
+            self._identified = tuple(
+                (down_identity(row["mac"]),
+                 row["name"] if isinstance(row.get("name"), str) and row.get("name") in visible else "이름 미확인",
+                 int(stamp - self._starts[row["mac"]]))
+                for row in rows if row["mac"] in self._starts
+            )
+
+    def identified_publication(self, stamp, wall):
+        """A valid empty inventory and a missing inventory are different results."""
+        with self._lock:
+            if self._starts is not None and 0 <= stamp - self._last <= _WINDOW:
+                return self._identified, self._last + _WINDOW, int(wall - (stamp - self._last))
+        return None
 
     def display_publication(self, stamp):
         if not self._valid_stamp(stamp):

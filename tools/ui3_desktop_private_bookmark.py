@@ -35,7 +35,7 @@ def main():
                 assert saved["settings"]==[token] and set(saved)=={"settings","bm"}
                 assert "WLC-1" not in saved["bm"][0] and "AP-4F" not in saved["bm"][0]
                 page.reload()
-                expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-1")
+                expect(page.locator("#scope-summary")).to_contain_text("WLC 한정 WLC-1")
                 expect(group.locator("tbody tr")).to_contain_text("AP-4F-01")
                 expect(page.locator("#operator-current-page-link")).to_have_count(0)
                 encoded=urlsplit(page.url).fragment.split("&bm=",1)[1]

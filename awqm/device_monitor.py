@@ -1033,6 +1033,7 @@ class DeviceMonitor:
         if at is not None and time.time() - at > 2 * interval + 30:
             state["stale"] = True
         state.pop("_ap_down_publication", None)
+        state.pop("_down_inventory", None)
         state.pop("_ap_idle_publication", None)
         state.pop("_ap_area_loss_publication", None)
         state.pop("_routine_cpu", None)
@@ -1175,6 +1176,18 @@ class DeviceMonitor:
                     time.monotonic() > publication[1]):
                 return ()
             return publication[0]
+
+    def down_inventory(self, id):
+        """Only the server-side inventory query may use the transient identity keys."""
+        with self._lock:
+            state = self._states.get(id) or {}
+            publication = state.get("_down_inventory")
+            observed = state.get("observed_at")
+            if (not publication or not state.get("running") or state.get("stale") or observed is None
+                    or not 0 <= time.time() - observed <= 2 * self._interval * self._collection_factor() + 30
+                    or time.monotonic() > publication[1] or publication[2] > time.time()):
+                return None
+            return publication[0], publication[2]
 
     def ap_idle_reports(self, id):
         """Read only the committed, current live AP reference projection."""
@@ -2134,7 +2147,7 @@ class DeviceMonitor:
                 if isolated and not login.done():
                     login.set_result("close_failed")
                 break
-            final.update(next_poll_at=None, current_command=None, retry_at=None, _ap_down_publication=None, _ap_idle_publication=None,
+            final.update(next_poll_at=None, current_command=None, retry_at=None, _ap_down_publication=None, _down_inventory=None, _ap_idle_publication=None,
                          _ap_area_loss_publication=None, _ap_client_surge_publication=None, _wlc_backup_proof=None)
             if result in ("key_changed", "auth_failed", "auth_blocked"):
                 final.update(hostname=None, hostname_checked_at=None, host_key_fingerprint=None,
@@ -2759,10 +2772,12 @@ class DeviceMonitor:
                         )
                 fields["_ap_idle_publication"] = history.ap_idle_duration.display_publication(time.monotonic())
                 fields["_ap_down_publication"] = history.ap_down_duration.display_publication(time.monotonic())
+                fields["_down_inventory"] = history.ap_down_duration.identified_publication(time.monotonic(), time.time())
                 fields["_ap_inventory_publication"] = history.ap_inventory_changes.publication(time.monotonic())
             else:
                 fields["_ap_inventory_publication"] = None
                 fields["_ap_down_publication"] = None
+                fields["_down_inventory"] = None
                 fields["_ap_idle_publication"] = None
             fields["_ap_area_loss_publication"] = None
             fields["_ap_client_surge_publication"] = None
