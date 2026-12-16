@@ -195,7 +195,7 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
 .obs-quick-preview dt { color:var(--muted); }.obs-quick-preview dd { margin:0; }
 .obs-preview-touch { display:none; min-width:30px; min-height:30px; }
 @media (any-pointer:coarse) { .obs-preview-touch { display:inline-block; } }
-@media print { .obs-quick-preview,.obs-preview-touch { display:none !important; } }
+@media print { [data-private-clients],.obs-quick-preview,.obs-preview-touch { display:none !important; } }
 .obs-hub-filters label { display:flex; flex-direction:column; gap:.2rem; font-size:.76rem; color:var(--muted); min-width:0; }
 .obs-hub-filters input,.obs-hub-filters select { max-width:100%; min-width:0; width:10.5rem; min-height:30px; }
 .obs-hub-body { min-width:0; max-width:100%; }

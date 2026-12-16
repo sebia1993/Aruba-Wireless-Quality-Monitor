@@ -61,6 +61,11 @@ def exercise():
             page.locator(".client-match button").click()
             expect(page.locator(".client-selected")).to_contain_text("**:**:**:**:00:f9")
             expect(page.locator(".client-diagnostic")).to_contain_text("기본 수집 모드")
+            page.emulate_media(media="print")
+            for selector in ("#obs-client-find", ".client-selected", ".client-diagnostic"):
+                expect(page.locator(selector)).to_be_hidden()
+            page.emulate_media(media="screen")
+            expect(page.locator(".client-selected")).to_be_visible()
             assert actions == ["lookup","status"], actions
             assert all(CLIENT not in s.lower() and CLIENT.replace(":", "%3a") not in s.lower() for s in urls)
             assert CLIENT not in page.evaluate("JSON.stringify([localStorage, sessionStorage, history.state])").lower()
