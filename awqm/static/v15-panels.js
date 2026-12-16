@@ -266,6 +266,7 @@ window.AwqmV15Panels = (() => {
   }
 
   function membershipNotice(data) {
+    if (data?.reason === "target_unavailable") return "AP 식별 만료 또는 담당 변경 · 대상을 다시 확인하세요.";
     const scope = data?.observation_scope;
     if (!scope) return "";
     if (scope.problem) return "선택 범위를 확인할 수 없습니다. WLC 소속과 필터를 확인하세요.";
@@ -722,12 +723,16 @@ window.AwqmV15Panels = (() => {
       }
     }
 
+    let comparisonEpoch = 0;
     async function runQuery() {
+      const ticket = ++comparisonEpoch;
+      exportXlsxBtn.disabled = exportHtmlBtn.disabled = true;
       body.replaceChildren(el("p", "전후 비교를 계산하는 중…", "obs-note"));
       try {
         const data = await v15Get("/api/v15/comparison?" + buildQuery());
-        renderResult(data);
+        if (ticket === comparisonEpoch && box.isConnected) renderResult(data);
       } catch {
+        if (ticket !== comparisonEpoch || !box.isConnected) return;
         body.replaceChildren(el("p", "전후 비교를 조회하지 못했습니다.", "warn"));
       }
     }
@@ -1700,9 +1705,15 @@ window.AwqmV15Panels = (() => {
     async function load() {
       try {
         const qs = new URLSearchParams();
-        if (opts.controller) qs.set("controller", opts.controller);
+        appendRfScope(qs, opts);
         const d = await v15Get("/api/v15/common-cause" + (qs.toString() ? "?" + qs : ""));
         body.replaceChildren();
+        if (d.available === false) {
+          body.append(el("p", membershipNotice(d), "notice"));
+          return;
+        }
+        if (d.complete === false) body.append(el("p", "일부 사건 출처 조회 불가 · 공통 원인 전체 건수 미확인", "notice"));
+        if (d.unverified_targets) body.append(el("p", "서비스 AP 식별·소속 근거 부족으로 제외한 기록 "+d.unverified_targets+"건", "obs-note"));
         const clusters = d.clusters || [];
         const gaps = d.collection_path_notices || [];
         const indiv = d.individual_incidents || [];
@@ -1721,7 +1732,7 @@ window.AwqmV15Panels = (() => {
         } else {
           const tbl = el("table");
           const hr = tbl.createTHead().insertRow();
-          for (const h of ["증상군", "공통 범위", "우선 확인 후보", "영향 AP", "최초·최근 시각", "근거 · 한계", "연계"]) hr.append(el("th", h));
+          for (const h of ["증상군", "공통 범위", "우선 확인 후보", "대상 AP", "최초·최근 시각", "근거 · 한계", "연계"]) hr.append(el("th", h));
           const tb = tbl.createTBody();
           for (const cl of clusters) {
             const tr = tb.insertRow();
@@ -1742,6 +1753,14 @@ window.AwqmV15Panels = (() => {
               el("td", notes),
             );
             const actTd = tr.insertCell();
+            if (opts.onOpenIncident && cl.incident_ids?.length) {
+              const links = el("details");
+              links.append(el("summary", "개별 사건 "+cl.incident_ids.length+"건"));
+              for (const id of cl.incident_ids) {
+                links.append(btn(String(id), () => opts.onOpenIncident(id)));
+              }
+              actTd.append(links);
+            }
             if (opts.onOpenComparison && cl.comparison_anchor_utc) {
               actTd.append(btn("전후 비교 열기", () => opts.onOpenComparison({
                 scope: cl.dimension === "same_area" ? "zone" : "ap",

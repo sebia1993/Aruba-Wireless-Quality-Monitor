@@ -43,7 +43,10 @@ def verify(base, token, devices, browser):
     ap=AP("fixture-group","fixture-physical")
     scope=ReadScope(ap,REPLAY_AP,"fixture-wlc","fixture-generation","fixture-binding")
     calls=[]
-    at=[100]
+    # Preserve the 60-second fixture cadence and measured byte deltas.
+    # Use recent KST history instead of an episode ending in January 1970.
+    origin = int(time.time()) - 300
+    at=[origin+100]
     channel=Channel("5GHz",36,80)
     key=b"0"*32
     pairs={(CLIENT_88["MAC"],CLIENT_88["BSSID"]):ClientBinding(radio,"fixture-session","personal","fixture-user")}
@@ -51,8 +54,8 @@ def verify(base, token, devices, browser):
 
     def provider(target,controller):
         assert target==ap and controller==scope.controller
-        calls.append(at[0])
-        row={**CLIENT_88,"Tx_Bytes":str((at[0]-100)*800000),"Rx_Bytes":str((at[0]-100)*20000)}
+        calls.append(at[0]-origin)
+        row={**CLIENT_88,"Tx_Bytes":str((at[0]-origin-100)*800000),"Rx_Bytes":str((at[0]-origin-100)*20000)}
         client=Received(scope,at[0],len(calls)*2-1,"client_table",
                         fixed_table("Client Table",list(row),[row])+CLIENT_LEGEND)
         scan=Received(scope,at[0],len(calls)*2,"monitor_ap_list",fixture((MONITOR_ROW,)))
@@ -81,7 +84,7 @@ def verify(base, token, devices, browser):
     panel.get_by_role("button",name="측정값 새로 조회").click()
     expect(panel).to_contain_text("측정 대기 · 첫 표본")
     expect(panel).to_contain_text("해당 시점에 관측된 중첩 후보 1개")
-    at[0]=160
+    at[0]=origin+160
     devices.poll_ap_detail()
     page.get_by_role("combobox",name="측정 구간").select_option("60")
     page.get_by_role("combobox",name="상세 Radio").select_option(radio)
@@ -138,14 +141,15 @@ def verify(base, token, devices, browser):
     expect(star).to_have_attribute("aria-pressed","true")
     assert calls==[100,160]
     open_secondary(page, "incidents")
-    expect(page.locator('[data-inc-tab=focus]')).to_have_attribute("aria-selected","true")
+    page.locator('[data-inc-panel=focus]').click()
+    expect(page.locator('[data-inc-panel=focus]')).to_have_attribute("aria-pressed","true")
     page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
     expect(panel).to_contain_text("지정됨 · 수집 대기")
-    at[0]=220
+    at[0]=origin+220
     devices.poll_ap_detail()
     panel.get_by_role("button",name="측정값 새로 조회").click()
     expect(panel).to_contain_text("첫 표본")
-    at[0]=280
+    at[0]=origin+280
     devices.poll_ap_detail()
     panel.get_by_role("button",name="측정값 새로 조회").click()
     expect(panel).to_contain_text("AP 송신 6.4 Mbps")
@@ -153,8 +157,10 @@ def verify(base, token, devices, browser):
     page.get_by_label("증상·조치 메모").fill("fixture symptom")
     page.get_by_role("button",name="메모 추가",exact=True).click()
     expect(page.locator("#incidents-hub")).to_contain_text("fixture symptom")
-    page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
-    page.locator('[data-inc-tab=ended]').click()
+    page.get_by_role("button",name="집중 관측 종료",exact=True).click()
+    expect(page.locator("#incidents-hub")).to_contain_text("종료 이력에 남겼습니다.")
+    page.locator('[data-inc-tab=history]').click()
+    page.locator('[data-inc-panel=ended]').click()
     page.get_by_label("AP명 · 설치 위치 · 메모").fill("fixture symptom")
     page.locator("#incidents-hub").get_by_role("button",name="검색",exact=True).click()
     page.get_by_role("button",name="상세 열기",exact=True).click()
@@ -205,7 +211,7 @@ def verify_desktop_slot(browser):
         expect(star).to_have_text("집중 관측 종료")
         page.locator("#close").click()
         open_secondary(page, "incidents")
-        page.locator('[data-inc-tab=focus]').click()
+        page.locator('[data-inc-panel=focus]').click()
         page.locator("#incidents-hub").get_by_role("button",name="상세 열기",exact=True).click()
         expect(panel).to_contain_text("지정됨 · 수집 대기")
         expect(panel.get_by_label("측정 구간")).to_have_value("300")
@@ -236,7 +242,7 @@ def verify_desktop_slot(browser):
             expect(idle.locator("td").nth(column)).to_have_text("0 Mbps")
             expect(packet.first.locator("td").nth(column)).to_have_text("—")
         assert "02:00:" not in panel.inner_text() and "DEMO-STAFF" not in panel.inner_text()
-        page.get_by_role("button",name="별표 해제하고 종료",exact=True).click()
+        page.get_by_role("button",name="집중 관측 종료",exact=True).click()
         expect(panel).not_to_be_visible()
         lab.round()
         assert lab.details()==[lab.shell.ap]*2 and not errors

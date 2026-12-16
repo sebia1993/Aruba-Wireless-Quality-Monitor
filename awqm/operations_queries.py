@@ -3,7 +3,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from .incident_reports import summary
-from .observation_scope import bind_scope, scoped_cache
+from .observation_scope import bind_scope, resolve_scope, scoped_cache
 from .manual_investigation import run_manual_investigation
 from .observations_view import (
     ap_detail,
@@ -43,7 +43,7 @@ READ_PATHS = frozenset({
     "/api/publication", "/api/operations/command-periods", "/api/operations/overview", "/api/operations/preflight", "/api/radios", "/api/radio", "/api/ap-radios",
     "/api/neighbors", "/api/history", "/api/clients", "/api/client", "/api/incidents",
     "/api/incidents/as-of", "/api/incident", "/api/incident/summary", "/api/incident/evidence",
-    "/api/incidents/manual-investigation",
+    "/api/incidents/manual-investigation", "/api/incidents/cases", "/api/incidents/targets",
     "/api/observations/wlcs", "/api/observations/aps", "/api/observations/ap",
     "/api/observations/ssids", "/api/observations/clients", "/api/observations/diagnostics",
     "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly",
@@ -56,6 +56,32 @@ def query_fields(path, required, optional=()):
     if not set(required) <= query.keys() <= allowed or any(len(values) != 1 for values in query.values()):
         raise ValueError("Unexpected query fields")
     return {key: values[0] for key, values in query.items()}
+
+
+def scoped_interests(path, view, context, read_account):
+    """Preserve the account list for management, restrict scoped views to confirmed owners."""
+    if not path.query:
+        return read_account()
+    fields = query_fields(path, ("service_scope",), ("cluster_group", "controller", "rf_group", "scope_only"))
+    only = fields.pop("scope_only", None)
+    if only not in (None, "1"):
+        raise ValueError("invalid scope request")
+    scope = resolve_scope(view, fields, context)
+    result = {"observation_scope": scope.public()}
+    if only:
+        return result
+    if scope.problem:
+        return {**result, "rows": [], "total": 0}
+    data = read_account()
+    radios = {row["id"] for row in data["rows"] if row["kind"] == "radios"}
+    with view.lock:
+        owners = {row["id"]: row["controller"] for row in view.rows if row["id"] in radios}
+    rows = []
+    for row in data["rows"]:
+        slot = row.get("controller") if row["kind"] == "aps" else owners.get(row["id"])
+        if slot in scope.slots:
+            rows.append({**row, "controller": slot})
+    return {**result, "rows": rows, "total": len(rows), "limit": data["limit"]}
 
 
 def previous_rf_query(path):
@@ -187,6 +213,9 @@ def wlc_pin_identity_payload(note_ids):
 
 
 def read_query(path, view, record, **options):
+    if (path.path in ("/api/incidents/cases", "/api/incidents/targets")
+            and options.get("role", "operator") not in ("operator", "admin")):
+        return 403, {"error": "access_denied"}
     path, view, scope = bind_scope(path, view, options.get("rf_context"))
     if scope is not None:
         if scope.problem:
@@ -211,7 +240,7 @@ def read_query(path, view, record, **options):
     return status, data
 
 
-def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None,
+def _read_query(path, view, record, *, interests=None, evidence=None, overview=None, preflight=None, incident_context=None,
                source="service", role="operator", desktop_cache=None, manual_available=None, rf_context=None, command_periods=None, radio_location=None, ap_client_surge=None, ap_loss=None, ap_group_loss=None, ap_loss_events=None, ap_loss_service_slots=(), ap_intermittent=None, ap_intermittent_events=None, ap_locations=None, ap_location_search=None, service_ap_alias_search=None, wlc_note_ids=None, ap_note_ref=None):
     """The caller authenticates the session and supplies its fail-closed audit callback."""
     route = path.path
@@ -428,6 +457,25 @@ def _read_query(path, view, record, *, interests=None, evidence=None, overview=N
         record("history", ident)
         return 200, view.history(ident, int(q["start"]), int(q["end"]), q.get("resolution", "raw"),
                                  controller=q.get("controller", ""))
+    if route in ("/api/incidents/targets", "/api/incidents/cases"):
+        from .incident_workspace import target_page, cases
+        if role not in ("operator", "admin"):
+            return 403, {"error":"access_denied"}
+        context = incident_context or {}
+        if route == "/api/incidents/targets":
+            q = query_fields(path, {"kind", "page"}, ("size", "q", "wanted", "controller"))
+            return 200, target_page(view, kind=q["kind"], query=q.get("q",""), page=int(q["page"]),
+                                    size=int(q.get("size", 50)), wanted=q.get("wanted",""),
+                                    controller=q.get("controller",""), aliases=context.get("aliases"),
+                                    registered=context.get("registered", ()))
+        q = query_fields(path, {"section", "start", "end", "page"},
+                         ("size", "kind", "q", "controller", "notes", "focus"))
+        if any(q.get(key, "1") != "1" for key in ("notes", "focus")):
+            raise ValueError("invalid incident filters")
+        return 200, cases(view, context, section=q["section"], start=int(q["start"]), end=int(q["end"]),
+                          kind=q.get("kind", "all"), query=q.get("q",""), controller=q.get("controller",""),
+                          page=int(q["page"]), size=int(q.get("size", 25)),
+                          notes="notes" in q, focus="focus" in q)
     if route == "/api/incidents":
         q = query_fields(path, {"page", "status", "start", "end"}, ("q", "size", "controller", "band", "new_only"))
         if "new_only" in q and q["new_only"] != "1":

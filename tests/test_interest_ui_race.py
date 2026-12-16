@@ -68,7 +68,7 @@ const doc = {
   body: new NodeEl("body"),
   documentElement: new NodeEl("html"),
   createElement: (tag) => new NodeEl(tag),
-  getElementById: (id) => byId.get(id) || makeById(id),
+  getElementById: (id) => byId.get(id) || null,
   querySelector: (sel) => {
     if (sel === "input[name=csrf]") return { value: "csrf-token" };
     return null;
@@ -85,6 +85,7 @@ assert(startIdx > 0 && endIdx > startIdx, "failed to slice interestPanel from di
 let fetchHandler = null;
 const sandbox = {
   unified: null, desktopHost: false,
+  boardFilters: {}, observationKey: () => "ap", primaryScopeSelected: () => false,
   hostFetch: (...args) => sandbox.fetch(...args),
   listView: name => name === "incidents" || name === "history" || name === "workbench",
   console,

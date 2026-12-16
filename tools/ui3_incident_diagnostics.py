@@ -30,10 +30,12 @@ def incidents(p, view):
     expect(host).to_contain_text("까지 기록된 장애 상태")
     expect(host).to_contain_text("0건")
     expect(host.locator("tbody tr")).to_have_count(0)
-    loc("button[data-inc-tab=manual]").click()
+    loc("button[data-inc-panel=manual]").click()
     kind, targets = loc("#manual-target-kind"), loc("#manual-target-select")
     expect(targets).to_have_value("WLC-2")
-    for choice in ("ap", "radio", "client"):
+    expect(kind.locator("option[value=client]")).to_have_count(0)
+    expect(loc("#manual-target-direct")).to_have_count(0)
+    for choice in ("ap", "radio"):
         kind.select_option(choice)
         expect(targets).to_be_enabled()
         expect(targets).to_have_value("")

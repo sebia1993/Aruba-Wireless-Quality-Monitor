@@ -114,6 +114,9 @@ def verify(browser):
             assert_copy(page,out)
             page.evaluate("window.fixtureRestoreClipboard()")
             page.keyboard.press("Escape")
+            # The fixture's latest RF record is one second after its base
+            # snapshot. A fast page must not request it before it exists.
+            page.wait_for_function("at => Date.now() >= at", arg=view.clock()*1000)
             open_secondary(page,"incidents")
             page.locator("[data-inc-tab=history]").click()
             records=page.locator("#incidents-history-host table")

@@ -63,19 +63,28 @@ def check(page, *, touch=False):
     expect(page.locator("#detail")).to_be_visible()
     expect(card).to_be_hidden()
     page.locator("#close").click()
-    page.locator("#obs-tab-wlc").click()
-    wlc = page.locator('[data-focus-key="obs-wlc-WLC-1"]')
+    # The WLC list moved to overview cards. Its drawer must not inherit
+    # a previously previewed AP's local notes, including on touch screens.
+    page.locator("#nav [data-view=overview]").click()
+    wlc = page.get_by_role("button", name="WLC-1 관측 조회", exact=True)
     expect(wlc).to_be_visible()
     if touch:
-        page.get_by_role("button", name="WLC-1 빠른 미리보기").tap()
+        wlc.tap()
     else:
-        wlc.focus()
+        wlc.press("Enter")
+    drawer = page.locator("#detailBody")
+    expect(drawer).to_contain_text("WLC 요약")
+    expect(drawer).to_contain_text("단말 부하")
+    expect(drawer).to_contain_text("미확인")
+    expect(drawer.locator(".operator-wlc-pin")).to_be_visible()
+    expect(drawer).not_to_contain_text("점검 <b>메모</b>")
+    page.locator("#close").click()
+    page.locator("#nav [data-view=observations]").click()
+    if touch:
+        page.get_by_role("button", name="SITE-AP-01 빠른 미리보기").tap()
+    else:
+        name.focus()
     expect(card).to_be_visible()
-    expect(card).to_contain_text("위치")
-    expect(card).to_contain_text("단말")
-    expect(card).to_contain_text("미측정")
-    expect(card).to_contain_text("메모")
-    expect(card).not_to_contain_text("점검 <b>메모</b>")
     open_ap_mode(page, "radios")
     expect(card).to_be_hidden()
     open_ap_mode(page, "ap")

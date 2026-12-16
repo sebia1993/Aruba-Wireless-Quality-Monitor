@@ -174,6 +174,9 @@ def _open(tx, row, kind, occurrence):
             at=row["at"],
             scope=row["scope"],
             site=row["site"],
+            # Retain the opening owner when events expire or the AP moves.
+            controller=row.get("controller"),
+            name=row.get("name"),
             incident=incident,
             family=family,
             state="open",

@@ -21,7 +21,7 @@ from ipaddress import IPv4Network
 from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import parse_qs, urlsplit, urljoin
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -408,9 +408,29 @@ def cross_menu_search(page):
     interests.get_by_role("button", name="관심 해제", exact=True).first.click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     expect(page.locator("#detail")).to_be_hidden()
+    wlc = page.locator("#global-wlc")
+    expect(wlc).to_have_value("WLC-1")
+    bulk_delete = interests.get_by_role("button", name="계정 저장 전체 삭제", exact=True)
+    expect(bulk_delete).to_have_count(0)
+    expect(interests.get_by_role("button", name="관심 전체 해제", exact=True)).to_have_count(0)
+    interests.get_by_role("button", name="선택 범위의 탭 목록 비우기", exact=True).click()
+    expect(interests.get_by_text("선택 범위에서 확인된 관심 대상 없음", exact=True)).to_be_visible()
+    expect(page.locator("#notice")).to_contain_text("계정 저장 목록은 유지됩니다.")
+    with page.expect_response(lambda reply: urlsplit(reply.url).path == "/api/interests"
+                              and parse_qs(urlsplit(reply.url).query).get("controller") == ["WLC-1"]
+                              and reply.status == 200):
+        interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
+    expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
+    expect(bulk_delete).to_have_count(0)
+
+    # Account-wide actions require an explicit switch back to all WLCs.
+    wlc.select_option("")
+    open_interest(page)
+    expect(wlc).to_have_value("")
+    expect(bulk_delete).to_be_enabled()
     interests.get_by_role("button", name="관심 전체 해제", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
-    with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
+    with page.expect_response(lambda reply: reply.url.endswith("/api/interests") and reply.status == 200):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     expect(interests.get_by_text("DEMO-BROWSER-0102 · 5GHz", exact=True)).to_be_visible()
@@ -422,13 +442,14 @@ def cross_menu_search(page):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("1 / 20건", exact=True)).to_be_visible()
     with page.expect_response(lambda reply: "/api/interests/remove" in reply.url and reply.status == 200):
-        interests.get_by_role("button", name="계정 저장 전체 삭제", exact=True).click()
+        bulk_delete.click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
     expect(page.locator("#notice")).to_contain_text("계정 저장 관심 대상 1건을 모두 삭제했습니다.")
     with page.expect_response(lambda reply: "/api/interests" in reply.url and reply.status == 200):
         interests.get_by_role("button", name="서버 저장 목록 불러오기", exact=True).click()
     expect(interests.get_by_text("등록된 관심 대상 없음", exact=True)).to_be_visible()
     expect(page.locator("#notice")).to_contain_text("계정에 저장된 관심 대상이 없습니다.")
+    wlc.select_option("WLC-1")
     search.get_by_role("button", name="검색", exact=True).click()
     radios = page.get_by_role("region", name="AP / Radio")
     expect(radios.get_by_role("button", name="관심 추가", exact=True)).to_be_visible()
@@ -698,7 +719,7 @@ def browser_test(output, display_channels=()):
                             expect(page.locator("#obs-hub").get_by_role("button",name="DEMO-BROWSER-0102",exact=True)).to_be_visible()
                             open_secondary(page, "incidents")
                             expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                                "RF 확인 후보 전체", "정식 장애 이력", "AP 가용성", "AP 행 사건", "공통 원인 분석", "수동 조사"])
+                                "현재 장애", "지난 장애 · 이력 조사"])
                             page.locator('#incidents-hub button[data-inc-tab="history"]').click()
                             expect(page.locator("#search")).to_be_disabled()
                             # At this cutoff only the previous fixture episode existed.
@@ -886,7 +907,6 @@ def browser_test(output, display_channels=()):
                         with page.expect_response(lambda r: "/api/admin/selected-history?" in r.url) as second:
                             history.get_by_role("button",name="다음 이력").click()
                         require(second.value.status==200,"selected history cursor failed")
-                        from urllib.parse import parse_qs
                         q1=parse_qs(urlsplit(first.value.url).query)
                         q2=parse_qs(urlsplit(second.value.url).query)
                         require(all(q1[k]==q2[k] for k in ("start","end","command","controller","limit")),

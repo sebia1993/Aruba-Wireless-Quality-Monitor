@@ -239,8 +239,15 @@ window.AwqmUnified = (() => {
       return await crypto.subtle.importKey("raw",bytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
     }catch{return null;}
   }
+  // Only the authenticated browser derives a tag. A primary ID is never
+  // serialized in a URL, and must be resolved against a fresh server list.
+  function validBookmarkInput(kind, proof){
+    if(kind==="primary")return typeof proof==="string"&&(proof==="standalone"||
+      (proof.startsWith("group:")&&proof.length>6&&proof.length<=134));
+    return ["wlc","area"].includes(kind)&&bookmarkProof(proof);
+  }
   async function privateBookmarkTag(key, storageKey, kind, proof){
-    if(!key||!["wlc","area"].includes(kind)||!bookmarkProof(proof))return null;
+    if(!key||!validBookmarkInput(kind,proof))return null;
     try{
       const bound=new TextEncoder().encode(JSON.stringify(["awqm-private-bookmark-v1",storageKey,kind,proof]));
       const signature=await crypto.subtle.sign("HMAC",key,bound);
@@ -248,14 +255,14 @@ window.AwqmUnified = (() => {
     }catch{return null;}
   }
   async function operatorPrivateBookmarkRef(storageKey, kind, proof){
-    if(!["wlc","area"].includes(kind)||!bookmarkProof(proof))return null;
+    if(!validBookmarkInput(kind,proof))return null;
     const key=await privateBookmarkCryptoKey(storageKey,true);
     return privateBookmarkTag(key,storageKey,kind,proof);
   }
   async function operatorResolvePrivateBookmark(storageKey, kind, ref, admitted){
-    if(!["wlc","area"].includes(kind)||!bookmarkProof(ref)||!Array.isArray(admitted)||
+    if(!["wlc","area","primary"].includes(kind)||!bookmarkProof(ref)||!Array.isArray(admitted)||
        !admitted.length||admitted.length>200||admitted.some(row=>
-       !row||typeof row.id!=="string"||!row.id||row.id.length>128||!bookmarkProof(row.proof))||
+       !row||typeof row.id!=="string"||!row.id||row.id.length>(kind==="primary"?134:128)||!validBookmarkInput(kind,row.proof))||
        new Set(admitted.map(row=>row.id)).size!==admitted.length)return null;
     const key=await privateBookmarkCryptoKey(storageKey,false);
     if(!key)return null;
@@ -266,10 +273,11 @@ window.AwqmUnified = (() => {
     return matches.length===1?matches[0].id:null;
   }
   function operatorPrivateBookmarkFragment(state, refs){
-    const wlc=refs?.wlc, area=refs?.area, screen=operatorShareFragment(state);
-    if(!screen||(!wlc&&!area)||(wlc&&!bookmarkProof(wlc))||
+    const wlc=refs?.wlc, area=refs?.area, primary=refs?.primary, screen=operatorShareFragment(state);
+    if(!screen||(!wlc&&!area&&!primary)||(primary&&!bookmarkProof(primary))||(wlc&&!bookmarkProof(wlc))||
        (area&&(!bookmarkProof(area)||state.view!=="observations"||state.tab!=="ap")))return null;
     const p=new URLSearchParams({bookmark:"1",screen});
+    if(primary)p.set("primary",primary);
     if(wlc)p.set("wlc",wlc);
     if(area)p.set("area",area);
     return p.toString();
@@ -280,13 +288,13 @@ window.AwqmUnified = (() => {
     if(p.get("bookmark")!=="1")return null;
     const screen=operatorReadShare(p.get("screen"));
     if(!screen)return null;
-    const wlc=p.get("wlc"),area=p.get("area");
-    const fragment=operatorPrivateBookmarkFragment(screen,{wlc,area});
+    const wlc=p.get("wlc"),area=p.get("area"),primary=p.get("primary");
+    const fragment=operatorPrivateBookmarkFragment(screen,{wlc,area,primary});
     if(!fragment)return null;
     const canonical=new URLSearchParams(fragment);
     if(canonical.size!==p.size||[...p].some(([key,value])=>
        p.getAll(key).length!==1||canonical.get(key)!==value))return null;
-    return {screen,wlc,area};
+    return {screen,wlc,area,primary};
   }
   function operatorFilterPresetName(value){
     if(typeof value!=="string"||value.length>96||/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value))return "";
@@ -1527,14 +1535,13 @@ window.AwqmUnified = (() => {
       if (typeof dlg.showModal === "function") dlg.showModal();
       else dlg.setAttribute("open", "");
     }
-    function buildCommandStatusBar(row, data) {
+    function buildCommandStatusBar(row, data, stopped) {
       const counts = row.command_summary || {};
       const bar = node("span", null, "cmd-status-bar");
       bar.setAttribute("role", "button");
       bar.setAttribute("aria-haspopup", "dialog");
       bar.dataset.focusKey = "wlc-commands-"+row.id;
       bar.tabIndex = 0;
-      const stopped = counts.stopped || data.paused || row.ssh_connection?.status === "paused" || row.status === "중지됨";
       const labels = [];
       for (const [key,label] of [["failed","실패"],["held","보류"],["delayed","지연"],["clock","시각 확인 필요"],
                                   ["scheduled","예정"],["unknown","예정 미확인"]])
@@ -1671,7 +1678,9 @@ window.AwqmUnified = (() => {
       if (resourceHints.length) second.title = resourceHints.join(" · ");
       if (topo.filter_active) second.append(node("span",row.matches_filter === false ? "범위 외" : "선택 범위","card-scope-badge"));
       card.title = [host,role,state.text,second.textContent,...resourceHints,summaryText].filter(Boolean).join(" · ");
-      card.setAttribute("aria-description",card.title);
+      const stopped = row.command_summary?.stopped || data.paused || row.ssh_connection?.status === "paused" || row.status === "중지됨";
+      const timeline = !isMm && data.available === true && !stopped ? collectionTimeline(row.collection_timeline) : null;
+      card.setAttribute("aria-description",timeline ? card.title + " · " + timeline.title : card.title);
       // #11 & #12: remove CPU CLI XX ms, 실행 성공률, 예정 이행률, duplicate bars -> keep countdown + hint + #10 unified bar
       const compact=wlcCardSummary(row,data), line=node("span",null,"wlc-card-summary");
       const countdown=node("span",wlcCountdownText(compact.due));
@@ -1683,8 +1692,9 @@ window.AwqmUnified = (() => {
         prior.dataset.wlcPriorUntil=String(compact.priorRadioUntil);
         line.append(prior);
       }
-      const statusBar = buildCommandStatusBar(row, data);
+      const statusBar = buildCommandStatusBar(row, data, stopped);
       card.append(hostLine, metaLine, second, line, statusBar);
+      if (timeline) card.append(timeline);
       const radio=row.radio_observation_status;
       const needsCheck=["auth_blocked","disconnected","reconnecting"].includes(row.ssh_connection?.status) ||
         (!isMm && ["delayed","failed","protection_withheld","permission_denied","unidentified","storage_failed","publication_delayed"].includes(radio));
@@ -3156,6 +3166,7 @@ window.AwqmUnified = (() => {
   function overviewHistoryDeck(parent,data,actions){
     let state=overviewHistoryDecks.get(parent);
     if(!state||state.scope!==actions.historyScope){
+      state?.dispose?.();
       const panel=node("details",null,"ui-collapsible-panel");
       panel.id="operator-overview-history";
       const body=node("div"), summary=node("summary","RF 이력·분포 보기");
@@ -3175,12 +3186,15 @@ window.AwqmUnified = (() => {
       };
     }
     // Retain the live deck across routine board updates, never prefetch hidden tabs.
+    state.data=data;
+    state.actions=actions;
     state.populate=()=>{
       const tabs=node("div",null,"panel-tools rf-history-tabs");
       tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","RF 이력과 분포");
       const output=node("div");output.id="rf-history-content";output.setAttribute("role","tabpanel");
       const options=[["hourly","시간대·구역 히트맵"],["distribution","대역·채널 분포"],["weekly","7일·반복 혼잡 Top 5"]];
       const activate=(key,focus)=>{
+        const {data,actions}=state;
         state.dispose?.();
         state.key=key;
         for(const tab of tabs.children){

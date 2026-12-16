@@ -207,13 +207,26 @@ class DesktopOperations:
         view=self.diagnostics.view()
         fields=request.get("fields")
         if "fields" not in request:
+            from .observation_scope import bind_scope, in_window
+            path, view, scope = bind_scope(path, view, self.rf_context)
+            if scope and scope.problem:
+                raise ValueError("focus scope unavailable")
             if route=="/api/ap-focus":
-                q=query_fields(path,(),("state","q","impact","controller","page"))
+                q=query_fields(path,(),("state","q","impact","controller","page","notes","start","end"))
                 state=q.get("state","active")
-                if state not in {"active","ended"}:
+                if state not in {"active","ended"} or q.get("notes","1")!="1":
                     raise ValueError("invalid focus status")
-                return 200,self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
-                                           controller=q.get("controller",""),page=int(q.get("page","1")))
+                windows = None
+                if scope:
+                    windows = (view.history_windows if state=="ended" else
+                               tuple((slot, 0, 2**62) for slot in scope.slots))
+                result = self.focus.list(ended=state=="ended",query=q.get("q",""),impact=q.get("impact") or None,
+                                           controller=q.get("controller",""),page=int(q.get("page","1")),
+                                           notes="notes" in q,start=int(q.get("start","0")),
+                                           end=int(q.get("end",str(2**62))), windows=windows)
+                if windows == ():
+                    result["history_basis"] = "membership_unconfirmed"
+                return 200,result
             if route=="/api/ap-focus/location":
                 q=query_fields(path,{"anchor"})
                 fingerprint,_=self._focus_target(view,q["anchor"])
@@ -227,7 +240,9 @@ class DesktopOperations:
                 q=query_fields(path,{"id"})
                 eid=self._episode_id(q["id"])
                 item=self.focus.detail(eid)
-                if item is None:
+                if item is None or scope and (
+                        item["controller"] not in scope.slots or
+                        item["ended"] is not None and not in_window(view.history_windows, item["controller"], item["started"])):
                     return 404,{"error":"focus_episode_unknown"}
                 info=self._focus_handles.get(eid)
                 ap_token=None
@@ -666,6 +681,18 @@ class DesktopOperations:
         status = getattr(self.devices, "service_status", None)
         return status() if status else "missing"
 
+    def _incident_context(self):
+        profiles = tuple(self.devices.profiles.list())
+        def focus(physical_ids):
+            active, noted = self.focus.incident_flags(by_controller=True)
+            keys = {self.interests.ap_fingerprint(pid): pid for pid in physical_ids}
+            return ({(keys[key], slot) for key, slot in active if key in keys},
+                    {(keys[key], slot) for key, slot in noted if key in keys})
+        return {"root": self.root, "admin": True, "aliases": self._search_ap_locations,
+                "registered": tuple(p.id for p in profiles), "owners": {p.host: p.id for p in profiles},
+                "owner": self._service_state() in ("missing", "stopped") and not self.devices.handoff_pending,
+                "focus": focus}
+
     def _hang(self, path, request):
         route = path.path
         fields = request.get("fields")
@@ -754,7 +781,7 @@ class DesktopOperations:
             if "fields" not in request:
                 return ap_stability_api.route(view.store.stability, path, None,
                     writable=self.diagnostics.status()["writer_active"],
-                    tray_consent=self.devices.alerts_enabled, **options)
+                    tray_consent=self.devices.alerts_enabled, rf_context=self.rf_context, **options)
             fields = request["fields"]
             if not isinstance(fields, dict) or set(fields) != {"payload"} or not isinstance(fields["payload"], str):
                 raise ValueError("invalid availability operation")
@@ -977,9 +1004,11 @@ class DesktopOperations:
         if path.path == "/api/manual-jobs" and not path.query:
             return self._manual("list", {})
         view = self.diagnostics.view()
-        if path.path == "/api/interests" and not path.query:
+        if path.path == "/api/interests":
+            from .operations_queries import scoped_interests
             self.record("interest_list", "self")
-            return 200, self.interests.list("desktop-user", view)
+            return 200, scoped_interests(path, view, self.rf_context,
+                                         lambda: self.interests.list("desktop-user", view))
         if path.path in READ_PATHS:
             from .preflight import evaluate_preflight
             manual_enabled = self._manual_available() if path.path == "/api/incidents/manual-investigation" else None
@@ -997,6 +1026,8 @@ class DesktopOperations:
                             if path.path in ("/api/observations/aps", "/api/observations/ap") else None)
             status,data=read_query(
                 path, view, self.record, overview=self.overview, evidence=self.evidence,
+                incident_context=self._incident_context() if path.path in
+                ("/api/incidents/targets", "/api/incidents/cases") else None,
                 interests=self.interests if path.path in ("/api/ap-radios", "/api/observations/ap", "/api/observations/aps") else None,
                 preflight=lambda: evaluate_preflight(self.root),
                 source="desktop", role="operator",
@@ -1294,7 +1325,9 @@ class DesktopOperations:
             self.record("hang_operator_action", inc["incident_id"])
             return 200, {"ok": True, "incident": inc}
         if route == "/api/v15/common-cause" and body is None:
-            return 200, self.v15.query_common_causes(store=self._store, params=params)
+            from .incident_workspace import common_causes
+            return 200, common_causes(path, self.diagnostics.view(), self._incident_context(), self.rf_context,
+                                      self.v15.area_store.build_batch_resolver())
         if route == "/api/v15/control/status" and body is None:
             return 200, self.v15.control_status()
         if route == "/api/v15/control/account" and body is not None:

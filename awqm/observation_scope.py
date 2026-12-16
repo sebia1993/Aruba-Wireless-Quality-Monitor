@@ -211,9 +211,11 @@ def scoped_view(view, scope):
 
 SCOPE_KEYS = frozenset({"cluster_group", "service_scope", "rf_group"})
 SCOPED_PATHS = frozenset({
+    "/api/ap-availability", "/api/ap-focus", "/api/ap-focus/detail",
     "/api/observations/aps", "/api/observations/ap", "/api/observations/ssids", "/api/observations/clients",
     "/api/operations/overview", "/api/neighbors", "/api/radios", "/api/radio", "/api/ap-radios", "/api/client", "/api/clients",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
+    "/api/incidents/targets", "/api/incidents/cases",
     "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
     "/api/rf/groups", "/api/rf/rankings", "/api/rf/radio", "/api/rf/hourly", "/api/rf/export",
 })
@@ -228,7 +230,9 @@ def bind_scope(path, view, context):
     fields = dict(pairs)
     if len(fields) != len(pairs):
         raise ValueError("duplicate query field")
-    if not SCOPE_KEYS.intersection(fields):
+    # Incident search also accepts direct links with no filter. The default
+    # service set must still exclude MM and retired registrations.
+    if not SCOPE_KEYS.intersection(fields) and route not in ("/api/incidents/targets", "/api/incidents/cases"):
         return path, view, None
     if route == "/api/radios" and not {"service_scope", "cluster_group"}.intersection(fields):
         return path, view, None  # Preserve legacy full registration choices alongside a Radio-only RF filter.
@@ -236,7 +240,7 @@ def bind_scope(path, view, context):
         return path, view, None  # Original toolbar / hourly API already validates cluster_group.
     scope = resolve_scope(view, fields, context)
     removable = SCOPE_KEYS
-    if route in ("/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
+    if route in ("/api/ap-focus/detail", "/api/radio", "/api/neighbors", "/api/client", "/api/incident", "/api/incident/summary",
                  "/api/incident/evidence", "/api/incident/report", "/api/rf/groups", "/api/rf/radio"):
         removable = removable | {"controller"}
     stripped = path._replace(query=urlencode([(k, v) for k, v in pairs if k not in removable]))
@@ -247,6 +251,8 @@ def bind_scope(path, view, context):
 
 
 HISTORY_ROUTES = {
+    "/api/ap-focus", "/api/ap-focus/detail",
+    "/api/incidents/targets", "/api/incidents/cases",
     "/api/history", "/api/incidents", "/api/incidents/as-of", "/api/incidents/manual-investigation",
     "/api/incident", "/api/incident/summary", "/api/incident/evidence", "/api/incident/report",
     "/api/rf/hourly",

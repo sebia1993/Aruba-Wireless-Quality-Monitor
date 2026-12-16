@@ -59,7 +59,7 @@ def service_server(root, view):
 
 def exercise(page, store):
     open_secondary(page, "incidents")
-    page.get_by_role("tab", name="AP 행 사건").click()
+    page.locator("[data-case-kind=hang]").click()
     page.get_by_role("button", name="근거 보기", exact=True).click()
     panel = page.locator("#incidents-hub .obs-detail-section")
     expect(panel).to_contain_text("기준선 10")

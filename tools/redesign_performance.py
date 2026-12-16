@@ -31,6 +31,7 @@ from awqm.storage import Store
 from awqm.v15_api import V15Services
 from tools.browser_device_validation import server
 from tools.browser_validation import fixture_spki, login
+from awqm.user_interests import UserInterests
 from tools.ui3_incident_rf_filters import service_fixture
 from tools.ui3_request_probe import RequestProbe
 
@@ -133,7 +134,7 @@ class Activity:
             if urlsplit(r.url).path in ("/api/stream", "/api/events", "/api/events/updates"):
                 self.stream_responses[r.status] += 1
             elif r.status >= 400 and r.request in self.probe.live:
-                self.errors["http_"+str(r.status)] += 1
+                self.errors[api_url(r.request).path+"_http_"+str(r.status)] += 1
         page.on("response", response)
         page.on("pageerror", lambda _: self.errors.update(["pageerror"]))
 
@@ -201,14 +202,15 @@ def host(root, view, mode, pw):
             assert not devices.monitor.requests, "UI unexpectedly requested collection"
     else:
         targets = tuple(SimpleNamespace(id=s, ip=h) for s, h in zip(SLOTS, HOSTS))
-        with service_fixture(root / "https", view, service_targets=targets) as (url, cert):
+        with service_fixture(root / "https", view, service_targets=targets,
+                             interests=UserInterests(root / "interests.db")) as (url, cert):
             with pw.chromium.launch(args=["--ignore-certificate-errors-spki-list="+fixture_spki(cert)]) as browser:
                 page = browser.new_page(viewport=VIEWPORT)
                 login(page, url, "operator")
                 yield page, url, browser.version
 
 
-def measure(page, url, day, count):
+def measure(page, url, day, count, *, separate_loads=False):
     activity = Activity()
     activity.bind(page)
     page.set_default_timeout(8000)
@@ -227,6 +229,12 @@ def measure(page, url, day, count):
         samples[key].append(elapsed)
 
     for n in range(count):
+        if separate_loads:
+            # An SSE slot belongs to one authenticated session. In addition
+            # to rapid reloads, measure distinct visits after socket teardown.
+            # Navigation time still runs from the start of each new document.
+            page.goto("about:blank")
+            page.wait_for_timeout(2750)
         slot = SLOTS[n%4]
         prefix = f"LAB-{(n%4)*5+n//4%5+1:02d}F"
         key = "overview"
@@ -289,12 +297,14 @@ def measure(page, url, day, count):
 def main():
     parser = ArgumentParser()
     parser.add_argument("--samples", type=int, default=30)
+    parser.add_argument("--separate-loads", action="store_true",
+                        help="Also allow the previous stream to close before each new visit")
     parser.add_argument("--mode", choices=("desktop", "service", "both"), default="both")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not 1 <= args.samples <= 500:
         parser.error("--samples must be between 1 and 500")
-    result = {**metadata(), "samples_requested": args.samples, "smoke_only": args.samples < 30,
+    result = {**metadata(), "separate_loads": args.separate_loads, "samples_requested": args.samples, "smoke_only": args.samples < 30,
               "fixture": "fixed publication, 24 hourly observations per radio, no collector", "hosts": {}}
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp).resolve() / "fixture"
@@ -305,7 +315,11 @@ def main():
             for mode in (("desktop", "service") if args.mode == "both" else (args.mode,)):
                 with host(root, view, mode, pw) as (page, url, version):
                     result["chromium"] = version
-                    result["hosts"][mode] = measure(page, url, day, args.samples)
+                    result["hosts"][mode] = measure(page, url, day, args.samples, separate_loads=args.separate_loads)
+                    if mode == "service" and args.separate_loads:
+                        record = result["hosts"][mode]
+                        if record["activity"]["notification_stream_responses"] != {200: args.samples}:
+                            record["pass"] = False
         finally:
             view.store.close()
     result["pass"] = all(host["pass"] for host in result["hosts"].values())

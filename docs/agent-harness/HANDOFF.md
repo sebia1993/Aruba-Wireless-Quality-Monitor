@@ -1,3 +1,56 @@
+# AWQM v1.0.45 변경 및 검증 안내
+
+[기준선](REDESIGN_BASELINE.md)은 v1.0.44와 같은 소스 트리인 `1c9152e10e1e135749f135f9eb0057c56bab6c08`이다. 개발과 합성 검증, 단계별 PR, main 병합, 정식 릴리스, 게시 확인 후 1회 배포 안내까지 승인됐다. 운영 장비 연결과 실제 제어는 범위 밖이다.
+
+## 변경 순서와 재현 경로
+
+각 단계는 바로 앞 단계의 코드와 시험을 포함한다. 공유 API와 화면 자산은 함께 반영한다. 각 커밋 사이의 전체 파일 목록은 `git diff --name-status <이전> <대상>`으로 확인한다.
+
+| 단계 및 최초 검토점 | REQ / T | 변경과 회귀 시험 |
+|---|---|---|
+| 0 · b834be8 | 전체 | 기존 동작과 합성 재현 결과, 추정 원인을 분리했다. 실장비 원문과 인증 자료는 사용하지 않았다. |
+| 1 · 9b1723f | 01/01, 02/06, 05A/07, 07/08, 10/05 | devices.js에서 제어를 통합했다. command_status.py와 device_monitor.py에서 실행 구간과 주기를 적용한다. test_command_status, test_mm_collection, browser_device_validation의 7대 등록·표시명·실제 시작 횟수, ui3_navigation의 NOC 스크롤을 확인한다. |
+| 2 · 9526a5f | 11/11, 15/14, §6 | observation_scope.py, operations_queries.py, diagnostic_exports.py가 집계 전에 소속을 확인한다. test_observation_scope와 ui3_observation_scope에서 4+2대, 단독·미확인·MM, 동명·이동·만료, Down 0·3,599·3,600초, 페이지와 파일을 대조한다. |
+| 3 · 9999adc | 03/02, 04/03, 06/04, 08/09, 09/10, 12/12, 13·14/13, 15/14 | diagnostic.js, unified.css, RF 저장·조회 경로를 조정했다. ui3_redesign_navigation, ui3_settings_validation, ui3_columns_validation, ui3_session_validation, ui3_overview_history_lazy, ui3_daily_report, ui3_weekly_rf, ui3_read_actions에서 설정·선택·이전 링크·분포·이력·원문·추가 SSH를 확인한다. |
+| 4 · 7873051 | 05B·C/07, 16A·B·C/15 | hang_roles.py와 mm_collection.py에서 등록 역할과 승인된 옵션을 분리했다. desktop_clients.py와 desktop_client_table.py는 검색과 예약 수명 및 권한을 분리한다. test_registered_roles, test_mm_optional, test_desktop_client*, test_station_validation, ui3_desktop_clients, ui3_registered_roles_validation에서 역할·다중 VRID·CPU·중복·취소·만료·전송량 경계를 확인한다. |
+| 5 · 통합 후보 | 17/16, 전체/17 | incident_workspace.py와 두 호스트의 읽기 API 및 화면이 원본별 사건, 물리 대상, 권한과 시점을 대조한다. test_incident_workspace와 ui3_incident_workspace에서 51·2,000번째 대상, 과거 전용 대상, VOC·집중 관측·중복·부분 실패·재시도를 검증한다. ui3_hang_validation, ap_availability_validation, ui3_incident_diagnostics에서 원래의 사건별 업무를 확인한다. |
+
+### 시험과 결과 해석
+
+- 단위·통합은 `python -m unittest discover -s tests -v`로 실행한다. 브라우저 도구는 `python -m tools.<이름>`으로 실행한다. 결과 경로가 필요한 도구의 인자는 [.github/workflows/windows-build.yml](../../.github/workflows/windows-build.yml)을 따른다. browser_observation_filters는 browser_device_validation 내부에서 호출한다.
+- macOS의 Chromium에서 Desktop과 인증된 HTTPS Service를 시험한다. 360·768·1280 CSS px, DPR 1·1.5, NOC 요약·상세의 상·중·하 72조건에서 겹침과 가로 넘침은 0건이었다. 자동 넘김 15·30초와 수동 복귀도 확인했다. 실제 Windows 11 디스플레이 시험은 별도로 남는다.
+- `python -m tools.redesign_performance --samples 30 --output perf.json`은 AP 2,000대·Radio 4,000대에서 두 호스트별 중앙값, 95백분위, 최대값과 실패 수를 기록한다. 95백분위 기준은 종합 2초, WLC 0.5초, 검색 1초, 히트맵 3초다. 연속 새로고침 시 세션당 알림 스트림 1개 제한에 걸린 횟수는 별도 집계한다. 추가로 `--mode service --separate-loads`를 지정해 이전 연결이 닫힌 상태에서 30회 모두 새 스트림이 열리는지 확인한다.
+- `python -m tools.redesign_soak --seconds 86400 --interval 60 --sessions 2 --output soak.json`은 두 브라우저의 화면 전환, 수집 연속성, 큐와 메모리, 디스크 보호와 재시작을 확인한다. 초기·예열·이후 표본은 soak.samples.jsonl에 쓴다. 하루 미만의 예행연습은 합격으로 처리하지 않는다.
+- [색인 상한 실측](../DESKTOP_CLIENT_INDEX.md)과 [승인형 단말 표](../DESKTOP_CLIENT_TABLE.md)의 결과를 분리한다. 검색과 거부는 추가 명령 0회, 승인된 표 조회는 최대 1회다. Station Stats 표본 수집을 자동으로 요청하지 않는다. 원시 단말 검색값과 상세 결과는 일반 로그·DB·보고서·공유 링크에 보존하지 않는다.
+- 실행 시점의 후보 SHA, 변경 상태, 환경, 명령, 종료 코드, 실제 결과와 실패·건너뜀은 로컬 시험 원장과 해당 Actions 실행에 보존한다. 정식 배포의 소스 SHA, 6개 작업의 동일 실행 근거와 단일 EXE 해시는 게시 절차가 [릴리스](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/releases/tag/v1.0.45)에 추가한다. 이전 단계나 다른 커밋의 성공을 최종 판정에 합치지 않는다.
+
+## 복구 및 제한
+
+1. 문제가 있는 기능을 중단한다. [MM 선택 수집](../MM_COLLECTION.md)의 승인과 [검색·정밀 진단의 독립 중지 설정](../DESKTOP_CLIENT_INDEX.md)을 각각 확인한다. 종료 후 재시작해 임시 캐시와 예약을 지우고 기본 수집이 계속되는지 점검한다.
+2. 데이터 해석, 권한, 백업, 화면 자산 의존성을 검토한다. 그룹을 판별할 근거가 없는 과거 통합 집계를 임의로 개별 WLC에 배분하지 않는다. 같은 AP 이름만으로 이동·동일성을 추정하지 않는다.
+3. 합성 프로필에서만 복원하고 장비·그룹·주소·신뢰 키, 사용자와 서비스 권한, 복구 정책, 표시 열·북마크·필터 및 사건·메모·제어 원장을 대조한다. 서비스 복구 또는 더 높은 버전의 수정본을 사용한다. 설치된 최신 버전을 강제로 낮추거나 운영 자료를 시험 자료로 덮어쓰지 않는다.
+4. 재현 시험과 관련 회귀 시험을 반복한다. Windows 자동 시험에서는 설치·재실행·업데이트 및 서비스 등록·복구·롤백을 확인한다. 현장 MM 명령 지원, 장비별 부하, 실제 WLC·AAA, 72시간 운영과 수동 트레이 동작은 현장 인수 항목이다.
+
+## 후보 식별 및 검증 이력
+
+작업 브랜치는 `feature/awqm-redesign-0`부터 `feature/awqm-redesign-5`까지다. 후보는 마지막 브랜치의 PR head에서, 병합본은 해당 변경을 통합한 main의 Windows 실행에서 확인한다. `git rev-parse HEAD`, `git status --short --branch`와 `gh run list --workflow windows-build.yml --commit "$(git rev-parse HEAD)"`를 대조한다. 브랜치가 바뀌면 그 커밋으로 시험을 새로 실행한다.
+
+| 초기 실행 | 관측 결과와 후속 조치 |
+|---|---|
+| 1단계 [49709869329](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49709869329) | 브라우저가 NOC 버튼을 화면으로 가져오면서 스크롤 위치를 바꿨다. 키보드로 활성화해 원래 위치를 검사했다. [9b1723f](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49711071957)의 6개 작업이 통과했다. |
+| 2단계 [49711897464](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49711897464), [49712973597](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49712973597) | Windows 임시 감사 DB를 닫기 전에 브라우저 요청이 남아 있었다. 합성 서버 종료 시 처리 중인 요청이 끝나기를 기다린다. 이후 10세션 시험의 응답 일치 조건에 새 조회 범위가 빠져 시간 초과가 재현됐다. service_scope까지 대조한 후 2·3단계 로컬 동시 수집 시험이 통과했다. |
+| 3단계 [49713219294](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49713219294) | AP 목록 진입 후 이전 Radio 자동 요청을 기다렸다. 전체 Radio 비교로 이동한 뒤 SSE 중단 중 HTTP 대체 조회를 확인한다. |
+| 3단계 [49714151683](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49714151683) | 순환 시험에서 HTTP 오류 없이 콘솔 오류 2건을 기록했다. 9999adc에 합성 오류 분류를 더한 로컬 120회·각 화면 130초 대조에서는 재현되지 않았다. 원문 저장 없이 분류를 세분화하고 오류 0건 기준을 유지한다. |
+| 4단계 [49716463952](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49716463952) | 인증 직후 AP 목록 8행 대기 중 0행으로 실패했다. 대시보드와 현재 화면, 범위 선택기 준비를 단계별로 확인한 뒤 동일한 8행을 검증한다. |
+| 5단계 [49718351552](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49718351552) | 1280×720, 배율과 확대 각각 200%에서 프리셋 입력칸이 벗어났다. 부모 너비에 맞춰 줄을 바꾸고 접힌 상태와 열린 상태를 모두 확인한다. Service 부하 시험에서 계정 관심 저장소 누락으로 503이 발생해 임시 저장소를 연결했다. |
+| 2단계 [49718421252](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49718421252), [49719490836](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49719490836) | 장비 설정 시험의 응답 시간 초과는 동일 코드에서 재현되지 않았다. 별도로 두 번째 탭에서 계정을 바꾼 뒤 첫 탭의 원문 열기가 실패했다. 첫 탭의 응답을 300ms 지연해 재현하고, 저장한 설정 버전과 이전 원문의 폐기 여부를 대조한 뒤 다시 연다. 폐기된 자료를 읽지 않는지 확인한다. |
+| 5단계 [49719707477](https://github.com/sebia1993/Aruba-Wireless-Quality-Monitor/actions/runs/49719707477) | 수집률 변경과 NOC 자동 갱신이 겹칠 때 두 WLC 막대의 폭이 갱신되지 않았다. 스타일 문자열 복사가 보안 정책에 의해 차단되는 점을 재현했다. 정책은 유지하고 개별 속성을 갱신한다. 실제 막대 폭과 콘솔 오류 0건을 대조한다. 이전 후보의 24시간 시험은 중단하고 수정본에서 처음부터 다시 실행한다. |
+| 통합 회귀 | 과거 기준 시각에 실시간 사건이 섞이던 문제와 동명 AP의 담당·메모 및 조사 이력 혼입, 관심 대상과 새로고침 시 범위 유실, 단말 표본 만료, MM 선택 항목 실패 표시를 보완했다. 당시 담당 근거가 없는 구형 VOC는 허용된 단일 WLC의 현재 AP가 확인될 때만 현재 장애에 표시한다. |
+
+최종 Windows 검증은 `gh workflow run windows-build.yml --ref <검증할-브랜치>`로 시작한다. windows, browser-ui, installed-app, standard-user-launch, service-lifecycle, dependency-audit의 동일 SHA·동일 시도 성공을 확인한다. main에 통합한 뒤에도 다시 판정한다. 정식 버전은 별도 게시 워크플로와 내려받은 EXE의 해시로 확인하며, 기존 발송 여부와 발송 후 보낸편지함도 별도로 확인한다. 작업 단계의 실행 내역은 게시 또는 통지 이행의 근거로 사용하지 않는다.
+
+---
+
 # AP 가용성·반복 단절 v2.1 · AWQM 1.0.43 · 2026-12-15
 
 작업 브랜치는 `feature/ap-stability-v21`입니다. 승인 범위는 별도 PR, 후보 및 병합본의 검증, 정식 릴리스와 링크 통지입니다. [설계 차이와 회귀 기록](AP_STABILITY_V21_RECOVERY.md), [운영·복구와 현장 인수표](../AP_AVAILABILITY.md), [릴리스 노트](../releases/v1.0.43.md)를 함께 확인합니다.

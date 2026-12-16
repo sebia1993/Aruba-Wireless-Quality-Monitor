@@ -63,6 +63,17 @@ main#workspace { padding:0; min-width:0; }
 #wlc-quick-scope button{flex:0 0 auto;max-width:min(15rem,70vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #wlc-quick-scope button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:var(--accent-tint)}
 #scope-summary { font-weight:600; color:var(--fg); }
+/* Keep scope feedback alongside shortcuts and leave room for the AP list. */
+#notice:empty { padding:0; margin:0; border:0; }
+@media screen and (min-width: 960px) {
+  #global-search { flex-flow:row wrap; align-items:center; gap:.35rem .85rem; padding:.5rem .75rem; }
+  #global-search .global-search-advanced:not([open]) { border:0; padding:0; }
+  #global-search .global-search-advanced[open] { flex:1 0 100%; }
+  #global-search .global-search-advanced:not([open]) > summary { padding:.4rem .1rem; color:var(--accent); }
+  #scope-bar { flex:1 0 100%; min-width:0; border-top:1px solid var(--line); padding-top:.3rem; }
+  #scope-note:empty { display:none; }
+  #wlc-quick-scope { flex:1 1 16rem; padding-block:.1rem; }
+}
 #clear-global-wlc { font-size:.78rem; padding:.2rem .55rem; min-height:26px; }
 .obs-ssid-status { font-size:.76rem; color:var(--warn); margin-left:.25rem; }
 .diag-drawer-controls { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; margin:.5rem 0 .75rem; }
@@ -176,7 +187,9 @@ body[data-screen="noc"][data-noc-detail="true"] .workspace-body:fullscreen { ove
 .obs-quick-presets summary { cursor:pointer; }
 .obs-quick-presets > :not(summary) { margin-block:.35rem; }
 .obs-quick-presets small { display:block; color:var(--muted); overflow-wrap:anywhere; }
-.obs-quick-presets input { max-width:100%; }
+.obs-quick-presets form, .obs-quick-presets form label { min-width:0; max-width:100%; }
+.obs-quick-presets form label { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; }
+.obs-quick-presets input { min-width:0; max-width:100%; width:12rem; }
 .obs-quick-presets button { max-width:100%; overflow-wrap:anywhere; }
 .obs-hub-top { display:flex; align-items:center; justify-content:space-between; gap:.55rem; flex-wrap:wrap; margin-bottom:.65rem; }
 .obs-hub-top h3 { margin:0; font-size:1.05rem; }
@@ -1133,6 +1146,11 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 
 #obs-client-find {border-block:1px solid var(--line);padding:.55rem 0;margin:.4rem 0;}
 #obs-client-find > summary {cursor:pointer;font-weight:600;}
+.ap-mode-actions > :is(#obs-client-find,.obs-quick-presets,#availability-observations) {
+  padding:0; margin:0; background:transparent; border:0; box-shadow:none;
+}
+.ap-mode-actions > details[open] > summary { color:var(--accent); }
+.ap-mode-actions > details[open] > :not(summary) { margin-block:.5rem; }
 .client-lookup-form,.client-match {display:flex;flex-wrap:wrap;align-items:end;gap:.6rem;margin:.55rem 0;}
 .client-lookup-form label {display:grid;flex:1 1 11rem;gap:.25rem;min-width:0;}
 .client-lookup-form input {min-width:0;width:100%;box-sizing:border-box;}
@@ -1140,3 +1158,13 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 .client-match {justify-content:space-between;align-items:center;}
 .client-selected {display:block;font-weight:700;border-inline-start:4px solid currentColor;}
 .client-diagnostic {margin-top:.9rem;padding-top:.7rem;border-top:1px solid var(--line);}
+/* Keep the two primary incident sections stable as the case work surface changes. */
+.incident-index form, .incident-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+.incident-index label { display:flex; gap:.35rem; align-items:center; flex-wrap:wrap; max-width:100%; }
+.incident-index [role="status"] { line-height:1.6; }
+.incident-index strong { color:var(--text); }
+.incident-actions button[aria-pressed="true"] { color:var(--accent); background:var(--accent-tint); }
+.incident-index summary { white-space:nowrap; cursor:pointer; }
+.incident-index details p { max-width:19rem; overflow-wrap:anywhere; white-space:normal; }
+#manual-target-select, #manual-target-query { max-width:min(100%,32rem); }
+#incident-page, .manual-inv-form > * { min-width:0; max-width:100%; }

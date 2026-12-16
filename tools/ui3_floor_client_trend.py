@@ -85,8 +85,8 @@ def exercise(page, *, desktop):
     page.keyboard.press("Escape")
     expect(week).not_to_be_visible()
     assert not cap_reads
-    page.locator("#obs-tab-wlc").click()
-    page.locator('table[data-column-schema="obs-wlc"]').get_by_role("button",name=WLC,exact=True).click()
+    page.locator("#global-wlc").select_option(WLC)
+    page.locator("#ap-capacity-stability-tools > summary").click()
     panel=page.locator("#operator-ap-capacity")
     expect(panel).to_be_visible()
     assert not cap_reads

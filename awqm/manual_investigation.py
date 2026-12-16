@@ -215,6 +215,9 @@ def run_manual_investigation(
                     if r["controller"] == client_snapshot["controller"]
                     and r["ap_name"] == client_snapshot["ap_name"]
                 ]
+                identities = {view.ap_index.get(r["id"]) for r in matching}
+                if None in identities or len(identities) != 1:
+                    matching = []  # Ambiguous AP names cannot establish a physical target.
                 matching.sort(key=lambda r: (_BAND_ORDER.get(r["band"], 3), r["band"], r["id"]))
                 radios_in_scope = len(matching)
                 selected_rows = matching
@@ -223,6 +226,7 @@ def run_manual_investigation(
 
         if controller and target_info["controller"] != controller:
             raise ValueError("target outside controller scope")
+        radio_ids = {view.index[r["id"]] for r in selected_rows if r["id"] in view.index}
 
     # Read retained SQLite history for each resolved Radio (read-only, zero SSH).
     raw = resolution == "raw"
@@ -381,24 +385,18 @@ def run_manual_investigation(
     # Query overlapping existing formal Incidents in the same window (without creating any!).
     related_incidents = []
     if view.incidents is not None and target_info["controller"]:
-        inc_query = target_info["ap_name"] or ""
         inc_band = target_info["band"] or ""
         inc_page = view.incident_list(
             1,
             "all",
             start,
             end,
-            query=inc_query,
             size=50,
             controller=target_info["controller"],
             band=inc_band,
+            radio_ids=None if target_kind=="wlc" else radio_ids,
         )
-        target_ap_names = {r["ap_name"] for r in selected_rows}
-        if target_info["ap_name"]:
-            target_ap_names.add(target_info["ap_name"])
         for inc in inc_page.get("rows") or ():
-            if target_kind in ("ap", "radio", "client") and target_ap_names and inc.get("ap_name") not in target_ap_names:
-                continue
             related_incidents.append({
                 "incident_id": inc["incident_id"],
                 "ap_name": inc["ap_name"],

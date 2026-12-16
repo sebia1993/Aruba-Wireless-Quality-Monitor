@@ -122,7 +122,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     box.ontoggle=()=>{if(box.open)list(pane,controller,false);else pane.replaceChildren();};
     return box;
   }
-  function list(target,controller,incident=true){
+  function list(target,controller,incident=true,layoutReady=null){
     const initial=incident?entry:null;
     if(incident)entry=null;
     let serial=0, page=1, snapshot=initial?.snapshot||"", jump=!!initial;
@@ -142,6 +142,7 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
       detail.replaceChildren();body.replaceChildren();
       try{
         const d=await query(params);
+        if(jump&&layoutReady)await layoutReady;
         if(!current())return;
         snapshot=d.snapshot;
         const pages=Math.max(1,Math.ceil(d.total/d.size));
@@ -342,5 +343,5 @@ window.AwqmAvailability = ({el, table, kst, read, hostFetch, button, active, ope
     }).catch(e=>{if(valid(box))status.textContent=error(e);});
     return box;
   }
-  return {board,list,settings,observations,diagnostics};
+  return {board,list,settings,observations,diagnostics,showDetail};
 };

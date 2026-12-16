@@ -14,19 +14,19 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 
 def open_wlc(page):
-    page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-wlc").click()
-    page.locator('table[data-column-schema="obs-wlc"]').get_by_role("button",name="WLC-1",exact=True).click()
-    expect(page.locator("#detailBody")).to_be_visible()
+    page.locator("#nav [data-view=settings]").click()
+    page.locator('[data-settings-tab="collection"]').click()
+    page.locator("#v15-per-wlc-select").select_option("WLC-1")
+    expect(page.locator("#v15-wlc-collection-settings")).to_be_visible()
 
 
 def verify(page, remaining):
     open_wlc(page)
-    page.locator('#detailBody [data-plan-mode="1h"]').click()
+    page.locator('#v15-wlc-collection-settings [data-plan-mode="1h"]').click()
     undo=page.get_by_role("button",name="WLC 계획 점검 실행 취소")
     expect(undo).to_be_visible()
     assert 3595 <= remaining() <= 3600
-    page.locator('#detailBody [data-plan-mode="off"]').click()
+    page.locator('#v15-wlc-collection-settings [data-plan-mode="off"]').click()
     expect(undo).to_be_visible()
     assert remaining()==0
     undo.click()
@@ -67,7 +67,7 @@ def main():
             operator=b.new_page()
             login(operator,base,"operator")
             open_wlc(operator)
-            expect(operator.locator("#detailBody [data-plan-mode]")).to_have_count(0)
+            expect(operator.locator("#v15-wlc-collection-settings [data-plan-mode]")).to_have_count(0)
             assert workers["WLC-2"].planned_maintenance_remaining()==0
         print("WLC planned maintenance undo: Desktop, TLS admin, read-only operator PASS")
 

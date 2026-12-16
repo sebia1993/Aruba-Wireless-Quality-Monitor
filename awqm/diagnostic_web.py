@@ -326,6 +326,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(*ap_stability_api.route(
                         view.store.stability, path, None, admin=s.role=="admin", actor=s.username, now=int(view.clock()),
                         audit=lambda event:audit.record(s.username,event), rf_view=view,
+                        rf_context={"excluded_managers":excluded_managers, "display_groups": display_groups or {},
+                                    "display_group_error": bool(display_group_error),
+                                    "registered_controllers":tuple(t.id for t in service_targets) if service_targets else None},
                         controllers=tuple(t.id for t in service_targets or ())))
                 elif path.path=="/api/settings/note-identities":
                     if not expected or s.role not in ("operator","admin"):
@@ -494,6 +497,9 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             roles.append(hang_web.node_status(service_config.root, target.id, target.ip, gate, policy))
                     self._json(200, {"enabled": policy.enabled, "mode": "shadow", "path": "PATH_C_PASSIVE_ONLY", "roles": roles})
                 elif path.path in READ_PATHS:
+                    if path.path in ("/api/incidents/cases", "/api/incidents/targets") and (
+                            not expected or s.role not in ("operator", "admin")):
+                        self._json(403, {"error":"access_denied"}); return
                     def ap_note_ref(physical):
                         return interests.ap_note_id(s.username, physical) if interests else None
                     def overview(active_view, filters):
@@ -593,6 +599,15 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             return None  # Keep ordinary AP name search available.
                     status, data = read_query(path, view, lambda event, target=None: audit.record(s.username, event, target),
                                               interests=interests, overview=overview,
+                                              incident_context={
+                                                  "root": service_config.root if service_config else view.store.root.parent,
+                                                  "admin": s.role == "admin", "owner": True,
+                                                  "registered": tuple(surge_targets),
+                                                  "aliases": private_ap_alias_search if interests else None,
+                                                  "owners": {t.ip:t.id for t in (
+                                                      service_config.targets if service_config else service_targets or ()
+                                                  ) if getattr(t, "ip", None)}
+                                              } if path.path in ("/api/incidents/cases","/api/incidents/targets") else None,
                                               source="service", role=s.role, desktop_cache=None, wlc_note_ids=wlc_note_ids, ap_note_ref=ap_note_ref,
                                               service_ap_alias_search=private_ap_alias_search if
                                               path.path=="/api/observations/aps" and expected and interests is not None
@@ -656,9 +671,17 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     self._json(200,preset_snapshot(view,q["preset"],q["id"],view.clock()))
                 elif self.path=="/api/manual-jobs":
                     self._json(200,manual.list(s.username) if manual is not None else {"enabled":False,"epoch":None,"rows":[],"total":0})
-                elif self.path=="/api/interests":
+                elif path.path=="/api/interests":
+                    from .operations_queries import scoped_interests
                     if s.role not in ("operator","admin"):raise AuthDenied("role denied")
-                    result=interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    def read_interests():
+                        return interests.list(s.username,view) if interests is not None else {"rows":[],"total":0,"limit":20}
+                    result = scoped_interests(path, view, {
+                        "excluded_managers": excluded_managers,
+                        "display_groups": display_groups or {},
+                        "display_group_error": bool(display_group_error),
+                        "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                    }, read_interests)
                     audit.record(s.username,"interest_list","self")
                     self._json(200,result)
                 elif path.path=="/api/association-history":
@@ -768,7 +791,20 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                             "queue": svc.hang_investigations.queue_stats(),
                         })
                     elif route == "/api/v15/common-cause":
-                        self._json(200, svc.query_common_causes(store=getattr(view, "store", None), params=q))
+                        from .incident_workspace import common_causes
+                        if not expected:
+                            self._json(403, {"error":"access_denied"}); return
+                        self._json(200, common_causes(path, view, {
+                            "root": service_config.root if service_config else view.store.root.parent,
+                            "admin": s.role == "admin", "owner": True,
+                            "owners": {t.ip:t.id for t in (
+                                service_config.targets if service_config else service_targets or ()
+                            ) if getattr(t, "ip", None)},
+                        }, {
+                            "excluded_managers": excluded_managers, "display_groups": display_groups or {},
+                            "display_group_error": bool(display_group_error),
+                            "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                        }, svc.area_store.build_batch_resolver()))
                     elif route == "/api/v15/control/status":
                         self._json(200, svc.control_status())
                     else:

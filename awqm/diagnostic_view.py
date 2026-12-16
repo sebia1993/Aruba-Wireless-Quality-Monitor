@@ -1267,7 +1267,7 @@ class DiagnosticView:
             return {r["incident_id"] for r in self.rows if r.get("incident_id") and r["freshness"]=="observed"
                     and (r.get("approval_until") or 0)>now and r.get("risk_status")!="UNKNOWN"}
 
-    def incident_list(self,page,status,start,end,query="",size=50,*,controller="",band="",new_only=False):
+    def incident_list(self,page,status,start,end,query="",size=50,*,controller="",band="",new_only=False,radio_ids=None):
         validate_filters(controller,band)
         if not isinstance(query,str) or len(query)>128 or not 1<=size<=100:
             raise ValueError("invalid incident search")
@@ -1277,6 +1277,7 @@ class DiagnosticView:
             return {"rows":[],"total":0,"page":page,"size":size,"scope":"no_current_attestation","service_impact":"unverified"}
         return self.incidents.list(page,status,start,end,size=size,current=self.current_incidents(),query=query,
                                    controller=controller,band=band,new_only=new_only,
+                                   **({"radio_ids":radio_ids} if radio_ids is not None else {}),
                                    **({"windows":self.history_windows} if hasattr(self,"history_windows") else {}))
 
     def incidents_as_of(self,at,page,status,size=50,*,controller=""):
@@ -1293,7 +1294,7 @@ class DiagnosticView:
 
     def incident_detail(self,ident):
         if self.incidents is None:raise ValueError("incident ledger unavailable")
-        detail=self.incidents.detail(ident)
+        detail=self.incidents.detail(ident,token=self.token)
         if hasattr(self,"history_windows"):
             from .observation_scope import in_window
             if not in_window(self.history_windows,detail["controller"],detail["first_at"]):

@@ -1,2 +1,2 @@
 """Aruba Wireless Quality Monitor."""
-__version__ = "1.0.44"
+__version__ = "1.0.45"

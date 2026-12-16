@@ -16,6 +16,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 from urllib.parse import parse_qsl
+import re
 import sqlite3
 import threading
 import time
@@ -330,7 +331,11 @@ class V15Services:
         scope_info = windows = None
         comparison = path.path.startswith("/api/v15/comparison")
         export = path.path.startswith("/api/v15/comparison/export.")
-        if SCOPE_KEYS.intersection(params) or params.get("controller"):
+        target = params.get("physical_ap_id", "")
+        opaque = comparison and re.fullmatch(r"[0-9a-f]{32}", target)
+        if comparison and params.get("scope", "ap") == "ap" and not target:
+            raise ValueError("missing AP comparison target")
+        if SCOPE_KEYS.intersection(params) or params.get("controller") or opaque:
             current = view() if callable(view) else view
             scope = resolve_scope(current, params, context)
             windows, basis = _history_windows(current, scope)
@@ -343,6 +348,19 @@ class V15Services:
                 return {"available": False, "reason": scope.problem or "membership_unconfirmed",
                         "observation_scope": {**scope.public(), "history_basis": "membership_unconfirmed"}}
             scope_info = {**scope.public(), "history_basis": basis}
+            if opaque:
+                # The browser only knows session handles. Never treat an expired
+                # handle as an empty filter or return a private wired MAC.
+                with current.lock:
+                    matches = {pid for row in current.rows if row["controller"] in scope.slots
+                               if (pid := current.ap_index.get(row["id"]))
+                               if target in (row["id"], current.token("obs-ap\0"+pid))}
+                if len(matches) != 1:
+                    if export:
+                        raise ValueError("expired AP comparison target")
+                    return {"available": False, "reason": "target_unavailable", "observation_scope": scope_info}
+                params["physical_ap_id"] = next(iter(matches))
+                params["target_label"] = params.get("target_label") or "AP-"+target[:10]
         if export:
             return self.export_comparison(params, fmt=path.path.rsplit(".", 1)[1], history_windows=windows)
         query = {
@@ -350,6 +368,12 @@ class V15Services:
             "/api/v15/ap-heatmap": self.query_ap_heatmap, "/api/v15/comparison": self.query_comparison,
         }[path.path]
         result = query(params, history_windows=windows)
+        if opaque:
+            result["physical_ap_id"] = target
+            if sample := result.get("nearest_sample"):
+                sample["physical_ap_id"] = target
+                if sample.get("ap_name") == params["physical_ap_id"]:
+                    sample["ap_name"] = params["target_label"]
         if scope_info:
             if result.get("reason") == "membership_unconfirmed":
                 scope_info["history_basis"] = "membership_unconfirmed"

@@ -102,12 +102,14 @@ def check_layout(browser, url, output, size, scale, theme):
                 expect(page.get_by_role("heading",name="대역별 Radio 분포",exact=True)).to_be_visible()
                 expect(page.get_by_role("heading",name="채널별 Radio 분포",exact=True)).to_be_visible()
             if view == "observations":
+                expect(page.locator('table[data-column-schema="obs-ap"] tbody tr').first).to_be_visible()
                 expect(page.locator('#obs-hub .ap-mode-actions [data-ap-subview]')).to_have_text(["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"])
             if view == "incidents":
+                expect(page.locator("#incident-index")).to_contain_text("관련 기록")
                 expect(page.locator('#incidents-hub .inc-tabs button[role="tab"]')).to_have_text([
-                    "집중 관측", "RF 확인 후보 전체", "종료 이력", "정식 장애 이력", "AP 가용성", "AP 행 사건", "공통 원인 분석", "수동 조사"])
-                expect(page.locator('[data-inc-tab="focus"]')).to_have_attribute("aria-selected", "true")
-                expect(page.locator('[data-inc-tab="ended"]')).to_be_visible()
+                    "현재 장애", "지난 장애 · 이력 조사"])
+                expect(page.locator('[data-inc-tab="current"]')).to_have_attribute("aria-selected", "true")
+                expect(page.locator('[data-inc-panel="focus"]')).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (view, width, scale)
             if view not in ("overview", "noc"):
                 page.screenshot(path=output / f"{view}-{width}x{height}-{scale}-{theme}.png")
@@ -116,11 +118,29 @@ def check_layout(browser, url, output, size, scale, theme):
                     page.get_by_role("button", name="화면 갱신 일시 중지", exact=True).click()
                     page.get_by_role("button", name="화면 갱신 재개", exact=True).click()
                     expect(page.get_by_role("button", name="전체 화면 종료", exact=True)).to_be_visible()
+                # Opening the distribution can scroll the document. The CDP clip
+                # starts at the document origin, outside that scrolled viewport.
+                page.evaluate("window.scrollTo({top:0,left:0,behavior:'instant'})")
+                page.wait_for_function("window.scrollY === 0 && window.scrollX === 0")
+                expect(page.locator("#content .ui-kpi").first).to_be_visible()
+                page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 # Capture the fractional CSS edge at the requested physical dimensions.
                 bounds = {"x": 0, "y": 0, "width": width / scale, "height": height / scale, "scale": scale}
                 screenshot = capture.send("Page.captureScreenshot", {"format": "png", "clip": bounds})
                 pixels = base64.b64decode(screenshot["data"], validate=True)
                 assert struct.unpack(">II", pixels[16:24]) == size
+                # The KPI row may be below the fold at 150% zoom. Check the
+                # actual PNG for a blank crop regardless of visible controls.
+                assert page.evaluate("""async data => {
+                    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+                    const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+                    const canvas = new OffscreenCanvas(96, 54);
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(bitmap, 0, 0, 96, 54);
+                    bitmap.close();
+                    const colors = new Uint32Array(ctx.getImageData(0,0,96,54).data.buffer);
+                    return new Set(colors).size > 16;
+                }""", screenshot["data"]), ("blank capture", view, size, scale, theme)
                 (output / f"{view}-{width}x{height}-{scale}-{theme}.png").write_bytes(pixels)
                 if view == "noc":
                     page.get_by_role("button", name="전체 화면 종료", exact=True).click()

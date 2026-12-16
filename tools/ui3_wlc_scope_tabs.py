@@ -1,5 +1,4 @@
 """Synthetic Desktop/Service exercise of the common WLC presentation filter."""
-from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -53,9 +52,8 @@ def check(page):
     expect(second).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#scope-summary")).to_contain_text("선택 WLC WLC-2")
     expect(second).to_be_focused()
-    page.locator("#nav [data-view=observations]").click()
     with page.expect_request(lambda r: scoped(r, "/api/observations/aps", "WLC-2")):
-        open_ap_mode(page, "ap")
+        page.locator("#nav [data-view=observations]").click()
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text("TEST-SECOND-AP")
