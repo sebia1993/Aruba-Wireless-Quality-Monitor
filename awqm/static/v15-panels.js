@@ -407,6 +407,15 @@ window.AwqmV15Panels = (() => {
     return box;
   }
 
+  function heatmapGrade(state) {
+    const grades = {
+      danger:["위","위험"], watch:["주","주의"], normal_reference:["양","양호 참고"], normal:["양","양호 참고"],
+      held:["보","판정 보류"], withheld:["보","판정 보류"], maintenance_excluded:["점","점검 제외"],
+      maintenance:["점","점검 제외"], excluded:["제","업무시간 제외"], future:["·","미래 시간"]
+    };
+    return grades[state] || ["—","미측정"];
+  }
+
   // UI-007: Area x 24h Heatmap + AP x 24h Drilldown Heatmap (site-scoped, no 120 cap).
   function areaHeatmapPanel(opts = {}) {
     const box = el("section", null, "panel v15-heatmap-panel");
@@ -497,8 +506,11 @@ window.AwqmV15Panels = (() => {
           td.className = "v15-hm-cell";
           td.dataset.state = c.state || "unmeasured";
           const z = c.zone || {};
-          td.textContent = c.state === "danger" ? `${z.danger_pct ?? ""}%` : c.state === "watch" ? "주" : c.state === "normal" ? "양" : c.state === "withheld" ? "보" : c.state === "maintenance" ? "점" : "";
-          td.title = `${a.label} ${String(c.hour).padStart(2, "0")}시 · 상태 ${c.state} · 대상 ${z.total_aps ?? 0} / 유효 ${z.valid_aps ?? 0} / 위험 ${z.danger_aps ?? 0}`;
+          const [symbol, grade] = heatmapGrade(c.state);
+          td.textContent = c.state === "danger" && Number.isFinite(z.danger_pct)
+            ? `${Math.round(z.danger_pct*10)/10}%` : symbol;
+          const counts = c.zone ? ` · 대상 ${z.N ?? z.total_aps ?? "—"} / 유효 ${z.V ?? z.valid_aps ?? "—"} / 위험 ${z.D ?? z.danger_aps ?? "—"}` : "";
+          td.title = `${a.label} ${String(c.hour).padStart(2, "0")}시 · ${grade}${counts}`;
           activateCell(td);
           td.addEventListener("click", () => void loadApHeatmap(a.area_id, a.label || "구역 미확인", c.start));
         }
@@ -561,8 +573,9 @@ window.AwqmV15Panels = (() => {
             const td = tr.insertCell();
             td.className = "v15-hm-cell";
             td.dataset.state = c.state || "unmeasured";
-            td.textContent = c.state === "danger" ? "위" : c.state === "watch" ? "주" : c.state === "normal" ? "양" : c.state === "withheld" ? "보" : "";
-            td.title = `${ap.ap_name} ${String(c.hour).padStart(2, "0")}시 · ${c.state}`;
+            const [symbol, grade] = heatmapGrade(c.state);
+            td.textContent = symbol;
+            td.title = `${ap.ap_name} ${String(c.hour).padStart(2, "0")}시 · ${grade}`;
             if (opts.onOpenComparison && c.start) {
               activateCell(td);
               td.addEventListener("click", () => opts.onOpenComparison({

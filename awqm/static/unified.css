@@ -1078,8 +1078,8 @@ body[data-kiosk="true"] #noc-mode { margin-inline-start:auto; }
 .v15-hm-cell { text-align:center; min-width:1.7rem; cursor:pointer; }
 .v15-hm-cell[data-state="danger"] { background:color-mix(in srgb, var(--bad) 28%, transparent); font-weight:700; }
 .v15-hm-cell[data-state="watch"] { background:color-mix(in srgb, var(--warn) 25%, transparent); }
-.v15-hm-cell[data-state="normal"] { background:color-mix(in srgb, var(--good) 18%, transparent); }
-.v15-hm-cell[data-state="withheld"] { background:color-mix(in srgb, var(--muted) 22%, transparent); }
+.v15-hm-cell[data-state="normal"],.v15-hm-cell[data-state="normal_reference"] { background:color-mix(in srgb, var(--good) 18%, transparent); }
+.v15-hm-cell[data-state="withheld"],.v15-hm-cell[data-state="held"] { background:color-mix(in srgb, var(--muted) 22%, transparent); }
 .v15-controls { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; margin-block:.4rem; }
 .v15-comparison-panel .v15-controls [aria-pressed="true"] { font-weight:700; outline:2px solid var(--accent); }
 
