@@ -27,6 +27,8 @@ from tools.fixtures.loopback_certificate import certificate
 class ConcurrentOwners(unittest.TestCase):
     def test_desktop_probes_rechecks_and_reports_through_one_service_owner(self):
         with TemporaryDirectory() as temp, ExitStack() as cleanup:
+            # Local API readiness must not age a published sample during reverse DNS.
+            cleanup.enter_context(patch("socket.getfqdn", side_effect=AssertionError("reverse DNS on loopback")))
             root = Path(temp)
             local = PublishedView(Store(root / "desktop-data"))
             service = PublishedView(Store(root / "service-data"))

@@ -62,7 +62,7 @@ class HeaderBudget:
         return data
 
 
-class AWQMHTTPServer(ThreadingHTTPServer):
+class NumericLoopbackBind:
     """Do not wait for reverse DNS before serving a loopback dashboard."""
 
     def server_bind(self):
@@ -71,6 +71,10 @@ class AWQMHTTPServer(ThreadingHTTPServer):
         # HTTPServer.server_bind also calls getfqdn, even for numeric loopback.
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+
+class AWQMHTTPServer(NumericLoopbackBind, ThreadingHTTPServer):
+    """Concurrent desktop and Service HTTP endpoints."""
 
 
 class BoundedLocalHTTPServer(AWQMHTTPServer):
