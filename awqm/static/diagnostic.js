@@ -5368,6 +5368,9 @@ async function renderObservationsHub(parent){
   }
   function observationTable(headers,rows,schema,keys,requiredIndices){
     const wrap=table(headers,rows,schema,requiredIndices);
+    // A refreshed selection toolbar replaces its listeners. Match the following
+    // scroll container by schema, independent of its previous sibling.
+    if(schema)wrap.awqmRowKey="observation-wrap-"+schema;
     const columns=schema==="obs-ap"?[3,4,5]:schema==="obs-radios"?[4,5,7]:null;
     if(columns&&radioSort){
       const headings=Array.from(wrap.querySelectorAll("thead th"));
