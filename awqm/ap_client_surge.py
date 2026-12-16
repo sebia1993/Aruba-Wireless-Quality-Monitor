@@ -57,13 +57,9 @@ def current_surge_scopes(inventory, active, owner_host, now):
     return _apply_models(comparable_active_scopes(inventory.rows, active.rows, owner_host), inventory.rows)
 
 
-def compare_surge_sources(inventory, active, association, owner_host, now, *, resolved=None):
-    """Admit only counted, bounded-time sources from a caller-verified owner.
-
-    None denotes an unusable global frame and breaks comparison continuity.
-    An empty mapping is a valid frame without comparable per-AP measurements.
-    """
-    if (not owner_host or not APClientSurgeHistory._valid_stamp(now)
+def comparable_count_sources(inventory, active, association, owner_host, now):
+    """Whether the three counted source frames are eligible for comparison."""
+    return not (not owner_host or not APClientSurgeHistory._valid_stamp(now)
             or not all(isinstance(src, SurgeSource) and APClientSurgeHistory._valid_stamp(src.at)
                        and src.at <= now for src in (inventory, active, association))
             or abs(association.at - inventory.at) > 660 or now - inventory.at > 660
@@ -71,7 +67,16 @@ def compare_surge_sources(inventory, active, association, owner_host, now, *, re
             or now - association.at > 150
             or _verified_inventory_membership(inventory.rows, inventory.diagnostics) is None
             or not _counted_active(active.rows, active.diagnostics)
-            or not _counted_association(association.rows, association.diagnostics)):
+            or not _counted_association(association.rows, association.diagnostics))
+
+
+def compare_surge_sources(inventory, active, association, owner_host, now, *, resolved=None):
+    """Admit only counted, bounded-time sources from a caller-verified owner.
+
+    None denotes an unusable global frame and breaks comparison continuity.
+    An empty mapping is a valid frame without comparable per-AP measurements.
+    """
+    if not comparable_count_sources(inventory, active, association, owner_host, now):
         return None
     # Keep all rows in the duplicate-name/identity validation before filtering models.
     compared = comparable_client_counts(inventory.rows, active.rows, association.rows, owner_host, resolved=resolved)

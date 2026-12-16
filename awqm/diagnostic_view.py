@@ -189,6 +189,8 @@ class DiagnosticView:
                     rows.append(dict(id=token,ap_name=r["ap_name"],controller=r["controller"],band=r["band"],
                         channel=r["channel"],utilization=r["utilization"],interference=r["interference"],
                         clients=r["clients"] if type(r["clients"]) is int and r["clients"]>=0 else None,
+                        **({"client_count_basis": r["client_count_basis"]} if
+                           r.get("client_count_basis") in ("radio_summary", "active_fallback", "provenance_unavailable") else {}),
                         noise=r["noise"],observed_at=r["observed_at"],
                         freshness="observed" if live else "stale_or_unconfirmed",
                         quality="aos8_observed" if observed else "local_operator_attested" if approved else "unvalidated",

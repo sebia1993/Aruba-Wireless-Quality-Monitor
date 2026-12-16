@@ -11,7 +11,7 @@ class DesktopShutdownBrowserTests(unittest.TestCase):
     def test_only_authenticated_local_shutdown_response_stops_new_and_late_reads(self):
         program = """
 const fs=require("node:fs"),vm=require("node:vm"),assert=require("node:assert/strict");
-const source=fs.readFileSync(process.argv[1],"utf8");
+const source=fs.readFileSync(process.argv[2],"utf8");
 const start=source.indexOf("let desktopShutdownObserved"),end=source.indexOf("async function localResponse(",start);
 assert.ok(start>=0&&end>start);
 const signals=[];
@@ -28,12 +28,12 @@ const resp=(status,body)=>({status,clone:()=>({json:async()=>body})});
  assert.deepEqual(signals,["awqm:desktop-shutdown"]);
 })().catch(e=>{ console.error(e);process.exitCode=1;});
 """
-        r = subprocess.run(["node", "-e", program, str(STATIC / "unified.js")],
-                           capture_output=True, text=True)
+        r = subprocess.run(["node", "-", str(STATIC / "unified.js")],
+                           input=program, capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_browser_shutdown_path_does_not_close_tabs(self):
         for file in ("diagnostic.js", "devices.js"):
-            content = (STATIC / file).read_text()
+            content = (STATIC / file).read_text(encoding="utf-8")
             self.assertIn('addEventListener("awqm:desktop-shutdown"', content)
             self.assertNotIn("window.close()", content)

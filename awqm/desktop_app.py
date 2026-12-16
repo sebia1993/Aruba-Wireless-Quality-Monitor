@@ -1299,7 +1299,16 @@ def desktop_smoke():
         window = DesktopWindow(dashboard, installed=False, smoke=True)
         try:
             window.refresh()
-            if win32gui.IsWindowVisible(window.hwnd) or not win32gui.IsWindow(window.controls[window.OPEN]):
+            # OPEN is a menu command, not a child HWND in the compact settings
+            # window. Exercise the actual hidden management layout and ensure
+            # the controls still belong to this window.
+            required = (window.ADDRESS, window.COPY_ADDRESS, window.PORT, window.SAVE_PORT,
+                        window.VERSION, window.UPDATE, window.NOTICE, window.HIDE, window.FALLBACK)
+            if (not win32gui.IsWindow(window.hwnd) or win32gui.IsWindowVisible(window.hwnd)
+                    or any(not (child := window.controls.get(control))
+                           or not win32gui.IsChild(window.hwnd, child) for control in required)
+                    or any(not win32gui.IsWindowEnabled(window.controls[control])
+                           for control in (window.PORT, window.SAVE_PORT, window.HIDE, window.FALLBACK))):
                 raise RuntimeError("Hidden desktop controls failed to initialize")
             opener = build_opener(ProxyHandler({}))
             with opener.open(window.url, timeout=5) as response:

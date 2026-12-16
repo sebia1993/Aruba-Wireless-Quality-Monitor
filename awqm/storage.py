@@ -9,6 +9,7 @@ import shutil
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from hashlib import sha256
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from threading import Lock, RLock
@@ -188,6 +189,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS latest(radio_id TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending(radio_id TEXT,observed_at INTEGER,payload TEXT NOT NULL,
                     day TEXT NOT NULL,PRIMARY KEY(radio_id,observed_at));
+                CREATE TABLE IF NOT EXISTS radio_client_provenance_v1(
+                    radio_id TEXT NOT NULL, observed_at INTEGER NOT NULL,
+                    payload_hash TEXT NOT NULL, PRIMARY KEY(radio_id,observed_at));
                 CREATE TABLE IF NOT EXISTS aggregate_manifest(day TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,
                     completed_revision INTEGER,raw_count INTEGER,retired INTEGER NOT NULL DEFAULT 0);
                 """)
@@ -505,7 +509,11 @@ class Store:
         if row.source!="aos8-cli-unvalidated":
             raise ValueError("diagnostic Radio provenance required")
         day=day_for(row.observed_at)
-        return (row.radio_id,row.observed_at,json.dumps(asdict(row),ensure_ascii=False,allow_nan=False,sort_keys=True),day)
+        payload = asdict(row)
+        # v1 Radio payload is consumed by older AWQM readers. This optional
+        # negative hint belongs to the separately versioned core sidecar.
+        payload.pop("client_count_basis", None)
+        return (row.radio_id,row.observed_at,json.dumps(payload,ensure_ascii=False,allow_nan=False,sort_keys=True),day)
 
     @staticmethod
     def _same(a,b):
@@ -562,12 +570,15 @@ class Store:
 
     def _save_observations(self,rows,max_items,*,on_commit=None):
         items={}
+        active_fallback={}
         for row in rows:
             x=self._encode(row)
             key=x[:2]
-            if key in items and not self._same(items[key][2],x[2]):
+            fallback = row.client_count_basis == "active_fallback"
+            if key in items and (not self._same(items[key][2],x[2]) or active_fallback[key] != fallback):
                 raise ValueError("conflicting batch sample")
             items[key]=x
+            active_fallback[key]=fallback
             if len(items)>max_items:raise ValueError(f"maximum batch size {max_items}")
         if not items:return 0
         with self.lock, self._connection_scope():
@@ -596,6 +607,9 @@ class Store:
                 if staged and pending+len(staged)>self.pending_limit:
                     raise RuntimeError("durable queue limit reached")
                 c.executemany("INSERT INTO pending VALUES(?,?,?,?)",staged)
+                c.executemany("""INSERT OR REPLACE INTO radio_client_provenance_v1 VALUES(?,?,?)""",
+                              ((rid, t, sha256(p.encode("utf-8")).hexdigest()) for rid,t,p,_ in staged
+                               if active_fallback[(rid,t)]))
                 # Invalidate only newly staged days BEFORE any raw write.
                 for day in {x[3] for x in staged}:
                     c.execute("""INSERT INTO aggregate_manifest(day,revision) VALUES(?,1)
@@ -643,6 +657,14 @@ class Store:
                               (rid,t,p,json.dumps(asdict(state))))
                             advanced+=1
                         c.execute("DELETE FROM pending WHERE radio_id=? AND observed_at=?",(rid,t))
+                    # Keep only receipts still anchored to pending or current
+                    # rows. An older writer may have advanced latest without
+                    # knowing this optional table exists.
+                    c.execute("""DELETE FROM radio_client_provenance_v1 AS hint
+                        WHERE NOT EXISTS (SELECT 1 FROM latest
+                            WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)
+                        AND NOT EXISTS (SELECT 1 FROM pending
+                            WHERE radio_id=hint.radio_id AND observed_at=hint.observed_at)""")
                     stamp=max(t for _,t,_,_ in items)
                     c.execute("""INSERT INTO metadata(key,value) VALUES('last_saved_radio_at',?)
                         ON CONFLICT(key) DO UPDATE SET value=excluded.value
@@ -679,13 +701,20 @@ class Store:
 
     def snapshot(self):
         with self.lock,self._read_db(self.root/"core.db") as c:
-            data=c.execute("SELECT payload,state FROM latest ORDER BY radio_id").fetchall()
+            data=c.execute("""SELECT l.payload,l.state,h.payload_hash FROM latest AS l
+                LEFT JOIN radio_client_provenance_v1 AS h
+                ON h.radio_id=l.radio_id AND h.observed_at=l.observed_at
+                ORDER BY l.radio_id""").fetchall()
             pending=c.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
         rows=[]
-        for p,s in data:
+        for p,s,hint in data:
             row=Radio(**json.loads(p))
             if row.source=="aos8-cli-unvalidated":
-                rows.append({**asdict(row),"score":None,**json.loads(s)})
+                basis = None if hint is None else (
+                    "active_fallback" if hint == sha256(p.encode("utf-8")).hexdigest() else
+                    "provenance_unavailable"
+                )
+                rows.append({**asdict(row),"score":None,**json.loads(s),"client_count_basis":basis})
         # Diagnostic incident events are recorded by QualityLedger. Legacy
         # fixture transition tables have no diagnostic provenance.
         return {"mode":self.mode,"radios":rows,"events":[],"pending_writes":pending}

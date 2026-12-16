@@ -5,7 +5,7 @@ after scope changes, history downloads, diagnostics, the CLI viewer and NOC.
 No report contents or capture data leave the per-test temporary profile.
 """
 from tools.ui3_routes import open_ap_mode
-from tools.ui3_routes import open_secondary
+from tools.ui3_routes import open_display_options, open_secondary
 import json
 import os
 from pathlib import Path
@@ -115,8 +115,16 @@ def verify():
                     if mode=="dark":
                         page.locator("#theme-toggle").evaluate("button => button.click()")
                     elif mode=="light":
-                        # The CLI dialog intentionally owns focus; dedicated switch tests exercise the selector.
-                        page.evaluate("chooseTheme('system')")
+                        # The modal owns focus. Change the actual display preference, then reopen
+                        # the same publication and parsed stage before measuring system contrast.
+                        page.keyboard.press("Escape")
+                        expect(page.locator("#capture-view")).to_be_hidden()
+                        open_display_options(page).locator("#v15-display-theme").select_option("system")
+                        open_secondary(page, "diagnostics")
+                        page.locator("#diag-wlc-filter").select_option("WLC-1")
+                        opener.click()
+                        page.locator("#capture-stages button").nth(2).click()
+                        expect(page.locator("#capture-data table tbody tr").first).to_be_visible()
                 page.keyboard.press("Escape")
                 expect(page.locator("#capture-view")).to_be_hidden()
                 page.locator("#nav [data-view=overview]").click()

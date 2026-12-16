@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1] / "awqm/static"
 
 class ThemeToggleContractTests(unittest.TestCase):
     def test_accessible_local_switch_markup(self):
-        html = (ROOT / "diagnostic.html").read_text()
+        html = (ROOT / "diagnostic.html").read_text(encoding="utf-8")
         self.assertRegex(html, r'id="theme-toggle"[^>]+role="switch"[^>]+aria-label="다크 모드"[^>]+aria-checked="true"')
         self.assertIn('id="theme-toggle-state"', html)
 
@@ -16,7 +16,7 @@ class ThemeToggleContractTests(unittest.TestCase):
     def test_toggles_effective_theme_and_preserves_system_preference(self):
         program = """
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
-const source=fs.readFileSync(process.argv[1],"utf8");
+const source=fs.readFileSync(process.argv[2],"utf8");
 const start=source.indexOf("function effectiveTheme("),end=source.indexOf("function applyCollapse(");
 assert.ok(start>=0 && end>start);
 const toggle={setAttribute(k,v){this[k]=v},dataset:{}}, state={}, select={};
@@ -43,6 +43,6 @@ context.themeMedia=null;
 test('applyTheme("system")');
 assert.equal(test('nextExplicitTheme()'),"light");
 """
-        check = subprocess.run(["node", "-e", program, str(ROOT / "diagnostic.js")],
-                               text=True, capture_output=True)
+        check = subprocess.run(["node", "-", str(ROOT / "diagnostic.js")],
+                               input=program, encoding="utf-8", capture_output=True)
         self.assertEqual(check.returncode, 0, check.stderr)

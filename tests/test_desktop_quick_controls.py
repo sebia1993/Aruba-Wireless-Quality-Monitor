@@ -144,7 +144,29 @@ class DesktopQuickControls(unittest.TestCase):
             window = DesktopWindow(dashboard, installed=False, smoke=True)
             try:
                 window.refresh()
-                self.assertEqual(g.SendMessage(window.controls[window.AUTOSTART], c.BM_GETCHECK), c.BST_UNCHECKED)
+                # Autostart lives in the shared native menu, not a checkbox.
+                # Exercise real WM_COMMAND dispatch without touching HKCU.
+                checked = {"enabled": False}
+                with patch.object(desktop_preferences, "startup_command", return_value='"fixture" --start-in-tray'), \
+                        patch.object(desktop_preferences, "startup_enabled", side_effect=lambda: checked["enabled"]), \
+                        patch.object(desktop_preferences, "set_startup",
+                                     side_effect=lambda value: checked.update(enabled=value)) as write:
+                    def enabled_items():
+                        return {item: enabled for item, _, enabled in window.management_menu_items()[1]}
+                    self.assertTrue(enabled_items()[window.AUTOSTART_ON])
+                    self.assertFalse(enabled_items()[window.AUTOSTART_OFF])
+                    g.SendMessage(window.hwnd, c.WM_COMMAND, window.AUTOSTART_ON, 0)
+                    self.assertTrue(checked["enabled"])
+                    self.assertFalse(enabled_items()[window.AUTOSTART_ON])
+                    self.assertTrue(enabled_items()[window.AUTOSTART_OFF])
+                    self.assertIn("자동 실행 설정을 저장했습니다", g.GetWindowText(window.controls[window.NOTICE]))
+                    g.SendMessage(window.hwnd, c.WM_COMMAND, window.AUTOSTART_OFF, 0)
+                    self.assertFalse(checked["enabled"])
+                    self.assertEqual([call.args for call in write.call_args_list], [(True,), (False,)])
+                self.assertTrue(g.IsChild(window.hwnd, window.controls[window.FALLBACK]))
+                with patch.object(window, "tray_menu") as popup:
+                    g.SendMessage(window.hwnd, c.WM_COMMAND, window.FALLBACK, 0)
+                    popup.assert_called_once_with(from_window=True)
                 g.SetWindowText(window.controls[window.PORT], "51823")
                 g.SendMessage(window.hwnd,c.WM_COMMAND,window.SAVE_PORT,0)
                 self.assertEqual(Profiles().dashboard_port(),51823)

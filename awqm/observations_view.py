@@ -591,6 +591,9 @@ def _band_readings(rows, *, maintained=False):
     ))
 
 
+_UNALIGNED_CLIENT_COUNTS = frozenset(("active_fallback", "provenance_unavailable"))
+
+
 def _client_total(ap):
     """Make only a Radio-derived claim; the paginated client list isn't completeness evidence."""
     unique = {}
@@ -606,6 +609,7 @@ def _client_total(ap):
             break
         signature = tuple(row.get(k) for k in (
             "controller", "observed_at", "display_fresh", "observation_status", "band", "channel", "clients",
+            "client_count_basis",
         ))
         if key in unique and unique[key][0] != signature:
             state, reason = "withheld", "conflicting_radio"
@@ -626,12 +630,16 @@ def _client_total(ap):
             state, reason = "withheld", "different_rounds"
         elif fresh:
             at = next(iter(clocks))
+            # The original per-Radio reading may still display a count from
+            # Active details. Its RF timestamp does not date that client count.
+            unaligned = any(r.get("client_count_basis") in _UNALIGNED_CLIENT_COUNTS for r in fresh)
             values = [r["clients"] for r in fresh
-                      if type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1]
+                      if r.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
+                      and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1]
             if expected is not None and len(fresh) > expected:
                 state, reason = "withheld", "scope_conflict"
             elif values and (len(values) != len(rows) or expected is not None and len(values) < expected):
-                state, reason = "partial", "radio_count_missing"
+                state, reason = "partial", "radio_count_unaligned" if unaligned else "radio_count_missing"
             elif values:
                 state, reason = "radio_sum", "same_round_observed_radios"
                 checked = ap.get("_comparable_client_count")
@@ -640,6 +648,8 @@ def _client_total(ap):
                         state, reason = "confirmed", "association_cross_check"
                     else:
                         state, reason = "withheld", "association_mismatch"
+            elif unaligned:
+                reason = "radio_count_unaligned"
         elif rows and any(r.get("observed_at") for r in rows):
             state, reason = "delayed", "no_current_count"
     return {"total_clients": sum(values) if state in ("confirmed", "radio_sum") else None,
@@ -719,6 +729,7 @@ def _ap_operator_reading(ap, band, *, radio_channel=None, scoped=None, include_b
     # headroom unless the selected cohort is complete and comparable.
     if (fresh and len(fresh) == len(rows)
             and all(r.get("observation_status") == "observed"
+                    and r.get("client_count_basis") not in _UNALIGNED_CLIENT_COUNTS
                     and type(r.get("clients")) is int and 0 <= r["clients"] <= (1 << 53) - 1
                     and type(r.get("observed_at")) is int and r["observed_at"] > 0
                     and r.get("controller") for r in fresh)
