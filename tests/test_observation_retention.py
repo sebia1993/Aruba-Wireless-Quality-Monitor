@@ -23,7 +23,7 @@ const normal=(stamp=at)=>({available:true,paused:false,published_at:stamp,total:
   {id:"radio-1",controller:"wlc-1",display_fresh:true,observed_at:stamp-1,clients:7,utilization:0,interference:4,noise:-90}
 ]});
 const ctx=vm.createContext({
-  body, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
+  body, boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
   hub:{isConnected:true}, details:null, groupSel:null, countBar:null,
   retainedObservationFrame:null, document:{activeElement:null,hidden:false},
@@ -42,6 +42,7 @@ const ctx=vm.createContext({
   kst:stamp=>"T"+stamp, clearTimeout(){},
   request:source=>new Promise((resolve,reject)=>sends.push({source,resolve,reject})),
 });
+vm.runInContext(js.slice(js.indexOf("function primaryScopeSelected("),js.indexOf("const request = path =>")),ctx);
 vm.runInContext(js.slice(evidenceStart,evidenceEnd)+js.slice(start,end),ctx);
 const load=(background=true)=>ctx.loadObsTab(true,background);
 async function deliver(data,background=true){const p=load(background);sends.at(-1).resolve(data);await p;}
