@@ -10771,7 +10771,7 @@ function showOperatorCollection(){
 }
 if(desktopHost)window.awqmOperatorLocalCollection=value=>{
   const activeSet=v=>(v?.header_control?.controllers||[]).filter(row=>row.running&&!row.paused).map(row=>row.id).sort().join(",");
-  if(operatorLocal&&(activeSet(value)!==activeSet(operatorLocal)||value.handoff))clearPrivateClients();
+  if(operatorLocal&&(activeSet(value)!==activeSet(operatorLocal)||!value||value.handoff))clearPrivateClients();
   operatorLocal=value;showOperatorCollection();
 };
 setInterval(()=>{
