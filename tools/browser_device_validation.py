@@ -41,7 +41,9 @@ class Monitor:
         return self.states.get(id, {})
 
     def tray_metadata(self, ids):
-        return tuple({"id": dev_id, "memory": self.state(dev_id).get("memory")} for dev_id in ids)
+        return tuple({"id": dev_id, **{k: self.state(dev_id).get(k) for k in (
+            "memory", "hostname", "hostname_status", "running", "status", "connection", "observed_at")},
+            "sources": self.state(dev_id).get("sources", ())} for dev_id in ids)
 
     def publish_recent(self, owner, command, *, marker, status="parsed", transport="complete",
                        mode="routine", diagnostics=None, blocks=None, truncated=False):
@@ -719,9 +721,11 @@ def verify_capture_interaction(browser):
 
 def verify(output):
     from tools.browser_bss_totals import verify_bss_totals
+    from tools.redesign_controls import verify as verify_controls
     with tempfile.TemporaryDirectory() as root, server(root) as (base, token, devices), sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
+            verify_controls(browser, server)
             verify_bss_totals(browser, server)
             verify_capture_interaction(browser)
             from tools.capture_presentation_validation import verify_normalized, verify_grids
@@ -897,8 +901,12 @@ def verify(output):
             page = browser.new_page(viewport={"width":390,"height":844})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base + "devices#settings=" + token)
-            expect(page.locator("#cards .kpi")).to_have_count(7)
-            expect(page.locator("#cards")).to_contain_text(fifth_name)
+            page.locator("#nav [data-view=overview]").click()
+            expect(page.locator("#content .controller-card")).to_have_count(7)
+            expect(page.locator('.controller-card[data-controller="WLC-5"] .wlc-host-line')).to_have_text("fixture-WLC-5")
+            expect(page.locator("#cards")).to_be_empty()
+            expect(page.locator("#overview")).to_be_hidden()
+            expect(page.locator("#header-collection-action")).to_contain_text("점검 중지")
             page.locator("#device-nav [data-view=settings]").click()
             page.locator("#slot").select_option(label=fifth_name)
             if page.evaluate("document.documentElement.scrollWidth > innerWidth"):

@@ -474,7 +474,7 @@ body[data-screen="noc"] #heading { font-size:clamp(1.3rem,2.1vw,2.8rem); }
 body[data-screen="noc"] :is(.sidebar,.topbar,#global-search,#restore-target) { display:none; }
 body[data-screen="noc"] .ui-kpi strong { font-size:clamp(1.6rem,2.4vw,2.6rem); }
 body[data-screen="noc"] .workspace-body { min-height:100vh; }
-body[data-screen="noc"] .workspace-heading { position:sticky; top:0; z-index:4; background:var(--bg); padding-block:6px; }
+body[data-screen="noc"] .workspace-heading { background:var(--bg); padding-block:6px; }
 body[data-screen="diagnostics"] #content { min-width:0; }
 .rf-overview-panel,.rf-workspace { margin:0 0 1rem; border:1px solid var(--line); border-radius:9px; padding:.85rem 1rem; background:var(--panel); min-width:0; max-width:100%; }
 .rf-overview-head,.rf-workspace-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.45rem .8rem; margin:0 0 .65rem; }
@@ -538,7 +538,7 @@ body[data-screen="diagnostics"] #content { min-width:0; }
  *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
 }
 body[data-screen="overview"] .workspace-heading {
-  position:sticky; top:0; z-index:3; background:var(--bg); padding-block:6px;
+  background:var(--bg); padding-block:6px;
 }
 
 #capture-stages [aria-pressed="true"] { background:var(--accent-tint); color:var(--accent); border-color:var(--accent); }
