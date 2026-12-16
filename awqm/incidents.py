@@ -557,7 +557,7 @@ class Incidents:
         row=c.execute("""SELECT incident_id FROM rf_incidents WHERE radio_id=? AND context=? AND ended_at IS NULL""",
             (radio_id,context)).fetchone()
         return row[0] if row else None
-    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band="",new_only=False,windows=None):
+    def list(self,page=1,status="all",start=None,end=None,size=50,current=(),query="",*,controller="",band="",new_only=False,windows=None,radio_ids=None):
         validate_filters(controller,band)
         if type(page) is not int or not 1<=page<=10000 or not 1<=size<=100 or status not in ("all","open","closed"):
             raise ValueError("invalid incident filter")
@@ -571,6 +571,11 @@ class Incidents:
             raise ValueError("invalid new incident window")
         clause="first_at>=? AND first_at<?" if new_only else "last_at>=? AND first_at<?"
         params = [start, end]
+        if radio_ids is not None:
+            # Private exact Radio identities from the selected target are
+            # applied before COUNT, ORDER BY and the page limit.
+            clause += " AND radio_id IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(sorted(radio_ids)))
         if windows is not None:
             clause += """ AND EXISTS (SELECT 1 FROM json_each(?) w
                 WHERE controller=json_extract(w.value,'$[0]')
@@ -832,16 +837,18 @@ class Incidents:
             return None
         return {"radio_id": row[0], "context": row[1], "controller": row[2], "observed_at": observed_at}
 
-    def detail(self,ident):
+    def detail(self,ident,*,token=None):
         if not isinstance(ident,str) or not IDENT.fullmatch(ident):raise ValueError("invalid incident ID")
         with self.transaction() as c:
             row=c.execute("""SELECT incident_id,ap_name,controller,band,first_at,last_at,persistent_at,ended_at,state,evidence_rev,evidence,
-                       substr(context,1,5)='auto:'
+                       radio_id,substr(context,1,5)='auto:'
                 FROM rf_incidents WHERE incident_id=?""",(ident,)).fetchone()
             if row is None:raise ValueError("unknown incident")
             item=dict(zip(("incident_id","ap_name","controller","band","first_at","last_at","persistent_at","ended_at","state","revision","evidence"),row))
             item["evidence"]=json.loads(item["evidence"])
             item["quality"] = "aos8_observed" if row[-1] else "local_operator_attested"
+            if token:
+                item["comparison_ap"] = token("obs-ap\0"+row[-2].rpartition(":")[0])
             events=c.execute("""SELECT revision,at,state,evidence FROM rf_incident_events WHERE incident_id=?
                 ORDER BY revision DESC LIMIT 100""",(ident,)).fetchall()
             item["timeline"]=[{"revision":r,"at":t,"state":s,"evidence":json.loads(e)} for r,t,s,e in reversed(events)]

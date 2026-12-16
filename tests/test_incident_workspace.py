@@ -243,6 +243,45 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(record["target"], self.view.token("obs-ap\0"+self.pid))
         self.assertNotIn("02:00:", json.dumps(record))
 
+    def test_duplicate_names_do_not_join_other_radios_or_confuse_comparison(self):
+        from awqm.v15_api import V15Services
+        radio = self.view.rows[0]
+        original, other = (self.view.index[r["id"]] for r in self.view.rows[:2])
+        with self.view.incidents.transaction() as db:
+            for idx in range(53):
+                # First 52 rows all match the displayed name but belong to
+                # another AP. The selected AP was renamed after its incident.
+                db.execute("INSERT INTO rf_incidents VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    f"{idx:032x}", original if idx == 52 else other, str(idx),
+                    "older-label" if idx==52 else radio["ap_name"], "WLC-1", "5GHz",
+                    self.now-90, self.now-idx-5, self.now-89, None, "PERSISTENT", 1, "{}"))
+        report = run_manual_investigation(self.view, target_kind="radio", target_id=radio["id"],
+                                          start=self.now-3600, end=self.now+1)
+        self.assertEqual([r["incident_id"] for r in report["related_incidents"]], [f"{52:032x}"])
+        detail = self.view.incident_detail(f"{52:032x}")
+        token = self.view.token("obs-ap\0"+self.pid)
+        self.assertEqual(detail["comparison_ap"],token)
+        self.assertNotIn("02:00:",json.dumps(detail))
+        svc = V15Services(self.root, self.view.store.root, clock=lambda:self.now)
+        self.addCleanup(svc.close)
+
+        def compare(handle, controller="WLC-1", export=""):
+            path = "/api/v15/comparison"+export+"?scope=ap&physical_ap_id="+handle
+            return svc.read_rf(urlsplit(path+"&t_utc="+str(self.now-5)+"&controller="+controller),
+                               self.view, {"registered_controllers":("WLC-1","WLC-2")})
+
+        result = compare(token)
+        self.assertEqual(result["nearest_sample"]["ap_name"],radio["ap_name"])
+        self.assertEqual(result["nearest_sample"]["physical_ap_id"],token)
+        self.assertNotIn("02:00:",json.dumps(result))
+        self.assertNotIn(b"02:00:00:",compare(token, export="/export.html")[2])
+        self.assertEqual(compare(token,"WLC-2")["reason"],"target_unavailable")
+        self.assertEqual(compare("f"*32)["reason"],"target_unavailable")
+        with self.assertRaises(ValueError):
+            compare("f"*32,export="/export.xlsx")
+        with self.assertRaises(ValueError):
+            compare("")
+
     def _action_fixture(self):
         root = self.root/"control"
         root.mkdir(exist_ok=True)

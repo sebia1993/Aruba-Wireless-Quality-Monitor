@@ -1089,8 +1089,8 @@ async function openIncident(id){
       cmpBtn.type="button";
       cmpBtn.addEventListener("click",()=>openV15Comparison({
         scope:"ap",
-        physical_ap_id:d.ap_id||"",
-        radio_id:d.radio_id||"",
+        physical_ap_id:d.comparison_ap||d.ap_id||"",
+        controller:d.controller||"",
         band:["2.4GHz","5GHz","6GHz"].includes(d.band)?d.band:"5GHz",
         first_valid_anomaly_at:d.first_at,
         target_label:d.ap_name||id,
@@ -7542,13 +7542,16 @@ function incidentIndex(section,openPanel){
           details.append(el("summary","출처·근거"));
           for(const src of r.sources)details.append(el("p",sources[src.source]+" · "+src.id+" · "+(src.state||r.state)));
           if(r.ended)details.append(el("p","종료 "+kst(r.ended)));
-          if(r.observed_recovery)details.append(el("p","관측상 회복 "+kst(r.observed_recovery)+" · 서비스 복구 확인 대기"));
+          if(r.observed_recovery)details.append(el("p","관측상 회복 "+kst(r.observed_recovery)+
+            (r.service_recovery||r.ended?"":" · 서비스 복구 확인 대기")));
+          if(r.service_recovery)details.append(el("p","서비스 복구 확인 "+kst(r.service_recovery)));
           if(r.source==="rf")details.append(button("정책 근거 열기",()=>openIncident(r.id)));
           if(r.source==="hang")details.append(button("사건·조치 기록",()=>hangPanel.detail(action,r.id)));
           if(r.source==="availability"&&r.ref)details.append(button("가용성 근거 열기",()=>availability.showDetail(action,r.ref,load,"30d")));
-          if(r.source==="hang_v15"&&r.target)details.append(button("AP 상세·조사",()=>openApDetail(r.target)));
+          if(r.source==="hang_v15"&&r.target&&r.can_open)details.append(button("AP 상세·조사",()=>openApDetail(r.target,0,r.controller)));
           if(r.target&&r.started)details.append(button("전후 비교",()=>openV15Comparison({
-            scope:"ap",physical_ap_id:r.target,target_label:r.name,t_utc:Math.floor(r.started)
+            scope:"ap",physical_ap_id:r.target,target_label:r.name,t_utc:Math.floor(r.started),
+            controller:r.controller,band:r.source==="rf"?r.reason:undefined
           })));
           const basis=r.impact?"장애 확인":r.reported?"신고 · 영향 미확인":r.suspected?"장애 의심":"영향 미확인";
           const ended=r.ended?(r.state==="RECOVERED_CONFIRMED"?"복구 완료":"종료"):"";

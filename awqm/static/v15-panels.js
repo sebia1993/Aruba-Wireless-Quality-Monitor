@@ -266,6 +266,7 @@ window.AwqmV15Panels = (() => {
   }
 
   function membershipNotice(data) {
+    if (data?.reason === "target_unavailable") return "AP 식별 만료 또는 담당 변경 · 대상을 다시 확인하세요.";
     const scope = data?.observation_scope;
     if (!scope) return "";
     if (scope.problem) return "선택 범위를 확인할 수 없습니다. WLC 소속과 필터를 확인하세요.";
@@ -722,12 +723,16 @@ window.AwqmV15Panels = (() => {
       }
     }
 
+    let comparisonEpoch = 0;
     async function runQuery() {
+      const ticket = ++comparisonEpoch;
+      exportXlsxBtn.disabled = exportHtmlBtn.disabled = true;
       body.replaceChildren(el("p", "전후 비교를 계산하는 중…", "obs-note"));
       try {
         const data = await v15Get("/api/v15/comparison?" + buildQuery());
-        renderResult(data);
+        if (ticket === comparisonEpoch && box.isConnected) renderResult(data);
       } catch {
+        if (ticket !== comparisonEpoch || !box.isConnected) return;
         body.replaceChildren(el("p", "전후 비교를 조회하지 못했습니다.", "warn"));
       }
     }
