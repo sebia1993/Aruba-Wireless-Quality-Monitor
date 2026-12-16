@@ -50,7 +50,7 @@ from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, D
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
-from .desktop_clients import AssociationIndex
+from .desktop_clients import AssociationIndex, lookup_disabled
 from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
@@ -1707,6 +1707,10 @@ class DeviceMonitor:
             slot = self._slots.get(id)
             if not slot or slot.stopped is not stopped or stopped.is_set() or not slot.routine:
                 return
+            if lookup_disabled():
+                slot.client_index = None
+                slot.client_incomplete = False
+                return
             if not wireless or (slot.client_index and slot.client_index.state(int(time.time())) == "expired"):
                 slot.client_index = None
             if wireless and index is not None:
@@ -2513,7 +2517,7 @@ class DeviceMonitor:
             client_index = None
             association_resolved = None
             if association_rows is not None:
-                if (not once and wireless and ASSOCIATION in at and
+                if (not once and wireless and not lookup_disabled() and ASSOCIATION in at and
                         any(r["command"] == ASSOCIATION and r["status"] == "parsed" for r in attempted)
                         and at[ASSOCIATION] >= history.complete_times.get(ASSOCIATION, 0)):
                     try:

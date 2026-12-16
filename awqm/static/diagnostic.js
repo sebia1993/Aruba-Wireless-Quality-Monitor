@@ -3690,7 +3690,7 @@ function clientFinder(){
       const states={observed:"마지막 정상 관측",no_match:"선택 범위에 일치하는 활성 연결 관측 없음",
         partial:"일부 장비 미수집 또는 부분 결과",ambiguous:"로밍·중복 가능성 · 후보별 시각과 출처를 확인하세요",
         stale:"오래된 관측",unavailable:"유효한 관측 없음",blocked:"현재 범위에서 조회 불가"};
-      result.replaceChildren(el("p",[data.masked_mac,states[data.status]||"조회 불가",data.truncated?"최대 50건 표시":""].filter(Boolean).join(" · ")));
+      result.replaceChildren(el("p",[data.masked_mac,data.reason==="disabled"?"단말 검색 사용 중지":states[data.status]||"조회 불가",data.truncated?"최대 50건 표시":""].filter(Boolean).join(" · ")));
       for(const c of data.coverage||[]){
         if(c.state==="observed"&&!c.partial)continue;
         const reason=c.partial?"일부 미수집":({expired:"관측 만료",stale:"오래된 관측"})[c.state]||"미수집";
@@ -3724,7 +3724,7 @@ function clientTablePanel(token,detail,current){
   host.dataset.privateClients="";
   const title=el("strong","AP 단말 표 정밀 진단");
   host.append(title,state,buttons,body);
-  const reasons={core_only:"기본 수집 모드에서 정밀 진단 잠김",unavailable:"수집 자료 없음",
+  const reasons={disabled:"단말 표 진단 사용 중지",core_only:"기본 수집 모드에서 정밀 진단 잠김",unavailable:"수집 자료 없음",
     approval_required:"현장 지원 확인과 별도 진단 승인 필요",target_unverified:"담당 WLC 또는 AP 확인 필요",
     target_changed:"담당 장비 또는 대상 변경",role_unverified:"장비 역할 미확인",cpu_protection:"CPU 미확인 또는 70% 이상",
     budget_deferred:"수집 부하 한도 도달",busy:"다른 요청 실행 중",paused:"수집 중지 또는 전환 중",

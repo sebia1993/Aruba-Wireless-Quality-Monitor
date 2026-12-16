@@ -6,6 +6,7 @@ WLC poll owner. Only a complete successful response can supersede the index.
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 import hmac
+import os
 import re
 import secrets
 import sys
@@ -18,6 +19,10 @@ MAX_CONNECTIONS = 20000
 MAX_BYTES = 16 * 1024 * 1024
 MAX_RESULTS = 50
 _MAC = re.compile(r"(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4})", re.I | re.ASCII)
+
+
+def lookup_disabled():
+    return os.getenv("AWQM_DISABLE_CLIENT_LOOKUP") == "1"
 
 
 def normalize_mac(value):
@@ -166,6 +171,9 @@ def dispatch(devices, request, *, owner, authorized):
             # Do not disclose the previous target under a different scope.
             response = operations.diagnostics.client_table(action, request["ap_token"], owner=owner, valid=valid)
             return {k: response[k] for k in ("status", "reason", "command_count")}
+        disabled = lookup_disabled() if lookup else os.getenv("AWQM_DISABLE_CLIENT_TABLE") == "1"
+        if disabled:
+            return {"status": "blocked", "reason": "disabled"}
         view = operations.diagnostics.view()
         context = operations.rf_context()
         scope = resolve_scope(view, request, context)
@@ -189,7 +197,8 @@ def dispatch(devices, request, *, owner, authorized):
                 if slot in overrides:
                     saved[slot] = replace(saved[slot], username=overrides[slot]["username"])
                 pins[slot] = devices.profiles.trusted_role_keys(slot, saved[slot].host)
-            indexes = devices.monitor.client_indexes(saved, scope.slots, now, pins)
+            read = getattr(devices.monitor, "client_indexes", None)
+            indexes = read(saved, scope.slots, now, pins) if callable(read) else {}
             result = matches(indexes, scope.slots, mac, now, ap=request.get("ap", ""), ssid=request.get("ssid", ""))
             for row in result["rows"]:
                 tokens = owners[row["controller"], row["ap_name"]]

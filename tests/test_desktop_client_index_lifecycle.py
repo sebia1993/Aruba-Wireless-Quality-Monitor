@@ -36,6 +36,22 @@ class AssociationLifetime(unittest.TestCase):
     def read(self, profile=None, key=KEY):
         return self.monitor.client_indexes({self.id:profile or self.profile}, [self.id], self.now, {self.id:(key,)})
 
+    def test_emergency_lookup_stop_retires_index_without_disabling_table(self):
+        def query(action):
+            return dispatch(self.web, action, owner="fixture", authorized=lambda:True)
+        request = {"action":"lookup", "mac":MAC}
+        status = {"action":"status", "ap_token":"fixture-token"}
+        with patch.dict("os.environ", {"AWQM_DISABLE_CLIENT_LOOKUP":"1"}):
+            self.monitor._update_clients(self.id, self.slot.stopped, True, self.index, False)
+            self.assertIsNone(self.slot.client_index)
+            self.assertEqual(query(request)["reason"], "disabled")
+            self.assertNotEqual(query(status)["reason"], "disabled")
+        with patch.dict("os.environ", {"AWQM_DISABLE_CLIENT_TABLE":"1"}):
+            self.monitor._update_clients(self.id, self.slot.stopped, True, self.index, False)
+            self.assertIs(self.slot.client_index, self.index)
+            self.assertEqual(query(status)["reason"], "disabled")
+            self.assertNotEqual(query(request).get("reason"), "disabled")
+
     def test_prior_wire_cannot_serve_queries_during_reconnect(self):
         self.assertEqual(self.read()[self.id], (self.index, False))
         self.monitor._close_session(self.id, self.slot, self.slot.session)
