@@ -50,6 +50,7 @@ from .device_profiles import DevicePromptUnavailable, DeviceShellDisconnected, D
 from .controller_resources import MEMORY
 from .diagnostic import COMMANDS, LOCAL_DETAIL, LOCAL_MEMORY_POLL, collect_readings
 from .internal_diagnostics import record_suppressed_exception
+from .desktop_clients import AssociationIndex
 from .local_capture import CaptureStore
 from .operator_event_timeline import FirmwareChangeTracker, WLCCommandHistory
 from .ssh_shell import SSH_ALGORITHM_INCOMPATIBLE, is_ssh_algorithm_incompatible
@@ -508,6 +509,8 @@ class _Slot:
     active_token: str | None = None
     stopped: Event = field(default_factory=Event)
     session: object = None
+    client_index: AssociationIndex | None = field(default=None, repr=False)
+    client_incomplete: bool = False
     retry_poll: bool = False
     poll_inflight: bool = False
     last_retry_poll: float | None = None
@@ -537,6 +540,8 @@ class _Slot:
 
     def cancel(self):
         self.poll_progress = self.recovery_due = None
+        self.client_index = None
+        self.client_incomplete = False
         self.stopped.set()
         if self.session is not None:
             cancel = getattr(self.session, "cancel", None)
@@ -1672,6 +1677,37 @@ class DeviceMonitor:
                     raise RuntimeError("수집 또는 저장소 종료 확인 실패")
                 return not self._owner_failed and not self._isolated_slots and self._owner is None
 
+    def client_indexes(self, profiles, slots, now):
+        result = {}
+        with self._lock:
+            for id in slots:
+                slot = self._slots.get(id)
+                registered = profiles.get(id)
+                active = self._states.get(id, {}).get("profile")
+                if (not slot or not slot.routine or slot.stopped.is_set() or slot.pending
+                        or not active or not registered or
+                        (active.host, active.username) != (registered.host, registered.username)
+                        or (registered.fingerprint and registered.fingerprint not in
+                            (active.fingerprint, self._states[id].get("host_key_fingerprint")))):
+                    continue
+                result[id] = slot.client_index, slot.client_incomplete
+                if slot.client_index and slot.client_index.state(now) == "expired":
+                    slot.client_index = None
+        return result
+
+    def _update_clients(self, id, stopped, wireless, index, incomplete):
+        with self._lock:
+            slot = self._slots.get(id)
+            if not slot or slot.stopped is not stopped or stopped.is_set() or not slot.routine:
+                return
+            if not wireless or (slot.client_index and slot.client_index.state(int(time.time())) == "expired"):
+                slot.client_index = None
+            if wireless and index is not None:
+                slot.client_index = index
+                slot.client_incomplete = False
+            elif incomplete:
+                slot.client_incomplete = True
+
     def _publish(self, id, stopped, **fields):
         with self._lock:
             if not stopped.is_set():
@@ -1739,6 +1775,7 @@ class DeviceMonitor:
                     or now < slot.poll_progress + 3 * max(60, self._interval)):
                 continue
             slot.poll_progress = None
+            slot.client_index = None
             slot.stopped.set()
             delays = (5, 15, 30)
             if slot.recovery_attempts < len(delays):
@@ -1938,6 +1975,8 @@ class DeviceMonitor:
                     return
                 request, slot.pending = slot.pending, None
                 slot.active_host = request[0].host
+                slot.client_index = None
+                slot.client_incomplete = False
                 slot.active_token = request[7]
                 stopped = slot.stopped = Event()
                 slot.retry_poll = False
@@ -2453,8 +2492,21 @@ class DeviceMonitor:
                 break
             diagnostic_readings = readings.copy() if self.diagnostics is not None else None
             association_rows = readings.get(ASSOCIATION)
+            client_index = None
             association_resolved = None
             if association_rows is not None:
+                if (not once and wireless and ASSOCIATION in at and
+                        any(r["command"] == ASSOCIATION and r["status"] == "parsed" for r in attempted)
+                        and at[ASSOCIATION] >= history.complete_times.get(ASSOCIATION, 0)):
+                    try:
+                        # Do not infer a band from an unrelated or historical BSSID.
+                        client_index = AssociationIndex.build(
+                            association_rows, at[ASSOCIATION], max(1, period(ASSOCIATION)) * (2 if paging_hint else 1),
+                            readings.get(BSS, ()) if any(r["command"] == BSS and r["status"] == "parsed"
+                                                        for r in attempted) else ())
+                    except (TypeError, KeyError, ValueError, OverflowError):
+                        # A bad optional field cannot fail the mandatory collection.
+                        client_index = None
                 association_resolved = merge_association_tables((association_rows,))
                 readings[ASSOCIATION] = _association_counts(association_rows, resolved=association_resolved)
             recover_isolated_wire = False
@@ -2913,6 +2965,8 @@ class DeviceMonitor:
                 fields["retryable_disconnect"] = not storage_failed and (recover_isolated_wire or transport_lost)
                 fields["last_transport_failure_at"] = time.time() if transport_lost and not storage_failed and not once else None
                 return fields
+            self._update_clients(profile.id, stopped, wireless, client_index, any(
+                r["command"] == ASSOCIATION and r["status"] != "budget_deferred" for r in attempted))
             self._publish(profile.id, stopped, **fields)
             if role == "mm" and not once:
                 if self._mm_after_base(profile, session, stopped, history, sources, cpu, deadline,
