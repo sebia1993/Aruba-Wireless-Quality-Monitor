@@ -38,6 +38,17 @@ assert.equal(r(factory).quick,"factory_name");
 assert.equal(r(factory.replace("tab=ap","tab=radios")),null);
 assert.equal(r("share=1&view=incidents&tab=hourly"),null);
 assert.equal(s({view:"incidents",tab:"current",band:"2.4GHz",quick:"clients"}),"share=1&view=incidents&tab=current&band=2.4GHz&quick=clients");
+for(const k of ["ap","physical","radios","ssids","client","wlc","rf-cluster"]){
+  assert.equal(start("observations/"+k,{},false).tab,k==="physical"?"ap":k);
+}
+for(const k of ["current","focus","hang","availability","common-cause","history","manual","ended","hourly"]){
+  const t=start("incidents/"+k,{},false);
+  assert.equal(t.tab,k);
+  assert.equal(t.section,["history","manual","ended","hourly"].includes(k)?"history":"current");
+  if(k!==t.section)assert.equal(r("share=1&view=incidents&tab="+k),null);
+}
+assert.equal(start("view=incidents&tab=manual&tab=hang",{},false).tab,null);
+assert.equal(start("incidents/constructor",{},false).tab,null);
 assert.equal(JSON.stringify(start("observations/wlc",{view:"settings"},false)), '{"view":"observations","tab":"wlc"}');
 '''
         result=subprocess.run(["node","-e",assertions,str(source)],capture_output=True,text=True)

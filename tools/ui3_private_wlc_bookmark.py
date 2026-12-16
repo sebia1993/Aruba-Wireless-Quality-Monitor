@@ -71,6 +71,8 @@ def main():
             stale=ctx.new_page()
             stale.goto(saved)
             expect(stale.locator("#scope-note")).to_contain_text("저장된 WLC를 복원할 수 없습니다")
+            expect(stale.locator(".controller-card")).to_have_count(0)
+            stale.locator("#bookmark-scope-check button").click()
             expect(stale.locator("#wlc-quick-scope").get_by_role("button",name="WLC-2",exact=True)
                    ).to_have_attribute("aria-pressed","false")
             ctx.close()

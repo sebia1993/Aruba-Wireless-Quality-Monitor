@@ -346,6 +346,7 @@ window.AwqmUnified = (() => {
     return records;
   }
   function operatorViewPrefs(value) {
+    if(value?.tab==="physical")value={...value,tab:"ap"};
     const prefs = {};
     if(!value||typeof value!=="object"||Array.isArray(value))return prefs;
     for(const [field, choices] of [
@@ -371,19 +372,28 @@ window.AwqmUnified = (() => {
     for(const key of ["view","tab","sort","areaGrouped","hours","drawerWidth","density","overviewLayout"])delete safe[key];
     return safe;
   }
+  // Internal navigation can restore more destinations than public shared URLs.
+  const incidentRoutes = {
+    current:"current", focus:"current", availability:"current", hang:"current", "common-cause":"current",
+    history:"history", ended:"history", manual:"history", hourly:"history",
+  };
+  function operatorRoute(view, requested) {
+    const key=requested==="physical"?"ap":requested;
+    if(view==="observations" && observationTabs.includes(key))return {view,tab:key};
+    if(view==="incidents" && typeof key==="string" && Object.hasOwn(incidentRoutes,key))
+      return {view,tab:key,section:incidentRoutes[key]};
+    return {view,tab:null};
+  }
   function operatorViewStart(hash, prefs, devices) {
-    const query = new URLSearchParams(hash), parts=hash.split("/");
-    const explicit = query.get("view")||parts[0];
+    const query=new URLSearchParams(hash), parts=hash.split("/");
+    const explicit=query.get("view")||parts[0];
     const viewNames=[...preferenceViews,"noc","operations","admin","diagnostics","results","interest"];
-    if(viewNames.includes(explicit)){
-      const requested = query.get("tab")||parts.at(-1);
-      const tab = requested==="physical"?"ap":requested;
-      return {view:explicit,tab:explicit==="observations"&&observationTabs.includes(tab)?tab:null};
-    }
+    if(viewNames.includes(explicit) && !query.has("share") && !query.has("bookmark") &&
+       query.getAll("view").length<=1 && query.getAll("tab").length<=1 && parts.length<=2)
+      return operatorRoute(explicit, query.get("tab")||parts.at(-1));
     if(devices)return {view:"settings",tab:null};
-    const saved = operatorViewPrefs(prefs);
-    const view=saved.view||"overview";
-    return {view,tab:view==="observations"?saved.tab||null:null};
+    const saved=operatorViewPrefs(prefs);
+    return operatorRoute(saved.view||"overview",saved.tab);
   }
   const readRequests = new Map();
   // Guard the body as well as the headers. Callers retain their own stale-view check.
@@ -3254,7 +3264,7 @@ window.AwqmUnified = (() => {
   }
     return {
       controllerGroups, controllerDetail, controllerSnapshot, controllers, observedRole,
-      desktop, localResponse, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
+      desktop, localResponse, wlcMetadataBackup, guardRead, detailHref, reportLink, renderView, operatorOverview, operatorQuietSummary, operatorNocFrame, renderKioskSummary, operatorViewPrefs, operatorViewPrefsKey, operatorScreenResetPrefs, operatorOverviewLayout, operatorDailyReport, operatorThresholdAudit, operatorReferenceThresholds, operatorApToken, operatorApNote, operatorApNotes, operatorRecentAps, operatorFieldValue, operatorApComparisonSnapshot, operatorApComparisonWorse, operatorSelectedApCsv, operatorMarkRanges, operatorApMarkRanges, operatorChangedRows, operatorShareFragment, operatorReadShare, operatorPrivateBookmarkKey, operatorPrivateBookmarkRef, operatorResolvePrivateBookmark, operatorPrivateBookmarkFragment, operatorReadPrivateBookmark, operatorFilterPresetName, operatorFilterPresets, operatorRoute, operatorViewStart, operatorHourlyStrip, operatorNotificationTracker, operatorTabState, operatorCollectionStatus, operatorBrowserLink, operatorDisplayFreshness, operatorShareText, operatorIncidentLine, operatorPngButton, operatorPngLabel, operatorAbsoluteKst, maintenanceDeadline, activeMaintenance, operatorRadioBrief, incidentObservationDuration, operatorHelp, collectionSuccessCell, wlcCardSummary, wlcCountdownText, tickWlcCards, wlcResourceAvailability, radioMetric, radioMetricTone, observationTimeState, observationTime, tickObservationTimes, radioClientCrowding, areaTopClientReference, apClientHeadroom, radioReferenceBadge, storage, captureEvidence, time,
       measure, countOrUnknown, pct, node, button, stateMark, stateLabel, loads, loadSummaryModel,
       radioObservationPanel, clientCountPanel, radioObservationText, radioAttestationText, clientQualityText,
       observationAttentionText, radioReasonLabel, radioObsLabels, crossCheckLabels,
