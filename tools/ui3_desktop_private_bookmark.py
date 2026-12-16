@@ -1,4 +1,5 @@
 """Loopback bookmark never supplies, exposes, or changes the desktop grant."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -25,7 +26,7 @@ def main():
                 wlc.click()
                 expect(page).to_have_url(re.compile(r"#settings=[^&]+&bm="),timeout=4000)
                 page.locator("#nav [data-view=observations]").click()
-                page.locator('[data-obs-tab="ap"]').click()
+                open_ap_mode(page, "ap")
                 page.get_by_role("button",name="구역별 묶기").click()
                 group=page.locator(".operator-area-group").filter(has_text="AP-4F")
                 group.locator("summary").click()

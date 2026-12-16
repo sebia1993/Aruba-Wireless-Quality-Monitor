@@ -7,6 +7,7 @@ import tempfile
 from threading import Thread
 from unittest.mock import patch
 
+from tools.command_browser import open_command_browser
 from playwright.sync_api import expect, sync_playwright
 
 from awqm.aos8 import merge_radios
@@ -144,9 +145,8 @@ def verify(browser):
             page.goto(url)
             start_once()
             wait_for_capture(page)
-            # Mount the legacy command browser explicitly for this replay.
-            # Unified navigation opens the newer observation hub instead.
-            page.evaluate("window.awqmDevicePanel('observations')")
+            page.locator("#nav [data-view=observations]").click()
+            open_command_browser(page)
             expect(page.locator("#observations")).to_be_visible()
             page.wait_for_function("""() => snapshot?.slots[1]?.sources.some(
                 s => s.command === 'show ap radio-summary' && s.status === 'parsed')""")
@@ -315,9 +315,8 @@ def verify_private_preview(browser, *, mismatched_total=False):
             page.goto(url)
             start_once()
             wait_for_capture(page)
-            # Mount the legacy command browser explicitly for this replay.
-            # Unified navigation opens the newer observation hub instead.
-            page.evaluate("window.awqmDevicePanel('observations')")
+            page.locator("#nav [data-view=observations]").click()
+            open_command_browser(page)
             expect(page.locator("#observations")).to_be_visible()
             expect(page.locator("#source-diagnostics-panel")).not_to_have_attribute("open", "")
             page.locator("#source-diagnostics-panel > summary").click()

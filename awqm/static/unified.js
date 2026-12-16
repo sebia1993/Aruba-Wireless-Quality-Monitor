@@ -3069,62 +3069,39 @@ window.AwqmUnified = (() => {
     return line;
   }
 
-  function operatorOverviewPanel(data, actions) {
-    const summary = operatorOverview(data, actions.limited);
-    const box = panel("지금 확인할 무선 품질"), metrics = node("dl", null, "operator-summary-signals");
-    box.classList.add("operator-summary");
-    box.dataset.state = summary.state;
-    box.append(integratedOverviewLine(data,summary,actions.limited));
-    function metric(label, value, tone) {
-      const signal = node("div"), number = node("dd",typeof value==="string"?value:null);
-      if(value&&typeof value!=="string")number.append(value);
-      if (tone) number.dataset.tone = tone;
-      signal.append(node("dt", label), number);
-      return signal;
+  function wlcCoverage(data, actions) {
+    const summary=operatorOverview(data,actions.limited);
+    const line=node("div",null,"wlc-coverage");
+    line.setAttribute("aria-label","WLC 관측 범위");
+    line.dataset.state=summary.state;
+    const {observed,expected}=summary;
+    const known=observed!=null&&expected!=null&&observed<=expected;
+    const text=known?"관측 "+observed+"/"+expected+(observed<expected?" · "+(expected-observed)+"대 미확인":"")
+                    :"관측 미확인"+(expected==null?"":" / 대상 "+expected+"대");
+    const samples=(data.radio_observation?.controllers?.items||[])
+      .map(row=>row.last_radio_success_at).filter(at=>Number.isFinite(at)&&at>0&&at<=Date.now()/1000);
+    const excluded=data.rf_candidates?(data.rf_candidates.maintenance_excluded??0):null;
+    line.append(node("strong",text),
+      node("span","마지막 게시 "+time(data.published_at)+" · 마지막 관측 "+(samples.length?time(Math.max(...samples)):"미확인")),
+      node("span","점검 제외 "+(Number.isSafeInteger(excluded)?excluded+"대":"미확인")),
+      button("확인 후보 전체 보기"+(summary.total==null?"":" ("+measure(summary.total,"건")+")"),()=>actions.kpi("incidents"),"operator-candidates-all"));
+    // Distinguish the published inventory from live RF measurements. Keep
+    // the per-radio trend expandable without duplicating the candidate list.
+    const source=node("details",null,"wlc-coverage-detail");
+    source.append(node("summary","집계 기준과 Radio 추세"),integratedOverviewLine(data,summary,actions.limited));
+    if(summary.state==="partial"||summary.state==="unknown")
+      source.append(node("p","미관측 범위가 있어 전체 정상 여부를 판단할 수 없습니다.","obs-note"));
+    const quiet=operatorQuietSummary(data,actions.limited);
+    if(quiet)source.append(node("p",quiet,"operator-quiet-summary"));
+    if(actions.miniTrend)for(const row of summary.items){
+      const trend=node("div");
+      trend.awqmRowKey=row.id;
+      trend.append(node("span",[row.ap_name,row.controller,row.band].filter(Boolean).join(" · ")),actions.miniTrend(row));
+      source.append(trend);
     }
-    const coverage = summary.observed == null || summary.expected == null ? "미확인"
-      : measure(summary.observed) + " / " + measure(summary.expected);
-    metrics.append(metric("동시 관측 WLC", coverage),
-      metric("마지막 게시 시각", observationTime(data.published_at,data.available===true&&data.paused===false)));
-    box.append(metrics);
-    const status = {
-      unknown: "최신 RF 상태를 확인할 수 없습니다. 미측정은 정상으로 표시하지 않습니다.",
-      clear: "현재 관측 범위에서 무선 품질 기준 초과가 없습니다.",
-      partial: "확인된 범위에서 기준 초과가 없습니다. 전체 정상으로 판단할 수 없습니다.",
-      candidates: "현재 관측에서 확인이 필요한 Radio입니다. 실제 장애를 확정한 수치는 아닙니다.",
-    };
-    box.append(node("p", status[summary.state], "operator-summary-status"));
-    const quiet=operatorQuietSummary(data,actions.limited,actions.suspended);
-    if(quiet)box.append(node("p",quiet,"operator-quiet-summary"));
-    const excluded=data.rf_candidates?.maintenance_excluded;
-    if(Number.isInteger(excluded)&&excluded>0){
-      box.append(node("p","점검 중 "+excluded+"대 제외 · 이 계정 화면의 참고 수치이며 실제 수집·정식 이력은 유지됩니다.","obs-note"));
-    }
-    if (summary.items.length) {
-      const entries = node("ul", null, "operator-summary-candidates");
-      for (const row of summary.items) {
-        const entry = node("li");entry.awqmRowKey=row.id;
-        const label = (row.status === "danger" ? "위험 참고" : "주의 참고") + " · " +
-          [row.ap_name || "Radio", row.band, row.controller].filter(Boolean).join(" · ");
-        const candidate=button(label, () => actions.radio(row.id, row.controller), "operator-radio-" + row.id);
-        entry.append(candidate);
-        const ack=actions.rfAck?.(row,candidate,"summary");
-        if(ack)entry.append(document.createTextNode(" "),ack);
-        const memo=actions.apNote?.(row.id);
-        if(memo)entry.append(memo);
-        const evidence = (row.triggers || []).map(trigger => trigger.summary).filter(Boolean).join(" · ");
-        entry.append(node("small", [evidence, row.partial_metrics ? "일부 지표 미측정" : ""].filter(Boolean).join(" · ")));
-        if(actions.miniTrend)entry.append(actions.miniTrend(row));
-        entries.append(entry);
-      }
-      box.append(entries);
-    }
-    if (summary.total > summary.items.length)
-      box.append(node("p", "현재 후보 " + measure(summary.total, "건") + " 중 " + measure(summary.items.length, "건") + " 표시", "obs-note"));
-    if (summary.state === "candidates")
-      box.append(button("확인 후보 전체 보기", () => actions.kpi("incidents"), "operator-candidates-all"));
-    box.append(button("Radio 전체 목록 보기", () => actions.kpi("radios"), "operator-radio-all"));
-    return box;
+    source.append(button("Radio 전체 목록 보기",()=>actions.kpi("radios"),"operator-radio-all"));
+    line.append(source);
+    return line;
   }
   const overviewHistoryDecks = new WeakMap();
   function boardTrendGrid(data,actions,explicit=false){
@@ -3136,53 +3113,102 @@ window.AwqmUnified = (() => {
     grid.append(channels);
     return grid;
   }
+  function rfDistribution(data,actions) {
+    const host=node("section"), table=node("table"), wrap=node("div",null,"table-wrap");
+    const head=table.createTHead().insertRow(), body=table.createTBody();
+    const rows=data.rf?.distribution||[];
+    const total=Math.max(1,...rows.map(row=>row.count));
+    for(const label of ["대역 · 채널","Radio 수","식별된 AP 수","평균 채널 사용률","유효 표본","마지막 관측 (KST)"])
+      head.append(node("th",label));
+    for(const row of rows){
+      const tr=body.insertRow();
+      const label=(row.band||"미확인")+" · "+(row.channel??"전체");
+      const name=node("th",label);name.scope="row";tr.append(name);
+      const count=tr.insertCell();
+      const ns="http://www.w3.org/2000/svg";
+      const bar=document.createElementNS(ns,"svg"), value=document.createElementNS(ns,"rect");
+      bar.setAttribute("width","72");bar.setAttribute("height","9");bar.setAttribute("aria-hidden","true");
+      value.setAttribute("width",String(72*row.count/total));value.setAttribute("height","9");
+      value.setAttribute("fill","currentColor");bar.append(value);count.append(bar," ",String(row.count));
+      tr.append(node("td",row.identified_aps+"대"+(row.unidentified_radios?" · 식별 불가 Radio "+row.unidentified_radios+"개":"")),
+        node("td",Number.isFinite(row.mean_utilization)?row.mean_utilization+"%":"미측정"),
+        node("td",row.valid_utilization+"/"+row.count),node("td",operatorAbsoluteKst(row.observed_at)));
+    }
+    table.createCaption().textContent="최근 유효 관측 · 동일 AP의 여러 Radio는 대역·채널별로 한 대로 계산합니다.";
+    wrap.tabIndex=0;wrap.append(table);
+    host.append(boardTrendGrid(data,actions,true));
+    if(rows.length)host.append(wrap);
+    return host;
+  }
   function overviewHistoryDeck(parent,data,actions){
     let state=overviewHistoryDecks.get(parent);
     if(!state||state.scope!==actions.historyScope){
       const panel=node("details",null,"ui-collapsible-panel");
       panel.id="operator-overview-history";
-      const body=node("div");
-      const summary=node("summary","RF 이력·분포 보기");
+      const body=node("div"), summary=node("summary","RF 이력·분포 보기");
       summary.dataset.focusKey="operator-overview-history";
       panel.append(summary,body);
-      state={panel,body,scope:actions.historyScope,populate:null};
+      state={panel,body,scope:actions.historyScope,key:"hourly",populate:null,dispose:null};
       overviewHistoryDecks.set(parent,state);
       panel.addEventListener("toggle",()=>{
         if(!panel.isConnected||overviewHistoryDecks.get(parent)!==state)return;
-        if(!panel.open){body.replaceChildren();return;}
+        if(!panel.open){state.dispose?.();body.replaceChildren();return;}
         if(!body.hasChildNodes())state.populate();
       });
+      panel.selectHistory=key=>{
+        state.key=key;
+        if(!panel.open)panel.open=true;
+        else state.populate();
+      };
     }
-    // The same open panel survives ordinary dashboard redraws without issuing
-    // another history query. Reopening explicitly reads the current scope.
+    // Retain the live deck across routine board updates, never prefetch hidden tabs.
     state.populate=()=>{
-      const line=node("p","열었을 때의 이력입니다. 새로 조회하려면 접었다 다시 여세요.","obs-note");
-      state.body.replaceChildren(line);
-      if(actions.hourly)state.body.append(actions.hourly());
-      if(window.AwqmV15Panels?.hourlyRfPanel){
-        state.body.append(window.AwqmV15Panels.hourlyRfPanel({
-          controller: actions.controllerFilter || "",
-          band: actions.overviewBand || "5GHz",
-          onOpenComparison: actions.openComparison,
-        }));
-      }
-      if(window.AwqmV15Panels?.areaHeatmapPanel){
-        state.body.append(window.AwqmV15Panels.areaHeatmapPanel({
-          controller: actions.controllerFilter || "",
-          band: actions.overviewBand || "5GHz",
-          onOpenComparison: actions.openComparison,
-        }));
-      }
-      state.body.append(boardTrendGrid(data,actions,true));
-      if(actions.rfClusterPanel){
-        const clusterSec=node("section",null,"panel v15-cluster-rf-section");
-        clusterSec.id="overview-rf-cluster-section";
-        clusterSec.append(node("h4","클러스터 RF 분석 (7일 · 주간 비교 · 반복 혼잡 Top 5)"));
-        const host=node("div");
-        clusterSec.append(host);
-        state.body.append(clusterSec);
-        actions.rfClusterPanel(host);
-      }
+      const tabs=node("div",null,"panel-tools rf-history-tabs");
+      tabs.setAttribute("role","tablist");tabs.setAttribute("aria-label","RF 이력과 분포");
+      const output=node("div");output.id="rf-history-content";output.setAttribute("role","tabpanel");
+      const options=[["hourly","시간대·구역 히트맵"],["distribution","대역·채널 분포"],["weekly","7일·반복 혼잡 Top 5"]];
+      const activate=(key,focus)=>{
+        state.dispose?.();
+        state.key=key;
+        for(const tab of tabs.children){
+          const active=tab.id==="rf-tab-"+key;
+          tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;
+          if(active&&focus)tab.focus();
+        }
+        const scope=actions.controllerFilter||data.scope?.cluster_group||"현재 선택 범위";
+        output.setAttribute("aria-labelledby","rf-tab-"+key);
+        output.replaceChildren(node("p",scope+" · 조회 "+operatorAbsoluteKst(Math.floor(Date.now()/1000))+" · KST","obs-note"));
+        if(key==="distribution"){output.append(rfDistribution(data,actions));return;}
+        if(key==="weekly"){
+          const section=node("section",null,"panel v15-cluster-rf-section");
+          section.id="overview-rf-cluster-section";
+          section.append(node("h4","클러스터 RF 분석"),node("p","주간 혼잡은 2.4 GHz와 5 GHz의 유효 관측을 비교합니다.","obs-note"));
+          const host=node("div");section.append(host);output.append(section);
+          actions.rfClusterPanel?.(host);
+          return;
+        }
+        if(actions.hourly)output.append(actions.hourly());
+        const opts={controller:actions.controllerFilter||"",band:actions.overviewBand||"5GHz",
+          observationScope:data.observation_scope,onOpenComparison:actions.openComparison};
+        for(const draw of [window.AwqmV15Panels?.hourlyRfPanel,window.AwqmV15Panels?.areaHeatmapPanel])
+          if(draw)output.append(draw(opts));
+      };
+      state.dispose=()=>{
+        if(state.key==="hourly")actions.clearHourly?.();
+        if(state.key==="weekly")actions.clearWeekly?.();
+        output.replaceChildren();
+      };
+      options.forEach(([key,label],index)=>{
+        const tab=button(label,()=>{if(state.key!==key)activate(key,true);},"rf-tab-"+key);
+        tab.id="rf-tab-"+key;tab.setAttribute("role","tab");tab.setAttribute("aria-controls",output.id);
+        tab.onkeydown=ev=>{
+          const to={ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2}[ev.key];
+          if(Number.isInteger(to)){ev.preventDefault();activate(options[to][0],true);}
+        };
+        tabs.append(tab);
+      });
+      state.body.replaceChildren(tabs,output);
+      activate(state.key,false);
     };
     return state.panel;
   }
@@ -3217,7 +3243,6 @@ window.AwqmUnified = (() => {
       right.append(button(actions.paused()?"화면 갱신 재개":"화면 갱신 일시 중지",actions.togglePause,"pause"),b);
     }
     summary.append(header);
-    if (overview) summary.append(operatorOverviewPanel(data, actions));
     const kpis=node("div",null,"kpis ui-kpis");
     const wlcCaption=actions.limited?"선택 범위의 출처":"동시 관측 "+measure(data.coherent_controllers)+" / 등록 "+measure(data.expected_controllers);
     const pubStatus=data.radio_observation?.publication?.status;
@@ -3237,7 +3262,9 @@ window.AwqmUnified = (() => {
         : "최근 게시를 확인할 수 없습니다" + (reason ? " (" + radioReasonLabel(reason) + ")" : "") + ". 표시된 이력의 관측 시각을 확인하세요. (실제 무선·장비 장애 판정 아님)";
       summary.append(node("p",statusText,"notice"));
     }
-    wlcs.append(controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor}));
+    const cards=controllers(data,actions.controller,actions.navigate,{noc:v==="noc",expanded:actions.expandedLoad,collapsedGroups:actions.collapsedWlcGroups,diagnostics:actions.diagnosticsFor});
+    if(overview)cards.firstElementChild.after(wlcCoverage(data,actions));
+    wlcs.append(cards);
     if(overview){
       const deck=overviewHistoryDeck(stateRoot,data,actions);
       deck.dataset.overviewSection="history";

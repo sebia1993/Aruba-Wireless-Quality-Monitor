@@ -1,4 +1,4 @@
-"""REQ-11. Drive Desktop and authenticated Service with synthetic local publications only."""
+"""REQ-11/15. Drive Desktop and authenticated Service with synthetic local publications only."""
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,9 +51,53 @@ def verify(page, *, service):
     expect(table).to_have_count(4)
     page.locator("#nav [data-view=overview]").click()
     expect(page.locator(".controller-card")).to_have_count(4)
+    page.locator("#operator-overview-history > summary").click()
+    expect(page.locator("#v15-area-heatmap-panel")).to_contain_text("당시 WLC 소속 미확인")
     page.go_back()
     expect(primary).to_have_value("group:east")
     expect(table).to_have_count(4)
+    folded = page.locator("#obs-inventory-summary")
+    expect(folded).to_be_visible()
+    assert not folded.evaluate("node=>node.open")
+    if not service:
+        expect(folded).to_have_attribute("data-attention", "true")
+        expect(folded.locator("summary")).to_contain_text("동시 이탈 1구역")
+        folded.locator("summary").click()
+        expect(folded).to_contain_text("LAB-3F")
+        expect(folded).to_contain_text("IDLE-07")
+        folded.locator("summary").click()
+    query = page.locator("#obs-hub-query")
+    query.fill("same")
+    expect(table).to_have_count(1)
+    down = page.locator("#obs-open-down")
+    down.click()
+    dialog = page.locator("#obs-down-dialog")
+    status = dialog.locator("#obs-down-status")
+    expect(dialog.locator("#obs-down-search")).to_have_value("same")
+    if service:
+        expect(status).to_contain_text("지원하지 않습니다")
+        expect(status).not_to_contain_text("0대")
+    else:
+        expect(status).to_contain_text("Down AP 1대 · Down 보고 2건")
+        dialog.locator("#obs-down-search").fill("")
+        expect(status).to_contain_text("Down AP 12대 · Down 보고 13건")
+        expect(status).to_contain_text("일부 미수집")
+        expect(dialog.locator("tbody tr")).to_have_count(12)
+        expect(dialog).to_contain_text("59분 59초")
+        expect(dialog).to_contain_text("0초")
+        expect(dialog).not_to_contain_text("west-only")
+        dialog.locator("#obs-down-mode").select_option("hour")
+        expect(status).to_contain_text("Down AP 10대 · Down 보고 10건")
+        expect(dialog.locator("tbody tr")).to_have_count(10)
+        dialog.locator("#obs-down-search").fill("missing")
+        expect(status).to_contain_text("Down AP 0대")
+        expect(dialog).to_contain_text("1시간 이상 연속")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(down).to_be_focused()
+    expect(query).to_have_value("same")
+    expect(primary).to_have_value("group:east")
+    expect(table).to_have_count(1)
     assert not errors, errors
 
 
@@ -84,6 +128,14 @@ def main():
             devices.dispatch({"action": "configure", "username": "fixture", "password": "fixture-local",
                               "remember": False, "hosts": hosts})
             devices.profiles.set_display_groups(groups, devices.profiles.display_groups()["revision"])
+            elapsed = [3600]*10 + [3599, 0]
+            reports = [(i, "same" if i == 0 else "east-" + str(i), d) for i, d in enumerate(elapsed)]
+            devices.monitor.down_inventory = lambda slot: {
+                "WLC-1": (reports, now), "WLC-2": ([(0, "same", 0)], now), "WLC-4": None,
+                "WLC-5": ([(99, "west-only", 7200)], now),
+            }.get(slot, ([], now))
+            devices.monitor.ap_area_loss_reports = lambda s: (("LAB-3F", 3, now-5),) if s == "WLC-1" else ()
+            devices.monitor.ap_idle_reports = lambda s: (("IDLE-07", 86400),) if s == "WLC-1" else ()
             with pw.chromium.launch() as browser:
                 page = browser.new_page(viewport={"width": 1200, "height": 850})
                 page.goto(url + "#settings=" + token)

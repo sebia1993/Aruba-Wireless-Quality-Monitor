@@ -63,7 +63,13 @@ class UnifiedOperationsTests(unittest.TestCase):
         self.assertEqual(full["kpis"]["radios"], 1)
         self.assertEqual(full["kpis"]["aps"], 1)
         self.assertEqual(full["rf"]["channels"], [{"band":"5GHz", "channel":44, "count":1}])
+        dist = full["rf"]["distribution"]
+        self.assertEqual([r["channel"] for r in dist], [None, 44])
+        for row in dist:
+            self.assertEqual((row["identified_aps"], row["valid_utilization"], row["mean_utilization"]), (1, 1, 90))
+            self.assertNotIn("site:", str(row))
         self.assertEqual(self.ops.overview(self.view, {"band":"2.4GHz"})["rf"]["bands"], [])
+        self.assertEqual(self.ops.overview(self.view, {"band":"2.4GHz"})["rf"]["distribution"], [])
         self.now += 21
         stale = self.ops.overview(self.view, {})
         self.assertIsNone(stale["kpis"]["radios"])

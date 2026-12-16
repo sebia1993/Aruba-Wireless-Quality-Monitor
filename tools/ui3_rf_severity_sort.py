@@ -1,4 +1,5 @@
 """Verify AP and Radio reference ordering and scoped preference across reload."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def check(page):
     page.locator("#nav [data-view=observations]").click()
-    page.locator('[data-obs-tab="ap"]').click()
+    open_ap_mode(page, "ap")
     ap = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     sort = page.locator("#obs-hub-radio-sort")
     expect(sort).to_have_value("severity")
@@ -26,10 +27,10 @@ def check(page):
     expect(sort).to_have_value("utilization")
     page.reload()
     page.locator("#nav [data-view=observations]").click()
-    page.locator('[data-obs-tab="ap"]').click()
+    open_ap_mode(page, "ap")
     expect(sort).to_have_value("utilization")
     expect(ap.first).to_contain_text("DEMO-RF-4")
-    page.locator('[data-obs-tab="radios"]').click()
+    open_ap_mode(page, "radios")
     radio = page.locator('table[data-column-schema="obs-radios"] tbody tr')
     expect(radio.first).to_contain_text("DEMO-RF-4")
     control = sort.locator("xpath=ancestor::details")

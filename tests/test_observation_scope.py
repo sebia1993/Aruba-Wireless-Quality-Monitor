@@ -19,6 +19,7 @@ from awqm.operations_queries import query_fields, read_query
 from awqm.operations_overview import summarize
 from awqm.rf_store import RFStore
 from awqm.storage import Store
+from awqm.v15_api import V15Services, read_raw_samples_from_store
 from test_ap_inventory_changes import evidence
 from test_rf_cluster_analysis import A, B
 import test_rf_store
@@ -65,6 +66,73 @@ class ObservationScopeTests(unittest.TestCase):
                                   overview=lambda view, filters: summarize(view, filters, source=source))
         self.assertEqual(code, status, result)
         return result
+
+    def test_hourly_and_area_grids_use_confirmed_membership_before_paging(self):
+        svc = V15Services(self.view.store.root.parent, self.view.store.root, clock=lambda: self.now)
+        self.addCleanup(svc.close)
+
+        def read(path):
+            return svc.read_rf(urlsplit("/api/v15/"+path), self.view, self.ctx)
+
+        records = [dict(physical_ap_id=r.ap_id, radio_id=r.radio_id, ap_name=r.ap_name,
+                        band=r.band, observed_at=self.now, owner_wlc_id=r.controller,
+                        utilization=40, interference=8, noise=-91, clients=3) for r in self.rows]
+        svc.hourly_rf.ingest_samples(records, now=self.now)
+        for path in ("hourly-rf", "area-heatmap", "ap-heatmap"):
+            with self.assertRaises(ValueError):
+                read(path+"?cluster_group=B&cluster_group=A")
+            self.assertFalse(read(path+"?cluster_group=A&controller=B1")["available"])
+            self.assertEqual(read(path+"?cluster_group=A&day_start=-86400")["reason"], "membership_unconfirmed")
+            self.assertEqual(read(path+"?service_scope=standalone")["reason"], "membership_unconfirmed")
+        self.assertEqual(read("hourly-rf?cluster_group=A")["hours"][10]["zone"]["N"], 4)
+        self.assertEqual(read("area-heatmap?cluster_group=B")["areas"][0]["hours"][10]["zone"]["N"], 2)
+        pages = [read("ap-heatmap?cluster_group=A&size=2&page="+str(page)) for page in (1, 2)]
+        self.assertEqual([p["total_aps"] for p in pages], [4, 4])
+        self.assertEqual({ap["owner_wlc_id"] for p in pages for ap in p["aps"]}, set(A))
+        self.assertEqual(read("ap-heatmap?cluster_group=A&controller=A1")["total_aps"], 1)
+
+        # Same AP/radio moved in one hour. Neither a mixed bucket nor an
+        # observation predating membership is attributable to the new owner.
+        svc.hourly_rf.ingest_samples([
+            {**records[0], "owner_wlc_id": "B1", "observed_at": self.now-1},
+            {**records[1], "observed_at": self.now-60},
+        ], now=self.now)
+        self.assertEqual(read("ap-heatmap?cluster_group=A")["total_aps"], 2)
+        self.assertEqual(read("ap-heatmap?cluster_group=B")["total_aps"], 2)
+        prior = (("A1", 4800, 5100), ("A2", 4801, 5100), ("B1", 4800, 5100))
+        buckets = svc.hourly_rf.query_5m_window(start_utc=4800, end_utc=5100, history_windows=prior)
+        self.assertEqual([row["owner_wlc_id"] for row in buckets], ["B1"])
+        self.assertEqual(buckets[0]["physical_ap_id"], self.rows[4].ap_id)
+
+    def test_comparison_and_files_apply_membership_to_raw_and_fallback(self):
+        svc = V15Services(self.view.store.root.parent, self.view.store.root, clock=lambda: self.now)
+        self.addCleanup(svc.close)
+
+        def query(kind="", filters="", idx=0):
+            path = "/api/v15/comparison"+kind+"?cluster_group=A&scope=ap&physical_ap_id="
+            return svc.read_rf(urlsplit(path+self.rows[idx].ap_id+"&"+filters), self.view, self.ctx)
+
+        first = read_raw_samples_from_store(
+            self.view.store.root, start_utc=4900, end_utc=5001, limit=1,
+            history_windows=(("A1", 4990, 5001),))
+        self.assertEqual([(r["owner_wlc_id"], r["observed_at"]) for r in first], [("A1", 5000)])
+        data = query(filters="t_utc=5000")
+        self.assertEqual(data["metrics"]["utilization"]["before"]["valid_count"], 0)
+        self.assertEqual(data["metrics"]["utilization"]["after"]["valid_count"], 1)
+        self.assertEqual(data["nearest_sample"]["owner_wlc_id"], "A1")
+        self.assertIsNone(query(filters="t_utc=5000", idx=4)["nearest_sample"])
+        self.assertEqual(query(filters="t_utc=3000")["reason"], "membership_unconfirmed")
+        for kind in ("/export.xlsx", "/export.html"):
+            with self.assertRaises(ValueError):
+                query(kind, "controller=B1&t_utc=5000")
+            with self.assertRaises(ValueError):
+                query(kind, "t_utc=3000")
+            _, _, content = query(kind, "t_utc=5000")
+            if kind.endswith("xlsx"):
+                with ZipFile(BytesIO(content)) as book:
+                    content = b"".join(book.read(n) for n in book.namelist() if n.endswith(".xml"))
+            self.assertIn(b"0/10", content)
+            self.assertNotIn(b"past-outside", content)
 
     def test_4_plus_2_inventory_scoped_before_identity_totals_and_paging(self):
         for source in ("desktop", "service"):

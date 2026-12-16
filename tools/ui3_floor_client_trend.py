@@ -1,4 +1,5 @@
 """Explicit area chart acceptance through real Desktop and HTTPS routes."""
+from tools.ui3_routes import open_ap_mode
 import json
 from datetime import datetime
 from pathlib import Path
@@ -47,7 +48,7 @@ def exercise(page, *, desktop):
             stability_reads.append(path)
     page.on("request",record)
     page.locator('#nav [data-view="observations"]').click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     page.get_by_role("button",name="구역별 묶기",exact=True).click()
     group=page.locator(".operator-area-group").filter(has_text="LAB-3F")
     button=group.get_by_role("button",name="구역 전체 단말 추이 보기")

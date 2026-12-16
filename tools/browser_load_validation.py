@@ -196,13 +196,16 @@ async def login(context, url, number, signal, report):
         return counts.join('|') === '4|2000|4000|20000';
     }""")
     await page.locator('#nav [data-view="observations"]').click()
-    tabs = page.locator('#obs-hub [role="tab"]')
-    await tabs.nth(2).wait_for()
-    require(await tabs.all_text_contents() ==
-            ["목록 보기", "전체 Radio 비교", "SSID·BSSID"], "observation tabs missing")
-    await page.locator('#obs-hub button[data-obs-tab="radios"]').click()
-    require(await page.locator('#obs-hub [role="tab"][aria-selected="true"]').inner_text() == "전체 Radio 비교",
-            "radio tab not active")
+    await page.locator("#ap-mode-ap").wait_for()
+    compare = page.locator("#ap-compare-search")
+    if not await compare.evaluate("n=>n.open"):
+        await compare.locator(":scope > summary").click()
+    modes = page.locator("#obs-hub .ap-mode-actions [data-ap-subview]")
+    require(await modes.all_text_contents() ==
+            ["AP 목록", "전체 Radio 비교", "SSID·BSSID 검색"], "AP comparison actions missing")
+    await page.locator("#ap-mode-radios").click()
+    require(await page.locator("#ap-mode-radios").get_attribute("aria-pressed") == "true",
+            "radio comparison not active")
     report["login_stage"] = "radio_table_dom"
     # MATCHES checks the fixture's AP name order across successive publications.
     await page.locator("#obs-radio-filter-details > summary").click()

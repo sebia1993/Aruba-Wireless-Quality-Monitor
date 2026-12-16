@@ -1,4 +1,5 @@
 """Desktop scoped search and private, explicit Service AP alias editing."""
+from tools.ui3_routes import open_ap_mode
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,14 +17,14 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 def open_ap(page):
     page.set_default_timeout(6500)
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     return page.locator('table[data-column-schema="obs-ap"] tbody tr')
 
 
 
 def check_alias_backup(page,alias,new_label):
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="data"]').click()
     backup=page.locator("#ap-alias-backup")
     backup.get_by_text("내 AP 위치 별칭 백업·복원",exact=True).click()
     with page.expect_download(timeout=5000) as result:
@@ -62,7 +63,7 @@ def check_pins_backup(page, interests, user, view):
     group=view.ap_radios(anchor,ap_fingerprint=interests.ap_fingerprint)["group_id"]
     interests.add_ap(user,group,anchor,view)
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="data"]').click()
     panel=page.locator("#ap-pin-backup")
     panel.get_by_text("고정 AP 백업·복원",exact=True).click()
     with page.expect_download(timeout=5000) as result:
@@ -110,7 +111,9 @@ def main():
                 expect(rows).to_have_count(1)
                 expect(rows.first.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_be_visible()
                 expect(rows.first.locator(".ap-location-alias")).to_have_text("위치 별칭: "+alias)
-                page.locator("#wlc-quick-scope").get_by_role("button",name="WLC-1",exact=True).click()
+                if not page.locator("#obs-hub-wlc").is_visible():
+                    page.locator("#obs-radio-filter-details > summary").click()
+                page.locator("#obs-hub-wlc").select_option("WLC-1")
                 expect(rows.first.get_by_role("button",name="TEST-SECOND-AP",exact=True)).to_have_count(0)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
                 req=page.request.post(base.rstrip("/")+"/api/desktop/analysis",data={"source":"/api/settings/ap-alias-backup"})
@@ -160,10 +163,11 @@ def main():
             expect(rows.locator(".ap-location-alias")).to_have_count(0)
             page.locator('#nav [data-view=observations]').focus()
             page.keyboard.press("Control+k")
-            palette=page.get_by_role("dialog",name="빠른 이동")
-            palette.locator("input").fill(alias)
-            palette.get_by_role("button",name="AP TEST-SECOND-AP · "+alias).click()
-            expect(palette).to_have_count(0)
+            expect(page.get_by_role("dialog",name="빠른 이동")).to_have_count(0)
+            page.keyboard.press("/")
+            expect(q).to_be_focused()
+            q.fill(alias)
+            own_row.press("Enter")
             detail.get_by_role("button",name="내 위치 별칭 편집").click()
             expect(field).to_have_value(alias)
             other=br.new_page()
@@ -180,7 +184,10 @@ def main():
             page.locator("#close").click()
             new_label="본관 회의실"
             check_alias_backup(page,alias,new_label)
-            open_ap(page).get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
+            rows=open_ap(page)
+            expect(page.locator("#obs-hub-query")).to_have_value(alias)
+            page.locator("#obs-hub-query").fill(new_label)
+            rows.get_by_role("button",name="TEST-SECOND-AP",exact=True).click()
             detail.get_by_role("button",name="내 위치 별칭 편집").click()
             expect(field).to_have_value(new_label)
             field.fill("")

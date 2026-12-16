@@ -1,4 +1,5 @@
 """Desktop/HTTPS browser acceptance for explicit operational timeline reads."""
+from tools.ui3_routes import open_ap_mode
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,7 +100,7 @@ def exercise(page, token, *, desktop):
     assert AP not in panel.inner_text()
     assert panel.evaluate("(e)=>e.getBoundingClientRect().width <= window.innerWidth")
     page.keyboard.press("Escape")
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     page.locator('table[data-column-schema="obs-ap"]').get_by_role("button",name="FixtureAP",exact=True).click()
     expect(panel.get_by_role("button",name="최근 24시간 타임라인 보기")).to_be_enabled()
     assert len(seen)==1

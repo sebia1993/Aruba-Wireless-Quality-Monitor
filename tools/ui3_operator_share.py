@@ -1,4 +1,5 @@
 """Exercise the user-triggered clipboard and recorded durations over loopback only."""
+from tools.ui3_routes import open_ap_mode, open_wlc_card
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,12 +51,11 @@ def verify_service_wlc(pw):
             page = context.new_page()
             page.set_default_timeout(6500)
             login(page, url, "operator")
-            page.locator('#nav [data-view="observations"]').click()
-            page.locator("#obs-tab-wlc").click()
-            page.locator('table[data-column-schema="obs-wlc"]').get_by_role("button", name="WLC-1", exact=True).click()
+            open_wlc_card(page)
             assert_incident_line(page, "WLC SSH")
             page.keyboard.press("Escape")
-            page.locator("#obs-tab-ap").click()
+            page.locator('#nav [data-view="observations"]').click()
+            open_ap_mode(page, "ap")
             page.locator("#content").get_by_role("button", name="TEST-FIRST-AP", exact=True).click()
             assert_incident_line(page, "AP 대표 Radio")
             context.close()
@@ -74,14 +74,14 @@ def verify(browser):
         with patch.object(devices.operations.diagnostics, "view", return_value=view):
             page.goto(base + "#settings=" + token)
             page.locator("#nav [data-view=observations]").click()
-            page.locator("#obs-tab-radios").click()
+            open_ap_mode(page, "radios")
             p=page.locator("#content")
             p.locator("button[data-focus-key^='radio-']").first.click()
             out=page.locator("#detailBody")
             assert_copy(page,out)
             expect(out.locator(".operator-rf-brief")).to_be_visible()
             page.keyboard.press("Escape")
-            page.locator("#obs-tab-ap").click()
+            open_ap_mode(page, "ap")
             ap = p.locator("button[data-focus-key^='obs-ap-']").first
             name = ap.inner_text()
             bssid = "02:BB:00:11:22:33"
@@ -125,9 +125,7 @@ def verify(browser):
             assert_incident_line(page, "AP RF 이력")
             expect(out.locator(".operator-duration")).to_contain_text("방금 관측")
             page.keyboard.press("Escape")
-            page.locator('#nav [data-view="observations"]').click()
-            page.locator("#obs-tab-wlc").click()
-            page.locator('table[data-column-schema="obs-wlc"]').get_by_role("button", name="WLC-1", exact=True).click()
+            open_wlc_card(page)
             assert_incident_line(page, "WLC SSH")
             assert not errors, errors
             assert not devices.monitor.requests

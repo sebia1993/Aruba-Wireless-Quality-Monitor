@@ -165,8 +165,9 @@ def validate_panel(page, view):
     page.set_default_timeout(7000)
     page.set_viewport_size({"width":390,"height":820})
     with patch.object(view,"weekly_rf",wraps=view.weekly_rf) as queried:
-        page.locator('#nav [data-view="observations"]').click()
-        page.locator("#obs-tab-rf-cluster").click()
+        page.locator('#nav [data-view="overview"]').click()
+        page.locator("#operator-overview-history > summary").click()
+        page.locator("#rf-tab-weekly").click()
         picker=page.locator('[data-rf-picker-group="'+GROUP+'"]')
         if picker.count() or not page.locator("#rf-filter-group").count():
             picker.get_by_role("button",name="이 클러스터 분석 열기").click()
@@ -194,7 +195,9 @@ def validate_panel(page, view):
         expect(panel.locator("table")).to_have_count(0)
         assert queried.call_count==1
         button.click()
-        expect(friday.nth(8)).to_have_text("제외")
+        expect(friday.nth(7)).to_have_text("제외")
+        expect(friday.nth(8)).to_have_text("미측정")
+        expect(friday.nth(17)).to_have_text("제외")
         expect(friday.nth(10)).to_have_text("100%")
         assert queried.call_count==2
         page.locator("#rf-filter-band").select_option("2.4GHz")
@@ -215,7 +218,7 @@ def validate_panel(page, view):
         expect(compared).to_contain_text("KST")
         assert queried.call_count==4
         assert queried.call_args.kwargs["comparison"] is True
-        partial=assert_weekly_copy(page,compared,"평일 09:00~18:00 KST","1/45시간","증감률 보류")
+        partial=assert_weekly_copy(page,compared,"평일 08:00~17:00 KST","1/45시간","증감률 보류")
         assert "-50%" not in partial
         assert queried.call_count==4
         old_copy=compared.get_by_role("button",name="주간 핵심 5줄 복사").element_handle()

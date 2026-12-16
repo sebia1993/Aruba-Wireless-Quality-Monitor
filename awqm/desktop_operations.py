@@ -1027,6 +1027,25 @@ class DesktopOperations:
                 except (OSError, RuntimeError, ValueError, SqliteError) as exc:
                     record_suppressed_exception("desktop_operations.annotate_rf_gaps", exc)
                     data["history_incomplete"] = True
+            if status == 200 and path.path == "/api/observations/ap":
+                # An episode belongs to a physical AP. Use each verified Radio
+                # anchor and the same generation check as /api/ap-focus/detail.
+                active = self.focus.active_index()
+                for radio in data.get("radios", ()):
+                    if radio.get("band") not in BANDS:
+                        continue
+                    fingerprint, _ = self._focus_target(view, radio["id"])
+                    if not fingerprint:
+                        continue
+                    eid = active.get(fingerprint)
+                    radio["focus_id"] = eid
+                    if eid:
+                        handle = self._focus_handles.get(eid)
+                        host = handle[0]() if handle else None
+                        if (host is not None and not self.devices.handoff_pending and
+                                host is getattr(self.devices, "ap_detail", None) and
+                                handle[1] == data["id"] and host.is_current(*handle[1:])):
+                            radio["focus_generation"] = handle[3]
             if path.path=="/api/radios" and "rf_groups" in data:
                 active=self.focus.active_index()
                 if active:
@@ -1153,12 +1172,10 @@ class DesktopOperations:
             f = request["fields"]
             body = _json.loads(f["payload"]) if "payload" in f else dict(f)
 
-        if route == "/api/v15/hourly-rf" and body is None:
-            return 200, self.v15.query_hourly_rf(params)
-        if route == "/api/v15/area-heatmap" and body is None:
-            return 200, self.v15.query_area_heatmap(params)
-        if route == "/api/v15/ap-heatmap" and body is None:
-            return 200, self.v15.query_ap_heatmap(params)
+        if body is None and route in self.v15.RF_ROUTES:
+            if route.startswith("/api/v15/comparison/export."):
+                self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
+            return 200, self.v15.read_rf(path, self.diagnostics.view, self.rf_context)
         if route == "/api/v15/rf-policy":
             if body is None:
                 return 200, {"ok": True, "policy": self.v15.rf_policy().to_dict()}
@@ -1211,14 +1228,6 @@ class DesktopOperations:
                     for c in ctrls
                 ],
             }
-        if route == "/api/v15/comparison" and body is None:
-            return 200, self.v15.query_comparison(params)
-        if route == "/api/v15/comparison/export.xlsx" and body is None:
-            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
-            return 200, self.v15.export_comparison(params, fmt="xlsx")
-        if route == "/api/v15/comparison/export.html" and body is None:
-            self.record("comparison_export", params.get("physical_ap_id") or params.get("area_id") or "comparison")
-            return 200, self.v15.export_comparison(params, fmt="html")
         if route == "/api/v15/backup/policy-export" and body is None:
             meta = {}
             try:

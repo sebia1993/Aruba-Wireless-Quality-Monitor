@@ -389,6 +389,7 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
         aps, controllers_with_rows = set(), set()
         service_rf_rows = []
         bands, channels, last = Counter(), Counter(), {}
+        distribution = {}
         newest = None
         attention = []
         scoped_records = []
@@ -499,6 +500,22 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
             physical = view.ap_index.get(row["id"])
             if physical is not None:
                 aps.add(physical)
+            # Keep legacy Radio counts intact. Only aggregate the same filtered
+            # current rows and never send physical keys to the client.
+            for channel in (None, row["channel"]) if row["channel"] not in ("", None) else (None,):
+                key = row["band"], channel
+                data = distribution.setdefault(key, {
+                    "physical": set(), "unidentified": 0, "valid": 0, "sum": 0, "last": 0,
+                })
+                if physical:
+                    data["physical"].add(physical)
+                else:
+                    data["unidentified"] += 1
+                value = row.get("utilization")
+                if type(value) in (int, float) and 0 <= value <= 100:
+                    data["valid"] += 1
+                    data["sum"] += value
+                data["last"] = max(data["last"], at)
             bands[row["band"]] += 1
             if row["channel"] not in ("", None):
                 channels[row["band"], row["channel"]] += 1
@@ -995,7 +1012,15 @@ def summarize(view, filters, *, source, storage=None, controller_status=(), capa
                 active_ap_fallback=active_ap_fallback,
                 capture_lookup=capture_lookup,
             ),
-            "rf": {"bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
+            "rf": {"distribution": [
+                       {"band": b, "channel": ch, "count": n, "observed_at": dist["last"],
+                        "identified_aps": len(dist["physical"]), "unidentified_radios": dist["unidentified"],
+                        "valid_utilization": dist["valid"],
+                        "mean_utilization": round(dist["sum"] / dist["valid"], 1) if dist["valid"] else None}
+                       for (b, ch), n in ([((b, None), n) for b, n in sorted(bands.items())]
+                                          + channels.most_common(CHANNEL_LIMIT))
+                       for dist in (distribution[b, ch],)
+                   ], "bands": [{"band": k, "count": v} for k,v in sorted(bands.items())],
                    "channels": [{"band": b, "channel": ch, "count": n} for (b,ch),n in channels.most_common(CHANNEL_LIMIT)],
                    "channels_truncated": len(channels)>CHANNEL_LIMIT},
             "rf_clusters": rf_clusters,

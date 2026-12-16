@@ -23,7 +23,7 @@ const normal=(stamp=at)=>({available:true,paused:false,published_at:stamp,total:
   {id:"radio-1",controller:"wlc-1",display_fresh:true,observed_at:stamp-1,clients:7,utilization:0,interference:4,noise:-90}
 ]});
 const ctx=vm.createContext({
-  body, boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
+  body, apSelectionScope:undefined, apSelection:new Set(), boardFilters:{}, view:"observations", expired:false, sessionGeneration:1, displayEpoch:0, previousRows:null,
   obsHubState:{page:1,tab:"ap",apSubView:"radios",serial:0}, activeKey:"radios",
   hub:{isConnected:true}, details:null, groupSel:null, countBar:null,
   retainedObservationFrame:null, document:{activeElement:null,hidden:false},

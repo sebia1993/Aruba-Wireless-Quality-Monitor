@@ -111,7 +111,10 @@ class S09IncidentsAndManualInvestigationTests(unittest.TestCase):
             )
             self.assertIn('id="noc-mode" data-view="noc"', html)
             self.assertIn('id="quality-incidents"', html)
-            self.assertIn('id="operator-display-settings-btn"', html)
+            self.assertIn('<details id="operator-display-settings"', html)
+            self.assertIn('<summary>화면 표시 옵션</summary>', html)
+            for removed in ("operator-display-settings-btn", "operator-palette-open", "operator-display-freeze", "operator-apply-update", "refresh"):
+                self.assertNotIn(f'id="{removed}"', html)
             self.assertIn('id="operator-collection-control"', html)
             self.assertEqual(
                 nav_views,

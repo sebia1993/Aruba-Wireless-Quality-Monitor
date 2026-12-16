@@ -141,11 +141,28 @@ function syncSettingsVisibility(tab = currentTab) {
   if ($("wlc-exception-panel")) $("wlc-exception-panel").hidden = !hasSlots || (unifiedShell && tab !== "devices" && tab !== "account");
   renderFirstSetup();
 }
+function setCommandBrowser(open) {
+  $("command-browser").setAttribute("aria-expanded",String(open));
+  $("observations").hidden=!open;
+  if(open)render();
+  else {
+    $("readings").replaceChildren();
+    $("source-results").replaceChildren();
+    $("source-diagnostics-panel").open=false;
+  }
+}
+$("command-browser").addEventListener("click",()=>setCommandBrowser($("observations").hidden));
 function showDevicePanel(name, tab = "devices") {
   if(view === "observations" && name !== view) window.localCapture?.clear();
   view=name;
   currentTab=tab;
   for(const key of Object.keys(headings)) $(key).hidden=key!==name || (unifiedShell && key==="overview");
+  $("command-browser").hidden=!unifiedShell||name!=="observations";
+  if(unifiedShell) {
+    if(name!=="observations")setCommandBrowser(false);
+    else $("observations").hidden=$("command-browser").getAttribute("aria-expanded")!=="true";
+  }
+  $("observation-storage-warning").hidden=name!=="observations"||!$("observation-storage-warning").textContent;
   const settings = name === "settings";
   const legacy = name === "operations";
   $("settings").hidden = !settings || !["devices", "account"].includes(tab);
@@ -846,7 +863,9 @@ function render() {
     (historyStorage.reason==="disk_low"?"디스크 여유 공간 부족":"저장소 쓰기·접근 확인 필요")+
     " · 마지막 관측이 있으면 참고용으로만 표시됩니다." : "";
   if(storageWarning.textContent!==storageText)storageWarning.textContent=storageText;
-  storageWarning.hidden=!storageText;
+  storageWarning.hidden=view!=="observations"||!storageText;
+  // Keep monitor, credentials, raw-view leases and storage status live even with no legacy rows.
+  if(unifiedShell && $("observations").hidden)return;
 
   if (observationMessage) return;
   const data=snapshot.table;
@@ -1498,6 +1517,7 @@ if (unifiedShell) {
     resetSearch();
     if(q){searchQuery=q;$("observation-query").value=q;}
     show("observations");
+    if(view==="observations"){setCommandBrowser(true);refresh();}
     return "";
   };
 }

@@ -245,7 +245,9 @@ class UiUxImprovementsTests(unittest.TestCase):
         self.assertIn("browserLink.reset()", diagnostic_js)
         # Additional #2: remove 0/40대 headroom & %p 합계 & duplicate metrics column
         self.assertNotIn("주의까지 ", unified_js)
-        self.assertIn("ap-stats-grid", diagnostic_js)
+        self.assertNotIn("ap-stats-grid", diagnostic_js)
+        for action in ("apSelectionToolbar", "선택한 AP 2대 비교", "선택 AP 일괄 고정", "선택 AP CSV 다운로드"):
+            self.assertIn(action, diagnostic_js)
         self.assertNotIn("최대 사용률 / 간섭률 / NF", diagnostic_js)
         # Additional #3: remove unidentified raw observation box
         self.assertNotIn("물리 식별 미확정 · 출처별 원본 관측", diagnostic_js)

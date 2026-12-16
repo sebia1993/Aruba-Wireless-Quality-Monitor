@@ -1,4 +1,5 @@
 """Exercise per-account AP pin persistence in real Chromium over local fixture routes."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,7 +15,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 def add_from_list(page):
     page.set_default_timeout(6000)
     page.locator("#nav [data-view=observations]").click()
-    page.locator("#obs-tab-ap").click()
+    open_ap_mode(page, "ap")
     rows = page.locator('table[data-column-schema="obs-ap"] tbody tr')
     row = rows.filter(has_text="DEMO-RF-1")
     pin = row.locator(".operator-ap-pin")
@@ -28,13 +29,17 @@ def add_from_list(page):
     expect(row).to_have_count(0)
     page.locator('#obs-hub [data-radio-quick=""]').click()
     expect(rows.first).to_contain_text("DEMO-RF-1")
-    page.locator("#nav [data-view=overview]").click()
+    page.locator("#ap-interest-menu > summary").click()
     panel = page.locator("#operator-ap-pins")
     expect(panel).to_contain_text("DEMO-RF-1")
     return panel
 
 
 def reopen_then_remove(page):
+    if not page.locator("#ap-interest-menu").is_visible():
+        page.locator("#nav [data-view=observations]").click()
+    if not page.locator("#ap-interest-menu").evaluate("n=>n.open"):
+        page.locator("#ap-interest-menu > summary").click()
     panel = page.locator("#operator-ap-pins")
     expect(panel).to_contain_text("DEMO-RF-1")
     panel.get_by_role("button",name="DEMO-RF-1",exact=True).click()
@@ -79,6 +84,8 @@ def verify(playwright, root):
             expect(admin.locator("#content .ui-kpi").first).to_be_visible()
             assert not interests.list("fixture-admin",view)["rows"]
             assert len(interests.list("fixture-operator",view)["rows"]) == 1
+            admin.locator("#nav [data-view=observations]").click()
+            admin.locator("#ap-interest-menu > summary").click()
             expect(admin.locator("#operator-ap-pins")).to_have_count(0)
             reopen_then_remove(operator)
             operator.keyboard.press("Escape")
@@ -88,10 +95,12 @@ def verify(playwright, root):
                 view.rows=[]
                 view.ap_index.clear()
             operator.reload()
+            operator.locator("#nav [data-view=observations]").click()
+            operator.locator("#ap-interest-menu > summary").click()
             saved=operator.locator("#operator-ap-pins")
             expect(saved).to_contain_text("현재 관측 확인 불가")
             expect(saved.get_by_role("button",name="저장된 물리 AP")).to_be_disabled()
-            saved.get_by_role("button",name="현황 고정 해제").click()
+            saved.get_by_role("button",name="관심 AP 고정 해제").click()
             expect(saved).to_have_count(0)
             assert not interests.list("fixture-operator",view)["rows"]
             expect(operator.get_by_role("button",name="AP 고정 해제 실행 취소")).to_have_count(0)

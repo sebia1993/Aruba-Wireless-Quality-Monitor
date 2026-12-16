@@ -15,7 +15,7 @@ from tools.ui3_wlc_scope_tabs import synthetic_view
 
 def settings(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="data"]').click()
     return page.locator("#wlc-metadata-backup")
 
 

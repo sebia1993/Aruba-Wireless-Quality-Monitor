@@ -1,4 +1,5 @@
 """Private AP area is revalidated from current account-scoped observations."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -19,7 +20,7 @@ def main():
             page=browser.new_context().new_page()
             login(page,url,"operator")
             page.locator("#nav [data-view=observations]").click()
-            page.locator('[data-obs-tab="ap"]').click()
+            open_ap_mode(page, "ap")
             page.get_by_role("button",name="구역별 묶기").click()
             group=page.locator(".operator-area-group").filter(has_text="AP-4F")
             group.locator("summary").click()

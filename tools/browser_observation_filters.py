@@ -1,6 +1,7 @@
 """Chromium checks for exact filters on local synthetic cached observations."""
 import tempfile
 
+from tools.command_browser import open_command_browser
 from playwright.sync_api import expect
 
 
@@ -34,6 +35,7 @@ def verify(browser, server):
             page.goto(base + "devices#settings=" + token)
             expect(page.locator("#notice")).to_contain_text("점검 시작")
             page.locator("[data-view=observations]").click()
+            open_command_browser(page)
             page.locator("#table").select_option(BSS)
             opener = page.locator("#ssid-choice")
             query = page.locator("#ssid-query")
@@ -72,7 +74,7 @@ def verify(browser, server):
             expect(next_page).to_be_disabled()
 
             set_fixture(devices, "WLC-1", ["Other"])
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(pager).to_contain_text("0행")
             expect(page.locator("#ssid-availability")).to_have_text("현재 범위 0건")
             expect(opener).to_have_text("“Group”")
@@ -106,6 +108,7 @@ def verify(browser, server):
             expect(action).to_contain_text("점검 중지")
             assert len(starts) == 1, starts
             page.locator("#nav [data-view=observations]").click()
+            open_command_browser(page)
             expect(page.locator("#test-results tr[data-test-status=success]")).to_have_count(2)
             expected_starts = [("WLC-1", False), ("WLC-2", False)]
             assert devices.monitor.requests == expected_starts
@@ -163,10 +166,11 @@ def verify(browser, server):
             set_fixture(devices, "WLC-1", ["Current scope"])
             with page.expect_response(lambda r: r.url.endswith("/api/desktop/devices")
                                       and r.request.post_data_json.get("action") == "read"):
-                page.locator("#refresh").click()
+                page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#username")).to_have_value("unsaved")
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator("[data-view=observations]").click()
+            open_command_browser(page)
             expect(opener).to_have_text("전체 SSID")
             expect(all_bands).to_have_attribute("aria-pressed", "true")
             expect(query).to_have_value("")
@@ -175,15 +179,15 @@ def verify(browser, server):
             expect(page.locator("#readings")).not_to_contain_text("Other")
 
             set_fixture(devices, "WLC-1", ["PrivateFixture"])
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(rows).to_contain_text("PrivateFixture")
             del devices.monitor.states["WLC-1"]["row_filter_keys"][BSS]
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#notice")).to_contain_text("정확한 필터")
             expect(page.locator("#readings")).not_to_contain_text("PrivateFixture")
             expect(pager).not_to_contain_text("0행")
             set_fixture(devices, "WLC-1", ["PrivateFixture"])
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(rows).to_contain_text("PrivateFixture")
             five.click()
             opener.click()
@@ -191,7 +195,7 @@ def verify(browser, server):
             # Failed HTTP authorization must clear any rendered privileged results and selection.
             page.route("**/api/desktop/devices", lambda route: route.fulfill(
                 status=403, content_type="application/json", body='{"error":"session expired"}'))
-            page.locator("#refresh").click()
+            page.evaluate("window.awqmRefreshDevices()")
             expect(page.locator("#notice")).to_contain_text("session expired")
             expect(opener).to_have_text("전체 SSID")
             expect(query).to_have_value("")

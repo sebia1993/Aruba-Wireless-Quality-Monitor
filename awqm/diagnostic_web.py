@@ -705,12 +705,18 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                     svc = _v15()
                     q = {k: v[-1] for k, v in parse_qs(path.query, keep_blank_values=True).items() if v}
                     route = path.path
-                    if route == "/api/v15/hourly-rf":
-                        self._json(200, svc.query_hourly_rf(q))
-                    elif route == "/api/v15/area-heatmap":
-                        self._json(200, svc.query_area_heatmap(q))
-                    elif route == "/api/v15/ap-heatmap":
-                        self._json(200, svc.query_ap_heatmap(q))
+                    if route in svc.RF_ROUTES:
+                        rf_ctx = {
+                            "excluded_managers": excluded_managers,
+                            "display_groups": display_groups or {},
+                            "display_group_error": bool(display_group_error),
+                            "registered_controllers": tuple(t.id for t in service_targets) if service_targets else None,
+                        }
+                        if route.startswith("/api/v15/comparison/export."):
+                            audit.record(s.username, "comparison_export")
+                            self._attachment(svc.read_rf(path, view, rf_ctx))
+                        else:
+                            self._json(200, svc.read_rf(path, view, rf_ctx))
                     elif route == "/api/v15/rf-policy":
                         self._json(200, {"ok": True, "policy": svc.rf_policy().to_dict()})
                     elif route == "/api/v15/collection-policy":
@@ -721,14 +727,6 @@ def handler_for(view,auth,audit,cfg,manual=None,operations=None,stop=None,http_d
                         self._json(200, {"ok": True, "assignments": svc.area_store.list_assignments()})
                     elif route == "/api/v15/areas/export.csv":
                         self._attachment(("text/csv; charset=utf-8", "awqm-ap-areas.csv", svc.area_store.export_csv().encode("utf-8")))
-                    elif route == "/api/v15/comparison":
-                        self._json(200, svc.query_comparison(q))
-                    elif route == "/api/v15/comparison/export.xlsx":
-                        audit.record(s.username, "comparison_export")
-                        self._attachment(svc.export_comparison(q, fmt="xlsx"))
-                    elif route == "/api/v15/comparison/export.html":
-                        audit.record(s.username, "comparison_export")
-                        self._attachment(svc.export_comparison(q, fmt="html"))
                     elif route == "/api/v15/collection-schedule":
                         wid = q.get("id")
                         ctrls = []

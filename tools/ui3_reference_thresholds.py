@@ -1,4 +1,5 @@
 """Verify account-local advice settings and their effect on visible Radio metrics."""
+from tools.ui3_routes import open_ap_mode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from tools.ui3_incident_rf_filters import sample_view, service_fixture
 
 def open_settings(page):
     page.locator('#nav [data-view="settings"]').click()
-    page.locator('[data-settings-tab="display"]').click()
+    page.locator('[data-settings-tab="quality"]').click()
     form = page.locator("#operator-reference-thresholds")
     expect(form).to_be_visible()
     return form
@@ -58,7 +59,7 @@ def check(page):
 
     def radio():
         page.locator('#nav [data-view="observations"]').click()
-        page.locator("#obs-tab-radios").click()
+        open_ap_mode(page, "radios")
         row = page.locator('table[data-column-schema="obs-radios"] tbody tr').filter(has_text="DEMO-RF-1")
         expect(row).to_be_visible()
         return row

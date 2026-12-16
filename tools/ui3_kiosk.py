@@ -1,5 +1,6 @@
 """Check read-only kiosk startup/exit in local synthetic Desktop and Service."""
 from pathlib import Path
+from tools.ui3_routes import open_display_options
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
@@ -29,11 +30,16 @@ def check(page, start):
     expect(body).not_to_have_attribute("data-kiosk","true")
     after=urlsplit(page.url)
     assert parse_qs(after.query)=={"source":["fixture"]},after.query
-    assert (after.scheme,after.netloc,after.path,after.fragment)==(prev.scheme,prev.netloc,prev.path,prev.fragment)
+    # Navigation rewrites only the safe screen bookmark. The desktop
+    # launch grant, query parameters, path and origin must be untouched.
+    assert (after.scheme,after.netloc,after.path)==(prev.scheme,prev.netloc,prev.path)
+    def launch(fragment):
+        return {k:v for k,v in parse_qs(fragment).items() if k not in {"bm","share","bookmark","v","view"}}
+    assert launch(after.fragment)==launch(prev.fragment)
     page.reload()
     expect(body).to_have_attribute("data-screen","overview")
     page.locator("#nav [data-view=settings]").click()
-    page.locator("[data-settings-tab=display]").click()
+    open_display_options(page)
     page.get_by_role("button",name="관제실 키오스크 열기",exact=True).click()
     expect(body).to_have_attribute("data-kiosk","true")
     assert page.evaluate("document.fullscreenElement===null")
