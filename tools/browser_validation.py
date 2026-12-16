@@ -784,6 +784,10 @@ def browser_test(output, display_channels=()):
                             toggle.click()
                             expect(toggle).to_have_text("테마: 시스템")
                             require(page.evaluate("document.documentElement.dataset.theme === undefined"),"system theme not restored")
+                            # The AP list and Radio comparison retain separate search state.
+                            # Verify the Radio fallback against its own published table.
+                            open_ap_mode(page,"radios")
+                            expect(page.locator("table[data-column-schema=obs-radios] tbody tr").first).to_be_visible()
                             # Closing the live EventSource must not break HTTP fallback queries.
                             page.evaluate("if(updateSocket)updateSocket.close()")
                             with page.expect_response(lambda reply: "/api/radios?" in reply.url and reply.status == 200):
