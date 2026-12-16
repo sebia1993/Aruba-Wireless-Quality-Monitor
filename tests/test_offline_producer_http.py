@@ -12,7 +12,7 @@ from awqm.diagnostic_view import DiagnosticView
 from awqm.model import Radio
 from awqm.offline_analysis_package import decode_package
 from awqm.storage import Store
-from tools.browser_device_validation import server
+from tools.desktop_http_fixture import server
 
 
 class OfflineProducerHTTPTests(unittest.TestCase):
